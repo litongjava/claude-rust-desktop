@@ -164,7 +164,7 @@ fn install_with(bundled: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()
         Err(e) if e.kind() == ErrorKind::NotFound => false,
         Err(e) => return Err(e.into()),
     };
-    let stage = publication::begin(parent, &mut lock)?;
+    let stage = publication::begin(parent, existing.then_some(bundled), &mut lock)?;
     let snapshot = if existing {
         let snapshot = publication::snapshot(bundled, &stage)?;
         super::skill_creator::install_and_migrate(&stage)?;
@@ -444,6 +444,31 @@ mod tests {
 
     fn write_record_fixture(root: &Path, record: &InstallRecord) {
         write_record(&root.join(RECORD_FILE), record).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn upgrade_preserves_private_and_read_only_user_directories() -> Result<()> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = tempfile::tempdir()?;
+        let live = temp.path().join("bundled");
+        let private = live.join("custom");
+        std::fs::create_dir_all(&private)?;
+        std::fs::write(private.join("notes"), "keep")?;
+        symlink("absent", private.join("link"))?;
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o500))?;
+        install(&live)?;
+        assert_eq!(std::fs::read(private.join("notes"))?, b"keep");
+        assert_eq!(
+            std::fs::read_link(private.join("link"))?,
+            Path::new("absent")
+        );
+        assert_eq!(
+            std::fs::metadata(&private)?.permissions().mode() & 0o777,
+            0o500
+        );
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))?;
+        Ok(())
     }
 
     #[test]

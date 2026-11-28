@@ -9,6 +9,8 @@ use std::{
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+mod directories;
+
 pub(super) fn pending(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -41,13 +43,16 @@ pub(super) fn lock(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn begin(parent: &Path, lock: &mut File) -> Result<PathBuf> {
+pub(super) fn begin(parent: &Path, template: Option<&Path>, lock: &mut File) -> Result<PathBuf> {
     use std::io::Seek;
     let id = Uuid::new_v4();
     let stage = parent.join(format!(".bundled-stage-{id}"));
+    directories::create(&stage, template)?;
     lock.rewind()?;
-    lock.write_all(id.as_bytes())?;
-    fs::create_dir(&stage)?;
+    if let Err(error) = lock.write_all(id.as_bytes()) {
+        fs::remove_dir(&stage)?;
+        return Err(error.into());
+    }
     Ok(stage)
 }
 
@@ -57,8 +62,7 @@ pub(super) fn recover(parent: &Path, lock: &mut File) -> Result<()> {
     if lock.metadata()?.len() == 0 {
         return Ok(());
     }
-    // A short intent can be left by an interrupted first write. begin() only
-    // allocates a directory after the complete UUID has been written.
+    // A short intent can only describe an empty, unpublished scratch directory.
     if lock.metadata()?.len() < 16 {
         lock.set_len(0)?;
         return Ok(());
@@ -77,6 +81,28 @@ pub(super) fn recover(parent: &Path, lock: &mut File) -> Result<()> {
     match fs::remove_dir_all(&stage) {
         Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
+        #[cfg(unix)]
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            use std::os::unix::fs::PermissionsExt;
+            // A retained user directory may be read-only. Its old directory
+            // inode is private after the swap; its linked files are still live.
+            for entry in WalkDir::new(&stage).follow_root_links(false) {
+                let entry = entry?;
+                if entry.file_type().is_dir() {
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    check_mount(entry.path())?;
+                    let permissions = entry.metadata()?.permissions();
+                    let mode = permissions.mode();
+                    if mode & 0o700 != 0o700 {
+                        fs::set_permissions(
+                            entry.path(),
+                            fs::Permissions::from_mode(mode | 0o700),
+                        )?;
+                    }
+                }
+            }
+            fs::remove_dir_all(&stage)?;
+        }
         Err(e) => return Err(e.into()),
     }
     lock.set_len(0)?;
@@ -153,7 +179,7 @@ pub(super) fn snapshot(live: &Path, stage: &Path) -> Result<Snapshot> {
         let to = stage.join(path.strip_prefix(live)?);
         if entry.file_type().is_dir() {
             if path != live {
-                fs::create_dir(&to)?;
+                directories::create(&to, Some(path))?;
             }
         } else {
             fs::hard_link(path, &to)
@@ -162,7 +188,7 @@ pub(super) fn snapshot(live: &Path, stage: &Path) -> Result<Snapshot> {
         stamps.push((path.to_owned(), meta));
     }
     for (path, meta) in stamps.iter().rev().filter(|(_, m)| m.is_dir()) {
-        fs::set_permissions(stage.join(path.strip_prefix(live)?), meta.permissions())?;
+        directories::finish(path, &stage.join(path.strip_prefix(live)?), meta)?;
     }
     Ok(Snapshot(stamps))
 }

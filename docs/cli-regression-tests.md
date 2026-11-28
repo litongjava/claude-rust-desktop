@@ -1182,6 +1182,8 @@ cargo test --locked -p deepseek-code-cli --test taskget_background cli_base64_mo
 3. 保持回合运行，通过管道读到导出头后追加消息。该次导出只含快照内已提交的内容，运行中回合的状态为 `running`。按 owner、字段和索引连接大字段的 Base64 字节，核对长度和 SHA-256 后再解码文本。逐类统计末行之前的记录，并对其原始字节（含每行 LF）计算 SHA-256，与 `end` 核对。截断或校验失败的文件应判作不完整。
 4. 运行 `dcl sessions export <id> --output <file>`，核对成功后目标可读、标准输出为空。已有目标时应失败，错误写入标准错误，原文件保持原样。外部附件保留路径引用，导出内容包含原始用户输入与工具结果。
 
+5. 运行 `cargo test --locked -p deepseek-code-core --test session_db_lifecycle -- memory_preferences_commit recover_every_create_boundary killing_writer_releases_lock`。在创建 intent 提交前中断时，两个文件记忆设置都不能落库；封存前中断不发布会话，封存后中断则在重新打开时恢复一份完整首条消息。用 `durability_and_busy_policy_follow_the_transaction_role` 核对 WAL 的 FULL/NORMAL 边界。
+
 ### 会话创建与消息追加的 SQLite 写者竞争
 
 - `cargo test --locked -p deepseek-code-core --test session_concurrency`：`SessionStore::create`/`append` 在第二个连接持有写锁且超过一次 `busy_timeout` 时，应重试整笔事务而不是直接失败；持锁超过 30 秒预算时返回带静态操作名（`session create`／`session append`）的类型化竞争错误，不得留下部分会话、项目、文件夹、消息、结构化内容或来源行，释放写者后同一连接池仍可正常写入。
