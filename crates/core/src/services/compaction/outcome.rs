@@ -200,7 +200,12 @@ fn task_stop(fields: &Value, args: &Value) -> ToolOutcome {
         // A stop acknowledgement supplies no newer task description.
         return result;
     }
-    task_get(fields, args)
+    // Only the managed-job snapshot form includes process metadata.
+    if fields["task_id"].is_string() {
+        task_get(fields, args)
+    } else {
+        task_record(fields, args)
+    }
 }
 
 fn task_list(fields: &Value, args: &Value) -> ToolOutcome {

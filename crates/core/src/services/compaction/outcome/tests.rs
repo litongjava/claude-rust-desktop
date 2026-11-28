@@ -179,7 +179,8 @@ fn outcome_fields_belong_to_their_producers() {
         assert_eq!(result.exit_code, Some(17));
     }
     for name in ["TaskCreate", "TaskUpdate", "TaskStop", "KillShell"] {
-        assert!(read(name, false, &fields).failed);
+        let result = read(name, false, &fields);
+        assert!(result.failed && result.exit_code.is_none());
         assert!(read(name, false, &json!({"status":"running"})).unfinished());
     }
 }
