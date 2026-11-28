@@ -197,7 +197,7 @@ fn task_stop(fields: &Value, args: &Value) -> ToolOutcome {
             id: id.to_owned(),
         });
         result.pending_without_id = result.pending.is_none();
-        result.task_detail = result.pending.as_ref().map(|_| item_text(fields));
+        // A stop acknowledgement supplies no newer task description.
         return result;
     }
     task_get(fields, args)

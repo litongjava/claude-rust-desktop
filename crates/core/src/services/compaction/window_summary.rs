@@ -109,13 +109,14 @@ impl Summary {
         if let Some(handle) = &outcome.pending {
             if let Some(detail) = &outcome.task_detail {
                 self.tasks.insert(handle.id.clone(), detail.clone());
-            } else {
+            } else if !self.tasks.contains_key(&handle.id) {
                 let kind = match handle.kind {
                     HandleKind::Task => "task",
                     HandleKind::Agent => "agent",
                 };
                 self.launches
-                    .insert(handle.id.clone(), format!("{call} ({kind} {})", handle.id));
+                    .entry(handle.id.clone())
+                    .or_insert_with(|| format!("{call} ({kind} {})", handle.id));
             }
         } else if outcome.pending_without_id {
             self.remaining.push(call.to_owned());

@@ -104,33 +104,36 @@ async fn every_dispatched_tool_has_an_outcome_decision() {
     ));
     let mcp = registry.get_all_tools().await.unwrap();
     let mut names: std::collections::BTreeSet<_> = defs
-        .iter()
-        .map(|def| def.name.as_str())
-        .chain(mcp.iter().map(|def| def.name.as_str()))
-        .chain(crate::tools::external_agents::registered_names())
-        .chain(
-            crate::permissions::patterns::TOOL_ALIASES
-                .iter()
-                .map(|(alias, _)| *alias),
-        )
+        .into_iter()
+        .map(|def| def.name)
+        .chain(mcp.into_iter().map(|def| def.name))
         .collect();
+    names.extend(crate::tools::external_agents::registered_names().map(str::to_owned));
+    names.extend(
+        crate::permissions::patterns::TOOL_ALIASES
+            .iter()
+            .map(|(alias, _)| alias.to_string()),
+    );
     // Dispatch-only legacy names, stored shell/output spellings and the open
     // namespace owned by configured MCP servers are absent from model catalogs.
-    names.extend([
-        "cron",
-        "worktree",
-        "lsp",
-        "PowerShell",
-        "AgentOutput",
-        "BashOutput",
-        "mcp__*",
-    ]);
+    names.extend(
+        [
+            "cron",
+            "worktree",
+            "lsp",
+            "PowerShell",
+            "AgentOutput",
+            "BashOutput",
+            "mcp__*",
+        ]
+        .map(str::to_owned),
+    );
     let mut missing = Vec::new();
     for name in names {
-        let decisions = usize::from(contract(name).is_some())
+        let decisions = usize::from(contract(&name).is_some())
             + FLAG_ONLY
                 .iter()
-                .filter(|(group, reason)| group.contains(&name) && !reason.is_empty())
+                .filter(|(group, reason)| group.contains(&name.as_str()) && !reason.is_empty())
                 .count();
         if decisions != 1 {
             missing.push((name, decisions));
