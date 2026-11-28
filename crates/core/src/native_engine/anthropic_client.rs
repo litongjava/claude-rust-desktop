@@ -102,6 +102,8 @@ pub struct AnthropicResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UsageInfo {
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, Value>,
     pub input_tokens: u32,
     pub output_tokens: u32,
     #[serde(default)]

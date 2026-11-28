@@ -89,6 +89,8 @@ pub struct OpenAIUsage {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CompletionTokensDetails {
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, Value>,
     #[serde(default)]
     pub reasoning_tokens: Option<u32>,
 }
