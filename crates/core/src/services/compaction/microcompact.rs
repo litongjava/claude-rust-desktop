@@ -290,15 +290,17 @@ pub(super) fn pending_notice(status: &str) -> bool {
 
 pub(super) fn notice_status(body: &str) -> Option<&str> {
     let (_, payload) = body.split_once("</task-id>")?;
-    let mut fields = payload.trim().lines().map(str::trim);
-    let mut first = fields.next()?;
+    let mut fields = payload.trim_start();
     // Monitor and shell producers put a typed kind or output-file before status.
-    if (first.starts_with("<kind>") && first.ends_with("</kind>"))
-        || (first.starts_with("<output-file>") && first.ends_with("</output-file>"))
-    {
-        first = fields.next()?;
+    for (open, close) in [("<kind>", "</kind>"), ("<output-file>", "</output-file>")] {
+        if let Some(rest) = fields.strip_prefix(open) {
+            fields = rest.split_once(close)?.1.trim_start();
+        }
     }
-    first.strip_prefix("<status>")?.strip_suffix("</status>")
+    fields
+        .strip_prefix("<status>")?
+        .split_once("</status>")
+        .map(|(status, _)| status)
 }
 
 // Producers put Monitor events and background reports in separate fields.
@@ -336,12 +338,13 @@ fn pure_status_update(body: &str) -> bool {
 }
 
 /// The leading object is the stored result. Post-tool hooks can append prose.
-pub(super) fn result_fields(output: &str) -> Value {
-    serde_json::Deserializer::from_str(output)
-        .into_iter::<Value>()
-        .next()
-        .and_then(Result::ok)
-        .unwrap_or(Value::Null)
+pub(super) fn result_fields(output: &str) -> (Value, &str) {
+    let output = output.strip_prefix("Error: ").unwrap_or(output);
+    let mut values = serde_json::Deserializer::from_str(output).into_iter::<Value>();
+    match values.next() {
+        Some(Ok(value)) => (value, &output[values.byte_offset()..]),
+        _ => (Value::Null, ""),
+    }
 }
 
 pub(super) fn unfinished(status: Option<&str>) -> bool {
@@ -405,7 +408,7 @@ fn clear_archived_result(
     if !retrievable {
         return Ok(());
     }
-    let fields = result_fields(&output);
+    let (fields, _) = result_fields(&output);
     if failed_result(false, &fields) || unfinished(fields["status"].as_str()) {
         return Ok(());
     }

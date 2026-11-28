@@ -637,24 +637,6 @@ impl ContextCompressor {
         Some(inputs.get(inputs.len() - keep).copied().unwrap_or(end))
     }
 
-    pub(super) async fn window_summary(
-        &self,
-        messages: &[serde_json::Value],
-        level: &CompressionLevel,
-    ) -> String {
-        let rows = messages.iter().collect::<Vec<_>>();
-        let turns = self.parse_turns(&rows);
-        let text = self
-            .generate_summary_text(&turns.iter().collect::<Vec<_>>(), None)
-            .await;
-        let heading = match level {
-            CompressionLevel::Critical => "[CRITICAL: Context Compressed]",
-            CompressionLevel::Heavy => "[Compressed Context]",
-            _ => "[Conversation Summary]",
-        };
-        format!("{heading}\n\n{text}")
-    }
-
     /// Generate summary text for a set of turns
     async fn generate_summary_text(
         &self,

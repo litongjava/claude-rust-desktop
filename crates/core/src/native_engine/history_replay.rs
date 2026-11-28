@@ -13,21 +13,22 @@ pub(in crate::native_engine) struct CompactionHistory {
 }
 
 impl CompactionHistory {
-    fn into_rows(
+    fn with_consolidated_rows<T>(
         mut self,
         shard: &crate::db::session_store::SessionDb,
         active: bool,
-    ) -> Result<Vec<Value>> {
+        consume: impl FnOnce(Vec<Value>, &crate::db::session_store::SessionRead<'_>) -> Result<T>,
+    ) -> Result<T> {
         shard.read(|session| {
             crate::services::compaction::microcompact::consolidate(
                 &mut self.rows,
                 session,
                 active,
                 self.protected_input,
-            )
-        })?;
-        self.rows.retain(|row| row["origin"] != "memory_change");
-        Ok(self.rows)
+            )?;
+            self.rows.retain(|row| row["origin"] != "memory_change");
+            consume(self.rows, session)
+        })
     }
 }
 
@@ -788,7 +789,11 @@ impl ToolLoopExecutor {
     ) -> Result<crate::services::compaction::GeneratedSummary> {
         use crate::services::compaction::{checkpoint::Checkpoint, native, STATE_INSTRUCTIONS};
         let system = format!("{system}\n\n{STATE_INSTRUCTIONS}");
-        let canonical = history.into_rows(shard, self.parent_message_id.is_some())?;
+        let canonical = history.with_consolidated_rows(
+            shard,
+            self.parent_message_id.is_some(),
+            |rows, _| Ok(rows),
+        )?;
         let selected = shard.scoped_stores();
         options.compaction_metrics = Some(super::super::compaction_metrics::MetricsStore(
             shard.clone(),
@@ -1192,9 +1197,22 @@ impl ToolLoopExecutor {
                 );
                 if cut.prefix_len > 0 {
                     snapshot.rows.truncate(cut.prefix_len);
-                    let prefix = snapshot.into_rows(&shard, self.parent_message_id.is_some())?;
-                    let text = compressor.window_summary(&prefix, &level).await;
-                    shard.commit_compaction_window(&cut, &text.as_str().into())?;
+                    let summary = snapshot.with_consolidated_rows(
+                        &shard,
+                        self.parent_message_id.is_some(),
+                        |rows, session| {
+                            crate::services::compaction::window_summary::summarize(&rows, session)
+                        },
+                    )?;
+                    let Some((text, state)) = summary else {
+                        self.check_uncompressed_request(
+                            "Required summary evidence exceeds the local compaction budget",
+                            window,
+                        )
+                        .await?;
+                        return Ok(microcompact_changed);
+                    };
+                    shard.commit_local_window(&cut, &text, &state)?;
                     gate.committed();
                     let tail = window.split_off(persisted_len);
                     self.reload_history(&shard)?;

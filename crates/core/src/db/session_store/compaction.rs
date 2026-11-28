@@ -97,6 +97,24 @@ impl SessionRead<'_> {
         )?.query_row([id], crate::db::message_repo::read_tool_call)?)
     }
 
+    pub(crate) fn local_summary_state(
+        &self,
+        id: &str,
+    ) -> Result<Option<compaction::window_summary::Summary>> {
+        let state: Option<String> = self
+            .0
+            .prepare_cached(
+                "SELECT json_extract(meta.value,'$.localSummaryV1') FROM message_metadata meta
+             JOIN messages m ON m.id=meta.message_id WHERE m.id=?1 AND m.is_compact_boundary",
+            )?
+            .query_row([id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        state
+            .map(|json| serde_json::from_str(&json).map_err(Into::into))
+            .transpose()
+    }
+
     pub(crate) fn successful_compaction_result(
         &self,
         id: &str,
@@ -390,6 +408,24 @@ impl SessionDb {
         cut: &CompactionWindow,
         summary: &compaction::GeneratedSummary,
     ) -> Result<String> {
+        self.commit_window(cut, summary, None)
+    }
+
+    pub(crate) fn commit_local_window(
+        &self,
+        cut: &CompactionWindow,
+        text: &str,
+        state: &compaction::window_summary::Summary,
+    ) -> Result<String> {
+        self.commit_window(cut, &text.into(), Some(serde_json::to_string(state)?))
+    }
+
+    fn commit_window(
+        &self,
+        cut: &CompactionWindow,
+        summary: &compaction::GeneratedSummary,
+        local_state: Option<String>,
+    ) -> Result<String> {
         let git = self.compaction_git();
         let _guard = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
@@ -398,7 +434,14 @@ impl SessionDb {
                 compaction::fingerprint(w.0, w.1)?.0 == cut.fingerprint,
                 "Session changed during compaction"
             );
-            w.commit_summary(summary, &memory, git.as_deref(), cut.before.as_deref())
+            let id = w.commit_summary(summary, &memory, git.as_deref(), cut.before.as_deref())?;
+            if let Some(state) = &local_state {
+                ensure!(w.0.execute(
+                    "UPDATE message_metadata SET value=json_set(value,'$.localSummaryV1',json(?2)) WHERE message_id=?1",
+                    params![id, state],
+                )? == 1, "Missing metadata for local summary");
+            }
+            Ok(id)
         })
     }
 
