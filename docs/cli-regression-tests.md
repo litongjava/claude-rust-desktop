@@ -1780,6 +1780,11 @@ For unstamped worker submissions, run `unstamped_worker_adopts_the_authoritative
 - `cargo test --locked -p deepseek-code-core --test compaction_history -- first_iteration_peer_delivery anthropic_compaction_clears`。对照普通请求与压缩输入中通知的数量，核对 peer 引文标记、Anthropic 调用与结果配对、多行命令的单行占位，以及阈值边界。
 - 模拟提供商可验证两条路径收到的指令。验证模型实际生成的摘要时，使用包含失败后重试、尚未验证的修复和同伴报告的会话执行 `/compact`，检查 Completed / Verified / Remaining / Not done 四栏、未完成项与逐字诊断、同伴报告的来源。
 
+### I60 本地压力摘要保留失败证据
+
+- `cargo test --locked -p deepseek-code-core --test compaction_history window_summary::`。在 Chat 与 Anthropic 普通请求前触发本地压缩，读取已提交边界。核对四栏、失败命令和路径、退出码、诊断原文、待处理通知与进行中的待办。第二次压缩后已完成的待办消失，失败证据仍在。手动压缩则保存模拟提供方返回的原文。
+- `cargo test --locked -p deepseek-code-core --lib services::compaction::window_summary`。本地摘要正文上限为 16 KiB（不含持久化的固定边界标签），每个失败调用最多保留 1 KiB 的目标参数、2 KiB 的诊断。预算不足时优先舍弃成功步骤；仅必保内容已超限则保留原窗口，按实际请求容量决定能否继续。
+
 ### I39 提示建议与主会话缓存
 
 - `cargo test --locked -p deepseek-code-core --lib suggestion::` 验证五分钟时限、缓存未命中、各协议追加消息的格式，以及独立文件的替换、接受、历史校验和删除。`prompt::tests::prune_removes_old_files_and_keeps_recent_ones` 同时检查 30 天清理。

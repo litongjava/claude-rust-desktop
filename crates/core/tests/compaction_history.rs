@@ -21,6 +21,9 @@ mod notices;
 #[path = "compaction_history/rendering.rs"]
 mod rendering;
 
+#[path = "compaction_history/window_summary.rs"]
+mod window_summary;
+
 struct Fixture {
     root: tempfile::TempDir,
     paths: RuntimePaths,
