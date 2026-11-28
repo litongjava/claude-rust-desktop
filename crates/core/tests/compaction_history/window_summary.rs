@@ -234,3 +234,133 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
     f.finish().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn leased_history_keeps_unsaved_results_across_local_compaction_cooldown(
+) -> anyhow::Result<()> {
+    use deepseek_code_core::native_engine::tool_loop::EngineEvent;
+    use deepseek_code_core::services::customization::{self, Customization, ToolLoading};
+
+    let mut f = Fixture::new(128_000).await;
+    let mut config = Customization::default();
+    for name in ["TaskCreate", "TaskList"] {
+        config.tool_loading.insert(
+            name.into(),
+            ToolLoading {
+                enabled: true,
+                on_demand: true,
+            },
+        );
+    }
+    customization::save(&f.paths.data_dir, &config, &[])?;
+    f.provider.api_format = serde_json::from_value(json!("anthropic"))?;
+    f.append("user", "Investigate the builds");
+    let msg = f.store.append(&f.id, "assistant", "")?;
+    for n in 0..12 {
+        let detail = format!("error: build {n} {}", "x".repeat(1500));
+        f.store.db.shard_sql(&f.id, |db| {
+            message_repo::insert_tool_call(
+                db,
+                &format!("build-{n}"),
+                &msg,
+                "Bash",
+                Some(r#"{"command":"build"}"#),
+                Some(&detail),
+                true,
+                n,
+            )
+        })??;
+    }
+    f.provider.models[0].context_window = Some((fill_window(&f)? + 23_000) as u32);
+
+    // Make four calls so request five crosses the retry boundary with a live
+    // suffix. None of these steps has an assistant segment to flush.
+    let requests = f.requests.clone();
+    let app = Router::new().fallback(post(move |Json(body): Json<Value>| {
+        let mut requests = requests.lock().unwrap();
+        let step = requests.len();
+        requests.push(body);
+        let frames = if step < 4 {
+            let (name, input) = if step == 0 {
+                ("TaskCreate", json!({"subject":"Release package","description":"Verify package"}))
+            } else {
+                ("TaskList", json!({}))
+            };
+            vec![
+                json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":format!("live-{step}"),"name":name,"input":{}}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":input.to_string()}}),
+            ]
+        } else {
+            vec![json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Finished"}})]
+        };
+        let events = std::iter::once(json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":100}}}))
+            .chain(frames)
+            .chain([json!({"type":"content_block_stop","index":0}),json!({"type":"message_delta","delta":{"stop_reason":if step<4 {"tool_use"} else {"end_turn"}},"usage":{"output_tokens":8}}),json!({"type":"message_stop"})]);
+        let body: String = events.map(|e| format!("data: {e}\n\n")).collect();
+        async move { ([("content-type", "text/event-stream")], body) }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    f.provider.base_url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // This is the Feishu inbound entry point: admitted history and its lease,
+    // no assistant_message_id, and the engine saves the final response.
+    let shard = f.store.db.open_session(&f.id)?;
+    let lease = Arc::new(shard.acquire_execution()?);
+    let (messages, boundary) = shard.read(|r| r.model_history(&f.provider.api_format))?;
+    let request: ChatRequest = serde_json::from_value(
+        json!({"conversation_id":f.id, "messages":messages,
+        "context_boundary":boundary, "assistant_message_id":null, "model":"model","provider_id":"fixture",
+        "workspace_path":f.root.path()}),
+    )?;
+    let mut events = f
+        .engine()
+        .send_message_with_lease(request, true, lease)
+        .await?;
+    let mut deferred = false;
+    while let Some(event) = events.recv().await {
+        match event {
+            EngineEvent::Error(message) => panic!("{message}"),
+            EngineEvent::CompactionNotice(message) => {
+                deferred |= message.contains("Required summary evidence exceeds")
+            }
+            _ => {}
+        }
+    }
+    assert!(deferred);
+    let tasks = deepseek_code_core::tools::tasks::execute_for_session(
+        "TaskList",
+        json!({}),
+        &f.paths.data_dir,
+        &f.id,
+    )?;
+    let tasks = tasks["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["subject"], "Release package");
+    let id = tasks[0]["id"].as_str().unwrap();
+    {
+        let requests = f.requests.lock().unwrap();
+        assert_eq!(requests.len(), 5);
+        for (step, request) in requests.iter().enumerate().skip(1) {
+            let results: Vec<_> = request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|m| m["content"].as_array().into_iter().flatten())
+                .filter(|b| {
+                    b["type"] == "tool_result"
+                        && b["tool_use_id"].as_str().unwrap().starts_with("live-")
+                })
+                .collect();
+            assert_eq!(results.len(), step);
+            for (n, result) in results.iter().enumerate() {
+                assert_eq!(result["tool_use_id"], format!("live-{n}"));
+                assert!(result["content"].to_string().contains(id));
+            }
+        }
+    }
+    server.abort();
+    f.finish().await;
+    Ok(())
+}
