@@ -1786,7 +1786,8 @@ For unstamped worker submissions, run `unstamped_worker_adopts_the_authoritative
 - `cargo test --locked -p deepseek-code-core --lib services::compaction::window_summary`。本地摘要正文上限为 16 KiB（不含持久化的固定边界标签），每个失败调用最多保留 1 KiB 的目标参数、2 KiB 的诊断。预算不足时优先舍弃成功步骤；仅必保内容已超限则保留原窗口，按实际请求容量决定能否继续。
 
 - `leased_history_keeps_unsaved_results_across_local_compaction_cooldown` 使用飞书入口的历史和租约，未创建助手消息段。检查超限延期后仅创建一个任务、之后每次 Anthropic 请求携带此前的工具结果，以及三步冷却后的重试。后台任务的启动与结束按任务 ID 匹配；跨边界同名命令独立保留。
-- 诊断流总计不超过 2 KiB 时逐字保留。超过时，短流用剩的字节供长流使用。Bash、Monitor、Python、PowerShell、TaskGet（含 TaskOutput、AgentOutputTool、BashOutputTool）读取进程结果；TaskCreate、TaskUpdate、TaskStop（含 KillShell）读取任务状态；TaskInput 读取自身的错误标记。其他工具按已存的失败标记判定，MCP 文本和文件内容里的 JSON 状态不得改变结果分类。
+- 诊断流总计不超过 2 KiB 时逐字保留。超过时，短流用剩的字节供长流使用。运行 `--lib compaction` 核对内置工具、历史别名和按角色分派的工具均有结果契约或显式的仅按失败标记规则。MCP 和文件正文里的 JSON 状态不能改变调用的分类。
+- `local_summary_carries_pending_handles_and_confirmed_terminal_evidence` 核对 Agent、Workflow 和 ToolScript 的运行句柄出现在 Remaining 和下一请求中。普通任务确认取消后移除；失去所有者的脚本保留诊断；GitHub 失败保留退出码 4。`provider_summary_preserves_the_complete_archived_running_agent_result` 对比压缩提供方收到的完整 Agent 结果与普通可检索结果占位。
 
 ### I39 提示建议与主会话缓存
 

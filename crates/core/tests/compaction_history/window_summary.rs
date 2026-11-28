@@ -381,3 +381,129 @@ async fn leased_history_keeps_unsaved_results_across_local_compaction_cooldown(
     f.finish().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn local_summary_carries_pending_handles_and_confirmed_terminal_evidence(
+) -> anyhow::Result<()> {
+    use deepseek_code_core::tools::tasks::{execute_for_session, execute_for_session_async};
+
+    let mut f = Fixture::new(128_000).await;
+    f.append("user", "Check the outstanding jobs");
+    let message = f.store.append(&f.id, "assistant", "")?;
+    let mut order = 0;
+    let mut record = |id, name, output: Value, failed| -> anyhow::Result<()> {
+        f.store.db.shard_sql(&f.id, |db| {
+            message_repo::insert_tool_call(
+                db,
+                id,
+                &message,
+                name,
+                Some("{}"),
+                Some(&output.to_string()),
+                failed,
+                order,
+            )
+        })??;
+        order += 1;
+        Ok(())
+    };
+    for (name, key, id) in [
+        ("Agent", "agent_id", "agent-handle-23"),
+        ("Workflow", "task_id", "workflow-handle-24"),
+        ("ToolScript", "task_id", "script-handle-25"),
+    ] {
+        record(id, name, json!({"status":"running",key:id}), false)?;
+    }
+
+    let task = |name, args| execute_for_session(name, args, &f.paths.data_dir, &f.id);
+    let ordinary = task("TaskCreate", json!({"subject":"Retire release task"}))?;
+    record("created", "TaskCreate", ordinary.clone(), false)?;
+    let stopped = task("TaskStop", json!({"task_id":ordinary["id"]}))?;
+    assert_eq!(stopped["record_cancelled"], true);
+    record("stopped", "TaskStop", stopped, false)?;
+
+    let script = task(
+        "TaskCreate",
+        json!({"subject":"Interrupted script","metadata":{"toolscript_job":true}}),
+    )?;
+    let id = script["id"].as_str().unwrap();
+    record(
+        "abandoned",
+        "ToolScript",
+        json!({"status":"running","task_id":id}),
+        false,
+    )?;
+    let dir = f.paths.data_dir.join("tasks/toolscript-jobs").join(id);
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("state.json"), json!({"id":id,"kind":"toolscript","session":f.id,"parent_tool_use_id":"abandoned","status":"running","started_ms":0,"calls_started":1,"calls_succeeded":0}).to_string())?;
+    let recovered =
+        execute_for_session_async("TaskGet", json!({"task_id":id}), &f.paths.data_dir, &f.id)
+            .await?;
+    assert_eq!(recovered["termination"], "owner_lost");
+    let error = recovered["error"].as_str().unwrap().to_owned();
+    record("recovered", "TaskGet", recovered, false)?;
+    record(
+        "github",
+        "GitHub",
+        json!({"exit_code":4,"is_error":true,"stderr":"authentication required"}),
+        true,
+    )?;
+
+    apply_pressure(&mut f).await?;
+    let text = boundary(&f)?;
+    let (completed, sections) = text.split_once("### Remaining\n").unwrap();
+    let (remaining, failed) = sections.split_once("### Not done\n").unwrap();
+    let wire = f.requests.lock().unwrap()[0].to_string();
+    for (name, id) in [
+        ("Agent", "agent-handle-23"),
+        ("Workflow", "workflow-handle-24"),
+        ("ToolScript", "script-handle-25"),
+    ] {
+        assert!(!completed.lines().any(|line| line == format!("- {name}")));
+        assert!(remaining.contains(id) && wire.contains(id));
+    }
+    assert!(!remaining.contains(ordinary["id"].as_str().unwrap()) && !remaining.contains(id));
+    assert!(failed.contains(&error) && wire.contains(&error));
+    assert!(failed.contains("GitHub (exit code 4)") && failed.contains("authentication required"));
+    f.finish().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_summary_preserves_the_complete_archived_running_agent_result(
+) -> anyhow::Result<()> {
+    let f = Fixture::new(128_000).await;
+    f.store.append_prompt(&f.id, "Delegate review", "typed")?;
+    let m = f.store.append(&f.id, "assistant", "")?;
+    let stored = json!({"agent_id":"agent-handle-23","status":"running","description":"Check release ".repeat(100)}).to_string();
+    for (id, name, body) in [
+        ("running-agent", "Agent", stored.clone()),
+        ("ordinary-control", "Example", "text ".repeat(290)),
+    ] {
+        f.store.db.shard_sql(&f.id, |c| {
+            message_repo::insert_tool_call(c, id, &m, name, Some("{}"), Some(&body), false, 0)
+        })??;
+    }
+    for i in 0..14 {
+        f.store
+            .append_prompt(&f.id, &format!("Next {i}"), "typed")?;
+        f.append("assistant", "Answered.");
+    }
+    f.store.append_prompt(&f.id, "Continue", "typed")?;
+    f.compact().await?;
+    {
+        let requests = f.requests.lock().unwrap();
+        let rows = requests[0]["messages"].as_array().unwrap();
+        let output = |id| {
+            rows.iter()
+                .find(|row| row["role"] == "tool" && row["tool_call_id"] == id)
+                .unwrap()["content"]
+                .as_str()
+                .unwrap()
+        };
+        assert_eq!(output("running-agent"), stored);
+        assert!(output("ordinary-control").contains("use ContextSearch"));
+    }
+    f.finish().await;
+    Ok(())
+}
