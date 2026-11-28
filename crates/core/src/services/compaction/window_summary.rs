@@ -122,7 +122,11 @@ impl Summary {
         if let Some(id) = task["id"].as_str().or_else(|| task["task_id"].as_str()) {
             if unfinished(task["status"].as_str()) {
                 self.tasks.insert(id.to_owned(), item_text(task));
-            } else if task["status"].is_string() || task["deleted"] == true {
+            } else if matches!(
+                task["status"].as_str(),
+                Some("completed" | "failed" | "cancelled" | "deleted")
+            ) || task["deleted"] == true
+            {
                 self.tasks.remove(id);
                 self.launches.remove(id);
             }
@@ -297,24 +301,20 @@ pub(crate) fn summarize(
                 Some(status) if pending_notice(status) => {
                     summary.notices.insert(task.to_owned(), content.to_owned());
                 }
-                Some("failed" | "cancelled" | "stopped" | "flooded") => {
+                Some(
+                    status @ ("failed" | "cancelled" | "stopped" | "flooded" | "completed"
+                    | "expired" | "exited"),
+                ) => {
                     terminal_notices.insert(task);
                     summary.tasks.remove(task);
                     summary.notices.remove(task);
-                    summary.failures.push(content.to_owned());
-                }
-                Some("completed" | "expired") => {
-                    terminal_notices.insert(task);
-                    summary.tasks.remove(task);
-                    summary.notices.remove(task);
-                    summary.context.push(content.to_owned());
-                }
-                Some("exited") => {
-                    // Monitor exit notices do not carry a typed exit code.
-                    terminal_notices.insert(task);
-                    summary.tasks.remove(task);
-                    summary.notices.remove(task);
-                    summary.previous.push(content.to_owned());
+                    let section = match status {
+                        "completed" | "expired" => &mut summary.context,
+                        // Monitor exit notices do not carry a typed exit code.
+                        "exited" => &mut summary.previous,
+                        _ => &mut summary.failures,
+                    };
+                    section.push(content.to_owned());
                 }
                 _ => summary.previous.push(content.to_owned()),
             }
