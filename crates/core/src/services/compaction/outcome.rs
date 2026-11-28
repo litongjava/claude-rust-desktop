@@ -36,9 +36,43 @@ pub(super) struct ToolOutcome {
     pub task_detail: Option<String>,
     pub records: Vec<ToolOutcome>,
     pub todos: Option<Vec<String>>,
+    pub diagnostics: Vec<String>,
+}
+
+/// The leading object is the stored result. Post-tool hooks can append prose.
+fn result_fields(output: &str) -> (Value, &str) {
+    let output = output.strip_prefix("Error: ").unwrap_or(output);
+    let mut values = serde_json::Deserializer::from_str(output).into_iter::<Value>();
+    match values.next() {
+        Some(Ok(value)) => (value, &output[values.byte_offset()..]),
+        _ => (Value::Null, ""),
+    }
 }
 
 impl ToolOutcome {
+    pub fn from_stored(name: &str, is_error: bool, raw: Option<&str>, args: &Value) -> Self {
+        let Some(raw) = raw else {
+            return Self {
+                failed: is_error,
+                pending_without_id: !is_error,
+                ..Default::default()
+            };
+        };
+        let (fields, hook) = result_fields(raw);
+        let mut outcome = tool_outcome(name, is_error, &fields, args);
+        if outcome.failed {
+            outcome.diagnostics = ["error", "stderr", "stdout", "content", "message"]
+                .iter()
+                .filter_map(|key| fields[*key].as_str())
+                .chain(fields["error"]["message"].as_str())
+                .chain(Some(hook.trim_start_matches(['\r', '\n'])))
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+        }
+        outcome
+    }
+
     pub fn unfinished(&self) -> bool {
         self.pending.is_some()
             || self.pending_without_id
@@ -257,12 +291,7 @@ fn contract(name: &str) -> Option<Contract> {
     })
 }
 
-pub(super) fn tool_outcome(
-    name: &str,
-    is_error: bool,
-    fields: &Value,
-    args: &Value,
-) -> ToolOutcome {
+fn tool_outcome(name: &str, is_error: bool, fields: &Value, args: &Value) -> ToolOutcome {
     // Failed writes cannot certify the todo snapshot in their input.
     let input = if is_error { &Value::Null } else { args };
     let mut result = contract(name)

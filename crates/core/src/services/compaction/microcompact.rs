@@ -1,4 +1,4 @@
-use super::outcome::{pending_status, tool_outcome};
+use super::outcome::{pending_status, ToolOutcome};
 use crate::db::session_store::settings::Microcompact;
 use serde_json::{json, Value};
 
@@ -338,16 +338,6 @@ fn pure_status_update(body: &str) -> bool {
             .any(|word| lower.contains(word))
 }
 
-/// The leading object is the stored result. Post-tool hooks can append prose.
-pub(super) fn result_fields(output: &str) -> (Value, &str) {
-    let output = output.strip_prefix("Error: ").unwrap_or(output);
-    let mut values = serde_json::Deserializer::from_str(output).into_iter::<Value>();
-    match values.next() {
-        Some(Ok(value)) => (value, &output[values.byte_offset()..]),
-        _ => (Value::Null, ""),
-    }
-}
-
 pub(super) fn tool_target(args: &Value) -> Option<&str> {
     ["command", "file_path", "path", "pattern", "url"]
         .iter()
@@ -394,9 +384,8 @@ fn clear_archived_result(
     if !retrievable {
         return Ok(());
     }
-    let (fields, _) = result_fields(&output);
     let args: Value = serde_json::from_str(input.as_deref().unwrap_or("{}")).unwrap_or_default();
-    let outcome = tool_outcome(&name, false, &fields, &args);
+    let outcome = ToolOutcome::from_stored(&name, false, Some(&output), &args);
     if outcome.failed || outcome.unfinished() {
         return Ok(());
     }

@@ -1,8 +1,6 @@
 //! Deterministic summary of a physically selected, consolidated session prefix.
-use super::microcompact::{
-    notice_status, notification, pending_notice, result_fields, tool_target,
-};
-use super::outcome::{tool_outcome, HandleKind, ToolOutcome};
+use super::microcompact::{notice_status, notification, pending_notice, tool_target};
+use super::outcome::{HandleKind, ToolOutcome};
 use crate::db::{message_repo::ToolCallRow, session_store::SessionRead};
 use anyhow::Result;
 use serde_json::Value;
@@ -53,18 +51,15 @@ fn diagnostic(text: &str, budget: usize) -> String {
     lines
 }
 
-fn failure(call: &str, code: Option<i64>, raw: &str, fields: &Value, hook: &str) -> String {
+fn failure(call: &str, raw: &str, outcome: &ToolOutcome) -> String {
     let mut text = call.to_owned();
-    if let Some(code) = code {
+    if let Some(code) = outcome.exit_code {
         text.push_str(&format!(" (exit code {code})"));
     }
-    let streams: Vec<_> = ["error", "stderr", "stdout", "content", "message"]
-        .iter()
-        .filter_map(|key| fields[*key].as_str())
-        .chain(fields["error"]["message"].as_str())
-        .chain(Some(hook.trim_start_matches(['\r', '\n'])))
-        .filter(|s| !s.is_empty())
-        .collect();
+    let streams = &outcome.diagnostics;
+    if streams.is_empty() && raw.is_empty() {
+        return text;
+    }
     text.push('\n');
     if streams.is_empty() {
         text.push_str(&diagnostic(raw, DIAGNOSTIC_BYTES));
@@ -136,25 +131,19 @@ impl Summary {
     fn tool(&mut self, row: ToolCallRow) {
         let args: Value =
             serde_json::from_str(row.input.as_deref().unwrap_or("")).unwrap_or(Value::Null);
-        let call = match tool_target(&args).or_else(|| args["notebook_path"].as_str()) {
+        let mut call = match tool_target(&args).or_else(|| args["notebook_path"].as_str()) {
             Some(target) => format!("{} {}", row.name, excerpt(target, TARGET_BYTES)),
             None => row.name.clone(),
         };
-        let Some(raw) = row.output else {
-            let lines = if row.is_error {
-                &mut self.failures
-            } else {
-                &mut self.remaining
-            };
-            lines.push(format!("{call} (no result recorded)"));
-            return;
-        };
-        let (fields, hook) = result_fields(&raw);
-        let outcome = tool_outcome(&row.name, row.is_error, &fields, &args);
+        let raw = row.output.as_deref();
+        if raw.is_none() {
+            call.push_str(" (no result recorded)");
+        }
+        let outcome = ToolOutcome::from_stored(&row.name, row.is_error, raw, &args);
         self.record_work(&call, &outcome);
         if outcome.failed {
             self.failures
-                .push(failure(&call, outcome.exit_code, &raw, &fields, hook));
+                .push(failure(&call, raw.unwrap_or_default(), &outcome));
             return;
         }
         if outcome.pending.is_some() || outcome.pending_without_id {
@@ -328,10 +317,12 @@ mod tests {
             );
             let detail = failure(
                 "Bash build --release",
-                Some(17),
                 &raw,
-                &serde_json::json!({"exit_code":17}),
-                "",
+                &ToolOutcome {
+                    failed: true,
+                    exit_code: Some(17),
+                    ..Default::default()
+                },
             );
             assert!(detail.len() <= DIAGNOSTIC_BYTES + 40);
             summary.failures.push(detail);
@@ -360,12 +351,25 @@ mod tests {
         for (stderr, stdout) in [(short, long.as_str()), (long.as_str(), short)] {
             let fields = serde_json::json!({ "stderr": stderr, "stdout": stdout });
             assert_eq!(
-                failure("Bash", None, "", &fields, ""),
+                failure(
+                    "Bash",
+                    "",
+                    &ToolOutcome::from_stored(
+                        "Bash",
+                        true,
+                        Some(&fields.to_string()),
+                        &Value::Null
+                    )
+                ),
                 format!("Bash\n{stderr}\n{stdout}\n")
             );
         }
         let fields = serde_json::json!({ "stderr": long.repeat(2), "stdout": short });
-        let detail = failure("Bash", None, "", &fields, "");
+        let detail = failure(
+            "Bash",
+            "",
+            &ToolOutcome::from_stored("Bash", true, Some(&fields.to_string()), &Value::Null),
+        );
         assert!(detail.ends_with("summary\n"));
         assert!((DIAGNOSTIC_BYTES..=DIAGNOSTIC_BYTES + 7).contains(&detail.len()));
     }
