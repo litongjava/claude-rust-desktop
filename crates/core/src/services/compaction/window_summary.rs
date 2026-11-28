@@ -1,7 +1,7 @@
 //! Deterministic summary of a physically selected, consolidated session prefix.
 use super::microcompact::{
-    failed_result, notice_status, notification, pending_notice, result_fields, tool_target,
-    unfinished,
+    notice_status, notification, pending_notice, result_fields, tool_outcome, tool_target,
+    unfinished, ToolOutcome,
 };
 use crate::db::{message_repo::ToolCallRow, session_store::SessionRead};
 use anyhow::Result;
@@ -53,9 +53,9 @@ fn diagnostic(text: &str, budget: usize) -> String {
     lines
 }
 
-fn failure(call: &str, raw: &str, fields: &Value, hook: &str) -> String {
+fn failure(call: &str, code: Option<i64>, raw: &str, fields: &Value, hook: &str) -> String {
     let mut text = call.to_owned();
-    if let Some(code) = fields["exit_code"].as_i64() {
+    if let Some(code) = code {
         text.push_str(&format!(" (exit code {code})"));
     }
     let streams: Vec<_> = ["error", "stderr", "stdout", "content", "message"]
@@ -150,8 +150,10 @@ impl Summary {
         if matches!(name, "TaskGet" | "TaskCreate" | "TaskUpdate" | "TaskStop") && !row.is_error {
             self.task(&fields);
         }
-        if failed_result(row.is_error, &fields) {
-            self.failures.push(failure(&call, &raw, &fields, hook));
+        let outcome = tool_outcome(name, row.is_error, &fields);
+        if let ToolOutcome::Failed(code) = outcome {
+            self.failures
+                .push(failure(&call, code, &raw, &fields, hook));
             return;
         }
         match name {
@@ -174,7 +176,7 @@ impl Summary {
                     }
                 }
             }
-            _ if !crate::tools::tasks::is_task(name) && unfinished(fields["status"].as_str()) => {
+            _ if !crate::tools::tasks::is_task(name) && outcome == ToolOutcome::Unfinished => {
                 if let Some(id) = fields["task_id"].as_str().or_else(|| fields["id"].as_str()) {
                     self.launches
                         .insert(id.to_owned(), format!("{call} (task {id})"));
@@ -295,17 +297,24 @@ pub(crate) fn summarize(
                 Some(status) if pending_notice(status) => {
                     summary.notices.insert(task.to_owned(), content.to_owned());
                 }
-                Some("failed" | "cancelled") => {
+                Some("failed" | "cancelled" | "stopped" | "flooded") => {
                     terminal_notices.insert(task);
                     summary.tasks.remove(task);
                     summary.notices.remove(task);
                     summary.failures.push(content.to_owned());
                 }
-                Some("completed") => {
+                Some("completed" | "expired") => {
                     terminal_notices.insert(task);
                     summary.tasks.remove(task);
                     summary.notices.remove(task);
                     summary.context.push(content.to_owned());
+                }
+                Some("exited") => {
+                    // Monitor exit notices do not carry a typed exit code.
+                    terminal_notices.insert(task);
+                    summary.tasks.remove(task);
+                    summary.notices.remove(task);
+                    summary.previous.push(content.to_owned());
                 }
                 _ => summary.previous.push(content.to_owned()),
             }
@@ -348,6 +357,7 @@ mod tests {
             );
             let detail = failure(
                 "Bash build --release",
+                Some(17),
                 &raw,
                 &serde_json::json!({"exit_code":17}),
                 "",
@@ -379,12 +389,12 @@ mod tests {
         for (stderr, stdout) in [(short, long.as_str()), (long.as_str(), short)] {
             let fields = serde_json::json!({ "stderr": stderr, "stdout": stdout });
             assert_eq!(
-                failure("Bash", "", &fields, ""),
+                failure("Bash", None, "", &fields, ""),
                 format!("Bash\n{stderr}\n{stdout}\n")
             );
         }
         let fields = serde_json::json!({ "stderr": long.repeat(2), "stdout": short });
-        let detail = failure("Bash", "", &fields, "");
+        let detail = failure("Bash", None, "", &fields, "");
         assert!(detail.ends_with("summary\n"));
         assert!((DIAGNOSTIC_BYTES..=DIAGNOSTIC_BYTES + 7).contains(&detail.len()));
     }

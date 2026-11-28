@@ -351,14 +351,44 @@ pub(super) fn unfinished(status: Option<&str>) -> bool {
     matches!(status, Some("running" | "pending" | "in_progress"))
 }
 
-pub(super) fn failed_result(is_error: bool, fields: &Value) -> bool {
-    is_error
-        || fields["exit_code"].as_i64().is_some_and(|code| code != 0)
-        || !fields["signal"].is_null()
-        || fields["timed_out"] == true
-        || fields["is_error"] == true
-        || fields["success"] == false
-        || matches!(fields["status"].as_str(), Some("failed" | "cancelled"))
+#[derive(Debug, PartialEq)]
+pub(super) enum ToolOutcome {
+    Failed(Option<i64>),
+    Unfinished,
+    Completed,
+}
+
+// Only these producers return a top-level process outcome or task state.
+// Other tools can return arbitrary user data, including JSON with these keys.
+pub(super) fn tool_outcome(name: &str, is_error: bool, fields: &Value) -> ToolOutcome {
+    let name = crate::permissions::patterns::canonical_tool_name(name);
+    let process = matches!(name, "Bash" | "Python" | "PowerShell" | "TaskGet");
+    let task = matches!(name, "TaskCreate" | "TaskUpdate" | "TaskStop");
+    let code = if process {
+        fields["exit_code"].as_i64()
+    } else {
+        None
+    };
+    let status = if process || task {
+        fields["status"].as_str()
+    } else {
+        None
+    };
+    if is_error
+        || code.is_some_and(|code| code != 0)
+        || (process
+            && (!fields["signal"].is_null()
+                || fields["timed_out"] == true
+                || fields["success"] == false))
+        || ((process || name == "TaskInput") && fields["is_error"] == true)
+        || matches!(status, Some("failed" | "cancelled"))
+    {
+        ToolOutcome::Failed(code)
+    } else if unfinished(status) {
+        ToolOutcome::Unfinished
+    } else {
+        ToolOutcome::Completed
+    }
 }
 
 pub(super) fn tool_target(args: &Value) -> Option<&str> {
@@ -386,7 +416,6 @@ fn clear_archived_result(
     // ContextSearch skips oversized structured sources and binary-only
     // results. Preserve their existing recovery information in the row.
     if output.len() <= MICROCOMPACT_MIN_CHARS
-        || output.starts_with("Error: ")
         || (crate::db::context_search_repo::projection_name(&name).is_some()
             && output.len() > crate::db::context_search_repo::MAX_CHUNK_BYTES)
     {
@@ -409,7 +438,7 @@ fn clear_archived_result(
         return Ok(());
     }
     let (fields, _) = result_fields(&output);
-    if failed_result(false, &fields) || unfinished(fields["status"].as_str()) {
+    if tool_outcome(&name, false, &fields) != ToolOutcome::Completed {
         return Ok(());
     }
     let args: Value = serde_json::from_str(input.as_deref().unwrap_or("{}")).unwrap_or_default();
@@ -423,6 +452,44 @@ fn clear_archived_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outcome_fields_belong_to_their_producers() {
+        let fields = json!({"status":"failed", "exit_code":17, "success":false, "is_error":true});
+        for name in ["Read", "TodoRead", "TaskList", "mcp__tracker__get_issue"] {
+            assert_eq!(tool_outcome(name, false, &fields), ToolOutcome::Completed);
+            assert_eq!(tool_outcome(name, true, &fields), ToolOutcome::Failed(None));
+            assert_eq!(
+                tool_outcome(name, false, &json!({"status":"running"})),
+                ToolOutcome::Completed
+            );
+        }
+        for name in [
+            "Bash",
+            "PowerShell",
+            "Python",
+            "Monitor",
+            "TaskGet",
+            "TaskOutput",
+            "AgentOutputTool",
+            "BashOutputTool",
+        ] {
+            assert_eq!(
+                tool_outcome(name, false, &fields),
+                ToolOutcome::Failed(Some(17))
+            );
+        }
+        for name in ["TaskCreate", "TaskUpdate", "TaskStop", "KillShell"] {
+            assert_eq!(
+                tool_outcome(name, false, &fields),
+                ToolOutcome::Failed(None)
+            );
+            assert_eq!(
+                tool_outcome(name, false, &json!({"status":"running"})),
+                ToolOutcome::Unfinished
+            );
+        }
+    }
 
     #[test]
     fn only_pure_status_notifications_can_be_discarded() {

@@ -1785,6 +1785,9 @@ For unstamped worker submissions, run `unstamped_worker_adopts_the_authoritative
 - `cargo test --locked -p deepseek-code-core --test compaction_history window_summary::`。在 Chat 与 Anthropic 普通请求前触发本地压缩，读取已提交边界。核对四栏、失败命令和路径、退出码、诊断原文、待处理通知与进行中的待办。第二次压缩后已完成的待办消失，失败证据仍在。手动压缩则保存模拟提供方返回的原文。
 - `cargo test --locked -p deepseek-code-core --lib services::compaction::window_summary`。本地摘要正文上限为 16 KiB（不含持久化的固定边界标签），每个失败调用最多保留 1 KiB 的目标参数、2 KiB 的诊断。预算不足时优先舍弃成功步骤；仅必保内容已超限则保留原窗口，按实际请求容量决定能否继续。
 
+- `leased_history_keeps_unsaved_results_across_local_compaction_cooldown` 使用飞书入口的历史和租约，未创建助手消息段。检查超限延期后仅创建一个任务、之后每次 Anthropic 请求携带此前的工具结果，以及三步冷却后的重试。后台任务的启动与结束按任务 ID 匹配；跨边界同名命令独立保留。
+- 诊断流总计不超过 2 KiB 时逐字保留。超过时，短流用剩的字节供长流使用。Bash、Monitor、Python、PowerShell、TaskGet（含 TaskOutput、AgentOutputTool、BashOutputTool）读取进程结果；TaskCreate、TaskUpdate、TaskStop（含 KillShell）读取任务状态；TaskInput 读取自身的错误标记。其他工具按已存的失败标记判定，MCP 文本和文件内容里的 JSON 状态不得改变结果分类。
+
 ### I39 提示建议与主会话缓存
 
 - `cargo test --locked -p deepseek-code-core --lib suggestion::` 验证五分钟时限、缓存未命中、各协议追加消息的格式，以及独立文件的替换、接受、历史校验和删除。`prompt::tests::prune_removes_old_files_and_keeps_recent_ones` 同时检查 30 天清理。

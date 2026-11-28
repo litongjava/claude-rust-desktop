@@ -1178,7 +1178,20 @@ async fn compaction_consolidates_only_archived_rows_and_search_recovers_the_orig
         "{}\nPostToolUseFailure context: inspect dependency",
         json!({"exit_code":42,"stderr":format!("missing dependency {}", "trace ".repeat(200))})
     );
-    tool(&first, "hook-failure", Some(&hook_failure), false, 3)?;
+    store.db.shard_sql(id, |db| {
+        insert_tool_call(
+            db,
+            "hook-failure",
+            &first,
+            "Bash",
+            Some(r#"{"command":"build"}"#),
+            Some(&hook_failure),
+            false,
+            3,
+        )
+    })??;
+    let status_data = json!({"status":"failed","message":"archived data ".repeat(100)}).to_string();
+    tool(&first, "status-data", Some(&status_data), false, 4)?;
     for i in 0..9 {
         store.append_prompt(id, &format!("Turn {i}"), "typed")?;
         let replied = store.append(id, "assistant", "Read the previous result.")?;
@@ -1279,6 +1292,7 @@ async fn compaction_consolidates_only_archived_rows_and_search_recovers_the_orig
         }
         assert_eq!(output("failed"), failed);
         assert_eq!(output("hook-failure"), hook_failure);
+        assert!(output("status-data").contains("use ContextSearch"));
         assert_eq!(output("interrupted"), UNFINISHED_TOOL_RESULT);
         assert_eq!(output("recent"), recent);
         assert_eq!(output("current"), old);
