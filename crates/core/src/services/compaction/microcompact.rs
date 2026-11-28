@@ -255,7 +255,7 @@ pub(crate) fn consolidate(
     Ok(())
 }
 
-fn notification(row: &Value) -> Option<(&str, &str)> {
+pub(super) fn notification(row: &Value) -> Option<(&str, &str)> {
     if row["role"] != "user" || row["origin"] != "task_notification" {
         return None;
     }
@@ -284,6 +284,23 @@ fn notification(row: &Value) -> Option<(&str, &str)> {
         .then_some((id, body))
 }
 
+pub(super) fn pending_notice(status: &str) -> bool {
+    unfinished(Some(status)) || matches!(status, "queued" | "started")
+}
+
+pub(super) fn notice_status(body: &str) -> Option<&str> {
+    let (_, payload) = body.split_once("</task-id>")?;
+    let mut fields = payload.trim().lines().map(str::trim);
+    let mut first = fields.next()?;
+    // Monitor and shell producers put a typed kind or output-file before status.
+    if (first.starts_with("<kind>") && first.ends_with("</kind>"))
+        || (first.starts_with("<output-file>") && first.ends_with("</output-file>"))
+    {
+        first = fields.next()?;
+    }
+    first.strip_prefix("<status>")?.strip_suffix("</status>")
+}
+
 // Producers put Monitor events and background reports in separate fields.
 // Discard only the simple status/summary form. Preserve additional fields,
 // multiline details and summaries carrying diagnostics or outstanding work.
@@ -296,10 +313,7 @@ fn pure_status_update(body: &str) -> bool {
         .peek()
         .and_then(|line| line.strip_prefix("<status>")?.strip_suffix("</status>"))
     {
-        if !matches!(
-            status,
-            "completed" | "running" | "in_progress" | "pending" | "queued" | "started"
-        ) {
+        if status != "completed" && !pending_notice(status) {
             return false;
         }
         fields.next();
@@ -319,6 +333,35 @@ fn pure_status_update(body: &str) -> bool {
         && !["remaining", "not done", "error", "failed", "exit code"]
             .iter()
             .any(|word| lower.contains(word))
+}
+
+/// The leading object is the stored result. Post-tool hooks can append prose.
+pub(super) fn result_fields(output: &str) -> Value {
+    serde_json::Deserializer::from_str(output)
+        .into_iter::<Value>()
+        .next()
+        .and_then(Result::ok)
+        .unwrap_or(Value::Null)
+}
+
+pub(super) fn unfinished(status: Option<&str>) -> bool {
+    matches!(status, Some("running" | "pending" | "in_progress"))
+}
+
+pub(super) fn failed_result(is_error: bool, fields: &Value) -> bool {
+    is_error
+        || fields["exit_code"].as_i64().is_some_and(|code| code != 0)
+        || !fields["signal"].is_null()
+        || fields["timed_out"] == true
+        || fields["is_error"] == true
+        || fields["success"] == false
+        || matches!(fields["status"].as_str(), Some("failed" | "cancelled"))
+}
+
+pub(super) fn tool_target(args: &Value) -> Option<&str> {
+    ["command", "file_path", "path", "pattern", "url"]
+        .iter()
+        .find_map(|key| args[*key].as_str())
 }
 
 fn clear_archived_result(
@@ -362,29 +405,12 @@ fn clear_archived_result(
     if !retrievable {
         return Ok(());
     }
-    // A post-tool hook may append text after the JSON result.
-    if let Some(Ok(value)) = serde_json::Deserializer::from_str(&output)
-        .into_iter::<Value>()
-        .next()
-    {
-        if value["exit_code"].as_i64().is_some_and(|code| code != 0)
-            || !value["signal"].is_null()
-            || value["timed_out"] == true
-            || value["is_error"] == true
-            || value["success"] == false
-            || matches!(
-                value["status"].as_str(),
-                Some("failed" | "cancelled" | "running" | "pending" | "in_progress")
-            )
-        {
-            return Ok(());
-        }
+    let fields = result_fields(&output);
+    if failed_result(false, &fields) || unfinished(fields["status"].as_str()) {
+        return Ok(());
     }
     let args: Value = serde_json::from_str(input.as_deref().unwrap_or("{}")).unwrap_or_default();
-    let target = ["command", "file_path", "path", "pattern", "url"]
-        .iter()
-        .find_map(|key| args[*key].as_str())
-        .unwrap_or(id);
+    let target = tool_target(&args).unwrap_or(id);
     // Quoting keeps even a multiline shell command on a single line.
     result["content"] = format!("{CLEARED_TOOL_RESULT} {name} {} ({} lines, {} bytes); use ContextSearch to retrieve if needed",
             json!(target), output.lines().count(), output.len()).into();

@@ -86,6 +86,17 @@ impl SessionRead<'_> {
             AND NOT is_compact_boundary AND NOT EXISTS (SELECT 1 FROM delivery_receipts WHERE delivery_id=?1)")?.exists([id])?)
     }
 
+    /// Read the physical call selected by a consolidated result row. The wire
+    /// projection can omit its error flag, arguments and original diagnostic.
+    pub(crate) fn compaction_result(
+        &self,
+        id: &str,
+    ) -> Result<crate::db::message_repo::ToolCallRow> {
+        Ok(self.0.prepare_cached(
+            "SELECT id,message_id,name,input,output,is_error,sort_order FROM tool_calls WHERE id=?1",
+        )?.query_row([id], crate::db::message_repo::read_tool_call)?)
+    }
+
     pub(crate) fn successful_compaction_result(
         &self,
         id: &str,

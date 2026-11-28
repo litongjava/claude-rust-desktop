@@ -430,21 +430,23 @@ pub(crate) fn hash_history_entry(
     Ok(())
 }
 
+pub(super) fn read_tool_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<ToolCallRow> {
+    Ok(ToolCallRow {
+        id: row.get(0)?,
+        message_id: row.get(1)?,
+        name: row.get(2)?,
+        input: row.get(3)?,
+        output: row.get(4)?,
+        is_error: row.get::<_, i64>(5)? != 0,
+        sort_order: row.get(6)?,
+    })
+}
+
 pub fn get_tool_calls_for_message(conn: &Connection, message_id: &str) -> Result<Vec<ToolCallRow>> {
     let mut stmt = conn.prepare_cached(
         "SELECT id, message_id, name, input, output, is_error, sort_order FROM tool_calls WHERE message_id = ?1 ORDER BY sort_order ASC, rowid ASC"
     )?;
-    let rows = stmt.query_map(params![message_id], |row| {
-        Ok(ToolCallRow {
-            id: row.get(0)?,
-            message_id: row.get(1)?,
-            name: row.get(2)?,
-            input: row.get(3)?,
-            output: row.get(4)?,
-            is_error: row.get::<_, i64>(5)? != 0,
-            sort_order: row.get(6)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![message_id], read_tool_call)?;
     let mut result = Vec::new();
     for row in rows {
         result.push(row?);
