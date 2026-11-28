@@ -4273,21 +4273,8 @@ impl ToolLoopExecutor {
     }
 
     fn record_request_usage(&mut self, snapshot: &Value) {
-        let input = snapshot["inputTokens"].as_u64();
-        let cache_read = snapshot["cacheReadTokens"].as_u64().unwrap_or(0);
-        let cache_write = snapshot["cacheWriteTokens"].as_u64().unwrap_or(0);
-        // Anthropic `input_tokens` excludes cached input; OpenAI `prompt_tokens` includes it.
-        let reported = input.map(|tokens| {
-            if self.provider.provider.api_format == ApiFormat::Anthropic
-                && snapshot["usage"].get("input_tokens").is_some()
-            {
-                tokens
-                    .saturating_add(cache_read)
-                    .saturating_add(cache_write)
-            } else {
-                tokens
-            }
-        });
+        let reported =
+            crate::request_usage::RequestTokens::from_snapshot(snapshot).input_including_cache();
         if let Some(cu) = snapshot.get("contextUsage").filter(|v| v.is_object()) {
             let overhead = cu["instructions"]["estimated_tokens"]
                 .as_u64()
@@ -6391,16 +6378,6 @@ impl ToolLoopExecutor {
                         "message_start" => {
                             if let Some(message) = event.get("message") {
                                 if let Some(usage) = message.get("usage") {
-                                    if let Some(input_tokens) =
-                                        usage.get("input_tokens").and_then(|v| v.as_f64())
-                                    {
-                                        crate::metrics::TOKENS_CONSUMED.inc_by(input_tokens);
-                                    }
-                                    if let Some(output_tokens) =
-                                        usage.get("output_tokens").and_then(|v| v.as_f64())
-                                    {
-                                        crate::metrics::TOKENS_CONSUMED.inc_by(output_tokens);
-                                    }
                                     let _ =
                                         self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
                                 }
@@ -6589,11 +6566,6 @@ impl ToolLoopExecutor {
                                     .await;
                             }
                             if let Some(usage) = event.get("usage") {
-                                if let Some(output_tokens) =
-                                    usage.get("output_tokens").and_then(|v| v.as_f64())
-                                {
-                                    crate::metrics::TOKENS_CONSUMED.inc_by(output_tokens);
-                                }
                                 let _ = self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
                             }
                         }
@@ -7426,16 +7398,6 @@ impl ToolLoopExecutor {
                                 .event_tx
                                 .send(EngineEvent::RequestSnapshot(request_trace.started()))
                                 .await;
-                            if let Some(tokens) =
-                                usage.get("prompt_tokens").and_then(|v| v.as_f64())
-                            {
-                                crate::metrics::TOKENS_CONSUMED.inc_by(tokens);
-                            }
-                            if let Some(tokens) =
-                                usage.get("completion_tokens").and_then(|v| v.as_f64())
-                            {
-                                crate::metrics::TOKENS_CONSUMED.inc_by(tokens);
-                            }
                             let _ = self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
                         }
                         let choices = match event.get("choices").and_then(|c| c.as_array()) {

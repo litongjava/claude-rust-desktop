@@ -192,9 +192,8 @@ impl ChildState {
     }
 
     fn usage(&mut self, usage: &Value) {
-        if let Some(tokens) = usage["output_tokens"]
-            .as_u64()
-            .or_else(|| usage["completion_tokens"].as_u64())
+        if let Some(tokens) = crate::request_usage::RequestTokens::reported("", usage)
+            .output
             .filter(|tokens| *tokens > 0)
         {
             self.value["output_tokens"] = json!(self.request_base.saturating_add(tokens));

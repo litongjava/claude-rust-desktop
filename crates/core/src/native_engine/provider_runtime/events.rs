@@ -186,15 +186,7 @@ impl State {
                 if !self.arguments.is_empty() {
                     bail!("Anthropic stream ended with incomplete tool arguments");
                 }
-                let input = self.usage["input_tokens"].as_u64().unwrap_or_default();
-                let read = self.usage["cache_read_input_tokens"]
-                    .as_u64()
-                    .unwrap_or_default();
-                let write = self.usage["cache_creation_input_tokens"]
-                    .as_u64()
-                    .unwrap_or_default();
-                let output = self.usage["output_tokens"].as_u64().unwrap_or_default();
-                self.usage = json!({"prompt_tokens":input+read+write,"completion_tokens":output,"total_tokens":input+read+write+output,"prompt_tokens_details":{"cached_tokens":read},"cache_creation_input_tokens":write});
+                self.usage = crate::request_usage::RequestTokens::chat_event(api, &self.usage);
                 self.finished = true;
                 out.push(self.end(api, json!(self.blocks.values().collect::<Vec<_>>())));
             }
@@ -267,7 +259,7 @@ impl State {
                 self.id = response["id"].clone();
                 self.model = response["model"].clone();
                 let u = &response["usage"];
-                self.usage = json!({"prompt_tokens":u["input_tokens"].as_u64().unwrap_or_default(),"completion_tokens":u["output_tokens"].as_u64().unwrap_or_default(),"total_tokens":u["total_tokens"].as_u64().unwrap_or_default(),"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"]});
+                self.usage = crate::request_usage::RequestTokens::chat_event("openai-responses", u);
                 if event["type"] == "response.incomplete" {
                     self.finish = Some(
                         if response["incomplete_details"]["reason"] == "max_output_tokens" {
@@ -335,7 +327,12 @@ impl State {
             }
         }
         if let Some(u) = event.get("usageMetadata") {
-            self.usage = json!({"prompt_tokens":u["promptTokenCount"].as_u64().unwrap_or_default(),"completion_tokens":u["candidatesTokenCount"].as_u64().unwrap_or_default()+u["thoughtsTokenCount"].as_u64().unwrap_or_default(),"total_tokens":u["totalTokenCount"].as_u64().unwrap_or_default(),"prompt_tokens_details":{"cached_tokens":u["cachedContentTokenCount"].as_u64().unwrap_or_default()},"completion_tokens_details":{"reasoning_tokens":u["thoughtsTokenCount"].as_u64().unwrap_or_default()}});
+            self.usage = crate::request_usage::RequestTokens::chat_event("google-generative-ai", u);
+            self.usage["completion_tokens_details"] =
+                json!({"reasoning_tokens": u["thoughtsTokenCount"]});
+            if let Some(total) = u.get("totalTokenCount") {
+                self.usage["total_tokens"] = total.clone();
+            }
         }
         if self.finished {
             self.id = event["responseId"].clone();
@@ -429,16 +426,10 @@ impl State {
             }
             "metadata" => {
                 let usage = &payload["usage"];
-                let read = usage["cacheReadInputTokens"].as_u64().unwrap_or_default();
-                let write = usage["cacheWriteInputTokens"].as_u64().unwrap_or_default();
-                let input = usage["inputTokens"]
-                    .as_u64()
-                    .map(|n| n.saturating_add(read).saturating_add(write));
-                let output = usage["outputTokens"].as_u64();
-                let total = usage["totalTokens"]
-                    .as_u64()
-                    .or_else(|| input.zip(output).map(|(i, o)| i.saturating_add(o)));
-                self.usage = json!({"prompt_tokens":input,"completion_tokens":output,"total_tokens":total,"prompt_tokens_details":{"cached_tokens":read},"cache_creation_input_tokens":write});
+                self.usage = crate::request_usage::RequestTokens::chat_event(
+                    "bedrock-converse-stream",
+                    usage,
+                );
             }
             kind if kind.ends_with("Exception") => {
                 bail!("Bedrock stream exception {kind}: {}", payload["message"])

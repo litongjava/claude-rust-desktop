@@ -75,6 +75,18 @@ pub struct ClassifierUsage {
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
 }
+impl ClassifierUsage {
+    fn reported(api: &str, raw: &Value) -> Self {
+        let tokens = crate::request_usage::RequestTokens::reported(api, raw);
+        Self {
+            input_tokens: tokens.input_uncached.unwrap_or(0),
+            output_tokens: tokens.output.unwrap_or(0),
+            cache_read_tokens: tokens.cache_read.unwrap_or(0),
+            cache_write_tokens: tokens.cache_write.unwrap_or(0),
+        }
+    }
+}
+
 pub struct Classification {
     pub verdict: Result<Verdict, Failure>,
     pub usage: Option<ClassifierUsage>,
@@ -476,11 +488,9 @@ impl AutoClassifier {
                         256,
                     )
                     .await?;
-                let usage = response.usage.map(|u| ClassifierUsage {
-                    input_tokens: u.prompt_tokens as u64,
-                    output_tokens: u.completion_tokens as u64,
-                    ..Default::default()
-                });
+                let usage = response
+                    .usage
+                    .map(|u| ClassifierUsage::reported("openai", &json!(u)));
                 if response.choices.len() != 1 {
                     return Ok((Err(Failure::InvalidResponse), usage));
                 }
@@ -516,12 +526,9 @@ impl AutoClassifier {
                         256,
                     )
                     .await?;
-                let usage = response.usage.map(|u| ClassifierUsage {
-                    input_tokens: u.input_tokens as u64,
-                    output_tokens: u.output_tokens as u64,
-                    cache_read_tokens: u.cache_read_input_tokens.unwrap_or(0) as u64,
-                    cache_write_tokens: u.cache_creation_input_tokens.unwrap_or(0) as u64,
-                });
+                let usage = response
+                    .usage
+                    .map(|u| ClassifierUsage::reported("anthropic", &json!(u)));
                 if response.stop_reason.as_deref() != Some("end_turn") {
                     return Ok((Err(Failure::InvalidResponse), usage));
                 }
@@ -582,14 +589,9 @@ impl AutoClassifier {
         )
         .await?;
         let value: Value = bounded_response(response).await?;
-        let usage = value.get("usage").map(|usage| ClassifierUsage {
-            input_tokens: usage["input_tokens"].as_u64().unwrap_or_default(),
-            output_tokens: usage["output_tokens"].as_u64().unwrap_or_default(),
-            cache_read_tokens: usage["input_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .unwrap_or_default(),
-            cache_write_tokens: 0,
-        });
+        let usage = value
+            .get("usage")
+            .map(|usage| ClassifierUsage::reported("openai-responses", usage));
         if value["status"]
             .as_str()
             .is_some_and(|status| status != "completed")

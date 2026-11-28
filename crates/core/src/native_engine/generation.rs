@@ -1448,7 +1448,7 @@ async fn generate_followup(
     let reason = snapshot["finishReason"].as_str().unwrap_or_default();
     if let Some(metrics) = metrics {
         metrics.finish(
-            &snapshot["usage"],
+            snapshot.get("providerUsage").unwrap_or(&snapshot["usage"]),
             reason,
             snapshot["status"].as_str().unwrap_or("incomplete"),
         )?;

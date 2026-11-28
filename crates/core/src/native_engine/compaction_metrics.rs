@@ -52,44 +52,18 @@ impl CompactionMetrics {
 
     pub(crate) fn observe_usage(&mut self, usage: &Value) {
         let snapshot = &mut self.snapshot;
-        let cached = usage["prompt_tokens_details"]["cached_tokens"]
-            .as_u64()
-            .or_else(|| usage["input_tokens_details"]["cached_tokens"].as_u64())
-            .or_else(|| usage["prompt_cache_hit_tokens"].as_u64())
-            .or_else(|| usage["cached_tokens"].as_u64())
-            .or_else(|| usage["cache_read_input_tokens"].as_u64());
-        let input = usage["prompt_tokens"].as_u64().or_else(|| {
-            usage["input_tokens"].as_u64().map(|n| {
-                if snapshot["apiFormat"] == "anthropic-messages" {
-                    n.saturating_add(cached.unwrap_or_default()).saturating_add(
-                        usage["cache_creation_input_tokens"]
-                            .as_u64()
-                            .unwrap_or_default(),
-                    )
-                } else {
-                    n
-                }
-            })
-        });
-        snapshot["inputTokens"] = json!(input);
-        snapshot["cacheReadTokens"] = json!(cached);
-        let output = usage["completion_tokens"]
-            .as_u64()
-            .or_else(|| usage["output_tokens"].as_u64());
-        let total = usage["total_tokens"].as_u64().or_else(|| {
-            input
-                .zip(output)
-                .map(|(input, output)| input.saturating_add(output))
-        });
-        snapshot["outputTokens"] = json!(output);
-        snapshot["cacheWriteTokens"] = json!(super::request_trace::cache_write_tokens(usage));
-        snapshot["totalTokens"] = json!(total);
-        snapshot["usage"] = usage.clone();
-        // Session usage and pricing use prompt_tokens to identify an inclusive
-        // input count. Keep the provider-specific fields for inspection as well.
-        if usage.get("input_tokens").is_some() && usage.get("prompt_tokens").is_none() {
-            snapshot["usage"]["prompt_tokens"] = json!(input);
-        }
+        let raw = usage.get("providerUsage").unwrap_or(usage);
+        let tokens = crate::request_usage::RequestTokens::reported(
+            snapshot["apiFormat"].as_str().unwrap_or_default(),
+            raw,
+        );
+        snapshot["normalizedUsage"] = json!(tokens);
+        snapshot["inputTokens"] = json!(tokens.input_including_cache());
+        snapshot["cacheReadTokens"] = json!(tokens.cache_read);
+        snapshot["cacheWriteTokens"] = json!(tokens.cache_write);
+        snapshot["outputTokens"] = json!(tokens.output);
+        snapshot["totalTokens"] = json!(tokens.total().or_else(|| usage["total_tokens"].as_u64()));
+        snapshot["usage"] = raw.clone();
     }
 
     pub(crate) fn finish(mut self, usage: &Value, reason: &str, status: &str) -> Result<()> {

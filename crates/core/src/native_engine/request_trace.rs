@@ -27,12 +27,6 @@ pub struct RequestTrace {
     provider_reasoning: Option<Value>,
 }
 
-pub(super) fn cache_write_tokens(usage: &Value) -> Option<u64> {
-    usage["cache_creation_input_tokens"]
-        .as_u64()
-        .or_else(|| usage["prompt_tokens_details"]["cache_write_tokens"].as_u64())
-}
-
 impl RequestTrace {
     pub fn new(mut snapshot: Value) -> Self {
         super::request_identity::annotate(&mut snapshot);
@@ -106,9 +100,29 @@ impl RequestTrace {
         capture
     }
 
+    fn tokens(&self) -> crate::request_usage::RequestTokens {
+        crate::request_usage::RequestTokens::reported(
+            self.usage["providerApi"]
+                .as_str()
+                .or_else(|| self.snapshot["apiFormat"].as_str())
+                .unwrap_or_default(),
+            self.usage.get("providerUsage").unwrap_or(&self.usage),
+        )
+    }
+
     pub fn started(&self) -> Value {
         let mut snapshot = self.snapshot.clone();
         snapshot["usage"] = self.usage.clone();
+        if let Some(raw) = snapshot["usage"]
+            .as_object_mut()
+            .and_then(|u| u.remove("providerUsage"))
+        {
+            snapshot["providerUsage"] = raw;
+        }
+        if let Some(usage) = snapshot["usage"].as_object_mut() {
+            usage.remove("providerApi");
+        }
+        snapshot["normalizedUsage"] = json!(self.tokens());
         if let Some(usage) = self.context_capture.as_ref().and_then(|c| c.snapshot()) {
             snapshot["contextUsage"] = serde_json::to_value(usage).unwrap_or(Value::Null);
         }
@@ -460,12 +474,9 @@ impl RequestTrace {
             self.blocks[*position]["input"] =
                 serde_json::from_str::<Value>(args).unwrap_or_else(|_| json!(args));
         }
-        let input = self.usage["input_tokens"]
-            .as_u64()
-            .or_else(|| self.usage["prompt_tokens"].as_u64());
-        let output = self.usage["output_tokens"]
-            .as_u64()
-            .or_else(|| self.usage["completion_tokens"].as_u64());
+        let tokens = self.tokens();
+        let input = tokens.input_including_cache();
+        let output = tokens.output;
         let reasoning = self.usage["completion_tokens_details"]["reasoning_tokens"]
             .as_u64()
             .or_else(|| self.usage["output_tokens_details"]["reasoning_tokens"].as_u64())
@@ -473,24 +484,13 @@ impl RequestTrace {
         let content = output
             .zip(reasoning)
             .and_then(|(output, reasoning)| output.checked_sub(reasoning));
-        let cache_read = self.usage["cache_read_input_tokens"]
-            .as_u64()
-            .or_else(|| self.usage["prompt_tokens_details"]["cached_tokens"].as_u64())
-            .or_else(|| self.usage["prompt_cache_hit_tokens"].as_u64())
-            .or_else(|| self.usage["cached_tokens"].as_u64());
-        let cache_write = cache_write_tokens(&self.usage);
-        // Anthropic input_tokens excludes cached input; OpenAI prompt_tokens includes it.
-        let total = self.usage["total_tokens"].as_u64().or_else(|| {
-            input.zip(output).map(|(input, output)| {
-                input
-                    + output
-                    + if self.usage.get("input_tokens").is_some() {
-                        cache_read.unwrap_or(0) + cache_write.unwrap_or(0)
-                    } else {
-                        0
-                    }
-            })
-        });
+        crate::metrics::TOKENS_CONSUMED
+            .inc_by(input.unwrap_or(0) as f64 + output.unwrap_or(0) as f64);
+        let cache_read = tokens.cache_read;
+        let cache_write = tokens.cache_write;
+        let total = tokens
+            .total()
+            .or_else(|| self.usage["total_tokens"].as_u64());
         let throughput = output
             .zip(generation_ms)
             .filter(|(_, ms)| *ms > 0)
