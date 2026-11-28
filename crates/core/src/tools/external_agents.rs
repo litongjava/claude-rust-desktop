@@ -28,6 +28,11 @@ const AGENTS: &[Agent] = &[
     Agent { tool: "Codex", command: "codex", name: "OpenAI Codex", login: "run `codex login`, or configure a model provider in ~/.codex/config.toml" },
 ];
 
+#[cfg(test)]
+pub(crate) fn registered_names() -> impl Iterator<Item = &'static str> {
+    AGENTS.iter().map(|agent| agent.tool)
+}
+
 impl Agent {
     /// `dcl` and `claude` print one JSON result object. Codex prints JSONL
     /// lifecycle events instead.

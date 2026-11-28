@@ -259,18 +259,19 @@ fn shell_matches(pattern: &str, command: &str) -> bool {
     regex::Regex::new(&regex).is_ok_and(|r| r.is_match(command))
 }
 
-/// Legacy tool names accepted in rules and hook conditions.
+/// Historical names in transcripts, rules and hook conditions. Monitor is a
+/// shell producer and uses Bash permissions even though it is advertised separately.
+pub(crate) const TOOL_ALIASES: &[(&str, &str)] = &[
+    ("Task", "Agent"),
+    ("KillShell", "TaskStop"),
+    ("Monitor", "Bash"),
+    ("TaskOutput", "TaskGet"),
+    ("AgentOutputTool", "TaskGet"),
+    ("BashOutputTool", "TaskGet"),
+];
+
 pub fn canonical_tool_name(name: &str) -> &str {
-    match name {
-        "Task" => "Agent",
-        "KillShell" => "TaskStop",
-        // Monitor runs a shell command; Bash rules, filters and approvals apply.
-        "Monitor" => "Bash",
-        // TaskOutput is an old dispatch alias for TaskGet; rules and permission
-        // checks treat both names as TaskGet.
-        "TaskOutput" | "AgentOutputTool" | "BashOutputTool" => "TaskGet",
-        name => name,
-    }
+    TOOL_ALIASES.iter().find(|(alias, _)| *alias == name).map_or(name, |(_, target)| *target)
 }
 
 /// Drops empty or match-all content and maps legacy tool names.

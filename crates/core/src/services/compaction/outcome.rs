@@ -271,3 +271,6 @@ pub(super) fn tool_outcome(
     result.failed |= is_error;
     result
 }
+
+#[cfg(test)]
+mod tests;
