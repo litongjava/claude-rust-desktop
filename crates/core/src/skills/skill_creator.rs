@@ -8,10 +8,8 @@ use std::{
 
 pub(super) const NAME: &str = "skill-creator";
 
-/// Called on every skill load. Creating the bundled root is enough for a new
-/// install; the placeholder files are never written again.
+/// Migrate the staged copy of the previous generation before installing new files.
 pub(super) fn install_and_migrate(bundled_path: &Path) -> Result<()> {
-    std::fs::create_dir_all(bundled_path)?;
     match remove_pristine_placeholder(bundled_path) {
         Ok(true) => tracing::info!(
             module = "SkillsManager::migration",

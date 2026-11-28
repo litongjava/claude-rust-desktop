@@ -140,10 +140,8 @@ impl SkillsManager {
     /// The pristine `skill-creator` placeholder migration runs here too, because
     /// every listing path calls this method before reading the data directory.
     pub fn ensure_installed(&self) -> Result<()> {
-        let bundled = self.get_skills_path(&SkillSource::Bundled);
         self.install_bundled_skills()?;
-        legacy_builtin::cleanup(&self.get_skills_path(&SkillSource::User))?;
-        legacy_builtin::cleanup(&bundled)
+        legacy_builtin::cleanup(&self.get_skills_path(&SkillSource::User))
     }
 
     fn scan_skills_subdirs(&self, base_path: &Path) -> Result<Vec<Skill>> {
@@ -169,9 +167,6 @@ impl SkillsManager {
 
     pub fn install_bundled_skills(&self) -> Result<()> {
         let bundled_path = self.get_skills_path(&SkillSource::Bundled);
-        // Migrate the pristine legacy placeholder first so the embedded tree is
-        // written into the same directory during this pass.
-        skill_creator::install_and_migrate(&bundled_path)?;
         bundled_install::install(&bundled_path)
     }
 
@@ -185,6 +180,8 @@ impl SkillsManager {
         for entry in WalkDir::new(base_path)
             .max_depth(3)
             .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| base_path != self.skills_dir || bundled_install::visible_entry(e))
         {
             let entry = match entry {
                 Ok(e) => e,
@@ -471,6 +468,7 @@ impl SkillsManager {
     }
 
     pub fn update_skill(&self, skill_id: &str, updates: HashMap<String, serde_json::Value>) -> Result<()> {
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
         let skill_path = self.find_skill_path(skill_id)?;
         let skill_md_path = skill_path.join("SKILL.md");
 
@@ -485,6 +483,8 @@ impl SkillsManager {
         for entry in WalkDir::new(&self.skills_dir)
             .max_depth(4)
             .follow_links(false)
+            .into_iter()
+            .filter_entry(bundled_install::visible_entry)
         {
             if let Ok(entry) = entry {
                 if entry.path().file_name().map(|n| n == "SKILL.md").unwrap_or(false) {
@@ -502,6 +502,7 @@ impl SkillsManager {
     }
 
     pub fn delete_skill(&self, skill_id: &str) -> Result<()> {
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
         let skill_path = self.find_skill_path(skill_id)?;
         std::fs::remove_dir_all(skill_path)?;
         Ok(())
@@ -616,6 +617,7 @@ impl SkillsManager {
         };
 
         let skills_path = package_dir.join("skills");
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
         if skills_path.exists() {
             if let Ok(entries) = std::fs::read_dir(&skills_path) {
                 for entry in entries.filter_map(|e| e.ok()) {

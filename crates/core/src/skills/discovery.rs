@@ -342,7 +342,7 @@ fn scan_config_impl(
         if !root.exists() {
             continue;
         }
-        for path in collect_paths(&root, skill_format, invalid.as_deref_mut())? {
+        for path in collect_paths(&root, skill_format, invalid.as_deref_mut(), |_| true)? {
             let invalid_path = path.clone();
             match parse_definition(&root, &path, skill_format, false) {
                 Ok(Some(command)) => {
@@ -441,7 +441,12 @@ fn scan_data_dir(
         return Ok(());
     }
     let mut entries = Vec::new();
-    for path in collect_paths(root, true, invalid.as_deref_mut())? {
+    for path in collect_paths(
+        root,
+        true,
+        invalid.as_deref_mut(),
+        super::bundled_install::visible_entry,
+    )? {
         let invalid_path = path.clone();
         let first = path
             .strip_prefix(root)
@@ -522,12 +527,15 @@ fn collect_paths(
     root: &Path,
     skill_format: bool,
     invalid: Option<&mut Vec<PathBuf>>,
+    visible: impl FnMut(&walkdir::DirEntry) -> bool,
 ) -> Result<Vec<PathBuf>> {
     let mut invalid = invalid;
     let mut paths = Vec::new();
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .max_depth(16)
+        .into_iter()
+        .filter_entry(visible)
     {
         let entry = match entry {
             Ok(entry) => entry,

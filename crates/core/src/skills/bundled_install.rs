@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -109,27 +109,84 @@ fn recorded_target(root: &Path, key: &str) -> Option<PathBuf> {
 /// whole run; otherwise changed files are written, user edits are preserved and
 /// obsolete pristine files are removed.
 pub(super) fn install(bundled: &Path) -> Result<()> {
-    std::fs::create_dir_all(bundled)?;
-    let metadata = std::fs::symlink_metadata(bundled)?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        tracing::warn!(
-            module = "SkillsManager::install",
-            path = %bundled.display(),
-            "Skipped bundled skill installation: the bundled directory is not a real directory"
-        );
+    install_with(bundled, |_| Ok(()))
+}
+
+mod publication;
+
+pub(super) fn visible_entry(entry: &walkdir::DirEntry) -> bool {
+    entry.depth() != 1
+        || !entry.file_name().to_str().is_some_and(|name| {
+            name.strip_prefix(".bundled-stage-")
+                .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+        })
+}
+
+/// Fence edits through the manager against copying and replacing a bundled tree.
+pub(super) fn lock_edits(parent: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(parent)?;
+    publication::lock(&parent.join(".bundled-install.lock"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Staged,
+    Published,
+}
+
+fn install_with(bundled: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()> {
+    if matches!(std::fs::symlink_metadata(bundled), Ok(m) if !m.is_dir()) {
         return Ok(());
     }
-
-    let record_path = bundled.join(RECORD_FILE);
-    let record = read_record(&record_path)?;
-    if record.version.as_str() == TREE_VERSION.as_str() {
+    let current = || -> Result<bool> {
+        let record = read_record(&bundled.join(RECORD_FILE))?;
+        // A package-only version bump ships identical files.
+        Ok(record.version == *TREE_VERSION
+            || record.version.rsplit_once('+').is_some_and(|(_, hash)| {
+                TREE_VERSION
+                    .rsplit_once('+')
+                    .is_some_and(|(_, current_hash)| hash == current_hash)
+            }))
+    };
+    let parent = bundled.parent().context("Missing bundled skill parent")?;
+    let lock_path = parent.join(".bundled-install.lock");
+    if current()? && !publication::pending(&lock_path)? {
         return Ok(());
     }
-    let recorded = record.files;
+    let mut lock = lock_edits(parent)?;
+    publication::recover(parent, &mut lock)?;
+    if current()? {
+        return Ok(());
+    }
+    let existing = match std::fs::symlink_metadata(bundled) {
+        Ok(m) if m.is_dir() => true,
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) => return Err(e.into()),
+    };
+    let stage = publication::begin(parent, &mut lock)?;
+    let snapshot = if existing {
+        let snapshot = publication::snapshot(bundled, &stage)?;
+        super::skill_creator::install_and_migrate(&stage)?;
+        super::legacy_builtin::cleanup(&stage)?;
+        Some(snapshot)
+    } else {
+        None
+    };
+    let record = read_record(&stage.join(RECORD_FILE))?;
+    populate(&stage, record.files)?;
+    publication::flush(&stage)?;
+    step(Phase::Staged)?;
+    if let Some(snapshot) = snapshot {
+        snapshot.verify()?;
+    }
+    publication::publish(&stage, bundled, existing)?;
+    step(Phase::Published)?;
+    publication::recover(parent, &mut lock)
+}
 
+fn populate(bundled: &Path, recorded: BTreeMap<String, String>) -> Result<()> {
     let mut installed = BTreeMap::new();
-    let mut embedded_keys = BTreeSet::new();
-    let mut changed_dirs = BTreeSet::new();
     for &(skill, relative, bytes) in FILES {
         let key = record_key(skill, relative);
         let digest = sha256(bytes);
@@ -143,21 +200,11 @@ pub(super) fn install(bundled: &Path) -> Result<()> {
             continue;
         };
         installed.insert(key.clone(), digest.clone());
-        embedded_keys.insert(key.clone());
-        if install_file(&target, &key, bytes, &digest, &recorded)? {
-            let mut directory = target.parent();
-            while let Some(parent) = directory {
-                changed_dirs.insert(parent.to_path_buf());
-                if parent == bundled {
-                    break;
-                }
-                directory = parent.parent();
-            }
-        }
+        install_file(&target, &key, bytes, &digest, &recorded)?;
     }
 
     for (key, previous) in &recorded {
-        if embedded_keys.contains(key) {
+        if installed.contains_key(key) {
             continue;
         }
         match recorded_target(bundled, key) {
@@ -170,14 +217,8 @@ pub(super) fn install(bundled: &Path) -> Result<()> {
         }
     }
 
-    // One fsync per directory after the writes, instead of one per file. The
-    // record is written last and remains individually durable.
-    for directory in changed_dirs {
-        sync_directory(&directory)?;
-    }
-
     write_record(
-        &record_path,
+        &bundled.join(RECORD_FILE),
         &InstallRecord {
             version: TREE_VERSION.clone(),
             files: installed,
@@ -191,11 +232,23 @@ fn install_file(
     bytes: &[u8],
     digest: &str,
     recorded: &BTreeMap<String, String>,
-) -> Result<bool> {
+) -> Result<()> {
     match std::fs::symlink_metadata(target) {
         Err(error) if error.kind() == ErrorKind::NotFound => {
-            write_atomic(target, bytes)?;
-            Ok(true)
+            let parent = target.parent().context("Missing bundled skill directory")?;
+            std::fs::create_dir_all(parent)?;
+            let mut options = std::fs::File::options();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .write(true)
+                .create_new(true)
+                .open(target)?
+                .write_all(bytes)?;
+            Ok(())
         }
         Ok(metadata) if metadata.is_file() => {
             let current = match sha256_file(target) {
@@ -208,16 +261,16 @@ fn install_file(
                         %error,
                         "Kept unreadable bundled skill file"
                     );
-                    return Ok(false);
+                    return Ok(());
                 }
             };
             match recorded.get(key) {
                 Some(previous) if *previous == current => {
                     if current == digest {
-                        Ok(false)
+                        Ok(())
                     } else {
                         write_atomic(target, bytes)?;
-                        Ok(true)
+                        Ok(())
                     }
                 }
                 Some(_) => {
@@ -227,7 +280,7 @@ fn install_file(
                         path = %target.display(),
                         "Kept user-edited bundled skill file"
                     );
-                    Ok(false)
+                    Ok(())
                 }
                 None => {
                     tracing::info!(
@@ -236,7 +289,7 @@ fn install_file(
                         path = %target.display(),
                         "Kept existing bundled skill file without an install record"
                     );
-                    Ok(false)
+                    Ok(())
                 }
             }
         }
@@ -247,7 +300,7 @@ fn install_file(
                 path = %target.display(),
                 "Kept non-file entry at a bundled skill path"
             );
-            Ok(false)
+            Ok(())
         }
         Err(error) => {
             tracing::warn!(
@@ -257,7 +310,7 @@ fn install_file(
                 %error,
                 "Kept bundled skill path that could not be inspected"
             );
-            Ok(false)
+            Ok(())
         }
     }
 }
@@ -338,36 +391,6 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The install record must survive a crash even when the files it describes
-/// are still in the page cache.
-fn write_atomic_durable(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().context("Bundled skill record has no parent")?;
-    std::fs::create_dir_all(parent)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(bytes)?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist(path)
-        .map_err(|error| error.error)
-        .context("Writing bundled skill record")?;
-    sync_directory(parent)
-}
-
-fn sync_directory(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        std::fs::File::open(path)
-            .with_context(|| format!("Opening directory {}", path.display()))?
-            .sync_all()
-            .with_context(|| format!("Syncing directory {}", path.display()))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
-}
-
 fn read_record(path: &Path) -> Result<InstallRecord> {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -400,7 +423,7 @@ fn read_record(path: &Path) -> Result<InstallRecord> {
 
 fn write_record(path: &Path, record: &InstallRecord) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(record)?;
-    write_atomic_durable(path, &bytes)
+    write_atomic(path, &bytes)
 }
 
 #[cfg(test)]
@@ -421,6 +444,105 @@ mod tests {
 
     fn write_record_fixture(root: &Path, record: &InstallRecord) {
         write_record(&root.join(RECORD_FILE), record).unwrap();
+    }
+
+    #[test]
+    fn edit_during_staging_keeps_the_live_tree() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let live = temp.path().join("bundled");
+        std::fs::create_dir(&live)?;
+        let note = live.join("notes");
+        std::fs::write(&note, "original")?;
+        let result = install_with(&live, |phase| {
+            if phase == Phase::Staged {
+                std::fs::write(&note, "edited while staging")?;
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(!live.join(RECORD_FILE).exists());
+        install(&live)?;
+        assert_eq!(std::fs::read(note)?, b"edited while staging");
+        Ok(())
+    }
+
+    #[test]
+    fn readers_skip_the_unpublished_stage() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("skills");
+        let live = root.join("bundled");
+        let manager = super::super::SkillsManager::with_path(root.clone());
+        install_with(&live, |phase| {
+            if phase == Phase::Staged {
+                let skills = manager.scan_skills_dir(&root, super::super::SkillSource::User)?;
+                assert!(skills.is_empty());
+                let (commands, invalid) = super::super::discovery::discover_runtime_from(
+                    temp.path(),
+                    &temp.path().join("workspace"),
+                );
+                assert!(commands.is_empty() && invalid.is_empty());
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn interrupted_publication_exposes_one_complete_generation_and_retries() -> Result<()> {
+        for existing in [false, true] {
+            for fail in [Phase::Staged, Phase::Published] {
+                let temp = tempfile::tempdir()?;
+                let live = temp.path().join("bundled");
+                let retired = live.join("retired/SKILL.md");
+                if existing {
+                    std::fs::create_dir_all(retired.parent().unwrap())?;
+                    std::fs::write(&retired, b"retired")?;
+                    std::fs::write(live.join("notes"), b"user notes")?;
+                    write_record_fixture(
+                        &live,
+                        &InstallRecord {
+                            version: "previous".into(),
+                            files: BTreeMap::from([(
+                                "retired/SKILL.md".into(),
+                                sha256(b"retired"),
+                            )]),
+                        },
+                    );
+                }
+                assert!(install_with(&live, |phase| {
+                    anyhow::ensure!(phase != fail, "interrupted");
+                    Ok(())
+                })
+                .unwrap_err()
+                .to_string()
+                .contains("interrupted"));
+                if fail == Phase::Staged {
+                    assert_eq!(live.exists(), existing);
+                    assert!(!live.join("code-review/SKILL.md").exists());
+                    if existing {
+                        assert_eq!(read_record(&live.join(RECORD_FILE)).version, "previous");
+                        assert_eq!(std::fs::read(&retired)?, b"retired");
+                    }
+                } else {
+                    assert_eq!(read_record(&live.join(RECORD_FILE)).version, *TREE_VERSION);
+                    for &(skill, relative, bytes) in FILES {
+                        assert_eq!(std::fs::read(live.join(skill).join(relative))?, bytes);
+                    }
+                    assert!(!retired.exists());
+                }
+                install(&live)?;
+                assert_eq!(read_record(&live.join(RECORD_FILE)).version, *TREE_VERSION);
+                assert!(!retired.exists());
+                if existing {
+                    assert_eq!(std::fs::read(live.join("notes"))?, b"user notes");
+                }
+                assert!(std::fs::read_dir(temp.path())?.all(|entry| !entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".bundled-stage-")));
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -463,6 +585,21 @@ mod tests {
             std::fs::read(bundled.join(RECORD_FILE)).unwrap(),
             record_before
         );
+    }
+
+    #[test]
+    fn identical_bundle_hash_survives_a_package_version_change() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let live = tmp.path().join("bundled");
+        install(&live)?;
+        let mut record = read_record(&live.join(RECORD_FILE));
+        record.version = format!("older+{}", TREE_VERSION.rsplit_once('+').unwrap().1);
+        write_record_fixture(&live, &record);
+        std::fs::remove_file(live.join("code-review/SKILL.md"))?;
+        install_with(&live, |_| anyhow::bail!("unexpected install"))?;
+        assert_eq!(read_record(&live.join(RECORD_FILE)).version, record.version);
+        assert!(!live.join("code-review/SKILL.md").exists());
+        Ok(())
     }
 
     #[test]
