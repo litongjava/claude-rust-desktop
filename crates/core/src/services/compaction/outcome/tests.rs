@@ -159,7 +159,7 @@ fn outcome_fields_belong_to_their_producers() {
         assert_eq!(read(name, false, &fields), ToolOutcome::default());
         let failed = read(name, true, &fields);
         assert!(failed.failed && failed.exit_code.is_none());
-        assert!(!read(name, false, &json!({"status":"running"})).unfinished());
+        assert_eq!(read(name, false, &json!({"status":"running"})), ToolOutcome::default());
     }
     for name in [
         "Bash",
