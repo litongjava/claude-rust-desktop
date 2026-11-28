@@ -13,6 +13,7 @@ use std::io::Write;
 pub(crate) mod checkpoint;
 pub mod microcompact;
 pub(crate) mod native;
+mod outcome;
 pub(crate) mod window_summary;
 
 /// Generation stopped before the boundary transaction. Hosts may continue

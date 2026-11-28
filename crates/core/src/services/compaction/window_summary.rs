@@ -1,8 +1,8 @@
 //! Deterministic summary of a physically selected, consolidated session prefix.
 use super::microcompact::{
-    notice_status, notification, pending_notice, result_fields, tool_outcome, tool_target,
-    unfinished, ToolOutcome,
+    notice_status, notification, pending_notice, result_fields, tool_target,
 };
+use super::outcome::{tool_outcome, HandleKind, ToolOutcome};
 use crate::db::{message_repo::ToolCallRow, session_store::SessionRead};
 use anyhow::Result;
 use serde_json::Value;
@@ -104,32 +104,32 @@ pub(crate) struct Summary {
     failures: Vec<String>,
 }
 
-fn item_text(item: &Value) -> String {
-    let details: Vec<_> = ["id", "subject", "description", "content", "activeForm"]
-        .iter()
-        .filter_map(|key| item[*key].as_str())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if details.is_empty() {
-        item.to_string()
-    } else {
-        details.join("\n")
-    }
-}
-
 impl Summary {
-    fn task(&mut self, task: &Value) {
-        if let Some(id) = task["id"].as_str().or_else(|| task["task_id"].as_str()) {
-            if unfinished(task["status"].as_str()) {
-                self.tasks.insert(id.to_owned(), item_text(task));
-            } else if matches!(
-                task["status"].as_str(),
-                Some("completed" | "failed" | "cancelled" | "deleted")
-            ) || task["deleted"] == true
-            {
-                self.tasks.remove(id);
-                self.launches.remove(id);
+    fn record_work(&mut self, call: &str, outcome: &ToolOutcome) {
+        if let Some((handle, _)) = &outcome.terminal_for {
+            self.tasks.remove(&handle.id);
+            self.launches.remove(&handle.id);
+            self.notices.remove(&handle.id);
+        }
+        if let Some(handle) = &outcome.pending {
+            if let Some(detail) = &outcome.task_detail {
+                self.tasks.insert(handle.id.clone(), detail.clone());
+            } else {
+                let kind = match handle.kind {
+                    HandleKind::Task => "task",
+                    HandleKind::Agent => "agent",
+                };
+                self.launches
+                    .insert(handle.id.clone(), format!("{call} ({kind} {})", handle.id));
             }
+        } else if outcome.pending_without_id {
+            self.remaining.push(call.to_owned());
+        }
+        if let Some(todos) = &outcome.todos {
+            self.todos.clone_from(todos);
+        }
+        for record in &outcome.records {
+            self.record_work(call, record);
         }
     }
 
@@ -150,51 +150,20 @@ impl Summary {
             return;
         };
         let (fields, hook) = result_fields(&raw);
-        let name = crate::permissions::patterns::canonical_tool_name(&row.name);
-        if matches!(name, "TaskGet" | "TaskCreate" | "TaskUpdate" | "TaskStop") && !row.is_error {
-            self.task(&fields);
-        }
-        let outcome = tool_outcome(name, row.is_error, &fields);
-        if let ToolOutcome::Failed(code) = outcome {
+        let outcome = tool_outcome(&row.name, row.is_error, &fields, &args);
+        self.record_work(&call, &outcome);
+        if outcome.failed {
             self.failures
-                .push(failure(&call, code, &raw, &fields, hook));
+                .push(failure(&call, outcome.exit_code, &raw, &fields, hook));
             return;
         }
-        match name {
-            "TodoRead" | "TodoWrite" => {
-                let todos = fields
-                    .get("todos")
-                    .or_else(|| args.get("todos").filter(|_| row.name == "TodoWrite"));
-                if let Some(todos) = todos.and_then(Value::as_array) {
-                    self.todos = todos
-                        .iter()
-                        .filter(|t| unfinished(t["status"].as_str()))
-                        .map(item_text)
-                        .collect();
-                }
-            }
-            "TaskList" => {
-                if let Some(tasks) = fields["tasks"].as_array() {
-                    for task in tasks {
-                        self.task(task);
-                    }
-                }
-            }
-            _ if !crate::tools::tasks::is_task(name) && outcome == ToolOutcome::Unfinished => {
-                if let Some(id) = fields["task_id"].as_str().or_else(|| fields["id"].as_str()) {
-                    self.launches
-                        .insert(id.to_owned(), format!("{call} (task {id})"));
-                } else {
-                    self.remaining.push(call);
-                }
-                return;
-            }
-            _ => {}
+        if outcome.pending.is_some() || outcome.pending_without_id {
+            return;
         }
 
         // Only plain, unambiguous commands with a recorded zero exit qualify.
         if row.name == "Bash"
-            && fields["exit_code"].as_i64() == Some(0)
+            && outcome.exit_code == Some(0)
             && matches!(
                 args["command"].as_str(),
                 Some("cargo test" | "cargo check" | "npm test" | "npm run test:run")
@@ -331,6 +300,8 @@ pub(crate) fn summarize(
     // after consuming the entire prefix, including any previous local state.
     for id in terminal_notices {
         summary.launches.remove(id);
+        summary.tasks.remove(id);
+        summary.notices.remove(id);
     }
     Ok(summary
         .render(SUMMARY_BYTES - label.len() - 2)
