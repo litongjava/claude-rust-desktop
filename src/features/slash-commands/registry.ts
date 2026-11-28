@@ -1,3 +1,4 @@
+import { aggregateUsage } from '../usage/model';
 import { useGeneralSettingsStore } from '../../stores/useGeneralSettingsStore';
 import { useChatStore } from '../../stores/useChatStore';
 import { useStreamingStore } from '../../stores/useStreamingStore';
@@ -60,13 +61,14 @@ const cmdModel: SlashCommand = (_activeId, args) => {
 };
 
 const cmdCost: SlashCommand = () => {
-  const { tokenUsage } = useProjectStore.getState();
-  if (tokenUsage) {
-    const total = tokenUsage.input_tokens! + tokenUsage.output_tokens!;
+  const usage = aggregateUsage(useChatStore.getState().messages);
+  if (usage.available) {
+    const input = usage.uncachedInput + usage.cachedInput + usage.cacheWrite;
+    const total = usage.total;
     sysMsg(
       `**Token Usage (this session):**\n\n` +
-        `Input: ${tokenUsage.input_tokens!.toLocaleString()} tokens\n` +
-        `Output: ${tokenUsage.output_tokens!.toLocaleString()} tokens\n` +
+        `Input (including cache): ${input.toLocaleString()} tokens\n` +
+        `Output: ${usage.output.toLocaleString()} tokens\n` +
         `Total: ${total.toLocaleString()} tokens`,
     );
   } else {
@@ -162,15 +164,16 @@ const cmdStats: SlashCommand = () => {
 };
 
 const cmdUsage: SlashCommand = () => {
-  const { tokenUsage } = useProjectStore.getState();
   const { messages, currentModel } = useChatStore.getState();
-  if (tokenUsage) {
-    const total = tokenUsage.input_tokens! + tokenUsage.output_tokens!;
-    const ratio = tokenUsage.output_tokens! / Math.max(1, tokenUsage.input_tokens!);
+  const usage = aggregateUsage(messages);
+  if (usage.available) {
+    const input = usage.uncachedInput + usage.cachedInput + usage.cacheWrite;
+    const total = usage.total;
+    const ratio = usage.output / Math.max(1, input);
     sysMsg(
       `**Detailed Token Usage:**\n\n` +
-        `Input Tokens: ${tokenUsage.input_tokens!.toLocaleString()}\n` +
-        `Output Tokens: ${tokenUsage.output_tokens!.toLocaleString()}\n` +
+        `Input Tokens (including cache): ${input.toLocaleString()}\n` +
+        `Output Tokens: ${usage.output.toLocaleString()}\n` +
         `Total Tokens: ${total.toLocaleString()}\n` +
         `Output/Input Ratio: ${ratio.toFixed(2)}\n` +
         `Messages Sent: ${messages.filter((m) => m.role === 'user').length}\n` +

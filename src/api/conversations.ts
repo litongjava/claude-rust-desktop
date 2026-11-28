@@ -191,6 +191,7 @@ async function fetchConversation(id: string) {
           }
           return restoreProcessMetadata({
             turn: m.turn,
+            recordedUsage: m.recordedUsage,
             requestSnapshots: m.requestSnapshots,
             id: m.id, role: m.role || 'assistant', content: m.content,
             thinking: m.thinking || null, created_at: m.created_at,

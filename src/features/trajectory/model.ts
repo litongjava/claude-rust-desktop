@@ -31,6 +31,13 @@ export interface RequestSnapshot {
   ttftMs?: number | null;
   generationMs?: number | null;
   throughputTokensPerSecond?: number | null;
+  originSession?: string;
+  normalizedUsage?: {
+    input_uncached: number | null;
+    cache_read: number | null;
+    cache_write: number | null;
+    output: number | null;
+  };
   inputTokens?: number | null;
   outputTokens?: number | null;
   reasoningTokens?: number | null;

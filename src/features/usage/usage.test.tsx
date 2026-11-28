@@ -8,7 +8,7 @@ import UsagePopover from './UsagePopover';
 import TokenUsageDetails from './TokenUsageDetails';
 import { useChatStore } from '../../stores/useChatStore';
 
-const request = (override: Partial<RequestSnapshot> = {}): RequestSnapshot => ({ id: 'request-1', number: 1, model: 'model', startedAt: 1000, tools: [], systemPrompt: '', systemMessages: [], ...override });
+const request = (override: Partial<RequestSnapshot> = {}): RequestSnapshot => ({ id: 'request-1', number: 1, model: 'model', startedAt: 1000, tools: [], systemPrompt: '', systemMessages: [], normalizedUsage: { input_uncached: override.inputTokens ?? null, cache_read: override.cacheReadTokens ?? null, cache_write: override.cacheWriteTokens ?? null, output: override.outputTokens ?? null }, ...override });
 beforeEach(() => useChatStore.setState({ providersCache: [] }));
 describe('usage provider names', () => {
   it('keeps the recorded provider name when the provider was renamed or deleted', () => {
@@ -38,8 +38,8 @@ describe('session usage', () => {
     expect(sessionStatistics(messages)).toMatchObject({ turns: 1, steps: 2, llmMs: 1300 });
     expect(contextBreakdown(messages)).toMatchObject({ used: 1050, limit: 80000, buffer: 8192, latest: main, system: 'Conversation instructions' });
   });
-  it('normalizes Anthropic cache-exclusive input and OpenAI cache-inclusive input', () => {
-    const usage = aggregateUsage([{ requestSnapshots: [request({ apiFormat: 'anthropic', inputTokens: 100, cacheReadTokens: 300, cacheWriteTokens: 20, outputTokens: 50 }), request({ id: 'request-2', apiFormat: 'openai', inputTokens: 420, cacheReadTokens: 300, cacheWriteTokens: 20, outputTokens: 50 })] }]);
+  it('sums disjoint counters and excludes inherited request history', () => {
+    const usage = aggregateUsage([{ requestSnapshots: [request({ apiFormat: 'anthropic', inputTokens: 100, cacheReadTokens: 300, cacheWriteTokens: 20, outputTokens: 50 }), request({ id: 'request-2', apiFormat: 'openai', inputTokens: 420, normalizedUsage: {input_uncached: 100, cache_read: 300, cache_write: 20, output: 50} }), request({id: 'parent-request', originSession: 'parent', inputTokens: 9999})] }]);
     expect(usage).toMatchObject({ uncachedInput: 200, cachedInput: 600, cacheWrite: 40, output: 100, total: 940, available: true });
     expect(usage.cacheHit).toBeCloseTo(600 / 840 * 100);
   });
@@ -51,6 +51,15 @@ describe('session usage', () => {
     const stats = sessionStatistics([{ role: 'user' }, { role: 'assistant', requestSnapshots: [request({ outputTokens: 100, generationMs: 1000, totalDurationMs: 1500, ttftMs: 500 }), request({ id: 'second', outputTokens: 100, generationMs: 3000, totalDurationMs: 4000, ttftMs: 1000 })], toolCalls: [{ startedAt: 5000, endedAt: 7000 }, { startedAt: 6000, endedAt: 8000 }] }]);
     expect(stats).toMatchObject({ turns: 1, steps: 2, llmMs: 5500, toolMs: 3000, ttftMs: 750, tps: 50 });
   });
+  it('combines saved compaction charges with live requests and preserves fork ownership', () => {
+    const measured = request({ inputTokens: 20, cacheReadTokens: 75, cacheWriteTokens: 5, outputTokens: 3 });
+    const saved = [measured, { ...measured, id: 'compaction' }, { ...measured, id: 'copied', originSession: 'parent' }];
+    const snapshots = [measured, { ...measured, id: 'copied' }];
+    expect(aggregateUsage([{ recordedUsage: saved, requestSnapshots: snapshots }])).toMatchObject({
+      measuredRequests: 2, total: 206, uncachedInput: 40, cachedInput: 150, cacheWrite: 10, output: 6,
+    });
+  });
+
   it('does not fabricate missing measurements or cache hit rates', () => {
     expect(sessionStatistics([{ role: 'assistant', requestSnapshots: [request()], toolCalls: [{ name: 'legacy' }] }])).toMatchObject({ llmMs: null, toolMs: null, ttftMs: null, tps: null });
     expect(aggregateUsage([{ requestSnapshots: [request({ inputTokens: 100, outputTokens: 5 })] }]).cacheHit).toBeNull();

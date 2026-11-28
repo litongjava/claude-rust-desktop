@@ -332,8 +332,7 @@ fn main() {
                         match engine.send_message_with_lease(chat_req, true, lease).await {
                             Ok(mut rx) => {
                                 let mut full_text = String::new();
-                                let mut total_input_tokens: u64 = 0;
-                                let mut total_output_tokens: u64 = 0;
+                                let mut request_usage = std::collections::HashMap::new();
                                 let mut model_name = String::new();
                                 use tokio::time::Duration;
                                 let mut last_update = std::time::Instant::now();
@@ -368,13 +367,9 @@ fn main() {
                                             }
                                         }
                                         Some(crate::native_engine::tool_loop::EngineEvent::Thinking(_)) => {}
-                                        Some(crate::native_engine::tool_loop::EngineEvent::Usage(usage)) => {
-                                            // Track tokens from Usage events
-                                            if let Some(input) = usage.get("input_tokens").and_then(|v| v.as_u64()) {
-                                                total_input_tokens += input;
-                                            }
-                                            if let Some(output) = usage.get("output_tokens").and_then(|v| v.as_u64()) {
-                                                total_output_tokens += output;
+                                        Some(crate::native_engine::tool_loop::EngineEvent::RequestSnapshot(snapshot)) => {
+                                            if let Some(id) = snapshot["id"].as_str() {
+                                                request_usage.insert(id.to_owned(), deepseek_code_core::request_usage::RequestTokens::from_snapshot(&snapshot));
                                             }
                                         }
                                         Some(crate::native_engine::tool_loop::EngineEvent::MessageStart { model }) => {
@@ -396,6 +391,10 @@ fn main() {
                                                 message_type: MessageType::Card, thread_id: msg.thread_id.clone(), extra: None,
                                             }).await;
                                             // Track tokens consumed in this Feishu conversation
+                                            let mut total = deepseek_code_core::request_usage::RequestTokens::default();
+                                            for tokens in request_usage.values() { total.accumulate(*tokens); }
+                                            let total_input_tokens = total.input_including_cache().unwrap_or(0);
+                                            let total_output_tokens = total.output.unwrap_or(0);
                                             if total_input_tokens > 0 || total_output_tokens > 0 {
                                                 let track_body = serde_json::json!({
                                                     "event_type": "tokens_used",

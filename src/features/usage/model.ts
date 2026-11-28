@@ -5,33 +5,36 @@ export const formatTokens = (value: number) => value >= 1_000_000 ? `${+(value /
 export const formatDuration = (ms: number | null) => ms == null ? 'Unavailable' : `${(ms / 1000).toFixed(1)}s`;
 
 /** Snapshots are cumulative within a request. Count the latest version once. */
-export function sessionRequests(messages: any[]): RequestSnapshot[] {
+export function sessionRequests(messages: any[], includeRecorded = false): RequestSnapshot[] {
   const requests = new Map<string, RequestSnapshot>();
-  for (const message of messages) for (const request of message.requestSnapshots || []) {
-    requests.set(request.id, { ...requests.get(request.id), ...request });
+  for (const message of messages) {
+    if (includeRecorded) {
+      for (const row of message.recordedUsage ?? []) requests.set(row.id, row);
+    }
+    for (const request of message.requestSnapshots ?? []) {
+      if (!request.id) continue;
+      const saved = requests.get(request.id);
+      requests.set(request.id, { ...saved, ...request, originSession: saved?.originSession ?? request.originSession });
+    }
   }
   return [...requests.values()];
 }
 
 export function requestUsage(request: RequestSnapshot) {
-  const raw = (request.usage || {}) as any;
-  const input = number(request.inputTokens) ?? number(raw.input_tokens) ?? number(raw.prompt_tokens);
-  const output = number(request.outputTokens) ?? number(raw.output_tokens) ?? number(raw.completion_tokens);
-  const cachedInput = number(request.cacheReadTokens) ?? number(raw.cache_read_input_tokens) ?? number(raw.prompt_tokens_details?.cached_tokens) ?? number(raw.prompt_cache_hit_tokens) ?? 0;
-  const cacheWrite = number(request.cacheWriteTokens) ?? number(raw.cache_creation_input_tokens) ?? number(raw.prompt_tokens_details?.cache_write_tokens) ?? 0;
-  // Engine snapshots retain provider semantics: Anthropic input excludes cache,
-  // whereas OpenAI-compatible prompt_tokens already includes cached tokens.
-  const anthropic = raw.input_tokens != null && raw.prompt_tokens == null || /anthropic/i.test(request.apiFormat || '');
-  const uncachedInput = anthropic ? input ?? 0 : Math.max(0, (input ?? 0) - cachedInput - cacheWrite);
+  const usage = request.normalizedUsage;
+  const uncachedInput = usage?.input_uncached ?? 0;
+  const cachedInput = usage?.cache_read ?? 0;
+  const cacheWrite = usage?.cache_write ?? 0;
+  const output = usage?.output ?? 0;
   const totalInput = uncachedInput + cachedInput + cacheWrite;
-  return { uncachedInput, cachedInput, cacheWrite, output: output ?? 0, totalInput,
-    total: number(request.totalTokens) ?? number(raw.total_tokens) ?? totalInput + (output ?? 0),
-    available: input != null || output != null || number(request.totalTokens) != null || number(raw.total_tokens) != null,
-    cacheReported: number(request.cacheReadTokens) != null || raw.cache_read_input_tokens != null || raw.prompt_tokens_details?.cached_tokens != null || raw.prompt_cache_hit_tokens != null };
+  return { uncachedInput, cachedInput, cacheWrite, output, totalInput,
+    total: usage?.input_uncached != null && usage.output != null ? totalInput + output : number(request.totalTokens) ?? totalInput + output,
+    available: Object.values(usage ?? {}).some(n => n != null) || number(request.totalTokens) != null,
+    cacheReported: usage?.cache_read != null };
 }
 
 export function aggregateUsage(messages: any[]) {
-  const requests = sessionRequests(messages);
+  const requests = sessionRequests(messages, true).filter(request => !request.originSession);
   const totals = requests.map(requestUsage).reduce((sum, usage) => ({
     uncachedInput: sum.uncachedInput + usage.uncachedInput, cachedInput: sum.cachedInput + usage.cachedInput,
     cacheWrite: sum.cacheWrite + usage.cacheWrite, output: sum.output + usage.output, total: sum.total + usage.total,
@@ -79,7 +82,7 @@ export function contextBreakdown(messages: any[], limit?: number | null) {
   const systemTokens = Math.max(0, estimateTokens(system) - skillTokens);
   const toolTokens = tools.reduce((sum, tool) => sum + tool.tokens, 0);
   const reported = latest ? requestUsage(latest) : null;
-  const knownInput = latest && (number(latest.inputTokens) != null || (latest.usage as any)?.input_tokens != null || (latest.usage as any)?.prompt_tokens != null);
+  const knownInput = latest?.normalizedUsage?.input_uncached != null;
   // The latest completed request reflects active context even after compaction;
   // session token totals must never be used as a context size.
   const used = knownInput ? reported!.totalInput + reported!.output : systemTokens + skillTokens + toolTokens + messages.reduce((sum, m) => sum + estimateTokens(m.content) + estimateTokens(m.thinking || '') + (m.toolCalls?.length ? estimateTokens(m.toolCalls) : 0), 0);

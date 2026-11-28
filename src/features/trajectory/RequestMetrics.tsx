@@ -22,7 +22,7 @@ export default function RequestMetrics({ request: r, status, timingOnly = false,
       {row('Tokens', tokens(r.outputTokens))}
       {row('Reasoning', tokens(r.reasoningTokens))}
       {row('Content', tokens(r.contentTokens))}
-      {row('Input', tokens(r.inputTokens))}
+      {row('Input (including cache)', tokens(r.inputTokens))}
       {row('Total tokens', tokens(r.totalTokens))}
       {r.cacheReadTokens != null && row('Cache read', tokens(r.cacheReadTokens))}
       {r.cacheWriteTokens != null && row('Cache write', tokens(r.cacheWriteTokens))}
