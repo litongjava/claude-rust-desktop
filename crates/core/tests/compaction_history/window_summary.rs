@@ -40,7 +40,7 @@ fn boundary(f: &Fixture) -> anyhow::Result<String> {
     })?
 }
 
-async fn apply_pressure(f: &mut Fixture, margin: usize) -> anyhow::Result<()> {
+fn fill_window(f: &Fixture) -> anyhow::Result<usize> {
     for i in 0..8 {
         let padding = if i == 0 {
             "word ".repeat(28_000)
@@ -52,7 +52,11 @@ async fn apply_pressure(f: &mut Fixture, margin: usize) -> anyhow::Result<()> {
     }
     f.store.append_prompt(&f.id, "Continue", "typed")?;
     let history = f.store.model_history(&f.id, &f.provider.api_format)?;
-    f.provider.models[0].context_window = Some((TokenCounter::estimate(&history) + margin) as u32);
+    Ok(TokenCounter::estimate(&history))
+}
+
+async fn apply_pressure(f: &mut Fixture) -> anyhow::Result<()> {
+    f.provider.models[0].context_window = Some((fill_window(f)? + 6000) as u32);
     f.send_normal(None).await;
     Ok(())
 }
@@ -63,7 +67,7 @@ async fn durable_pressure_summary_retains_failure_and_unfinished_evidence() -> a
         let mut f = Fixture::new(128_000).await;
         f.provider.api_format = serde_json::from_value(json!(api))?;
         append_evidence(&f)?;
-        apply_pressure(&mut f, 6000).await?;
+        apply_pressure(&mut f).await?;
         let text = boundary(&f)?;
         let (_, sections) = text.split_once("### Completed\n").unwrap();
         let (completed, sections) = sections.split_once("### Verified\n").unwrap();
@@ -110,7 +114,7 @@ async fn durable_pressure_summary_retains_failure_and_unfinished_evidence() -> a
                 0,
             )
         })??;
-        apply_pressure(&mut f, 6000).await?;
+        apply_pressure(&mut f).await?;
         let next = boundary(&f)?;
         assert_ne!(next, text);
         assert_eq!(next.matches("### Not done").count(), 1);
@@ -163,15 +167,42 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
             0,
         )
     })??;
-    apply_pressure(&mut f, 12_000).await?;
-    let count = f.store.db.shard_sql(&f.id, |c| {
-        c.query_row(
-            "SELECT count(*) FROM messages WHERE is_compact_boundary",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-    })??;
-    assert_eq!(count, 0);
+    let estimated = fill_window(&f)?;
+    for (margin, fits) in [(12_000, false), (23_000, true)] {
+        f.provider.models[0].context_window = Some((estimated + margin) as u32);
+        let request: ChatRequest = serde_json::from_value(json!({
+            "conversation_id":f.id, "messages":f.store.model_history(&f.id,&f.provider.api_format)?,
+            "model":"model", "provider_id":"fixture", "workspace_path":f.root.path(),
+        }))?;
+        let mut events = f.engine().send_message_with_history(request, false).await?;
+        let mut diagnostics = Vec::new();
+        while let Some(event) = events.recv().await {
+            use deepseek_code_core::native_engine::tool_loop::EngineEvent;
+            match event {
+                EngineEvent::Error(text) => {
+                    assert!(!fits, "{text}");
+                    diagnostics.push(text);
+                }
+                EngineEvent::CompactionNotice(text) => diagnostics.push(text),
+                _ => {}
+            }
+        }
+        assert!(
+            diagnostics
+                .iter()
+                .any(|s| s.contains("Required summary evidence exceeds")),
+            "{diagnostics:?}"
+        );
+        assert_eq!(f.requests.lock().unwrap().len(), usize::from(fits));
+        let count = f.store.db.shard_sql(&f.id, |c| {
+            c.query_row(
+                "SELECT count(*) FROM messages WHERE is_compact_boundary",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })??;
+        assert_eq!(count, 0);
+    }
     let body = f.requests.lock().unwrap()[0].to_string();
     assert!(body.contains(&item) && body.contains("Question 0"));
     f.finish().await;
