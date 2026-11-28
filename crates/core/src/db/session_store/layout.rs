@@ -13,7 +13,7 @@ pub(super) struct InvalidFormat(pub(super) String);
 pub(super) const GLOBAL: i32 = 0x4443_4c47; // DCLG
 pub(super) const SESSION: i32 = 0x4443_4c53; // DCLS
 pub(super) const GLOBAL_VERSION: i32 = 17;
-pub(super) const SESSION_VERSION: i32 = 15;
+pub(super) const SESSION_VERSION: i32 = 16;
 
 pub(super) fn canonical_uuid(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
@@ -282,7 +282,6 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             if kind == SESSION {
                 if version < 4 {
                     install_session_v4(&tx)?;
-                    super::history::flush_summary(&tx)?;
                 }
                 if version < 5 {
                     tx.execute_batch(include_str!("session_v5.sql"))?;
@@ -296,7 +295,6 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
                 if version < 10 {
                     tx.execute_batch(include_str!("session_v10.sql"))?;
                     tx.execute("UPDATE projection_state SET prompts_dirty=1", [])?;
-                    super::history::flush_summary(tx)?;
                     tx.execute(
                         "UPDATE manifest SET content_revision=content_revision+1",
                         [],
@@ -317,6 +315,15 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             }
             if kind == SESSION && version < 15 {
                 crate::db::context_search_index::migrate(tx)?;
+            }
+            if kind == SESSION && version < 16 {
+                tx.execute_batch(include_str!("session_v16.sql"))?;
+                tx.execute_batch(crate::db::request_repo::RECOVER_REQUEST_OWNERS)?;
+                super::history::flush_summary(tx)?;
+                tx.execute(
+                    "UPDATE manifest SET content_revision=content_revision+1",
+                    [],
+                )?;
             }
             if kind == GLOBAL {
                 if version < 5 {
@@ -378,7 +385,7 @@ fn install_state(c: &Connection, kind: i32) -> Result<()> {
 fn verify_version(conn: &Connection, kind: i32, expected: i32) -> Result<()> {
     verify_structure(conn, kind, expected)?;
     if kind == SESSION {
-        verify_history(conn)?;
+        verify_history(conn, expected)?;
     }
     Ok(())
 }
@@ -390,12 +397,21 @@ pub(super) fn verify_structure(conn: &Connection, kind: i32, expected: i32) -> R
 // The exporter's source reader has checked the WAL header before making an
 // anonymous cold snapshot. SQLite uses a rollback journal for that private DB.
 pub(super) fn verify_export(conn: &Connection, kind: i32) -> Result<()> {
-    if conn.path() != Some("") {
-        return verify(conn, kind);
-    }
-    verify_tables(conn, kind, schema_version(kind), "delete")?;
+    let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?;
+    // V15 has the same backup tables, without the additive accounting columns.
+    let expected = if kind == SESSION && version == 15 {
+        15
+    } else {
+        schema_version(kind)
+    };
+    let mode = if conn.path() == Some("") {
+        "delete"
+    } else {
+        "wal"
+    };
+    verify_tables(conn, kind, expected, mode)?;
     if kind == SESSION {
-        verify_history(conn)?;
+        verify_history(conn, expected)?;
     }
     Ok(())
 }
@@ -468,6 +484,9 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
             ("tool_queued_inputs", "tool_call_id inputs_json"),
         ]
     };
+    if kind == SESSION && expected >= 16 {
+        conn.prepare("SELECT normalized_usage, origin_session FROM model_requests LIMIT 0")?;
+    }
     if kind == GLOBAL && expected >= 17 {
         conn.prepare("SELECT prompt_origin FROM session_input_queue LIMIT 0")?;
     }
@@ -692,7 +711,7 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     Ok(())
 }
 
-fn verify_history(conn: &Connection) -> Result<()> {
+fn verify_history(conn: &Connection, version: i32) -> Result<()> {
     let (seal, count): (String, i64) = conn.query_row(
             "SELECT singleton,store_uuid,id,incarnation,sealed_operation,created_at,updated_at,
                     message_count,content_revision,last_turn_status FROM manifest WHERE singleton=1",
@@ -711,7 +730,7 @@ fn verify_history(conn: &Connection) -> Result<()> {
         return Err(InvalidFormat("Invalid session seal".into()).into());
     }
     let first = super::SessionRead(conn)
-        .initial_message()
+        .initial_message_with_origin(version >= 3)
         .context("decoding initial message")?;
     ensure!(
         count >= 0 && first.is_some() == (count > 0),
@@ -768,6 +787,7 @@ pub(super) fn initialize(
         tx.execute_batch(include_str!("session_v10.sql"))?;
         tx.execute_batch(include_str!("session_v11.sql"))?;
         tx.execute_batch(include_str!("session_v12.sql"))?;
+        tx.execute_batch(include_str!("session_v16.sql"))?;
     }
     if kind == GLOBAL {
         install_global_v5(&tx)?;

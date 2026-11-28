@@ -199,9 +199,13 @@ impl SessionWrite<'_> {
         ).optional()?;
         if let Some(message) = &message {
             self.finish_compaction_metrics(message, snapshot)?;
+            let mut metadata = metadata.clone();
+            if let Some(turn) = crate::db::turn_repo::running_turn(self.0, self.1)? {
+                metadata["turnId"] = serde_json::json!(turn.turn_id);
+            }
             self.set_request_metadata(
                 snapshot["id"].as_str().context("Missing request ID")?,
-                metadata,
+                &metadata,
             )?;
         }
         Ok(message)

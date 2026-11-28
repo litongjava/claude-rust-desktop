@@ -539,6 +539,19 @@ async fn export_sessions_generated_by_both_streaming_protocols() -> Result<()> {
             req.iter().any(|r| r["api_format"] == protocol),
             "missing normalized {protocol} request"
         );
+        let request = req.iter().find(|r| r["api_format"] == protocol).unwrap();
+        let normalized: Value =
+            serde_json::from_str(request["normalized_usage"].as_str().unwrap())?;
+        let raw: Value = serde_json::from_str(request["usage_json"].as_str().unwrap())?;
+        assert_eq!(normalized["output"], 3);
+        assert_eq!(
+            raw[if protocol == "anthropic" {
+                "output_tokens"
+            } else {
+                "completion_tokens"
+            }],
+            3
+        );
         assert!(!of(&rows, "request_snapshot").is_empty());
     }
     Ok(())
@@ -833,6 +846,74 @@ fn leave_pending_delete_for_host_recovery() -> Result<()> {
     );
     assert!(shard.is_file());
     assert_eq!(intent()?, pending);
+    Ok(())
+}
+
+#[test]
+fn export_and_upgrade_v15_usage_without_rewriting_provider_measurements() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let id = "6217631e-49bd-41f9-b922-dbb42d16c3d1";
+    let path = root
+        .path()
+        .join("data/sessions")
+        .join(id)
+        .join("session.db");
+    let raw = json!({"prompt_tokens":20,"completion_tokens":3,"total_tokens":103,
+        "prompt_tokens_details":{"cached_tokens":75},"cache_creation_input_tokens":5});
+    {
+        let store = Stores::open(root.path())?;
+        store.create(id, Default::default())?.write(|w| {
+            let m = w.append("assistant", "archived")?;
+            w.snapshots(&m,&json!([
+                {"id":"bedrock","inputTokens":20,"outputTokens":3,"cacheReadTokens":75,
+                 "cacheWriteTokens":5,"totalTokens":103,"apiFormat":"bedrock-converse-stream","usage":raw},
+                {"id":"fork-copy","inputTokens":41,"sessionId":"original-session"}
+            ]))
+        })?;
+    }
+    {
+        let c = rusqlite::Connection::open(&path)?;
+        c.execute_batch(
+            "BEGIN IMMEDIATE;
+            DROP TRIGGER projection_request_insert; DROP TRIGGER projection_request_update;
+            DROP TRIGGER projection_request_delete; DROP TABLE request_metric_deltas;
+            ALTER TABLE model_requests DROP COLUMN normalized_usage;
+            ALTER TABLE model_requests DROP COLUMN origin_session;",
+        )?;
+        let old = include_str!("../../core/src/db/session_store/projection.sql");
+        c.execute_batch(&old[old.find("CREATE TABLE request_metric_deltas").unwrap()..])?;
+        c.execute_batch("PRAGMA user_version=15; COMMIT")?;
+    }
+    let before = fs::read(&path)?;
+    let rows = decode(&stdout(root.path(), id)?)?;
+    assert_eq!(fs::read(&path)?, before);
+    let requests = of(&rows, "model_request");
+    let bedrock = requests.iter().find(|r| r["id"] == "bedrock").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(bedrock["normalized_usage"].as_str().unwrap())?,
+        json!({"input_uncached":20,"cache_read":75,"cache_write":5,"output":3})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(bedrock["usage_json"].as_str().unwrap())?,
+        raw
+    );
+    assert_eq!(
+        requests.iter().find(|r| r["id"] == "fork-copy").unwrap()["origin_session"],
+        "original-session"
+    );
+    let store = Stores::open(root.path())?;
+    let shard = store.open_session(id)?;
+    let (usage, input, output) = shard.repository().usage_totals(&[])?;
+    assert_eq!((input, output), (100, 3));
+    assert_eq!(usage["requests"], 1);
+    assert_eq!(store.global().summary(id)?.unwrap().input_tokens, 100);
+    let c = rusqlite::Connection::open(&path)?;
+    assert_eq!(
+        c.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
+        16
+    );
+    let stored:String = c.query_row("SELECT usage_json FROM model_requests WHERE id='bedrock' AND input_tokens=20 AND normalized_usage IS NULL",[],|r|r.get(0))?;
+    assert_eq!(serde_json::from_str::<Value>(&stored)?, raw);
     Ok(())
 }
 

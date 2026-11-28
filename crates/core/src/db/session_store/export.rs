@@ -32,7 +32,7 @@ const RECORDS: &[(&str, &str, &str, &str)] = &[
     ("diff", "code_diffs", "id", "id conversation_id message_id file_path original_content modified_content diff_text status applied_at created_at"),
     ("approval", "permission_approvals", "id", "id conversation_id message_id tool_name action risk_level status user_decision decision_reason created_at decided_at"),
     ("request_snapshot", "message_trajectory", "message_id", "message_id requests_json"),
-    ("model_request", "model_requests", "id", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json"),
+    ("model_request", "model_requests", "id", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json normalized_usage origin_session"),
     ("request_blob", "request_blobs", "hash", "hash body"),
     ("agent", "session_agents", "conversation_id", "conversation_id definition"),
     ("approved_plan_boundary", "approved_plan_boundaries", "message_id", "message_id"),
@@ -232,6 +232,13 @@ impl<W: Write> Stream<'_, W> {
         } else {
             ""
         };
+        let columns = if kind == "model_request"
+            && db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? < 16
+        {
+            columns.trim_end_matches(" normalized_usage origin_session")
+        } else {
+            columns
+        };
         let mut ids = db.prepare(&format!(
             "SELECT rowid FROM {table} {filter} ORDER BY {order}"
         ))?;
@@ -270,6 +277,26 @@ impl<W: Write> Stream<'_, W> {
                 &mut pending,
                 self.check,
             )?;
+        }
+        if kind == "model_request" && record["normalized_usage"].is_null() {
+            let mut projection = crate::db::request_repo::USAGE_COLUMNS.to_owned();
+            if !columns.ends_with("origin_session") {
+                projection = projection.replace("normalized_usage", "NULL");
+                record["origin_session"] = db.query_row(
+                    "SELECT coalesce((SELECT json_extract(value,'$.originSession') FROM request_metadata
+                     WHERE request_id=r.id AND json_extract(value,'$.kind')='compaction'),
+                     (SELECT json_extract(j.value,'$.sessionId') FROM message_trajectory t,
+                     json_each(CASE WHEN json_valid(t.requests_json) THEN t.requests_json END) j
+                     WHERE t.message_id=r.message_id AND j.type='object' AND json_extract(j.value,'$.id')=r.id
+                     AND json_extract(j.value,'$.sessionId')<>r.conversation_id LIMIT 1))
+                     FROM model_requests r WHERE r.rowid=?1", [rowid], |r| r.get::<_,Option<String>>(0))?.into();
+            }
+            let usage = db
+                .prepare_cached(&format!(
+                    "SELECT {projection} FROM model_requests WHERE rowid=?1"
+                ))?
+                .query_row([rowid], |r| crate::db::request_repo::tokens(r, 0))?;
+            record["normalized_usage"] = serde_json::to_string(&usage)?.into();
         }
         if kind == "message" {
             let (turn,typed): (Option<i64>,Option<i64>) = db.query_row(

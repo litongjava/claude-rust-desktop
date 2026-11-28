@@ -22,11 +22,8 @@ pub struct DailyUsage {
     pub heat: i128,
 }
 
-// Direct Anthropic usage reports uncached input. The normalized transports
-// store an inclusive prompt count, also used by session totals.
-const SPLIT_INPUT: &str = "CASE WHEN json_valid(usage_json) THEN
-    json_extract(usage_json,'$.input_tokens') IS NOT NULL AND json_extract(usage_json,'$.prompt_tokens') IS NULL
-    ELSE 0 END";
+use crate::db::request_repo::{tokens, USAGE_COLUMNS};
+use crate::request_usage::RequestTokens;
 
 impl SessionRead<'_> {
     pub fn cost(&self, config: &crate::config::AppConfig) -> Result<serde_json::Value> {
@@ -69,24 +66,18 @@ fn usage_days(
     cancelled: &impl Fn() -> bool,
 ) -> Result<ShardUsage> {
     let mut scan = ShardUsage::default();
-    let (origin, tables) = if sharded {
+    let (physical_id, tables) = if sharded {
         (
-            "CASE WHEN json_extract(m.value,'$.kind')='compaction' THEN r.id END,
-          CASE WHEN json_extract(m.value,'$.kind')='compaction' THEN json_extract(m.value,'$.originSession') END",
+            "CASE WHEN json_extract(m.value,'$.kind')='compaction' THEN r.id END",
             "model_requests r LEFT JOIN request_metadata m ON m.request_id=r.id",
         )
     } else {
-        ("NULL,NULL", "model_requests")
+        ("NULL", "model_requests")
     };
-    let mut q=conn.prepare(&format!(
-            "SELECT started_at_ms,coalesce(ended_at_ms,started_at_ms),coalesce(model,''),
-             CASE WHEN {SPLIT_INPUT} OR
-                  (api_format='bedrock-converse-stream' AND
-                   total_tokens=input_tokens+output_tokens+coalesce(cache_read_tokens,0)+coalesce(cache_write_tokens,0))
-                  THEN coalesce(input_tokens,0)
-                  ELSE max(0,coalesce(input_tokens,0)-coalesce(cache_read_tokens,0)-coalesce(cache_write_tokens,0)) END,
-             coalesce(output_tokens,0),coalesce(cache_read_tokens,0),coalesce(cache_write_tokens,0),conversation_id,{origin}
-             FROM {tables} WHERE started_at_ms IS NOT NULL"))?;
+    let mut q = conn.prepare(&format!(
+        "SELECT started_at_ms, coalesce(ended_at_ms,started_at_ms), coalesce(model,''), conversation_id,
+                origin_session, {physical_id}, {USAGE_COLUMNS}
+         FROM {tables} WHERE started_at_ms IS NOT NULL AND (origin_session IS NULL OR {physical_id} IS NOT NULL)"))?;
     let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
         ensure!(!cancelled(), "Stats scan cancelled");
@@ -96,11 +87,18 @@ fn usage_days(
             continue;
         };
         let day = time.with_timezone(&Local).date_naive();
-        let origin: Option<String> = row.get(9)?;
-        let tokens = [row.get::<_, i64>(3)?, row.get(4)?, row.get(5)?, row.get(6)?].map(i128::from);
+        let origin: Option<String> = row.get(4)?;
+        let usage = tokens(row, 6)?;
+        let tokens = [
+            usage.input_uncached,
+            usage.output,
+            usage.cache_read,
+            usage.cache_write,
+        ]
+        .map(|n| i128::from(n.unwrap_or(0)));
         let own = origin.is_none();
         let charge = DailyUsage {
-            session: origin.unwrap_or(row.get(7)?),
+            session: origin.unwrap_or(row.get(3)?),
             day,
             model: row.get(2)?,
             started_ms,
@@ -109,7 +107,7 @@ fn usage_days(
             heat: tokens.iter().sum::<i128>().max(1),
             tokens,
         };
-        if let Some(id) = row.get::<_, Option<String>>(8)? {
+        if let Some(id) = row.get::<_, Option<String>>(5)? {
             scan.compactions.push((id, own, charge));
         } else {
             add_day(&mut scan.days, charge);
@@ -277,39 +275,60 @@ impl super::SessionRepository<'_> {
         Ok(None)
     })
     }
+    /// Compaction has no assistant snapshot in the SDK event stream.
+    pub fn compaction_usage_for_turn(&self, turn: &str) -> Result<RequestTokens> {
+        self.read(|c,id| {
+            let mut q = c.prepare_cached(&format!("SELECT {USAGE_COLUMNS} FROM model_requests r
+                JOIN request_metadata m ON m.request_id=r.id WHERE r.conversation_id=?1 AND r.origin_session IS NULL
+                AND json_extract(m.value,'$.kind')='compaction' AND json_extract(m.value,'$.turnId')=?2"))?;
+            let mut rows=q.query([id,turn])?;
+            let mut sum=RequestTokens::default();
+            while let Some(row)=rows.next()? { sum.accumulate(tokens(row,0)?); }
+            Ok(sum)
+        })
+    }
+
     /// Count durable usage and merge still-live UI snapshots from the same read view.
     pub fn usage_totals(&self, live: &[Value]) -> Result<(Value, u64, u64)> {
         self.read(|c,id| {
             let tx=if c.is_autocommit() {Some(c.unchecked_transaction()?)} else {None};
             let c=tx.as_deref().unwrap_or(c);
-            let mut stmt=c.prepare_cached(&format!("SELECT input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_duration_ms,
-                {SPLIT_INPUT}
-                FROM model_requests WHERE conversation_id=?1"))?;
+            let mut stmt=c.prepare_cached(&format!("SELECT total_duration_ms,{USAGE_COLUMNS}
+                FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL"))?;
             let mut rows=stmt.query([id])?;
-            let mut sums=[None::<i128>;5];
-            let mut count=0u64;
-            let mut input=0i128;
+            let mut sum = RequestTokens::default();
+            let mut ms = None::<u64>;
+            let mut count = 0u64;
             while let Some(row)=rows.next()? {
-                count+=1;
-                let anthropic:bool=row.get(5)?;
-                for (i,sum) in sums.iter_mut().enumerate() {
-                    if let Some(value)=row.get::<_,Option<i64>>(i)? {
-                        *sum=Some(sum.unwrap_or(0)+i128::from(value));
-                        if i==0 || anthropic && (i==2 || i==3) { input+=i128::from(value); }
+                sum.accumulate(tokens(row,1)?);
+                if let Some(elapsed) = row.get::<_,Option<u64>>(0)? {
+                    ms = Some(ms.unwrap_or(0).saturating_add(elapsed));
+                }
+                count += 1;
+            }
+            let mut saved=c.prepare_cached("SELECT 1 FROM model_requests WHERE id=?1 AND conversation_id=?2")?;
+            let mut seen = std::collections::HashSet::new();
+            for snapshot in live.iter().rev() {
+                let Some(request) = snapshot["id"].as_str() else { continue };
+                if snapshot["originSession"].is_null() && seen.insert(request) && !saved.exists([request,id])? {
+                    sum.accumulate(RequestTokens::from_snapshot(snapshot));
+                    count += 1;
+                    if let Some(elapsed) = snapshot["totalDurationMs"].as_u64() {
+                        ms = Some(ms.unwrap_or(0).saturating_add(elapsed));
                     }
                 }
             }
-            let [uncached,output,cache_read,cache_write,ms]=sums.map(|v|v.map(|n|n.clamp(i64::MIN.into(),i64::MAX.into()) as i64));
-            let usage=serde_json::json!({"session_id":id,"requests":count,"input_tokens":uncached,"output_tokens":output,"cache_read_tokens":cache_read,"cache_write_tokens":cache_write,"duration_ms":ms});
-            let mut input=input.clamp(0,u64::MAX.into()) as u64;
-            let mut output=output.unwrap_or(0).max(0) as u64;
-            let mut saved=c.prepare_cached("SELECT 1 FROM model_requests WHERE id=?1 AND conversation_id=?2")?;
-            for snapshot in live {
-                if !saved.exists([snapshot["id"].as_str().unwrap_or_default(),id])? {
-                    input=input.saturating_add(snapshot["inputTokens"].as_u64().unwrap_or_default());
-                    output=output.saturating_add(snapshot["outputTokens"].as_u64().unwrap_or_default());
-                }
+            // The sum of no charges is known. An unmeasured request stays unknown.
+            if count == 0 {
+                sum = RequestTokens { input_uncached: Some(0), cache_read: Some(0), cache_write: Some(0), output: Some(0) };
             }
+            let inclusive = sum.input_including_cache();
+            let usage=serde_json::json!({"session_id":id,"requests":count,"duration_ms":ms,
+                "input_including_cache":inclusive,"input_tokens":inclusive,"output_tokens":sum.output,
+                "cache_read_tokens":sum.cache_read,"cache_write_tokens":sum.cache_write,
+                "input_uncached":sum.input_uncached,"cache_read":sum.cache_read,"cache_write":sum.cache_write,"output":sum.output});
+            let input=inclusive.unwrap_or(0);
+            let output=sum.output.unwrap_or(0);
             Ok((usage,input,output))
         })
     }

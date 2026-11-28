@@ -67,18 +67,20 @@ pub(super) fn flush_summary(c: &Connection) -> Result<()> {
         )?;
     }
     let mut stmt = c.prepare(
-        "SELECT direction,coalesce(input,0),coalesce(output,0),total FROM request_metric_deltas",
+        "SELECT direction,input,output,total,normalized_usage,api_format,usage_json,cache_read_tokens,cache_write_tokens FROM request_metric_deltas",
     )?;
     let mut rows = stmt.query([])?;
     let mut delta = [0i128; 4];
     let mut changed = false;
     while let Some(r) = rows.next()? {
         let sign = i128::from(r.get::<_, i64>(0)?);
-        let input = i128::from(r.get::<_, i64>(1)?);
-        let output = i128::from(r.get::<_, i64>(2)?);
-        let total = r
-            .get::<_, Option<i64>>(3)?
+        let tokens = crate::db::request_repo::tokens(r, 1)?;
+        let input = i128::from(tokens.input_including_cache().unwrap_or(0));
+        let output = i128::from(tokens.output.unwrap_or(0));
+        let total = tokens
+            .total()
             .map(i128::from)
+            .or(r.get::<_, Option<i64>>(3)?.map(i128::from))
             .unwrap_or(input + output);
         for (sum, value) in delta.iter_mut().zip([1, input, output, total]) {
             *sum += sign * value;
@@ -1036,21 +1038,40 @@ impl SessionRead<'_> {
     }
 
     pub fn output_tokens(&self) -> Result<i64> {
-        let mut query = self.0.prepare(
-            "SELECT id,output_tokens FROM model_requests WHERE output_tokens IS NOT NULL",
-        )?;
-        let mut counts = query
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        let mut query = self.0.prepare(&format!(
+            "SELECT id,{} FROM model_requests WHERE origin_session IS NULL",
+            crate::db::request_repo::USAGE_COLUMNS
+        ))?;
+        let mut counts = std::collections::HashMap::new();
+        let mut anonymous = 0i64;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let Some(output) = crate::db::request_repo::tokens(row, 1)?.output else {
+                continue;
+            };
+            let output = i64::try_from(output).unwrap_or(i64::MAX);
+            if let Some(id) = row.get::<_, Option<String>>(0)? {
+                counts.insert(id, output);
+            } else {
+                anonymous = anonymous.saturating_add(output);
+            }
+        }
         for live in self
             .setting(super::settings::LIVE_REQUESTS)?
             .unwrap_or_default()
         {
-            if let (Some(id), Some(tokens)) = (live.id, live.output_tokens) {
+            if live.origin_session.is_some() {
+                continue;
+            }
+            if let (Some(id), Some(tokens)) = (
+                live.id,
+                live.normalized_usage
+                    .map_or(live.output_tokens, |usage| usage.output),
+            ) {
                 counts.insert(id, i64::try_from(tokens).unwrap_or(i64::MAX));
             }
         }
-        Ok(counts.into_values().fold(0i64, i64::saturating_add))
+        Ok(counts.into_values().fold(anonymous, i64::saturating_add))
     }
 
     pub fn transcript_tail(&self) -> Result<Vec<TranscriptExcerpt>> {

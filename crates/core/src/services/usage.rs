@@ -114,23 +114,61 @@ pub fn session_cost(db: &impl SessionAccess, session: &str, config: &AppConfig) 
 }
 
 pub(crate) fn cost_snapshot(conn: &rusqlite::Connection, session: &str, config: &AppConfig) -> Result<Value> {
-    let mut statement=conn.prepare("SELECT provider_id,COALESCE(response_model,model),input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,usage_json,started_at_ms FROM model_requests WHERE conversation_id=?1")?;
-    let rows=statement.query_map([session],|row|Ok((row.get::<_,Option<String>>(0)?,row.get::<_,Option<String>>(1)?,row.get::<_,Option<u64>>(2)?,row.get::<_,Option<u64>>(3)?,row.get::<_,Option<u64>>(4)?,row.get::<_,Option<u64>>(5)?,row.get::<_,Option<String>>(6)?,row.get::<_,Option<i64>>(7)?)))?;
-    let mut totals=BTreeMap::<String,Value>::new();
-    let mut known=0.0;
-    let mut missing=0u64;
-    let mut reported=0u64;
-    let mut estimated=0u64;
+    use crate::db::request_repo::{tokens, USAGE_COLUMNS};
+    let mut statement = conn.prepare(&format!(
+        "SELECT provider_id,COALESCE(response_model,model),usage_json,started_at_ms,{USAGE_COLUMNS}
+        FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL"
+    ))?;
+    let rows = statement.query_map([session], |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            tokens(row, 4)?,
+        ))
+    })?;
+    let mut totals = BTreeMap::<String, Value>::new();
+    let mut known = 0.0;
+    let mut missing = 0u64;
+    let mut reported = 0u64;
+    let mut estimated = 0u64;
     for row in rows {
-        let (provider,model,input,output,cache_read,cache_write,usage,started)=row?;
-        let provider=provider.unwrap_or_default();
-        let model=model.unwrap_or_default();
-        let rate=config.providers.iter().find(|candidate|candidate.id==provider).and_then(|provider|provider.models.iter().find(|candidate|candidate.id==model));
-        let usage=usage.as_deref().and_then(|text|serde_json::from_str::<Value>(text).ok()).unwrap_or(Value::Null);
-        let explicit=usage["cost_usd"].as_f64().filter(|value|value.is_finite() && *value>=0.0);
-        let estimate=rate.and_then(|rate|Some((rate.cost_per_1k_input?,rate.cost_per_1k_output?))).filter(|(a,b)|a.is_finite() && b.is_finite() && *a>=0.0 && *b>=0.0).and_then(|(a,b)|Some((input? as f64*a+output? as f64*b)/1000.0)).filter(|value|value.is_finite()).filter(|_|cache_read.unwrap_or(0)==0 && cache_write.unwrap_or(0)==0);
-        let estimate=estimate.or_else(||super::model_pricing::list_price(&model,started,input,output,cache_read,cache_write,&usage));
-        let price=explicit.or(estimate);
+        let (provider, model, usage, started, tokens) = row?;
+        let crate::request_usage::RequestTokens {
+            input_uncached: input,
+            output,
+            cache_read,
+            cache_write,
+        } = tokens;
+        let provider = provider.unwrap_or_default();
+        let model = model.unwrap_or_default();
+        let rate = config
+            .providers
+            .iter()
+            .find(|candidate| candidate.id == provider)
+            .and_then(|provider| {
+                provider
+                    .models
+                    .iter()
+                    .find(|candidate| candidate.id == model)
+            });
+        let usage = usage
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .unwrap_or(Value::Null);
+        let explicit = usage["cost_usd"]
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0);
+        let estimate = rate
+            .and_then(|rate| Some((rate.cost_per_1k_input?, rate.cost_per_1k_output?)))
+            .filter(|(a, b)| a.is_finite() && b.is_finite() && *a >= 0.0 && *b >= 0.0)
+            .and_then(|(a, b)| Some((input? as f64 * a + output? as f64 * b) / 1000.0))
+            .filter(|value| value.is_finite())
+            .filter(|_| cache_read.unwrap_or(0) == 0 && cache_write.unwrap_or(0) == 0);
+        let estimate =
+            estimate.or_else(|| super::model_pricing::list_price(&model, started, tokens));
+        let price = explicit.or(estimate);
         let row=totals.entry(format!("{provider}::{model}")).or_insert_with(||json!({"requests":0,"known_subtotal_usd":0.0,"unpriced_requests":0,"reported_requests":0,"estimated_requests":0}));
         row["requests"]=json!(row["requests"].as_u64().unwrap()+1);
         if let Some(price)=price {

@@ -96,8 +96,9 @@ pub fn last_reported_request(
 ) -> Result<Option<LastRequest>> {
     matching_request(db, session, |snapshot| {
         snapshot["model"] == model
-            && (snapshot["usage"]["prompt_tokens"].is_u64()
-                || snapshot["usage"]["input_tokens"].is_u64())
+            && crate::request_usage::RequestTokens::from_snapshot(snapshot)
+                .input_including_cache()
+                .is_some()
     })
 }
 
@@ -113,19 +114,8 @@ fn matching_request(
     let usage = serde_json::from_value::<ContextUsage>(snapshot["contextUsage"].clone())
         .ok()
         .filter(|u| u.version == 1);
-    // Anthropic input excludes cached input; normalized OpenAI input includes it.
-    let raw_usage = &snapshot["usage"];
-    let reported_input_tokens = raw_usage["prompt_tokens"].as_u64().or_else(|| {
-        raw_usage["input_tokens"].as_u64().map(|input| {
-            input
-                .saturating_add(raw_usage["cache_read_input_tokens"].as_u64().unwrap_or(0))
-                .saturating_add(
-                    raw_usage["cache_creation_input_tokens"]
-                        .as_u64()
-                        .unwrap_or(0),
-                )
-        })
-    });
+    let reported_input_tokens =
+        crate::request_usage::RequestTokens::from_snapshot(&snapshot).input_including_cache();
     Ok(Some(LastRequest {
         model: snapshot["model"]
             .as_str()

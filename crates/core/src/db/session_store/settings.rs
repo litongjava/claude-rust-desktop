@@ -208,6 +208,10 @@ pub struct EnteredWorktree {
 #[serde(rename_all = "camelCase")]
 pub struct LiveRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub normalized_usage: Option<crate::request_usage::RequestTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_session: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,

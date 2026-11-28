@@ -56,6 +56,25 @@ pub fn enriched_messages(
     id: &str,
 ) -> anyhow::Result<Vec<serde_json::Value>> {
     let messages = super::message_repo::get_messages_by_conversation(conn, id)?;
+    // Some billed requests (notably compaction) have no trajectory. Keep these
+    // measurements separate from replayable messages, steps and context.
+    let mut accounting = std::collections::HashMap::<String, Vec<serde_json::Value>>::new();
+    let sql = format!("SELECT message_id,id,rowid,model,provider_id,{},origin_session FROM model_requests WHERE conversation_id=?1",
+        super::request_repo::USAGE_COLUMNS);
+    let mut query = conn.prepare(&sql)?;
+    let mut rows = query.query([id])?;
+    while let Some(row) = rows.next()? {
+        let tokens = super::request_repo::tokens(row, 5)?;
+        let rowid: i64 = row.get(2)?;
+        let key = row
+            .get::<_, Option<String>>(1)?
+            .unwrap_or_else(|| format!("anonymous:{rowid}"));
+        accounting.entry(row.get(0)?).or_default().push(serde_json::json!({
+            "id":key,"model":row.get::<_,Option<String>>(3)?,"providerId":row.get::<_,Option<String>>(4)?,
+            "normalizedUsage":tokens,"totalTokens":tokens.total().or(row.get::<_,Option<u64>>(7)?),
+            "originSession":row.get::<_,Option<String>>(13)?
+        }));
+    }
     messages
         .iter()
         .map(|msg| {
@@ -64,6 +83,14 @@ pub fn enriched_messages(
             value["requestSnapshots"] =
                 super::message_repo::get_request_snapshots(conn, &msg.id)
                     .unwrap_or_else(|_| serde_json::json!([]));
+            if let Some(items) = value["requestSnapshots"].as_array_mut() {
+                for item in items.iter_mut().filter(|item| item.is_object()) {
+                    crate::request_usage::RequestTokens::annotate(item);
+                }
+            }
+            if let Some(recorded) = accounting.remove(&msg.id) {
+                value["recordedUsage"] = serde_json::Value::Array(recorded);
+            }
             if let Some(turn) = crate::db::turn_repo::get_message_turn(conn, &msg.id)?
             {
                 value["turn"] = serde_json::to_value(turn)?;

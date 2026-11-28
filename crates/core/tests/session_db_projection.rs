@@ -127,7 +127,7 @@ fn projection_replaces_usage_and_recomputes_after_fork_rewind_and_restart() -> R
         let child = s.global().summary("fork")?.unwrap();
         assert_eq!(
             (child.count, child.total_tokens, child.request_count),
-            (3, 7, 1)
+            (3, 0, 0)
         );
         fork.read(|r| {
             let m = &r.messages()?[1].id;
@@ -358,6 +358,10 @@ fn remove_v4_features(c: &Connection) -> Result<()> {
         }
     }
     c.execute_batch("DROP TABLE projection_state; DROP TABLE request_metric_deltas")?;
+    c.execute_batch(
+        "ALTER TABLE model_requests DROP COLUMN normalized_usage;
+        ALTER TABLE model_requests DROP COLUMN origin_session;",
+    )?;
     Ok(())
 }
 
@@ -511,10 +515,16 @@ fn replacing_anonymous_snapshot_metrics_preserves_independent_requests() -> Resu
     let copied = fork.read(|r| Ok(r.messages()?[0].id.clone()))?;
     for (session, m) in [(&a, &message), (&fork, &copied)] {
         let before = stores.global().summary(session.id())?.unwrap();
-        assert_eq!((before.request_count, before.input_tokens), (4, 24));
+        assert_eq!(
+            (before.request_count, before.input_tokens),
+            if session.id() == A { (4, 24) } else { (0, 0) }
+        );
         session.write(|w| w.snapshots(m, &json!([{"inputTokens": 2}])))?;
         let after = stores.global().summary(session.id())?.unwrap();
-        assert_eq!((after.request_count, after.input_tokens), (3, 20));
+        assert_eq!(
+            (after.request_count, after.input_tokens),
+            if session.id() == A { (3, 20) } else { (1, 2) }
+        );
     }
     Ok(())
 }
@@ -644,7 +654,11 @@ fn fix_overflowing_usage_publishes_and_forks() -> Result<()> {
                 p.output_tokens,
                 p.total_tokens
             ),
-            (2, i64::MAX, 10, i64::MAX)
+            if id == A {
+                (2, i64::MAX, 10, i64::MAX)
+            } else {
+                (0, 0, 0, 0)
+            }
         );
     }
     a.write(|w| w.snapshots(&m, &json!([{"id":"small","inputTokens":7}])))?;

@@ -86,6 +86,9 @@ pub fn branch_conversation(conn: &Connection, source_id: &str, message_id: Optio
                 let mut snapshots = message_repo::get_request_snapshots(&transaction, &message.id)?;
                 if let Some(requests) = snapshots.as_array_mut() {
                     for request in requests {
+                        if request["originSession"].is_null() {
+                            request["originSession"] = serde_json::json!(source_id);
+                        }
                         request["id"] = serde_json::json!(uuid::Uuid::new_v4().to_string());
                         if let Some(blocks) = request.get_mut("responseBlocks").and_then(|value| value.as_array_mut()) {
                             for block in blocks {
