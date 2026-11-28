@@ -19,6 +19,8 @@ fn append_evidence(f: &Fixture) -> anyhow::Result<()> {
         ("failed-read", "Read", json!({"file_path":"broken/文件.txt"}),
             r#"Error: {"content":"permission denied\ntry a different file"}"#, true),
         ("todo", "TodoRead", json!({}), r#"{"todos":[{"content":"Rerun linker Ω","status":"in_progress"},{"content":"Obsolete entry","status":"completed"}]}"#, false),
+        ("launched", "Bash", json!({"command":"builder"}), r#"{"task_id":"build-1","status":"running"}"#, false),
+        ("still-running", "Bash", json!({"command":"builder"}), r#"{"task_id":"build-2","status":"running"}"#, false),
         ("success", "Read", json!({"file_path":"notes.md"}), "exit code 17\nerror: this is file content", false),
         ("check", "Bash", json!({"command":"cargo check"}), r#"{"exit_code":0}"#, false),
     ].into_iter() {
@@ -76,6 +78,10 @@ async fn durable_pressure_summary_retains_failure_and_unfinished_evidence() -> a
         assert!(completed.contains("Read notes.md"));
         assert_eq!(verified.trim(), "- Bash cargo check");
         assert!(remaining.contains("Rerun linker Ω") && remaining.contains(NOTICE));
+        assert!(
+            remaining.contains("Bash builder (task build-1)")
+                && remaining.contains("Bash builder (task build-2)")
+        );
         assert!(!text.contains("Obsolete entry"));
         for evidence in [
             "Bash build --release",
@@ -114,12 +120,23 @@ async fn durable_pressure_summary_retains_failure_and_unfinished_evidence() -> a
                 0,
             )
         })??;
+        f.store.append_prompt(&f.id, "<task-notification>\n<task-id>build-1</task-id>\n<status>completed</status>\n</task-notification>", "task_notification")?;
         apply_pressure(&mut f).await?;
         let next = boundary(&f)?;
         assert_ne!(next, text);
         assert_eq!(next.matches("### Not done").count(), 1);
         assert!(next.contains("error: missing local crate") && next.contains(NOTICE));
         assert!(!next.contains("Rerun linker Ω"));
+        let remaining = next
+            .split_once("### Remaining\n")
+            .unwrap()
+            .1
+            .split_once("### Not done\n")
+            .unwrap()
+            .0;
+        assert!(
+            !remaining.contains("build-1") && remaining.contains("Bash builder (task build-2)")
+        );
         f.finish().await;
     }
     Ok(())

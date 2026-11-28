@@ -6,7 +6,7 @@ use super::microcompact::{
 use crate::db::{message_repo::ToolCallRow, session_store::SessionRead};
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // UTF-8 bytes, excluding the storage layer's fixed boundary label. Unfinished
 // items are never clipped. If protected lines alone exceed this budget, the
@@ -96,6 +96,8 @@ pub(crate) struct Summary {
     completed: Vec<String>,
     verified: Vec<String>,
     remaining: Vec<String>,
+    #[serde(default)]
+    launches: BTreeMap<String, String>,
     notices: BTreeMap<String, String>,
     todos: Vec<String>,
     tasks: BTreeMap<String, String>,
@@ -122,6 +124,7 @@ impl Summary {
                 self.tasks.insert(id.to_owned(), item_text(task));
             } else if task["status"].is_string() || task["deleted"] == true {
                 self.tasks.remove(id);
+                self.launches.remove(id);
             }
         }
     }
@@ -144,7 +147,7 @@ impl Summary {
         };
         let (fields, hook) = result_fields(&raw);
         let name = crate::permissions::patterns::canonical_tool_name(&row.name);
-        if matches!(name, "TaskGet" | "TaskCreate" | "TaskUpdate") && !row.is_error {
+        if matches!(name, "TaskGet" | "TaskCreate" | "TaskUpdate" | "TaskStop") && !row.is_error {
             self.task(&fields);
         }
         if failed_result(row.is_error, &fields) {
@@ -172,7 +175,12 @@ impl Summary {
                 }
             }
             _ if !crate::tools::tasks::is_task(name) && unfinished(fields["status"].as_str()) => {
-                self.remaining.push(call);
+                if let Some(id) = fields["task_id"].as_str().or_else(|| fields["id"].as_str()) {
+                    self.launches
+                        .insert(id.to_owned(), format!("{call} (task {id})"));
+                } else {
+                    self.remaining.push(call);
+                }
                 return;
             }
             _ => {}
@@ -208,6 +216,7 @@ impl Summary {
         for line in self
             .remaining
             .iter()
+            .chain(self.launches.values())
             .chain(self.notices.values())
             .chain(&self.todos)
             .chain(self.tasks.values())
@@ -245,6 +254,7 @@ pub(crate) fn summarize(
     label: &str,
 ) -> Result<Option<(String, Summary)>> {
     let mut summary = Summary::default();
+    let mut terminal_notices = BTreeSet::new();
     for (index, row) in rows.iter().enumerate() {
         if row["role"] == "tool" {
             if let Some(id) = row["tool_call_id"].as_str() {
@@ -286,10 +296,14 @@ pub(crate) fn summarize(
                     summary.notices.insert(task.to_owned(), content.to_owned());
                 }
                 Some("failed" | "cancelled") => {
+                    terminal_notices.insert(task);
+                    summary.tasks.remove(task);
                     summary.notices.remove(task);
                     summary.failures.push(content.to_owned());
                 }
                 Some("completed") => {
+                    terminal_notices.insert(task);
+                    summary.tasks.remove(task);
                     summary.notices.remove(task);
                     summary.context.push(content.to_owned());
                 }
@@ -303,6 +317,11 @@ pub(crate) fn summarize(
             let end = content.floor_char_boundary(240.min(content.len()));
             summary.context.push(format!("{role}: {}", &content[..end]));
         }
+    }
+    // A tool-attached notice can replay before its launch. Match by durable ID
+    // after consuming the entire prefix, including any previous local state.
+    for id in terminal_notices {
+        summary.launches.remove(id);
     }
     Ok(summary
         .render(SUMMARY_BYTES - label.len() - 2)
