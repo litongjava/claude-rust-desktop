@@ -20,21 +20,26 @@ struct Fixture {
 
 async fn respond(
     State(state): State<Fixture>,
-    Json(body): Json<Value>,
+    headers: axum::http::HeaderMap,
+    Json(_): Json<Value>,
 ) -> axum::response::Response {
-    if body["stream"] != true {
+    if headers
+        .get("x-dcl-request-kind")
+        .is_some_and(|kind| kind == "compaction")
+    {
         state.summaries.fetch_add(1, Ordering::SeqCst);
         let summary = if state.summary_fails {
             "s".repeat(32_001)
         } else {
             "valid compact summary".into()
         };
-        return Json(
-            json!({"id":"summary","object":"chat.completion","created":0,"model":"fixture-model",
-            "choices":[{"index":0,"message":{"role":"assistant","content":summary},"finish_reason":"stop"}],
-            "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}),
+        let chunk = json!({"choices":[{"index":0,"delta":{"content":summary},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
+        return (
+            [("content-type", "text/event-stream")],
+            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
         )
-        .into_response();
+            .into_response();
     }
     let index = state.main.fetch_add(1, Ordering::SeqCst);
     if index == 0 || state.retry_fails {
@@ -180,6 +185,16 @@ async fn recovery_results_keep_the_sdk_contract_and_logging_is_nonfatal() {
             assert!(
                 state.summaries.load(Ordering::SeqCst) > 0,
                 "{mode}: recovery never started"
+            );
+        }
+        if succeeds {
+            assert_eq!(
+                result["usage"]["input_including_cache"],
+                23 + 10 * state.summaries.load(Ordering::SeqCst)
+            );
+            assert_eq!(
+                result["usage"]["output"],
+                5 + 5 * state.summaries.load(Ordering::SeqCst)
             );
         }
         if mode.starts_with("log-") {

@@ -125,10 +125,12 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
             }
     };
     let latest = live.iter().rev().find(|snapshot| same_context(snapshot));
+    let inclusive = |s: &serde_json::Value| {
+        deepseek_code_core::request_usage::RequestTokens::from_snapshot(s).input_including_cache()
+    };
     let used = latest
         .map(|snapshot| {
-            snapshot["inputTokens"]
-                .as_u64()
+            inclusive(snapshot)
                 .or_else(|| snapshot["contextUsage"]["estimated_input_tokens"].as_u64())
         })
         .unwrap_or_else(|| {
@@ -142,7 +144,7 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
             })
         });
     let measured = latest
-        .map(|snapshot| snapshot["inputTokens"].is_u64())
+        .map(|snapshot| inclusive(snapshot).is_some())
         .unwrap_or_else(|| {
             request
                 .as_ref()
@@ -172,12 +174,12 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
         let reported = live.iter().rev().find(|snapshot| {
             (snapshot["source"] == "native_engine" || snapshot.get("source").is_none())
                 && snapshot["model"] == session.binding_state().model
-                && snapshot["inputTokens"].is_u64()
+                && inclusive(snapshot).is_some()
                 && snapshot["startedAt"].as_i64().unwrap_or(0)
                     >= saved.as_ref().and_then(|r| r.started_at_ms).unwrap_or(0)
         });
         reported
-            .and_then(|s| s["inputTokens"].as_u64())
+            .and_then(inclusive)
             .or_else(|| saved.and_then(|r| r.reported_input_tokens))
     } else {
         None

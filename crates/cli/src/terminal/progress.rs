@@ -452,16 +452,11 @@ impl ReportedUsage {
         // Anthropic sends partial usage updates; OpenAI sends prompt/completion.
         // Child sessions also forward usage without a request ID, so summing
         // these events would double-count or conflate independent requests.
-        if let Some(input) = value["input_tokens"]
-            .as_u64()
-            .or_else(|| value["prompt_tokens"].as_u64())
-        {
+        let tokens = deepseek_code_core::request_usage::RequestTokens::reported("", value);
+        if let Some(input) = tokens.input_including_cache() {
             self.input = Some(input);
         }
-        if let Some(output) = value["output_tokens"]
-            .as_u64()
-            .or_else(|| value["completion_tokens"].as_u64())
-        {
+        if let Some(output) = tokens.output {
             self.output = Some(output);
         }
     }

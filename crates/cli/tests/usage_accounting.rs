@@ -159,6 +159,37 @@ async fn distinct_requests_accumulate_once_without_compaction_and_new_turns_star
             assert_eq!(results.len(), 1);
             let result = results[0];
             let usage = &result["usage"];
+            if !followup {
+                let paths = deepseek_code_core::runtime::RuntimePaths::new(data.clone()).unwrap();
+                let stores = paths.open_database().unwrap();
+                let (session, input, output) = stores
+                    .open_session(&id)
+                    .unwrap()
+                    .repository()
+                    .usage_totals(&[])
+                    .unwrap();
+                assert_eq!(session["requests"], 3);
+                for key in [
+                    "input_uncached",
+                    "cache_read",
+                    "cache_write",
+                    "output",
+                    "input_including_cache",
+                ] {
+                    assert_eq!(usage[key], session[key], "{key}: {result}");
+                }
+                assert_eq!(
+                    input,
+                    if !known {
+                        0
+                    } else if anthropic {
+                        63
+                    } else {
+                        51
+                    }
+                );
+                assert_eq!(output, if known { 10 } else { 0 });
+            }
             if known {
                 assert_eq!(
                     usage[if anthropic {

@@ -196,13 +196,9 @@ pub async fn payload(session: &Session) -> Result<Value> {
             })
             .unwrap_or_default();
     let context_size = selected.model.context_window;
-    let used = current.as_ref().and_then(|v| {
-        v["input_tokens"].as_u64().map(|input| {
-            input
-                + v["cache_read_input_tokens"].as_u64().unwrap_or(0)
-                + v["cache_creation_input_tokens"].as_u64().unwrap_or(0)
-        })
-    });
+    let used = current
+        .as_ref()
+        .and_then(|v| v["input_including_cache"].as_u64());
     let percentage = used
         .zip(context_size.filter(|size| *size > 0))
         .map(|(used, size)| (used as f64 / size as f64 * 100.0).clamp(0.0, 100.0));

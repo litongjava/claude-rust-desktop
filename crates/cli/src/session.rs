@@ -427,10 +427,17 @@ struct RequestUsage(std::collections::BTreeMap<String, Value>);
 impl RequestUsage {
     fn observe(&mut self, snapshot: &Value) {
         if let (Some(id), Some(usage)) = (snapshot["id"].as_str(), snapshot.get("usage")) {
-            replace_reported_usage(
-                self.0.entry(id.to_owned()).or_insert_with(|| json!({})),
-                usage,
-            );
+            let current = self.0.entry(id.to_owned()).or_insert_with(|| json!({}));
+            // Preserve protocol-specific SDK fields, including unknown provider details.
+            replace_reported_usage(current, usage);
+            if let Some(normalized) = snapshot.get("normalizedUsage") {
+                replace_reported_usage(current, normalized);
+                let tokens =
+                    deepseek_code_core::request_usage::RequestTokens::from_snapshot(snapshot);
+                if let Some(input) = tokens.input_including_cache() {
+                    current["input_including_cache"] = json!(input);
+                }
+            }
         }
     }
 
@@ -2646,6 +2653,17 @@ impl Session {
             .map(|cost| cost["known_subtotal_usd"].as_f64().unwrap_or(0.0))
             .unwrap_or(0.0);
             let mut payload = complete_sdk_result(completion.sdk_result.take(), cost);
+            let compaction = self.selected_session()
+                .and_then(|session| session.repository().compaction_usage_for_turn(&record.turn_id))
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Could not read compaction usage for SDK result");
+                    Default::default()
+                });
+            if compaction != deepseek_code_core::request_usage::RequestTokens::default() {
+                let mut counters = json!(compaction);
+                counters["input_including_cache"] = json!(compaction.input_including_cache());
+                add_reported_usage(&mut payload["usage"], &counters);
+            }
             payload["session_id"] = json!(self.id);
             payload["subtype"] = json!(crate::sdk_messages::result_subtype(error.as_deref()));
             payload["is_error"] = json!(result.is_err());
@@ -6983,7 +7001,7 @@ mod request_usage_tests {
         // A shared asynchronous hook owned by the other process.
         let digest = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
         let key: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-        let hook_task = paths.data_dir.join("hook-async").join(key).join("task");
+        let hook_task = deepseek_code_core::data_layout::DataLayout::from_root(&paths.data_dir).state_dir("hook-async").join(key).join("task");
         std::fs::create_dir_all(&hook_task).unwrap();
         std::fs::write(hook_task.join("owner"), "").unwrap();
 

@@ -505,6 +505,8 @@ async fn export_sessions_generated_by_both_streaming_protocols() -> Result<()> {
                 .arg(root.path())
                 .args([
                     "--print",
+                    "--output-format",
+                    "stream-json",
                     "--provider",
                     "fixture",
                     "--model",
@@ -526,6 +528,15 @@ async fn export_sessions_generated_by_both_streaming_protocols() -> Result<()> {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let result = std::str::from_utf8(&out.stdout)?.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|frame| frame["type"] == "result").context("missing SDK result")?;
+        let session = Stores::open(&data)?.open_session(&id)?;
+        let (usage, _, _) = session.repository().usage_totals(&[])?;
+        assert_eq!(usage["requests"], 1);
+        for field in ["input_uncached", "cache_read", "cache_write", "output", "input_including_cache"] {
+            assert_eq!(result["usage"][field], usage[field], "{protocol} {field}");
+        }
         let bytes = stdout(&data, &id)?;
         assert!(!std::str::from_utf8(&bytes)?.contains("excluded-provider-secret"));
         let rows = decode(&bytes)?;
