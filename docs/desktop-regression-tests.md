@@ -286,3 +286,10 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 5. 删除 OCR 包（`ocr/` 目录与 `dc-ocr-worker.exe`）后重试：界面/回复明确说明本地 OCR 不可用，原图未被发送，应用不崩溃；`Read` 图片和文字 PDF 仍正常。
 6. 忙时发送（queue/steer）与重放：OCR 替换只影响发送副本；会话重开后原始图片仍在，删除源文件后历史图片仍可重放。
 7. 安装包安装到干净目录：`dc-ocr-worker.exe`、`ocr/models/`、`ocr/runtime/onnxruntime.dll` 就位后无需环境变量即可识别；当前安装包尚未打入这些文件，需单独验证。
+
+### 原图路径与按需 `OcrImage`（2026-11-29）
+
+1. 纯文本模型自动 OCR 后，请求副本中的文字块应包含“Original image saved locally: …”与“Recognition can be inaccurate…”；原图文件位于 `%LOCALAPPDATA%\deepseek-code\ocr-images`（或 `DC_OCR_CACHE_DIR`），同名文件只保留一份。
+2. 在同一个会话中让模型 `ToolLoad(names:["OcrImage"])`，再调用 `OcrImage(path, region, scale:2)`：只返回该区域文字；`region` 坐标以原图像素为准。越界路径（非工作区、非缓存目录）被拒绝。
+3. 关闭并重开 Desktop 后，缓存路径仍可被 `OcrImage` 读取；删除缓存文件后返回可读错误，不影响其他工具。
+4. 视觉模型（`preserve`）请求中不出现 `OcrImage` 的自动调用，也不生成缓存文件。

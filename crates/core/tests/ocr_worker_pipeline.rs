@@ -6,7 +6,8 @@
 //! package the test reports that it skipped instead of failing.
 
 use base64::Engine as _;
-use deepseek_code_core::ocr::{OcrConfig, OcrService};
+use deepseek_code_core::ocr::{OcrConfig, OcrOptions, OcrService};
+use deepseek_code_ocr_protocol::Region;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ fn test_config() -> Option<OcrConfig> {
         ort_dll,
         timeout: Duration::from_secs(60),
         threads: 2,
+        source_cache: None,
     })
 }
 
@@ -37,9 +39,13 @@ async fn missing_worker_reports_unavailable() {
         ort_dll: None,
         timeout: Duration::from_secs(2),
         threads: 1,
+        source_cache: None,
     });
     let error = service.recognize(b"png-bytes").await.unwrap_err();
-    assert_eq!(error.code, deepseek_code_ocr_protocol::ErrorCode::Unavailable);
+    assert_eq!(
+        error.code,
+        deepseek_code_ocr_protocol::ErrorCode::Unavailable
+    );
 }
 
 #[tokio::test]
@@ -51,6 +57,7 @@ async fn empty_image_is_rejected_before_starting_a_worker() {
         ort_dll: None,
         timeout: Duration::from_secs(2),
         threads: 1,
+        source_cache: None,
     });
     let error = service.recognize(b"").await.unwrap_err();
     assert_eq!(
@@ -68,6 +75,7 @@ async fn oversized_image_is_rejected() {
         ort_dll: None,
         timeout: Duration::from_secs(2),
         threads: 1,
+        source_cache: None,
     });
     let bytes = vec![0u8; deepseek_code_ocr_protocol::MAX_IMAGE_BYTES + 1];
     let error = service.recognize(&bytes).await.unwrap_err();
@@ -92,16 +100,14 @@ async fn packaged_worker_recognizes_a_screenshot_and_caches_the_result() {
 }
 
 #[tokio::test]
-async fn corrupted_model_fails_without_killing_the_service() {    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
+async fn corrupted_model_fails_without_killing_the_service() {
+    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
         eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path()).unwrap();
-    for name in [
-        "PP-OCRv6_det_small.onnx",
-        "PP-OCRv6_rec_small.onnx",
-    ] {
+    for name in ["PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx"] {
         std::fs::write(dir.path().join(name), b"not a model").unwrap();
     }
     let broken = OcrService::new(OcrConfig {
@@ -129,7 +135,7 @@ async fn corrupted_model_fails_without_killing_the_service() {    let (Some(conf
 #[tokio::test]
 async fn request_policy_turns_an_image_into_ocr_text_for_a_text_only_model() {
     use deepseek_code_core::native_engine::openai_client::{
-        OpenAIContent, OpenAIContentPart, OpenAIMessage, ImageUrl,
+        ImageUrl, OpenAIContent, OpenAIContentPart, OpenAIMessage,
     };
     use deepseek_code_core::native_engine::provider_manager::ModelConfig;
     use deepseek_code_core::ocr::policy;
@@ -138,6 +144,9 @@ async fn request_policy_turns_an_image_into_ocr_text_for_a_text_only_model() {
         return;
     };
     // A local service so the worker is killed when the test ends.
+    let cache = tempfile::tempdir().unwrap();
+    let mut config = config;
+    config.source_cache = Some(cache.path().to_path_buf());
     let service = OcrService::new(config);
     let encoded = base64::engine::general_purpose::STANDARD.encode(&image);
     let mut messages = vec![OpenAIMessage {
@@ -176,15 +185,30 @@ async fn request_policy_turns_an_image_into_ocr_text_for_a_text_only_model() {
         panic!("expected OCR text, got {:?}", parts[0]);
     };
     assert!(text.contains("not visual understanding"), "{text}");
+    assert!(text.contains("can be inaccurate"), "{text}");
     assert!(text.contains("E0425"), "{text}");
     assert!(!text.contains("base64"));
+    let saved: Vec<_> = std::fs::read_dir(cache.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .collect();
+    assert_eq!(saved.len(), 1, "the original image should be cached once");
+    let saved_path = saved[0].path();
+    assert_eq!(std::fs::read(&saved_path).unwrap(), image);
+    assert!(
+        text.contains(&format!(
+            "Original image saved locally: {}",
+            saved_path.display()
+        )),
+        "{text}"
+    );
 }
 
 /// An unknown model with legacy `supports_vision: false` still keeps images.
 #[tokio::test]
 async fn unknown_models_keep_their_image_in_the_request() {
     use deepseek_code_core::native_engine::openai_client::{
-        OpenAIContent, OpenAIContentPart, OpenAIMessage, ImageUrl,
+        ImageUrl, OpenAIContent, OpenAIContentPart, OpenAIMessage,
     };
     use deepseek_code_core::native_engine::provider_manager::ModelConfig;
     use deepseek_code_core::ocr::policy;
@@ -219,4 +243,54 @@ async fn unknown_models_keep_their_image_in_the_request() {
         panic!("the image must be preserved");
     };
     assert_eq!(image_url.url, original);
+}
+
+#[tokio::test]
+async fn a_cropped_region_with_upscale_returns_only_that_line() {
+    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
+        return;
+    };
+    let service = OcrService::new(config);
+    let result = service
+        .recognize_with(
+            &image,
+            OcrOptions {
+                region: Some(Region {
+                    x: 0,
+                    y: 0,
+                    width: 1000,
+                    height: 70,
+                }),
+                scale: Some(2.0),
+                min_confidence: None,
+            },
+        )
+        .await
+        .expect("cropped OCR run");
+    assert!(result.text.contains("E0425"), "{}", result.text);
+    assert!(!result.text.contains("lib.rs:42"), "{}", result.text);
+    assert_eq!(result.scale, Some(2.0));
+    assert_eq!(result.region.unwrap().width, 1000);
+    // Width and height describe the source crop; quads use those coordinates.
+    assert_eq!((result.width, result.height), (1000, 70));
+}
+
+#[test]
+fn source_cache_writes_the_original_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let service = OcrService::new(OcrConfig {
+        worker: dir.path().join("absent-worker.exe"),
+        model_dir: dir.path().to_path_buf(),
+        ort_dll: None,
+        timeout: Duration::from_secs(2),
+        threads: 1,
+        source_cache: Some(cache.path().to_path_buf()),
+    });
+    let bytes = b"\x89PNG\r\n\x1a\nabc";
+    let path = service.cache_source(bytes).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(service.cache_source(bytes).unwrap(), path);
+    assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 1);
 }

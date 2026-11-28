@@ -1936,3 +1936,30 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 1. 用一份写有 `supports_vision:false` 的旧 `providers.json` 启动 `dcl`，在 `/config` 中确认未知模型显示支持图片；`deepseek-*` 等仍显示纯文本。
 2. 选一个 `supports_vision:false` 的已知纯文本模型并在设置中保持“自动”，粘贴一张含 `Error E0425` 的截图；请求体只含 OCR 文字块，不含 base64 图片。切到 `preserve` 后恢复原图；切到视觉模型不启动 worker。
 3. 删除 `dc-ocr-worker.exe` 或模型目录后再试：回答说明本机 OCR 不可用，原图未被发送，`dcl` 不崩溃；恢复文件后同一会话可继续识别。
+
+### I48. 原图留存与按需 `OcrImage` 工具
+
+改动范围：`crates/core/src/ocr/`、`crates/core/src/tools/ocr.rs`、`crates/ocr-protocol/`、`crates/ocr-worker/`、`crates/core/src/permissions/manager.rs`。
+
+1. 图片被 OCR 替换前，原始字节按 SHA-256 写入本地缓存（默认 `%LOCALAPPDATA%\deepseek-code\ocr-images`，`DC_OCR_CACHE_DIR` 可覆盖），同一图片只写一次；文字块与失败块都带该路径，文字块含“识别可能不准，需核对标识符/路径/数字/代码”的提示。
+2. `OcrImage` 是延迟加载工具：默认不在请求里，模型先 `ToolLoad(names:["OcrImage"])`；它读取工作区/`Read` 允许路径，也接受 OCR 缓存目录中的路径，其他越界路径仍拒绝。
+3. `region` 以原图像素裁剪，`scale` 在参考缩放/补边之后放大（1～4），放大后超过 24 MP 返回 `limit_exceeded`；`limit_exceeded`/`no_text`/缺包都有明确错误，不崩溃。
+4. 识别宽度按长宽比保留：1900×20 的终端行需要约 4560 像素宽；固定 1024 压缩会丢字符。测试用真实截图或宽图覆盖。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib tools::ocr
+cargo test --locked -p deepseek-code-core --lib ocr::
+cargo test --locked -p deepseek-code-ocr-worker
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> DC_OCR_TEST_IMAGE=<sample.png> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline --test ocr_tool
+cargo check --locked -p deepseek-code-core --all-targets
+```
+
+手工检查：
+
+1. 纯文本模型自动 OCR 后，检查文字块包含原图路径与准确率提示；`ToolLoad(["OcrImage"])` 后按路径 + 区域 + `scale:2` 重读，结果只包含该区域的行。
+2. 重启 `dcl` 后同一路径仍可读；删除缓存目录后该路径报“无法读取”，但不影响其他工具。
+3. 把同一条 OCR 文字发给视觉模型不会出现该工具，也不需要它。

@@ -79,7 +79,8 @@ pub fn detect(
                 ] {
                     let next_x = x as i32 + dx;
                     let next_y = y as i32 + dy;
-                    if next_x < 0 || next_y < 0 || next_x >= width as i32 || next_y >= height as i32 {
+                    if next_x < 0 || next_y < 0 || next_x >= width as i32 || next_y >= height as i32
+                    {
                         continue;
                     }
                     let next = next_y as usize * width + next_x as usize;

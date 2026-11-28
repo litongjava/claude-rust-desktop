@@ -17,6 +17,22 @@ pub struct BgrImage {
     pub pixels: Vec<u8>,
 }
 
+impl BgrImage {
+    /// Copies an axis-aligned window. The caller clamps the window to bounds.
+    pub fn crop(&self, x: usize, y: usize, width: usize, height: usize) -> BgrImage {
+        let mut pixels = Vec::with_capacity(width * height * 3);
+        for row in y..y + height {
+            let start = (row * self.width + x) * 3;
+            pixels.extend_from_slice(&self.pixels[start..start + width * 3]);
+        }
+        BgrImage {
+            width,
+            height,
+            pixels,
+        }
+    }
+}
+
 #[cfg(test)]
 impl BgrImage {
     pub fn pixel(&self, x: usize, y: usize) -> [u8; 3] {

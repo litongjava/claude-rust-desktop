@@ -13,6 +13,9 @@ pub struct Transform {
     pub ratio_h: f64,
     pub ratio_w: f64,
     pub pad_top: usize,
+    /// Extra upscale applied after padding. Boxes are divided by it before
+    /// the padding and ratio are undone.
+    pub scale: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +130,7 @@ pub fn resize_within_bounds(
             ratio_h,
             ratio_w,
             pad_top: 0,
+            scale: 1.0,
         },
     )
 }
@@ -195,6 +199,32 @@ pub fn det_input(image: &BgrImage, limit_side: usize) -> Option<(Vec<f32>, usize
     Some((data, resize_w, resize_h))
 }
 
+/// Resizes with bicubic sampling. Used to enlarge a small cropped region
+/// before detection; the reference pipeline itself only uses bilinear resize.
+pub fn resize_bicubic(image: &BgrImage, width: usize, height: usize) -> BgrImage {
+    if width == image.width && height == image.height {
+        return image.clone();
+    }
+    let scale_x = image.width as f64 / width as f64;
+    let scale_y = image.height as f64 / height as f64;
+    let mut pixels = vec![0u8; width * height * 3];
+    for y in 0..height {
+        let source_y = ((y as f64 + 0.5) * scale_y - 0.5).clamp(0.0, image.height as f64 - 1.0);
+        for x in 0..width {
+            let source_x = ((x as f64 + 0.5) * scale_x - 0.5).clamp(0.0, image.width as f64 - 1.0);
+            let destination = (y * width + x) * 3;
+            for channel in 0..3 {
+                pixels[destination + channel] = sample_bicubic(image, source_x, source_y, channel);
+            }
+        }
+    }
+    BgrImage {
+        width,
+        height,
+        pixels,
+    }
+}
+
 /// Maps boxes from the padded, resized working image back to the source.
 ///
 /// The reference undoes recorded operations in reverse order: remove the
@@ -207,13 +237,24 @@ pub fn map_boxes_to_original(
     orientation_height: usize,
 ) -> Vec<Quad> {
     let mut mapped = Vec::with_capacity(boxes.len());
+    let scale = if transform.scale > 0.0 {
+        transform.scale
+    } else {
+        1.0
+    };
     for quad in boxes.iter_mut() {
         for point in quad.iter_mut() {
+            point.x /= scale;
+            point.y /= scale;
             point.y -= transform.pad_top as f64;
             point.x *= transform.ratio_w;
             point.y *= transform.ratio_h;
-            point.x = point.x.clamp(0.0, orientation_width.saturating_sub(1) as f64);
-            point.y = point.y.clamp(0.0, orientation_height.saturating_sub(1) as f64);
+            point.x = point
+                .x
+                .clamp(0.0, orientation_width.saturating_sub(1) as f64);
+            point.y = point
+                .y
+                .clamp(0.0, orientation_height.saturating_sub(1) as f64);
         }
         mapped.push(*quad);
     }
@@ -280,9 +321,8 @@ fn convex_hull(points: &[Point]) -> Vec<Point> {
             .unwrap_or(std::cmp::Ordering::Equal)
             .then(a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
     });
-    let cross = |o: Point, a: Point, b: Point| {
-        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
-    };
+    let cross =
+        |o: Point, a: Point, b: Point| (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
     let mut lower: Vec<Point> = Vec::new();
     for point in &sorted {
         while lower.len() >= 2
@@ -317,8 +357,10 @@ fn convex_hull(points: &[Point]) -> Vec<Point> {
 pub fn min_area_rect(points: &[Point]) -> (Quad, f64) {
     let hull = convex_hull(points);
     if hull.len() < 3 {
-        let (xs, ys): (Vec<f64>, Vec<f64>) =
-            (hull.iter().map(|p| p.x).collect(), hull.iter().map(|p| p.y).collect());
+        let (xs, ys): (Vec<f64>, Vec<f64>) = (
+            hull.iter().map(|p| p.x).collect(),
+            hull.iter().map(|p| p.y).collect(),
+        );
         let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
         let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
@@ -361,7 +403,14 @@ pub fn min_area_rect(points: &[Point]) -> (Quad, f64) {
         let area = (max_u - min_u) * (max_v - min_v);
         if area < best_area {
             best_area = area;
-            best = Some((Point::new(ux, uy), Point::new(vx, vy), min_u, max_u, min_v, max_v));
+            best = Some((
+                Point::new(ux, uy),
+                Point::new(vx, vy),
+                min_u,
+                max_u,
+                min_v,
+                max_v,
+            ));
         }
     }
     let Some((u, v, min_u, max_u, min_v, max_v)) = best else {
@@ -409,8 +458,8 @@ pub fn offset_convex(quad: &Quad, distance: f64) -> Quad {
     for index in 0..4 {
         let previous = offset_lines[(index + 3) % 4];
         let current = offset_lines[index];
-        output[index] = intersect_lines(previous.0, previous.1, current.0, current.1)
-            .unwrap_or(current.0);
+        output[index] =
+            intersect_lines(previous.0, previous.1, current.0, current.1).unwrap_or(current.0);
     }
     output
 }
@@ -442,10 +491,26 @@ pub fn point_in_polygon(point: Point, polygon: &[Point]) -> bool {
 
 /// Mean probability over the polygon mask, matching `box_score_fast`.
 pub fn box_score(probabilities: &[f32], width: usize, height: usize, polygon: &[Point]) -> f32 {
-    let min_x = polygon.iter().map(|p| p.x).fold(f64::INFINITY, f64::min).floor() as isize;
-    let max_x = polygon.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max).ceil() as isize;
-    let min_y = polygon.iter().map(|p| p.y).fold(f64::INFINITY, f64::min).floor() as isize;
-    let max_y = polygon.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max).ceil() as isize;
+    let min_x = polygon
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::INFINITY, f64::min)
+        .floor() as isize;
+    let max_x = polygon
+        .iter()
+        .map(|p| p.x)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .ceil() as isize;
+    let min_y = polygon
+        .iter()
+        .map(|p| p.y)
+        .fold(f64::INFINITY, f64::min)
+        .floor() as isize;
+    let max_y = polygon
+        .iter()
+        .map(|p| p.y)
+        .fold(f64::NEG_INFINITY, f64::max)
+        .ceil() as isize;
     let min_x = min_x.clamp(0, width.saturating_sub(1) as isize) as usize;
     let max_x = max_x.clamp(0, width.saturating_sub(1) as isize) as usize;
     let min_y = min_y.clamp(0, height.saturating_sub(1) as isize) as usize;
@@ -477,8 +542,10 @@ pub fn crop_quad(source: &BgrImage, quad: &Quad) -> BgrImage {
         for x in 0..width {
             // The homography already maps crop pixels into source pixels.
             let denominator = homography[6] * x as f64 + homography[7] * y as f64 + homography[8];
-            let source_x = (homography[0] * x as f64 + homography[1] * y as f64 + homography[2]) / denominator;
-            let source_y = (homography[3] * x as f64 + homography[4] * y as f64 + homography[5]) / denominator;
+            let source_x =
+                (homography[0] * x as f64 + homography[1] * y as f64 + homography[2]) / denominator;
+            let source_y =
+                (homography[3] * x as f64 + homography[4] * y as f64 + homography[5]) / denominator;
             let dst = (y * width + x) * 3;
             for channel in 0..3 {
                 pixels[dst + channel] = sample_bicubic(source, source_x, source_y, channel);
@@ -530,7 +597,8 @@ fn sample_bicubic(image: &BgrImage, x: f64, y: f64, channel: usize) -> u8 {
             .clamp(0, image.height.saturating_sub(1) as isize) as usize;
         for (offset_x, wx) in weights.iter().enumerate() {
             let source_x = (x_floor as isize + offset_x as isize - 1)
-                .clamp(0, image.width.saturating_sub(1) as isize) as usize;
+                .clamp(0, image.width.saturating_sub(1) as isize)
+                as usize;
             value += f64::from(image.pixels[(source_y * image.width + source_x) * 3 + channel])
                 * wx
                 * wy;
@@ -552,12 +620,7 @@ fn cubic_weights(t: f64) -> [f64; 4] {
 
 /// Homography mapping `(0,0),(w,0),(w,h),(0,h)` to the quad.
 fn homography_from_rect(quad: &Quad, width: f64, height: f64) -> [f64; 9] {
-    let src = [
-        (0.0, 0.0),
-        (width, 0.0),
-        (width, height),
-        (0.0, height),
-    ];
+    let src = [(0.0, 0.0), (width, 0.0), (width, height), (0.0, height)];
     let mut a = [[0.0f64; 8]; 8];
     let mut b = [0.0f64; 8];
     for index in 0..4 {
@@ -572,9 +635,15 @@ fn homography_from_rect(quad: &Quad, width: f64, height: f64) -> [f64; 9] {
         return [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     };
     [
-        solution[0], solution[1], solution[2],
-        solution[3], solution[4], solution[5],
-        solution[6], solution[7], 1.0,
+        solution[0],
+        solution[1],
+        solution[2],
+        solution[3],
+        solution[4],
+        solution[5],
+        solution[6],
+        solution[7],
+        1.0,
     ]
 }
 
@@ -618,6 +687,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bicubic_resize_keeps_the_corner_colors() {
+        let image = BgrImage {
+            width: 2,
+            height: 2,
+            pixels: vec![0, 0, 255, 255, 255, 255, 255, 255, 255, 0, 0, 255],
+        };
+        let resized = resize_bicubic(&image, 4, 4);
+        assert_eq!((resized.width, resized.height), (4, 4));
+        assert_eq!(&resized.pixels[0..3], &[0, 0, 255]);
+        let last = (3 * 4 + 3) * 3;
+        assert_eq!(&resized.pixels[last..last + 3], &[0, 0, 255]);
+    }
+
+    #[test]
     fn box_mapping_removes_padding_before_rescaling() {
         let mut boxes = [[Point::new(0.0, 0.0); 4]];
         boxes[0][0] = Point::new(10.0, 40.0);
@@ -625,6 +708,7 @@ mod tests {
             ratio_h: 2.0,
             ratio_w: 2.0,
             pad_top: 10,
+            scale: 1.0,
         };
         let mapped = map_boxes_to_original(&mut boxes, transform, 200, 200);
         // (40 - 10) * 2 = 60, not 40 * 2 - 10 = 70.

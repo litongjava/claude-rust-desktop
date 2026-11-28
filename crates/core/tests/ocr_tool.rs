@@ -1,0 +1,62 @@
+//! End-to-end test for the deferred `OcrImage` tool.
+//!
+//! Needs the optional OCR package. Set `DC_OCR_TEST_WORKER`,
+//! `DC_OCR_TEST_MODEL_DIR`, `DC_OCR_TEST_ORT_DLL` and `DC_OCR_TEST_IMAGE` to
+//! run it; without them the test reports that it skipped.
+
+use serde_json::json;
+
+#[tokio::test]
+async fn ocr_image_tool_reads_a_cropped_file_region() {
+    let (Some(worker), Some(models), Some(image)) = (
+        std::env::var_os("DC_OCR_TEST_WORKER"),
+        std::env::var_os("DC_OCR_TEST_MODEL_DIR"),
+        std::env::var_os("DC_OCR_TEST_IMAGE"),
+    ) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
+        return;
+    };
+    std::env::set_var("DC_OCR_WORKER", &worker);
+    std::env::set_var("DC_OCR_MODEL_DIR", &models);
+    if let Some(dll) = std::env::var_os("DC_OCR_TEST_ORT_DLL") {
+        std::env::set_var("DC_OCR_ORT_DLL", dll);
+    }
+    // The fallback's saved originals live outside the workspace. Put the
+    // sample in that cache and prove OcrImage still accepts it.
+    let cache = tempfile::tempdir().unwrap();
+    std::env::set_var("DC_OCR_CACHE_DIR", cache.path());
+    let cached = cache.path().join("sample.png");
+    std::fs::copy(&image, &cached).unwrap();
+    let workspace = std::env::current_dir().unwrap();
+    let input = json!({
+        "path": cached.to_string_lossy(),
+        "region": {"x": 0, "y": 0, "width": 1000, "height": 70},
+        "scale": 2
+    });
+    let result = deepseek_code_core::tools::execute_tool_async(
+        "OcrImage",
+        input,
+        &workspace.to_string_lossy(),
+    )
+    .await
+    .expect("OcrImage tool");
+    assert_eq!(result["success"], true, "{result}");
+    assert_eq!(result["scale"], 2.0, "{result}");
+    let text = result["text"].as_str().unwrap_or_default();
+    assert!(text.contains("E0425"), "{text}");
+    assert!(!text.contains("lib.rs:42"), "{text}");
+    assert!(result["lines"]
+        .as_array()
+        .is_some_and(|lines| !lines.is_empty()));
+    assert!(
+        result["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("misread")),
+        "{result}"
+    );
+    // The service is process-wide; stop its worker before the test runtime
+    // shuts down so the child is not left behind.
+    if let Some(service) = deepseek_code_core::ocr::service() {
+        service.shutdown().await;
+    }
+}

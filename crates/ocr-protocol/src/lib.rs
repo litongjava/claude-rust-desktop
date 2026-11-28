@@ -13,7 +13,15 @@ pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// Maximum decoded pixel count before det preprocessing.
 pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 /// Maximum area of the aligned detection input.
-pub const MAX_DET_PIXELS: u64 = 3 * 1024 * 1024;
+///
+/// The outer resize can produce a square 2016x2016 image (4,064,256 pixels), so
+/// a 3 MiB cap would reject valid near-square screenshots before detection.
+pub const MAX_DET_PIXELS: u64 = 4 * 1024 * 1024;
+/// Largest upscale factor accepted for a cropped OCR region.
+pub const MAX_SCALE: f32 = 4.0;
+/// Upper bound after cropping and upscaling, so a small crop cannot allocate
+/// an unbounded tensor.
+pub const MAX_PROCESSED_PIXELS: u64 = 24 * 1024 * 1024;
 /// Maximum number of recognized lines returned for one image.
 pub const MAX_LINES: usize = 200;
 /// Maximum UTF-8 bytes of recognized text returned for one image.
@@ -35,6 +43,21 @@ pub struct Request {
     /// Optional per-request override for low-confidence line filtering.
     #[serde(default)]
     pub min_confidence: Option<f32>,
+    /// Optional crop in source-image pixels before recognition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Region>,
+    /// Optional upscale of the cropped image before recognition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+}
+
+/// An axis-aligned crop in source-image pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 fn default_version() -> u32 {
@@ -63,6 +86,12 @@ pub struct Response {
     pub truncated: bool,
     #[serde(default)]
     pub dropped_low_confidence: usize,
+    /// Effective crop after clamping to the source image, when one was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Region>,
+    /// Upscale actually applied, when one was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
 }
@@ -82,6 +111,8 @@ impl Response {
             text: None,
             truncated: false,
             dropped_low_confidence: 0,
+            region: None,
+            scale: None,
             elapsed_ms: None,
         }
     }

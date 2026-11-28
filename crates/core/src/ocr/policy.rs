@@ -5,7 +5,9 @@
 //! be text-only. An unknown capability never triggers OCR, so old metadata
 //! that says `false` cannot silently change behavior.
 
-use super::{failure_block, image_bytes, service, sha256_hex, transcript_block, OcrError, OcrService};
+use super::{
+    failure_block, image_bytes, service, sha256_hex, transcript_block, OcrError, OcrService,
+};
 use crate::native_engine::anthropic_client::{AnthropicContent, AnthropicMessage, ContentBlock};
 use crate::native_engine::openai_client::{OpenAIContent, OpenAIContentPart, OpenAIMessage};
 use std::collections::HashMap;
@@ -84,9 +86,7 @@ pub async fn convert_openai_messages_with(
                 continue;
             };
             if let Some(view) = take_view(encoded, &views) {
-                *part = OpenAIContentPart::Text {
-                    text: view.text,
-                };
+                *part = OpenAIContentPart::Text { text: view.text };
             }
         }
     }
@@ -156,10 +156,16 @@ struct View {
 }
 
 fn data_url_payload(url: &str) -> Option<&str> {
-    url.strip_prefix("data:")?.split_once(";base64,").map(|(_, data)| data)
+    url.strip_prefix("data:")?
+        .split_once(";base64,")
+        .map(|(_, data)| data)
 }
 
-async fn view_for_encoded(encoded: &str, service: Option<&OcrService>, views: &mut HashMap<String, View>) {
+async fn view_for_encoded(
+    encoded: &str,
+    service: Option<&OcrService>,
+    views: &mut HashMap<String, View>,
+) {
     use base64::Engine;
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
         return;
@@ -167,28 +173,37 @@ async fn view_for_encoded(encoded: &str, service: Option<&OcrService>, views: &m
     view_for_bytes(&bytes, service, views).await;
 }
 
-async fn view_for_bytes(bytes: &[u8], service: Option<&OcrService>, views: &mut HashMap<String, View>) {
+async fn view_for_bytes(
+    bytes: &[u8],
+    service: Option<&OcrService>,
+    views: &mut HashMap<String, View>,
+) {
     let digest = sha256_hex(bytes);
     if views.contains_key(&digest) {
         return;
     }
+    // Keep the original so the model can crop and retry with OcrImage.
+    let source_path = service.and_then(|service| service.cache_source(bytes));
     let block = match service {
         Some(service) => match service.recognize(bytes).await {
             Ok(result) => {
                 let note = result.truncated.then_some(
                     "The recognized text was truncated; re-capture a smaller region if needed.",
                 );
-                transcript_block(&result.text, note)
+                transcript_block(&result.text, note, source_path.as_deref())
             }
             Err(error) => {
                 tracing::warn!(module = "Ocr", "OCR failed: {}", error.message);
-                failure_block(&error)
+                failure_block(&error, source_path.as_deref())
             }
         },
-        None => failure_block(&OcrError {
-            code: deepseek_code_ocr_protocol::ErrorCode::Unavailable,
-            message: "the optional OCR package is not installed".into(),
-        }),
+        None => failure_block(
+            &OcrError {
+                code: deepseek_code_ocr_protocol::ErrorCode::Unavailable,
+                message: "the optional OCR package is not installed".into(),
+            },
+            None,
+        ),
     };
     let text = block["text"].as_str().unwrap_or_default().to_owned();
     views.insert(digest, View { block, text });
@@ -250,7 +265,9 @@ fn replace_tool_result_images(value: &mut serde_json::Value, views: &HashMap<Str
 
 fn take_view(encoded: &str, views: &HashMap<String, View>) -> Option<View> {
     use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()?;
     views.get(&sha256_hex(&bytes)).cloned()
 }
 
@@ -273,19 +290,37 @@ mod tests {
 
     #[test]
     fn unknown_models_keep_images_even_when_old_metadata_says_false() {
-        assert_eq!(image_mode(&model("images-test", false, None)), ImageMode::Preserve);
-        assert_eq!(image_mode(&model("some-new-model", true, None)), ImageMode::Preserve);
+        assert_eq!(
+            image_mode(&model("images-test", false, None)),
+            ImageMode::Preserve
+        );
+        assert_eq!(
+            image_mode(&model("some-new-model", true, None)),
+            ImageMode::Preserve
+        );
     }
 
     #[test]
     fn known_text_only_models_use_ocr_text() {
-        assert_eq!(image_mode(&model("deepseek-v4-pro", false, None)), ImageMode::OcrText);
-        assert_eq!(image_mode(&model("qwen3-coder", false, None)), ImageMode::OcrText);
+        assert_eq!(
+            image_mode(&model("deepseek-v4-pro", false, None)),
+            ImageMode::OcrText
+        );
+        assert_eq!(
+            image_mode(&model("qwen3-coder", false, None)),
+            ImageMode::OcrText
+        );
     }
 
     #[test]
     fn explicit_mode_wins() {
-        assert_eq!(image_mode(&model("deepseek-v4-pro", false, Some("preserve"))), ImageMode::Preserve);
-        assert_eq!(image_mode(&model("claude-opus", true, Some("ocr_text"))), ImageMode::OcrText);
+        assert_eq!(
+            image_mode(&model("deepseek-v4-pro", false, Some("preserve"))),
+            ImageMode::Preserve
+        );
+        assert_eq!(
+            image_mode(&model("claude-opus", true, Some("ocr_text"))),
+            ImageMode::OcrText
+        );
     }
 }

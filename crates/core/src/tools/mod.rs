@@ -13,6 +13,7 @@ use tokio::sync::RwLock;
 pub(crate) mod base64_collapse;
 mod lsp;
 mod notebook;
+mod ocr;
 pub mod plan_import;
 pub(crate) mod read;
 mod search;
@@ -407,6 +408,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
     defs.extend(session_worktree::definitions());
     defs.push(wakeup::definition());
     defs.push(findings::definition());
+    defs.push(ocr::definition());
 
     defs.extend(tasks::definitions());
     defs.push(toolscript::definition());
@@ -490,6 +492,10 @@ pub fn execute_tool(name: &str, input: serde_json::Value, cwd: &str) -> Result<s
         name != "Monitor",
         "Monitor requires the asynchronous tool entry point"
     );
+    anyhow::ensure!(
+        name != "OcrImage",
+        "OcrImage requires the asynchronous tool entry point"
+    );
     if name == "Python" {
         return python::execute_blocking(input, cwd);
     }
@@ -508,6 +514,9 @@ pub async fn execute_tool_async(
     let input = directory_input(name, input, cwd)?;
     if name == "Monitor" {
         return tool_bash_async(monitor_input(input)?, cwd).await;
+    }
+    if name == "OcrImage" {
+        return ocr::execute(input, cwd).await;
     }
     if name == "Python" {
         return python::execute(input, cwd).await;

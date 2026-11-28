@@ -12,8 +12,8 @@ mod rec;
 
 use anyhow::{Context, Result};
 use deepseek_code_ocr_protocol::{
-    bounded_text, ErrorCode, Line, Request, Response, MAX_IMAGE_BYTES, MAX_LINES, MAX_TEXT_BYTES,
-    PROTOCOL_VERSION,
+    bounded_text, ErrorCode, Line, Region, Request, Response, MAX_IMAGE_BYTES, MAX_LINES,
+    MAX_SCALE, MAX_TEXT_BYTES, PROTOCOL_VERSION,
 };
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -40,7 +40,11 @@ fn parse_args() -> Result<Option<Options>> {
                 intra_threads = value.parse().context("--threads must be a number")?;
             }
             "--version" => {
-                println!("dc-ocr-worker {} pipeline {}", env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION);
+                println!(
+                    "dc-ocr-worker {} pipeline {}",
+                    env!("CARGO_PKG_VERSION"),
+                    PROTOCOL_VERSION
+                );
                 return Ok(None);
             }
             "-h" | "--help" => {
@@ -62,7 +66,11 @@ fn parse_args() -> Result<Option<Options>> {
 
 fn init_ort(options: &Options) -> Result<()> {
     if let Some(path) = &options.ort_dll {
-        anyhow::ensure!(path.is_file(), "ONNX Runtime library not found: {}", path.display());
+        anyhow::ensure!(
+            path.is_file(),
+            "ONNX Runtime library not found: {}",
+            path.display()
+        );
         let first = ort::init_from(path.display().to_string())
             .commit()
             .context("failed to load ONNX Runtime")?;
@@ -85,8 +93,14 @@ fn read_request(reader: &mut impl Read) -> Result<Option<(Request, Vec<u8>)>> {
     }
     let header_len = u32::from_le_bytes(prefix[0..4].try_into()?) as usize;
     let payload_len = u32::from_le_bytes(prefix[4..8].try_into()?) as usize;
-    anyhow::ensure!(header_len > 0 && header_len <= 64 * 1024, "invalid header length");
-    anyhow::ensure!(payload_len <= MAX_IMAGE_BYTES + 1, "image payload too large");
+    anyhow::ensure!(
+        header_len > 0 && header_len <= 64 * 1024,
+        "invalid header length"
+    );
+    anyhow::ensure!(
+        payload_len <= MAX_IMAGE_BYTES + 1,
+        "image payload too large"
+    );
     let mut header = vec![0u8; header_len];
     reader.read_exact(&mut header)?;
     let mut payload = vec![0u8; payload_len];
@@ -116,11 +130,8 @@ fn run() -> Result<()> {
         return Ok(());
     };
     init_ort(&options)?;
-    let mut pipeline = model::Pipeline::load(
-        &options.model_dir,
-        options.intra_threads,
-    )
-    .context("failed to load OCR models")?;
+    let mut pipeline = model::Pipeline::load(&options.model_dir, options.intra_threads)
+        .context("failed to load OCR models")?;
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -132,11 +143,9 @@ fn run() -> Result<()> {
             handle(&mut pipeline, &request, &payload)
         })) {
             Ok(Ok(response)) => response,
-            Ok(Err(error)) => Response::failure(
-                request.id,
-                error.code,
-                format!("{:#}", error.source),
-            ),
+            Ok(Err(error)) => {
+                Response::failure(request.id, error.code, format!("{:#}", error.source))
+            }
             Err(_) => Response::failure(
                 request.id,
                 ErrorCode::Internal,
@@ -195,12 +204,51 @@ fn handle(
             anyhow::anyhow!("image is larger than {MAX_IMAGE_BYTES} bytes"),
         ));
     }
-    let image = image_input::decode(payload)
+    let mut image = image_input::decode(payload)
         .map_err(|error| WorkerError::new(ErrorCode::UnsupportedInput, error))?;
+    let effective_region = match request.region {
+        None => None,
+        Some(region) => {
+            let x = (region.x as usize).min(image.width.saturating_sub(1));
+            let y = (region.y as usize).min(image.height.saturating_sub(1));
+            let width = (region.width as usize).min(image.width - x);
+            let height = (region.height as usize).min(image.height - y);
+            if width == 0 || height == 0 {
+                return Err(WorkerError::new(
+                    ErrorCode::UnsupportedInput,
+                    anyhow::anyhow!("the requested region is outside the image"),
+                ));
+            }
+            image = image.crop(x, y, width, height);
+            Some(Region {
+                x: x as u32,
+                y: y as u32,
+                width: width as u32,
+                height: height as u32,
+            })
+        }
+    };
+    let applied_scale = match request.scale {
+        None => None,
+        Some(scale) => {
+            if !(1.0..=MAX_SCALE).contains(&scale) {
+                return Err(WorkerError::new(
+                    ErrorCode::UnsupportedInput,
+                    anyhow::anyhow!("scale must be between 1 and {MAX_SCALE}"),
+                ));
+            }
+            Some(scale)
+        }
+    };
     let result = pipeline
-        .recognize(image, request.min_confidence)
+        .recognize(image, request.min_confidence, applied_scale.unwrap_or(1.0))
         .map_err(|error| match error {
-            model::PipelineError::NoText => WorkerError::new(ErrorCode::NoText, anyhow::anyhow!("no text detected")),
+            model::PipelineError::NoText => {
+                WorkerError::new(ErrorCode::NoText, anyhow::anyhow!("no text detected"))
+            }
+            model::PipelineError::Limit(message) => {
+                WorkerError::new(ErrorCode::LimitExceeded, anyhow::anyhow!(message))
+            }
             model::PipelineError::Other(error) => WorkerError::new(ErrorCode::Internal, error),
         })?;
 
@@ -232,6 +280,8 @@ fn handle(
         truncated: truncated || line_count > MAX_LINES,
         lines,
         dropped_low_confidence: result.dropped_low_confidence,
+        region: effective_region,
+        scale: applied_scale,
         elapsed_ms: Some(started.elapsed().as_millis() as u64),
     })
 }

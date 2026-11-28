@@ -1,11 +1,14 @@
 //! Model loading, pinned artifact validation, and the det → crop → rec flow.
 
 use crate::det::{self, DetBox};
-use crate::geometry::{apply_vertical_padding, crop_quad, det_input, map_boxes_to_original, resize_within_bounds, Quad};
+use crate::geometry::{
+    apply_vertical_padding, crop_quad, det_input, map_boxes_to_original, resize_bicubic,
+    resize_within_bounds, Quad, Transform,
+};
 use crate::image_input::BgrImage;
 use crate::rec::Recognizer;
 use anyhow::{bail, Context, Result};
-use deepseek_code_ocr_protocol::MAX_DET_PIXELS;
+use deepseek_code_ocr_protocol::{MAX_DET_PIXELS, MAX_PROCESSED_PIXELS};
 use ort::session::Session;
 use ort::value::Tensor;
 use sha2::{Digest, Sha256};
@@ -44,6 +47,7 @@ pub struct OcrOutput {
 #[derive(Debug)]
 pub enum PipelineError {
     NoText,
+    Limit(String),
     Other(anyhow::Error),
 }
 
@@ -60,18 +64,10 @@ pub struct Pipeline {
 
 impl Pipeline {
     pub fn load(model_dir: &Path, intra_threads: usize) -> Result<Self> {
-        let det_bytes = verified_artifact(
-            &model_dir.join(DET_FILE),
-            DET_BYTES,
-            DET_SHA256,
-        )
-        .context("detection model failed verification")?;
-        let rec_bytes = verified_artifact(
-            &model_dir.join(REC_FILE),
-            REC_BYTES,
-            REC_SHA256,
-        )
-        .context("recognition model failed verification")?;
+        let det_bytes = verified_artifact(&model_dir.join(DET_FILE), DET_BYTES, DET_SHA256)
+            .context("detection model failed verification")?;
+        let rec_bytes = verified_artifact(&model_dir.join(REC_FILE), REC_BYTES, REC_SHA256)
+            .context("recognition model failed verification")?;
 
         let det = Session::builder()?
             .with_parallel_execution(false)?
@@ -86,21 +82,36 @@ impl Pipeline {
         &mut self,
         image: BgrImage,
         min_confidence: Option<f32>,
+        scale: f32,
     ) -> std::result::Result<OcrOutput, PipelineError> {
         let (width, height) = (image.width, image.height);
         let (working, transform) = resize_within_bounds(image, OUTER_MIN_SIDE, OUTER_MAX_SIDE);
-        let (working, transform) = apply_vertical_padding(
-            working,
-            transform,
-            WIDTH_HEIGHT_RATIO,
-            VERTICAL_MIN_HEIGHT,
-        );
+        let (working, transform) =
+            apply_vertical_padding(working, transform, WIDTH_HEIGHT_RATIO, VERTICAL_MIN_HEIGHT);
+        // Upscale after the reference bounds pass. Doing it before would let
+        // the 2000-pixel long-side shrink cancel the requested extra detail.
+        let scale = f64::from(scale.max(1.0));
+        let (working, transform) = if scale > 1.0 {
+            let scaled_width = (working.width as f64 * scale).round().max(1.0) as usize;
+            let scaled_height = (working.height as f64 * scale).round().max(1.0) as usize;
+            if (scaled_width as u64).saturating_mul(scaled_height as u64) > MAX_PROCESSED_PIXELS {
+                return Err(PipelineError::Limit(format!(
+                    "scaled image {scaled_width}x{scaled_height} exceeds {MAX_PROCESSED_PIXELS} pixels; use a smaller region or scale"
+                )));
+            }
+            (
+                resize_bicubic(&working, scaled_width, scaled_height),
+                Transform { scale, ..transform },
+            )
+        } else {
+            (working, transform)
+        };
         let Some((tensor_data, input_width, input_height)) = det_input(&working, DET_LIMIT_SIDE)
         else {
             return Err(PipelineError::NoText);
         };
         if (input_width as u64).saturating_mul(input_height as u64) > MAX_DET_PIXELS {
-            return Err(PipelineError::Other(anyhow::anyhow!(
+            return Err(PipelineError::Limit(format!(
                 "detection input {input_width}x{input_height} exceeds {MAX_DET_PIXELS} pixels"
             )));
         }
@@ -151,12 +162,8 @@ impl Pipeline {
             .recognize(&crops, min_confidence.unwrap_or(DEFAULT_MIN_CONFIDENCE))?;
 
         let quads: Vec<Quad> = boxes.iter().map(|item| item.quad).collect();
-        let mapped = map_boxes_to_original(
-            &mut quads.clone(),
-            transform,
-            width,
-            height,
-        );        let mut lines = Vec::new();
+        let mapped = map_boxes_to_original(&mut quads.clone(), transform, width, height);
+        let mut lines = Vec::new();
         for ((item, text), quad) in boxes.iter().zip(recognized).zip(mapped) {
             if text.0.is_empty() {
                 continue;

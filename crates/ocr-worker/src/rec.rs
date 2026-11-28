@@ -8,10 +8,14 @@ use ort::value::Tensor;
 
 const REC_HEIGHT: usize = 48;
 const MIN_REC_WIDTH: f64 = 320.0;
-/// Deliberately smaller than the reference default (6) and capped below its
-/// 2048-wide maximum so a single desktop CPU request stays bounded.
+/// Deliberately smaller than the reference default (6) so one desktop CPU
+/// request stays bounded.
 const REC_BATCH_SIZE: usize = 2;
-const MAX_REC_WIDTH: usize = 1024;
+/// Safety bound only. Recognition must preserve each line's aspect ratio; the
+/// working image is at most 2016 pixels wide and the thinnest detected line is
+/// 5 pixels, so a proportional row cannot exceed `48 * 2016 / 5 ≈ 19,354` and
+/// this bound never squashes a real line.
+const MAX_REC_WIDTH: usize = 20_480;
 const DICTIONARY_LINES: usize = 18_708;
 pub const DICTIONARY_CLASSES: usize = DICTIONARY_LINES + 2;
 const BLANK_ID: usize = 0;
@@ -33,7 +37,9 @@ impl Recognizer {
             .custom("character")?
             .context("recognition model has no embedded dictionary")?;
         let mut dictionary: Vec<String> = character.lines().map(str::to_owned).collect();
-        if dictionary.len() == DICTIONARY_LINES + 1 && dictionary.last().is_some_and(|line| line.is_empty()) {
+        if dictionary.len() == DICTIONARY_LINES + 1
+            && dictionary.last().is_some_and(|line| line.is_empty())
+        {
             dictionary.pop();
         }
         if dictionary.len() != DICTIONARY_LINES {
@@ -42,10 +48,17 @@ impl Recognizer {
                 dictionary.len()
             );
         }
-        Ok(Self { session, dictionary })
+        Ok(Self {
+            session,
+            dictionary,
+        })
     }
 
-    pub fn recognize(&mut self, crops: &[BgrImage], min_confidence: f32) -> Result<(Vec<(String, f32)>, usize)> {
+    pub fn recognize(
+        &mut self,
+        crops: &[BgrImage],
+        min_confidence: f32,
+    ) -> Result<(Vec<(String, f32)>, usize)> {
         if crops.is_empty() {
             return Ok((Vec::new(), 0));
         }
@@ -62,22 +75,13 @@ impl Recognizer {
         let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); crops.len()];
         let mut dropped = 0usize;
         for chunk in order.chunks(REC_BATCH_SIZE) {
-            let max_ratio = chunk
-                .iter()
-                .map(|index| aspect(&crops[*index]))
-                .fold(MIN_REC_WIDTH / REC_HEIGHT as f64, f64::max);
-            let batch_width = ((REC_HEIGHT as f64 * max_ratio).floor() as usize)
-                .max(MIN_REC_WIDTH as usize)
-                .min(MAX_REC_WIDTH);
+            let batch_width = batch_width(chunk.iter().map(|index| &crops[*index]));
             let mut batch = Vec::with_capacity(chunk.len() * 3 * REC_HEIGHT * batch_width);
             for index in chunk {
                 batch.extend(normalized_line(&crops[*index], batch_width));
             }
             let batch_size = chunk.len();
-            let input = Tensor::from_array((
-                [batch_size, 3, REC_HEIGHT, batch_width],
-                batch,
-            ))?;
+            let input = Tensor::from_array(([batch_size, 3, REC_HEIGHT, batch_width], batch))?;
             let outputs = session
                 .run(ort::inputs!["x" => input])
                 .context("recognition inference failed")?;
@@ -92,7 +96,8 @@ impl Recognizer {
             if dims.len() != 3 {
                 bail!("unexpected recognition output rank {}", dims.len());
             }
-            let (output_batch, steps, classes) = (dims[0] as usize, dims[1] as usize, dims[2] as usize);
+            let (output_batch, steps, classes) =
+                (dims[0] as usize, dims[1] as usize, dims[2] as usize);
             if output_batch != batch_size || classes != DICTIONARY_CLASSES {
                 bail!(
                     "recognition output [{output_batch},{steps},{classes}] does not match batch {batch_size} and {DICTIONARY_CLASSES} classes"
@@ -116,7 +121,12 @@ impl Recognizer {
         Ok((results, dropped))
     }
 
-    fn decode(dictionary: &[String], probabilities: &[f32], steps: usize, classes: usize) -> (String, f32) {
+    fn decode(
+        dictionary: &[String],
+        probabilities: &[f32],
+        steps: usize,
+        classes: usize,
+    ) -> (String, f32) {
         let mut text = String::new();
         let mut confidence_sum = 0.0f64;
         let mut kept = 0usize;
@@ -166,10 +176,29 @@ fn aspect(image: &BgrImage) -> f64 {
     image.width as f64 / image.height.max(1) as f64
 }
 
+/// Width of this line at 48 pixels high, preserving its aspect ratio.
+fn line_width(image: &BgrImage) -> usize {
+    ((REC_HEIGHT as f64 * aspect(image)).ceil() as usize).max(1)
+}
+
+/// Widest proportional line in the batch, padded to the reference minimum.
+///
+/// The previous implementation clamped this value to 1024 pixels, which
+/// squashed a 1900x20 terminal line by 4.4x and dropped characters. Longitudinal
+/// detail must never be traded away silently: clamp only in the unreachable
+/// safety range above.
+fn batch_width<'a>(lines: impl IntoIterator<Item = &'a BgrImage>) -> usize {
+    lines
+        .into_iter()
+        .map(line_width)
+        .max()
+        .unwrap_or(0)
+        .max(MIN_REC_WIDTH as usize)
+        .min(MAX_REC_WIDTH)
+}
+
 fn normalized_line(image: &BgrImage, batch_width: usize) -> Vec<f32> {
-    let ratio = aspect(image);
-    let resized_width = (REC_HEIGHT as f64 * ratio).ceil() as usize;
-    let resized_width = resized_width.min(batch_width).max(1);
+    let resized_width = line_width(image).min(batch_width).max(1);
     let resized = resize_bilinear(image, resized_width, REC_HEIGHT);
     let mut tensor = vec![0f32; 3 * REC_HEIGHT * batch_width];
     for y in 0..REC_HEIGHT {
@@ -222,5 +251,36 @@ mod tests {
     fn appended_space_is_not_a_dictionary_entry() {
         let dictionary = vec!["x".to_owned()];
         assert_eq!(ctc_decode(&dictionary, &[1, 2, 1]), "x x");
+    }
+
+    #[test]
+    fn a_wide_terminal_line_keeps_its_aspect_ratio() {
+        // A 1900x20 line needs 48 * 95 = 4560 pixels. The old 1024 cap
+        // squashed it to 22% of its proportional width.
+        let line = BgrImage {
+            width: 1900,
+            height: 20,
+            pixels: vec![0; 1900 * 20 * 3],
+        };
+        assert_eq!(line_width(&line), 4560);
+        assert_eq!(batch_width([&line]), 4560);
+    }
+
+    #[test]
+    fn a_batch_uses_the_widest_line_without_stretching_others() {
+        let wide = BgrImage {
+            width: 1000,
+            height: 20,
+            pixels: vec![0; 1000 * 20 * 3],
+        };
+        let narrow = BgrImage {
+            width: 100,
+            height: 20,
+            pixels: vec![0; 100 * 20 * 3],
+        };
+        assert_eq!(batch_width([&wide, &narrow]), 2400);
+        // Each line keeps its own proportional width; only padding grows.
+        assert_eq!(line_width(&narrow), 240);
+        assert_eq!(line_width(&wide), 2400);
     }
 }
