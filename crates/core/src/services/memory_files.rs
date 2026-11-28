@@ -25,10 +25,42 @@ pub struct FileMemory {
     private_owner: Option<String>,
 }
 
+const FILE_CONFIG: GlobalSetting<'static> = GlobalSetting::MachinePreference("memory.files.config");
+const FILE_ACTIVE: GlobalSetting<'static> = GlobalSetting::MachinePreference("memory.files.active");
+
+/// Read the legacy archive outside the global writer, and only if it is still needed.
+pub(crate) fn creation_config(
+    stores: &crate::db::session_store::Stores,
+) -> Result<crate::memory::MemoryConfig> {
+    match stores.global().setting(FILE_CONFIG)? {
+        Some(config) => Ok(config),
+        None => Ok(archive_config(stores.data_dir())?.unwrap_or_default()),
+    }
+}
+
+/// Called inside the create intent. An explicit preference committed since the
+/// archive read wins. A rejected intent rolls both initial settings back.
+pub(crate) fn activate_for_creation(
+    tx: &rusqlite::Connection,
+    initial: &crate::memory::MemoryConfig,
+) -> Result<crate::memory::MemoryConfig> {
+    let config = match FILE_CONFIG.read(tx)? {
+        Some(config) => config,
+        None => {
+            FILE_CONFIG.write_raw(tx, &serde_json::to_string(initial)?)?;
+            initial.clone()
+        }
+    };
+    if !FILE_ACTIVE.read::<bool>(tx)?.unwrap_or(false) {
+        FILE_ACTIVE.write_raw(tx, "true")?;
+    }
+    Ok(config)
+}
+
 /// The directory database owns file-mode preferences. Import existing archive
 /// preferences read-only when upgrading a data directory from the old layout.
 pub fn config(context: &ServiceContext) -> Result<crate::memory::MemoryConfig> {
-    let key = GlobalSetting::MachinePreference("memory.files.config");
+    let key = FILE_CONFIG;
     if let Some(config) = context.global_setting(key)? {
         return Ok(config);
     }
@@ -232,21 +264,27 @@ impl FileMemory {
         scope: MemoryScope,
         session: Option<SessionDb>,
     ) -> Result<Self> {
+        let memory = Self::from_active_scope(context, scope, session)?;
+        // This changes service state only; old data and dream configuration stay.
+        if !context
+            .global_setting::<bool>(FILE_ACTIVE)?
+            .unwrap_or(false)
+        {
+            context.save_global_setting(FILE_ACTIVE, &true)?;
+        }
+        Ok(memory)
+    }
+
+    fn from_active_scope(
+        context: &ServiceContext,
+        scope: MemoryScope,
+        session: Option<SessionDb>,
+    ) -> Result<Self> {
         let root = context.paths.data_dir.canonicalize()?;
         let directory = root
             .join("data/memory/projects")
             .join(scope.key())
             .join("memory");
-        // This changes service state only; old data and dream configuration stay.
-        if !context
-            .global_setting::<bool>(GlobalSetting::MachinePreference("memory.files.active"))?
-            .unwrap_or(false)
-        {
-            context.save_global_setting(
-                GlobalSetting::MachinePreference("memory.files.active"),
-                &true,
-            )?;
-        }
         Ok(Self {
             context: context.clone(),
             scope,
