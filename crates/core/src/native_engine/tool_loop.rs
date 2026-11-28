@@ -6268,6 +6268,13 @@ impl ToolLoopExecutor {
                 conversation_messages = request_messages.clone();
             }
 
+            // Only this request copy changes; saved messages keep their images.
+            crate::ocr::policy::apply_anthropic_messages(
+                &mut request_messages,
+                &self.provider.model,
+            )
+            .await;
+
             // One snapshot per request: the definitions, the request snapshot
             // and the tool directory all come from the same settings and
             // catalog read, so a hot change cannot make them disagree.
@@ -7143,6 +7150,10 @@ impl ToolLoopExecutor {
             {
                 conversation_messages = request_messages.clone();
             }
+
+            // Only this request copy changes; saved messages keep their images.
+            crate::ocr::policy::apply_openai_messages(&mut request_messages, &self.provider.model)
+                .await;
 
             // One snapshot per request: the definitions, the request snapshot
             // and the tool directory all come from the same settings and

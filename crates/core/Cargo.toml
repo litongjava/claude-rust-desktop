@@ -52,6 +52,7 @@ prometheus = "0.13"
 serde_yaml = "0.9"
 unsafe-libyaml = "0.2"
 scraper = "0.24"
+deepseek-code-ocr-protocol = { path = "../ocr-protocol" }
 
 tempfile = "3"
 semver = "1"
@@ -62,6 +63,7 @@ globset = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+deepseek-code-ocr-protocol = { path = "../ocr-protocol" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Desktop input control; Android apps cannot drive other apps this way.

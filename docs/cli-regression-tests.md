@@ -1905,3 +1905,34 @@ cargo test --locked -p deepseek-code-core --test cross_model_native_compaction
 cargo check --locked -p deepseek-code-cli --all-targets
 cargo check --locked -p deepseek-code-desktop --all-targets
 ```
+
+### I47. 图片能力默认值、旧 `supports_vision:false` 与本地 OCR 图片替换
+
+改动范围：`crates/core/src/native_engine/provider_manager.rs`、`crates/core/src/config/mod.rs`、`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/ocr/`、`crates/ocr-protocol/`、`crates/ocr-worker/`、`crates/cli/src/config.rs`、`src-tauri/src/bridge/routes/providers.rs`。
+
+1. 所有模型默认接受图片；只有已知纯文本家族（`deepseek`、`qwen3`、`gpt-3.5`、`gpt-4` 原始预览版等，且不带 `-vl`/`vision` 标记）在新建时为 `supports_vision:false`。未知模型保持 `true`，由服务端拒绝不支持的输入。
+2. 旧 `providers.json` / `config.json` 中未知模型遗留的 `false` 在加载时修正为 `true`；已知纯文本家族保持 `false`。`supports_vision:false` 本身不再改变请求：元数据为 `false` 的未知 fixture 仍发送原图。
+3. 图片处理模式存为 `imageMode`：`preserve` 发原图；`ocr_text` 只发本地 OCR 文字；未设置时仅“已知纯文本家族 + `supports_vision:false`”使用 OCR。OCR 只替换本次请求副本，保存的消息、工具输出和 `Read` 图片字节不变；缺失 OCR 包时返回明确失败说明，不偷偷改发原图。
+4. `dcl` 不依赖 Desktop/Bridge：OCR worker 通过 stdin/stdout 调用，模型或 DLL 缺失时报告 `unavailable`，正常文字/图片会话继续。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib provider_manager::
+cargo test --locked -p deepseek-code-core --lib ocr::
+cargo test --locked -p deepseek-code-core --lib multimodal_tests
+cargo test --locked -p deepseek-code-core --lib parallel_tool_tests
+cargo test --locked -p deepseek-code-cli project_templates_default_to_known_vision_capabilities
+cargo test --locked -p deepseek-code-ocr-worker
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> DC_OCR_TEST_IMAGE=<screenshot.png> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
+cargo check --locked -p deepseek-code-cli --all-targets
+cargo check --locked -p deepseek-code-desktop --all-targets
+```
+
+手工检查：
+
+1. 用一份写有 `supports_vision:false` 的旧 `providers.json` 启动 `dcl`，在 `/config` 中确认未知模型显示支持图片；`deepseek-*` 等仍显示纯文本。
+2. 选一个 `supports_vision:false` 的已知纯文本模型并在设置中保持“自动”，粘贴一张含 `Error E0425` 的截图；请求体只含 OCR 文字块，不含 base64 图片。切到 `preserve` 后恢复原图；切到视觉模型不启动 worker。
+3. 删除 `dc-ocr-worker.exe` 或模型目录后再试：回答说明本机 OCR 不可用，原图未被发送，`dcl` 不崩溃；恢复文件后同一会话可继续识别。

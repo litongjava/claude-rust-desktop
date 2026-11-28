@@ -469,6 +469,7 @@ mod tests {
                 enabled: true,
                 max_tokens: None,
                 supports_vision: false,
+                image_mode: None,
                 supports_web_search: false,
                 context_window: None,
                 supports_text: true,

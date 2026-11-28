@@ -1257,6 +1257,7 @@ mod tests {
             enabled,
             max_tokens: Some(4096),
             supports_vision: true,
+            image_mode: None,
             supports_text: true,
             api: None,
             supports_tools: true,

@@ -71,6 +71,9 @@ src-tauri/bridge_api_key.txt
 /artifacts/
 legacy/**/target/
 
+# Optional local OCR package (pinned ONNX models and ONNX Runtime DLLs)
+/ocr-package/
+
 # Codex project MCP config (machine-bound absolute paths)
 /.codex/config.toml
 

@@ -132,18 +132,23 @@ pub fn provider_from_config(p: &ProviderConfig) -> Provider {
         models: p
             .models
             .iter()
-            .map(|m| ModelConfig {
-                id: m.id.clone(),
-                name: m.name.clone(),
-                enabled: m.enabled,
-                max_tokens: m.max_tokens,
-                context_window: m.context_window,
-                supports_text: m.supports_text,
-                supports_vision: m.supports_vision,
-                api: m.api.clone(),
-                effort: None,
-                fast: false,
-                supports_web_search: false,
+            .map(|m| {
+                let mut model = ModelConfig {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    enabled: m.enabled,
+                    max_tokens: m.max_tokens,
+                    context_window: m.context_window,
+                    supports_text: m.supports_text,
+                    supports_vision: m.supports_vision,
+                    image_mode: m.image_mode.clone(),
+                    api: m.api.clone(),
+                    effort: None,
+                    fast: false,
+                    supports_web_search: false,
+                };
+                crate::native_engine::provider_manager::normalize_model_vision(&mut model);
+                model
             })
             .collect(),
     }

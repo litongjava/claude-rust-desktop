@@ -263,3 +263,26 @@ npm run test:run -- src/components/ToolPermissionPrompt.test.tsx
 6. 删除一个条目：下一轮出现一次 `Removed experience: <name>`。
 
 本机（macOS）只执行了 core/CLI 自动化；Desktop WebView、Windows 与真实 Tauri 窗口的上述步骤尚未在本轮验证。
+
+## 模型图片能力与本地 OCR（2026-11-28）
+
+自动检查：
+
+```bash
+npx tsc --noEmit
+npm run test:run -- src/__tests__/ProviderSettings.test.tsx src/utils/modelCapabilities.test.ts
+cargo test --locked -p deepseek-code-core --lib provider_manager::
+cargo test --locked -p deepseek-code-core --lib ocr::
+cargo test --locked -p deepseek-code-ocr-worker
+cargo check --locked -p deepseek-code-desktop --all-targets
+```
+
+在真实 Desktop/WebView 中：
+
+1. 打开设置 → 模型设置，添加一个内置供应商：仅目录中标记为纯文本的模型显示 Text、不勾选 Image；其余模型默认勾选 Image。手动输入未知模型 ID 时默认勾选 Image。
+2. 每个模型有“图片处理”：自动（纯文本模型用本地 OCR）/ 总是发送原图 / 总是发送 OCR 文字。保存后重新打开设置保持选择；旧配置中模型遗留的 `supports_vision:false` 不再阻止发图。
+3. 用纯文本模型（例如 `deepseek-v4-pro`）在自动模式下粘贴含 `Error E0425` 的截图并发送：请求只带 OCR 文字说明块，不含 base64 图片；回复能读到 `E0425`。切到视觉模型发送同一图片，请求带原图，且不启动 `dc-ocr-worker.exe`。
+4. 把模型显式设为“总是发送原图”时，纯文本模型也收到原图（由服务端报错），不做静默替换；显式“总是发送 OCR 文字”时视觉模型也只收到文字。
+5. 删除 OCR 包（`ocr/` 目录与 `dc-ocr-worker.exe`）后重试：界面/回复明确说明本地 OCR 不可用，原图未被发送，应用不崩溃；`Read` 图片和文字 PDF 仍正常。
+6. 忙时发送（queue/steer）与重放：OCR 替换只影响发送副本；会话重开后原始图片仍在，删除源文件后历史图片仍可重放。
+7. 安装包安装到干净目录：`dc-ocr-worker.exe`、`ocr/models/`、`ocr/runtime/onnxruntime.dll` 就位后无需环境变量即可识别；当前安装包尚未打入这些文件，需单独验证。

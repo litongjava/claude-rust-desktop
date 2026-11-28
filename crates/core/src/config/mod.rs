@@ -117,6 +117,26 @@ fn default_bash_timeout_secs() -> u64 { 120 }
 fn default_display_width() -> u32 { 1920 }
 fn default_display_height() -> u32 { 1080 }
 fn default_true() -> bool { true }
+
+/// Repairs stored capability flags written when images were opt-in.
+///
+/// `supports_vision` never gated the request path, so a stale `false` only
+/// mislabels the model. Known text-only families keep their flag; every other
+/// model is corrected to accept images.
+fn normalize_model_capabilities(config: &mut AppConfig) {
+    for provider in &mut config.providers {
+        for model in &mut provider.models {
+            if !model.supports_vision
+                && crate::native_engine::provider_manager::default_supports_vision(&model.id)
+            {
+                model.supports_vision = true;
+            }
+            if model.supports_vision {
+                model.supports_text = true;
+            }
+        }
+    }
+}
 fn default_bridge_port() -> u16 { 30085 }
 fn default_request_timeout_secs() -> u64 { 300 }
 fn default_pool_idle_timeout_secs() -> u64 { 300 }
@@ -233,6 +253,10 @@ pub struct ModelConfig {
     pub max_tokens: Option<u32>,
     #[serde(default = "default_true")]
     pub supports_vision: bool,
+    /// `preserve` (default) sends the image; `ocr_text` sends local OCR text.
+    /// Unknown or absent values follow the known model capability.
+    #[serde(default)]
+    pub image_mode: Option<String>,
     #[serde(default = "default_true")]
     pub supports_text: bool,
     #[serde(default)]
@@ -298,7 +322,7 @@ impl ConfigManager {
     pub fn new(config_dir: PathBuf) -> Self {
         let config_path =
             crate::data_layout::DataLayout::new(config_dir).config_file("config.json");
-        let config = if config_path.exists() {
+        let mut config = if config_path.exists() {
             std::fs::read_to_string(&config_path)
                 .ok()
                 .and_then(|s| serde_json::from_str(&s).ok())
@@ -306,6 +330,7 @@ impl ConfigManager {
         } else {
             AppConfig::default()
         };
+        normalize_model_capabilities(&mut config);
         Self { config, config_path }
     }
 
@@ -317,6 +342,7 @@ impl ConfigManager {
     pub fn reload(&mut self) -> Result<()> {
         if self.config_path.exists() {
             self.config = serde_json::from_str(&std::fs::read_to_string(&self.config_path)?)?;
+            normalize_model_capabilities(&mut self.config);
         }
         Ok(())
     }

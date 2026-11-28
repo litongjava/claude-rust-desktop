@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/cli", "src-tauri", "src-tauri/worker"]
+members = ["crates/core", "crates/cli", "crates/ocr-protocol", "crates/ocr-worker", "src-tauri", "src-tauri/worker"]
 default-members = ["crates/core", "crates/cli"]
 exclude = ["legacy/claude-code-cli", "vendor/crossterm"]
 

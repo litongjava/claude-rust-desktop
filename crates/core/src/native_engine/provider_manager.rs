@@ -8,6 +8,67 @@ use tokio::time::timeout;
 
 fn default_true() -> bool { true }
 
+/// Model families known to accept only text. Unknown IDs default to vision
+/// because the endpoint, not local metadata, is the authority on input types.
+///
+/// Check image-specific markers first so multimodal members of an otherwise
+/// text-only family (for example `deepseek-vl`, `qwen3-vl`, `glm-4.5v`) keep
+/// image input. Keep this list conservative: a false negative sends an image
+/// and lets the provider report the error, while a false positive silently
+/// prevents an image from ever reaching a capable model.
+pub fn default_supports_vision(model_id: &str) -> bool {
+    let id = model_id.to_ascii_lowercase();
+    // Image-specific markers win, so multimodal members of an otherwise
+    // text-only family (for example `deepseek-vl`, `qwen3-vl`, `glm-4.5v`)
+    // keep image input.
+    const VISION_MARKERS: &[&str] = &[
+        "vision", "multimodal", "-vl", "vl-", "vl.", "vl_", "omni", "pixtral",
+        "llava", "internvl", "idefics", "molmo", "image", "-img", "img-",
+        "glm-4v", "glm-4.1v", "glm-4.5v", "glm-4.6v", "glm-5v", "qwen-vl",
+        "minimax-vl", "kimi-vl", "deepseek-vl", "dall-e", "sora", "flux",
+        "stable-diffusion", "midjourney",
+    ];
+    if VISION_MARKERS.iter().any(|marker| id.contains(marker)) {
+        return true;
+    }
+    // Only families that are known to reject images. A family that is merely
+    // suspected is left out: sending an image to a text-only endpoint fails
+    // with a visible provider error, while marking a vision model text-only
+    // would silently replace images with OCR.
+    const TEXT_ONLY_FAMILIES: &[&str] = &[
+        "deepseek", "glm", "minimax", "moonshot", "kimi-k2", "qwen3", "qwen2.5",
+        "llama-3.1", "llama-3.3", "gpt-oss", "gpt-3.5", "o3-mini", "mai-code",
+        "codestral", "devstral", "magistral", "mistral-large", "mixtral",
+        "voxtral", "nemotron", "nova-micro", "command-r", "command-a", "granite",
+    ];
+    if TEXT_ONLY_FAMILIES.iter().any(|family| id.contains(family)) {
+        return false;
+    }
+    // GPT-4 Turbo and GPT-4o accept images; only the original GPT-4 previews
+    // are text-only.
+    if matches!(
+        id.as_str(),
+        "gpt-4" | "gpt-4-32k" | "gpt-4-0314" | "gpt-4-0613" | "gpt-4-1106-preview" | "gpt-4-0125-preview"
+    ) {
+        return false;
+    }
+    true
+}
+
+/// Repair model metadata written before vision input became the default.
+///
+/// A stored `false` is trusted only for a family above. Any other model is
+/// normalized to `true` so an old text-only default no longer contradicts the
+/// request path, which sends images regardless of this flag.
+pub fn normalize_model_vision(model: &mut ModelConfig) {
+    if !model.supports_vision && default_supports_vision(&model.id) {
+        model.supports_vision = true;
+    }
+    if model.supports_vision {
+        model.supports_text = true;
+    }
+}
+
 /// Only the documented trailing context selector is special; arbitrary custom
 /// model IDs and other bracket suffixes remain opaque provider identifiers.
 pub fn one_million_context_base(id: &str) -> Option<&str> {
@@ -61,6 +122,10 @@ pub struct ModelConfig {
     pub max_tokens: Option<u32>,
     #[serde(default = "default_true")]
     pub supports_vision: bool,
+    /// `preserve` (default) sends the image; `ocr_text` sends local OCR text.
+    /// Unknown or absent values follow the known model capability.
+    #[serde(default)]
+    pub image_mode: Option<String>,
     pub supports_web_search: bool,
     #[serde(default)]
     pub context_window: Option<u32>,
@@ -209,7 +274,12 @@ impl ProviderManager {
     pub fn load(&mut self) {
         if self.config_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&self.config_path) {
-                if let Ok(providers) = serde_json::from_str::<Vec<Provider>>(&content) {
+                if let Ok(mut providers) = serde_json::from_str::<Vec<Provider>>(&content) {
+                    for provider in &mut providers {
+                        for model in &mut provider.models {
+                            normalize_model_vision(model);
+                        }
+                    }
                     self.providers = providers;
                     self.invalidate_cache();
                     tracing::info!(module = "ProviderManager", "Loaded {} providers from {}", self.providers.len(), self.config_path.display());
@@ -606,5 +676,81 @@ mod provider_selection_tests {
         assert_eq!(model.id,"deepseek-v4.1-flash[1m]");assert_eq!(model.context_window,Some(42));
         manager.set_model_fast("p","deepseek-v4.1-flash[1M]",true).unwrap();
         assert!(manager.resolve_selected("p","deepseek-v4.1-flash").unwrap().model.fast);
+    }
+
+    #[test]
+    fn vision_defaults_name_known_text_only_families() {
+        for id in [
+            "deepseek-v4-pro",
+            "deepseek-chat",
+            "qwen3-coder",
+            "kimi-k2-thinking",
+            "glm-5",
+            "gpt-oss-120b",
+            "llama-3.3-70b-instruct",
+            "o3-mini",
+            "gpt-4",
+            "mistral-large-latest",
+            "codestral-latest",
+            "minimax-m2.7",
+        ] {
+            assert!(!default_supports_vision(id), "{id} should be text only");
+        }
+        for id in [
+            "claude-opus-4-8",
+            "gpt-4o",
+            "gpt-5.3-codex",
+            "gemini-3.5-pro",
+            "qwen3-vl-235b",
+            "deepseek-vl2",
+            "glm-4.5v",
+            "minimax-vl-01",
+            "some-new-model",
+            "custom-vl-72b",
+        ] {
+            assert!(default_supports_vision(id), "{id} should accept images");
+        }
+    }
+
+    #[test]
+    fn legacy_false_vision_is_repaired_only_for_unknown_models() {
+        let model = |id: &str, vision: bool| {
+            serde_json::from_value::<ModelConfig>(serde_json::json!({
+                "id": id, "name": id, "enabled": true,
+                "supports_vision": vision, "supports_web_search": false
+            }))
+            .unwrap()
+        };
+        let mut unknown = model("images-test", false);
+        normalize_model_vision(&mut unknown);
+        assert!(unknown.supports_vision);
+
+        let mut text_only = model("deepseek-v4-pro", false);
+        normalize_model_vision(&mut text_only);
+        assert!(!text_only.supports_vision);
+
+        let mut explicit = model("claude-opus-4-8", false);
+        normalize_model_vision(&mut explicit);
+        assert!(explicit.supports_vision);
+        assert!(explicit.supports_text);
+    }
+
+    #[test]
+    fn loading_providers_repairs_stale_vision_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        std::fs::write(
+            &path,
+            r#"[{"id":"p","name":"p","base_url":"http://localhost","api_key":"","api_format":"openai","enabled":true,
+                "models":[
+                  {"id":"old-unknown-model","name":"Old","enabled":true,"supports_vision":false,"supports_web_search":false},
+                  {"id":"deepseek-v4-pro","name":"DS","enabled":true,"supports_vision":false,"supports_web_search":false}
+                ]}]"#,
+        )
+        .unwrap();
+        let manager = ProviderManager::new(path);
+        let models = &manager.providers[0].models;
+        assert!(models[0].supports_vision);
+        assert!(!models[1].supports_vision);
     }
 }

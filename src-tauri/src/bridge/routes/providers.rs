@@ -11,7 +11,7 @@ fn model_json(m: &ModelConfig) -> Value {
     let mut input = Vec::new();
     if m.supports_text { input.push("text"); }
     if m.supports_vision { input.push("image"); }
-    json!({"id":m.id,"name":m.name,"enabled":m.enabled,"contextWindow":m.context_window,"maxTokens":m.max_tokens,"inputTypes":input,"api":m.api})
+    json!({"id":m.id,"name":m.name,"enabled":m.enabled,"contextWindow":m.context_window,"maxTokens":m.max_tokens,"inputTypes":input,"imageMode":m.image_mode,"api":m.api})
 }
 fn provider_json(p: &ProviderConfig) -> Value {
     json!({"id":p.id,"name":p.name,"baseUrl":p.base_url,"apiKey":p.api_key.clone().unwrap_or_default(),"format":p.provider_type,
@@ -41,7 +41,16 @@ fn parse_models(value: &Value, old: &[ModelConfig]) -> Result<Vec<ModelConfig>, 
         Ok(ModelConfig { id: id.clone(), name:v["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(&id).to_string(),
             enabled:v["enabled"].as_bool().unwrap_or(true), max_tokens, context_window,
             supports_text:input.map(|a| a.iter().any(|t| t == "text")).unwrap_or_else(|| previous.map_or(true, |m| m.supports_text)),
-            supports_vision:input.map(|a| a.iter().any(|t| t == "image")).unwrap_or_else(|| previous.map_or(true, |m| m.supports_vision)),
+            supports_vision:input.map(|a| a.iter().any(|t| t == "image")).unwrap_or_else(|| previous.map_or_else(
+                || deepseek_code_core::native_engine::provider_manager::default_supports_vision(&id),
+                |m| m.supports_vision,
+            )),
+            image_mode:match v.get("imageMode") {
+                None => previous.and_then(|m| m.image_mode.clone()),
+                Some(Value::Null) => None,
+                Some(Value::String(mode)) => Some(mode.clone()),
+                Some(_) => previous.and_then(|m| m.image_mode.clone()),
+            },
             api:v["api"].as_str().map(String::from).or_else(|| previous.and_then(|m| m.api.clone())),
             supports_tools:previous.map_or(true, |m| m.supports_tools), supports_streaming:true,
             cost_per_1k_input:previous.and_then(|m| m.cost_per_1k_input), cost_per_1k_output:previous.and_then(|m| m.cost_per_1k_output) })

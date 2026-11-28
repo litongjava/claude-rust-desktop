@@ -27,6 +27,7 @@ pub mod analytics;
 pub mod slash_commands;
 pub mod cost_tracker;
 pub mod native_engine;
+pub mod ocr;
 pub mod upload;
 pub mod project;
 pub mod project_instructions;

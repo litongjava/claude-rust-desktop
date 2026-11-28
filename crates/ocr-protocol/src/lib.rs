@@ -1,0 +1,164 @@
+//! Wire format between the host and `dc-ocr-worker`.
+//!
+//! A request is a fixed 8-byte prefix (header length, payload length; both
+//! little-endian `u32`) followed by a JSON header and the raw image bytes.
+//! Image bytes are never embedded in JSON, so a base64 copy of the image is
+//! not created again on the host side. The response is a single JSON line.
+
+use serde::{Deserialize, Serialize};
+
+/// Upper bound for an OCR image accepted by the worker (5 MiB, matching the
+/// existing single-image limit).
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Maximum decoded pixel count before det preprocessing.
+pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+/// Maximum area of the aligned detection input.
+pub const MAX_DET_PIXELS: u64 = 3 * 1024 * 1024;
+/// Maximum number of recognized lines returned for one image.
+pub const MAX_LINES: usize = 200;
+/// Maximum UTF-8 bytes of recognized text returned for one image.
+pub const MAX_TEXT_BYTES: usize = 32 * 1024;
+/// Bumped whenever preprocessing or postprocessing changes.
+pub const PIPELINE_VERSION: u32 = 1;
+/// Round-trip protocol version.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Request {
+    pub id: u64,
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default = "default_op")]
+    pub op: String,
+    #[serde(default)]
+    pub image_sha256: Option<String>,
+    /// Optional per-request override for low-confidence line filtering.
+    #[serde(default)]
+    pub min_confidence: Option<f32>,
+}
+
+fn default_version() -> u32 {
+    PROTOCOL_VERSION
+}
+
+fn default_op() -> String {
+    "ocr".to_owned()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Response {
+    pub id: u64,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorBody>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Line>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub dropped_low_confidence: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
+}
+
+impl Response {
+    pub fn failure(id: u64, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self {
+            id,
+            ok: false,
+            error: Some(ErrorBody {
+                code,
+                message: message.into(),
+            }),
+            width: None,
+            height: None,
+            lines: Vec::new(),
+            text: None,
+            truncated: false,
+            dropped_low_confidence: 0,
+            elapsed_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    Unavailable,
+    ModelMismatch,
+    UnsupportedInput,
+    LimitExceeded,
+    NoText,
+    Cancelled,
+    Timeout,
+    WorkerCrashed,
+    Internal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Line {
+    pub text: String,
+    pub confidence: f32,
+    /// Four points in source-image pixels, ordered top-left, top-right,
+    /// bottom-right, bottom-left.
+    pub quad: [[f32; 2]; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub det_score: Option<f32>,
+}
+
+impl Response {
+    pub fn is_error(&self) -> bool {
+        !self.ok
+    }
+}
+
+/// Applies the per-image text budget on whole lines.
+pub fn bounded_text(lines: &[Line], max_bytes: usize) -> (String, bool) {
+    let mut text = String::new();
+    for line in lines {
+        let line_len = line.text.len() + 1;
+        if text.len() + line_len > max_bytes {
+            return (text.trim_end_matches('\n').to_owned(), true);
+        }
+        text.push_str(&line.text);
+        text.push('\n');
+    }
+    (text.trim_end_matches('\n').to_owned(), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_text_cuts_whole_lines_only() {
+        let lines = vec![
+            Line {
+                text: "abc".into(),
+                confidence: 0.9,
+                quad: [[0.0, 0.0]; 4],
+                det_score: None,
+            },
+            Line {
+                text: "def".into(),
+                confidence: 0.9,
+                quad: [[0.0, 0.0]; 4],
+                det_score: None,
+            },
+        ];
+        assert_eq!(bounded_text(&lines, 4), ("abc".into(), true));
+        assert_eq!(bounded_text(&lines, 8), ("abc\ndef".into(), false));
+    }
+}

@@ -50,7 +50,9 @@ export function inferModelCapabilities(model: Pick<ProviderModel, 'id' | 'name'>
   return {
     contextWindow,
     maxTokens: contextWindow && known?.maxTokens ? Math.min(known.maxTokens, contextWindow) : known?.maxTokens,
-    inputTypes: ['text', 'image'],
+    // Catalog entries know their own inputs; unknown models accept images and
+    // let the endpoint report an unsupported input.
+    inputTypes: known?.inputTypes ?? ['text', 'image'],
   };
 }
 

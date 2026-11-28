@@ -89,6 +89,10 @@ async fn sync_push(
                                 .unwrap_or("")
                                 .to_string(),
                             enabled: m.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                            image_mode: m
+                                .get("imageMode")
+                                .and_then(|v| v.as_str())
+                                .map(String::from),
                             max_tokens: m
                                 .get("maxTokens")
                                 .and_then(|v| v.as_u64())

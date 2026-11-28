@@ -1053,6 +1053,8 @@ export function warmEngine(conversationId: string): void {
 export interface ProviderModel {
   id: string; name: string; enabled?: boolean;
   contextWindow?: number; maxTokens?: number; inputTypes?: string[];
+  /** null/undefined follows the model capability; otherwise forces the view. */
+  imageMode?: 'preserve' | 'ocr_text' | null;
   api?: string; reasoning?: boolean; thinkingLevelMap?: Record<string, string | null>;
 }
 export type WebSearchStrategy = 'auto' | 'openai_native' | 'anthropic_native' | 'deepseek_native' | 'public' | 'disabled' | 'dashscope' | 'bigmodel';

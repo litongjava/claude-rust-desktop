@@ -32,6 +32,21 @@ if (args.has('--check')) {
   process.exit(0);
 }
 
+// The OCR package is optional: models and ONNX Runtime DLLs are not in git.
+// `node scripts/prepare-ocr-package.mjs --from <dir>` assembles a verified
+// copy in `ocr-package/`; without it the build still works and image input
+// keeps its existing behavior.
+function copyOcrPackage(destination) {
+  if (!existsSync(join(root, 'ocr-package', 'models'))) {
+    console.log('OCR package not found in ocr-package/; building without local OCR');
+    return false;
+  }
+  run('cargo', ['build', '--locked', '-p', 'deepseek-code-ocr-worker', ...(debug ? [] : ['--release'])]);
+  copyFileSync(join(target, `dc-ocr-worker${exe}`), join(destination, `dc-ocr-worker${exe}`));
+  cpSync(join(root, 'ocr-package'), join(destination, 'ocr'), { recursive: true });
+  return true;
+}
+
 const metadata = JSON.parse(run('cargo', ['metadata', '--no-deps', '--format-version', '1'], true));
 const target = join(metadata.target_directory, profile);
 const version = JSON.parse(readFileSync('package.json', 'utf8')).version;
@@ -46,7 +61,8 @@ if (cli) {
   mkdirSync(cliDir, { recursive: true });
   copyFileSync(join(target, `dcl${exe}`), join(cliDir, `dcl${exe}`));
   copyFileSync('crates/cli/LICENSE', join(cliDir, 'LICENSE'));
-  products.push('cli');
+  if (copyOcrPackage(cliDir)) products.push('cli+ocr');
+  else products.push('cli');
 }
 if (desktop) {
   const tauri = join(root, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
@@ -56,6 +72,8 @@ if (desktop) {
   const desktopDir = join(output, 'desktop');
   mkdirSync(desktopDir, { recursive: true });
   copyFileSync(join(target, `dcd${exe}`), join(desktopDir, `dcd${exe}`));
+  // Installers do not bundle the OCR package yet; the unpacked artifact does.
+  copyOcrPackage(desktopDir);
   if (!args.has('--no-bundle')) {
     const bundle = join(target, 'bundle');
     let copied = 0;
