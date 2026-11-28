@@ -69,8 +69,17 @@ fn failure(call: &str, raw: &str, fields: &Value, hook: &str) -> String {
     if streams.is_empty() {
         text.push_str(&diagnostic(raw, DIAGNOSTIC_BYTES));
     } else {
-        let budget = (DIAGNOSTIC_BYTES - streams.len()) / streams.len();
-        for stream in streams {
+        // Satisfy short streams first so their unused share stays available
+        // to longer ones. Render in the producer's original order.
+        let mut order: Vec<_> = (0..streams.len()).collect();
+        order.sort_by_key(|&i| streams[i].len());
+        let mut budgets = vec![0; streams.len()];
+        let mut available = DIAGNOSTIC_BYTES;
+        for (n, i) in order.into_iter().enumerate() {
+            budgets[i] = streams[i].len().min(available / (streams.len() - n));
+            available -= budgets[i];
+        }
+        for (stream, budget) in streams.into_iter().zip(budgets) {
             text.push_str(&diagnostic(stream, budget));
             text.push('\n');
         }
@@ -342,6 +351,23 @@ mod tests {
 
         summary.todos.push("必".repeat(SUMMARY_BYTES));
         assert!(summary.render(SUMMARY_BYTES).is_none());
+    }
+
+    #[test]
+    fn short_diagnostic_streams_leave_their_spare_bytes_for_longer_streams() {
+        let short = "summary";
+        let long = "x".repeat(DIAGNOSTIC_BYTES - short.len());
+        for (stderr, stdout) in [(short, long.as_str()), (long.as_str(), short)] {
+            let fields = serde_json::json!({ "stderr": stderr, "stdout": stdout });
+            assert_eq!(
+                failure("Bash", "", &fields, ""),
+                format!("Bash\n{stderr}\n{stdout}\n")
+            );
+        }
+        let fields = serde_json::json!({ "stderr": long.repeat(2), "stdout": short });
+        let detail = failure("Bash", "", &fields, "");
+        assert!(detail.ends_with("summary\n"));
+        assert!((DIAGNOSTIC_BYTES..=DIAGNOSTIC_BYTES + 7).contains(&detail.len()));
     }
 
     #[test]
