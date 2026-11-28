@@ -1197,11 +1197,18 @@ impl ToolLoopExecutor {
                 );
                 if cut.prefix_len > 0 {
                     snapshot.rows.truncate(cut.prefix_len);
+                    let label = match level {
+                        CompressionLevel::Critical => "[CRITICAL: Context Compressed]",
+                        CompressionLevel::Heavy => "[Compressed Context]",
+                        _ => "[Conversation Summary]",
+                    };
                     let summary = snapshot.with_consolidated_rows(
                         &shard,
                         self.parent_message_id.is_some(),
                         |rows, session| {
-                            crate::services::compaction::window_summary::summarize(&rows, session)
+                            crate::services::compaction::window_summary::summarize(
+                                &rows, session, label,
+                            )
                         },
                     )?;
                     let Some((text, state)) = summary else {

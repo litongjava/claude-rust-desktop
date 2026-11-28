@@ -233,6 +233,7 @@ impl Summary {
 pub(crate) fn summarize(
     rows: &[Value],
     session: &SessionRead<'_>,
+    label: &str,
 ) -> Result<Option<(String, Summary)>> {
     let mut summary = Summary::default();
     for (index, row) in rows.iter().enumerate() {
@@ -294,7 +295,9 @@ pub(crate) fn summarize(
             summary.context.push(format!("{role}: {}", &content[..end]));
         }
     }
-    Ok(summary.render(SUMMARY_BYTES).map(|text| (text, summary)))
+    Ok(summary
+        .render(SUMMARY_BYTES - label.len() - 2)
+        .map(|text| (format!("{label}\n\n{text}"), summary)))
 }
 
 #[cfg(test)]

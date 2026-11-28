@@ -167,6 +167,20 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
             0,
         )
     })??;
+    // Measure the ordinary provider projection of this oversized result
+    // before introducing pressure. Normal replay has its own per-result cap.
+    f.send_normal(None).await;
+    let tool_content = |request: &Value| {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool")
+            .unwrap()["content"]
+            .clone()
+    };
+    let before = tool_content(&f.requests.lock().unwrap()[0]);
+    assert!(before.as_str().unwrap().contains("still pending"));
     let estimated = fill_window(&f)?;
     for (margin, fits) in [(12_000, false), (23_000, true)] {
         f.provider.models[0].context_window = Some((estimated + margin) as u32);
@@ -193,7 +207,7 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
                 .any(|s| s.contains("Required summary evidence exceeds")),
             "{diagnostics:?}"
         );
-        assert_eq!(f.requests.lock().unwrap().len(), usize::from(fits));
+        assert_eq!(f.requests.lock().unwrap().len(), 1 + usize::from(fits));
         let count = f.store.db.shard_sql(&f.id, |c| {
             c.query_row(
                 "SELECT count(*) FROM messages WHERE is_compact_boundary",
@@ -203,8 +217,20 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
         })??;
         assert_eq!(count, 0);
     }
-    let body = f.requests.lock().unwrap()[0].to_string();
-    assert!(body.contains(&item) && body.contains("Question 0"));
+    {
+        let requests = f.requests.lock().unwrap();
+        let after = requests.last().unwrap();
+        assert_eq!(tool_content(after), before);
+        assert!(after.to_string().contains("Question 0"));
+    }
+    let stored: String = f.store.db.shard_sql(&f.id, |c| {
+        c.query_row(
+            "SELECT output FROM tool_calls WHERE id='large-todo'",
+            [],
+            |r| r.get(0),
+        )
+    })??;
+    assert_eq!(stored, output);
     f.finish().await;
     Ok(())
 }
