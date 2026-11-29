@@ -2528,11 +2528,7 @@ fn run(
                 }
                 Ok(Update::Usage(value)) => {
                     state.usage.update(&value);
-                    if value["output_tokens"]
-                        .as_u64()
-                        .or_else(|| value["completion_tokens"].as_u64())
-                        .is_some_and(|value| value > 0)
-                    {
+                    if value["output"].as_u64().is_some_and(|value| value > 0) {
                         state.estimate_pending = false;
                     }
                     dirty = true;

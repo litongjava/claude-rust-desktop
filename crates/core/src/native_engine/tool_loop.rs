@@ -6379,7 +6379,7 @@ impl ToolLoopExecutor {
                             if let Some(message) = event.get("message") {
                                 if let Some(usage) = message.get("usage") {
                                     let _ =
-                                        self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
+                                        self.event_tx.send(EngineEvent::Usage(request_trace.usage_event(usage))).await;
                                 }
                             }
                         }
@@ -6566,7 +6566,10 @@ impl ToolLoopExecutor {
                                     .await;
                             }
                             if let Some(usage) = event.get("usage") {
-                                let _ = self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
+                                let _ = self
+                                    .event_tx
+                                    .send(EngineEvent::Usage(request_trace.usage_event(usage)))
+                                    .await;
                             }
                         }
                         "message_stop" => {}
@@ -7398,7 +7401,10 @@ impl ToolLoopExecutor {
                                 .event_tx
                                 .send(EngineEvent::RequestSnapshot(request_trace.started()))
                                 .await;
-                            let _ = self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
+                            let _ = self
+                                .event_tx
+                                .send(EngineEvent::Usage(request_trace.usage_event(usage)))
+                                .await;
                         }
                         let choices = match event.get("choices").and_then(|c| c.as_array()) {
                             Some(c) => c,

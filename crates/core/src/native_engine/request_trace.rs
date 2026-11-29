@@ -110,6 +110,22 @@ impl RequestTrace {
         )
     }
 
+    /// Preserve the stream protocol fields and expose this request's cumulative measurement.
+    pub(super) fn usage_event(&self, raw: &Value) -> Value {
+        let mut event = raw.clone();
+        if let Some(fields) = event.as_object_mut() {
+            let tokens = self.tokens();
+            fields.insert(
+                "input_including_cache".into(),
+                json!(tokens.input_including_cache()),
+            );
+            if let Value::Object(normalized) = json!(tokens) {
+                fields.extend(normalized);
+            }
+        }
+        event
+    }
+
     pub fn started(&self) -> Value {
         let mut snapshot = self.snapshot.clone();
         snapshot["usage"] = self.usage.clone();

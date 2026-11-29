@@ -179,12 +179,13 @@ impl ChildState {
     fn snapshot(&mut self, snapshot: &Value, assistant: &str) -> Result<()> {
         let total=self.history.child_request(assistant,snapshot)?;
         let id = snapshot["id"].as_str().unwrap_or_default();
+        let output = snapshot["normalizedUsage"]["output"].as_u64();
         if self.request_id != id {
             self.request_id = id.to_owned();
-            self.request_base = total;
+            self.request_base = total.saturating_sub(output.unwrap_or(0));
             self.streamed_bytes = 0;
         }
-        if snapshot["outputTokens"].is_number() {
+        if output.is_some() {
             self.value["output_tokens"] = json!(total);
             self.value["output_tokens_estimated"] = json!(false);
         }
@@ -192,10 +193,7 @@ impl ChildState {
     }
 
     fn usage(&mut self, usage: &Value) {
-        if let Some(tokens) = crate::request_usage::RequestTokens::reported("", usage)
-            .output
-            .filter(|tokens| *tokens > 0)
-        {
+        if let Some(tokens) = usage["output"].as_u64().filter(|tokens| *tokens > 0) {
             self.value["output_tokens"] = json!(self.request_base.saturating_add(tokens));
             self.value["output_tokens_estimated"] = json!(false);
         }
@@ -2001,11 +1999,11 @@ fn child_usage_accumulates_requests_without_counting_repeated_snapshots_or_paren
         request_base: 0,
         streamed_bytes: 0,
     };
-    let request = |id: &str, tokens: Value| json!({"id":id,"number":1,"status":"running","outputTokens":tokens});
+    let request = |id: &str, tokens: Value| json!({"id":id,"number":1,"status":"running","normalizedUsage":{"output":tokens}});
     state
         .snapshot(&request("r1", Value::Null), "assistant")
         .unwrap();
-    state.usage(&json!({"output_tokens":0}));
+    state.usage(&json!({"output":0}));
     state.streamed("streaming answer");
     assert!(state.value["output_tokens"].as_u64().unwrap() > 0);
     assert_eq!(state.value["output_tokens_estimated"], true);
@@ -2016,9 +2014,9 @@ fn child_usage_accumulates_requests_without_counting_repeated_snapshots_or_paren
         .snapshot(&request("r1", json!(100)), "assistant")
         .unwrap();
     state
-        .snapshot(&request("r2", Value::Null), "assistant")
+        .snapshot(&request("r2", json!(15)), "assistant")
         .unwrap();
-    state.usage(&json!({"completion_tokens":30}));
+    state.usage(&json!({"output":30}));
     assert_eq!(state.value["output_tokens"], 130);
     state
         .snapshot(&request("r2", json!(30)), "assistant")

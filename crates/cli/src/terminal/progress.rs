@@ -452,11 +452,10 @@ impl ReportedUsage {
         // Anthropic sends partial usage updates; OpenAI sends prompt/completion.
         // Child sessions also forward usage without a request ID, so summing
         // these events would double-count or conflate independent requests.
-        let tokens = deepseek_code_core::request_usage::RequestTokens::reported("", value);
-        if let Some(input) = tokens.input_including_cache() {
+        if let Some(input) = value["input_including_cache"].as_u64() {
             self.input = Some(input);
         }
-        if let Some(output) = tokens.output {
+        if let Some(output) = value["output"].as_u64() {
             self.output = Some(output);
         }
     }
@@ -959,17 +958,19 @@ mod tests {
     }
 
     #[test]
-    fn usage_accepts_both_provider_formats_without_summing_partial_updates() {
+    fn usage_accepts_both_stream_and_result_measurements_without_summing_updates() {
         let mut usage = ReportedUsage::default();
         assert!(usage.summary().is_none());
-        usage.update(&serde_json::json!({"input_tokens": 42, "output_tokens": 0}));
-        usage.update(&serde_json::json!({"output_tokens": 12}));
-        usage.update(&serde_json::json!({"output_tokens": 12}));
+        usage.update(
+            &serde_json::json!({"input_tokens": 10, "input_including_cache": 42, "output":0}),
+        );
+        usage.update(&serde_json::json!({"output":12}));
+        usage.update(&serde_json::json!({"output":12}));
         assert_eq!(
             usage.summary().unwrap(),
             "Latest reported tokens: 42 in / 12 out"
         );
-        usage.update(&serde_json::json!({"prompt_tokens": 81, "completion_tokens": 17}));
+        usage.update(&serde_json::json!({"input_including_cache":81, "output":17}));
         assert_eq!(
             usage.summary().unwrap(),
             "Latest reported tokens: 81 in / 17 out"
