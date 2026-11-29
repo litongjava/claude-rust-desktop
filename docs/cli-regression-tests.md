@@ -1541,7 +1541,7 @@ SQLite 管理的主库、`-wal`、`-shm` 与回滚日志不再由本进程用独
 - `local_coordination_duplicate_descriptor_release`：fork 子进程继承同一打开文件描述；错误 generation 的探测不释放租约，随后 `Alive`；显式释放后即使重复描述符仍打开，锁也被释放（`flock` 立即成功），探测变为 `Unknown`。
 - `local_coordination_preexec_descriptor_owner_death`：单线程夹具 fork 一个阻塞在管道 gate 上的子进程保留描述符；杀死原所有者后锁仍被继承描述符持有，但探测按记录身份返回 `Gone`，另一活所有者对照仍为 `Alive`。子进程从不执行父进程的解锁析构。
 - `local_coordination_owner_unknown_is_not_gone`：缺失、非法 JSON、generation 不匹配、0644 租约、不可解析 creation tick 全部返回 `Unknown`，不构成回收许可。
-- 邻接回归：`--lib fs::file_lock`（锁一致性场景）、`--lib tools::background_shell`、`--lib tools::tasks`、`--lib services::session_messages`、`--lib services::session_worker`，以及 `-p deepseek-code-cli --test terminal_pty -- taskget_backends:: taskget_background::` 和 `-p deepseek-code-cli --test worker_sessions session_messages::`；委派与前台超时用例必须与抽离前一致。
+- 邻接回归：`-p deepseek-code-foundation --lib fs::file_lock`（锁一致性场景）、`--lib tools::background_shell`、`--lib tools::tasks`、`--lib services::session_messages`、`--lib services::session_worker`，以及 `-p deepseek-code-cli --test terminal_pty -- taskget_backends:: taskget_background::` 和 `-p deepseek-code-cli --test worker_sessions session_messages::`；委派与前台超时用例必须与抽离前一致。
 
 平台证据：进程身份、`pidfd` 与继承描述符场景只在 Linux 上运行。macOS/其他 Unix 的锁语义、原生 Windows、只读挂载、NFS 网络文件系统未验证；非 Linux 的 `acquire` 返回 `UnsupportedPlatform`、`probe` 返回 `Unknown`，只有类型检查证据。
 
