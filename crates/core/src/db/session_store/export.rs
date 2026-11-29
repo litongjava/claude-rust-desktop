@@ -86,6 +86,7 @@ impl Stores {
             output,
             check,
             counts: BTreeMap::new(),
+            usage: Default::default(),
             digest: Sha256::new(),
         };
         const ATTEMPTS: usize = 8;
@@ -190,6 +191,7 @@ struct Stream<'a, W> {
     check: &'a dyn Fn() -> Result<()>,
     output: W,
     counts: BTreeMap<&'static str, u64>,
+    usage: crate::request_usage::UsageTotals,
     digest: Sha256,
 }
 
@@ -210,7 +212,7 @@ impl<W: Write> Stream<'_, W> {
         let hash = format!("{:x}", std::mem::take(&mut self.digest).finalize());
         serde_json::to_writer(
             &mut self.output,
-            &json!({"type":"end","counts":self.counts,"sha256":hash}),
+            &json!({"type":"end","counts":self.counts,"usage":self.usage.report(),"sha256":hash}),
         )?;
         self.output.write_all(b"\n")?;
         self.output.flush()?;
@@ -270,6 +272,12 @@ impl<W: Write> Stream<'_, W> {
                 &mut pending,
                 self.check,
             )?;
+        }
+        if kind == "model_request" && record["origin_session"].is_null() {
+            let measurement = record["normalized_usage"]
+                .as_str()
+                .context("Invalid request measurement")?;
+            self.usage.add(serde_json::from_str(measurement)?);
         }
         if kind == "message" {
             let (turn,typed): (Option<i64>,Option<i64>) = db.query_row(

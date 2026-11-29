@@ -362,6 +362,21 @@ fn remove_v4_features(c: &Connection) -> Result<()> {
 }
 
 #[test]
+fn fresh_shard_requires_the_context_search_boundary_index() -> Result<()> {
+    let root = tempdir()?;
+    let stores = Stores::open(root.path())?;
+    drop(stores.create(A, Default::default())?);
+    let path = root.path().join("data/sessions").join(A).join("session.db");
+    Connection::open(path)?.execute_batch("DROP INDEX context_search_boundary_order")?;
+    let error = stores
+        .open_session(A)
+        .err()
+        .expect("missing context search index");
+    assert!(format!("{error:#}").contains("Missing required session search index or trigger"));
+    Ok(())
+}
+
+#[test]
 fn incompatible_usage_schema_is_rejected_without_changing_history() -> Result<()> {
     let root = tempdir()?;
     {

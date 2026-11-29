@@ -23,7 +23,7 @@ pub struct DailyUsage {
 }
 
 use crate::db::request_repo::tokens;
-use crate::request_usage::RequestTokens;
+use crate::request_usage::{RequestTokens, UsageTotals};
 
 impl SessionRead<'_> {
     pub fn cost(&self, config: &crate::config::AppConfig) -> Result<serde_json::Value> {
@@ -275,16 +275,20 @@ impl super::SessionRepository<'_> {
         Ok(None)
     })
     }
-    /// Compaction has no assistant snapshot in the SDK event stream.
-    pub fn compaction_usage_for_turn(&self, turn: &str) -> Result<Vec<(String, RequestTokens)>> {
+    /// Every physical request belongs to one turn. Compactions can attach to a
+    /// history message from an earlier turn, so their explicit turn ID wins.
+    pub fn turn_usage(&self, turn: &str) -> Result<RequestTokens> {
         self.read(|conn, session| {
-            let mut query = conn.prepare_cached("SELECT api_format,normalized_usage FROM model_requests r
-                JOIN request_metadata m ON m.request_id=r.id WHERE r.conversation_id=?1 AND r.origin_session IS NULL
-                AND json_extract(m.value,'$.kind')='compaction' AND json_extract(m.value,'$.turnId')=?2")?;
-            let rows = query.query_map([session, turn], |row| {
-                Ok((row.get::<_,Option<String>>(0)?.unwrap_or_default(), tokens(row, 1)?))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let mut query = conn.prepare_cached(
+                "SELECT r.normalized_usage FROM model_requests r
+                LEFT JOIN message_turns t ON t.message_id=r.message_id
+                LEFT JOIN request_metadata m ON m.request_id=r.id
+                WHERE r.conversation_id=?1 AND r.origin_session IS NULL
+                AND CASE WHEN json_extract(m.value,'$.kind')='compaction'
+                    THEN json_extract(m.value,'$.turnId') ELSE t.turn_id END=?2",
+            )?;
+            let rows = query.query_map([session, turn], |row| tokens(row, 0))?;
+            Ok(rows.collect::<rusqlite::Result<UsageTotals>>()?.tokens())
         })
     }
 
@@ -296,38 +300,30 @@ impl super::SessionRepository<'_> {
             let mut stmt=c.prepare_cached("SELECT total_duration_ms,normalized_usage
                 FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
             let mut rows=stmt.query([id])?;
-            let mut sum = RequestTokens::default();
+            let mut sum = UsageTotals::default();
             let mut ms = None::<u64>;
-            let mut count = 0u64;
             while let Some(row)=rows.next()? {
-                sum.accumulate(tokens(row,1)?);
+                sum.add(tokens(row,1)?);
                 if let Some(elapsed) = row.get::<_,Option<u64>>(0)? {
                     ms = Some(ms.unwrap_or(0).saturating_add(elapsed));
                 }
-                count += 1;
             }
             let mut saved=c.prepare_cached("SELECT 1 FROM model_requests WHERE id=?1 AND conversation_id=?2")?;
             let mut seen = std::collections::HashSet::new();
             for snapshot in live.iter().rev() {
                 let Some(request) = snapshot["id"].as_str() else { continue };
                 if snapshot["originSession"].is_null() && seen.insert(request) && !saved.exists([request,id])? {
-                    sum.accumulate(RequestTokens::from_snapshot(snapshot));
-                    count += 1;
+                    sum.add(RequestTokens::from_snapshot(snapshot));
                     if let Some(elapsed) = snapshot["totalDurationMs"].as_u64() {
                         ms = Some(ms.unwrap_or(0).saturating_add(elapsed));
                     }
                 }
             }
-            // The sum of no charges is known. An unmeasured request stays unknown.
-            if count == 0 {
-                sum = RequestTokens { input_uncached: Some(0), cache_read: Some(0), cache_write: Some(0), output: Some(0) };
-            }
-            let inclusive = sum.input_including_cache();
-            let usage=serde_json::json!({"session_id":id,"requests":count,"duration_ms":ms,
-                "input_including_cache":inclusive,
-                "input_uncached":sum.input_uncached,"cache_read":sum.cache_read,"cache_write":sum.cache_write,"output":sum.output});
-            let input=inclusive.unwrap_or(0);
-            let output=sum.output.unwrap_or(0);
+            let mut usage = sum.report();
+            usage["session_id"] = serde_json::json!(id);
+            usage["duration_ms"] = serde_json::json!(ms);
+            let input = usage["input_including_cache"].as_u64().unwrap_or(0);
+            let output = usage["output"].as_u64().unwrap_or(0);
             Ok((usage,input,output))
         })
     }

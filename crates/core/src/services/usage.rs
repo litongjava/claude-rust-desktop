@@ -128,7 +128,8 @@ pub(crate) fn cost_snapshot(conn: &rusqlite::Connection, session: &str, config: 
             tokens(row, 4)?,
         ))
     })?;
-    let mut totals = BTreeMap::<String, Value>::new();
+    let mut models = BTreeMap::new();
+    let mut session_usage = crate::request_usage::UsageTotals::default();
     let mut known = 0.0;
     let mut missing = 0u64;
     let mut reported = 0u64;
@@ -140,6 +141,7 @@ pub(crate) fn cost_snapshot(conn: &rusqlite::Connection, session: &str, config: 
             output,
             cache_read,
             cache_write,
+            ..
         } = tokens;
         let provider = provider.unwrap_or_default();
         let model = model.unwrap_or_default();
@@ -169,7 +171,13 @@ pub(crate) fn cost_snapshot(conn: &rusqlite::Connection, session: &str, config: 
         let estimate =
             estimate.or_else(|| super::model_pricing::list_price(&model, started, tokens));
         let price = explicit.or(estimate);
-        let row=totals.entry(format!("{provider}::{model}")).or_insert_with(||json!({"requests":0,"known_subtotal_usd":0.0,"unpriced_requests":0,"reported_requests":0,"estimated_requests":0}));
+        let key = format!("{provider}::{model}");
+        session_usage.add(tokens);
+        let (row, usage) = models.entry(key).or_insert_with(|| (
+            json!({"requests":0,"known_subtotal_usd":0.0,"unpriced_requests":0,"reported_requests":0,"estimated_requests":0}),
+            crate::request_usage::UsageTotals::default(),
+        ));
+        usage.add(tokens);
         row["requests"]=json!(row["requests"].as_u64().unwrap()+1);
         if let Some(price)=price {
             known+=price;
@@ -178,7 +186,16 @@ pub(crate) fn cost_snapshot(conn: &rusqlite::Connection, session: &str, config: 
             row[key]=json!(row[key].as_u64().unwrap()+1);
         } else { missing+=1; row["unpriced_requests"]=json!(row["unpriced_requests"].as_u64().unwrap()+1); }
     }
-    Ok(json!({"currency":"USD","total_usd":if missing==0 {Some(known)} else {None},"known_subtotal_usd":known,"unpriced_requests":missing,"reported_requests":reported,"estimated_requests":estimated,"models":totals,"basis":"Provider-reported cost_usd where available, otherwise configured per-1k prices, otherwise built-in list prices (DeepSeek, with cache-hit and off-peak rates). Other cached requests without explicit cost are unpriced. Estimates are not invoices; subscription quotas are reported separately."}))
+    let totals: BTreeMap<_, _> = models
+        .into_iter()
+        .map(|(key, (mut row, usage))| {
+            row["usage"] = usage.report();
+            (key, row)
+        })
+        .collect();
+    Ok(
+        json!({"usage":session_usage.report(),"currency":"USD","total_usd":if missing==0 {Some(known)} else {None},"known_subtotal_usd":known,"unpriced_requests":missing,"reported_requests":reported,"estimated_requests":estimated,"models":totals,"basis":"Provider-reported cost_usd where available, otherwise configured per-1k prices, otherwise built-in list prices (DeepSeek, with cache-hit and off-peak rates). Other cached requests without explicit cost are unpriced. Estimates are not invoices; subscription quotas are reported separately."}),
+    )
 }
 
 #[cfg(test)]
