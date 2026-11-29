@@ -26,6 +26,7 @@ pub enum Action {
     Submit(String),
     Queue(String),
     SideQuestion(String),
+    McpMenu(crate::mcp_menu::McpMenuRequest),
     Cancel,
     Detach,
     Draft(String),
@@ -103,6 +104,7 @@ enum Update {
     /// A queued message the model has now read.
     QueuedDelivered(String),
     SetDraft(String),
+    McpMenu(crate::mcp_menu::McpMenuUpdate),
     Stop(Option<String>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,6 +296,9 @@ impl LiveTurn {
         let (send, receive) = oneshot::channel();
         let _ = self.updates.send(Update::Choice(lines, question, options, Some(footer), send));
         receive
+    }
+    pub fn mcp_menu_update(&self, update: crate::mcp_menu::McpMenuUpdate) {
+        let _ = self.updates.send(Update::McpMenu(update));
     }
     pub fn finish(mut self, error: Option<&str>) -> Vec<Action> {
         let _ = self.updates.send(Update::Stop(error.map(str::to_owned)));
@@ -525,6 +530,7 @@ struct State {
     answer: Option<oneshot::Sender<String>>,
     /// A pending menu question; its reply goes through `answer`.
     choice: Option<Choice>,
+    mcp_menu: Option<crate::mcp_menu::MenuState>,
     partial: String,
     usage: super::progress::ReportedUsage,
     generated_characters: usize,
@@ -595,6 +601,7 @@ const LIVE_COMMANDS: &[&str] = &[
     "/background",
     "/goal",
     "/list-agents",
+    "/mcp",
     "/subagents",
     "/status",
     "/tasks",
@@ -679,6 +686,7 @@ impl State {
             kept: String::new(),
             answer: None,
             choice: None,
+            mcp_menu: None,
             partial: String::new(),
             usage: Default::default(),
             generated_characters: 0,
@@ -728,7 +736,7 @@ impl State {
     /// The `/` menu while the model works: only the commands that run
     /// during a turn, as (name, description).
     fn menu(&self) -> Vec<(String, String)> {
-        if self.menu_hidden || self.answer.is_some() || self.choice.is_some() {
+        if self.menu_hidden || self.answer.is_some() || self.choice.is_some() || self.mcp_menu.is_some() {
             return Vec::new();
         }
         let commands: Vec<(String, String)> = crate::command_catalog::COMMANDS
@@ -870,6 +878,29 @@ impl State {
             return true;
         }
         false
+    }
+
+    fn mcp_menu_key(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+        actions: &async_mpsc::UnboundedSender<Action>,
+    ) -> bool {
+        if self.choice.is_some() {
+            return false;
+        }
+        let Some(menu) = self.mcp_menu.as_mut() else {
+            return false;
+        };
+        match menu.handle_key(key) {
+            crate::mcp_menu::MenuEffect::Close => {
+                self.mcp_menu = None;
+            }
+            crate::mcp_menu::MenuEffect::Request(request) => {
+                let _ = actions.send(Action::McpMenu(request));
+            }
+            crate::mcp_menu::MenuEffect::None => {}
+        }
+        true
     }
     /// Menu keys: arrows move, a number or Enter answers. Esc and Ctrl+C
     /// fall through and interrupt the turn as everywhere else.
@@ -1118,6 +1149,18 @@ impl State {
             self.subagents_open = true;
             return None;
         }
+        if text.trim() == "/mcp" {
+            self.mcp_menu = Some(crate::mcp_menu::MenuState::new_loading());
+            let _ = actions.send(Action::McpMenu(crate::mcp_menu::McpMenuRequest::Refresh));
+            return None;
+        }
+        if crate::mcp_menu::is_live_mcp_command(&text) {
+            let _ = actions.send(Action::Submit(text));
+            return None;
+        }
+        if text.trim().starts_with("/mcp ") {
+            return Some("While working, use /mcp or /mcp list|state|enable|disable|reconnect; other /mcp commands run after completion.".into());
+        }
         if text.trim() == "/background" {
             let _ = actions.send(Action::Detach);
             return Some("Detaching from the active worker; its request continues.".into());
@@ -1133,7 +1176,7 @@ impl State {
             return None;
         }
         if text.trim().starts_with('/') && !(self.goal_proposal.is_some() && self.activity.starts_with("Task complete")) {
-            return Some("While working, use /btw QUESTION, /status, /tasks, /tasks show ID or type a prompt to queue; other commands are available after completion.".into());
+            return Some("While working, use /btw QUESTION, /mcp, /status, /tasks, /tasks show ID or type a prompt to queue; other commands are available after completion.".into());
         }
         let _ = actions.send(Action::Submit(text.clone()));
         // Plain text waits under the work until the model reads it.
@@ -2107,6 +2150,9 @@ impl Frame {
                 );
             }
         }
+        let styled_status = lines[1].clone();
+        let styled_rule = lines[3].clone();
+        let styled_footer = lines[footer_row].clone();
         // A blank row above the input box, as at the idle prompt, so the
         // finished turn hands over without moving the box.
         lines.insert(3, String::new());
@@ -2192,10 +2238,29 @@ impl Frame {
             self.shell_rows = None;
         }
         let choice_cursor = choice_rows.as_ref().map(|(_, selected, column)| (*selected, *column));
-        if let Some((rows, _, _)) = choice_rows {
+        let menu_rows = if choice_rows.is_none() {
+            state.mcp_menu.as_ref().map(|menu| {
+                let menu_budget = (size.1 as usize).saturating_sub(6).max(6);
+                let (display_lines, cursor_row) = menu.render(width, menu_budget);
+                let mut rows = vec![String::new(), styled_status, styled_rule.clone()];
+                let menu_start = rows.len();
+                for line in &display_lines {
+                    rows.push(super::picker::render_display_line(line, color));
+                }
+                rows.push(styled_rule);
+                rows.push(styled_footer);
+                let selected_from_end = rows.len().saturating_sub(menu_start + cursor_row).max(1);
+                (rows, selected_from_end, 1)
+            })
+        } else {
+            None
+        };
+        let panel_cursor =
+            choice_cursor.or_else(|| menu_rows.as_ref().map(|(_, selected, column)| (*selected, *column)));
+        if let Some((rows, _, _)) = choice_rows.or(menu_rows) {
             lines = rows;
         }
-        self.input_box = choice_cursor.is_none();
+        self.input_box = panel_cursor.is_none();
         self.input_rows = draft_height;
         self.composer_height = lines.len();
         if super::scrollback::compact() && !self.history_view.active() {
@@ -2206,8 +2271,8 @@ impl Frame {
             self.refresh_history(state, width, size.1);
             let input_row = lines
                 .len()
-                .saturating_sub(choice_cursor.map_or(cursor_from_end, |(row, _)| row));
-            let cursor_column = choice_cursor.map_or(draft_column.min(width), |(_, column)| column);
+                .saturating_sub(panel_cursor.map_or(cursor_from_end, |(row, _)| row));
+            let cursor_column = panel_cursor.map_or(draft_column.min(width), |(_, column)| column);
             self.lines = lines.clone();
             self.content_bottom = None;
             self.history_view
@@ -2219,7 +2284,7 @@ impl Frame {
         let mut lines = content;
         let rows = (size.1 as usize).max(1);
         let limit = rows.saturating_sub(1).max(1);
-        let mut input_row = lines.len().saturating_sub(choice_cursor.map_or(cursor_from_end, |(row, _)| row));
+        let mut input_row = lines.len().saturating_sub(panel_cursor.map_or(cursor_from_end, |(row, _)| row));
         if lines.len() > limit {
             let viewport = super::prompt_display::viewport(lines.len(), input_row, limit);
             let removed = viewport.start;
@@ -2233,7 +2298,7 @@ impl Frame {
             self.panel_height = self.panel_height.saturating_sub(removed).min(lines.len());
             self.shell_rows = self.shell_rows.take().filter(|rows| rows.end > removed).map(|rows| rows.start.saturating_sub(removed)..rows.end - removed);
         }
-        let cursor_column = match choice_cursor {
+        let cursor_column = match panel_cursor {
             Some((_, column)) => column,
             None => draft_column.min(width),
         };
@@ -2611,6 +2676,23 @@ fn run(
                     state.draft.set(&text);
                     dirty = true;
                 }
+                Ok(Update::McpMenu(update)) => {
+                    if let Some(notice) = &update.notice {
+                        finish_text(state, screen);
+                        screen.separate_block();
+                        screen.log(notice)?;
+                    }
+                    if state.mcp_menu.is_none() {
+                        if let Some(error) = &update.error {
+                            finish_text(state, screen);
+                            screen.separate_block();
+                            screen.log(error)?;
+                        }
+                    } else if let Some(menu) = &mut state.mcp_menu {
+                        menu.apply_update(update);
+                    }
+                    dirty = true;
+                }
                 Ok(Update::Choice(lines, question, options, plan_footer, reply)) => {
                     finish_text(state, screen);
                     if state.details.expanded {
@@ -2642,6 +2724,7 @@ fn run(
                 Ok(Update::Stop(error)) => {
                     drop(subagents.take());
                     state.subagents_open = false;
+                    state.mcp_menu = None;
                     if state.status_page.take().is_some() {
                         execute!(crate::terminal_output::stderr(), terminal::LeaveAlternateScreen)?;
                     }
@@ -2870,7 +2953,7 @@ fn run(
                         state.search_query = None;
                     }
                     let before: String = state.draft.characters.iter().collect();
-                    if state.choice_key(key) || state.menu_key(key) {
+                    if state.choice_key(key) || state.mcp_menu_key(key, actions) || state.menu_key(key) {
                     } else if control && matches!(key.code, KeyCode::Char('y' | 'n')) && state.goal_proposal.is_some() && state.answer.is_none() {
                         state.decide_goal(key.code == KeyCode::Char('y'), actions);
                     } else if crate::images::is_image_paste_key(key) && state.answer.is_none() {
@@ -4715,6 +4798,7 @@ mod tests {
                 "/copy-session-id",
                 "/goal",
                 "/list-agents",
+                "/mcp",
                 "/status",
                 "/subagents",
                 "/tasks"
@@ -5205,6 +5289,13 @@ impl TurnDisplay {
             eprintln!("{text}");
         }
     }
+    pub(crate) fn mcp_menu_update(&mut self, update: crate::mcp_menu::McpMenuUpdate) {
+        if let Some(live) = &self.live {
+            live.mcp_menu_update(update);
+        } else if let Some(message) = update.error.or(update.notice) {
+            self.notice(&message);
+        }
+    }
     #[cfg(test)]
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notices)
@@ -5659,6 +5750,62 @@ mod mcp_started_tests {
             .iter()
             .any(|(line, _)| line.contains("mcp__fixture__inspect")));
         assert!(screen.scrollback.all().join("\n").contains("body"));
+    }
+
+    #[test]
+    fn live_mcp_command_opens_inline_panel_and_yields_to_choice() {
+        use crossterm::event::KeyEvent;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut state = State::new("ask".into());
+        let (send, mut receive) = async_mpsc::unbounded_channel();
+
+        // Submitting `/mcp` opens the inline menu and requests a server refresh.
+        state.draft.set("/mcp");
+        assert!(state.submit(&send).is_none());
+        assert!(state.mcp_menu.is_some());
+        assert!(state.menu().is_empty());
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Action::McpMenu(crate::mcp_menu::McpMenuRequest::Refresh)
+        ));
+
+        // Esc closes the menu without cancelling the active turn.
+        assert!(state.mcp_menu_key(key(KeyCode::Esc), &send));
+        assert!(state.mcp_menu.is_none());
+        assert!(receive.try_recv().is_err());
+
+        // Safe subcommands submit immediately; mutating subcommands are deferred.
+        state.draft.set("/mcp disable foo");
+        assert!(state.submit(&send).is_none());
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            Action::Submit(text) if text == "/mcp disable foo"
+        ));
+
+        state.draft.set("/mcp remove foo");
+        let refusal = state.submit(&send).expect("remove should be refused while working");
+        assert!(refusal.contains("/mcp"), "{refusal}");
+
+        // Choice prompts take precedence over an open `/mcp` panel.
+        state.draft.set("/mcp");
+        assert!(state.submit(&send).is_none());
+        assert!(state.mcp_menu.is_some());
+        let (reply, _rx) = oneshot::channel();
+        state.question(reply);
+        state.choice = Some(Choice {
+            expanded: false,
+            preview_offset: 0,
+            preview: Vec::new(),
+            question: "Proceed?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            selected: 0,
+            amend: None,
+            plan_footer: None,
+            option_previews: None,
+            checked: None,
+        });
+        assert!(!state.mcp_menu_key(key(KeyCode::Esc), &send));
+        assert!(state.mcp_menu.is_some());
     }
 }
 

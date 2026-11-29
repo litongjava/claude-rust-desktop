@@ -312,3 +312,92 @@ async fn plugin_reconcile_failure_is_shared_until_an_explicit_start_succeeds() {
     assert!(manager.get_server(id).await.unwrap().error.is_none());
     manager.shutdown_all().await.unwrap();
 }
+
+#[tokio::test]
+async fn generation_tracks_lifecycle_and_cached_tools_do_not_block_on_active_call() {
+    use serde_json::json;
+    use tokio::time::{sleep, timeout, Duration};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("mcp-servers.json");
+    let gate = root.path().join("gate");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live-mcp.cjs");
+    std::fs::write(&path, r#"{"mcpServers":{}}"#).unwrap();
+    let manager = Arc::new(McpServerManager::new(path));
+    manager.load_config().await.unwrap();
+
+    let g0 = manager.generation();
+    manager
+        .add_server(McpServerConfig {
+            id: "live".into(),
+            name: "live".into(),
+            command: "node".into(),
+            args: vec![fixture.to_string_lossy().into()],
+            env: HashMap::from([
+                ("REVISION".into(), "1".into()),
+                ("GATE".into(), gate.to_string_lossy().into()),
+            ]),
+            enabled: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let g1 = manager.generation();
+    assert!(g1 > g0);
+
+    manager.start_server("live").await.unwrap();
+    let g2 = manager.generation();
+    assert!(g2 > g1);
+
+    manager
+        .set_server_state("live", states::McpState::OnDemand)
+        .await
+        .unwrap();
+    let g3 = manager.generation();
+    assert!(g3 > g2);
+
+    // Block the single connector mutex with an in-flight tool call.
+    let active = manager.clone();
+    let call = tokio::spawn(async move {
+        active
+            .call_tool("live", "probe", json!({"wait": true}))
+            .await
+    });
+    timeout(Duration::from_secs(5), async {
+        while !gate.with_extension("waiting").exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Cached tools are returned immediately without blocking on the active call.
+    let tools = timeout(Duration::from_secs(1), manager.get_all_tools())
+        .await
+        .expect("get_all_tools must not block on an active call");
+    assert!(tools.iter().any(|tool| tool.name == "probe"), "{tools:?}");
+
+    // Disabling clears live status and bumps generation immediately without holding
+    // `servers.write()` while stop waits for the in-flight call to finish.
+    let manager_disable = manager.clone();
+    let disable = tokio::spawn(async move { manager_disable.set_server_enabled("live", false).await });
+    timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(status) = manager.get_server("live").await {
+                if !status.enabled && !status.running {
+                    break;
+                }
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("disabling must publish stopped status without deadlocking list_servers");
+    assert!(!disable.is_finished());
+
+    std::fs::write(&gate, "release").unwrap();
+    call.await.unwrap().unwrap();
+    disable.await.unwrap().unwrap();
+    assert!(manager.generation() > g3);
+    manager.shutdown_all().await.unwrap();
+}

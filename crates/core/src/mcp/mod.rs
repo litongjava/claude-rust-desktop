@@ -132,6 +132,8 @@ pub struct McpServerStatus {
 pub struct McpServerState {
     #[serde(skip)]
     pub connector: Option<Arc<Mutex<McpConnector>>>,
+    #[serde(skip)]
+    pub cached_tools: Vec<McpTool>,
     pub config: McpServerConfig,
     pub status: McpServerStatus,
     // Automatic retries are scoped to this exact live definition. Keep the
@@ -174,6 +176,7 @@ impl McpServerState {
         self.status.pid = None;
         self.status.tools_count = 0;
         self.status.resources_count = 0;
+        self.cached_tools.clear();
         self.status.enabled = self.config.enabled;
         Ok(())
     }
@@ -197,6 +200,7 @@ pub struct McpServerManager {
     applied: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     control: std::sync::Mutex<Option<control::Host>>,
     lifecycle_lock: Arc<Mutex<()>>,
+    generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl McpServerManager {
@@ -209,7 +213,17 @@ impl McpServerManager {
             applied: Arc::default(),
             control: std::sync::Mutex::new(None),
             lifecycle_lock: Arc::new(Mutex::new(())),
+            generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_generation(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     }
 
     pub fn with_worker_endpoint(mut self, endpoint: String) -> Self {
@@ -237,6 +251,7 @@ impl McpServerManager {
                 applied: self.applied.clone(),
                 control: std::sync::Mutex::new(None),
                 lifecycle_lock: self.lifecycle_lock.clone(),
+                generation: self.generation.clone(),
             };
             *control = Some(control::Host::start(worker)?);
         }
@@ -254,6 +269,7 @@ impl McpServerManager {
                 *live = servers;
                 *self.revision.lock().unwrap() = bytes.clone();
                 *self.applied.lock().unwrap() = bytes;
+                self.bump_generation();
                 return Ok(());
             }
         }
@@ -360,6 +376,7 @@ impl McpServerManager {
                 let state = McpServerState {
                     config: server_config,
                     connector: None,
+                    cached_tools: Vec::new(),
                     plugin_start_failed: false,
                     status,
                 };
@@ -423,6 +440,7 @@ impl McpServerManager {
         let state = McpServerState {
             config,
             connector: None,
+            cached_tools: Vec::new(),
             plugin_start_failed: false,
             status,
         };
@@ -439,6 +457,7 @@ impl McpServerManager {
         configs.insert(state.config.id.clone(), state.config.clone());
         transfer::persist(&self.config_path, &self.revision, &configs, false)?;
         servers.insert(state.config.id.clone(), state);
+        self.bump_generation();
         Ok(())
     }
 
@@ -485,6 +504,8 @@ impl McpServerManager {
         state.status.transport_type = state.config.transport_name().to_string();
         state.status.url = state.config.url.clone();
         state.status.headers = state.config.headers.clone();
+        drop(servers);
+        self.bump_generation();
 
         Ok(())
     }
@@ -501,6 +522,8 @@ impl McpServerManager {
         let state = servers.get_mut(id).unwrap();
         self.stop_and_persist(state, &configs).await?;
         servers.remove(id);
+        drop(servers);
+        self.bump_generation();
         Ok(())
     }
 
@@ -590,6 +613,7 @@ impl McpServerManager {
         let mut servers = self.servers.write().await;
         if let Some(state) = servers.get_mut(id) {
             state.connector = Some(connector);
+            state.cached_tools = tools.clone();
             state.status.running = true;
             state.status.pid = None;
             state.status.tools_count = tools.len();
@@ -597,6 +621,8 @@ impl McpServerManager {
             state.status.error = None;
             state.plugin_start_failed = false;
         }
+        drop(servers);
+        self.bump_generation();
 
         Ok(())
     }
@@ -605,10 +631,53 @@ impl McpServerManager {
         let _guard=self.lifecycle_lock.lock().await;
         self.stop_server_inner(id).await
     }
-    async fn stop_server_inner(&self,id:&str)->Result<()> {
-        self.servers.write().await.get_mut(id)
-            .ok_or_else(|| anyhow!("Server not found: {id}"))?
-            .stop().await
+
+    async fn stop_connector_detached(&self, id: &str, connector: Arc<Mutex<McpConnector>>) -> Result<()> {
+        let stop_result = connector.lock().await.stop().await;
+        match stop_result {
+            Ok(()) => {
+                let mut servers = self.servers.write().await;
+                if let Some(state) = servers.get_mut(id) {
+                    if state.connector.is_none() {
+                        state.status.error = None;
+                    }
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let mut servers = self.servers.write().await;
+                if let Some(state) = servers.get_mut(id) {
+                    state.connector = Some(connector);
+                    state.status.error = Some(error.to_string());
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn detach_and_stop(&self, id: &str) -> Result<()> {
+        let connector = {
+            let mut servers = self.servers.write().await;
+            let state = servers
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("Server not found: {id}"))?;
+            state.status.running = false;
+            state.status.pid = None;
+            state.status.tools_count = 0;
+            state.status.resources_count = 0;
+            state.cached_tools.clear();
+            state.status.enabled = state.config.enabled;
+            state.connector.take()
+        };
+        if let Some(connector) = connector {
+            self.stop_connector_detached(id, connector).await?;
+        }
+        self.bump_generation();
+        Ok(())
+    }
+
+    async fn stop_server_inner(&self, id: &str) -> Result<()> {
+        self.detach_and_stop(id).await
     }
 
     pub async fn restart_server(&self, id: &str) -> Result<()> {
@@ -619,22 +688,33 @@ impl McpServerManager {
     }
 
     pub async fn get_all_tools(&self) -> Vec<McpTool> {
-        let servers = self.servers.read().await;
+        let snapshot: Vec<(String, Arc<Mutex<McpConnector>>, Vec<McpTool>)> = {
+            let servers = self.servers.read().await;
+            servers
+                .values()
+                .filter(|state| state.status.running && state.stop_error().is_none())
+                .filter_map(|state| {
+                    state.connector.as_ref().map(|connector| {
+                        (
+                            state.config.name.clone(),
+                            connector.clone(),
+                            state.cached_tools.clone(),
+                        )
+                    })
+                })
+                .collect()
+        };
         let mut all_tools = Vec::new();
-
-        for state in servers.values() {
-            if state.status.running && state.stop_error().is_none() {
-                if let Some(connector) = &state.connector {
-                    let conn = connector.lock().await;
-                    if let Ok(tools) = conn.list_tools().await {
-                        for tool in tools {
-                            all_tools.push(McpTool {
-                                server_name: state.config.name.clone(),
-                                ..tool
-                            });
-                        }
-                    }
-                }
+        for (server_name, connector, cached) in snapshot {
+            let tools = match connector.try_lock() {
+                Ok(conn) => conn.list_tools().await.unwrap_or_default(),
+                Err(_) => cached,
+            };
+            for tool in tools {
+                all_tools.push(McpTool {
+                    server_name: server_name.clone(),
+                    ..tool
+                });
             }
         }
 
@@ -757,43 +837,67 @@ impl McpServerManager {
         mode: Option<states::McpState>,
     ) -> Result<()> {
         let _guard = self.lifecycle_lock.lock().await;
-        let mut servers = self.servers.write().await;
-        let state = servers.get_mut(id).ok_or_else(|| anyhow!("Server not found: {id}"))?;
-        let enabled = enabled.unwrap_or(!state.config.enabled);
-        if enabled {
-            state.ensure_unfenced()?;
-            #[cfg(target_os = "linux")]
-            process::drain_predecessors(id)?;
-        } else {
-            state.retry_failed_stop().await?;
+        let (enabled, retry_failed_stop) = {
+            let servers = self.servers.read().await;
+            let state = servers.get(id).ok_or_else(|| anyhow!("Server not found: {id}"))?;
+            let enabled = enabled.unwrap_or(!state.config.enabled);
+            if enabled {
+                state.ensure_unfenced()?;
+                #[cfg(target_os = "linux")]
+                process::drain_predecessors(id)?;
+                (enabled, false)
+            } else {
+                (enabled, state.stop_error().is_some())
+            }
+        };
+        if retry_failed_stop {
+            self.detach_and_stop(id).await?;
         }
         let data_dir = self.config_path.parent()
             .ok_or_else(|| anyhow!("MCP config needs a parent directory"))?;
-        if state.config.enabled != enabled {
-            let mut configs: HashMap<_, _> = servers.iter()
-                .map(|(id, s)| (id.clone(), s.config.clone()))
-                .collect();
-            configs.get_mut(id).unwrap().enabled = enabled;
-            let edit = transfer::prepare(&self.config_path, &self.revision, &configs, false)?;
-            if let Some(mode) = mode {
-                edit.enable_with_mode(data_dir, id, mode)?;
-            } else {
-                edit.publish(|| Ok(()))?;
+        let connector = {
+            let mut servers = self.servers.write().await;
+            let state = servers.get_mut(id).ok_or_else(|| anyhow!("Server not found: {id}"))?;
+            if state.config.enabled != enabled {
+                let mut configs: HashMap<_, _> = servers.iter()
+                    .map(|(id, s)| (id.clone(), s.config.clone()))
+                    .collect();
+                configs.get_mut(id).unwrap().enabled = enabled;
+                let edit = transfer::prepare(&self.config_path, &self.revision, &configs, false)?;
+                if let Some(mode) = mode {
+                    edit.enable_with_mode(data_dir, id, mode)?;
+                } else {
+                    edit.publish(|| Ok(()))?;
+                }
+                let state = servers.get_mut(id).unwrap();
+                state.config.enabled = enabled;
+                state.plugin_start_failed = false;
+            } else if let Some(mode) = mode {
+                let (_lock, _) = transfer::lock_revision(&self.config_path, &self.revision)?;
+                states::set_then(data_dir, id, mode, || Ok(()))?;
             }
             let state = servers.get_mut(id).unwrap();
-            state.config.enabled = enabled;
-            state.plugin_start_failed = false;
-        } else if let Some(mode) = mode {
-            let (_lock, _) = transfer::lock_revision(&self.config_path, &self.revision)?;
-            states::set_then(data_dir, id, mode, || Ok(()))?;
+            state.status.enabled = enabled;
+            if !enabled {
+                // The saved intent is durable. Clear running availability at once
+                // so concurrent tool calls or refreshes never wait on stop().
+                state.status.running = false;
+                state.status.pid = None;
+                state.status.tools_count = 0;
+                state.status.resources_count = 0;
+                state.cached_tools.clear();
+                state.connector.take()
+            } else {
+                None
+            }
+        };
+        if let Some(connector) = connector {
+            if let Err(error) = self.stop_connector_detached(id, connector).await {
+                self.bump_generation();
+                return Err(error);
+            }
         }
-        let state = servers.get_mut(id).unwrap();
-        if !enabled {
-            // The saved intent is durable. Publish the live status only once
-            // the connector and all of its owned processes have stopped.
-            state.stop().await?;
-        }
-        state.status.enabled = enabled;
+        self.bump_generation();
         Ok(())
     }
 }
