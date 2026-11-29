@@ -120,9 +120,10 @@ fn retire(stage: &Path, id: Uuid) -> Result<()> {
     // An unrecognized entry has no manifest owner. Retain that generation out
     // of discovery rather than migrate it or recursively delete its contents.
     let retain = || {
-        fs::rename(
+        publish(
             stage,
-            stage.with_file_name(format!(".bundled-retired-{id}")),
+            &stage.with_file_name(format!(".bundled-retired-{id}")),
+            false,
         )
     };
     let mut entries = Vec::new();
@@ -138,17 +139,16 @@ fn retire(stage: &Path, id: Uuid) -> Result<()> {
                 if e.io_error()
                     .is_some_and(|e| e.kind() == ErrorKind::PermissionDenied) =>
             {
-                return Ok(retain()?);
+                return retain();
             }
             Err(e) => return Err(e.into()),
         };
         let path = entry.path();
-        let kind = MANIFEST.get(path.strip_prefix(stage)?);
-        if !matches!((kind, entry.file_type()), (Some(Kind::File), t) if t.is_file())
-            && !matches!((kind, entry.file_type()), (Some(Kind::Directory), t) if t.is_dir())
-        {
-            return Ok(retain()?);
-        }
+        let kind = match MANIFEST.get(path.strip_prefix(stage)?) {
+            Some(Kind::File) if entry.file_type().is_file() => Kind::File,
+            Some(Kind::Directory) if entry.file_type().is_dir() => Kind::Directory,
+            _ => return retain(),
+        };
         #[cfg(any(target_os = "linux", target_os = "android"))]
         check_mount(path)?;
         #[cfg(unix)]
@@ -164,10 +164,10 @@ fn retire(stage: &Path, id: Uuid) -> Result<()> {
             use std::os::windows::fs::MetadataExt;
             use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
             if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-                return Ok(retain()?);
+                return retain();
             }
         }
-        entries.push((entry.into_path(), *kind.unwrap()));
+        entries.push((entry.into_path(), kind));
     }
     #[cfg(unix)]
     for (path, _) in entries.iter().filter(|(_, kind)| *kind == Kind::Directory) {
@@ -180,7 +180,7 @@ fn retire(stage: &Path, id: Uuid) -> Result<()> {
     for (path, kind) in entries.into_iter().rev() {
         match kind {
             Kind::Directory => match fs::remove_dir(path) {
-                Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => return Ok(retain()?),
+                Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => return retain(),
                 result => result?,
             },
             Kind::File => fs::remove_file(path)?,
