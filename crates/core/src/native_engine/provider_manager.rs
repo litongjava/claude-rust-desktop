@@ -13,9 +13,12 @@ fn default_true() -> bool { true }
 ///
 /// Check image-specific markers first so multimodal members of an otherwise
 /// text-only family (for example `deepseek-vl`, `qwen3-vl`, `glm-4.5v`) keep
-/// image input. Keep this list conservative: a false negative sends an image
-/// and lets the provider report the error, while a false positive silently
-/// prevents an image from ever reaching a capable model.
+/// image input. The embedded provider catalog is consulted for exact model IDs
+/// before the family fallback, so new multimodal releases are not caught by a
+/// legacy family substring. Keep the fallback list conservative: a false
+/// negative sends an image and lets the provider report the error, while a
+/// false positive silently prevents an image from ever reaching a capable
+/// model.
 pub fn default_supports_vision(model_id: &str) -> bool {
     let id = model_id.to_ascii_lowercase();
     // Image-specific markers win, so multimodal members of an otherwise
@@ -31,28 +34,89 @@ pub fn default_supports_vision(model_id: &str) -> bool {
     if VISION_MARKERS.iter().any(|marker| id.contains(marker)) {
         return true;
     }
-    // Only families that are known to reject images. A family that is merely
-    // suspected is left out: sending an image to a text-only endpoint fails
-    // with a visible provider error, while marking a vision model text-only
-    // would silently replace images with OCR.
-    const TEXT_ONLY_FAMILIES: &[&str] = &[
-        "deepseek", "glm", "minimax", "moonshot", "kimi-k2", "qwen3", "qwen2.5",
-        "llama-3.1", "llama-3.3", "gpt-oss", "gpt-3.5", "o3-mini", "mai-code",
-        "codestral", "devstral", "magistral", "mistral-large", "mixtral",
-        "voxtral", "nemotron", "nova-micro", "command-r", "command-a", "granite",
+    // The embedded catalog is authoritative for every model it lists, so a
+    // new multimodal version (deepseek-v4.1-flash, kimi-k2.6, qwen3.8-max,
+    // glm-5.3-flash, minimax-m3, ...) is classified by its own entry rather
+    // than by a legacy family substring.
+    if let Some(supports_vision) = super::provider_runtime::catalog_supports_vision(&id) {
+        return supports_vision;
+    }
+    // Only legacy or unknown families known to reject images. A family that is
+    // merely suspected is left out: sending an image to a text-only endpoint
+    // fails with a visible provider error, while marking a vision model
+    // text-only would silently replace images with OCR.
+    !is_known_text_only_fallback(&id)
+}
+
+fn is_known_text_only_fallback(id: &str) -> bool {
+    // Exact IDs stay precise; `.` versions are deliberately not matched by the
+    // dash-prefixed families, so `kimi-k2.5` and `qwen3.5` are not caught by
+    // their legacy `kimi-k2` / `qwen3` ancestors.
+    const EXACT: &[&str] = &[
+        "deepseek-chat",
+        "deepseek-reasoner",
+        "deepseek-coder",
+        "deepseek-flash",
+        "deepseek-v3",
+        "deepseek-v3.1",
+        "deepseek-v3.2",
+        "deepseek-r1",
+        "deepseek-v4-pro",
+        "deepseek-v4-flash",
+        "glm-4",
+        "glm-5",
+        "kimi-k2",
+        "minimax-m2",
+        "qwen3",
+        "qwen2.5",
+        "gpt-4",
+        "gpt-4-32k",
+        "gpt-4-0314",
+        "gpt-4-0613",
+        "gpt-4-1106-preview",
+        "gpt-4-0125-preview",
+        "devstral-2512",
+        "devstral-latest",
     ];
-    if TEXT_ONLY_FAMILIES.iter().any(|family| id.contains(family)) {
-        return false;
-    }
-    // GPT-4 Turbo and GPT-4o accept images; only the original GPT-4 previews
-    // are text-only.
-    if matches!(
-        id.as_str(),
-        "gpt-4" | "gpt-4-32k" | "gpt-4-0314" | "gpt-4-0613" | "gpt-4-1106-preview" | "gpt-4-0125-preview"
-    ) {
-        return false;
-    }
-    true
+    const PREFIXES: &[&str] = &[
+        "deepseek-chat-",
+        "deepseek-reasoner-",
+        "deepseek-coder-",
+        "deepseek-v3-",
+        "deepseek-r1-",
+        "deepseek-v4-pro-",
+        "deepseek-v4-flash-",
+        "glm-4-",
+        "glm-4.",
+        "glm-5-",
+        "kimi-k2-",
+        "minimax-m2-",
+        "minimax-m2.",
+        "moonshot-v1",
+        "qwen3-",
+        "qwen2.5-",
+        "llama-3.1",
+        "llama-3.3",
+        "gpt-oss",
+        "gpt-3.5",
+        "o3-mini",
+        "mai-code-1-",
+        "codestral",
+        "devstral-medium",
+        "devstral-small-250",
+        "mistral-large-24",
+        "mixtral",
+        "voxtral",
+        "nemotron-3-",
+        "nemotron-nano-9b",
+        "nemotron-super",
+        "nemotron-ultra",
+        "nova-micro",
+        "command-r",
+        "command-a",
+        "granite",
+    ];
+    EXACT.contains(&id) || PREFIXES.iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// Repair model metadata written before vision input became the default.
@@ -683,6 +747,7 @@ mod provider_selection_tests {
         for id in [
             "deepseek-v4-pro",
             "deepseek-chat",
+            "deepseek-flash",
             "qwen3-coder",
             "kimi-k2-thinking",
             "glm-5",
@@ -690,7 +755,6 @@ mod provider_selection_tests {
             "llama-3.3-70b-instruct",
             "o3-mini",
             "gpt-4",
-            "mistral-large-latest",
             "codestral-latest",
             "minimax-m2.7",
         ] {
@@ -707,6 +771,33 @@ mod provider_selection_tests {
             "minimax-vl-01",
             "some-new-model",
             "custom-vl-72b",
+        ] {
+            assert!(default_supports_vision(id), "{id} should accept images");
+        }
+    }
+
+    #[test]
+    fn the_catalog_keeps_new_multimodal_versions_on_image_input() {
+        for id in [
+            "deepseek-v4.1-flash",
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k2.7-code",
+            "moonshotai/Kimi-K3",
+            "Qwen/Qwen3.5-9B",
+            "Qwen/Qwen3.5-122B-A10B",
+            "Qwen/Qwen3.6-27B",
+            "Qwen/Qwen3.8-27B",
+            "glm-5.3-flash",
+            "glm-5.3-fast",
+            "minimax-m3",
+            "minimax-m3.1-flash",
+            "mistral-large-latest",
+            "mistral-large-3",
+            "mistral/devstral-small-2",
+            "mistral.magistral-small-2509",
+            "mai-code-1.1-flash",
+            "nvidia.nemotron-nano-12b-v2",
         ] {
             assert!(default_supports_vision(id), "{id} should accept images");
         }

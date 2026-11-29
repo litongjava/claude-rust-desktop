@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use base64::Engine;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
-use std::{pin::Pin, sync::LazyLock};
+use std::{collections::HashMap, pin::Pin, sync::LazyLock};
 
 mod bedrock;
 mod cloud_auth;
@@ -27,6 +27,41 @@ pub fn catalog_entry(id: &str) -> Option<&'static Value> {
         .as_array()?
         .iter()
         .find(|entry| entry["id"] == id)
+}
+
+/// Image support for every exact model ID in the embedded catalog.
+///
+/// Conflicting entries resolve to image support: a false negative sends an
+/// image to an endpoint that reports a visible error, while a false positive
+/// would silently replace a capable model's images with OCR text.
+static CATALOG_VISION: LazyLock<HashMap<String, bool>> = LazyLock::new(|| {
+    let mut vision = HashMap::new();
+    for entry in CATALOG["providers"].as_array().into_iter().flatten() {
+        for model in entry["models"].as_array().into_iter().flatten() {
+            let Some(id) = model["id"].as_str() else {
+                continue;
+            };
+            let Some(input_types) = model["inputTypes"].as_array() else {
+                // An entry without a declared input list is not authoritative;
+                // leave the fallback rules in charge.
+                continue;
+            };
+            let accepts_images = input_types.iter().any(|kind| kind == "image");
+            vision
+                .entry(id.to_ascii_lowercase())
+                .and_modify(|known| *known |= accepts_images)
+                .or_insert(accepts_images);
+        }
+    }
+    vision
+});
+
+/// `Some(true)` when the catalog lists the exact model ID with image input,
+/// `Some(false)` when every listed entry is text-only, `None` when unknown.
+pub fn catalog_supports_vision(model_id: &str) -> Option<bool> {
+    CATALOG_VISION
+        .get(&model_id.to_ascii_lowercase())
+        .copied()
 }
 
 pub type ProviderStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
