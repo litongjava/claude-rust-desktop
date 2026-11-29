@@ -20,7 +20,10 @@ fn default_true() -> bool { true }
 /// false positive silently prevents an image from ever reaching a capable
 /// model.
 pub fn default_supports_vision(model_id: &str) -> bool {
-    let id = model_id.to_ascii_lowercase();
+    // The trailing `[1M]` context selector belongs to the request, not the
+    // model ID, so `deepseek-v4-pro[1M]` must classify like its base model.
+    let base = one_million_context_base(model_id).unwrap_or(model_id);
+    let full = base.trim().to_ascii_lowercase();
     // Image-specific markers win, so multimodal members of an otherwise
     // text-only family (for example `deepseek-vl`, `qwen3-vl`, `glm-4.5v`)
     // keep image input.
@@ -31,21 +34,29 @@ pub fn default_supports_vision(model_id: &str) -> bool {
         "minimax-vl", "kimi-vl", "deepseek-vl", "dall-e", "sora", "flux",
         "stable-diffusion", "midjourney",
     ];
-    if VISION_MARKERS.iter().any(|marker| id.contains(marker)) {
+    if VISION_MARKERS.iter().any(|marker| full.contains(marker)) {
         return true;
     }
     // The embedded catalog is authoritative for every model it lists, so a
     // new multimodal version (deepseek-v4.1-flash, kimi-k2.6, qwen3.8-max,
     // glm-5.3-flash, minimax-m3, ...) is classified by its own entry rather
     // than by a legacy family substring.
-    if let Some(supports_vision) = super::provider_runtime::catalog_supports_vision(&id) {
+    if let Some(supports_vision) = super::provider_runtime::catalog_supports_vision(&full) {
         return supports_vision;
+    }
+    // A custom gateway prefixes its own route (`my-proxy/deepseek-v4-pro`); the
+    // bare model name after the last slash is what carries the capability.
+    let bare = full.rsplit('/').next().unwrap_or(&full);
+    if bare != full {
+        if let Some(supports_vision) = super::provider_runtime::catalog_supports_vision(bare) {
+            return supports_vision;
+        }
     }
     // Only legacy or unknown families known to reject images. A family that is
     // merely suspected is left out: sending an image to a text-only endpoint
     // fails with a visible provider error, while marking a vision model
     // text-only would silently replace images with OCR.
-    !is_known_text_only_fallback(&id)
+    !is_known_text_only_fallback(bare)
 }
 
 fn is_known_text_only_fallback(id: &str) -> bool {
@@ -83,6 +94,7 @@ fn is_known_text_only_fallback(id: &str) -> bool {
         "deepseek-reasoner-",
         "deepseek-coder-",
         "deepseek-v3-",
+        "deepseek-v3.",
         "deepseek-r1-",
         "deepseek-v4-pro-",
         "deepseek-v4-flash-",
@@ -801,6 +813,58 @@ mod provider_selection_tests {
         ] {
             assert!(default_supports_vision(id), "{id} should accept images");
         }
+    }
+
+    #[test]
+    fn vision_defaults_strip_the_context_suffix_and_gateway_prefix() {
+        for id in [
+            "deepseek-v4-pro[1M]",
+            "deepseek-v4-flash[1M]",
+            "deepseek-chat[1M]",
+            "deepseek-v3.2[1M]",
+            "my-proxy/deepseek-v4-pro",
+            "my-proxy/deepseek-chat",
+            "my-proxy/qwen3-coder",
+            "deepseek-v3.1-terminus",
+            "deepseek-v3.2-exp",
+        ] {
+            assert!(!default_supports_vision(id), "{id} should be text only");
+        }
+        for id in [
+            "deepseek-v4.1-flash[1M]",
+            "my-proxy/deepseek-v4.1-flash",
+            "my-proxy/kimi-k2.5",
+            "my-proxy/Qwen3.5-27B",
+        ] {
+            assert!(default_supports_vision(id), "{id} should accept images");
+        }
+    }
+
+    #[test]
+    fn no_catalog_model_with_image_input_is_classified_text_only() {
+        // The catalog ships with the binary; a regression in lookup or fallback
+        // must never silently route one of these models through OCR.
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../src/data/providerCatalog.json")).unwrap();
+        let mut checked = 0;
+        for provider in catalog["providers"].as_array().unwrap() {
+            for model in provider["models"].as_array().into_iter().flatten() {
+                let Some(id) = model["id"].as_str() else {
+                    continue;
+                };
+                let accepts_images = model["inputTypes"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|kind| kind == "image"));
+                if accepts_images {
+                    assert!(default_supports_vision(id), "{id} must keep image input");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked > 500,
+            "the embedded catalog should stay populated: {checked}"
+        );
     }
 
     #[test]

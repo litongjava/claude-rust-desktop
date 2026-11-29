@@ -158,7 +158,7 @@ detection input within its pixel budget."
         "success": true,
         "source": resolved,
         "region": result.region,
-        "scale": result.scale,
+        "scale": reported_scale(result.scale, scale),
         "width": result.width,
         "height": result.height,
         "text": result.text,
@@ -166,6 +166,12 @@ detection input within its pixel budget."
         "truncated": result.truncated,
         "note": note
     }))
+}
+
+/// The scale reported to the model: the worker's effective value, or the
+/// requested value when a cached full-image result carries none.
+fn reported_scale(effective: Option<f32>, requested: f32) -> f32 {
+    effective.unwrap_or(requested)
 }
 
 fn parse_region(input: &Value) -> Result<Option<Region>> {
@@ -270,6 +276,13 @@ mod tests {
             "region": {"x": -1, "y": 0, "width": 10, "height": 10}
         }))
         .is_err());
+    }
+
+    #[test]
+    fn cached_full_image_results_report_the_requested_scale() {
+        assert_eq!(reported_scale(None, 1.0), 1.0);
+        assert_eq!(reported_scale(None, 2.0), 2.0);
+        assert_eq!(reported_scale(Some(1.87), 2.0), 1.87);
     }
 
     #[test]

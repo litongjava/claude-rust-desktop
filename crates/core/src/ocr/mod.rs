@@ -533,7 +533,12 @@ fn cache_original_in(directory: &Path, bytes: &[u8]) -> Option<PathBuf> {
         std::process::id(),
         TEMPORARY_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    std::fs::write(&temporary, bytes).ok()?;
+    std::fs::write(&temporary, bytes)
+        .map_err(|_| {
+            // A failed write must not leave a half-written image in the cache.
+            let _ = std::fs::remove_file(&temporary);
+        })
+        .ok()?;
     if std::fs::rename(&temporary, &path).is_err() {
         // Another writer won the race (or the target appeared meanwhile).
         let _ = std::fs::remove_file(&temporary);
@@ -784,6 +789,30 @@ mod tests {
             source_cache_in(Path::new("/data/root")),
             Path::new("/data/root").join("data").join("pasted-images")
         );
+    }
+
+    #[test]
+    fn a_failed_rename_removes_the_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"\x89PNG\r\n\x1a\nabc";
+        // Occupy the content-addressed target with a directory so the atomic
+        // rename fails after the temporary file has been written.
+        std::fs::create_dir(dir.path().join(format!("{}.png", sha256_hex(bytes)))).unwrap();
+        assert!(cache_original_in(dir.path(), bytes).is_none());
+        let entries: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1, "the temporary file must be removed");
+        assert!(entries[0].as_ref().unwrap().path().is_dir());
+    }
+
+    #[test]
+    fn a_failed_cache_write_leaves_no_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocked");
+        std::fs::write(&blocker, b"x").unwrap();
+        // The cache directory cannot be created under a regular file, so no
+        // temporary file may appear anywhere.
+        assert!(cache_original_in(&blocker.join("cache"), b"\x89PNG\r\n\x1a\nabc").is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

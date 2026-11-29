@@ -157,6 +157,7 @@ fn run() -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug)]
 struct WorkerError {
     code: ErrorCode,
     source: anyhow::Error,
@@ -237,8 +238,9 @@ fn handle(
             Some(scale)
         }
     };
+    let min_confidence = checked_min_confidence(request.min_confidence)?;
     let result = pipeline
-        .recognize(image, request.min_confidence, applied_scale.unwrap_or(1.0))
+        .recognize(image, min_confidence, applied_scale.unwrap_or(1.0))
         .map_err(|error| match error {
             model::PipelineError::NoText => {
                 WorkerError::new(ErrorCode::NoText, anyhow::anyhow!("no text detected"))
@@ -286,6 +288,18 @@ fn handle(
     })
 }
 
+/// Rejects a request threshold outside the protocol's 0..=1 range (NaN and
+/// infinities included) before any inference work starts.
+fn checked_min_confidence(value: Option<f32>) -> std::result::Result<Option<f32>, WorkerError> {
+    match value {
+        Some(value) if !(0.0..=1.0).contains(&value) => Err(WorkerError::new(
+            ErrorCode::UnsupportedInput,
+            anyhow::anyhow!("min_confidence must be between 0 and 1"),
+        )),
+        value => Ok(value),
+    }
+}
+
 /// Validates a requested crop against the source image. A start outside the
 /// image is an error, never a one-pixel edge strip; a crop crossing the right
 /// or bottom edge is clamped there.
@@ -318,11 +332,13 @@ fn offset_quads(lines: &mut [Line], region: Region) {
 }
 
 /// Applies the line and text budgets in that order, so `text` never contains
-/// lines that were dropped from `lines`.
+/// lines that were dropped from `lines`, and `lines` never contains lines that
+/// are missing from `text`.
 fn finalize_lines(mut lines: Vec<Line>) -> (Vec<Line>, String, bool) {
     let exceeded_line_limit = lines.len() > MAX_LINES;
     lines.truncate(MAX_LINES);
-    let (text, text_truncated) = bounded_text(&lines, MAX_TEXT_BYTES);
+    let (text, kept, text_truncated) = bounded_text(&lines, MAX_TEXT_BYTES);
+    lines.truncate(kept);
     (lines, text, text_truncated || exceeded_line_limit)
 }
 
@@ -337,6 +353,30 @@ mod tests {
             quad: [[0.0, 0.0]; 4],
             det_score: None,
         }
+    }
+
+    #[test]
+    fn min_confidence_must_be_a_probability() {
+        assert_eq!(checked_min_confidence(None).unwrap(), None);
+        for value in [0.0, 0.5, 1.0] {
+            assert_eq!(checked_min_confidence(Some(value)).unwrap(), Some(value));
+        }
+        for value in [-0.1, 1.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let error = checked_min_confidence(Some(value)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::UnsupportedInput, "{value}");
+        }
+    }
+
+    #[test]
+    fn text_and_lines_agree_under_the_byte_budget() {
+        // 200 lines of 300 bytes exceed the 32 KiB text budget while staying
+        // under the line limit; both outputs must keep the same prefix.
+        let lines: Vec<Line> = (0..MAX_LINES).map(|_| line(&"x".repeat(300))).collect();
+        let (lines, text, truncated) = finalize_lines(lines);
+        assert!(truncated);
+        assert!(!lines.is_empty() && lines.len() < MAX_LINES);
+        assert!(text.len() <= MAX_TEXT_BYTES);
+        assert_eq!(text.matches('\n').count() + 1, lines.len());
     }
 
     #[test]

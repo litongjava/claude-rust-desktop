@@ -157,18 +157,20 @@ impl Response {
     }
 }
 
-/// Applies the per-image text budget on whole lines.
-pub fn bounded_text(lines: &[Line], max_bytes: usize) -> (String, bool) {
+/// Applies the per-image text budget on whole lines. Returns the joined text,
+/// the number of lines that fit, and whether any line was dropped, so the
+/// caller can keep its `lines` array consistent with `text`.
+pub fn bounded_text(lines: &[Line], max_bytes: usize) -> (String, usize, bool) {
     let mut text = String::new();
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
         let line_len = line.text.len() + 1;
         if text.len() + line_len > max_bytes {
-            return (text.trim_end_matches('\n').to_owned(), true);
+            return (text.trim_end_matches('\n').to_owned(), index, true);
         }
         text.push_str(&line.text);
         text.push('\n');
     }
-    (text.trim_end_matches('\n').to_owned(), false)
+    (text.trim_end_matches('\n').to_owned(), lines.len(), false)
 }
 
 #[cfg(test)]
@@ -191,7 +193,7 @@ mod tests {
                 det_score: None,
             },
         ];
-        assert_eq!(bounded_text(&lines, 4), ("abc".into(), true));
-        assert_eq!(bounded_text(&lines, 8), ("abc\ndef".into(), false));
+        assert_eq!(bounded_text(&lines, 4), ("abc".into(), 1, true));
+        assert_eq!(bounded_text(&lines, 8), ("abc\ndef".into(), 2, false));
     }
 }

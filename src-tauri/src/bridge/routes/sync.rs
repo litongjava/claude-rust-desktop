@@ -25,9 +25,15 @@ struct SyncProviderPayload {
 use deepseek_code_core::db::{message_repo::MessageRow, session_store::SyncHeader};
 
 /// One synced model, preserving the input capabilities and the explicit image
-/// policy. Older clients do not send them; those keep the previous default
-/// (image and text input) instead of being forced to vision.
+/// policy. Older clients send neither `inputTypes` nor `supportsVision`; those
+/// keep the known-family default, so an unknown model still accepts images
+/// while a known text-only model (for example `deepseek-v4-pro`) does not.
 fn sync_model(m: &serde_json::Value) -> crate::config::ModelConfig {
+    let id = m
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     let input_types = m
         .get("inputTypes")
         .and_then(|value| value.as_array())
@@ -41,12 +47,10 @@ fn sync_model(m: &serde_json::Value) -> crate::config::ModelConfig {
                     .unwrap_or(fallback)
             })
     };
+    let vision_default =
+        deepseek_code_core::native_engine::provider_manager::default_supports_vision(&id);
     crate::config::ModelConfig {
-        id: m
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
+        id,
         name: m
             .get("name")
             .and_then(|v| v.as_str())
@@ -62,7 +66,7 @@ fn sync_model(m: &serde_json::Value) -> crate::config::ModelConfig {
             .get("maxTokens")
             .and_then(|v| v.as_u64())
             .map(|v| v as u32),
-        supports_vision: supports("image", "supportsVision", true),
+        supports_vision: supports("image", "supportsVision", vision_default),
         supports_text: supports("text", "supportsText", true),
         api: None,
         supports_tools: true,
@@ -330,6 +334,13 @@ mod tests {
             "supportsVision": false,
         }));
         assert!(!explicit.supports_vision);
+
+        // A legacy client sends neither field; the known-family rule keeps a
+        // text-only model text-only and a catalog vision model on images.
+        let legacy_text_only = sync_model(&serde_json::json!({"id": "deepseek-v4-pro"}));
+        assert!(!legacy_text_only.supports_vision);
+        let legacy_catalog_vision = sync_model(&serde_json::json!({"id": "kimi-k2.5"}));
+        assert!(legacy_catalog_vision.supports_vision);
 
         let invalid = sync_model(&serde_json::json!({
             "id": "unknown",

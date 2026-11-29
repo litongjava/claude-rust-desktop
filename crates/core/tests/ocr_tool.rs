@@ -65,6 +65,35 @@ async fn ocr_image_tool_reads_a_cropped_file_region() {
             .is_some_and(|note| note.contains("misread")),
         "{result}"
     );
+    // A cached automatic-OCR entry carries no effective scale; the tool must
+    // still report the requested 1.0 on both the cold and the cached call.
+    let default_input = json!({
+        "path": cached.to_string_lossy(),
+        "scale": 1.0
+    });
+    let cold = deepseek_code_core::tools::execute_tool_async(
+        "OcrImage",
+        default_input.clone(),
+        &workspace.to_string_lossy(),
+    )
+    .await
+    .expect("cold full-image OcrImage tool");
+    let warm = deepseek_code_core::tools::execute_tool_async(
+        "OcrImage",
+        default_input,
+        &workspace.to_string_lossy(),
+    )
+    .await
+    .expect("cached full-image OcrImage tool");
+    for result in [cold, warm] {
+        assert_eq!(result["scale"], 1.0, "{result}");
+        assert!(
+            result["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("E0425")),
+            "{result}"
+        );
+    }
     // The service is process-wide; stop its worker before the test runtime
     // shuts down so the child is not left behind.
     if let Some(service) = deepseek_code_core::ocr::service() {

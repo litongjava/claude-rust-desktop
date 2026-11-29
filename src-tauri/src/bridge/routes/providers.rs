@@ -49,8 +49,7 @@ fn parse_models(value: &Value, old: &[ModelConfig]) -> Result<Vec<ModelConfig>, 
                 None => previous.and_then(|m| m.image_mode.clone()),
                 Some(Value::Null) => None,
                 Some(Value::String(mode)) if matches!(mode.as_str(), "preserve" | "ocr_text") => Some(mode.clone()),
-                Some(Value::String(mode)) => return Err(format!("Unsupported image mode: {mode}")),
-                Some(_) => previous.and_then(|m| m.image_mode.clone()),
+                Some(other) => return Err(format!("Unsupported image mode: {other}")),
             },
             api:v["api"].as_str().map(String::from).or_else(|| previous.and_then(|m| m.api.clone())),
             supports_tools:previous.map_or(true, |m| m.supports_tools), supports_streaming:true,
@@ -318,7 +317,7 @@ mod provider_configuration_tests {
         )
         .unwrap();
         assert!(null.models[0].image_mode.is_none());
-        for invalid in [json!("ocr_magic"), json!("PRESERVE")] {
+        for invalid in [json!("ocr_magic"), json!("PRESERVE"), json!(123), json!(true)] {
             let value = json!({"id":"p","name":"P","baseUrl":"https://example.com/v1","models":[{"id":"m","imageMode":invalid}]});
             assert!(parse_provider(value, None).is_err());
         }
