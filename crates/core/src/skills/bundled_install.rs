@@ -40,6 +40,7 @@ pub(super) fn install(bundled: &Path) -> Result<()> {
     install_with(bundled, |_| Ok(()))
 }
 
+mod directories;
 mod publication;
 
 pub(super) fn visible_entry(entry: &walkdir::DirEntry) -> bool {
@@ -128,6 +129,9 @@ fn install_with(live: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()> {
             .write_all(bytes)?;
     }
     fs::write(stage.join(RECORD_FILE), TREE_VERSION.as_bytes())?;
+    if existing {
+        directories::preserve(live, &stage)?;
+    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     rustix::fs::syncfs(&stage_fd)?;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -141,6 +145,33 @@ fn install_with(live: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn upgrade_preserves_private_and_read_only_directories() -> Result<()> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir()?;
+        let live = tmp.path().join("bundled");
+        let user = tmp.path().join("personal");
+        fs::create_dir(&user)?;
+        fs::write(user.join("notes"), "keep")?;
+        symlink("absent", user.join("link"))?;
+        install(&live)?;
+        fs::write(live.join(RECORD_FILE), "stale")?;
+        let nested = live.join("skill-creator/references");
+        for (dir, mode) in [(&user, 0o500), (&nested, 0o550), (&live, 0o510)] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode))?;
+        }
+        install(&live)?;
+        for (dir, mode) in [(&live, 0o510), (&nested, 0o550), (&user, 0o500)] {
+            assert_eq!(fs::metadata(dir)?.permissions().mode() & 0o7777, mode);
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        assert_generation(&live)?;
+        assert_eq!(fs::read(user.join("notes"))?, b"keep");
+        assert_eq!(fs::read_link(user.join("link"))?, Path::new("absent"));
+        Ok(())
+    }
 
     #[test]
     fn recovery_retires_an_interrupted_empty_stage() -> Result<()> {
