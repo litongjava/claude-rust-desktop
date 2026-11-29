@@ -434,6 +434,7 @@ impl SkillsManager {
         anyhow::ensure!(skill_md.len() <= 2_000_000, "Skill exceeds 2 MB");
         std::fs::create_dir_all(&self.skills_dir)?;
         editing::safe_existing(&self.skills_dir, &self.skills_dir)?;
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
         let skill_dir = self.skills_dir.join(name);
         let staging = tempfile::tempdir_in(&self.skills_dir)?;
         std::fs::write(staging.path().join("SKILL.md"), &skill_md)?;
@@ -617,6 +618,7 @@ impl SkillsManager {
 
         let mut result = SuperpowersInstallResult {
             installed_count: 0,
+            already_installed_count: 0,
             failed_count: 0,
             errors: Vec::new(),
         };
@@ -644,7 +646,8 @@ impl SkillsManager {
                 match self
                     .install_personal_superpower(&category.file_name().to_string_lossy(), &file)
                 {
-                    Ok(()) => result.installed_count += 1,
+                    Ok(PersonalInstall::Installed) => result.installed_count += 1,
+                    Ok(PersonalInstall::AlreadyInstalled) => result.already_installed_count += 1,
                     Err(error) => {
                         result.failed_count += 1;
                         result.errors.push(error.to_string());
@@ -655,7 +658,7 @@ impl SkillsManager {
         Ok(result)
     }
 
-    fn install_personal_superpower(&self, category: &str, file: &Path) -> Result<()> {
+    fn install_personal_superpower(&self, category: &str, file: &Path) -> Result<PersonalInstall> {
         use std::io::Write;
         let content = std::fs::read_to_string(file)?;
         let name =
@@ -672,10 +675,25 @@ impl SkillsManager {
             result => result?,
         }
         editing::safe_existing(&user, &dest)?;
+        let target = dest.join("SKILL.md");
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) => {
+                anyhow::ensure!(
+                    meta.is_file()
+                        && meta.len() == content.len() as u64
+                        && std::fs::read(&target)? == content.as_bytes(),
+                    "Skill conflict: {} already contains a different personal skill",
+                    target.display()
+                );
+                return Ok(PersonalInstall::AlreadyInstalled);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
         let mut tmp = tempfile::NamedTempFile::new_in(&dest)?;
         tmp.write_all(content.as_bytes())?;
-        tmp.persist(dest.join("SKILL.md")).map_err(|e| e.error)?;
-        Ok(())
+        tmp.persist_noclobber(&target).map_err(|e| e.error)?;
+        Ok(PersonalInstall::Installed)
     }
 
     fn extract_skill_name_from_content(content: &str) -> Option<String> {
@@ -787,9 +805,16 @@ impl SkillsManager {
     }
 }
 
+enum PersonalInstall {
+    Installed,
+    AlreadyInstalled,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SuperpowersInstallResult {
     pub installed_count: usize,
+    #[serde(default)]
+    pub already_installed_count: usize,
     pub failed_count: usize,
     pub errors: Vec<String>,
 }

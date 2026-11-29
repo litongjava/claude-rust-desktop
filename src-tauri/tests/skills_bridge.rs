@@ -342,8 +342,7 @@ async fn skills_management_contract_persists_changes_and_reports_failures() {
     server.abort();
 }
 
-#[tokio::test]
-async fn superpowers_survive_publication() {
+fn run_with_superpowers_fixture(test: &str) -> bool {
     use std::{fs, process::Command};
     const CASE: &str = "DCL_SUPERPOWERS_TEST_ARCHIVE";
     // Isolate the fake npm in this test's child. Other tests can run without
@@ -382,12 +381,103 @@ async fn superpowers_survive_publication() {
         )
         .unwrap();
         assert!(Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "superpowers_survive_publication", "--nocapture"])
+            .args(["--exact", test, "--nocapture"])
             .env(CASE, archive)
             .env("PATH", path)
             .status()
             .unwrap()
             .success());
+        return true;
+    }
+    false
+}
+
+#[tokio::test]
+async fn superpowers_install_preserves_personal_bytes() {
+    use std::{
+        fs,
+        time::{Duration, SystemTime},
+    };
+    if run_with_superpowers_fixture("superpowers_install_preserves_personal_bytes") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let name = "superpowers-testing-review-user";
+    let personal = root.path().join("personal");
+    let manager = SkillsManager::with_path(personal.clone());
+    let target = personal.join(name).join("SKILL.md");
+    manager
+        .create_skill(name, "Independent", "My workflow")
+        .unwrap();
+    let independent = fs::read(&target).unwrap();
+    let conflict = manager.install_superpowers_skills().await.unwrap();
+    assert_eq!(
+        (
+            conflict.installed_count,
+            conflict.already_installed_count,
+            conflict.failed_count
+        ),
+        (0, 0, 1)
+    );
+    assert_eq!(conflict.errors.len(), 1);
+    assert!(conflict.errors[0].contains("conflict") && conflict.errors[0].contains(name));
+    assert_eq!(fs::read(&target).unwrap(), independent);
+
+    let fresh = root.path().join("fresh");
+    let manager = SkillsManager::with_path(fresh.clone());
+    let target = fresh.join(name).join("SKILL.md");
+    let first = manager.install_superpowers_skills().await.unwrap();
+    assert_eq!(
+        (
+            first.installed_count,
+            first.already_installed_count,
+            first.failed_count
+        ),
+        (1, 0, 0)
+    );
+    let package = fs::read(&target).unwrap();
+    assert!(package.ends_with(b"Original"));
+    let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&target)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let repeat = manager.install_superpowers_skills().await.unwrap();
+    assert_eq!(
+        (
+            repeat.installed_count,
+            repeat.already_installed_count,
+            repeat.failed_count
+        ),
+        (0, 1, 0)
+    );
+    assert!(repeat.errors.is_empty());
+    assert_eq!(fs::metadata(&target).unwrap().modified().unwrap(), stamp);
+    assert_eq!(fs::read(&target).unwrap(), package);
+
+    let racing = root.path().join("race");
+    let manager = SkillsManager::with_path(racing.clone());
+    let target = racing.join(name).join("SKILL.md");
+    let creator = tokio::task::spawn_blocking(move || {
+        SkillsManager::with_path(racing).create_skill(name, "Independent", "My workflow")
+    });
+    let install = manager.install_superpowers_skills().await.unwrap();
+    let created = creator.await.unwrap().is_ok();
+    assert_eq!(install.already_installed_count, 0);
+    assert_eq!(install.installed_count, usize::from(!created));
+    assert_eq!(install.failed_count, usize::from(created));
+    assert_eq!(
+        fs::read(target).unwrap(),
+        if created { independent } else { package }
+    );
+}
+
+#[tokio::test]
+async fn superpowers_survive_publication() {
+    use std::fs;
+    if run_with_superpowers_fixture("superpowers_survive_publication") {
         return;
     }
 
@@ -460,6 +550,25 @@ async fn superpowers_survive_publication() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    let edited = fs::read(&personal).unwrap();
+    let conflict: Value = http
+        .post(format!("{base}/api/superpowers/install"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(conflict["installed_count"], 0);
+    assert_eq!(conflict["already_installed_count"], 0);
+    assert_eq!(conflict["failed_count"], 1);
+    let errors = conflict["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1);
+    let error = errors[0].as_str().unwrap();
+    assert!(error.contains("conflict") && error.contains("superpowers-testing-review-user"));
+    assert_eq!(fs::read(&personal).unwrap(), edited);
     http.patch(format!("{endpoint}/toggle"))
         .json(&json!({"enabled":false}))
         .send()
