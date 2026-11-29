@@ -3316,7 +3316,7 @@ impl Session {
                         if ocr.done {
                             progress.set_activity("Working");
                         } else {
-                            progress.set_activity(&ocr.message);
+                            progress.set_activity(&crate::terminal::progress::running_activity(&ocr.message));
                         }
                     },
                     EngineEvent::ResourceAlert(alert) => {

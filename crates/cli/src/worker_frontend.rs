@@ -1324,7 +1324,7 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
             if event["done"].as_bool().unwrap_or(false) {
                 display.set_activity("Working");
             } else {
-                display.set_activity(text("message"));
+                display.set_activity(&crate::terminal::progress::running_activity(text("message")));
             }
         }
         "request_attempt" => { if let Some(message) = event["message"].as_str() { display.notice(message); } },
