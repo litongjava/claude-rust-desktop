@@ -161,9 +161,11 @@ def cmd_session(args):
 
         reqs, tcs, msgs = [], [], []
         if "model_requests" in tables:
-            reqs = [dict(r) for r in conn.execute(
-                "SELECT * FROM model_requests WHERE origin_session IS NULL ORDER BY rowid"
-            )]
+            request_columns = {r[1] for r in conn.execute("PRAGMA table_info(model_requests)")}
+            sql = "SELECT * FROM model_requests ORDER BY rowid"
+            if "origin_session" in request_columns:
+                sql = "SELECT * FROM model_requests WHERE origin_session IS NULL ORDER BY rowid"
+            reqs = [dict(r) for r in conn.execute(sql)]
         if "tool_calls" in tables:
             sql = "SELECT * FROM tool_calls ORDER BY rowid"
             if "tool_call_timings" in tables:
@@ -190,12 +192,20 @@ def cmd_session(args):
         wall_s = (reqs[-1]["ended_at_ms"] - reqs[0]["started_at_ms"]) / 1000.0
 
     for request in reqs:
-        usage = json.loads(request["normalized_usage"])
-        request["input_including_cache"] = sum(
-            usage.get(key) or 0 for key in ("input_uncached", "cache_read", "cache_write")
-        )
-        request["cache_read"] = usage.get("cache_read")
-        request["output"] = usage.get("output")
+        try:
+            usage = json.loads(request.get("normalized_usage") or "{}")
+        except Exception:
+            usage = {}
+        if usage:
+            request["input_including_cache"] = sum(
+                usage.get(key) or 0 for key in ("input_uncached", "cache_read", "cache_write")
+            )
+            request["cache_read"] = usage.get("cache_read") or 0
+            request["output"] = usage.get("output") or 0
+        else:
+            request["input_including_cache"] = request.get("input_tokens") or 0
+            request["cache_read"] = request.get("cache_read_tokens") or 0
+            request["output"] = request.get("output_tokens") or 0
 
     tot_in = sum(r["input_including_cache"] for r in reqs)
     tot_cache = sum(r["cache_read"] or 0 for r in reqs)
@@ -477,9 +487,16 @@ def cmd_stream(args):
     if result_event:
         status = result_event.get("subtype") or ("error" if result_event.get("is_error") else "completed")
         usage = result_event.get("usage") or {}
-        prompt_tok = usage.get("input_including_cache") or 0
-        cached_tok = usage.get("cache_read") or 0
-        comp_tok = usage.get("output") or 0
+        prompt_tok = usage.get("input_including_cache")
+        if prompt_tok is None:
+            prompt_tok = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
+        cached_tok = usage.get("cache_read")
+        if cached_tok is None:
+            cached_tok = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") \
+                or usage.get("cache_read_input_tokens") or 0
+        comp_tok = usage.get("output")
+        if comp_tok is None:
+            comp_tok = usage.get("completion_tokens") or usage.get("output_tokens") or 0
         reason_tok = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
         summary_result = {
             "duration_s": round((result_event.get("duration_ms") or 0) / 1000.0, 1),

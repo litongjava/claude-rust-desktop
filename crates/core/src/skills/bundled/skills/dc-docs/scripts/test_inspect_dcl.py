@@ -141,6 +141,49 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(text.returncode, 0, text.stderr)
             self.assertIn("timing unavailable", text.stdout)
             self.assertEqual(summary["missing_tables"], ["messages", "model_requests", "tool_call_timings"])
+    def test_legacy_model_request_columns(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "session.db"
+            conn = sqlite3.connect(str(db))
+            with conn:
+                conn.execute("CREATE TABLE messages(id TEXT, role TEXT, content TEXT, created_at TEXT)")
+                conn.execute("INSERT INTO messages VALUES ('m1', 'user', 'hi', '2026-01-01')")
+                conn.execute(
+                    "CREATE TABLE model_requests(request_number INTEGER, started_at_ms INTEGER, "
+                    "ended_at_ms INTEGER, total_duration_ms INTEGER, ttft_ms INTEGER, "
+                    "generation_ms INTEGER, input_tokens INTEGER, cache_read_tokens INTEGER, "
+                    "output_tokens INTEGER, reasoning_tokens INTEGER, response_blocks_json TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO model_requests VALUES (1, 1, 2, 10, 5, 5, 12000, 3000, 500, 100, '[]')"
+                )
+            conn.close()
+            result = run_cli("session", db, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["model_requests"], 1)
+            self.assertEqual(summary["tokens"]["input"], 12000)
+            self.assertEqual(summary["tokens"]["cache_read"], 3000)
+            self.assertEqual(summary["tokens"]["output"], 500)
+            self.assertEqual(summary["tokens"]["reasoning"], 100)
+            self.assertEqual(summary["tokens"]["cache_miss_spikes"], 1)
+
+    def test_stream_legacy_result_usage(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "run.jsonl"
+            path.write_text(json.dumps({
+                "type": "result", "subtype": "success", "duration_ms": 1000,
+                "usage": {"prompt_tokens": 1000,
+                          "prompt_tokens_details": {"cached_tokens": 250},
+                          "completion_tokens": 50},
+            }) + "\n")
+            result = run_cli("stream", path, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["result"]["prompt_tokens"], 1000)
+            self.assertEqual(summary["result"]["cached_tokens"], 250)
+            self.assertEqual(summary["result"]["completion_tokens"], 50)
+            self.assertEqual(summary["result"]["cache_hit_pct"], 25.0)
 
 
 if __name__ == "__main__":
