@@ -106,6 +106,10 @@ fn install_with(live: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()> {
     let stage = publication::record_stage(parent, &mut lock)?;
     step(Phase::Recorded)?;
     publication::create_stage(&stage)?;
+    // Linux samples s_wb_err when opening the file description (fs/open.c).
+    // syncfs checks errors since that sample (fs/sync.c). Open before any write.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let stage_fd = fs::File::open(&stage)?;
     step(Phase::Created)?;
     for &(skill, relative, bytes) in FILES {
         // The build-time manifest supplies relative paths in a new private tree.
@@ -124,6 +128,9 @@ fn install_with(live: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()> {
             .write_all(bytes)?;
     }
     fs::write(stage.join(RECORD_FILE), TREE_VERSION.as_bytes())?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    rustix::fs::syncfs(&stage_fd)?;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     publication::flush(&stage)?;
     step(Phase::Staged)?;
     publication::publish(&stage, live, existing)?;

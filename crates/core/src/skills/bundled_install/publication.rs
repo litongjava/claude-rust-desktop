@@ -144,12 +144,6 @@ fn check_mount(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(super) fn flush(stage: &Path) -> Result<()> {
-    rustix::fs::syncfs(File::open(stage)?)?;
-    Ok(())
-}
-
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(super) fn flush(stage: &Path) -> Result<()> {
     for entry in WalkDir::new(stage).contents_first(true) {
