@@ -129,8 +129,11 @@ impl RequestTrace {
             snapshot["providerUsage"] = raw;
         }
         if let Some(usage) = snapshot["usage"].as_object_mut() {
-            usage.remove("providerApi");
+            let protocol = usage.remove("providerApi");
             usage.remove("normalizedUsage");
+            if let Some(protocol) = protocol {
+                snapshot["providerApi"] = protocol;
+            }
         }
         snapshot["normalizedUsage"] = json!(self.tokens);
         snapshot["inputTokens"] = json!(self.tokens.input_including_cache());

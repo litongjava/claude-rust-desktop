@@ -16,7 +16,7 @@ pub fn save_request(conn: &Connection, message_id: &str, request: &Value) -> Res
             :start, :first, :end, :duration, :ttft, :generation, :throughput, :input, :output, :reasoning, :content,
             :total, :cache_read, :cache_write, :max_output, :effort, :finish, :response_id, :timing_source, :error, :blocks, :usage, :normalized, :origin
         ) ON CONFLICT(id) DO UPDATE SET
-            status = excluded.status, response_model = excluded.response_model,
+            api_format = excluded.api_format, status = excluded.status, response_model = excluded.response_model,
             first_token_at_ms = excluded.first_token_at_ms, ended_at_ms = excluded.ended_at_ms,
             total_duration_ms = excluded.total_duration_ms, ttft_ms = excluded.ttft_ms,
             generation_ms = excluded.generation_ms, throughput_tokens_per_second = excluded.throughput_tokens_per_second,
@@ -62,7 +62,7 @@ fn apply_request(conn: &Connection, message_id: &str, request: &Value, sql: &str
         named_params! {
             ":id": text("id"), ":message": message_id, ":number": integer("number"),
             ":provider": text("providerId"), ":model": text("model"), ":response_model": text("responseModel"),
-            ":format": text("apiFormat"), ":status": text("status"), ":start": integer("startedAt"),
+            ":format": text("providerApi").or_else(|| text("apiFormat")), ":status": text("status"), ":start": integer("startedAt"),
             ":first": integer("firstTokenAt"), ":end": integer("endedAt"), ":duration": integer("totalDurationMs"),
             ":ttft": integer("ttftMs"), ":generation": integer("generationMs"),
             ":throughput": request["throughputTokensPerSecond"].as_f64(), ":input": count(tokens.input_including_cache()),

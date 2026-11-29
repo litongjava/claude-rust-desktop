@@ -277,18 +277,40 @@ impl super::SessionRepository<'_> {
     }
     /// Every physical request belongs to one turn. Compactions can attach to a
     /// history message from an earlier turn, so their explicit turn ID wins.
-    pub fn turn_usage(&self, turn: &str) -> Result<RequestTokens> {
+    pub fn turn_usage(
+        &self,
+        turn: &str,
+        format: Option<crate::request_usage::SdkUsageFormat>,
+    ) -> Result<Value> {
         self.read(|conn, session| {
             let mut query = conn.prepare_cached(
-                "SELECT r.normalized_usage FROM model_requests r
+                "SELECT r.normalized_usage,r.api_format,r.usage_json FROM model_requests r
                 LEFT JOIN message_turns t ON t.message_id=r.message_id
                 LEFT JOIN request_metadata m ON m.request_id=r.id
                 WHERE r.conversation_id=?1 AND r.origin_session IS NULL
                 AND CASE WHEN json_extract(m.value,'$.kind')='compaction'
-                    THEN json_extract(m.value,'$.turnId') ELSE t.turn_id END=?2",
+                    THEN json_extract(m.value,'$.turnId') ELSE t.turn_id END=?2 ORDER BY r.started_at_ms,r.rowid",
             )?;
-            let rows = query.query_map([session, turn], |row| tokens(row, 0))?;
-            Ok(rows.collect::<rusqlite::Result<UsageTotals>>()?.tokens())
+            let mut rows = query.query([session, turn])?;
+            let mut totals = UsageTotals::default();
+            let mut raw = serde_json::json!({});
+            while let Some(row) = rows.next()? {
+                totals.add(tokens(row, 0)?);
+                let protocol: Option<String> = row.get(1)?;
+                if format.zip(protocol).is_some_and(|(format, api)| format.matches(&api)) {
+                    if let Some(report) = row.get::<_, Option<String>>(2)? {
+                        let report: Value = serde_json::from_str(&report)?;
+                        if report.is_object() {
+                            crate::request_usage::add_provider_report(&mut raw, report);
+                        }
+                    }
+                }
+            }
+            match format {
+                Some(format) => Ok(totals.tokens().sdk_usage(format, raw)),
+                None if totals.tokens() == RequestTokens::default() => Ok(raw),
+                None => anyhow::bail!("Missing main provider for measured turn"),
+            }
         })
     }
 

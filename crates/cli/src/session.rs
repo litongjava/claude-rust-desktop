@@ -2595,15 +2595,10 @@ impl Session {
             .map(|cost| cost["known_subtotal_usd"].as_f64().unwrap_or(0.0))
             .unwrap_or(0.0);
             let mut payload = complete_sdk_result(completion.sdk_result.take(), cost);
-            let usage = self
+            payload["usage"] = self
                 .selected_session()?
                 .repository()
-                .turn_usage(&record.turn_id)?;
-            if usage != Default::default() {
-                payload["usage"] = usage.sdk_usage(
-                    sdk_usage_format.context("Missing main provider for measured turn")?,
-                );
-            }
+                .turn_usage(&record.turn_id, sdk_usage_format)?;
             payload["session_id"] = json!(self.id);
             payload["subtype"] = json!(crate::sdk_messages::result_subtype(error.as_deref()));
             payload["is_error"] = json!(result.is_err());

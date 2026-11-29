@@ -252,10 +252,11 @@ fn event_stream(frames: &[Value]) -> axum::response::Response {
 async fn serve_usage_fixture(
     root: &std::path::Path,
     router: Router,
+    format: &str,
     catalog: Option<(&str, &str)>,
 ) -> tokio::task::JoinHandle<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut provider = json!({"id":"fixture","name":"Fixture","enabled":true,"api_format":"openai","api_key":"fixture",
+    let mut provider = json!({"id":"fixture","name":"Fixture","enabled":true,"api_format":format,"api_key":"fixture",
         "base_url":format!("http://{}",listener.local_addr().unwrap()), "models":[{"id":"gpt-fixture","name":"fixture",
         "context_window":128000,"max_tokens":4096,"enabled":true,"supports_vision":false,"supports_web_search":false}]});
     if let Some((builtin, api)) = catalog {
@@ -288,7 +289,7 @@ async fn recovery_results_keep_the_main_catalog_format_and_all_compaction_detail
             }
             if builtin == "anthropic" {
                 event_stream(&[
-                    json!({"type":"message_start","message":{"id":"r","model":"gpt-fixture","usage":{"input_tokens":20,"output_tokens":0,"cache_read_input_tokens":75,"cache_creation_input_tokens":5}}}),
+                    json!({"type":"message_start","message":{"id":"r","model":"gpt-fixture","usage":{"input_tokens":20,"output_tokens":0,"cache_read_input_tokens":75,"cache_creation_input_tokens":5,"server_tool_use":{"web_search_requests":2}}}}),
                     json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"ok"}}),
                     json!({"type":"content_block_stop","index":0}),
                     json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":null,"output_tokens":10}}),
@@ -299,7 +300,7 @@ async fn recovery_results_keep_the_main_catalog_format_and_all_compaction_detail
         })).with_state(calls);
         let root = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
-        let server = serve_usage_fixture(root.path(), router, Some((builtin, api))).await;
+        let server = serve_usage_fixture(root.path(), router, "openai", Some((builtin, api))).await;
         let seed = run_turn(root.path(), &id, "gpt-fixture", false).await;
         assert_eq!(seed["usage"]["input_uncached"], 20);
         let result = run_turn(root.path(), &id, "gpt-fixture", true).await;
@@ -322,7 +323,68 @@ async fn recovery_results_keep_the_main_catalog_format_and_all_compaction_detail
             assert_eq!(detail, (7, 3));
         } else {
             assert!(usage.get("input_tokens").is_none(), "{usage}");
+            assert!(usage.get("server_tool_use").is_none(), "{usage}");
         }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn provider_fields_survive_ordinary_and_recovered_sdk_results() {
+    for format in ["openai", "anthropic"] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let router = Router::new().fallback(post(move |State(calls): State<Arc<AtomicUsize>>, Json(body): Json<Value>| async move {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            if call == 1 {
+                return (axum::http::StatusCode::BAD_REQUEST, Json(json!({"error":{
+                    "type":"invalid_request_error","code":"context_length_exceeded","message":"prompt is too long"}}))).into_response();
+            }
+            let mut raw = if format == "anthropic" {
+                json!({"input_tokens":20,"output_tokens":10,"server_tool_use":{"web_search_requests":2}})
+            } else {
+                json!({"prompt_tokens":100,"completion_tokens":10,"cached_tokens":75,
+                    "prompt_tokens_details":{"cached_tokens":75,"fixture_count":5}})
+            };
+            raw["details"] = json!({"cached_tokens":4,"label":format!("call-{call}")});
+            if format == "anthropic" {
+                let message = json!({"id":"r","type":"message","role":"assistant","model":"gpt-fixture",
+                    "content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":raw});
+                if body["stream"] != true { return Json(message).into_response(); }
+                event_stream(&[
+                    json!({"type":"message_start","message":message}),
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}),
+                    json!({"type":"message_stop"})])
+            } else if body["stream"] == true {
+                event_stream(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":raw})])
+            } else {
+                Json(json!({"id":"r","object":"chat.completion","created":0,"model":"gpt-fixture",
+                    "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":raw})).into_response()
+            }
+        })).with_state(calls.clone());
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let server = serve_usage_fixture(root.path(), router, format, None).await;
+        for (followup, count, last) in [(false, 1, 0), (true, 2, 3)] {
+            let result = run_turn(root.path(), &id, "gpt-fixture", followup).await;
+            let usage = &result["usage"];
+            assert_eq!(
+                usage["details"]["cached_tokens"],
+                4 * count,
+                "{format}: {result}"
+            );
+            assert_eq!(usage["details"]["label"], format!("call-{last}"));
+            if format == "anthropic" {
+                assert_eq!(usage["server_tool_use"]["web_search_requests"], 2 * count);
+            } else {
+                assert_eq!(usage["cached_tokens"], 75 * count);
+                assert_eq!(usage["prompt_tokens_details"]["cached_tokens"], 75 * count);
+                assert_eq!(usage["prompt_tokens_details"]["fixture_count"], 5 * count);
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         server.abort();
     }
 }
@@ -340,7 +402,7 @@ async fn distinct_requests_with_cache_only_input_agree_in_result_local_usage_and
         event_stream(&[frame])
     })).with_state(Arc::new(AtomicUsize::new(0)));
     let root = tempfile::tempdir().unwrap();
-    let server = serve_usage_fixture(root.path(), router, None).await;
+    let server = serve_usage_fixture(root.path(), router, "openai", None).await;
     let id = uuid::Uuid::new_v4().to_string();
     let result = run_turn(root.path(), &id, "gpt-fixture", false).await;
     let paths = deepseek_code_core::runtime::RuntimePaths::new(root.path().join("data")).unwrap();

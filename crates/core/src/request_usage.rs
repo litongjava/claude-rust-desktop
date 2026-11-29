@@ -200,9 +200,9 @@ impl RequestTokens {
     }
 
     /// Build the result once, after all physical requests in the turn have been summed.
-    pub fn sdk_usage(self, format: SdkUsageFormat) -> Value {
+    pub(crate) fn sdk_usage(self, format: SdkUsageFormat, mut provider: Value) -> Value {
         if self == Self::default() {
-            return json!({});
+            return provider;
         }
         let input = self.input_including_cache();
         let mut usage = json!(self);
@@ -256,7 +256,8 @@ impl RequestTokens {
                 }
             }
         }
-        usage
+        overlay_aliases(&mut provider, usage);
+        provider
     }
 
     pub fn from_snapshot(snapshot: &Value) -> Self {
@@ -292,8 +293,74 @@ pub enum SdkUsageFormat {
     Responses,
 }
 
+impl SdkUsageFormat {
+    pub(crate) fn matches(self, protocol: &str) -> bool {
+        matches!(
+            (self, protocol),
+            (Self::Chat, "openai" | "openai-completions")
+                | (Self::Anthropic, "anthropic" | "anthropic-messages")
+                | (
+                    Self::Responses,
+                    "openai-responses" | "openai-responses-compact"
+                )
+        )
+    }
+}
+
+// Merge accumulated physical requests, distinct from patching one cumulative stream report.
+pub(crate) fn add_provider_report(sum: &mut Value, report: Value) {
+    match report {
+        Value::Object(fields) => {
+            if !sum.is_object() {
+                *sum = json!({});
+            }
+            for (key, value) in fields {
+                add_provider_report(&mut sum[key], value);
+            }
+        }
+        Value::Array(items) => {
+            if !sum.is_array() {
+                *sum = json!([]);
+            }
+            let target = sum.as_array_mut().unwrap();
+            target.resize_with(target.len().max(items.len()), || Value::Null);
+            for (slot, value) in target.iter_mut().zip(items) {
+                add_provider_report(slot, value);
+            }
+        }
+        Value::Number(next) if sum.is_number() => {
+            let prior = sum.as_number().unwrap();
+            let integer = prior
+                .as_i128()
+                .zip(next.as_i128())
+                .and_then(|(a, b)| serde_json::Number::from_i128(a + b));
+            *sum = integer
+                .map(Value::Number)
+                .unwrap_or_else(|| json!(prior.as_f64().unwrap() + next.as_f64().unwrap()));
+        }
+        // A later request can omit a measurement explicitly. Keep the numeric
+        // contribution already seen at this path (including nested counts).
+        Value::Null if sum.is_number() || sum.is_object() || sum.is_array() => (),
+        value => *sum = value,
+    }
+}
+
+/// Preserve other native details at every level where a normalized alias is overlaid.
+fn overlay_aliases(target: &mut Value, aliases: Value) {
+    if let Value::Object(fields) = aliases {
+        if !target.is_object() {
+            *target = json!({});
+        }
+        for (key, value) in fields {
+            overlay_aliases(&mut target[key], value);
+        }
+    } else {
+        *target = aliases;
+    }
+}
+
 /// Signed wide arithmetic also supports reversing projection deltas after a replacement.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct UsageTotals {
     components: [Option<i128>; 12],
     requests: i64,
@@ -449,6 +516,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raw_reports_sum_numeric_paths_and_keep_last_metadata() {
+        let mut raw = json!({});
+        for report in [
+            json!({"vendor":{"n":4,"label":"first","values":[1, "old"]},"cost":0.25}),
+            json!({"vendor":{"n":null,"label":"pending"},"cost":null}),
+            json!({"vendor":{"n":-2,"label":"last","values":[3, "new"]},"cost":0.5}),
+        ] {
+            add_provider_report(&mut raw, report);
+        }
+        let result = RequestTokens::default().sdk_usage(SdkUsageFormat::Chat, raw);
+        assert_eq!(
+            result,
+            json!({"vendor":{"n":2,"label":"last","values":[4,"new"]},"cost":0.75})
+        );
+    }
+
+    #[test]
     fn flat_chat_cache_and_partial_reports_share_one_input_metric() {
         let flat = RequestTokens::reported(
             "openai",
@@ -498,7 +582,7 @@ mod tests {
             }),
         );
         let totals: UsageTotals = [tokens, tokens].into_iter().collect();
-        let result = totals.tokens().sdk_usage(SdkUsageFormat::Chat);
+        let result = totals.tokens().sdk_usage(SdkUsageFormat::Chat, json!({}));
         assert_eq!(result["completion_tokens"], 20);
         assert_eq!(result["prompt_tokens_details"]["audio_tokens"], 2);
         assert_eq!(
@@ -514,7 +598,9 @@ mod tests {
             json!({"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5}}),
             json!({"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}}),
         ].iter().map(|raw| RequestTokens::reported("anthropic", raw)).collect();
-        let result = totals.tokens().sdk_usage(SdkUsageFormat::Anthropic);
+        let result = totals
+            .tokens()
+            .sdk_usage(SdkUsageFormat::Anthropic, json!({}));
         assert_eq!(
             result["cache_creation"],
             json!({"ephemeral_5m_input_tokens":7,"ephemeral_1h_input_tokens":3})
