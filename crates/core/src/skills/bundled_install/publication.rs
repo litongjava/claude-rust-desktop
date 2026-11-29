@@ -1,6 +1,6 @@
 //! The lock names the private sibling directory until publication is durable.
 //! Recovery also runs when the live record already matches (e.g. death after rename).
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
@@ -8,8 +8,6 @@ use std::{
 };
 use uuid::Uuid;
 use walkdir::WalkDir;
-
-mod directories;
 
 pub(super) fn pending(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
@@ -36,18 +34,24 @@ pub(super) fn lock(path: &Path) -> Result<File> {
         use windows::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0);
     }
-    ensure!(super::safe_component(path), "Invalid bundled install lock");
+    pending(path)?;
     let file = options.open(path)?;
     ensure!(file.metadata()?.is_file(), "Invalid bundled install lock");
     file.lock()?;
     Ok(file)
 }
 
-pub(super) fn begin(parent: &Path, template: Option<&Path>, lock: &mut File) -> Result<PathBuf> {
+pub(super) fn begin(parent: &Path, lock: &mut File) -> Result<PathBuf> {
     use std::io::Seek;
     let id = Uuid::new_v4();
     let stage = parent.join(format!(".bundled-stage-{id}"));
-    directories::create(&stage, template)?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&stage)?;
     lock.rewind()?;
     if let Err(error) = lock.write_all(id.as_bytes()) {
         fs::remove_dir(&stage)?;
@@ -78,21 +82,22 @@ pub(super) fn recover(parent: &Path, lock: &mut File) -> Result<()> {
     // barrier before removing it, including on retry after a failed fsync.
     #[cfg(unix)]
     File::open(parent)?.sync_all()?;
-    match fs::remove_dir_all(&stage) {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => {}
+    if stage.try_exists()? {
         #[cfg(unix)]
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            use std::os::unix::fs::PermissionsExt;
-            // A retained user directory may be read-only. Its old directory
-            // inode is private after the swap; its linked files are still live.
-            for entry in WalkDir::new(&stage).follow_root_links(false) {
-                let entry = entry?;
-                if entry.file_type().is_dir() {
-                    #[cfg(any(target_os = "linux", target_os = "android"))]
-                    check_mount(entry.path())?;
-                    let permissions = entry.metadata()?.permissions();
-                    let mode = permissions.mode();
+        let parent_device = std::os::unix::fs::MetadataExt::dev(&fs::metadata(parent)?);
+        // A retired tree can contain links or mounted directories. Only remove
+        // entries on this filesystem; never descend into another mount.
+        for entry in WalkDir::new(&stage).follow_root_links(false) {
+            let entry = entry?;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            check_mount(entry.path())?;
+            if entry.file_type().is_dir() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    let meta = entry.metadata()?;
+                    ensure!(meta.dev() == parent_device, "Mounted bundled directory");
+                    let mode = meta.mode();
                     if mode & 0o700 != 0o700 {
                         fs::set_permissions(
                             entry.path(),
@@ -100,34 +105,21 @@ pub(super) fn recover(parent: &Path, lock: &mut File) -> Result<()> {
                         )?;
                     }
                 }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+                    ensure!(
+                        entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
+                        "Mounted bundled directory"
+                    );
+                }
             }
-            fs::remove_dir_all(&stage)?;
         }
-        Err(e) => return Err(e.into()),
+        fs::remove_dir_all(&stage)?;
     }
     lock.set_len(0)?;
     Ok(())
-}
-
-/// An editor can replace a file while an upgrade is preparing its private copy.
-/// Check both file stamps and directory stamps (adds, removals and renames)
-/// immediately before exchanging the trees. Manager edits also hold our lock.
-pub(super) struct Snapshot(Vec<(PathBuf, fs::Metadata)>);
-
-impl Snapshot {
-    pub(super) fn verify(&self) -> Result<()> {
-        for (path, before) in &self.0 {
-            let now = fs::symlink_metadata(path)?;
-            ensure!(
-                now.file_type() == before.file_type()
-                    && now.len() == before.len()
-                    && now.modified()? == before.modified()?,
-                "Bundled skill entry changed during installation: {}",
-                path.display()
-            );
-        }
-        Ok(())
-    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -145,52 +137,6 @@ fn check_mount(path: &Path) -> Result<()> {
         path.display()
     );
     Ok(())
-}
-
-/// Link retained inodes, including symlinks, without following them. All edits
-/// in the private tree unlink or replace a name, never modify a linked inode.
-pub(super) fn snapshot(live: &Path, stage: &Path) -> Result<Snapshot> {
-    let mut stamps = Vec::new();
-    for entry in WalkDir::new(live).follow_root_links(false) {
-        let entry = entry?;
-        let path = entry.path();
-        let meta = fs::symlink_metadata(path)?;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        check_mount(path)?;
-        #[cfg(unix)]
-        if entry.file_type().is_dir() {
-            use std::os::unix::fs::MetadataExt;
-            ensure!(
-                meta.dev() == fs::metadata(path.parent().unwrap())?.dev(),
-                "Cannot replace mounted directory {}",
-                path.display()
-            );
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-            ensure!(
-                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-                "Cannot safely stage reparse point {}",
-                path.display()
-            );
-        }
-        let to = stage.join(path.strip_prefix(live)?);
-        if entry.file_type().is_dir() {
-            if path != live {
-                directories::create(&to, Some(path))?;
-            }
-        } else {
-            fs::hard_link(path, &to)
-                .with_context(|| format!("Preserving bundled skill entry {}", path.display()))?;
-        }
-        stamps.push((path.to_owned(), meta));
-    }
-    for (path, meta) in stamps.iter().rev().filter(|(_, m)| m.is_dir()) {
-        directories::finish(path, &stage.join(path.strip_prefix(live)?), meta)?;
-    }
-    Ok(Snapshot(stamps))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]

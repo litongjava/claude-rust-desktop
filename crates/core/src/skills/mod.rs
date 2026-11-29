@@ -8,7 +8,7 @@ pub mod invocation;
 pub mod import;
 mod editing;
 pub mod open_design;
-mod legacy_builtin;
+#[cfg(test)]
 mod skill_creator;
 
 use anyhow::{anyhow, Result};
@@ -135,13 +135,9 @@ impl SkillsManager {
         Ok(skills)
     }
 
-    /// Install first-run bundled files and remove pristine legacy built-in
-    /// files without scanning. Listing stays on the read-only discovery path.
-    /// The pristine `skill-creator` placeholder migration runs here too, because
-    /// every listing path calls this method before reading the data directory.
+    /// Ensure the current embedded generation is available to listings.
     pub fn ensure_installed(&self) -> Result<()> {
-        self.install_bundled_skills()?;
-        legacy_builtin::cleanup(&self.get_skills_path(&SkillSource::User))
+        self.install_bundled_skills()
     }
 
     fn scan_skills_subdirs(&self, base_path: &Path) -> Result<Vec<Skill>> {
