@@ -96,6 +96,10 @@ pub struct Response {
     pub scale: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
+    /// Execution provider that produced the result: `cpu`, `directml`, `cuda`,
+    /// `openvino-npu`, `openvino-gpu` or `qnn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 impl Response {
@@ -116,6 +120,7 @@ impl Response {
             region: None,
             scale: None,
             elapsed_ms: None,
+            backend: None,
         }
     }
 }

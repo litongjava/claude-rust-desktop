@@ -1965,3 +1965,30 @@ cargo check --locked -p deepseek-code-core --all-targets
 1. 纯文本模型自动 OCR 后，检查文字块包含原图路径与准确率提示；`ToolLoad(["OcrImage"])` 后按路径 + 区域 + `scale:2` 重读，结果只包含该区域的行，且 `quad` 坐标落在原图范围内。
 2. 重启 `dcl` 后同一路径仍可读；删除缓存目录后该路径报“无法读取”，但不影响其他工具。
 3. 把同一条 OCR 文字发给视觉模型不会出现该工具，也不需要它。
+
+### I49. 硬件自适应、EP 协商与空闲回收（步骤 1A）
+
+改动范围：`crates/core/src/ocr/hardware.rs`、`crates/core/src/ocr/mod.rs`、`crates/ocr-worker/src/ep.rs`、`crates/ocr-worker/src/{main,model,rec}.rs`、`crates/ocr-protocol/src/lib.rs`。
+
+1. `classify_hardware` 对 2 核 4 GB、4 核 8 GB、可用内存 <2 GB、6 核 16 GB、24 核 32 GB、带 NVIDIA GPU / Intel NPU 分别得到 Low/Low/Low/Standard/Accelerated/Accelerated；`DC_OCR_TIER` 强制档位后数值一致。
+2. worker `--backend auto` 在只有 `DirectML.dll`、没有 DML 导出符号的机器上先报 stderr 诊断再回退 `cpu`，响应 `backend` 为 `"cpu"`；显式 `--backend directml` 相同。
+3. `--rec-batch`/`--max-det-pixels` 越界值被 clamp 到 1～6 / 1～4 MP；非法 `--backend` 拒绝启动。
+4. `DC_OCR_IDLE_TIMEOUT_MS=150` 时，空闲 600 ms 内 worker 被回收（`is_worker_running` 为 false），下一次识别（不同缓存键）自动重建并成功。
+5. 硬件探测不产生子进程；注册表/系统调用失败时 GPU/NPU 列表为空且启动不受影响。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib ocr::hardware
+cargo test --locked -p deepseek-code-ocr-worker
+cargo test --locked -p deepseek-code-ocr-protocol
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
+```
+
+手工检查：
+
+1. `cargo test --locked -p deepseek-code-core --lib ocr::hardware::tests::report_this_machine -- --nocapture` 打印本机 CPU/内存/GPU/NPU/EP 与档位预算。
+2. 用 `DC_OCR_TIER=low` 启动 `dcl` 并粘贴截图，确认仍能识别（低档只降低并发与检测上限）。
+3. 在无独显机器上确认 stderr 只有 CPU 一行，不会反复尝试加速器。

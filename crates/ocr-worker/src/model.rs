@@ -5,6 +5,7 @@ use crate::geometry::{
     apply_vertical_padding, crop_quad, det_input, det_input_size, map_boxes_to_original,
     resize_bicubic, resize_within_bounds, Quad, Transform,
 };
+use crate::ep;
 use crate::image_input::BgrImage;
 use crate::rec::Recognizer;
 use anyhow::{bail, Context, Result};
@@ -60,22 +61,43 @@ impl From<anyhow::Error> for PipelineError {
 pub struct Pipeline {
     det: Session,
     rec: Recognizer,
+    backend: ep::Backend,
+    /// Aligned detection-input pixel cap from the host budget.
+    max_det_pixels: u64,
 }
 
 impl Pipeline {
-    pub fn load(model_dir: &Path, intra_threads: usize) -> Result<Self> {
+    pub fn load(
+        model_dir: &Path,
+        intra_threads: usize,
+        backend: ep::BackendPreference,
+        rec_batch_size: usize,
+        max_det_pixels: u64,
+        runtime_dir: Option<&Path>,
+    ) -> Result<Self> {
         let det_bytes = verified_artifact(&model_dir.join(DET_FILE), DET_BYTES, DET_SHA256)
             .context("detection model failed verification")?;
         let rec_bytes = verified_artifact(&model_dir.join(REC_FILE), REC_BYTES, REC_SHA256)
             .context("recognition model failed verification")?;
+        let (det, rec_session, backend) = ep::build_sessions(
+            &det_bytes,
+            &rec_bytes,
+            intra_threads,
+            backend,
+            runtime_dir,
+        )?;
+        let rec = Recognizer::from_session(rec_session, rec_batch_size)?;
+        Ok(Self {
+            det,
+            rec,
+            backend,
+            max_det_pixels: max_det_pixels.clamp(1_048_576, MAX_DET_PIXELS),
+        })
+    }
 
-        let det = Session::builder()?
-            .with_parallel_execution(false)?
-            .with_intra_threads(intra_threads)?
-            .commit_from_memory(&det_bytes)
-            .context("failed to create detection session")?;
-        let rec = Recognizer::load(&rec_bytes, intra_threads)?;
-        Ok(Self { det, rec })
+    /// The provider that actually created the sessions.
+    pub fn backend(&self) -> &'static str {
+        self.backend.as_str()
     }
 
     pub fn recognize(
@@ -93,7 +115,12 @@ impl Pipeline {
         // The requested factor is capped here so the aligned detection input
         // stays inside `MAX_DET_PIXELS`; the effective value goes back to the
         // host instead of failing after allocating the tensor.
-        let scale = fit_scale(working.width, working.height, f64::from(scale.max(1.0)))?;
+        let scale = fit_scale(
+            working.width,
+            working.height,
+            f64::from(scale.max(1.0)),
+            self.max_det_pixels,
+        )?;
         let (working, transform) = if scale > 1.0 {
             let scaled_width = (working.width as f64 * scale).round().max(1.0) as usize;
             let scaled_height = (working.height as f64 * scale).round().max(1.0) as usize;
@@ -109,9 +136,10 @@ impl Pipeline {
         else {
             return Err(PipelineError::NoText);
         };
-        if (expected_width as u64).saturating_mul(expected_height as u64) > MAX_DET_PIXELS {
+        if (expected_width as u64).saturating_mul(expected_height as u64) > self.max_det_pixels {
             return Err(PipelineError::Limit(format!(
-                "detection input {expected_width}x{expected_height} exceeds {MAX_DET_PIXELS} pixels"
+                "detection input {expected_width}x{expected_height} exceeds {} pixels",
+                self.max_det_pixels
             )));
         }
         let Some((tensor_data, input_width, input_height)) = det_input(&working, DET_LIMIT_SIDE)
@@ -194,17 +222,22 @@ impl Pipeline {
 }
 
 /// Largest scale not above `requested` whose aligned detection input fits
-/// `MAX_DET_PIXELS`. The detection tensor is allocated before inference, so an
+/// `max_det_pixels`. The detection tensor is allocated before inference, so an
 /// upscale that cannot fit must be reduced here, before `det_input` allocates
 /// anything. `Err` means even the unscaled image does not fit.
-fn fit_scale(width: usize, height: usize, requested: f64) -> Result<f64, PipelineError> {
+fn fit_scale(
+    width: usize,
+    height: usize,
+    requested: f64,
+    max_det_pixels: u64,
+) -> Result<f64, PipelineError> {
     let requested = requested.max(1.0);
     let fits = |scale: f64| {
         let scaled_width = (width as f64 * scale).round().max(1.0) as usize;
         let scaled_height = (height as f64 * scale).round().max(1.0) as usize;
         det_input_size(scaled_width, scaled_height, DET_LIMIT_SIDE).is_some_and(
             |(det_width, det_height)| {
-                (det_width as u64).saturating_mul(det_height as u64) <= MAX_DET_PIXELS
+                (det_width as u64).saturating_mul(det_height as u64) <= max_det_pixels
             },
         )
     };
@@ -215,7 +248,7 @@ fn fit_scale(width: usize, height: usize, requested: f64) -> Result<f64, Pipelin
         det_input_size(width, height, DET_LIMIT_SIDE).unwrap_or((width, height));
     if !fits(1.0) {
         return Err(PipelineError::Limit(format!(
-            "detection input {det_width}x{det_height} exceeds {MAX_DET_PIXELS} pixels"
+            "detection input {det_width}x{det_height} exceeds {max_det_pixels} pixels"
         )));
     }
     let (mut low, mut high) = (1.0f64, requested);
@@ -264,14 +297,16 @@ mod tests {
     fn a_requested_scale_is_capped_to_the_detection_budget() {
         // 1200x1000 at scale 2 would align to 2400x2016 (4.8 MP); the largest
         // fitting factor is used instead of failing after allocating it.
-        let scale = fit_scale(1200, 1000, 2.0).unwrap();
+        let scale = fit_scale(1200, 1000, 2.0, MAX_DET_PIXELS).unwrap();
         assert!(scale > 1.5 && scale < 2.0, "{scale}");
         let scaled_width = (1200.0 * scale).round() as usize;
         let scaled_height = (1000.0 * scale).round() as usize;
         let (det_width, det_height) =
             det_input_size(scaled_width, scaled_height, DET_LIMIT_SIDE).unwrap();
         assert!((det_width as u64) * (det_height as u64) <= MAX_DET_PIXELS);
-        assert_eq!(fit_scale(1200, 1000, 1.0).unwrap(), 1.0);
+        assert_eq!(fit_scale(1200, 1000, 1.0, MAX_DET_PIXELS).unwrap(), 1.0);
+        // The low tier's 2.5 MP cap still admits a 1200x1000 screenshot at 1x.
+        assert_eq!(fit_scale(1200, 1000, 1.0, 2_621_440).unwrap(), 1.0);
     }
 
     #[test]
@@ -279,9 +314,9 @@ mod tests {
         // A very tall thin image grows the short side to the detection limit,
         // producing an input far above the budget even without upscaling.
         assert!(matches!(
-            fit_scale(32, 2016, 1.0),
+            fit_scale(32, 2016, 1.0, MAX_DET_PIXELS),
             Err(PipelineError::Limit(_))
         ));
-        assert_eq!(fit_scale(2000, 2000, 1.0).unwrap(), 1.0);
+        assert_eq!(fit_scale(2000, 2000, 1.0, MAX_DET_PIXELS).unwrap(), 1.0);
     }
 }

@@ -5,6 +5,7 @@
 //! ONNX Runtime call cannot take the chat engine down with it.
 
 mod det;
+mod ep;
 mod geometry;
 mod image_input;
 mod model;
@@ -24,12 +25,18 @@ struct Options {
     model_dir: PathBuf,
     ort_dll: Option<PathBuf>,
     intra_threads: usize,
+    backend: ep::BackendPreference,
+    rec_batch: usize,
+    max_det_pixels: u64,
 }
 
 fn parse_args() -> Result<Option<Options>> {
     let mut model_dir = None;
     let mut ort_dll = None;
     let mut intra_threads = 2usize;
+    let mut backend = ep::BackendPreference::Auto;
+    let mut rec_batch = 2usize;
+    let mut max_det_pixels = deepseek_code_ocr_protocol::MAX_DET_PIXELS;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -38,6 +45,22 @@ fn parse_args() -> Result<Option<Options>> {
             "--threads" => {
                 let value = args.next().context("--threads needs a value")?;
                 intra_threads = value.parse().context("--threads must be a number")?;
+            }
+            "--backend" => {
+                let value = args.next().context("--backend needs a value")?;
+                backend = ep::BackendPreference::parse(&value)?;
+            }
+            "--rec-batch" => {
+                let value = args.next().context("--rec-batch needs a value")?;
+                rec_batch = value.parse().context("--rec-batch must be a number")?;
+            }
+            "--max-det-pixels" => {
+                let value = args
+                    .next()
+                    .context("--max-det-pixels needs a value")?;
+                max_det_pixels = value
+                    .parse()
+                    .context("--max-det-pixels must be a number")?;
             }
             "--version" => {
                 println!(
@@ -49,7 +72,8 @@ fn parse_args() -> Result<Option<Options>> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: dc-ocr-worker --model-dir <dir> [--ort-dll <path>] [--threads <n>]"
+                    "usage: dc-ocr-worker --model-dir <dir> [--ort-dll <path>] [--threads <n>] \
+[--backend auto|cpu|cuda|directml|openvino|npu] [--rec-batch <n>] [--max-det-pixels <n>]"
                 );
                 return Ok(None);
             }
@@ -57,11 +81,30 @@ fn parse_args() -> Result<Option<Options>> {
         }
     }
     let model_dir = model_dir.context("--model-dir is required")?;
+    let (intra_threads, rec_batch, max_det_pixels) =
+        clamp_limits(intra_threads, rec_batch, max_det_pixels);
     Ok(Some(Options {
         model_dir,
         ort_dll,
-        intra_threads: intra_threads.clamp(1, 8),
+        intra_threads,
+        backend,
+        rec_batch,
+        max_det_pixels,
     }))
+}
+
+/// Keeps host-supplied limits inside the range the pipeline can honor, so an
+/// out-of-range value from an old or misconfigured host cannot allocate an
+/// unbounded tensor.
+fn clamp_limits(threads: usize, rec_batch: usize, max_det_pixels: u64) -> (usize, usize, u64) {
+    (
+        threads.clamp(1, 8),
+        rec_batch.clamp(1, 6),
+        max_det_pixels.clamp(
+            1_048_576,
+            deepseek_code_ocr_protocol::MAX_DET_PIXELS,
+        ),
+    )
 }
 
 fn init_ort(options: &Options) -> Result<()> {
@@ -130,8 +173,27 @@ fn run() -> Result<()> {
         return Ok(());
     };
     init_ort(&options)?;
-    let mut pipeline = model::Pipeline::load(&options.model_dir, options.intra_threads)
-        .context("failed to load OCR models")?;
+    // Provider libraries live beside ONNX Runtime; otherwise look beside the
+    // worker, which is where a packaged install puts both.
+    let runtime_dir = options
+        .ort_dll
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| path.parent().map(PathBuf::from))
+        });
+    let mut pipeline = model::Pipeline::load(
+        &options.model_dir,
+        options.intra_threads,
+        options.backend,
+        options.rec_batch,
+        options.max_det_pixels,
+        runtime_dir.as_deref(),
+    )
+    .context("failed to load OCR models")?;
 
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -285,6 +347,7 @@ fn handle(
         // requested when the detection budget limited it.
         scale: applied_scale.map(|_| result.scale as f32),
         elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        backend: Some(pipeline.backend().to_owned()),
     })
 }
 
@@ -353,6 +416,22 @@ mod tests {
             quad: [[0.0, 0.0]; 4],
             det_score: None,
         }
+    }
+
+    #[test]
+    fn worker_limits_are_clamped_to_the_pipeline_range() {
+        assert_eq!(clamp_limits(0, 0, 0), (1, 1, 1_048_576));
+        assert_eq!(
+            clamp_limits(99, 99, u64::MAX),
+            (
+                8,
+                6,
+                deepseek_code_ocr_protocol::MAX_DET_PIXELS
+            )
+        );
+        // In-range values pass through unchanged, including the low tier's cap.
+        assert_eq!(clamp_limits(2, 1, 2_621_440), (2, 1, 2_621_440));
+        assert_eq!(clamp_limits(4, 4, 4_194_304), (4, 4, 4_194_304));
     }
 
     #[test]

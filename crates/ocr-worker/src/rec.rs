@@ -8,9 +8,6 @@ use ort::value::Tensor;
 
 const REC_HEIGHT: usize = 48;
 const MIN_REC_WIDTH: f64 = 320.0;
-/// Deliberately smaller than the reference default (6) so one desktop CPU
-/// request stays bounded.
-const REC_BATCH_SIZE: usize = 2;
 /// Safety bound only. Recognition must preserve each line's aspect ratio; the
 /// working image is at most 2016 pixels wide and the thinnest detected line is
 /// 5 pixels, so a proportional row cannot exceed `48 * 2016 / 5 ≈ 19,354` and
@@ -23,15 +20,12 @@ const BLANK_ID: usize = 0;
 pub struct Recognizer {
     session: Session,
     dictionary: Vec<String>,
+    /// Lines per inference batch, from the adaptive budget.
+    batch_size: usize,
 }
 
 impl Recognizer {
-    pub fn load(bytes: &[u8], intra_threads: usize) -> Result<Self> {
-        let session = Session::builder()?
-            .with_parallel_execution(false)?
-            .with_intra_threads(intra_threads)?
-            .commit_from_memory(bytes)
-            .context("failed to create recognition session")?;
+    pub fn from_session(session: Session, batch_size: usize) -> Result<Self> {
         let character = session
             .metadata()?
             .custom("character")?
@@ -51,6 +45,7 @@ impl Recognizer {
         Ok(Self {
             session,
             dictionary,
+            batch_size: batch_size.max(1),
         })
     }
 
@@ -65,6 +60,7 @@ impl Recognizer {
         let Self {
             session,
             dictionary,
+            batch_size,
         } = self;
         let mut order: Vec<usize> = (0..crops.len()).collect();
         order.sort_by(|a, b| {
@@ -74,7 +70,7 @@ impl Recognizer {
         });
         let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); crops.len()];
         let mut dropped = 0usize;
-        for chunk in order.chunks(REC_BATCH_SIZE) {
+        for chunk in order.chunks(*batch_size) {
             let batch_width = batch_width(chunk.iter().map(|index| &crops[*index]));
             let mut batch = Vec::with_capacity(chunk.len() * 3 * REC_HEIGHT * batch_width);
             for index in chunk {

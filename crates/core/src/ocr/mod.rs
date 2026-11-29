@@ -5,6 +5,7 @@
 //! OCR text is only substituted into the request copy; saved messages and tool
 //! outputs keep their original image bytes.
 
+pub mod hardware;
 pub mod policy;
 
 use anyhow::Result;
@@ -20,8 +21,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
-const DEFAULT_TIMEOUT_MS: u64 = 8_000;
-const DEFAULT_THREADS: usize = 2;
 const MAX_CACHE_ENTRIES: usize = 32;
 const STDERR_TAIL_BYTES: usize = 4 * 1024;
 
@@ -37,6 +36,8 @@ pub struct OcrText {
     pub region: Option<Region>,
     /// Upscale actually applied, when one was requested.
     pub scale: Option<f32>,
+    /// Execution provider that produced this result (`"cpu"`, `"directml"`, ...).
+    pub backend: Option<String>,
 }
 
 /// Per-request recognition options. The defaults are the full-image behavior
@@ -86,6 +87,40 @@ pub struct OcrConfig {
     /// the model can re-read a region with the `OcrImage` tool. `None` skips
     /// saving and therefore omits the path from the transcript.
     pub source_cache: Option<PathBuf>,
+    /// Execution provider preference forwarded to the worker.
+    pub backend: hardware::BackendPreference,
+    /// Recognition batch size from the adaptive budget.
+    pub rec_batch: usize,
+    /// Aligned detection-input pixel cap from the adaptive budget.
+    pub max_det_pixels: u64,
+    /// Kill an idle worker after this long. `Duration::ZERO` disables it.
+    pub idle_timeout: Duration,
+    /// Tier the budget was derived from; reported for diagnostics.
+    pub tier: hardware::HardwareTier,
+}
+
+impl Default for OcrConfig {
+    /// Convenience for tests and for callers that override every path:
+    /// standard-tier limits without touching the host hardware.
+    fn default() -> Self {
+        let budget = hardware::budget_for_tier(
+            &hardware::HardwareProbe::new(8, 16384, 8192),
+            hardware::HardwareTier::Standard,
+        );
+        Self {
+            worker: PathBuf::new(),
+            model_dir: PathBuf::new(),
+            ort_dll: None,
+            timeout: budget.request_timeout,
+            threads: budget.threads,
+            source_cache: None,
+            backend: hardware::BackendPreference::Auto,
+            rec_batch: budget.rec_batch_size,
+            max_det_pixels: budget.det_max_pixels,
+            idle_timeout: budget.idle_timeout,
+            tier: budget.tier,
+        }
+    }
 }
 
 impl OcrConfig {
@@ -115,17 +150,6 @@ impl OcrConfig {
         let ort_dll = std::env::var_os("DC_OCR_ORT_DLL")
             .map(PathBuf::from)
             .or(package_dll);
-        let timeout = std::env::var("DC_OCR_TIMEOUT_MS")
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-            .filter(|value| *value >= 500)
-            .map(Duration::from_millis)
-            .unwrap_or(Duration::from_millis(DEFAULT_TIMEOUT_MS));
-        let threads = std::env::var("DC_OCR_THREADS")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .map(|value| value.clamp(1, 4))
-            .unwrap_or(DEFAULT_THREADS);
         if !worker.is_file() {
             return Err(OcrError::new(
                 ErrorCode::Unavailable,
@@ -136,7 +160,10 @@ impl OcrConfig {
             if !model_dir.join(model).is_file() {
                 return Err(OcrError::new(
                     ErrorCode::Unavailable,
-                    format!("OCR model {model} is missing from {}", model_dir.display()),
+                    format!(
+                        "OCR model {model} is missing from {}",
+                        model_dir.display()
+                    ),
                 ));
             }
         }
@@ -147,13 +174,71 @@ impl OcrConfig {
                     .ok()
                     .map(|dir| source_cache_in(&dir))
             });
+        // Provider libraries sit beside the ORT DLL, otherwise beside the
+        // worker. The host only uses this to pick a tier; the worker performs
+        // the real EP negotiation and fallback.
+        let runtime_dir = ort_dll
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .or_else(|| worker.parent().map(Path::to_path_buf));
+        let probe = hardware::probe_with_runtime_dir(runtime_dir.as_deref());
+        let mut budget = hardware::classify_hardware(&probe);
+        if let Some(tier) = std::env::var("DC_OCR_TIER")
+            .ok()
+            .and_then(|value| hardware::HardwareTier::parse(&value))
+        {
+            budget = hardware::budget_for_tier(&probe, tier);
+        }
+        if let Some(threads) = std::env::var("DC_OCR_THREADS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+        {
+            budget.threads = threads.clamp(1, 8);
+        }
+        if let Some(millis) = std::env::var("DC_OCR_TIMEOUT_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .filter(|value| *value >= 500)
+        {
+            budget.request_timeout = Duration::from_millis(millis);
+        }
+        if let Some(millis) = std::env::var("DC_OCR_IDLE_TIMEOUT_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            budget.idle_timeout = Duration::from_millis(millis);
+        }
+        let backend = match std::env::var("DC_OCR_BACKEND") {
+            Ok(value) => hardware::BackendPreference::parse(&value).unwrap_or_else(|| {
+                tracing::warn!(
+                    module = "Ocr",
+                    "ignoring DC_OCR_BACKEND={value}: expected auto|cpu|cuda|directml|openvino|npu"
+                );
+                hardware::BackendPreference::Auto
+            }),
+            Err(_) => hardware::BackendPreference::Auto,
+        };
+        tracing::info!(
+            module = "Ocr",
+            tier = budget.tier.as_str(),
+            threads = budget.threads,
+            rec_batch = budget.rec_batch_size,
+            backend = backend.as_str(),
+            "adaptive OCR budget"
+        );
         Ok(Self {
             worker,
             model_dir,
             ort_dll,
-            timeout,
-            threads,
+            timeout: budget.request_timeout,
+            threads: budget.threads,
             source_cache,
+            backend,
+            rec_batch: budget.rec_batch_size,
+            max_det_pixels: budget.det_max_pixels,
+            idle_timeout: budget.idle_timeout,
+            tier: budget.tier,
         })
     }
 }
@@ -181,6 +266,12 @@ impl Worker {
             .arg(&config.model_dir)
             .arg("--threads")
             .arg(config.threads.to_string())
+            .arg("--backend")
+            .arg(config.backend.as_str())
+            .arg("--rec-batch")
+            .arg(config.rec_batch.to_string())
+            .arg("--max-det-pixels")
+            .arg(config.max_det_pixels.to_string())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -309,6 +400,7 @@ impl Worker {
             lines: response.lines,
             region: response.region,
             scale: response.scale,
+            backend: response.backend,
         })
     }
 }
@@ -331,7 +423,10 @@ fn trim_stderr_tail(tail: &mut String, max_bytes: usize) {
 
 pub struct OcrService {
     config: OcrConfig,
-    worker: Mutex<Option<Worker>>,
+    worker: Arc<Mutex<Option<Worker>>>,
+    /// Bumped on every request and on every idle timer; a timer only reclaims
+    /// the worker when its generation is still current.
+    worker_generation: Arc<std::sync::atomic::AtomicU64>,
     cache: Mutex<HashMap<String, CacheSlot>>,
     next_request: std::sync::atomic::AtomicU64,
 }
@@ -340,7 +435,8 @@ impl OcrService {
     pub fn new(config: OcrConfig) -> Arc<Self> {
         Arc::new(Self {
             config,
-            worker: Mutex::new(None),
+            worker: Arc::new(Mutex::new(None)),
+            worker_generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             cache: Mutex::new(HashMap::new()),
             next_request: std::sync::atomic::AtomicU64::new(1),
         })
@@ -402,11 +498,19 @@ impl OcrService {
     /// process. Mostly useful for tests and for shutting down a host that
     /// otherwise keeps the lazily started worker until exit.
     pub async fn shutdown(&self) {
+        // Invalidate a pending idle timer before taking the slot.
+        self.bump_worker_generation();
         let mut slot = self.worker.lock().await;
         if let Some(mut worker) = slot.take() {
             let _ = worker.child.start_kill();
             let _ = worker.child.wait().await;
         }
+    }
+
+    /// Whether a worker process is currently held for reuse. A sleeping idle
+    /// timer is not counted, so this is false after an idle reclamation.
+    pub async fn is_worker_running(&self) -> bool {
+        self.worker.lock().await.is_some()
     }
 
     /// Whether `path` is one of this service's saved originals. `OcrImage`
@@ -428,6 +532,9 @@ impl OcrService {
         image: &[u8],
         options: OcrOptions,
     ) -> Result<OcrText, OcrError> {
+        // Invalidate a pending idle timer before the worker is touched, so a
+        // request that arrives just as the timer fires keeps its process.
+        self.bump_worker_generation();
         let request_id = self
             .next_request
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -441,6 +548,8 @@ impl OcrService {
         match result {
             Ok(Ok(text)) => {
                 *worker_slot = Some(worker);
+                drop(worker_slot);
+                self.schedule_idle_reclaim();
                 Ok(text)
             }
             Ok(Err(error)) => {
@@ -449,15 +558,19 @@ impl OcrService {
                 // reloading the ONNX models for every blank image.
                 if worker_is_reusable(error.code) {
                     *worker_slot = Some(worker);
+                    drop(worker_slot);
+                    self.schedule_idle_reclaim();
                 } else {
                     // The worker may still hold an unread response after a
                     // protocol error; discard it with the process.
+                    drop(worker_slot);
                     let _ = worker.child.start_kill();
                     let _ = worker.child.wait().await;
                 }
                 Err(error)
             }
             Err(_) => {
+                drop(worker_slot);
                 let _ = worker.child.start_kill();
                 let _ = worker.child.wait().await;
                 Err(OcrError::new(
@@ -466,6 +579,40 @@ impl OcrService {
                 ))
             }
         }
+    }
+
+    fn bump_worker_generation(&self) -> u64 {
+        self.worker_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    /// Arms a timer that releases the idle worker. A later request bumps the
+    /// generation, which makes every earlier timer a no-op; the generation is
+    /// re-checked under the worker lock so a request that starts while the
+    /// timer sleeps cannot lose its process.
+    fn schedule_idle_reclaim(&self) {
+        let timeout = self.config.idle_timeout;
+        if timeout.is_zero() {
+            return;
+        }
+        let generation = self.bump_worker_generation();
+        let worker = Arc::clone(&self.worker);
+        let generation_counter = Arc::clone(&self.worker_generation);
+        tokio::spawn(async move {
+            tokio::time::sleep(timeout).await;
+            if generation_counter.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return;
+            }
+            let mut slot = worker.lock().await;
+            if generation_counter.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return;
+            }
+            if let Some(mut worker) = slot.take() {
+                let _ = worker.child.start_kill();
+                let _ = worker.child.wait().await;
+            }
+        });
     }
 }
 

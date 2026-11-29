@@ -131,7 +131,7 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 
 | 项目 | 起测值与超限行为 |
 |---|---|
-| CPU / 并发 | 每个宿主至多一个惰性 worker、一个运行作业、一个有界等待队列（建议 4）。顺序图执行，ORT 算子内 2 线程起测，分别试 1/2/4；不用逻辑核总数开满线程。CLI 与桌面同时开要单独测，两进程不会自动共享此限额。空闲 120 秒退出并释放模型。 |
+| CPU / 并发 | 每个宿主至多一个惰性 worker、一个运行作业、一个有界等待队列（建议 4）。顺序图执行，线程数由硬件档位决定（见 §8.6：1～4），分别试 1/2/4；不用逻辑核总数开满线程。CLI 与桌面同时开要单独测，两进程不会自动共享此限额。空闲 60～120 秒退出并释放模型。 |
 | 图片 / det | 沿用单图 5 MiB；解码前限 16 MP，det 对齐后的面积再限 4 MP（外层 32 对齐后可到 2016×2016），均先做安全乘法。`scale>1` 时先在分配任何张量前用同一 4 MP 上限校验：放不下的缩小倍数取最大可用值并回带实际 `scale`，连原图都放不下才明确拒绝。过大明确降采样/拒绝，让用户裁剪；测试小号字体是否因降采样丢符号。 |
 | rec / 输出 | 每批先用 1～2 行（上游默认 6）；每条按 `48 * 宽/高` 保留长宽比，批次宽度取最宽行，最小 320，安全上限 20480，禁止用固定宽度压缩宽行。放大只用于用户显式请求（`scale` 1～4），检测输入始终不超过 4 MP，因此实际放大倍数可能小于请求值。每页最多 200 行，输出建议每图 32 KiB、每请求 64 KiB UTF-8；按完整行裁剪并返回 `truncated`。例：仅 `B=1,W=320` 的 `[1,40,18710]` 输出就约 2.85 MiB，不能只看权重估内存。 |
 | PDF / 时间 | OCR 分支建议文件上限 32 MiB（附件仍是 5 MiB）、每次最多识别 5 个扫描页、渲染后每页最多 3 MP。图任务 8 秒、PDF 作业 30 秒作为首轮超时，另设取消宽限；给出跳过的页及下一次应指定的范围。 |
@@ -219,3 +219,12 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 - 路径规则：工作区与普通 `Read` 允许的目录按原规则校验；OCR 缓存目录中的路径即使在工作区外也接受，因为文字块已明确告知该路径。不接受其他越界路径。
 - `region` 在图片解码后裁剪，坐标以原图像素为准：起点必须落在图内，右/下越界会被夹取，起点越界或宽高为 0 直接报 `unsupported_input`（不会静默裁出 1 像素边缘条）。`scale` 在参考缩放/补边之后应用，因此不会被 2000 长边收缩抵消；检测输入始终限制在 4 MP，请求倍数放不下时会降到最大可用值并回带实际 `scale`（`1200x1000 @ scale=2` 会以约 1.87 倍执行，而不是先分配张量再失败）。响应中的 `width`/`height` 是原图尺寸，`region` 是实际裁剪框；`Line.quad` 始终是原图像素坐标，可直接用于下一次 `OcrImage` 区域裁剪。
 - `OcrImage` 只读，不写文件；单次识别仍走同一个 worker 与缓存。
+
+### 8.6 硬件自适应、EP 协商与空闲回收（2026-11-29）
+
+- `crates/core/src/ocr/hardware.rs` 用纯进程内探测得到资源画像：逻辑核数用 `std::thread::available_parallelism()`；Windows 用 `GlobalMemoryStatusEx` 读总/可用内存，GPU 与 NPU 从注册表读取（显示器类 `{4d36e968-…}` 的 `DriverDesc`/`ProviderName`/`HardwareInformation.qwMemorySize`，计算加速器类 `{f01a9d53-…}` 或 PCI 枚举中的 `Intel(R) AI Boost`/`AMD IPU`/`Qualcomm Hexagon`），Linux 读 `/proc/meminfo` 与 `/sys/class/drm`、`/sys/class/accel`，macOS 用 `sysctlbyname`。任何一步失败都返回空结果，不启动 PowerShell/WMI/nvidia-smi，也不阻断启动。
+- 三档预算（纯函数 `classify_hardware`）：`Low`（≤4 核、≤8 GB 或可用 <2 GB，且无加速器）线程 1～2、`rec_batch=1`、det 2.5 MP、空闲 60 s、单图 15 s；`Standard` 线程 `(cores/2).clamp(2,4)`、`rec_batch=2`、det 4 MP、空闲 120 s、单图 8 s；`Accelerated`（检测到可用 EP，或 ≥16 核且 ≥24 GB）线程 2～4、`rec_batch=4`、det 4 MP、空闲 120 s、单图 8 s。`pdf_dpi`/`pdf_batch_pages` 已预留（120/3、150/5、150/8）。
+- 环境变量覆盖：`DC_OCR_TIER`（low/standard/accelerated）、`DC_OCR_THREADS`、`DC_OCR_TIMEOUT_MS`（≥500）、`DC_OCR_IDLE_TIMEOUT_MS`（0 关闭回收）、`DC_OCR_BACKEND`（auto/cpu/cuda/directml/openvino/npu）。未知 backend 在宿主侧忽略并记日志，在 worker 侧拒绝启动。
+- worker 端新增 `crates/ocr-worker/src/ep.rs`：`auto` 顺序为 cuda → directml → openvino-npu → openvino-gpu → qnn → cpu，只有对应运行时 DLL 存在时才进入候选；加速 EP 在注册或建 session 时任一步失败（缺符号、驱动不支持动态形状、显存不足）都会写一行 stderr 诊断并继续下一个候选，CPU 永远在列表末尾。DirectML 额外关闭 memory pattern；`with_parallel_execution(false)` 保持关闭。实际生效的 provider 由 `Pipeline` 记录并通过 `Response.backend` 返回。
+- worker 命令行新增 `--backend`、`--rec-batch`（clamp 1～6）、`--max-det-pixels`（clamp 1～4 MP），`rec` 分批与 `model` 的 det 预算都改为按传入值执行，不再写死。
+- 宿主按 `idle_timeout` 回收空闲 worker：每次请求与每次放回都递增代数，延时任务只有在代数未变且仍持有 worker 时才 kill + wait；新请求会立即让旧定时器失效，下一次识别惰性重建。`is_worker_running()` 供测试和诊断检查当前是否持有进程。

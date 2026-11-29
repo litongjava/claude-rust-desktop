@@ -23,6 +23,7 @@ fn test_config() -> Option<OcrConfig> {
         timeout: Duration::from_secs(60),
         threads: 2,
         source_cache: None,
+        ..OcrConfig::default()
     })
 }
 
@@ -61,6 +62,7 @@ async fn missing_worker_reports_unavailable() {
         timeout: Duration::from_secs(2),
         threads: 1,
         source_cache: None,
+        ..OcrConfig::default()
     });
     let error = service.recognize(b"png-bytes").await.unwrap_err();
     assert_eq!(
@@ -79,6 +81,7 @@ async fn empty_image_is_rejected_before_starting_a_worker() {
         timeout: Duration::from_secs(2),
         threads: 1,
         source_cache: None,
+        ..OcrConfig::default()
     });
     let error = service.recognize(b"").await.unwrap_err();
     assert_eq!(
@@ -97,6 +100,7 @@ async fn oversized_image_is_rejected() {
         timeout: Duration::from_secs(2),
         threads: 1,
         source_cache: None,
+        ..OcrConfig::default()
     });
     let bytes = vec![0u8; deepseek_code_ocr_protocol::MAX_IMAGE_BYTES + 1];
     let error = service.recognize(&bytes).await.unwrap_err();
@@ -120,6 +124,41 @@ async fn packaged_worker_recognizes_a_screenshot_and_caches_the_result() {
     assert!(first.text.contains("did you mean"), "{}", first.text);
     let second = service.recognize(&image).await.expect("cached OCR run");
     assert_eq!(first.text, second.text);
+}
+
+/// An idle worker is released after the budget's timeout, and the next
+/// request starts a fresh process instead of failing.
+#[tokio::test]
+async fn an_idle_worker_is_reclaimed_and_recreated() {
+    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
+        return;
+    };
+    let service = OcrService::new(OcrConfig {
+        idle_timeout: Duration::from_millis(150),
+        ..config
+    });
+    assert!(service.recognize(&image).await.is_ok());
+    assert!(service.is_worker_running().await, "a worker should be held");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(
+        !service.is_worker_running().await,
+        "the idle worker should have been released"
+    );
+    // A different cache key forces a real request, which must lazily rebuild
+    // the worker after the reclamation.
+    let rebuilt = service
+        .recognize_with(
+            &image,
+            OcrOptions {
+                scale: Some(2.0),
+                ..OcrOptions::default()
+            },
+        )
+        .await
+        .expect("a new worker after idle reclamation");
+    assert!(!rebuilt.text.is_empty());
+    service.shutdown().await;
 }
 
 #[tokio::test]
@@ -365,6 +404,7 @@ fn source_cache_writes_the_original_once() {
         timeout: Duration::from_secs(2),
         threads: 1,
         source_cache: Some(cache.path().to_path_buf()),
+        ..OcrConfig::default()
     });
     let bytes = b"\x89PNG\r\n\x1a\nabc";
     let path = service.cache_source(bytes).unwrap();
