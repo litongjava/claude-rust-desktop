@@ -48,3 +48,45 @@ pub fn routes() -> Router<AppState> {
         .route("/health", get(health))
         .route("/metrics", get(metrics))
 }
+
+#[cfg(test)]
+mod metrics_endpoint_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::Extension;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn router() -> Router {
+        Router::new().route("/metrics", get(metrics))
+    }
+
+    async fn status_with(router: Router) -> (StatusCode, String) {
+        let response = router
+            .oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap())
+            .await
+            .expect("router response");
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, String::from_utf8(body.to_vec()).expect("utf8 body"))
+    }
+
+    #[tokio::test]
+    async fn metrics_without_the_switch_answers_not_found() {
+        assert_eq!(status_with(router()).await.0, StatusCode::NOT_FOUND);
+        let disabled = router().layer(Extension(crate::bridge::MetricsEndpoint { enabled: false }));
+        assert_eq!(status_with(disabled).await.0, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn enabling_the_switch_serves_prometheus_text() {
+        let enabled = router().layer(Extension(crate::bridge::MetricsEndpoint { enabled: true }));
+        let (status, body) = status_with(enabled).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("# HELP http_requests_total"), "{body}");
+        assert!(body.contains("# TYPE http_requests_total counter"), "{body}");
+        assert!(body.contains("http_request_duration_seconds_bucket{le=\"+Inf\"}"), "{body}");
+    }
+}
