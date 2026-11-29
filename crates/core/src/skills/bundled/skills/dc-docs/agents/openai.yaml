@@ -1,0 +1,4 @@
+interface:
+  display_name: "DeepSeek Code（dc-docs）"
+  short_description: "使用本机 DeepSeek Code CLI 执行任务、续接会话和排查配置"
+  default_prompt: "使用 $dc-docs 技能，通过本机 dcl 完成我指定的任务。"

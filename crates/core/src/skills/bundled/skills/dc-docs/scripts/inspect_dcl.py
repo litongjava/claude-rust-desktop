@@ -354,7 +354,8 @@ def cmd_session(args):
         start = max(0, len(bash_rows) - n)
         for idx, (cmd, dur_ms, is_err, is_bg, has_cwd) in enumerate(bash_rows[start:], start=start):
             flags = ("BG " if is_bg else "FG ") + ("ERR" if is_err else "OK ")
-            print(f"  [{idx:3d}] {dur_ms/1000:5.1f}s {flags} | {cmd.replace(chr(10), ' \\n ')[:140]}")
+            preview = cmd.replace("\n", " \\n ")[:140]
+            print(f"  [{idx:3d}] {dur_ms/1000:5.1f}s {flags} | {preview}")
 
     return 0
 
@@ -547,7 +548,8 @@ def cmd_stream(args):
         print(f"\n--- All Bash Commands ({len(bash_rows)}) ---")
         for idx, (cmd, _, is_err, is_bg, _) in enumerate(bash_rows):
             flags = ("BG " if is_bg else "FG ") + ("ERR" if is_err else "OK ")
-            print(f"  [{idx:2d}] {flags} | {cmd.replace(chr(10), ' \\n ')[:140]}")
+            preview = cmd.replace("\n", " \\n ")[:140]
+            print(f"  [{idx:2d}] {flags} | {preview}")
 
     return 0
 
