@@ -10,6 +10,10 @@
 // Expected layout under <dir> (any extra nesting is fine):
 //   PP-OCRv6_det_small.onnx, PP-OCRv6_rec_small.onnx,
 //   onnxruntime.dll, onnxruntime_providers_shared.dll
+// Optional extras are copied when present and never required:
+//   PP-LCNet_x1_0_doc_ori.onnx, PP-LCNet_x0_25_textline_ori.onnx,
+//   ch_ppocr_mobile_v2.0_cls.onnx (models/)
+//   DirectML.dll, onnxruntime_providers_{cuda,directml,openvino,qnn}.dll (runtime/)
 // The result is `ocr-package/{models,runtime}` next to this repository root.
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
@@ -34,11 +38,29 @@ const required = new Map([
   ['onnxruntime_providers_shared.dll', { bytes: 22_064, sha256: 'ba00ea1ef846c9b909c7854bc56c51051a20f9773b3e1153dda118d4b85d0b93' }],
 ]);
 
+// Optional models and provider runtimes. They are copied as-is when the source
+// directory contains them, so a CPU-only package stays byte-identical.
+const optional = new Map([
+  ['PP-LCNet_x1_0_doc_ori.onnx', 'models'],
+  ['PP-LCNet_x0_25_textline_ori.onnx', 'models'],
+  ['ch_ppocr_mobile_v2.0_cls.onnx', 'models'],
+  ['DirectML.dll', 'runtime'],
+  ['onnxruntime_providers_cuda.dll', 'runtime'],
+  ['onnxruntime_providers_directml.dll', 'runtime'],
+  ['onnxruntime_providers_openvino.dll', 'runtime'],
+  ['onnxruntime_providers_qnn.dll', 'runtime'],
+]);
+
 function walk(directory, found) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) walk(path, found);
-    else if (required.has(entry.name) && !found.has(entry.name)) found.set(entry.name, path);
+    else if (
+      (required.has(entry.name) || optional.has(entry.name)) &&
+      !found.has(entry.name)
+    ) {
+      found.set(entry.name, path);
+    }
   }
 }
 
@@ -61,5 +83,16 @@ for (const [name, expected] of required) {
   mkdirSync(join(output, directory), { recursive: true });
   copyFileSync(source, join(output, directory, name));
   console.log(`${directory}/${name}  ${bytes} bytes  sha256 ${digest}`);
+}
+
+for (const [name, directory] of optional) {
+  const source = found.get(name);
+  if (!source) continue;
+  mkdirSync(join(output, directory), { recursive: true });
+  const bytes = statSync(source).size;
+  const data = await import('node:fs').then(fs => fs.readFileSync(source));
+  const digest = createHash('sha256').update(data).digest('hex');
+  copyFileSync(source, join(output, directory, name));
+  console.log(`${directory}/${name}  ${bytes} bytes  sha256 ${digest}  (optional)`);
 }
 console.log(`OCR package ready: ${output}`);

@@ -53,6 +53,7 @@ impl Recognizer {
         &mut self,
         crops: &[BgrImage],
         min_confidence: f32,
+        on_batch: &mut dyn FnMut(usize, usize),
     ) -> Result<(Vec<(String, f32)>, usize)> {
         if crops.is_empty() {
             return Ok((Vec::new(), 0));
@@ -70,6 +71,8 @@ impl Recognizer {
         });
         let mut results: Vec<(String, f32)> = vec![(String::new(), 0.0); crops.len()];
         let mut dropped = 0usize;
+        let total = crops.len();
+        let mut done = 0usize;
         for chunk in order.chunks(*batch_size) {
             let batch_width = batch_width(chunk.iter().map(|index| &crops[*index]));
             let mut batch = Vec::with_capacity(chunk.len() * 3 * REC_HEIGHT * batch_width);
@@ -113,6 +116,8 @@ impl Recognizer {
                     results[*index] = (text, score);
                 }
             }
+            done += chunk.len();
+            on_batch(done, total);
         }
         Ok((results, dropped))
     }

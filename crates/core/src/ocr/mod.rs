@@ -10,7 +10,7 @@ pub mod policy;
 
 use anyhow::Result;
 use deepseek_code_ocr_protocol::{
-    ErrorCode, Line, Region, Response, MAX_IMAGE_BYTES, PROTOCOL_VERSION,
+    ErrorCode, Line, Region, Response, WorkerProgress, MAX_IMAGE_BYTES, PROTOCOL_VERSION,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -38,6 +38,10 @@ pub struct OcrText {
     pub scale: Option<f32>,
     /// Execution provider that produced this result (`"cpu"`, `"directml"`, ...).
     pub backend: Option<String>,
+    /// Clockwise rotation the worker applied before detection.
+    pub applied_rotation: Option<u16>,
+    /// Stages the worker executed, in order.
+    pub pipeline_stages: Vec<String>,
 }
 
 /// Per-request recognition options. The defaults are the full-image behavior
@@ -47,6 +51,14 @@ pub struct OcrOptions {
     pub region: Option<Region>,
     pub scale: Option<f32>,
     pub min_confidence: Option<f32>,
+    /// Whole-page orientation correction; requires the optional model.
+    pub use_doc_ori: Option<bool>,
+    /// Text-line orientation correction; requires the optional model.
+    pub use_cls: Option<bool>,
+    /// Reserved for the optional unwarp model.
+    pub use_unwarp: Option<bool>,
+    /// Explicit clockwise rotation in degrees (0, 90, 180 or 270).
+    pub rotate: Option<u16>,
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +336,7 @@ impl Worker {
         image: &[u8],
         image_sha256: &str,
         options: OcrOptions,
+        mut on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, OcrError> {
         let header = serde_json::json!({
             "id": request_id,
@@ -333,6 +346,10 @@ impl Worker {
             "min_confidence": options.min_confidence,
             "region": options.region,
             "scale": options.scale,
+            "use_doc_ori": options.use_doc_ori,
+            "use_cls": options.use_cls,
+            "use_unwarp": options.use_unwarp,
+            "rotate": options.rotate,
         });
         let header = serde_json::to_vec(&header)
             .map_err(|error| OcrError::new(ErrorCode::Internal, error.to_string()))?;
@@ -353,52 +370,80 @@ impl Worker {
                 format!("OCR worker flush failed: {error}"),
             )
         })?;
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).await.map_err(|error| {
-            OcrError::new(
-                ErrorCode::WorkerCrashed,
-                format!("OCR worker read failed: {error}"),
-            )
-        })?;
-        if line.is_empty() {
-            let tail = self.stderr_tail.lock().await.clone();
-            return Err(OcrError::new(
-                ErrorCode::WorkerCrashed,
-                format!("OCR worker exited before replying: {}", tail.trim()),
-            ));
+        loop {
+            let mut line = String::new();
+            let read = self.stdout.read_line(&mut line).await.map_err(|error| {
+                OcrError::new(
+                    ErrorCode::WorkerCrashed,
+                    format!("OCR worker read failed: {error}"),
+                )
+            })?;
+            if read == 0 || line.trim().is_empty() {
+                let tail = self.stderr_tail.lock().await.clone();
+                return Err(OcrError::new(
+                    ErrorCode::WorkerCrashed,
+                    format!("OCR worker exited before replying: {}", tail.trim()),
+                ));
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                return Err(OcrError::new(
+                    ErrorCode::WorkerCrashed,
+                    "invalid OCR worker response",
+                ));
+            };
+            if value.get("type").and_then(|kind| kind.as_str()) == Some("progress") {
+                let progress: WorkerProgress = serde_json::from_value(value).map_err(|error| {
+                    OcrError::new(
+                        ErrorCode::WorkerCrashed,
+                        format!("invalid OCR progress frame: {error}"),
+                    )
+                })?;
+                if progress.id != request_id {
+                    return Err(OcrError::new(
+                        ErrorCode::WorkerCrashed,
+                        "OCR worker reported progress for a different request",
+                    ));
+                }
+                if let Some(callback) = on_progress.as_deref_mut() {
+                    callback(progress);
+                }
+                continue;
+            }
+            let response: Response = serde_json::from_value(value).map_err(|error| {
+                OcrError::new(
+                    ErrorCode::WorkerCrashed,
+                    format!("invalid OCR worker response: {error}"),
+                )
+            })?;
+            if response.id != request_id {
+                return Err(OcrError::new(
+                    ErrorCode::WorkerCrashed,
+                    "OCR worker replied to a different request",
+                ));
+            }
+            if !response.ok {
+                let error = response
+                    .error
+                    .unwrap_or(deepseek_code_ocr_protocol::ErrorBody {
+                        code: ErrorCode::Internal,
+                        message: "OCR worker failed without details".into(),
+                    });
+                return Err(OcrError::new(error.code, error.message));
+            }
+            return Ok(OcrText {
+                text: response.text.unwrap_or_default(),
+                truncated: response.truncated,
+                dropped_low_confidence: response.dropped_low_confidence,
+                width: response.width.unwrap_or(0),
+                height: response.height.unwrap_or(0),
+                lines: response.lines,
+                region: response.region,
+                scale: response.scale,
+                backend: response.backend,
+                applied_rotation: response.applied_rotation,
+                pipeline_stages: response.pipeline_stages,
+            });
         }
-        let response: Response = serde_json::from_str(&line).map_err(|error| {
-            OcrError::new(
-                ErrorCode::WorkerCrashed,
-                format!("invalid OCR worker response: {error}"),
-            )
-        })?;
-        if response.id != request_id {
-            return Err(OcrError::new(
-                ErrorCode::WorkerCrashed,
-                "OCR worker replied to a different request",
-            ));
-        }
-        if !response.ok {
-            let error = response
-                .error
-                .unwrap_or(deepseek_code_ocr_protocol::ErrorBody {
-                    code: ErrorCode::Internal,
-                    message: "OCR worker failed without details".into(),
-                });
-            return Err(OcrError::new(error.code, error.message));
-        }
-        Ok(OcrText {
-            text: response.text.unwrap_or_default(),
-            truncated: response.truncated,
-            dropped_low_confidence: response.dropped_low_confidence,
-            width: response.width.unwrap_or(0),
-            height: response.height.unwrap_or(0),
-            lines: response.lines,
-            region: response.region,
-            scale: response.scale,
-            backend: response.backend,
-        })
     }
 }
 
@@ -455,6 +500,28 @@ impl OcrService {
         image: &[u8],
         options: OcrOptions,
     ) -> Result<OcrText, OcrError> {
+        self.recognize_inner(image, options, None).await
+    }
+
+    /// Same as [`Self::recognize_with`], forwarding the worker's progress
+    /// frames to `on_progress`. A cached result emits one `cached` frame so a
+    /// caller always sees a terminal event.
+    pub async fn recognize_with_progress(
+        &self,
+        image: &[u8],
+        options: OcrOptions,
+        on_progress: &mut (dyn FnMut(WorkerProgress) + Send),
+    ) -> Result<OcrText, OcrError> {
+        self.recognize_inner(image, options, Some(on_progress))
+            .await
+    }
+
+    async fn recognize_inner(
+        &self,
+        image: &[u8],
+        options: OcrOptions,
+        on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
+    ) -> Result<OcrText, OcrError> {
         if image.is_empty() {
             return Err(OcrError::new(ErrorCode::UnsupportedInput, "empty image"));
         }
@@ -478,9 +545,12 @@ impl OcrService {
         };
         let mut slot_guard = slot.lock().await;
         if let Some(cached) = slot_guard.as_ref() {
+            if let Some(callback) = on_progress {
+                callback(WorkerProgress::new(0, "cached", 1, 1));
+            }
             return Ok((**cached).clone());
         }
-        let result = self.run(&digest, image, options).await?;
+        let result = self.run(&digest, image, options, on_progress).await?;
         let shared = Arc::new(result.clone());
         *slot_guard = Some(shared);
         Ok(result)
@@ -529,6 +599,7 @@ impl OcrService {
         digest: &str,
         image: &[u8],
         options: OcrOptions,
+        on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, OcrError> {
         let request_id = self
             .next_request
@@ -542,7 +613,7 @@ impl OcrService {
             Some(worker) => worker,
             None => Worker::spawn(&self.config).await?,
         };
-        let exchange = worker.exchange(request_id, image, digest, options);
+        let exchange = worker.exchange(request_id, image, digest, options, on_progress);
         let result = tokio::time::timeout(self.config.timeout, exchange).await;
         match result {
             Ok(Ok(text)) => {
@@ -621,17 +692,28 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn cache_key(digest: &str, options: &OcrOptions) -> String {
-    // `scale: Some(1.0)` is the automatic-OCR behavior and must share its
-    // cache entry with `scale: None`.
+    // The defaults must share one cache entry: no crop, no explicit upscale,
+    // no rotation and no optional stage all describe the automatic OCR path.
     let scale = options
         .scale
         .filter(|scale| (*scale - 1.0).abs() > f32::EPSILON);
-    if options.region.is_none() && scale.is_none() && options.min_confidence.is_none() {
+    let rotate = options.rotate.filter(|degrees| degrees % 360 != 0);
+    let doc_ori = options.use_doc_ori.filter(|enabled| *enabled);
+    let cls = options.use_cls.filter(|enabled| *enabled);
+    let unwarp = options.use_unwarp.filter(|enabled| *enabled);
+    if options.region.is_none()
+        && scale.is_none()
+        && options.min_confidence.is_none()
+        && rotate.is_none()
+        && doc_ori.is_none()
+        && cls.is_none()
+        && unwarp.is_none()
+    {
         return digest.to_owned();
     }
     format!(
-        "{digest}|{:?}|{:?}|{:?}",
-        options.region, scale, options.min_confidence
+        "{digest}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        options.region, scale, options.min_confidence, rotate, doc_ori, cls, unwarp
     )
 }
 
@@ -923,6 +1005,58 @@ mod tests {
                 "digest",
                 &OcrOptions {
                     scale: Some(2.0),
+                    ..full
+                }
+            ),
+            cache_key("digest", &full)
+        );
+    }
+
+    #[test]
+    fn pipeline_defaults_share_the_full_image_cache_entry() {
+        let full = OcrOptions::default();
+        let explicit_defaults = OcrOptions {
+            rotate: Some(0),
+            use_doc_ori: Some(false),
+            use_cls: Some(false),
+            use_unwarp: Some(false),
+            ..full
+        };
+        assert_eq!(
+            cache_key("digest", &explicit_defaults),
+            cache_key("digest", &full)
+        );
+        // Each non-default stage selects its own entry.
+        for option in [
+            OcrOptions {
+                rotate: Some(90),
+                ..full
+            },
+            OcrOptions {
+                use_doc_ori: Some(true),
+                ..full
+            },
+            OcrOptions {
+                use_cls: Some(true),
+                ..full
+            },
+            OcrOptions {
+                use_unwarp: Some(true),
+                ..full
+            },
+        ] {
+            assert_ne!(
+                cache_key("digest", &option),
+                cache_key("digest", &full),
+                "{option:?}"
+            );
+        }
+        // A full 360-degree turn is still upright.
+        assert_eq!(
+            cache_key(
+                "digest",
+                &OcrOptions {
+                    rotate: Some(360),
                     ..full
                 }
             ),

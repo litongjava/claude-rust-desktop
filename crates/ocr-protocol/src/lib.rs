@@ -48,6 +48,24 @@ pub struct Request {
     /// Optional upscale of the cropped image before recognition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f32>,
+    /// Whole-page 4-class orientation correction (0/90/180/270) before
+    /// detection. Requires the optional `PP-LCNet_x1_0_doc_ori.onnx` model; a
+    /// missing model is skipped, not an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_doc_ori: Option<bool>,
+    /// Per-line 2-class orientation correction (0/180) before recognition.
+    /// Requires the optional text-line classifier model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_cls: Option<bool>,
+    /// Reserved for the optional UVDoc unwarp stage. Skipped while no unwarp
+    /// model is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_unwarp: Option<bool>,
+    /// Explicit clockwise rotation (0, 90, 180 or 270 degrees) applied before
+    /// detection. Takes priority over `use_doc_ori`. Any other value is
+    /// rejected with `unsupported_input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<u16>,
 }
 
 /// An axis-aligned crop in source-image pixels.
@@ -100,6 +118,49 @@ pub struct Response {
     /// `openvino-npu`, `openvino-gpu` or `qnn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    /// Clockwise rotation actually applied before detection. `None` when the
+    /// image was processed upright.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_rotation: Option<u16>,
+    /// Stages executed for this request, in order: `rotate` and/or `doc_ori`,
+    /// then `det`, then optional `cls`, then `rec`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipeline_stages: Vec<String>,
+}
+
+/// A streamed progress frame written before the final response line.
+///
+/// The `type` field distinguishes it from a [`Response`], which has no `type`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkerProgress {
+    /// Always `"progress"`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: u64,
+    /// `orienting`, `detecting`, `classifying` or `recognizing`.
+    pub stage: String,
+    pub current: usize,
+    pub total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+}
+
+impl WorkerProgress {
+    pub fn new(id: u64, stage: impl Into<String>, current: usize, total: usize) -> Self {
+        Self {
+            kind: "progress".into(),
+            id,
+            stage: stage.into(),
+            current,
+            total,
+            backend: None,
+        }
+    }
+
+    pub fn with_backend(mut self, backend: Option<String>) -> Self {
+        self.backend = backend;
+        self
+    }
 }
 
 impl Response {
@@ -121,6 +182,8 @@ impl Response {
             scale: None,
             elapsed_ms: None,
             backend: None,
+            applied_rotation: None,
+            pipeline_stages: Vec::new(),
         }
     }
 }
@@ -181,6 +244,54 @@ pub fn bounded_text(lines: &[Line], max_bytes: usize) -> (String, usize, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_request_headers_still_parse_without_pipeline_fields() {
+        let request: Request = serde_json::from_str(r#"{"id":7,"version":1,"op":"ocr"}"#).unwrap();
+        assert!(request.rotate.is_none());
+        assert!(request.use_doc_ori.is_none());
+        assert!(request.use_cls.is_none());
+        assert!(request.use_unwarp.is_none());
+    }
+
+    #[test]
+    fn pipeline_fields_round_trip_and_stay_optional() {
+        let request = Request {
+            id: 1,
+            version: PROTOCOL_VERSION,
+            op: "ocr".into(),
+            image_sha256: None,
+            min_confidence: None,
+            region: None,
+            scale: None,
+            use_doc_ori: Some(true),
+            use_cls: Some(true),
+            use_unwarp: None,
+            rotate: Some(90),
+        };
+        let json = serde_json::to_string(&request).unwrap();
+        assert!(json.contains("\"rotate\":90"));
+        assert!(json.contains("\"use_doc_ori\":true"));
+        assert!(!json.contains("use_unwarp"), "{json}");
+        let parsed: Request = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.rotate, Some(90));
+        assert_eq!(parsed.use_doc_ori, Some(true));
+    }
+
+    #[test]
+    fn progress_frames_are_distinguishable_from_responses() {
+        let progress = WorkerProgress::new(5, "recognizing", 2, 4).with_backend(Some("cpu".into()));
+        let json = serde_json::to_string(&progress).unwrap();
+        assert!(json.contains("\"type\":\"progress\""), "{json}");
+        assert!(json.contains("\"stage\":\"recognizing\""), "{json}");
+        let parsed: WorkerProgress = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.id, 5);
+        assert_eq!((parsed.current, parsed.total), (2, 4));
+        // A final response carries no `type`, so the two never collide.
+        let response = Response::failure(5, ErrorCode::NoText, "none");
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(!json.contains("\"type\""), "{json}");
+    }
 
     #[test]
     fn bounded_text_cuts_whole_lines_only() {

@@ -1992,3 +1992,28 @@ cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
 1. `cargo test --locked -p deepseek-code-core --lib ocr::hardware::tests::report_this_machine -- --nocapture` 打印本机 CPU/内存/GPU/NPU/EP 与档位预算。
 2. 用 `DC_OCR_TIER=low` 启动 `dcl` 并粘贴截图，确认仍能识别（低档只降低并发与检测上限）。
 3. 在无独显机器上确认 stderr 只有 CPU 一行，不会反复尝试加速器。
+
+### I50. 模块化 OCR 流水线、方向模型与进度帧（步骤 1B）
+
+改动范围：`crates/ocr-protocol/src/lib.rs`、`crates/ocr-worker/src/{classify,cls,doc_ori,geometry,model,rec,main}.rs`、`crates/core/src/ocr/mod.rs`、`crates/core/src/tools/ocr.rs`、`scripts/prepare-ocr-package.mjs`。
+
+1. 显式 `rotate: 90` 能转正顺时针 90° 侧置的截图（测试图 `tests/fixtures/ocr-e0425-sideways.png` 预旋转为逆时针 90°），识别出 `E0425`，响应 `applied_rotation=90`，`pipeline_stages` 含 `rotate` 与 `rec`。
+2. `rotate` 仅接受 0/90/180/270；45、360、450 返回 `unsupported_input`。`rotate: 0` 抑制 `auto_rotate`。
+3. 进度帧在最终响应之前出现：`detecting` 与 `recognizing` 至少各一帧，`OcrService::recognize_with_progress` 能收到；缓存命中时收到一个 `cached` 帧。
+4. 缺少可选方向模型时 `use_doc_ori`/`use_cls` 平滑跳过，`pipeline_stages` 不含对应阶段；截图识别结果与不带这两个开关时一致。
+5. 装入 `PP-LCNet_x1_0_doc_ori.onnx` 后旋转一个 90° 侧置页面，`auto_rotate` 能自动转正；置信度低于 0.90 时不旋转。
+6. 装入 `PP-LCNet_x0_25_textline_ori.onnx` 或 `ch_ppocr_mobile_v2.0_cls.onnx` 后，倒置文本行在 `use_cls` 下被翻转后识别。
+7. `scripts/prepare-ocr-package.mjs` 在源目录存在可选模型/EP DLL 时一并复制，缺失时仍成功（仅 4 个必选件参与校验）。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-ocr-protocol -p deepseek-code-ocr-worker
+cargo test --locked -p deepseek-code-core --lib "ocr::"
+cargo test --locked -p deepseek-code-core --lib "tools::ocr"
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline --test ocr_tool
+```
+
+手工检查：在 `OcrImage` 调用中传 `{"rotate": 90}`，确认返回 `applied_rotation` 与 `pipeline_stages`；传 `{"auto_rotate": true}` 且未安装方向模型时仍能正常识别。

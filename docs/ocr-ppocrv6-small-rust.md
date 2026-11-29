@@ -230,3 +230,13 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 - 宿主判断 DirectML 是否“可用”时，不能只看 `C:\Windows\System32\DirectML.dll`（Win10/11 必带）：只有运行时目录里带 DML 版分发的 `DirectML.dll`，或 `onnxruntime.dll` 的 PE 导出表真正包含 `OrtSessionOptionsAppendExecutionProvider_DML`（读文件解析导出表，不加载 DLL），才算可用；否则该机器按 CPU 计算档位，worker 仍会自行尝试并回退。
 - worker 命令行新增 `--backend`、`--rec-batch`（clamp 1～6）、`--max-det-pixels`（clamp 1～4 MP），`rec` 分批与 `model` 的 det 预算都改为按传入值执行，不再写死。
 - 宿主按 `idle_timeout` 回收空闲 worker：每次请求与每次放回都递增代数，延时任务只有在代数未变且仍持有 worker 时才 kill + wait；新请求会立即让旧定时器失效，下一次识别惰性重建。`is_worker_running()` 供测试和诊断检查当前是否持有进程。
+
+### 8.7 模块化流水线与可选方向模型（2026-11-29）
+
+- 协议新增向后兼容字段：请求 `use_doc_ori`、`use_cls`、`use_unwarp`、`rotate`（0/90/180/270）；响应 `applied_rotation`、`pipeline_stages`。旧客户端不传时行为与之前完全一致。
+- worker 执行顺序固定为：显式 `rotate` 或可选 `doc_ori` → `det` → 可选 `cls` → `rec`。`pipeline_stages` 只记录真正执行的阶段；`use_unwarp` 已接受但当前没有模型，属于平滑跳过的预留插槽。
+- `rotate` 是**顺时针**角度，显式值优先于 `use_doc_ori`，`rotate: 0` 表示调用方已确认朝向、禁止分类器覆盖。非法角度返回 `unsupported_input`。
+- 整页旋转后再检测：`Line.quad` 先经 `Transform` 映回旋转图坐标，再用 `unrotate_quad` 反变换回旋转前坐标，最后宿主按 `region` 偏移回整图。`region` 裁剪发生在旋转之前，因此两段反变换顺序不能颠倒。
+- `PP-LCNet_x1_0_doc_ori.onnx`（224×224，4 分类，ImageNet mean/std）只在 `use_doc_ori=true` 且最高类置信度 ≥0.90 时旋转；`PP-LCNet_x0_25_textline_ori.onnx` 或 `ch_ppocr_mobile_v2.0_cls.onnx`（192×48，2 分类，mean/std 0.5）只在 `use_cls=true` 且 180° 置信度 ≥0.90 时把该行旋转 180° 后再识别。模型缺失时跳过，损坏时写 stderr 后跳过，绝不打断默认截图路径。
+- worker 在每个阶段向 stdout 追加一行进度 JSON：`{"type":"progress","id":…,"stage":"orienting|detecting|classifying|recognizing","current":…,"total":…,"backend":"…"}`，最终仍是原来的响应行。宿主 `Worker::exchange` 循环读取，跳过并回调进度帧，直到收到同一 `request_id` 的最终响应；超时覆盖整个交互周期。`OcrService::recognize_with_progress` 暴露该回调，缓存命中时发出一个 `cached` 帧。
+- `OcrImage` 新增 `rotate`（0/90/180/270）与 `auto_rotate`（映射 `use_doc_ori`），返回新增 `backend`、`applied_rotation`（实际旋转时）和 `pipeline_stages`。缓存键把 `rotate: Some(0)` 与所有 `Some(false)` 归一化为默认值，自动 OCR 与显式默认调用共享同一缓存项。

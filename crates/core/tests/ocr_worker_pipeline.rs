@@ -52,6 +52,16 @@ fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     })
 }
 
+/// The same sample turned 90 degrees counter-clockwise, so an explicit
+/// clockwise rotation restores it.
+fn sideways_png() -> Option<Vec<u8>> {
+    std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/ocr-e0425-sideways.png"),
+    )
+    .ok()
+}
+
 #[tokio::test]
 async fn missing_worker_reports_unavailable() {
     let dir = tempfile::tempdir().unwrap();
@@ -124,6 +134,67 @@ async fn packaged_worker_recognizes_a_screenshot_and_caches_the_result() {
     assert!(first.text.contains("did you mean"), "{}", first.text);
     let second = service.recognize(&image).await.expect("cached OCR run");
     assert_eq!(first.text, second.text);
+}
+
+/// The optional orientation models are not part of the test package, so an
+/// explicit clockwise rotation is what straightens a sideways screenshot.
+/// The worker must also stream progress frames before its final response.
+#[tokio::test]
+async fn explicit_rotation_straightens_a_sideways_screenshot_and_reports_progress() {
+    let (Some(config), Some(image)) = (test_config(), sideways_png()) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL to run");
+        return;
+    };
+    let service = OcrService::new(config);
+    let mut frames = Vec::new();
+    let result = service
+        .recognize_with_progress(
+            &image,
+            OcrOptions {
+                rotate: Some(90),
+                ..OcrOptions::default()
+            },
+            &mut |progress| frames.push(progress.stage),
+        )
+        .await
+        .expect("rotated OCR run");
+    assert!(result.text.contains("E0425"), "{}", result.text);
+    assert_eq!(result.applied_rotation, Some(90));
+    assert!(
+        result.pipeline_stages.iter().any(|stage| stage == "rotate"),
+        "{:?}",
+        result.pipeline_stages
+    );
+    assert!(
+        result.pipeline_stages.iter().any(|stage| stage == "rec"),
+        "{:?}",
+        result.pipeline_stages
+    );
+    assert!(
+        frames.iter().any(|stage| stage == "detecting"),
+        "{frames:?}"
+    );
+    assert!(
+        frames.iter().any(|stage| stage == "recognizing"),
+        "{frames:?}"
+    );
+    // The response keeps the sideways source size, and quads stay inside it.
+    if let Some(dimensions) = png_dimensions(&image) {
+        assert_eq!((result.width, result.height), dimensions);
+    }
+    for line in &result.lines {
+        for point in line.quad {
+            assert!(
+                point[0] >= 0.0 && point[0] <= result.width as f32,
+                "{point:?}"
+            );
+            assert!(
+                point[1] >= 0.0 && point[1] <= result.height as f32,
+                "{point:?}"
+            );
+        }
+    }
+    service.shutdown().await;
 }
 
 /// An idle worker is released after the budget's timeout, and the next
@@ -326,6 +397,7 @@ async fn a_cropped_region_with_upscale_returns_only_that_line() {
                 }),
                 scale: Some(2.0),
                 min_confidence: None,
+                ..OcrOptions::default()
             },
         )
         .await
@@ -375,6 +447,7 @@ async fn a_cropped_region_reports_source_image_quad_coordinates() {
                 }),
                 scale: None,
                 min_confidence: None,
+                ..OcrOptions::default()
             },
         )
         .await

@@ -34,11 +34,23 @@ the protocol declares `Line.quad` and `region` in source-image pixels.
   the effective scale is below the requested one.
 - Region starts outside the image or zero width/height are rejected instead of
   being clamped to a one-pixel strip.
+- A detection budget below what the fixed 2000-pixel outer bound produces
+  (the low-memory tier's 2.5 MP) downscales the working image with a binary
+  search over `[max(736/w, 736/h), 1]` and folds the ratio into `Transform`.
+  The lower bound matters: below it the detection input grows the short side
+  back to 736, so `fits(scale)` is not monotonic from 0 and a search starting
+  at 0 collapses to "does not fit". Only an extreme sliver whose short side is
+  already at the limit is rejected.
+- A rotated request maps quads in the order `Transform` → `unrotate_quad`
+  (using the pre-rotation size) → `region` offset. The clamp bounds for 90/270
+  swap axes: the restored x spans the original height.
 
 ## Verification
 
-- `cargo test --locked -p deepseek-code-ocr-worker` — 22 passed.
-- `cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline` — 10
-  passed with the real worker; `--test ocr_tool` — 1 passed.
-- `docs/cli-regression-tests.md` §I48 and `docs/ocr-ppocrv6-small-rust.md` §8.5
-  describe the effective-scale and source-coordinate contract.
+- `cargo test --locked -p deepseek-code-ocr-worker` — 44 passed.
+- `cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline` — 12
+  passed with the real worker (including explicit rotation and progress
+  frames); `--test ocr_tool` — 1 passed.
+- `docs/cli-regression-tests.md` §I48/I49/I50 and
+  `docs/ocr-ppocrv6-small-rust.md` §8.5–8.7 describe the effective-scale,
+  source-coordinate and rotation contract.

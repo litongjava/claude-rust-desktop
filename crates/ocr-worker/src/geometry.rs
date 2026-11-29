@@ -169,6 +169,78 @@ pub fn apply_vertical_padding(
     )
 }
 
+/// Maps a point from the unrotated image into the clockwise-rotated one.
+/// Exposed for the rotation round-trip tests.
+#[cfg(test)]
+fn rotate_point_cw(x: f64, y: f64, width: usize, height: usize, degrees: u16) -> (f64, f64) {
+    match degrees % 360 {
+        90 => (height as f64 - 1.0 - y, x),
+        180 => (width as f64 - 1.0 - x, height as f64 - 1.0 - y),
+        270 => (y, width as f64 - 1.0 - x),
+        _ => (x, y),
+    }
+}
+
+/// Rotates an image clockwise by 0, 90, 180 or 270 degrees.
+pub fn rotate_image_cw(image: &BgrImage, degrees: u16) -> BgrImage {
+    let (width, height) = (image.width, image.height);
+    let (new_width, new_height) = match degrees % 360 {
+        0 => return image.clone(),
+        180 => (width, height),
+        90 | 270 => (height, width),
+        _ => return image.clone(),
+    };
+    let mut pixels = vec![0u8; new_width * new_height * 3];
+    for y in 0..new_height {
+        for x in 0..new_width {
+            // Inverse of the rotation, so every destination pixel is written
+            // exactly once.
+            let (source_x, source_y) = match degrees % 360 {
+                90 => (y, height - 1 - x),
+                180 => (width - 1 - x, height - 1 - y),
+                _ => (width - 1 - y, x),
+            };
+            let source = (source_y * width + source_x) * 3;
+            let destination = (y * new_width + x) * 3;
+            pixels[destination..destination + 3].copy_from_slice(&image.pixels[source..source + 3]);
+        }
+    }
+    BgrImage {
+        width: new_width,
+        height: new_height,
+        pixels,
+    }
+}
+
+/// Maps a quad from a clockwise-rotated image back to the unrotated one.
+///
+/// `original_width` and `original_height` describe the image *before* the
+/// rotation, so `Line.quad` stays in source-image pixels for the host.
+pub fn unrotate_quad(
+    quad: Quad,
+    original_width: usize,
+    original_height: usize,
+    degrees: u16,
+) -> Quad {
+    let max_x = original_width.saturating_sub(1) as f64;
+    let max_y = original_height.saturating_sub(1) as f64;
+    let mut out = quad;
+    for point in &mut out {
+        let (x, y) = (point.x, point.y);
+        let (x, y) = match degrees % 360 {
+            // The rotated pixel (x, y) holds source pixel (y, height-1-x).
+            90 => (y, max_y - x),
+            180 => (max_x - x, max_y - y),
+            // The rotated pixel (x, y) holds source pixel (width-1-y, x).
+            270 => (max_x - y, x),
+            _ => (x, y),
+        };
+        point.x = x.clamp(0.0, max_x);
+        point.y = y.clamp(0.0, max_y);
+    }
+    out
+}
+
 /// The aligned detection input size, without allocating or resizing anything.
 ///
 /// Callers check the pixel budget with this before [`det_input`] allocates the
@@ -851,5 +923,88 @@ mod tests {
         assert_eq!(&cropped.pixels[0..3], &[10, 5, 7]);
         let middle = (9 * 19 + 9) * 3;
         assert_eq!(&cropped.pixels[middle..middle + 3], &[19, 14, 7]);
+    }
+
+    /// A 4x3 image whose pixels encode their own (x, y) for rotation checks.
+    fn encoded_image() -> BgrImage {
+        let (width, height) = (4usize, 3usize);
+        let mut pixels = Vec::with_capacity(width * height * 3);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.extend_from_slice(&[x as u8, y as u8, 0]);
+            }
+        }
+        BgrImage {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    fn pixel(image: &BgrImage, x: usize, y: usize) -> [u8; 3] {
+        let offset = (y * image.width + x) * 3;
+        [
+            image.pixels[offset],
+            image.pixels[offset + 1],
+            image.pixels[offset + 2],
+        ]
+    }
+
+    #[test]
+    fn clockwise_rotation_moves_pixels_and_swaps_axes() {
+        let image = encoded_image();
+        let right = rotate_image_cw(&image, 90);
+        assert_eq!((right.width, right.height), (3, 4));
+        // Top-left of the result is the bottom-left of the source.
+        assert_eq!(pixel(&right, 0, 0), [0, 2, 0]);
+        assert_eq!(pixel(&right, 2, 0), [0, 0, 0]);
+        assert_eq!(pixel(&right, 0, 3), [3, 2, 0]);
+
+        let half = rotate_image_cw(&image, 180);
+        assert_eq!((half.width, half.height), (4, 3));
+        assert_eq!(pixel(&half, 0, 0), [3, 2, 0]);
+        assert_eq!(pixel(&half, 3, 2), [0, 0, 0]);
+
+        let left = rotate_image_cw(&image, 270);
+        assert_eq!((left.width, left.height), (3, 4));
+        assert_eq!(pixel(&left, 0, 0), [3, 0, 0]);
+        assert_eq!(pixel(&left, 2, 3), [0, 2, 0]);
+
+        assert_eq!(rotate_image_cw(&image, 0).pixels, image.pixels);
+        assert_eq!(rotate_image_cw(&image, 360).pixels, image.pixels);
+    }
+
+    #[test]
+    fn quads_round_trip_through_every_rotation() {
+        let (width, height) = (4usize, 3usize);
+        let corners = [
+            (0.0, 0.0),
+            (width as f64 - 1.0, 0.0),
+            (width as f64 - 1.0, height as f64 - 1.0),
+            (0.0, height as f64 - 1.0),
+        ];
+        for degrees in [0u16, 90, 180, 270] {
+            let mut rotated = [Point::new(0.0, 0.0); 4];
+            for (quad_point, (x, y)) in rotated.iter_mut().zip(corners) {
+                let (rx, ry) = rotate_point_cw(x, y, width, height, degrees);
+                *quad_point = Point::new(rx, ry);
+            }
+            let restored = unrotate_quad(rotated, width, height, degrees);
+            for (index, (x, y)) in corners.iter().enumerate() {
+                assert!(
+                    (restored[index].x - x).abs() < 0.01 && (restored[index].y - y).abs() < 0.01,
+                    "{degrees}° corner {index}: {:?} != ({x},{y})",
+                    restored[index]
+                );
+            }
+        }
+        // The result is clamped to the source image even for an inflated quad.
+        let clamped = unrotate_quad([Point::new(-10.0, 999.0); 4], width, height, 90);
+        for point in clamped {
+            // A 90-degree turn maps rotated y onto the source width (4) and
+            // rotated x onto the source height (3).
+            assert!((0.0..=3.0).contains(&point.x));
+            assert!((0.0..=2.0).contains(&point.y));
+        }
     }
 }

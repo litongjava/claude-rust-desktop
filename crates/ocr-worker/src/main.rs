@@ -4,7 +4,10 @@
 //! request. All model inference stays in this process so a crash or a stuck
 //! ONNX Runtime call cannot take the chat engine down with it.
 
+mod classify;
+mod cls;
 mod det;
+mod doc_ori;
 mod ep;
 mod geometry;
 mod image_input;
@@ -13,8 +16,8 @@ mod rec;
 
 use anyhow::{Context, Result};
 use deepseek_code_ocr_protocol::{
-    bounded_text, ErrorCode, Line, Region, Request, Response, MAX_IMAGE_BYTES, MAX_LINES,
-    MAX_SCALE, MAX_TEXT_BYTES, PROTOCOL_VERSION,
+    bounded_text, ErrorCode, Line, Region, Request, Response, WorkerProgress, MAX_IMAGE_BYTES,
+    MAX_LINES, MAX_SCALE, MAX_TEXT_BYTES, PROTOCOL_VERSION,
 };
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -55,12 +58,8 @@ fn parse_args() -> Result<Option<Options>> {
                 rec_batch = value.parse().context("--rec-batch must be a number")?;
             }
             "--max-det-pixels" => {
-                let value = args
-                    .next()
-                    .context("--max-det-pixels needs a value")?;
-                max_det_pixels = value
-                    .parse()
-                    .context("--max-det-pixels must be a number")?;
+                let value = args.next().context("--max-det-pixels needs a value")?;
+                max_det_pixels = value.parse().context("--max-det-pixels must be a number")?;
             }
             "--version" => {
                 println!(
@@ -100,10 +99,7 @@ fn clamp_limits(threads: usize, rec_batch: usize, max_det_pixels: u64) -> (usize
     (
         threads.clamp(1, 8),
         rec_batch.clamp(1, 6),
-        max_det_pixels.clamp(
-            1_048_576,
-            deepseek_code_ocr_protocol::MAX_DET_PIXELS,
-        ),
+        max_det_pixels.clamp(1_048_576, deepseek_code_ocr_protocol::MAX_DET_PIXELS),
     )
 }
 
@@ -160,6 +156,14 @@ fn write_response(writer: &mut impl Write, response: &Response) -> Result<()> {
     Ok(())
 }
 
+fn write_progress(writer: &mut impl Write, progress: &WorkerProgress) -> Result<()> {
+    let line = serde_json::to_vec(progress)?;
+    writer.write_all(&line)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+
 fn main() {
     if let Err(error) = run() {
         // stderr is captured by the host for diagnosis; never write image bytes.
@@ -201,18 +205,28 @@ fn run() -> Result<()> {
     let mut writer = BufWriter::new(stdout.lock());
 
     while let Some((request, payload)) = read_request(&mut reader)? {
-        let response = match catch_unwind(AssertUnwindSafe(|| {
-            handle(&mut pipeline, &request, &payload)
-        })) {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => {
-                Response::failure(request.id, error.code, format!("{:#}", error.source))
+        let backend = Some(pipeline.backend().to_owned());
+        let response = {
+            let mut progress = |stage: &str, current: usize, total: usize| {
+                let frame = WorkerProgress::new(request.id, stage, current, total)
+                    .with_backend(backend.clone());
+                // A failed progress write means the host is gone; the final
+                // response write reports the same failure.
+                let _ = write_progress(&mut writer, &frame);
+            };
+            match catch_unwind(AssertUnwindSafe(|| {
+                handle(&mut pipeline, &request, &payload, &mut progress)
+            })) {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
+                    Response::failure(request.id, error.code, format!("{:#}", error.source))
+                }
+                Err(_) => Response::failure(
+                    request.id,
+                    ErrorCode::Internal,
+                    "OCR worker panicked while processing the image",
+                ),
             }
-            Err(_) => Response::failure(
-                request.id,
-                ErrorCode::Internal,
-                "OCR worker panicked while processing the image",
-            ),
         };
         write_response(&mut writer, &response)?;
     }
@@ -238,6 +252,7 @@ fn handle(
     pipeline: &mut model::Pipeline,
     request: &Request,
     payload: &[u8],
+    progress: &mut dyn FnMut(&str, usize, usize),
 ) -> std::result::Result<Response, WorkerError> {
     let started = Instant::now();
     if request.version != PROTOCOL_VERSION {
@@ -301,8 +316,21 @@ fn handle(
         }
     };
     let min_confidence = checked_min_confidence(request.min_confidence)?;
+    let rotate = checked_rotation(request.rotate)?;
+    // `use_unwarp` is accepted for forward compatibility; no unwarp model is
+    // installed, so the stage is a documented no-op.
     let result = pipeline
-        .recognize(image, min_confidence, applied_scale.unwrap_or(1.0))
+        .recognize(
+            image,
+            model::RecognizeOptions {
+                min_confidence,
+                scale: applied_scale.unwrap_or(1.0),
+                rotate,
+                use_doc_ori: request.use_doc_ori == Some(true),
+                use_cls: request.use_cls == Some(true),
+            },
+            progress,
+        )
         .map_err(|error| match error {
             model::PipelineError::NoText => {
                 WorkerError::new(ErrorCode::NoText, anyhow::anyhow!("no text detected"))
@@ -348,7 +376,21 @@ fn handle(
         scale: applied_scale.map(|_| result.scale as f32),
         elapsed_ms: Some(started.elapsed().as_millis() as u64),
         backend: Some(pipeline.backend().to_owned()),
+        applied_rotation: result.applied_rotation,
+        pipeline_stages: result.pipeline_stages,
     })
+}
+
+/// Accepts only the four right-angle rotations; anything else is a caller bug
+/// that must not silently produce a skewed reading.
+fn checked_rotation(value: Option<u16>) -> std::result::Result<Option<u16>, WorkerError> {
+    match value {
+        Some(degrees) if !matches!(degrees, 0 | 90 | 180 | 270) => Err(WorkerError::new(
+            ErrorCode::UnsupportedInput,
+            anyhow::anyhow!("rotate must be 0, 90, 180 or 270 degrees"),
+        )),
+        value => Ok(value),
+    }
 }
 
 /// Rejects a request threshold outside the protocol's 0..=1 range (NaN and
@@ -423,15 +465,23 @@ mod tests {
         assert_eq!(clamp_limits(0, 0, 0), (1, 1, 1_048_576));
         assert_eq!(
             clamp_limits(99, 99, u64::MAX),
-            (
-                8,
-                6,
-                deepseek_code_ocr_protocol::MAX_DET_PIXELS
-            )
+            (8, 6, deepseek_code_ocr_protocol::MAX_DET_PIXELS)
         );
         // In-range values pass through unchanged, including the low tier's cap.
         assert_eq!(clamp_limits(2, 1, 2_621_440), (2, 1, 2_621_440));
         assert_eq!(clamp_limits(4, 4, 4_194_304), (4, 4, 4_194_304));
+    }
+
+    #[test]
+    fn rotation_accepts_only_right_angles() {
+        for degrees in [0u16, 90, 180, 270] {
+            assert_eq!(checked_rotation(Some(degrees)).unwrap(), Some(degrees));
+        }
+        assert_eq!(checked_rotation(None).unwrap(), None);
+        for degrees in [45u16, 89, 360, 450] {
+            let error = checked_rotation(Some(degrees)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::UnsupportedInput, "{degrees}");
+        }
     }
 
     #[test]

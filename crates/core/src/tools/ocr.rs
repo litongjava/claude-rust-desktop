@@ -57,6 +57,16 @@ PDFs; use Read with pages for text PDFs."
                     "minimum": 0,
                     "maximum": 1,
                     "description": "Drop recognized lines below this mean confidence (default 0.5)."
+                },
+                "rotate": {
+                    "type": "integer",
+                    "enum": [0, 90, 180, 270],
+                    "description": "Rotate the image clockwise by this many degrees before recognition. Use 90/180/270 for a sideways or upside-down screenshot when no orientation model is installed."
+                },
+                "auto_rotate": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Detect and correct whole-page orientation with the optional doc-orientation model. Ignored when `rotate` is set. Requires the optional model; without it the image is processed as-is."
                 }
             },
             "required": ["path"],
@@ -120,6 +130,11 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
             bail!("min_confidence must be between 0 and 1");
         }
     }
+    let rotate = parse_rotation(&input)?;
+    let auto_rotate = match input.get("auto_rotate") {
+        None | Some(Value::Null) => false,
+        Some(value) => value.as_bool().context("auto_rotate must be a boolean")?,
+    };
     let result = match service
         .recognize_with(
             &bytes,
@@ -127,6 +142,9 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
                 region,
                 scale: Some(scale),
                 min_confidence,
+                rotate,
+                use_doc_ori: auto_rotate.then_some(true),
+                ..crate::ocr::OcrOptions::default()
             },
         )
         .await
@@ -154,7 +172,7 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
 detection input within its pixel budget."
         ));
     }
-    Ok(json!({
+    let mut payload = json!({
         "success": true,
         "source": resolved,
         "region": result.region,
@@ -164,8 +182,31 @@ detection input within its pixel budget."
         "text": result.text,
         "lines": result.lines,
         "truncated": result.truncated,
+        "pipeline_stages": result.pipeline_stages,
         "note": note
-    }))
+    });
+    if let Some(backend) = &result.backend {
+        payload["backend"] = json!(backend);
+    }
+    if let Some(rotation) = result.applied_rotation {
+        payload["applied_rotation"] = json!(rotation);
+    }
+    Ok(payload)
+}
+
+/// Validates the explicit clockwise rotation, if the caller supplied one.
+fn parse_rotation(input: &Value) -> Result<Option<u16>> {
+    let Some(value) = input.get("rotate").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let degrees = value
+        .as_u64()
+        .context("rotate must be an integer number of degrees")?;
+    let degrees = u16::try_from(degrees).context("rotate is out of range")?;
+    if !matches!(degrees, 0 | 90 | 180 | 270) {
+        bail!("rotate must be 0, 90, 180 or 270 degrees");
+    }
+    Ok(Some(degrees))
 }
 
 /// The scale reported to the model: the worker's effective value, or the
@@ -283,6 +324,21 @@ mod tests {
         assert_eq!(reported_scale(None, 1.0), 1.0);
         assert_eq!(reported_scale(None, 2.0), 2.0);
         assert_eq!(reported_scale(Some(1.87), 2.0), 1.87);
+    }
+
+    #[test]
+    fn rotation_accepts_only_right_angles() {
+        assert_eq!(parse_rotation(&json!({})).unwrap(), None);
+        assert_eq!(parse_rotation(&json!({ "rotate": null })).unwrap(), None);
+        for degrees in [0u16, 90, 180, 270] {
+            assert_eq!(
+                parse_rotation(&json!({ "rotate": degrees })).unwrap(),
+                Some(degrees)
+            );
+        }
+        for invalid in [json!(45), json!(360), json!(-90), json!("90")] {
+            assert!(parse_rotation(&json!({ "rotate": invalid })).is_err());
+        }
     }
 
     #[test]

@@ -1,10 +1,13 @@
 //! Model loading, pinned artifact validation, and the det → crop → rec flow.
 
+use crate::cls::TextlineOrientation;
 use crate::det::{self, DetBox};
+use crate::doc_ori::DocOrientation;
 use crate::ep;
 use crate::geometry::{
     apply_vertical_padding, crop_quad, det_input, det_input_size, map_boxes_to_original,
-    resize_bicubic, resize_bilinear, resize_within_bounds, Quad, Transform,
+    resize_bicubic, resize_bilinear, resize_within_bounds, rotate_image_cw, unrotate_quad, Quad,
+    Transform,
 };
 use crate::image_input::BgrImage;
 use crate::rec::Recognizer;
@@ -43,6 +46,22 @@ pub struct OcrOutput {
     pub dropped_low_confidence: usize,
     /// Upscale actually applied after the detection budget was accounted for.
     pub scale: f64,
+    /// Clockwise rotation applied before detection.
+    pub applied_rotation: Option<u16>,
+    /// Stages executed, in order: `rotate`/`doc_ori`, `det`, optional `cls`,
+    /// `rec`.
+    pub pipeline_stages: Vec<String>,
+}
+
+/// Per-request pipeline switches. Absolute values are validated by the caller.
+pub struct RecognizeOptions {
+    pub min_confidence: Option<f32>,
+    pub scale: f32,
+    /// Explicit clockwise rotation. Takes priority over `use_doc_ori`, and
+    /// `Some(0)` suppresses the classifier.
+    pub rotate: Option<u16>,
+    pub use_doc_ori: bool,
+    pub use_cls: bool,
 }
 
 #[derive(Debug)]
@@ -64,6 +83,10 @@ pub struct Pipeline {
     backend: ep::Backend,
     /// Aligned detection-input pixel cap from the host budget.
     max_det_pixels: u64,
+    /// Optional whole-page orientation model.
+    doc_ori: Option<DocOrientation>,
+    /// Optional text-line orientation model.
+    cls: Option<TextlineOrientation>,
 }
 
 impl Pipeline {
@@ -82,11 +105,15 @@ impl Pipeline {
         let (det, rec_session, backend) =
             ep::build_sessions(&det_bytes, &rec_bytes, intra_threads, backend, runtime_dir)?;
         let rec = Recognizer::from_session(rec_session, rec_batch_size)?;
+        let doc_ori = DocOrientation::load(model_dir, intra_threads);
+        let cls = TextlineOrientation::load(model_dir, intra_threads);
         Ok(Self {
             det,
             rec,
             backend,
             max_det_pixels: max_det_pixels.clamp(1_048_576, MAX_DET_PIXELS),
+            doc_ori,
+            cls,
         })
     }
 
@@ -98,10 +125,51 @@ impl Pipeline {
     pub fn recognize(
         &mut self,
         image: BgrImage,
-        min_confidence: Option<f32>,
-        scale: f32,
+        options: RecognizeOptions,
+        progress: &mut dyn FnMut(&str, usize, usize),
     ) -> std::result::Result<OcrOutput, PipelineError> {
-        let (width, height) = (image.width, image.height);
+        let (original_width, original_height) = (image.width, image.height);
+        let mut stages: Vec<String> = Vec::new();
+        let mut applied_rotation = None;
+        let mut image = image;
+        // An explicit angle always wins: `Some(0)` means "the caller checked
+        // the orientation", so the classifier must not override it.
+        let rotation = match options.rotate {
+            Some(degrees) => {
+                if degrees % 360 != 0 {
+                    stages.push("rotate".to_owned());
+                    Some(degrees % 360)
+                } else {
+                    None
+                }
+            }
+            None if options.use_doc_ori => match self.doc_ori.as_mut() {
+                Some(classifier) => {
+                    stages.push("doc_ori".to_owned());
+                    progress("orienting", 0, 0);
+                    match classifier.classify(&image) {
+                        Ok((degrees, _confidence)) => degrees,
+                        Err(error) => {
+                            // The optional model must never break the default
+                            // path; keep the image as supplied.
+                            eprintln!("dc-ocr-worker: doc orientation skipped: {error:#}");
+                            None
+                        }
+                    }
+                }
+                None => None,
+            },
+            None => None,
+        };
+        if let Some(degrees) = rotation {
+            image = rotate_image_cw(&image, degrees);
+            applied_rotation = Some(degrees);
+        }
+        // Ratios and quads below are relative to the rotated image; the final
+        // map undoes the rotation back to the caller's pixels.
+        let (rotated_width, rotated_height) = (image.width, image.height);
+        progress("detecting", 0, 0);
+        stages.push("det".to_owned());
         let (working, transform) = resize_within_bounds(image, OUTER_MIN_SIDE, OUTER_MAX_SIDE);
         let (working, transform) =
             apply_vertical_padding(working, transform, WIDTH_HEIGHT_RATIO, VERTICAL_MIN_HEIGHT);
@@ -119,7 +187,7 @@ impl Pipeline {
         let scale = fit_scale(
             working.width,
             working.height,
-            f64::from(scale.max(1.0)),
+            f64::from(options.scale.max(1.0)),
             self.max_det_pixels,
         )?;
         let (working, transform) = if scale > 1.0 {
@@ -189,16 +257,45 @@ impl Pipeline {
             return Err(PipelineError::NoText);
         }
 
-        let crops: Vec<BgrImage> = boxes
+        let mut crops: Vec<BgrImage> = boxes
             .iter()
             .map(|item| crop_quad(&working, &item.quad))
             .collect();
-        let (recognized, dropped_low_confidence) = self
-            .rec
-            .recognize(&crops, min_confidence.unwrap_or(DEFAULT_MIN_CONFIDENCE))?;
+        if options.use_cls {
+            if let Some(classifier) = self.cls.as_mut() {
+                stages.push("cls".to_owned());
+                let total = crops.len();
+                for (index, crop) in crops.iter_mut().enumerate() {
+                    match classifier.is_upside_down(crop) {
+                        Ok((true, _)) => *crop = rotate_image_cw(crop, 180),
+                        Ok((false, _)) => {}
+                        Err(error) => {
+                            eprintln!("dc-ocr-worker: text line orientation skipped: {error:#}");
+                        }
+                    }
+                    progress("classifying", index + 1, total);
+                }
+            }
+        }
+        stages.push("rec".to_owned());
+        let (recognized, dropped_low_confidence) = self.rec.recognize(
+            &crops,
+            options.min_confidence.unwrap_or(DEFAULT_MIN_CONFIDENCE),
+            &mut |done, total| progress("recognizing", done, total),
+        )?;
 
         let quads: Vec<Quad> = boxes.iter().map(|item| item.quad).collect();
-        let mapped = map_boxes_to_original(&mut quads.clone(), transform, width, height);
+        let mapped =
+            map_boxes_to_original(&mut quads.clone(), transform, rotated_width, rotated_height);
+        // Undo the page rotation so `Line.quad` stays in the caller's pixels;
+        // the caller then applies the crop offset (region) on top.
+        let mapped: Vec<Quad> = match applied_rotation {
+            Some(degrees) => mapped
+                .iter()
+                .map(|quad| unrotate_quad(*quad, original_width, original_height, degrees))
+                .collect(),
+            None => mapped,
+        };
         let mut lines = Vec::new();
         for ((item, text), quad) in boxes.iter().zip(recognized).zip(mapped) {
             if text.0.is_empty() {
@@ -218,6 +315,8 @@ impl Pipeline {
             lines,
             dropped_low_confidence,
             scale,
+            applied_rotation,
+            pipeline_stages: stages,
         })
     }
 }
