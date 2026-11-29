@@ -584,7 +584,7 @@ Windows ConPTY 使用独立数据目录重跑第 1、2、3、5、8 条。当前�
 - `cargo test --locked -p deepseek-code-core --test engine_failure request_failure::`：故障注入、分类、预算、取消与脱敏。
 - `cargo test --locked -p deepseek-code-core --test engine_failure api_failure_audit_probe::`：审计发现的三个泄漏输入（多项 Cookie、Basic 代理凭据、服务端回显请求正文）。
 - `cargo test --locked -p deepseek-code-core --test engine_failure api_failure_reaudit_probe::`：二次审计的输入（带空白的 JSON 键、短纯文本回显、多种嵌套与转义形式），以及“可识别类别仍保留”的反向用例。
-- `cargo test --locked -p deepseek-code-core --test api_failure_review3_probe`：三次审计的输入（`message`、`detail`、`error_description`、`code` 四个字段中的纯自由文本）。
+- `cargo test --locked -p deepseek-code-core --test engine_failure api_failure_review3_probe::`：三次审计的输入（`message`、`detail`、`error_description`、`code` 四个字段中的纯自由文本）。
 - `cargo test --locked -p deepseek-code-cli --test diagnostics api_failure_diagnostics::`：真实 CLI 进程对本地故障服务，核对最终输出、服务端实际请求数与 SQLite 中的请求快照。
 - `cargo test --locked -p deepseek-code-core --lib builtin_chat_`：内置 Chat Completions 的发送重试与“内容前正文重试”共用一个预算，核对真实回环 HTTP 的次数、请求 ID、重试头、可取消等待、已开始内容不重放、原始帧/终端标记/未知内容边界、提供方错误脱敏、损坏配置在开请求前失败与本地请求记录。
 - `cargo test --locked -p deepseek-code-cli --test diagnostics api_failure_diagnostics::builtin_chat_`：真实 CLI 使用 `config.json` 中的内置 OpenCode Go，内容前断流后重连成功，覆盖只有思考或未完成工具调用的失败，并核对提供方错误回显不会进入最终输出、尝试事件/日志与 SQLite 快照。
