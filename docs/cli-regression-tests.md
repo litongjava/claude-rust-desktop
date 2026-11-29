@@ -1,6 +1,6 @@
 # dcl 回归测试清单
 
-修改 `crates/cli`、`crates/core` 后，agent 必须读取本文，确认改动没有影响其他功能。修改完成的标准不是“新功能能用”，而是下面对应的检查都做过，并如实汇报结果。
+修改 `crates/cli`、`crates/core` 或 `crates/foundation`、`crates/toolscript`、`crates/computer-use` 后，agent 必须读取本文，确认改动没有影响其他功能。修改完成的标准不是“新功能能用”，而是下面对应的检查都做过，并如实汇报结果。
 
 ## 使用步骤
 
@@ -18,12 +18,15 @@ Linux 上先加载本机构建环境（`source ~/.local/dcl-build-env.sh`）。C
 
 ```bash
 git diff --check
+cargo test --locked --no-fail-fast -p deepseek-code-foundation -p deepseek-code-toolscript -p deepseek-code-computer-use --lib
 cargo test --locked --no-fail-fast -p deepseek-code-core --lib --tests
 cargo test --locked --no-fail-fast -p deepseek-code-cli
 cargo check --locked -p deepseek-code-desktop --all-targets
 ```
 
 加 `--no-fail-fast`，否则第一个失败的测试程序之后的测试都不会运行，结果会被漏掉。
+
+`crates/cli` 以 `default-features = false` 依赖 `deepseek-code-core`。IM 集成、桌面编排、knowledge/app_studio、sandbox/task 等前端专用模块只在 `desktop` feature 下编译；修改这些模块或新增对它们的引用后，必须用 `cargo check --locked -p deepseek-code-cli --all-targets` 确认非桌面构建仍然成立。`deepseek-code-core` 自身默认启用 `desktop`，因此 `cargo test -p deepseek-code-core` 与 Desktop 构建不受影响。
 
 Windows 调试构建需要较大的栈：工具调用会嵌套很深的 future，主线程默认栈（Windows 约 1 MB）会在轮次中途溢出，进程直接以 `0xc00000fd` 退出，本轮什么都不会报告。CLI 现在把主运行时放在 16 MiB 栈的线程上，直接启动构建产物或跑 ConPTY 验收不再需要额外设置 `RUST_MIN_STACK`；`cargo test` 仍由 `.cargo/config.toml` 设置该变量。集成测试的临时工作区应放在没有祖先项目说明文件的独立目录，避免用户目录中的配置或说明污染本地 fixture；只在测试进程中设置 `TEMP` / `TMP`，不要修改系统环境变量。
 
@@ -141,7 +144,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 共用引擎的文件锁通过 `fs::try_lock_file`、`fs::lock_file` 获取，短暂竞争使用 `fs::try_lock_briefly`，逻辑结束时用 `fs::unlock_file` 显式释放。Android 使用系统 `flock`，其他平台沿用标准库。
 
-1. `cargo test --locked -p deepseek-code-core --lib fs::file_lock`：首次获取成功，第二个独立句柄返回 `WouldBlock`，失败的探测不会释放原锁，持有者释放后可以重新获取。`an_inherited_descriptor_keeps_a_close_only_lock_but_explicit_unlock_frees_it` 用真实子进程继承描述符证明：只关闭持有者不会立即释放（`flock` 属于打开文件描述），显式解锁才会。该区别存在后，进程内其他线程 `fork` 期间“关闭即释放”不再保证即时，因此原有测试改为通过生产路径显式解锁；排他性断言保持不变。
+1. `cargo test --locked -p deepseek-code-foundation --lib fs::file_lock`：首次获取成功，第二个独立句柄返回 `WouldBlock`，失败的探测不会释放原锁，持有者释放后可以重新获取。`an_inherited_descriptor_keeps_a_close_only_lock_but_explicit_unlock_frees_it` 用真实子进程继承描述符证明：只关闭持有者不会立即释放（`flock` 属于打开文件描述），显式解锁才会。该区别存在后，进程内其他线程 `fork` 期间“关闭即释放”不再保证即时，因此原有测试改为通过生产路径显式解锁；排他性断言保持不变。
 2. 在 Android 真机运行同一锁测试，并用首次创建的会话发消息。真实存在的竞争者仍被拒绝，正常会话可以开始问答。
 3. 回归会话执行租约、presence、一次性 hook、设置写入和 worker 恢复测试，确认调用方统一使用共用锁入口；不要将不支持的锁调用等同于已有执行者。`services::session_worker::recovery` 的 `recovery_releases_the_startup_lock_for_a_retained_descriptor` 和 `a_failed_recovery_releases_the_lifetime_locks_it_took` 覆盖启动/恢复锁在成功和失败路径上的显式释放，包括保留描述符的情况，并且不释放其他进程持有的锁。
 
@@ -266,7 +269,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 5. **观察中退出终端**：输入 `/exit` 或按 `Ctrl+C`/EOF 只离开只读视图，提示 `Leaving read-only view; the session continues running in another worker.`，原进程继续运行；不得调用 `quit_worker`，不得 cancel 托管 job、停止 shell 或 shutdown worker，也不得向共享 async hook 目录写 `cancel` 文件。服务端请求数、工具执行次数和数据库中的行都不变。只读占用时 prompt 保持正常样式，状态由输入框上方的常驻只读行表达，不再使用 `… ` 或错误的 `Esc exits`。
 6. **原进程正常结束**：仍打开的观察端先显示结束前写入的最后文本和工具结果，再显示 `Observed turn finished · Worked for …`，并清除常驻只读状态；结束后的恢复显示 `Worked for … · done` 和 `Session restored; waiting for input…`。观察本身不打开自动唤醒：排队中的任务通知保持未消费，也不额外请求模型，只有显式输入才继续。观察期间有新工具完成或回合结束时刷新 `Ctrl+O` 记录，保证能看到完整内容。
 7. **原进程被杀**：已打开的观察端在宽限期后把 `running` 回合结算为中断，显示 `interrupted · duration unknown`，随后保持空闲、不重放、不自动重新请求。重新打开会话也会结算并提示 “the previous turn was interrupted before it completed and its request was not replayed”。只有显式 `/continue` 或新消息才发出一次新请求。
-8. **执行所有权与准入**：恢复和观察只探测租约；结算只在取得租约后执行并立即释放，因此不会把仍在执行的回合标成中断。整个回合（包括反应式压缩、`Stop`/`PostCompact` 钩子、后处理和最终持久化）由宿主独占持有租约，引擎持有同一个 `Arc` 直到执行任务真正结束，包括公开 `MessageStop` 之后的收尾；宿主提前断开流或释放自己的引用不会让会话变成“无主”。独立提交（CLI、SDK、Desktop 或直接调用引擎）在发送入口就取得同一把锁，被占用时在保存输入、创建回合记录或请求模型之前立即拒绝；没有宿主租约时由引擎自己取得。委派子会话同样在执行器整个生命周期内持有租约，成功结束后才清除。准入是独占的：同一进程内第二个 Session 对象、或另一个进程的同会话顶层回合，都会被拒绝（跨进程 `flock`，进程内同样是独立描述符）。释放不依赖文件描述符关闭：`flock` 属于打开文件描述，`fork` 出的子进程会通过继承的描述符共享它，因此持有方结束时必须显式解锁（`fs::unlock_file`），否则锁会一直保留到子进程退出。租约在进程内只由取得它的进程解锁（记录取得时的 PID），子进程退出不会误放父进程仍在持有的锁；`execution_active` 探测成功后同样立即解锁再关闭。准入因此是立即且独占的，不再做 `WouldBlock` 重试。执行任务的完成记录按“尝试”身份登记，由任务自己在结束（含取消、panic、断流和提前出错）时删除；等待方只观察、不移除，因此 Desktop 等从不等待的调用方不会积累记录，旧尝试的清理也不能删除或等待同一会话的更新尝试。`wait_for_executor` 返回明确的 `Completed`/`Pending`：超时必须报告未完成并保留租约直到真正结束，不能把截止时间当成完成。取消语义同样以“强制工作真正结束”为准：外层执行任务被 abort 时，已经开始且无法中止的强制写库任务（`save_response` 的 assistant 消息与计数）继续持有同一份租约和同一个完成记录，因此取消返回后 `execution_active` 仍为真、独立提交仍被拒绝、`wait_for_executor` 仍返回 `Pending`，直到该阻塞任务退出才释放租约并报告 `Completed`；不能声称运行中的阻塞代码可以被终止。同一套语义适用于消息端点：`PresenceLease`（前端打开会话）和 `Consumer`（模型消息消费者）也在逻辑结束时显式解锁，并用取得时的 PID 保护，`session_open`/`receiver_active` 探测成功后立即释放自己的锁、`WouldBlock` 时不释放他人锁；`Consumer::attach` 在取得锁之后若建表/项目校验失败也会显式释放。生成行删除是尽力而为：`Consumer` 与所有 `Target` 克隆共享一个进程内生命周期标记，释放时先置为无效再清理数据库，因此即使删除失败，旧 `Target` 也不能再 `drain`，排队消息保持 `queued`；同一把锁同时串行化“正在进行的 drain”和释放，所以释放完成后不会再有旧句柄提交。新消费者用新的 generation 行，旧 generation 的清理不会删除它。`cargo test --locked -p deepseek-code-core --lib fs::file_lock`、`services::session_messages` 和 `executor_lifetime_tests` 用受控子进程继承描述符、复制描述符、执行器尾部闸门与写库任务内部闸门验证这一点。
+8. **执行所有权与准入**：恢复和观察只探测租约；结算只在取得租约后执行并立即释放，因此不会把仍在执行的回合标成中断。整个回合（包括反应式压缩、`Stop`/`PostCompact` 钩子、后处理和最终持久化）由宿主独占持有租约，引擎持有同一个 `Arc` 直到执行任务真正结束，包括公开 `MessageStop` 之后的收尾；宿主提前断开流或释放自己的引用不会让会话变成“无主”。独立提交（CLI、SDK、Desktop 或直接调用引擎）在发送入口就取得同一把锁，被占用时在保存输入、创建回合记录或请求模型之前立即拒绝；没有宿主租约时由引擎自己取得。委派子会话同样在执行器整个生命周期内持有租约，成功结束后才清除。准入是独占的：同一进程内第二个 Session 对象、或另一个进程的同会话顶层回合，都会被拒绝（跨进程 `flock`，进程内同样是独立描述符）。释放不依赖文件描述符关闭：`flock` 属于打开文件描述，`fork` 出的子进程会通过继承的描述符共享它，因此持有方结束时必须显式解锁（`fs::unlock_file`），否则锁会一直保留到子进程退出。租约在进程内只由取得它的进程解锁（记录取得时的 PID），子进程退出不会误放父进程仍在持有的锁；`execution_active` 探测成功后同样立即解锁再关闭。准入因此是立即且独占的，不再做 `WouldBlock` 重试。执行任务的完成记录按“尝试”身份登记，由任务自己在结束（含取消、panic、断流和提前出错）时删除；等待方只观察、不移除，因此 Desktop 等从不等待的调用方不会积累记录，旧尝试的清理也不能删除或等待同一会话的更新尝试。`wait_for_executor` 返回明确的 `Completed`/`Pending`：超时必须报告未完成并保留租约直到真正结束，不能把截止时间当成完成。取消语义同样以“强制工作真正结束”为准：外层执行任务被 abort 时，已经开始且无法中止的强制写库任务（`save_response` 的 assistant 消息与计数）继续持有同一份租约和同一个完成记录，因此取消返回后 `execution_active` 仍为真、独立提交仍被拒绝、`wait_for_executor` 仍返回 `Pending`，直到该阻塞任务退出才释放租约并报告 `Completed`；不能声称运行中的阻塞代码可以被终止。同一套语义适用于消息端点：`PresenceLease`（前端打开会话）和 `Consumer`（模型消息消费者）也在逻辑结束时显式解锁，并用取得时的 PID 保护，`session_open`/`receiver_active` 探测成功后立即释放自己的锁、`WouldBlock` 时不释放他人锁；`Consumer::attach` 在取得锁之后若建表/项目校验失败也会显式释放。生成行删除是尽力而为：`Consumer` 与所有 `Target` 克隆共享一个进程内生命周期标记，释放时先置为无效再清理数据库，因此即使删除失败，旧 `Target` 也不能再 `drain`，排队消息保持 `queued`；同一把锁同时串行化“正在进行的 drain”和释放，所以释放完成后不会再有旧句柄提交。新消费者用新的 generation 行，旧 generation 的清理不会删除它。`cargo test --locked -p deepseek-code-foundation --lib fs::file_lock`、`services::session_messages` 和 `executor_lifetime_tests` 用受控子进程继承描述符、复制描述符、执行器尾部闸门与写库任务内部闸门验证这一点。
 9. 空闲恢复仍是第 6 条的 `Session restored; waiting for input`，不触发模型。
 
 自动回归：
@@ -824,12 +827,12 @@ SDK 审批等待期间关闭输入或发送 interrupt 时，还要核对持久�
 
 ## ToolScript 嵌入式 JS 基础（J1–J3）
 
-`crates/core/src/toolscript/` 是 ToolScript 的引擎基础，使用锁定版本 `rquickjs 0.14.0` 在进程内执行真实 QuickJS。它目前只暴露 Rust API 和 `tools.call` 的 fake callback 测试，**没有**注册模型可见工具，也没有接入 `ToolLoopExecutor` 的权限、Hook、历史、事件或持久化。完整契约与限制见 `docs/toolscript-foundation.md`。
+`crates/toolscript/` 是 ToolScript 的引擎基础，使用锁定版本 `rquickjs 0.14.0` 在进程内执行真实 QuickJS。它目前只暴露 Rust API 和 `tools.call` 的 fake callback 测试，**没有**注册模型可见工具，也没有接入 `ToolLoopExecutor` 的权限、Hook、历史、事件或持久化。完整契约与限制见 `docs/toolscript-foundation.md`。
 
 改动该目录或 `crates/core/Cargo.toml` 的 `rquickjs` 依赖后运行：
 
 ```bash
-cargo test --locked -p deepseek-code-core --lib toolscript::
+cargo test --locked -p deepseek-code-toolscript --lib
 cargo check --locked -p deepseek-code-core --lib
 cargo check --locked -p deepseek-code-cli
 cargo check --locked -p deepseek-code-desktop --all-targets
@@ -858,7 +861,7 @@ git diff --check
 
 ```bash
 cargo test -p deepseek-code-core --lib toolscript_bridge
-cargo test -p deepseek-code-core --lib "toolscript::"
+cargo test -p deepseek-code-toolscript --lib
 cargo test -p deepseek-code-core --lib "services::tool_history"
 cargo test -p deepseek-code-core --lib "db::conversation_repo"
 cargo test -p deepseek-code-cli --bins background_transcript
@@ -1488,7 +1491,7 @@ macOS 权限位宽度只做过源码核对：Apple 目标的 `rustix::fs::Stat` 
 协调注册表使用独立的 `coordination.sqlite3` 与私有 `domain-id` 标记，不进入会话数据库。`open_rw` 在 `fs::OwnedFileLock` 保护的 `schema.lock` 下（最多等待 2 秒）先 create-new 创建并同步标记，再创建数据库，并在一个 `BEGIN IMMEDIATE` 事务中建立 v1 schema 与匹配的 `domain_meta` 行；标记存在但数据库缺失/损坏、数据库存在但无标记、标记与数据库身份不一致、初始化被中断都只报错，不替换或重建任何字节。`open_read` 使用只读连接，不 bootstrap、不迁移、不执行写 PRAGMA，完全不存在时返回 `None`。写入使用 WAL、`synchronous=FULL`、外键与 100 ms busy timeout，并在每个事务内复核版本；心跳/关闭只对 `lifecycle='open'` 且 generation 匹配的行生效，绝不会复活已关闭的行。
 
 - `cargo test --locked -p deepseek-code-core --lib services::local_coordination`：本轮新增六个用例全部通过，旧有用例保持通过。
-- `cargo test --locked -p deepseek-code-core --lib fs::file_lock`：锁实现未改动，仍需通过；见上文“文件锁的平台一致性”。
+- `cargo test --locked -p deepseek-code-foundation --lib fs::file_lock`：锁实现未改动，仍需通过；见上文“文件锁的平台一致性”。
 - `local_coordination_registry_roundtrip`：插入包含全部可选字段（含非 UTF-8 分支引用、仓库/工作树哈希、父实例/worker/job 链接）的行，关闭并重开数据库后逐字段比较；重复 instance_id 被拒绝；generation 不匹配的心跳/关闭返回 false 且行不变；正确心跳更新活动与时间，重复活动保留起始时间；关闭后再次关闭或心跳都不会复活。
 - `local_coordination_two_data_dirs_share_root`：两个无关数据目录（不同 `localCoordination` 设置）不参与存储；同一 session UUID 在两个命名空间共存且可分别定位；协调根内不出现数据目录内容。
 - `local_coordination_two_roots_isolate`：两个根拥有不同 domain ID，左侧插入的行在右侧读取中为零。

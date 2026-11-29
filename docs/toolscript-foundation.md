@@ -9,7 +9,7 @@ host callback.
 
 Implemented:
 
-- `crates/core/src/toolscript/`: `ToolScriptEngine`, `ToolCallHandler`,
+- `crates/toolscript/`: `ToolScriptEngine`, `ToolCallHandler`,
   `ToolCallRequest`, `ToolCallError`, `Cancellation`, `ToolScriptLimits`,
   `ToolScriptOutcome`, `ToolScriptError`.
 - Real QuickJS execution with sequential calls, `Promise.all`, conditions, and
@@ -224,11 +224,11 @@ in `ToolScriptError::Script`.
 Commands used for this increment (see the support log for exact output):
 
 ```bash
-cargo test --locked -p deepseek-code-core --lib toolscript::
+cargo test --locked -p deepseek-code-toolscript --lib
 cargo check --locked -p deepseek-code-core --lib
 cargo check --locked -p deepseek-code-cli
 cargo check --locked -p deepseek-code-desktop --all-targets
-/home/dev/.local/rustfmt/bin/rustfmt --edition 2021 --check crates/core/src/toolscript/*.rs
+/home/dev/.local/rustfmt/bin/rustfmt --edition 2021 --check crates/toolscript/*.rs
 ```
 
 The 33 focused tests use real QuickJS and fake host callbacks. They prove the

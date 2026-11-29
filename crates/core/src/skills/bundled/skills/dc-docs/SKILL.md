@@ -211,7 +211,7 @@ python3 "$SKILL_DIR/scripts/inspect_dcl.py" stream run.jsonl --tail 15
 
 ### v2 目录布局
 
-根目录仅允许固定锚点与 7 个按需创建的分类目录（见 `crates/core/src/data_layout.rs`）：
+根目录仅允许固定锚点与 7 个按需创建的分类目录（见 `crates/foundation/src/data_layout.rs`）：
 
 | 路径 | 职责与关键子项 |
 | --- | --- |
