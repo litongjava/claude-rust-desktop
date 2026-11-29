@@ -1346,6 +1346,19 @@ pub fn owned_jobs(root: &Path, parent: &str) -> Result<Vec<Job>> {
     })
 }
 
+/// Jobs owned by this parent whose worker may still be running. A one-shot
+/// frontend waits for these and a foreground `sleep` cannot replace that wait.
+pub fn owned_running_jobs(root: &Path, parent: &str) -> Result<Vec<Job>> {
+    let jobs = owned_jobs(root, parent)?;
+    Ok(jobs
+        .into_iter()
+        .filter(|job| {
+            matches!(job.status.as_str(), "starting" | "running")
+                && job_process_may_be_alive(job)
+        })
+        .collect())
+}
+
 pub fn owned_by_session(
     root: &Path,
     parent: &crate::db::session_store::SessionDb,

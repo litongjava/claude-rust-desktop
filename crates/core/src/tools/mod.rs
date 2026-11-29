@@ -12,10 +12,12 @@ use tokio::sync::RwLock;
 
 pub(crate) mod base64_collapse;
 mod lsp;
+pub mod managed_work;
 mod notebook;
 pub mod plan_import;
 pub(crate) mod read;
 mod search;
+mod sleep_guard;
 pub mod tasks;
 pub mod toolscript;
 
@@ -227,7 +229,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             summary: Some("Run a script in the background and get notified for each matching output line".into()),
             name: "Monitor".to_string(),
-            description: format!("Runs a shell script in the background for this session and streams its output to you: every stdout line becomes a notification that wakes you, so you never poll. Lines within 200 ms arrive together. Use it to watch logs, builds, CI or any condition over time: write a script that prints a line only when something you would act on happens (for example `tail -f app.log | grep --line-buffered ERROR`, or a polling loop that echoes on change). Each pipe stage must flush per line. stderr is logged, not notified. The monitor expires after timeout_ms (default 30 min, max 60 min). Set max_runtime_ms to keep watching the same live script for another timeout_ms at each deadline, up to that total runtime. A renewal can send one notification, with at most one renewal notice per minute. You are notified when the monitor exits, expires or is stopped. More than 30 output events a minute stops it, so filter tightly. It runs only while this session runs. TaskStop with its task_id stops it. For a single 'tell me when X finishes', use Bash run_in_background instead.{}", bash_tool.monitor_suffix()),
+            description: format!("Runs a shell script in the background for this session and streams its output to you: every stdout line becomes a notification that wakes you, so you never poll. Lines within 200 ms arrive together. Use it to watch logs, builds, CI or any condition over time: write a script that prints a line only when something you would act on happens (for example `tail -f app.log | grep --line-buffered ERROR`, or a polling loop that echoes on change). Each pipe stage must flush per line. stderr is logged, not notified. The monitor expires after timeout_ms (default 30 min, max 60 min). Set max_runtime_ms to keep watching the same live script for another timeout_ms at each deadline, up to that total runtime. A renewal can send one notification, with at most one renewal notice per minute. You are notified when the monitor exits, expires or is stopped. More than 30 output events a minute stops it, so filter tightly. It runs only while this session runs. TaskStop with its task_id stops it. For a single 'tell me when X finishes', use Bash run_in_background instead, and never start a script that only sleeps to wait for another task: end your turn and let the completion notification wake you.{}", bash_tool.monitor_suffix()),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -1877,6 +1879,19 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
         !(detach && input["timeout"].is_number()),
         "A detached command is not waited for, so timeout has no effect; remove it"
     );
+    // A foreground sleep while managed work of this session is running keeps
+    // the turn busy for no reason: the completion notification wakes the model
+    // anyway. Background calls and unmanaged detached services are never
+    // blocked, and a sleep that is only an argument or quoted text is not a wait.
+    if !background && !detach {
+        if let Some(message) = managed_work::foreground_wait_refusal(command) {
+            return Ok(serde_json::json!({
+                "error": message,
+                "is_error": true,
+                "blocked": true
+            }));
+        }
+    }
     // A managed stdin pipe is an explicit opt-in and belongs to a background
     // task; ordinary and foreground calls keep their historical null stdin.
     let pty_size = pty_bash::validate(&input)?;
@@ -2807,5 +2822,113 @@ mod summary_tests {
             .map(|tool| tool.name)
             .collect::<Vec<_>>();
         assert!(missing.is_empty(), "tools without a summary: {missing:?}");
+    }
+}
+
+#[cfg(test)]
+mod foreground_wait_guard_tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    fn live_shell(root: &Path, session: &str) -> String {
+        let task = tasks::execute_for_shell_owner(
+            "TaskCreate",
+            json!({"subject":"live fixture","metadata":{"managed_shell":true}}),
+            root,
+            session,
+        )
+        .unwrap();
+        let id = task["id"].as_str().unwrap().to_owned();
+        tasks::execute_for_shell_owner(
+            "TaskUpdate",
+            json!({"id":id,"status":"running"}),
+            root,
+            session,
+        )
+        .unwrap();
+        let directory = root.join("tasks/shell").join(session).join(&id);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("heartbeat"), b"alive").unwrap();
+        id
+    }
+
+    fn test_shell() -> &'static str {
+        if cfg!(windows) {
+            "bash"
+        } else {
+            "sh"
+        }
+    }
+
+    #[tokio::test]
+    async fn live_managed_work_blocks_a_foreground_sleep_before_it_runs() {
+        crate::config::OrchestrationConfig::init_global().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().to_path_buf();
+        let session = uuid::Uuid::new_v4().to_string();
+        let id = live_shell(&data, &session);
+        let cwd = root.path().to_str().unwrap().to_owned();
+        let started = Instant::now();
+        let result = background_shell::scope(Some((data.clone(), session.clone())), async {
+            execute_tool_async("Bash", json!({"command":"sleep 3; echo finished"}), &cwd)
+                .await
+                .unwrap()
+        })
+        .await;
+        assert_eq!(result["blocked"], true, "{result}");
+        assert_eq!(result["is_error"], true, "{result}");
+        assert!(result["error"].as_str().unwrap().contains(&id), "{result}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the guard waited: {:?}",
+            started.elapsed()
+        );
+
+        // An ordinary command and an explicit background run are not waits.
+        let quick = background_shell::scope(Some((data.clone(), session.clone())), async {
+            execute_tool_async(
+                "Bash",
+                json!({"command":"echo allowed","shell":test_shell()}),
+                &cwd,
+            )
+            .await
+            .unwrap()
+        })
+        .await;
+        assert_eq!(quick["success"], true, "{quick}");
+        let background = background_shell::scope(Some((data, session)), async {
+            execute_tool_async(
+                "Bash",
+                json!({"command":"sleep 0.05; echo background","shell":test_shell(),"run_in_background":true}),
+                &cwd,
+            )
+            .await
+            .unwrap()
+        })
+        .await;
+        assert!(background["task_id"].as_str().is_some(), "{background}");
+        assert!(background.get("blocked").is_none(), "{background}");
+    }
+
+    #[tokio::test]
+    async fn no_managed_work_leaves_a_short_sleep_allowed() {
+        crate::config::OrchestrationConfig::init_global().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().to_path_buf();
+        let session = uuid::Uuid::new_v4().to_string();
+        let cwd = root.path().to_str().unwrap().to_owned();
+        let result = background_shell::scope(Some((data, session)), async {
+            execute_tool_async(
+                "Bash",
+                json!({"command":"sleep 0.05; echo free","shell":test_shell()}),
+                &cwd,
+            )
+            .await
+            .unwrap()
+        })
+        .await;
+        assert_eq!(result["success"], true, "{result}");
+        assert!(result.get("blocked").is_none(), "{result}");
     }
 }

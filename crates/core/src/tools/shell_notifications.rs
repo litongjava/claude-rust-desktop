@@ -50,6 +50,29 @@ pub fn notification_summary(text: &str) -> Option<&str> {
     Some(&rest[start..end])
 }
 
+/// Marks one finished managed shell as already reported. A TaskGet that
+/// returned the final snapshot claims the task, so the same completion does not
+/// wake a second turn.
+pub fn claim(root: &Path, session: &str, task_id: &str) -> Result<()> {
+    let session = uuid::Uuid::parse_str(session)?.to_string();
+    let path = root
+        .join("data/session-tasks")
+        .join(format!("{session}.sqlite3"));
+    if !path.exists() {
+        return Ok(());
+    }
+    let connection = rusqlite::Connection::open(path)?;
+    connection.busy_timeout(std::time::Duration::from_millis(250))?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS shell_notification_claims(task_id TEXT PRIMARY KEY)",
+    )?;
+    connection.execute(
+        "INSERT OR IGNORE INTO shell_notification_claims(task_id) VALUES(?1)",
+        [task_id],
+    )?;
+    Ok(())
+}
+
 /// Claims every managed shell of the session that finished since the last
 /// call; each is returned exactly once, across processes.
 pub fn collect_finished(root: &Path, session: &str) -> Result<Vec<Finished>> {
@@ -180,6 +203,98 @@ mod tests {
             "Background command \"Wait then print\" was stopped"
         );
     }
+    #[test]
+    fn a_final_task_get_claim_suppresses_the_same_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let task = crate::tools::tasks::execute_for_shell_owner(
+            "TaskCreate",
+            serde_json::json!({"subject":"already read","metadata":{"managed_shell":true}}),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        let id = task["id"].as_str().unwrap();
+        std::fs::create_dir_all(root.path().join("tasks/shell").join(&session).join(id)).unwrap();
+        crate::tools::tasks::execute_for_shell_owner(
+            "TaskUpdate",
+            serde_json::json!({
+                "id":id,
+                "status":"completed",
+                "output": serde_json::json!({"success":true,"exit_code":0}).to_string(),
+            }),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        claim(root.path(), &session, id).unwrap();
+        assert!(collect_finished(root.path(), &session).unwrap().is_empty());
+        // Claiming a different task leaves this one alone.
+        let other = crate::tools::tasks::execute_for_shell_owner(
+            "TaskCreate",
+            serde_json::json!({"subject":"unread","metadata":{"managed_shell":true}}),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        let other_id = other["id"].as_str().unwrap();
+        std::fs::create_dir_all(root.path().join("tasks/shell").join(&session).join(other_id))
+            .unwrap();
+        crate::tools::tasks::execute_for_shell_owner(
+            "TaskUpdate",
+            serde_json::json!({
+                "id":other_id,
+                "status":"completed",
+                "output": serde_json::json!({"success":true,"exit_code":0}).to_string(),
+            }),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        let finished = collect_finished(root.path(), &session).unwrap();
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].id, other_id);
+    }
+
+    #[test]
+    fn notifications_carry_metadata_and_never_the_log_body() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let task = crate::tools::tasks::execute_for_shell_owner(
+            "TaskCreate",
+            serde_json::json!({"subject":"noisy build","metadata":{"managed_shell":true}}),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        let id = task["id"].as_str().unwrap();
+        let directory = root.path().join("tasks/shell").join(&session).join(id);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("stdout.log"), "LOG_BODY_SENTINEL\n".repeat(200)).unwrap();
+        std::fs::write(directory.join("stderr.log"), "ERR_BODY_SENTINEL\n".repeat(200)).unwrap();
+        crate::tools::tasks::execute_for_shell_owner(
+            "TaskUpdate",
+            serde_json::json!({
+                "id":id,
+                "status":"completed",
+                "output": serde_json::json!({"success":true,"exit_code":0}).to_string(),
+            }),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        let finished = collect_finished(root.path(), &session).unwrap();
+        assert_eq!(finished.len(), 1);
+        let text = finished[0].notification();
+        assert!(text.contains("<task-id>"), "{text}");
+        assert!(text.contains("<output-file>"), "{text}");
+        assert!(text.contains("<status>completed</status>"), "{text}");
+        assert!(!text.contains("LOG_BODY_SENTINEL"), "{text}");
+        assert!(!text.contains("ERR_BODY_SENTINEL"), "{text}");
+        assert!(text.len() < 1024, "notification length {}", text.len());
+        assert!(finished[0].output_file.ends_with("stdout.log"));
+    }
+
     #[test]
     fn completion_claim_is_durable_concurrent_and_session_local() {
         let root = tempfile::tempdir().unwrap();
