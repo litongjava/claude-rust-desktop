@@ -640,11 +640,11 @@ impl Copier<'_> {
                 item => std::slice::from_mut(item),
             };
             for request in items {
-                if request.is_object() && request["originSession"].is_null() {
-                    request["originSession"] = Json::String(self.source_session.to_owned());
-                }
                 if let Some(id) = request["id"].as_str() {
                     request["id"] = Json::String(self.assign("request", id)?);
+                    if request["originSession"].is_null() {
+                        request["originSession"] = Json::String(self.source_session.to_owned());
+                    }
                 }
                 for (field, kind) in [
                     ("contextBoundary", "message"),

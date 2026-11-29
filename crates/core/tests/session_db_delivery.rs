@@ -1374,7 +1374,10 @@ fn round2_partial_and_full_forks_preserve_snapshot_shapes() -> Result<()> {
         let request = r.requests(&rows[1].id)?;
         let new_id = request["id"].as_str().unwrap();
         assert_ne!(new_id, "request-1");
-        assert_eq!(request, json!({"id":new_id,"status":"completed"}));
+        assert_eq!(
+            request,
+            json!({"id":new_id,"status":"completed","originSession":A})
+        );
         assert_eq!(r.requests(&rows[2].id)?, opaque);
         assert_eq!(r.requests(&rows[3].id)?, "scalar");
         assert_eq!(r.requests(&rows[4].id)?[0]["replacesRequestId"], new_id);
