@@ -204,7 +204,7 @@ impl RequestTrace {
     }
 
     fn merge_usage(&mut self, usage: &Value) {
-        crate::request_usage::merge_report(&mut self.usage, usage);
+        crate::request_usage::merge_transport_report(&mut self.usage, usage);
         self.tokens = crate::request_usage::RequestTokens::from_report(
             self.snapshot["apiFormat"].as_str().unwrap_or_default(),
             &self.usage,

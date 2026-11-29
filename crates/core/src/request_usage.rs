@@ -14,6 +14,14 @@ pub struct RequestTokens {
     pub cache_write_5m: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_1h: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_audio: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_audio: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accepted_prediction: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rejected_prediction: Option<u64>,
 }
 
 impl RequestTokens {
@@ -164,6 +172,18 @@ impl RequestTokens {
             .or_else(|| raw["output_tokens_details"]["reasoning_tokens"].as_u64())
             .or_else(|| raw["reasoning_tokens"].as_u64())
             .or_else(|| raw["thoughtsTokenCount"].as_u64());
+        tokens.input_audio = raw["prompt_tokens_details"]["audio_tokens"]
+            .as_u64()
+            .or_else(|| raw["input_tokens_details"]["audio_tokens"].as_u64());
+        tokens.output_audio = raw["completion_tokens_details"]["audio_tokens"]
+            .as_u64()
+            .or_else(|| raw["output_tokens_details"]["audio_tokens"].as_u64());
+        tokens.accepted_prediction = raw["completion_tokens_details"]["accepted_prediction_tokens"]
+            .as_u64()
+            .or_else(|| raw["output_tokens_details"]["accepted_prediction_tokens"].as_u64());
+        tokens.rejected_prediction = raw["completion_tokens_details"]["rejected_prediction_tokens"]
+            .as_u64()
+            .or_else(|| raw["output_tokens_details"]["rejected_prediction_tokens"].as_u64());
         tokens.content = tokens
             .output
             .zip(tokens.reasoning)
@@ -201,9 +221,21 @@ impl RequestTokens {
                 usage["cache_creation_input_tokens"] = json!(self.cache_write);
             }
             SdkUsageFormat::Chat | SdkUsageFormat::Responses => {
-                let prompt =
+                let mut prompt =
                     json!({"cached_tokens":self.cache_read,"cache_write_tokens":self.cache_write});
-                let completion = json!({"reasoning_tokens":self.reasoning});
+                let mut completion = json!({"reasoning_tokens":self.reasoning});
+                if let Some(audio) = self.input_audio {
+                    prompt["audio_tokens"] = json!(audio);
+                }
+                for (field, count) in [
+                    ("audio_tokens", self.output_audio),
+                    ("accepted_prediction_tokens", self.accepted_prediction),
+                    ("rejected_prediction_tokens", self.rejected_prediction),
+                ] {
+                    if let Some(count) = count {
+                        completion[field] = json!(count);
+                    }
+                }
                 usage["prompt_tokens"] = json!(input);
                 usage["prompt_cache_hit_tokens"] = json!(self.cache_read);
                 usage["prompt_cache_miss_tokens"] = json!([self.input_uncached, self.cache_write]
@@ -263,7 +295,7 @@ pub enum SdkUsageFormat {
 /// Signed wide arithmetic also supports reversing projection deltas after a replacement.
 #[derive(Default)]
 pub struct UsageTotals {
-    components: [Option<i128>; 8],
+    components: [Option<i128>; 12],
     requests: i64,
     measured: i64,
 }
@@ -303,6 +335,10 @@ impl UsageTotals {
             tokens.content,
             tokens.cache_write_5m,
             tokens.cache_write_1h,
+            tokens.input_audio,
+            tokens.output_audio,
+            tokens.accepted_prediction,
+            tokens.rejected_prediction,
         ];
         for (sum, field) in self.components.iter_mut().zip(fields) {
             if let Some(count) = field {
@@ -312,7 +348,7 @@ impl UsageTotals {
     }
 
     pub fn tokens(&self) -> RequestTokens {
-        let [input_uncached, cache_read, cache_write, output, reasoning, content, cache_write_5m, cache_write_1h] =
+        let [input_uncached, cache_read, cache_write, output, reasoning, content, cache_write_5m, cache_write_1h, input_audio, output_audio, accepted_prediction, rejected_prediction] =
             self.components.map(|value| value.map(clamp));
         RequestTokens {
             input_uncached,
@@ -323,6 +359,10 @@ impl UsageTotals {
             content,
             cache_write_5m,
             cache_write_1h,
+            input_audio,
+            output_audio,
+            accepted_prediction,
+            rejected_prediction,
         }
     }
 
@@ -378,6 +418,16 @@ pub(crate) fn deserialize_provider_usage<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<serde_json::Map<String, Value>>::deserialize(d)?.map(Value::Object))
 }
 
+/// A catalog adapter already accumulated the raw fields and derived their measurement.
+/// Replace that whole measurement so a corrected report can invalidate a derived field.
+pub(crate) fn merge_transport_report(current: &mut Value, update: &Value) {
+    if update.get("providerApi").is_some() && update.get("normalizedUsage").is_some() {
+        *current = update.clone();
+    } else {
+        merge_report(current, update);
+    }
+}
+
 /// Merge cumulative reports without erasing a previously reported counter.
 pub(crate) fn merge_report(current: &mut Value, reported: &Value) {
     if let Some(fields) = reported.as_object() {
@@ -418,6 +468,44 @@ mod tests {
         let sum: UsageTotals = [flat, cached].into_iter().collect();
         assert_eq!(sum.report()["input_including_cache"], 175);
         assert_eq!(sum.projection(), [175, 10, 185]);
+    }
+
+    #[test]
+    fn catalog_measurements_replace_derived_fields_after_a_provider_correction() {
+        let mut report = Value::Null;
+        let mut transport = Value::Null;
+        for reasoning in [7, 12] {
+            merge_report(
+                &mut report,
+                &json!({"output_tokens":10,"output_tokens_details":{"reasoning_tokens":reasoning}}),
+            );
+            let event = RequestTokens::chat_event("openai-responses", &report);
+            merge_transport_report(&mut transport, &event);
+            let (raw, tokens) = RequestTokens::from_report("openai", &transport);
+            assert_eq!(raw, &report);
+            assert_eq!(tokens.reasoning, Some(reasoning));
+            assert_eq!(tokens.content, 10u64.checked_sub(reasoning));
+        }
+    }
+
+    #[test]
+    fn sdk_detail_counts_sum_across_requests_without_changing_output() {
+        let tokens = RequestTokens::reported(
+            "openai",
+            &json!({"completion_tokens":10,
+                "prompt_tokens_details":{"audio_tokens":1},
+                "completion_tokens_details":{"audio_tokens":2,"accepted_prediction_tokens":3,"rejected_prediction_tokens":4}
+            }),
+        );
+        let totals: UsageTotals = [tokens, tokens].into_iter().collect();
+        let result = totals.tokens().sdk_usage(SdkUsageFormat::Chat);
+        assert_eq!(result["completion_tokens"], 20);
+        assert_eq!(result["prompt_tokens_details"]["audio_tokens"], 2);
+        assert_eq!(
+            result["completion_tokens_details"],
+            json!({"reasoning_tokens":null,
+            "audio_tokens":4, "accepted_prediction_tokens":6,"rejected_prediction_tokens":8})
+        );
     }
 
     #[test]

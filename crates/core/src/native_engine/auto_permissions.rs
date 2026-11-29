@@ -77,7 +77,7 @@ pub struct ClassifierUsage {
 }
 impl ClassifierUsage {
     fn reported(api: &str, raw: &Value) -> Self {
-        let tokens = crate::request_usage::RequestTokens::reported(api, raw);
+        let (_, tokens) = crate::request_usage::RequestTokens::from_report(api, raw);
         Self {
             input_tokens: tokens.input_uncached.unwrap_or(0),
             output_tokens: tokens.output.unwrap_or(0),

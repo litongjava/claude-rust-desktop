@@ -288,7 +288,7 @@ impl OpenAIClient {
                     // Keep the last reported usage when a later chunk has no accounting.
                     if let Some(reported) = value.get("usage").filter(|usage| !usage.is_null()) {
                         anyhow::ensure!(reported.is_object(), "Invalid provider usage");
-                        crate::request_usage::merge_report(
+                        crate::request_usage::merge_transport_report(
                             usage.get_or_insert(Value::Null),
                             reported,
                         );
