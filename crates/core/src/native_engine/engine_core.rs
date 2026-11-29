@@ -370,16 +370,21 @@ pub struct QueryEngine {
     resource_monitor: Option<crate::services::resource_monitor::ResourceMonitor>,
 }
 
-// The shared child launcher prefixes its bound role to the CLI system prompt.
-// On resume the binding is authoritative: consume that exact leading block
-// before adding the labelled role, retaining Super Agent and host additions.
+// The shared child launcher leads its appended system prompt with the general
+// subagent discipline, then the bound role. On resume the binding is
+// authoritative: consume that exact role block before adding the labelled role,
+// retaining the preamble, Super Agent and host additions.
 fn append_agent_role(system: &mut String, id: &str, role: &str) {
+    // The role sits behind the subagent preamble when the shared child launcher
+    // built this prompt, and at the very start when only a role was appended.
+    let start = crate::prompt::strip_subagent_preamble(system)
+        .map_or(0, |rest| system.len() - rest.len());
     if !role.is_empty()
-        && system
+        && system[start..]
             .strip_prefix(role)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'))
     {
-        system.drain(..role.len());
+        system.replace_range(start..start + role.len(), "");
     }
     system.push_str(&format!("\nAgent role ({id}):\n{role}"));
 }
@@ -401,6 +406,23 @@ mod agent_role_tests {
             assert_eq!(system.matches(role).count(), 1);
             assert_eq!(system, format!("{suffix}\nAgent role (explore):\n{role}"));
         }
+    }
+
+    #[test]
+    fn subagent_preamble_keeps_the_bound_role_present_once() {
+        let guidance = crate::prompt::subagent_guidance();
+        let role = "Search the repository.";
+        let launch = crate::prompt::subagent_appendix(Some(role), Some("Dispatch instructions"));
+        let mut first = launch.clone();
+        append_agent_role(&mut first, "explore", role);
+        assert_eq!(first.matches(role).count(), 1, "{first}");
+        assert!(first.starts_with(guidance), "{first}");
+        assert!(first.contains("Dispatch instructions"), "{first}");
+        // Each turn rebuilds the same launch string, so a later turn does not
+        // grow another labelled copy of the role.
+        let mut next = launch;
+        append_agent_role(&mut next, "explore", role);
+        assert_eq!(next, first);
     }
 
     #[test]

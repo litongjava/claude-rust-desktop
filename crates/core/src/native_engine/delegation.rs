@@ -1283,13 +1283,25 @@ impl ToolLoopExecutor {
         })?;
         sessions.append_prompt(&id, prompt, "delegation")?;
         let (events, receiver) = tokio::sync::mpsc::channel(500);
-        let mut system = format!(
-            "{}\nChild task role:\n{}\nChild session ID: {}\nParent session ID: {}",
-            self.system_prompt.as_deref().unwrap_or(""),
+        // The parent's base prompt stays the unchanged prefix; the general
+        // subagent discipline follows it, and only then this child's role and
+        // dispatch metadata.
+        let mut system = self
+            .system_prompt
+            .as_deref()
+            .unwrap_or_default()
+            .trim_end()
+            .to_owned();
+        if !system.is_empty() {
+            system.push_str("\n\n");
+        }
+        system.push_str(crate::prompt::subagent_guidance());
+        system.push_str(&format!(
+            "\nChild task role:\n{}\nChild session ID: {}\nParent session ID: {}",
             definition.system_prompt,
             id,
             self.conv_id.as_deref().unwrap_or("")
-        );
+        ));
         if let Some(agent) = &runtime {
             if let Some(context) = &agent.skill_context {
                 system.push_str("\n\n");

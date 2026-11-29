@@ -31,8 +31,39 @@ const SCOPE_GUIDANCE: [&str; 4] = [
     include_str!("session-memory.md"),
 ];
 const CODE_BEHAVIOR: &str = include_str!("code.md");
+const SUBAGENT_GUIDANCE: &str = include_str!("subagent.md");
 
 pub mod code;
+
+/// The general discipline of every delegated child session, without the
+/// trailing newline the file carries. It is appended behind the child's own
+/// base prompt, so a top-level session never includes it and no child rewrites
+/// the parent's cached prefix.
+pub fn subagent_guidance() -> &'static str {
+    SUBAGENT_GUIDANCE.trim()
+}
+
+/// The appended system prompt of a delegated child: the general subagent
+/// guidance, then the bound role definition, then this dispatch's own
+/// instructions, in that order.
+pub fn subagent_appendix(role: Option<&str>, dispatch: Option<&str>) -> String {
+    let mut sections = vec![subagent_guidance()];
+    for section in [role, dispatch].into_iter().flatten() {
+        let section = section.trim();
+        if !section.is_empty() {
+            sections.push(section);
+        }
+    }
+    sections.join("\n\n")
+}
+
+/// The remainder after [`subagent_guidance`] when it leads `system`. A child
+/// launch puts the bound role behind this preamble, so the engine looks for the
+/// role here instead of only at the very start.
+pub fn strip_subagent_preamble(system: &str) -> Option<&str> {
+    let rest = system.strip_prefix(subagent_guidance())?;
+    Some(rest.strip_prefix("\n\n").unwrap_or(rest))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PromptProfile {
@@ -1247,6 +1278,33 @@ impl TemplateManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subagent_guidance_leads_role_and_dispatch_but_never_the_main_prompt() {
+        let guidance = super::subagent_guidance();
+        assert!(guidance.contains("delegated subagent"), "{guidance}");
+        let appendix =
+            super::subagent_appendix(Some("ROLE_MARKER"), Some("DISPATCH_MARKER"));
+        assert!(appendix.starts_with(guidance));
+        let role = appendix.find("ROLE_MARKER").expect("role section");
+        let dispatch = appendix.find("DISPATCH_MARKER").expect("dispatch section");
+        assert!(guidance.len() < role && role < dispatch, "{appendix}");
+        assert_eq!(appendix.matches("ROLE_MARKER").count(), 1);
+        assert_eq!(super::subagent_appendix(None, Some("  ")), guidance);
+        assert_eq!(
+            super::strip_subagent_preamble(&appendix),
+            Some("ROLE_MARKER\n\nDISPATCH_MARKER")
+        );
+        assert_eq!(super::strip_subagent_preamble(guidance), Some(""));
+        assert_eq!(super::strip_subagent_preamble("plain"), None);
+        for profile in [super::PromptProfile::Desktop, super::PromptProfile::Code] {
+            let prompt = super::compose_system_prompt(None, profile);
+            assert!(
+                !prompt.contains(guidance),
+                "the main session must not carry the subagent preamble: {profile:?}"
+            );
+        }
+    }
+
     #[test]
     fn memory_guidance_never_names_retired_remote_tools() {
         for profile in [super::PromptProfile::Desktop, super::PromptProfile::Code] {
