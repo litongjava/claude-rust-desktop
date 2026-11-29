@@ -1215,6 +1215,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
         )
         .await?
     };
+    // A one-shot JSON document is final only once managed background work can
+    // no longer wake another turn; hold it until then.
+    if single && !sdk_stream && cli.output_format == OutputFormat::Json {
+        session.defer_json_result(true);
+    }
     if normal_frontend && resumed.is_some() && session.startup_provider.is_none() {
         // After observation or a rejected selection, raw startup options have no authority.
         cli.discard_binding_options();

@@ -888,13 +888,16 @@ pub(crate) fn running_monitors(paths: &RuntimePaths, session: &str) -> usize {
         .unwrap_or(0)
 }
 
-/// Whether `--max-turns` paused this session's goal. Reaching the limit ends
-/// the run even when managed work is still running: a notification turn must
-/// not spend another request past it.
+/// Whether `--max-turns` exhausted this user-submitted run or paused its goal.
+/// Reaching the limit ends the run even when managed work is still running: a
+/// notification turn must not spend another request past it.
 pub(crate) fn max_turns_reached(session: &Session, limit: Option<u32>) -> bool {
-    let Some(_limit) = limit else {
+    let Some(limit) = limit else {
         return false;
     };
+    if session.run_requests() >= u64::from(limit) {
+        return true;
+    }
     deepseek_code_core::services::session_goals::status(&session.store.db, &session.id)
         .ok()
         .flatten()
@@ -920,36 +923,43 @@ pub(crate) async fn wait_for_managed_background(
     cli: &crate::args::Cli,
     session: &mut Session,
 ) -> Result<()> {
-    // Another live frontend already owns this session's turn; it delivers the
-    // completion and a resumed one-shot must not race it.
-    if crate::worker_frontend::occupancy(session)?.is_some() {
-        return Ok(());
-    }
-    let mut input = None;
-    let mut scope = crate::signals::interrupt_scope();
-    loop {
-        if crate::signals::terminating() || max_turns_reached(session, cli.max_turns) {
-            break;
+    let outcome: Result<()> = async {
+        // Another live frontend already owns this session's turn; it delivers the
+        // completion and a resumed one-shot must not race it.
+        if crate::worker_frontend::occupancy(session)?.is_some() {
+            return Ok(());
         }
-        collect_completed(session)?;
-        if wake_for_notifications(cli, session, &mut input).await? {
-            continue;
-        }
-        if !has_managed_background(session) {
-            // Close the window between a task finishing and the probe above.
+        let mut input = None;
+        let mut scope = crate::signals::interrupt_scope();
+        loop {
+            if crate::signals::terminating() || max_turns_reached(session, cli.max_turns) {
+                break;
+            }
             collect_completed(session)?;
             if wake_for_notifications(cli, session, &mut input).await? {
                 continue;
             }
-            break;
+            if !has_managed_background(session) {
+                // Close the window between a task finishing and the probe above.
+                collect_completed(session)?;
+                if wake_for_notifications(cli, session, &mut input).await? {
+                    continue;
+                }
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = scope.interrupted() => break,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {}
+            }
         }
-        tokio::select! {
-            biased;
-            _ = scope.interrupted() => break,
-            _ = tokio::time::sleep(std::time::Duration::from_millis(150)) => {}
-        }
+        Ok(())
     }
-    Ok(())
+    .await;
+    // A `-p --output-format json` turn defers its document while another turn
+    // is still possible. Every exit path still writes exactly one object.
+    let flush = session.flush_pending_json_result();
+    outcome.and(flush)
 }
 
 pub(crate) fn managed_shell_records(paths: &RuntimePaths, session: &str) -> Result<Vec<serde_json::Value>> {

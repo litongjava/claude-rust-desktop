@@ -1957,7 +1957,7 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- repl:: prompt_history set_
 
 ### I49. 后台任务完成唤醒与前台 `sleep` 轮询守卫
 
-改动范围：`crates/core/src/tools/managed_work.rs`、`crates/core/src/tools/sleep_guard.rs`、`crates/core/src/tools/mod.rs`、`crates/core/src/tools/background_shell.rs`、`crates/core/src/tools/shell_tool_description.rs`、`crates/core/src/tools/shell_notifications.rs`、`crates/core/src/services/background_sessions.rs`、`crates/cli/src/background_commands.rs`、`crates/cli/src/main.rs`、`crates/cli/src/sdk.rs`、`crates/cli/tests/background_wakeup.rs`。
+改动范围：`crates/core/src/tools/managed_work.rs`、`crates/core/src/tools/sleep_guard.rs`、`crates/core/src/tools/mod.rs`、`crates/core/src/tools/background_shell.rs`、`crates/core/src/tools/shell_tool_description.rs`、`crates/core/src/tools/shell_notifications.rs`、`crates/core/src/services/background_sessions.rs`、`crates/cli/src/background_commands.rs`、`crates/cli/src/main.rs`、`crates/cli/src/sdk.rs`、`crates/cli/tests/worker_sessions/background_wakeup.rs`。
 
 1. `-p`/`--print` 与 SDK `stream-json` 在任何托管后台工作（managed shell、Monitor、后台 Agent）结束前不退出：每轮正常结束后以约 150 ms 的零模型请求轮询收集完成通知，收到通知后继续下一轮；SDK 在首轮 `result` 后上游关闭 stdin（`steer_run.py` 行为）时仍保持流打开，直到通知轮完成且没有托管工作。非托管的 `Bash(detach: true)` 服务不阻塞退出。
 2. `<task-notification>` 只带 task ID、`<output-file>`、状态与摘要，不包含 `stdout.log` / `stderr.log` 正文；模型被唤醒后用 `Read`、`Grep` 或管道按需读取输出文件。TaskGet 读到终态托管 shell 时同时声明该完成通知，因此已经读到最终快照的任务不会再触发一次唤醒。
@@ -1968,10 +1968,10 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- repl:: prompt_history set_
 ```bash
 cargo test --locked -p deepseek-code-core --lib tools::sleep_guard
 cargo test --locked -p deepseek-code-core --lib tools::managed_work
-cargo test --locked -p deepseek-code-core --lib tools::foreground_wait_guard
-cargo test --locked -p deepseek-code-core --lib tools::shell_notifications
-cargo test --locked -p deepseek-code-cli --test background_wakeup
-cargo test --locked -p deepseek-code-cli --test sdk
+cargo test --locked -p deepseek-code-core --lib tools::foreground_wait_guard_tests
+cargo test --locked -p deepseek-code-core --lib tools::background_shell::notifications
+cargo test --locked -p deepseek-code-cli --test worker_sessions background_wakeup:: -- --test-threads=1
+cargo test --locked -p deepseek-code-cli --test sessions_misc sdk:: -- --test-threads=1
 ```
 
-`background_wakeup` 的打印用例验证两轮 `result`、4 次模型请求及通知中不含日志正文；SDK 用例在首个 `result` 后关闭 stdin 并等待第二个 `result`；detach 用例用一个只有测试稍后写入 `release` 才退出的服务证明非托管服务不拖延进程退出。
+`background_wakeup` 的打印用例验证两轮 `result`、4 次模型请求及通知中不含日志正文；`--output-format json` 用例在唤醒后只输出一个可解析的 JSON 文档，其 `result` 是唤醒轮的结果；SDK 用例在首个 `result` 后关闭 stdin 并等待第二个 `result`；`--max-turns 2` 用例证明初始回合耗尽预算后，已完成的托管任务不会再启动通知轮；detach 用例用一个只有测试稍后写入 `release` 才退出的服务证明非托管服务不拖延进程退出。

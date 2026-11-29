@@ -171,6 +171,12 @@ pub struct Session {
     pub(crate) binding: deepseek_code_core::native_engine::session_binding::ActiveBinding,
     /// Restored sessions wait for explicit input before allowing idle model work.
     waiting_for_continue: std::sync::atomic::AtomicBool,
+    /// Model requests spent in the current user-submitted run, for `--max-turns`.
+    run_model_requests: std::sync::atomic::AtomicU64,
+    /// `-p --output-format json` holds each result until no managed work can
+    /// wake another turn, so stdout stays one JSON document.
+    defer_json_result: std::sync::atomic::AtomicBool,
+    pending_json_result: std::sync::Mutex<Option<Value>>,
     /// Runtime-only options of the latest worker turn, retained for internal wakes.
     pub(crate) idle_launch: Option<(String, Arc<Cli>)>,
     pub(crate) pending_suggestion: std::sync::Mutex<Option<crate::prompt_suggestion::Pending>>,
@@ -1227,6 +1233,9 @@ impl Session {
             binding_requester,
             launch_binding_rejected,
             waiting_for_continue: std::sync::atomic::AtomicBool::new(resumed_id.is_some()),
+            run_model_requests: Default::default(),
+            defer_json_result: Default::default(),
+            pending_json_result: Default::default(),
             binding,
             idle_launch: None,
             pending_suggestion: Default::default(),
@@ -2146,6 +2155,44 @@ impl Session {
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// A user-submitted prompt starts a fresh `--max-turns` budget. Notification
+    /// wake-ups keep counting against the run that produced the managed work.
+    fn begin_run_requests(&self) {
+        self.run_model_requests
+            .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn run_requests(&self) -> u64 {
+        self.run_model_requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn record_run_requests(&self, requests: u64) {
+        self.run_model_requests
+            .fetch_add(requests, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// One-shot JSON output: hold the turn's document while managed background
+    /// work can still start another turn.
+    pub(crate) fn defer_json_result(&self, defer: bool) {
+        self.defer_json_result
+            .store(defer, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn defers_json_result(&self) -> bool {
+        self.defer_json_result
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Writes the single result a deferred one-shot JSON run kept back.
+    pub(crate) fn flush_pending_json_result(&self) -> Result<()> {
+        let pending = self.pending_json_result.lock().unwrap().take();
+        if let Some(payload) = pending {
+            emit_json(&payload)?;
+        }
+        Ok(())
+    }
+
     /// Keeps idle notifications and remote prompts from starting a turn until
     /// the user submits explicit input. Used while another process owns the
     /// session, so observation never auto-submits queued work.
@@ -2162,6 +2209,9 @@ impl Session {
         mut origin: TurnOrigin<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
+        // A new user prompt owns a new `--max-turns` budget; queued notification
+        // turns run from `dispatch_input` and keep counting against this run.
+        self.begin_run_requests();
         self.apply_settings_permissions(cli)?;
         // Idle callers must check the resume gate before submitting a turn.
         self.allow_automatic_wake();
@@ -2608,7 +2658,18 @@ impl Session {
             payload["duration_ms"] = json!(record.elapsed_ms.unwrap_or(0));
             payload["duration_api_ms"] = json!(record.elapsed_ms.unwrap_or(0));
             payload["turn"] = json!(record);
-            emit_json(&payload)?;
+            if cli.output_format == OutputFormat::Json
+                && result.is_ok()
+                && self.defers_json_result()
+            {
+                // A completion notification may still wake another turn, even
+                // when the task finished before this turn did. The wait loop
+                // flushes the last held document once the run is final.
+                *self.pending_json_result.lock().unwrap() = Some(payload);
+            } else {
+                *self.pending_json_result.lock().unwrap() = None;
+                emit_json(&payload)?;
+            }
         }
         if status == deepseek_code_core::db::turn_repo::TurnStatus::Completed {
             if let Some(pending) = completion.suggestion.take().and_then(|(capture, origin)| {
@@ -2848,15 +2909,13 @@ impl Session {
             standalone_frontend: true,
             max_tokens: self.admitted_launch_options(cli).and_then(|args| args.max_tokens),
             max_turns: cli.max_turns.map(|limit| {
-                turn_goal.as_ref().map_or(limit, |g| {
-                    limit
-                        .saturating_sub(
-                            g.model_requests
-                                .saturating_sub(g.run_start_requests)
-                                .min(u64::from(u32::MAX)) as u32,
-                        )
-                        .max(1)
-                })
+                let spent = turn_goal.as_ref().map_or_else(
+                    || self.run_requests(),
+                    |g| g.model_requests.saturating_sub(g.run_start_requests),
+                );
+                limit
+                    .saturating_sub(spent.min(u64::from(u32::MAX)) as u32)
+                    .max(1)
             }),
             response_schema,
             workspace_path: Some(cwd.to_string_lossy().into_owned()),
@@ -3911,8 +3970,9 @@ impl Session {
             "request",
             crate::session_commands::save_live_requests(self, &[]),
         );
+        let (tokens, requests, unreported) = goal_requests.usage();
+        self.record_run_requests(requests);
         if let Some(goal) = turn_goal {
-            let (tokens, requests, unreported) = goal_requests.usage();
             deepseek_code_core::services::session_goals::record_turn(
                 &self.store.db,
                 &self.id,

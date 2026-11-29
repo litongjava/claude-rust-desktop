@@ -77,6 +77,9 @@ async fn respond(State(fixture): State<Fixture>, Json(body): Json<Value>) -> axu
         return chat_stream(json!({"content":"read NOTIFY_READY"}), "stop");
     }
     if last_role == "tool" {
+        // Let the managed shell finish first: the wake-up path (or its
+        // suppression under --max-turns) then sees a ready completion.
+        tokio::time::sleep(Duration::from_millis(700)).await;
         return chat_stream(json!({"content":"background started"}), "stop");
     }
     if let Some(notification) = notification {
@@ -222,6 +225,82 @@ async fn print_mode_waits_for_a_managed_shell_and_reads_its_output_after_waking(
     assert!(notification.contains("<output-file>"), "{notification}");
     // The notification names the task and its log; it never carries the log.
     assert!(!notification.contains("NOTIFY_READY"), "{notification}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn print_json_defers_the_document_until_the_wakeup_turn_finishes() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    let (url, fixture, task) = server(Script::Wake).await;
+    write_settings(&data);
+    let mut cli = command(&data, temp.path(), &url);
+    cli.args([
+        "--print",
+        "--output-format",
+        "json",
+        "start the background job",
+    ]);
+    let output = tokio::time::timeout(Duration::from_secs(30), cli.output())
+        .await
+        .expect("json print mode did not exit")
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Unlike stream-json, json output is one document: the first turn's result
+    // must be withheld until no notification can start another turn.
+    let document: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "stdout must be one JSON document: {error}\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    });
+    assert_eq!(document["type"], "result");
+    assert_eq!(document["result"], "read NOTIFY_READY");
+    assert_eq!(fixture.requests.lock().unwrap().len(), 4);
+    task.abort();
+}
+
+#[tokio::test]
+async fn max_turns_stops_without_spending_a_notification_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    let (url, fixture, task) = server(Script::Wake).await;
+    write_settings(&data);
+    let mut cli = command(&data, temp.path(), &url);
+    cli.args([
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--max-turns",
+        "2",
+        "start the background job",
+    ]);
+    let output = tokio::time::timeout(Duration::from_secs(20), cli.output())
+        .await
+        .expect("print mode did not exit")
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The first turn spent both requests; the finished shell must not start a
+    // third request as a notification wake-up.
+    let results = results(&output.stdout);
+    assert_eq!(
+        results.len(),
+        1,
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(results[0]["result"], "background started");
+    assert_eq!(fixture.requests.lock().unwrap().len(), 2);
     task.abort();
 }
 

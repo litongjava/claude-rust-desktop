@@ -990,7 +990,7 @@ async fn run_inner(
             // queued item starts the next turn with the same frame pump.
             crate::background_commands::collect_completed(session)?;
             if let Some(item) = crate::background_commands::next_idle_input(session)? {
-                let notification_failed = Box::pin(run_notification_turn(
+                let (notification_failed, notification_handled) = Box::pin(run_notification_turn(
                     cli,
                     session,
                     item,
@@ -1002,6 +1002,9 @@ async fn run_inner(
                     &mut eof,
                 ))
                 .await?;
+                // A signal this turn watched and handled must not end the SDK
+                // input loop right after the turn returns.
+                signal_scope.rearm_to(notification_handled);
                 if notification_failed {
                     failed = true;
                     background_wake = false;
@@ -1059,7 +1062,8 @@ async fn run_inner(
 
 /// Runs one queued notification turn while the host can still interrupt it.
 /// User frames queue for the next turn; an interrupt cancels the turn the same
-/// way the mid-turn control does. Returns whether the turn failed.
+/// way the mid-turn control does. Returns whether the turn failed and the
+/// signal generation it handled, so the outer input loop can rearm.
 async fn run_notification_turn(
     cli: &Cli,
     session: &mut Session,
@@ -1070,92 +1074,110 @@ async fn run_notification_turn(
     frames: &mut tokio::sync::mpsc::Receiver<Result<Frame>>,
     queue: &mut VecDeque<UserMessage>,
     eof: &mut bool,
-) -> Result<bool> {
+) -> Result<(bool, Option<u64>)> {
     let (interrupt, interrupted) = tokio::sync::watch::channel(false);
     session.sdk_interrupt = Some(interrupted);
-    let mut input = None;
-    let turn = Box::pin(crate::signals::capture_turn_interrupt(
-        session.dispatch_input(cli, item, &mut input),
-    ));
-    tokio::pin!(turn);
-    let mut failed = false;
-    loop {
-        tokio::select! {
-            (result, _) = &mut turn => {
-                if let Err(error) = result {
-                    failed = true;
-                    if !error.is::<crate::output::ReportedError>() {
-                        crate::session::emit_json(&crate::sdk_messages::error_result(
-                            &session.id,
-                            &format!("{error:#}"),
-                        ))?;
-                    }
-                }
-                return Ok(failed);
-            }
-            frame = frames.recv(), if !*eof => match frame {
-                None => {
-                    *eof = true;
-                    let host_required = callbacks.has_pending()
-                        || mcp.has_pending()
-                        || session.sdk_hooks.as_ref().is_some_and(|runtime| runtime.has_callbacks())
-                        || !session.sdk_mcp.names().is_empty();
-                    callbacks.close();
-                    mcp.close();
-                    session.sdk_mcp.clear();
-                    permissions.closed.store(true, Ordering::SeqCst);
-                    permissions.cancel().await;
-                    if host_required {
-                        // The turn cannot receive the reply it waits for.
-                        session.engine.cancel_turn(&session.id).await;
-                        queue.clear();
+    // Every return path clears the receiver: an idle notification turn must not
+    // leave a stale interrupt watch behind for the next wait or user turn.
+    let outcome: Result<(bool, Option<u64>)> = async {
+        let session = &*session;
+        let mut input = None;
+        let turn = Box::pin(crate::signals::capture_turn_interrupt(
+            session.dispatch_input(cli, item, &mut input),
+        ));
+        tokio::pin!(turn);
+        let mut failed = false;
+        loop {
+            tokio::select! {
+                (result, handled) = &mut turn => {
+                    if let Err(error) = result {
                         failed = true;
-                        crate::session::emit_json(&crate::sdk_messages::error_result(
-                            &session.id,
-                            "SDK input closed while a hook or MCP host was required",
-                        ))?;
+                        if !error.is::<crate::output::ReportedError>() {
+                            crate::session::emit_json(&crate::sdk_messages::error_result(
+                                &session.id,
+                                &format!("{error:#}"),
+                            ))?;
+                        }
                     }
+                    break Ok((failed, handled));
                 }
-                Some(Err(error)) => {
-                    session.engine.cancel_turn(&session.id).await;
-                    callbacks.cancel_all();
-                    mcp.cancel_all();
-                    permissions.cancel().await;
-                    return Err(error);
-                }
-                Some(Ok(Frame::User(user))) => {
-                    ensure!(
-                        queue.len() < 32,
-                        "SDK pending user queue exceeds 32 messages"
-                    );
-                    queue.push_back(user);
-                }
-                Some(Ok(Frame::Response(value))) => {
-                    route_response(permissions, callbacks, mcp, &value).await?
-                }
-                Some(Ok(Frame::Control(value))) => match value["request"]["subtype"].as_str() {
-                    Some("interrupt") => {
-                        failed = true;
-                        interrupt.send_replace(true);
+                frame = frames.recv(), if !*eof => match frame {
+                    None => {
+                        *eof = true;
+                        let host_required = callbacks.has_pending()
+                            || mcp.has_pending()
+                            || session.sdk_hooks.as_ref().is_some_and(|runtime| runtime.has_callbacks())
+                            || !session.sdk_mcp.names().is_empty();
+                        callbacks.close();
+                        mcp.close();
+                        session.sdk_mcp.clear();
+                        permissions.closed.store(true, Ordering::SeqCst);
+                        permissions.cancel().await;
+                        if host_required {
+                            // The turn cannot receive the reply it waits for.
+                            session.engine.cancel_turn(&session.id).await;
+                            queue.clear();
+                            failed = true;
+                            crate::session::emit_json(&crate::sdk_messages::error_result(
+                                &session.id,
+                                "SDK input closed while a hook or MCP host was required",
+                            ))?;
+                        }
+                    }
+                    Some(Err(error)) => {
                         session.engine.cancel_turn(&session.id).await;
                         callbacks.cancel_all();
                         mcp.cancel_all();
                         permissions.cancel().await;
-                        response(&value["request_id"], Ok(json!({})))?;
+                        break Err(error);
                     }
-                    Some("initialize") => {
-                        response(&value["request_id"], Err(anyhow::anyhow!("Already initialized")))?;
+                    Some(Ok(Frame::User(user))) => {
+                        ensure!(
+                            queue.len() < 32,
+                            "SDK pending user queue exceeds 32 messages"
+                        );
+                        queue.push_back(user);
                     }
-                    _ => response(
-                        &value["request_id"],
-                        Err(anyhow::anyhow!(
-                            "Control changes require an idle session; interrupt the active turn first"
-                        )),
-                    )?,
+                    Some(Ok(Frame::Response(value))) => {
+                        route_response(permissions, callbacks, mcp, &value).await?
+                    }
+                    Some(Ok(Frame::Control(value))) => {
+                        let request = &value["request"];
+                        if let Some(result) = crate::sdk_queries::read_only(session, request).await {
+                            response(&value["request_id"], result)?;
+                            continue;
+                        }
+                        match request["subtype"].as_str() {
+                            Some("interrupt") => {
+                                failed = true;
+                                interrupt.send_replace(true);
+                                session.engine.cancel_turn(&session.id).await;
+                                callbacks.cancel_all();
+                                mcp.cancel_all();
+                                permissions.cancel().await;
+                                response(&value["request_id"], Ok(json!({})))?;
+                            }
+                            Some("initialize") => {
+                                response(&value["request_id"], Err(anyhow::anyhow!("Already initialized")))?;
+                            }
+                            Some("set_permission_mode") => {
+                                response(&value["request_id"], set_permission_mode(session, request).await)?;
+                            }
+                            _ => response(
+                                &value["request_id"],
+                                Err(anyhow::anyhow!(
+                                    "Control changes require an idle session; interrupt the active turn first"
+                                )),
+                            )?,
+                        }
+                    }
                 },
-            },
+            }
         }
     }
+    .await;
+    session.sdk_interrupt = None;
+    outcome
 }
 
 fn emit_prompt_suggestion(session: &Session, suggestion: &str) -> Result<()> {
