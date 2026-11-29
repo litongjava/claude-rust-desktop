@@ -504,7 +504,6 @@ impl Stores {
         sync_dir(backup.parent().unwrap())?;
         sync_dir(&self.root.path)?;
         result.backup = Some(manifest);
-        let initial = crate::services::memory_files::creation_config(self)?;
         let (members, config) = self
             .global()
             .write("prepare import batch", &batch, true, |tx| {
@@ -516,7 +515,7 @@ impl Stores {
                     tx.execute("INSERT INTO import_members(storage_key,batch,operation,digest) VALUES(?1,?2,?3,?4)", params![op.key, batch, op.operation, digest])?;
                     members.push((op, meta));
                 }
-                let config = crate::services::memory_files::activate_for_creation(tx, &initial)?;
+                let config = crate::services::memory_files::activate_for_creation(tx)?;
                 Ok((members, config))
             })?;
         self.step(Phase::CreateIntent)?;

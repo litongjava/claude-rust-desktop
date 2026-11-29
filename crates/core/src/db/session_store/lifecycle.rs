@@ -491,11 +491,10 @@ impl Stores {
     ) -> Result<SessionDb> {
         self.check_destination(id)?;
         use crate::services::memory_files;
-        let initial = memory_files::creation_config(self)?;
         let (op, meta, config) = self.global().write("create intent", id, true, |tx| {
             let (op, meta) = self.prepare(tx, id, &options, &seed, source.clone())?;
             op.insert(tx, Some(&serde_json::to_string(&meta)?))?;
-            let config = memory_files::activate_for_creation(tx, &initial)?;
+            let config = memory_files::activate_for_creation(tx)?;
             self.step(Phase::BeforeCreateIntentCommit)?;
             Ok((op, meta, config))
         })?;
