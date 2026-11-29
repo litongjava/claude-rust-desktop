@@ -4,7 +4,7 @@
 //! invoked. Every probe is best-effort and returns an empty result on failure,
 //! so a locked-down or unusual machine still gets a usable CPU budget.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 const MIB: u64 = 1024 * 1024;
@@ -207,16 +207,19 @@ pub struct AdaptiveBudget {
 ///
 /// A missing RAM reading (`0`) is treated as unknown instead of small, so a
 /// platform that cannot report memory is not forced into the low tier.
+///
+/// Memory pressure wins over an accelerator: a 4–8 GB machine that shares its
+/// RAM with an integrated GPU must not be promoted to the accelerated batch
+/// size, which would risk an out-of-memory kill during recognition.
 pub fn classify_hardware(probe: &HardwareProbe) -> AdaptiveBudget {
+    let memory_pressure = (probe.total_ram_mib > 0 && probe.total_ram_mib <= 8192)
+        || (probe.available_ram_mib > 0 && probe.available_ram_mib < 2048);
     let accelerated = probe.eps.any();
     let high_spec = probe.logical_cores >= 16 && probe.total_ram_mib >= 24 * 1024;
-    let tier = if accelerated || high_spec {
-        HardwareTier::Accelerated
-    } else if probe.logical_cores <= 4
-        || (probe.total_ram_mib > 0 && probe.total_ram_mib <= 8192)
-        || (probe.available_ram_mib > 0 && probe.available_ram_mib < 2048)
-    {
+    let tier = if memory_pressure || probe.logical_cores <= 4 {
         HardwareTier::Low
+    } else if accelerated || high_spec {
+        HardwareTier::Accelerated
     } else {
         HardwareTier::Standard
     };
@@ -269,17 +272,21 @@ pub fn budget_for_tier(probe: &HardwareProbe, tier: HardwareTier) -> AdaptiveBud
 /// Detects the current machine. `runtime_dir` is where the worker and ONNX
 /// Runtime live; it is scanned for co-located provider libraries.
 pub fn probe() -> HardwareProbe {
-    probe_with_runtime_dir(None)
+    probe_with_runtime(None, None)
 }
 
-pub fn probe_with_runtime_dir(runtime_dir: Option<&Path>) -> HardwareProbe {
+/// Detects the current machine with the ONNX Runtime and provider-library
+/// locations known. `ort_library` is inspected for provider exports; it is
+/// never loaded into the host process.
+pub fn probe_with_runtime(ort_library: Option<&Path>, runtime_dir: Option<&Path>) -> HardwareProbe {
     let logical_cores = std::thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1);
     let (total_ram_mib, available_ram_mib) = memory();
     let gpus = platform::gpus();
     let npus = platform::npus();
-    let eps = ep_availability(runtime_dir, &gpus, &npus);
+    let runtime_dir = runtime_dir.or_else(|| ort_library.and_then(Path::parent));
+    let eps = ep_availability(runtime_dir, ort_library, &gpus, &npus);
     HardwareProbe {
         logical_cores,
         total_ram_mib,
@@ -292,15 +299,24 @@ pub fn probe_with_runtime_dir(runtime_dir: Option<&Path>) -> HardwareProbe {
 
 fn ep_availability(
     runtime_dir: Option<&Path>,
+    ort_library: Option<&Path>,
     gpus: &[GpuInfo],
     npus: &[NpuInfo],
 ) -> EpAvailability {
+    // `System32\DirectML.dll` ships with Windows 10/11, so its presence alone
+    // says nothing about ONNX Runtime. DirectML counts only when the ORT build
+    // actually exports the provider entry point, or when the runtime directory
+    // carries the DirectML runtime that the DML-enabled distribution ships
+    // beside it. The worker still attempts the provider and falls back.
+    let directml_usable = cfg!(windows)
+        && (runtime_dir.is_some_and(|directory| directory.join("DirectML.dll").is_file())
+            || ort_library.is_some_and(|library| {
+                dll_exports_symbol(library, "OrtSessionOptionsAppendExecutionProvider_DML")
+            }));
     EpAvailability {
         cuda: provider_library(runtime_dir, "cuda")
             && gpus.iter().any(|gpu| gpu.vendor == GpuVendor::Nvidia),
-        directml: cfg!(windows)
-            && directml_library(runtime_dir)
-            && (!gpus.is_empty() || !npus.is_empty()),
+        directml: directml_usable && (!gpus.is_empty() || !npus.is_empty()),
         openvino: provider_library(runtime_dir, "openvino")
             && (gpus.iter().any(|gpu| gpu.vendor == GpuVendor::Intel)
                 || npus
@@ -325,16 +341,92 @@ fn provider_library(directory: Option<&Path>, provider: &str) -> bool {
     })
 }
 
-fn directml_library(directory: Option<&Path>) -> bool {
-    let beside_runtime =
-        directory.is_some_and(|directory| directory.join("DirectML.dll").is_file());
-    if beside_runtime {
-        return true;
+/// Whether a PE file exports `symbol`. The DLL is parsed from disk; it is
+/// never loaded, so probing cannot pull provider runtimes into the host
+/// process. A missing or malformed file is `false`.
+fn dll_exports_symbol(path: &Path, symbol: &str) -> bool {
+    // A real DirectML-enabled ONNX Runtime exports the provider entry point;
+    // the CPU-only build does not, even though Windows ships DirectML.dll.
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    find_export(&bytes, symbol).unwrap_or(false)
+}
+
+fn find_export(bytes: &[u8], symbol: &str) -> Option<bool> {
+    if bytes.get(0..2)? != b"MZ" {
+        return Some(false);
     }
-    std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .map(|root| root.join("System32").join("DirectML.dll").is_file())
-        .unwrap_or(false)
+    let pe = read_u32(bytes, 0x3c)? as usize;
+    if bytes.get(pe..pe + 4)? != b"PE\0\0" {
+        return Some(false);
+    }
+    let coff = pe + 4;
+    let section_count = read_u16(bytes, coff + 2)? as usize;
+    let optional_size = read_u16(bytes, coff + 16)? as usize;
+    let optional = coff + 20;
+    let directory = match read_u16(bytes, optional)? {
+        0x20b => optional + 112,
+        0x10b => optional + 96,
+        _ => return Some(false),
+    };
+    let export_rva = read_u32(bytes, directory)?;
+    if export_rva == 0 {
+        return Some(false);
+    }
+    let sections = optional + optional_size;
+    let export = rva_to_offset(bytes, sections, section_count, export_rva)?;
+    let name_count = read_u32(bytes, export + 24)? as usize;
+    let names = rva_to_offset(
+        bytes,
+        sections,
+        section_count,
+        read_u32(bytes, export + 32)?,
+    )?;
+    for index in 0..name_count.min(4096) {
+        let Some(name_offset) = rva_to_offset(
+            bytes,
+            sections,
+            section_count,
+            read_u32(bytes, names + index * 4)?,
+        ) else {
+            continue;
+        };
+        let Some(end) = bytes[name_offset..].iter().position(|byte| *byte == 0) else {
+            continue;
+        };
+        if &bytes[name_offset..name_offset + end] == symbol.as_bytes() {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
+}
+
+fn rva_to_offset(bytes: &[u8], sections: usize, count: usize, rva: u32) -> Option<usize> {
+    for index in 0..count {
+        let header = sections + index * 40;
+        let virtual_size = read_u32(bytes, header + 8)?;
+        let virtual_address = read_u32(bytes, header + 12)?;
+        let raw_size = read_u32(bytes, header + 16)?;
+        let raw_pointer = read_u32(bytes, header + 20)?;
+        let span = virtual_size.max(raw_size);
+        if rva >= virtual_address && rva < virtual_address.saturating_add(span) {
+            return Some(raw_pointer as usize + (rva - virtual_address) as usize);
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -810,8 +902,8 @@ mod tests {
     }
 
     #[test]
-    fn a_detected_accelerator_promotes_a_small_machine() {
-        let nvidia = HardwareProbe::new(2, 8192, 3000)
+    fn a_detected_accelerator_promotes_a_capable_machine() {
+        let nvidia = HardwareProbe::new(8, 16384, 8192)
             .with_gpu(nvidia())
             .with_eps(EpAvailability {
                 cuda: true,
@@ -819,17 +911,45 @@ mod tests {
             });
         let budget = classify_hardware(&nvidia);
         assert_eq!(budget.tier, HardwareTier::Accelerated);
-        // Two cores with an accelerator keep the documented floor of two.
-        assert_eq!(budget.threads, 2);
+        assert_eq!(budget.threads, 4);
         assert_eq!(budget.rec_batch_size, 4);
 
-        let npu = HardwareProbe::new(4, 8192, 4096)
+        let npu = HardwareProbe::new(6, 16384, 8192)
             .with_npu(intel_npu())
             .with_eps(EpAvailability {
                 openvino: true,
                 ..EpAvailability::default()
             });
         assert_eq!(classify_hardware(&npu).tier, HardwareTier::Accelerated);
+    }
+
+    #[test]
+    fn memory_pressure_wins_over_an_accelerator() {
+        // A 4-core 8 GB Windows laptop with an integrated GPU: the system
+        // DirectML.dll exists and every machine reports a GPU, but the low
+        // memory red line must still keep it on the low-memory budget.
+        let laptop = HardwareProbe::new(4, 8192, 4096)
+            .with_gpu(GpuInfo {
+                name: "Intel(R) UHD Graphics".into(),
+                vendor: GpuVendor::Intel,
+                vram_mib: Some(128),
+            })
+            .with_eps(EpAvailability {
+                directml: true,
+                ..EpAvailability::default()
+            });
+        let budget = classify_hardware(&laptop);
+        assert_eq!(budget.tier, HardwareTier::Low);
+        assert_eq!(budget.threads, 2);
+        assert_eq!(budget.rec_batch_size, 1);
+        assert_eq!(budget.det_max_pixels, 2_621_440);
+
+        // Even a many-core machine is protected while RAM is exhausted.
+        let starved = HardwareProbe::new(16, 32768, 1500).with_eps(EpAvailability {
+            cuda: true,
+            ..EpAvailability::default()
+        });
+        assert_eq!(classify_hardware(&starved).tier, HardwareTier::Low);
     }
 
     #[test]
@@ -891,6 +1011,38 @@ mod tests {
         );
         assert!(NpuInfo::from_name("NVIDIA GeForce RTX 4070").is_none());
         assert!(NpuInfo::from_name("Intel(R) UHD Graphics").is_none());
+    }
+
+    #[test]
+    fn a_system_directml_library_alone_does_not_enable_directml() {
+        // Windows ships `System32\DirectML.dll`; only an ORT build that
+        // exports the provider entry point (or a co-located runtime) counts.
+        #[cfg(windows)]
+        {
+            let Some(root) = std::env::var_os("SystemRoot") else {
+                eprintln!("skipped: SystemRoot is not set");
+                return;
+            };
+            let system = std::path::PathBuf::from(root)
+                .join("System32")
+                .join("DirectML.dll");
+            if !system.is_file() {
+                eprintln!("skipped: no system DirectML.dll");
+                return;
+            }
+            // The parser reads real exports without loading the DLL.
+            assert!(dll_exports_symbol(&system, "DMLCreateDevice"));
+            assert!(!dll_exports_symbol(
+                &system,
+                "OrtSessionOptionsAppendExecutionProvider_DML"
+            ));
+            // The system copy is not beside the runtime, so it must not count.
+            assert!(!ep_availability(None, None, &[nvidia()], &[]).directml);
+            assert!(
+                !ep_availability(Some(Path::new(r"C:\ocr\runtime")), None, &[nvidia()], &[])
+                    .directml
+            );
+        }
     }
 
     /// Diagnostic: `cargo test -p deepseek-code-core --lib hardware::tests::report_this_machine -- --nocapture`

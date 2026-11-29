@@ -1,11 +1,11 @@
 //! Model loading, pinned artifact validation, and the det → crop → rec flow.
 
 use crate::det::{self, DetBox};
+use crate::ep;
 use crate::geometry::{
     apply_vertical_padding, crop_quad, det_input, det_input_size, map_boxes_to_original,
-    resize_bicubic, resize_within_bounds, Quad, Transform,
+    resize_bicubic, resize_bilinear, resize_within_bounds, Quad, Transform,
 };
-use crate::ep;
 use crate::image_input::BgrImage;
 use crate::rec::Recognizer;
 use anyhow::{bail, Context, Result};
@@ -79,13 +79,8 @@ impl Pipeline {
             .context("detection model failed verification")?;
         let rec_bytes = verified_artifact(&model_dir.join(REC_FILE), REC_BYTES, REC_SHA256)
             .context("recognition model failed verification")?;
-        let (det, rec_session, backend) = ep::build_sessions(
-            &det_bytes,
-            &rec_bytes,
-            intra_threads,
-            backend,
-            runtime_dir,
-        )?;
+        let (det, rec_session, backend) =
+            ep::build_sessions(&det_bytes, &rec_bytes, intra_threads, backend, runtime_dir)?;
         let rec = Recognizer::from_session(rec_session, rec_batch_size)?;
         Ok(Self {
             det,
@@ -110,6 +105,12 @@ impl Pipeline {
         let (working, transform) = resize_within_bounds(image, OUTER_MIN_SIDE, OUTER_MAX_SIDE);
         let (working, transform) =
             apply_vertical_padding(working, transform, WIDTH_HEIGHT_RATIO, VERTICAL_MIN_HEIGHT);
+        // On a low-memory machine the detection budget (2.5 MP) is below what
+        // the 2000-pixel outer bound can produce, so a normal desktop
+        // screenshot must be proportionally downscaled instead of rejected.
+        // The extra ratio is folded into the transform, so quads still map to
+        // source pixels.
+        let (working, transform) = fit_outer_to_budget(working, transform, self.max_det_pixels)?;
         // Upscale after the reference bounds pass. Doing it before would let
         // the 2000-pixel long-side shrink cancel the requested extra detail.
         // The requested factor is capped here so the aligned detection input
@@ -221,6 +222,78 @@ impl Pipeline {
     }
 }
 
+/// Shrinks the working image until its aligned detection input fits
+/// `max_det_pixels`, folding the extra ratio into `transform`.
+///
+/// The fixed outer bound (2000 pixels) was chosen for a 4 MP detection budget.
+/// A low-memory host caps detection at 2.5 MP, where a plain 2000x1500
+/// screenshot no longer fits. Uniform downscaling cannot help an extreme
+/// sliver though: below `DET_LIMIT_SIDE` the detection input area depends only
+/// on the aspect ratio, because the short side is grown to the limit. Such an
+/// image is reported as a limit error instead of being silently degraded.
+fn fit_outer_to_budget(
+    image: BgrImage,
+    transform: Transform,
+    max_det_pixels: u64,
+) -> std::result::Result<(BgrImage, Transform), PipelineError> {
+    let fits = |width: usize, height: usize| {
+        det_input_size(width, height, DET_LIMIT_SIDE).is_some_and(|(det_width, det_height)| {
+            (det_width as u64).saturating_mul(det_height as u64) <= max_det_pixels
+        })
+    };
+    if fits(image.width, image.height) {
+        return Ok((image, transform));
+    }
+    let (det_width, det_height) = det_input_size(image.width, image.height, DET_LIMIT_SIDE)
+        .unwrap_or((image.width, image.height));
+    let reject = || {
+        PipelineError::Limit(format!(
+            "detection input {det_width}x{det_height} exceeds {max_det_pixels} pixels"
+        ))
+    };
+    if image.width.min(image.height) < DET_LIMIT_SIDE {
+        return Err(reject());
+    }
+    // Below this factor the short side would fall under the detection limit
+    // and be grown back, so the usable range is `[minimum, 1.0]`.
+    let minimum = (DET_LIMIT_SIDE as f64 / image.width as f64)
+        .max(DET_LIMIT_SIDE as f64 / image.height as f64);
+    let sizes = |factor: f64| {
+        (
+            ((image.width as f64 * factor).round() as usize).clamp(DET_LIMIT_SIDE, image.width),
+            ((image.height as f64 * factor).round() as usize).clamp(DET_LIMIT_SIDE, image.height),
+        )
+    };
+    let (initial_width, initial_height) = sizes(minimum);
+    if minimum >= 1.0 || !fits(initial_width, initial_height) {
+        return Err(reject());
+    }
+    let (mut low, mut high) = (minimum, 1.0f64);
+    for _ in 0..32 {
+        let middle = (low + high) / 2.0;
+        let (width, height) = sizes(middle);
+        if fits(width, height) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let (width, height) = sizes(low);
+    if !fits(width, height) {
+        return Err(reject());
+    }
+    let ratio_w = image.width as f64 / width as f64;
+    let ratio_h = image.height as f64 / height as f64;
+    Ok((
+        resize_bilinear(&image, width, height),
+        Transform {
+            ratio_w: transform.ratio_w * ratio_w,
+            ratio_h: transform.ratio_h * ratio_h,
+            ..transform
+        },
+    ))
+}
+
 /// Largest scale not above `requested` whose aligned detection input fits
 /// `max_det_pixels`. The detection tensor is allocated before inference, so an
 /// upscale that cannot fit must be reduced here, before `det_input` allocates
@@ -307,6 +380,80 @@ mod tests {
         assert_eq!(fit_scale(1200, 1000, 1.0, MAX_DET_PIXELS).unwrap(), 1.0);
         // The low tier's 2.5 MP cap still admits a 1200x1000 screenshot at 1x.
         assert_eq!(fit_scale(1200, 1000, 1.0, 2_621_440).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn the_low_tier_downscales_a_normal_screenshot_instead_of_failing() {
+        let plain = Transform {
+            ratio_h: 1.0,
+            ratio_w: 1.0,
+            pad_top: 0,
+            scale: 1.0,
+        };
+        for (width, height) in [(2000, 1500), (1920, 1440), (1920, 1080), (1600, 1600)] {
+            let image = BgrImage {
+                width,
+                height,
+                pixels: vec![0; width * height * 3],
+            };
+            let (fitted, transform) = fit_outer_to_budget(image, plain, 2_621_440)
+                .unwrap_or_else(|_| panic!("{width}x{height} must fit the low tier"));
+            let (det_width, det_height) =
+                det_input_size(fitted.width, fitted.height, DET_LIMIT_SIDE).unwrap();
+            assert!(
+                (det_width as u64) * (det_height as u64) <= 2_621_440,
+                "{width}x{height} -> {det_width}x{det_height}"
+            );
+            // The ratio still reconstructs the source size, so quads map back
+            // to the original screenshot pixels.
+            assert!(
+                (fitted.width as f64 * transform.ratio_w - width as f64).abs() < 1.0,
+                "{width}x{height} width"
+            );
+            assert!(
+                (fitted.height as f64 * transform.ratio_h - height as f64).abs() < 1.0,
+                "{width}x{height} height"
+            );
+            let mut quads = vec![[crate::geometry::Point::new(10.0, 20.0); 4]];
+            let mapped = map_boxes_to_original(&mut quads, transform, width, height);
+            assert!(
+                (mapped[0][0].x - 10.0 * transform.ratio_w).abs() < 1.0,
+                "{width}x{height} mapped x"
+            );
+            assert!(
+                (mapped[0][0].y - 20.0 * transform.ratio_h).abs() < 1.0,
+                "{width}x{height} mapped y"
+            );
+        }
+        // 2000x1500 really is shrunk; 1600x1600 already fits at 2.56 MP.
+        let image = BgrImage {
+            width: 2000,
+            height: 1500,
+            pixels: vec![0; 2000 * 1500 * 3],
+        };
+        let (fitted, _) = fit_outer_to_budget(image, plain, 2_621_440).unwrap();
+        assert!(fitted.width < 2000);
+    }
+
+    #[test]
+    fn an_extreme_sliver_is_still_rejected_on_the_low_tier() {
+        // Shrinking cannot reduce the detection area of a 32-pixel-wide strip:
+        // the short side is grown to the detection limit first.
+        let image = BgrImage {
+            width: 32,
+            height: 2016,
+            pixels: vec![0; 32 * 2016 * 3],
+        };
+        let plain = Transform {
+            ratio_h: 1.0,
+            ratio_w: 1.0,
+            pad_top: 0,
+            scale: 1.0,
+        };
+        assert!(matches!(
+            fit_outer_to_budget(image, plain, 2_621_440),
+            Err(PipelineError::Limit(_))
+        ));
     }
 
     #[test]

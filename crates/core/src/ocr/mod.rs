@@ -160,10 +160,7 @@ impl OcrConfig {
             if !model_dir.join(model).is_file() {
                 return Err(OcrError::new(
                     ErrorCode::Unavailable,
-                    format!(
-                        "OCR model {model} is missing from {}",
-                        model_dir.display()
-                    ),
+                    format!("OCR model {model} is missing from {}", model_dir.display()),
                 ));
             }
         }
@@ -182,7 +179,7 @@ impl OcrConfig {
             .and_then(Path::parent)
             .map(Path::to_path_buf)
             .or_else(|| worker.parent().map(Path::to_path_buf));
-        let probe = hardware::probe_with_runtime_dir(runtime_dir.as_deref());
+        let probe = hardware::probe_with_runtime(ort_dll.as_deref(), runtime_dir.as_deref());
         let mut budget = hardware::classify_hardware(&probe);
         if let Some(tier) = std::env::var("DC_OCR_TIER")
             .ok()
@@ -498,9 +495,10 @@ impl OcrService {
     /// process. Mostly useful for tests and for shutting down a host that
     /// otherwise keeps the lazily started worker until exit.
     pub async fn shutdown(&self) {
-        // Invalidate a pending idle timer before taking the slot.
-        self.bump_worker_generation();
         let mut slot = self.worker.lock().await;
+        // Invalidate a pending idle timer while the slot is locked, so no
+        // timer can observe a half-released worker.
+        self.bump_worker_generation();
         if let Some(mut worker) = slot.take() {
             let _ = worker.child.start_kill();
             let _ = worker.child.wait().await;
@@ -532,13 +530,14 @@ impl OcrService {
         image: &[u8],
         options: OcrOptions,
     ) -> Result<OcrText, OcrError> {
-        // Invalidate a pending idle timer before the worker is touched, so a
-        // request that arrives just as the timer fires keeps its process.
-        self.bump_worker_generation();
         let request_id = self
             .next_request
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut worker_slot = self.worker.lock().await;
+        // Invalidate any pending idle timer while the slot is held. Bumping
+        // before the lock could leave a window where a timer that woke during
+        // the request takes the worker this request is about to reuse.
+        self.bump_worker_generation();
         let mut worker = match worker_slot.take() {
             Some(worker) => worker,
             None => Worker::spawn(&self.config).await?,
@@ -548,8 +547,9 @@ impl OcrService {
         match result {
             Ok(Ok(text)) => {
                 *worker_slot = Some(worker);
+                let generation = self.bump_worker_generation();
                 drop(worker_slot);
-                self.schedule_idle_reclaim();
+                self.schedule_idle_reclaim(generation);
                 Ok(text)
             }
             Ok(Err(error)) => {
@@ -558,8 +558,9 @@ impl OcrService {
                 // reloading the ONNX models for every blank image.
                 if worker_is_reusable(error.code) {
                     *worker_slot = Some(worker);
+                    let generation = self.bump_worker_generation();
                     drop(worker_slot);
-                    self.schedule_idle_reclaim();
+                    self.schedule_idle_reclaim(generation);
                 } else {
                     // The worker may still hold an unread response after a
                     // protocol error; discard it with the process.
@@ -587,16 +588,15 @@ impl OcrService {
             + 1
     }
 
-    /// Arms a timer that releases the idle worker. A later request bumps the
-    /// generation, which makes every earlier timer a no-op; the generation is
-    /// re-checked under the worker lock so a request that starts while the
-    /// timer sleeps cannot lose its process.
-    fn schedule_idle_reclaim(&self) {
+    /// Arms a timer that releases the idle worker. `generation` was taken
+    /// while the worker slot was locked, so any later request or shutdown has
+    /// already invalidated it; the generation is re-checked under the worker
+    /// lock before the process is taken.
+    fn schedule_idle_reclaim(&self, generation: u64) {
         let timeout = self.config.idle_timeout;
         if timeout.is_zero() {
             return;
         }
-        let generation = self.bump_worker_generation();
         let worker = Arc::clone(&self.worker);
         let generation_counter = Arc::clone(&self.worker_generation);
         tokio::spawn(async move {
