@@ -217,14 +217,26 @@ mod tests {
         });
         let mut client = McpClient::default();
         assert!(client
-            .call(&host, &McpOp::Reconnect { server: "w".into() })
+            .call(
+                &host,
+                &McpOp::Reconnect {
+                    server: "w".into(),
+                    respect_turn_admission: false,
+                },
+            )
             .await
             .unwrap_err()
             .to_string()
             .contains("outcome unknown"));
         assert!(matches!(
             client
-                .call(&host, &McpOp::Reconnect { server: "w".into() })
+                .call(
+                    &host,
+                    &McpOp::Reconnect {
+                        server: "w".into(),
+                        respect_turn_admission: false,
+                    },
+                )
                 .await
                 .unwrap()
                 .mcp,

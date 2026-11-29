@@ -2494,8 +2494,10 @@ impl Session {
                 ));
             }
         };
-        let _mcp_turn = self.mcp_gate.lock().await;
-        self.ensure_mcp().await?;
+        {
+            let _mcp_init = self.mcp_gate.lock().await;
+            self.ensure_mcp().await?;
+        }
         let mut turn = match &completion.queued {
             Some(item) => self.store.db.start_desktop_input(&self.id,turn_lease.clone().context("Missing queue execution lease")?,item)?,
             None=>self.store.db.start_turn_timer(&self.id)?,
@@ -2919,6 +2921,12 @@ impl Session {
         let mut side_request: Option<
             std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>,
         > = None;
+        let mut mcp_task: Option<
+            std::pin::Pin<
+                Box<dyn std::future::Future<Output = crate::mcp_menu::LiveMcpOutcome> + Send + '_>,
+            >,
+        > = None;
+        let mut pending_mcp = std::collections::VecDeque::<crate::mcp_menu::LiveMcpAction>::new();
         // Messages typed during this turn that the model has not read yet.
         let mut pending_inputs = Vec::<String>::new();
         let mut refresh = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -3023,7 +3031,14 @@ impl Session {
                             if let Some(reader) = input.as_mut() { reader.queue_prompt(prompt); }
                         },
                         crate::terminal::live::Action::Submit(prompt) => {
-                            if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? {
+                            if crate::mcp_menu::is_live_mcp_command(&prompt) {
+                                let action = crate::mcp_menu::LiveMcpAction::Command(prompt);
+                                if mcp_task.is_none() {
+                                    mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                                } else {
+                                    pending_mcp.push_back(action);
+                                }
+                            } else if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? {
                                 progress.notice(&message);
                                 progress.set_model_label(&crate::session_commands::model_label(self).await);
                             } else if let Some(message) = crate::session_commands::live_inspection(self, &prompt).await {
@@ -3064,6 +3079,14 @@ impl Session {
                                 }));
                             }
                         },
+                        crate::terminal::live::Action::McpMenu(req) => {
+                            let action = crate::mcp_menu::LiveMcpAction::Menu(req);
+                            if mcp_task.is_none() {
+                                mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                            } else {
+                                pending_mcp.push_back(action);
+                            }
+                        },
                     }
                 },
                 answer = async {
@@ -3076,6 +3099,18 @@ impl Session {
                     match answer {
                         Ok(answer) => progress.notice(&format!("Side answer:\n{answer}")),
                         Err(error) => progress.notice(&format!("Side question failed: {error:#}")),
+                    }
+                },
+                outcome = async {
+                    match mcp_task.as_mut() {
+                        Some(task) => task.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    mcp_task = None;
+                    crate::mcp_menu::apply_live_outcome(&mut progress, outcome);
+                    if let Some(next) = pending_mcp.pop_front() {
+                        mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, next)));
                     }
                 },
             }
@@ -3163,7 +3198,14 @@ impl Session {
                                 if let Some(reader) = input.as_mut() { reader.queue_prompt(prompt); }
                             },
                             crate::terminal::live::Action::Submit(prompt) => {
-                                if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? { progress.notice(&message); progress.set_model_label(&crate::session_commands::model_label(self).await); }
+                                if crate::mcp_menu::is_live_mcp_command(&prompt) {
+                                    let action = crate::mcp_menu::LiveMcpAction::Command(prompt);
+                                    if mcp_task.is_none() {
+                                        mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                                    } else {
+                                        pending_mcp.push_back(action);
+                                    }
+                                } else if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? { progress.notice(&message); progress.set_model_label(&crate::session_commands::model_label(self).await); }
                                 // Answered here so status never waits for a long tool call.
                                 else if let Some(message) = crate::session_commands::live_inspection(self, &prompt).await { if !matches!(prompt.trim(), "/effort +" | "/effort -") || !message.starts_with("Reasoning effort:") { progress.inspection(&prompt, &message); } progress.set_model_label(&crate::session_commands::model_label(self).await); }
                                 else if queues_mid_turn(&prompt) {
@@ -3193,12 +3235,28 @@ impl Session {
                                 if side_request.is_some() { progress.notice("A side question is already running; wait for its answer before sending another."); }
                                 else { side_request=Some(Box::pin(async move { crate::background_commands::side_question(self,&question).await })); }
                             },
+                            crate::terminal::live::Action::McpMenu(req) => {
+                                let action = crate::mcp_menu::LiveMcpAction::Menu(req);
+                                if mcp_task.is_none() {
+                                    mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                                } else {
+                                    pending_mcp.push_back(action);
+                                }
+                            },
                         }
                         continue;
                     },
                     answer = async { match side_request.as_mut() {Some(request)=>request.await,None=>std::future::pending().await} } => {
                         side_request=None;
                         match answer { Ok(answer)=>progress.notice(&format!("Side answer:\n{answer}")),Err(error)=>progress.notice(&format!("Side question failed: {error:#}")) }
+                        continue;
+                    },
+                    outcome = async { match mcp_task.as_mut() {Some(task)=>task.await,None=>std::future::pending().await} } => {
+                        mcp_task=None;
+                        crate::mcp_menu::apply_live_outcome(&mut progress, outcome);
+                        if let Some(next) = pending_mcp.pop_front() {
+                            mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, next)));
+                        }
                         continue;
                     },
                 };
@@ -3918,6 +3976,7 @@ impl Session {
                     crate::terminal::live::Action::Cancel
                     | crate::terminal::live::Action::Detach
                     | crate::terminal::live::Action::GoalDecision { .. }
+                    | crate::terminal::live::Action::McpMenu(_)
                     | crate::terminal::live::Action::EditQueued
                     | crate::terminal::live::Action::BackgroundShell
                     | crate::terminal::live::Action::SendNow => {}
@@ -4089,7 +4148,7 @@ async fn wait_answer(
                     Some(crate::terminal::live::Action::Cancel)|None=>bail!("Interrupted"),
                     Some(crate::terminal::live::Action::Detach)=>progress.notice("Answer the pending question before detaching."),
                     Some(crate::terminal::live::Action::GoalDecision { .. })=>progress.notice("Answer the pending question first."),
-                    Some(crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
+                    Some(crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
                     Some(crate::terminal::live::Action::Submit(prompt) | crate::terminal::live::Action::Queue(prompt))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(prompt);},
                     Some(crate::terminal::live::Action::SideQuestion(question))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(format!("/btw {question}"));},
                     Some(crate::terminal::live::Action::Draft(draft))=>if let Some(reader)=input.as_ref(){reader.restore_draft(draft);},

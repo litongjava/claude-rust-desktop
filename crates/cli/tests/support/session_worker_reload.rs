@@ -221,8 +221,9 @@ async fn worker_owns_mcp_state_and_stops_removed_servers_once() {
         other => panic!("unexpected MCP result: {other:?}"),
     }
 
-    // A held provider request outlasts the IPC deadline. An off request must
-    // be refused immediately, and must never take effect when the turn exits.
+    // A held provider request outlasts the IPC deadline. Mutating config removal
+    // is still refused immediately, while live state toggles (off / user) succeed
+    // mid-turn without blocking Ping.
     let held = submit(&host, &endpoint, "hold MCP test", "fixture", 128).await;
     tokio::time::timeout(Duration::from_secs(10), started.notified())
         .await
@@ -233,14 +234,19 @@ async fn worker_owns_mcp_state_and_stops_removed_servers_once() {
             state: label.map(str::to_owned),
         })
     };
-    let response = tokio::time::timeout(
+    let refused = tokio::time::timeout(
         Duration::from_secs(2),
-        worker::call(&host, &state(Some("off"))),
+        worker::call(
+            &host,
+            &worker::Request::Mcp(worker::McpOp::Remove {
+                server: "stub".into(),
+            }),
+        ),
     )
     .await
-    .expect("MCP blocked on the turn")
+    .expect("MCP remove blocked on the turn")
     .unwrap();
-    assert!(matches!(response.mcp, Some(worker::McpResult::Busy)));
+    assert!(matches!(refused.mcp, Some(worker::McpResult::Busy)));
     tokio::time::timeout(
         Duration::from_secs(2),
         worker::call(&host, &worker::Request::Ping),
@@ -248,24 +254,51 @@ async fn worker_owns_mcp_state_and_stops_removed_servers_once() {
     .await
     .unwrap()
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(5100)).await;
+
+    let disabled = tokio::time::timeout(
+        Duration::from_secs(4),
+        worker::call(&host, &state(Some("off"))),
+    )
+    .await
+    .expect("live MCP disable timed out")
+    .unwrap();
+    assert!(
+        matches!(disabled.mcp, Some(worker::McpResult::State { text, .. }) if text == "stub  off")
+    );
+    let enabled = tokio::time::timeout(
+        Duration::from_secs(4),
+        worker::call(&host, &state(Some("user"))),
+    )
+    .await
+    .expect("live MCP enable timed out")
+    .unwrap();
+    assert!(
+        matches!(enabled.mcp, Some(worker::McpResult::State { text, .. }) if text == "stub  user")
+    );
+
     release.notify_one();
     assert_eq!(completed(&paths.data_dir, &held).await.status, "completed");
     let reply = worker::call(&host, &state(None)).await.unwrap();
     assert!(
         matches!(reply.mcp, Some(worker::McpResult::State { text, .. }) if text == "stub  user")
     );
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), "start\n");
+    assert_eq!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["start", "stop", "start"]
+    );
 
     // Removing the definition and running another turn must stop the child
-    // the worker started, exactly once.
+    // the worker started, matching the second stop.
     configure(json!({"mcpServers":{}}));
     let job = submit(&host, &endpoint, "stub turn two", "fixture", 128).await;
     assert_eq!(completed(&paths.data_dir, &job).await.status, "completed");
     let lifecycle = std::fs::read_to_string(&log).unwrap();
     assert_eq!(
         lifecycle.lines().collect::<Vec<_>>(),
-        ["start", "stop"],
+        ["start", "stop", "start", "stop"],
         "{lifecycle}"
     );
 

@@ -613,6 +613,12 @@ async fn observe(
     let mut side: Option<
         std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>,
     > = None;
+    let mut mcp_task: Option<
+        std::pin::Pin<
+            Box<dyn std::future::Future<Output = crate::mcp_menu::LiveMcpOutcome> + Send + '_>,
+        >,
+    > = None;
+    let mut pending_mcp = std::collections::VecDeque::<crate::mcp_menu::LiveMcpAction>::new();
     let mut cancelled = false;
     // Messages typed during this job that the model has not read yet.
     let mut queued_inputs = Vec::<String>::new();
@@ -968,7 +974,24 @@ async fn observe(
                         if side.is_none() { side=Some(Box::pin(async move { crate::background_commands::side_question(session, &question).await })); }
                         else { display.notice("A side question is already running."); }
                     },
+                    Some(Action::McpMenu(req)) => {
+                        let action = crate::mcp_menu::LiveMcpAction::Menu(req);
+                        if mcp_task.is_none() {
+                            mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(session, action)));
+                        } else {
+                            pending_mcp.push_back(action);
+                        }
+                    },
                     Some(Action::Submit(prompt)) => {
+                        if crate::mcp_menu::is_live_mcp_command(&prompt) {
+                            let action = crate::mcp_menu::LiveMcpAction::Command(prompt);
+                            if mcp_task.is_none() {
+                                mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(session, action)));
+                            } else {
+                                pending_mcp.push_back(action);
+                            }
+                            continue;
+                        }
                         if crate::session_commands::is_live_inspection(&prompt) {
                             if let Some(message) = crate::session_commands::live_inspection(session, &prompt).await {
                                 display.inspection(&prompt, &message);
@@ -1028,6 +1051,13 @@ async fn observe(
             answer = async { match side.as_mut() { Some(side) => side.await, None => std::future::pending().await } } => {
                 side=None;
                 match answer { Ok(answer)=>display.notice(&format!("Side answer:\n{answer}")), Err(error)=>display.notice(&format!("Side question failed: {error:#}")) }
+            },
+            outcome = async { match mcp_task.as_mut() { Some(task) => task.await, None => std::future::pending().await } } => {
+                mcp_task = None;
+                crate::mcp_menu::apply_live_outcome(display, outcome);
+                if let Some(next) = pending_mcp.pop_front() {
+                    mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(session, next)));
+                }
             },
             _ = interrupt.interrupted(), if !termination_handled => {
                 if !cancelled { cancel_job(session, id)?; cancelled = true; display.set_activity("Cancelling worker"); }

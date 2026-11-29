@@ -1075,31 +1075,27 @@ pub(crate) enum McpStateChoice {
     Details,
 }
 
-/// The four MCP states plus the details view, with the current one marked.
-pub(crate) fn pick_mcp_state(
-    name: &str,
-    current: McpState,
-) -> std::io::Result<Option<McpStateChoice>> {
-    let choices = [
-        (
-            McpState::Off,
-            "Not started; its tools and prompts are unavailable".to_owned(),
-        ),
-        (
-            McpState::User,
-            "All tool schemas are sent with every request".to_owned(),
-        ),
-        (
-            McpState::OnDemand,
-            "Tools are listed by name and loaded with ToolLoad when needed".to_owned(),
-        ),
-        (
-            McpState::UserOnly,
-            "Connected; the model cannot see or call its tools; its prompts stay available to you"
-                .to_owned(),
-        ),
-    ];
-    let mut entries: Vec<Entry> = choices
+pub(crate) const MCP_STATE_CHOICES: &[(McpState, &str)] = &[
+    (
+        McpState::Off,
+        "Not started; its tools and prompts are unavailable",
+    ),
+    (
+        McpState::User,
+        "All tool schemas are sent with every request",
+    ),
+    (
+        McpState::OnDemand,
+        "Tools are listed by name and loaded with ToolLoad when needed",
+    ),
+    (
+        McpState::UserOnly,
+        "Connected; the model cannot see or call its tools; its prompts stay available to you",
+    ),
+];
+
+pub(crate) fn mcp_state_entries(current: McpState) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = MCP_STATE_CHOICES
         .iter()
         .map(|(state, detail)| Entry {
             title: if *state == current {
@@ -1107,18 +1103,38 @@ pub(crate) fn pick_mcp_state(
             } else {
                 state.label().to_owned()
             },
-            detail: detail.clone(),
+            detail: (*detail).to_owned(),
         })
         .collect();
     entries.push(Entry {
         title: "Details".to_owned(),
         detail: String::new(),
     });
-    let heading = format!("MCP state: {name}");
-    let selected = choices
+    entries
+}
+
+pub(crate) fn mcp_state_index(current: McpState) -> usize {
+    MCP_STATE_CHOICES
         .iter()
         .position(|(state, _)| *state == current)
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+pub(crate) fn mcp_state_choice(index: usize) -> McpStateChoice {
+    MCP_STATE_CHOICES
+        .get(index)
+        .map(|(state, _)| McpStateChoice::State(*state))
+        .unwrap_or(McpStateChoice::Details)
+}
+
+/// The four MCP states plus the details view, with the current one marked.
+pub(crate) fn pick_mcp_state(
+    name: &str,
+    current: McpState,
+) -> std::io::Result<Option<McpStateChoice>> {
+    let entries = mcp_state_entries(current);
+    let heading = format!("MCP state: {name}");
+    let selected = mcp_state_index(current);
     let picker = Picker {
         heading: &heading,
         subtitle: None,
@@ -1130,12 +1146,7 @@ pub(crate) fn pick_mcp_state(
     let mut screen = Screen::top_anchored();
     let picked = picker.run_keys_with(&[], &mut screen)?;
     Ok(match picked {
-        Picked::Entry(index) => Some(
-            choices
-                .get(index)
-                .map(|(state, _)| McpStateChoice::State(*state))
-                .unwrap_or(McpStateChoice::Details),
-        ),
+        Picked::Entry(index) => Some(mcp_state_choice(index)),
         _ => None,
     })
 }
