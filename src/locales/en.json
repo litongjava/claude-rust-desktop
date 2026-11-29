@@ -949,6 +949,7 @@
     "stage": {
       "starting": "Starting",
       "orienting": "Checking page orientation",
+      "rendering": "Rendering the page",
       "detecting": "Detecting text",
       "classifying": "Checking line orientation",
       "recognizing": "Recognizing text",

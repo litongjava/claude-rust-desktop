@@ -930,6 +930,7 @@
     "stage": {
       "starting": "Wird gestartet",
       "orienting": "Seitenausrichtung wird geprüft",
+      "rendering": "Seite wird gerendert",
       "detecting": "Text wird gefunden",
       "classifying": "Zeilenausrichtung wird geprüft",
       "recognizing": "Text wird erkannt",

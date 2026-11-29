@@ -45,6 +45,11 @@ const optional = new Map([
   ['PP-LCNet_x0_25_textline_ori.onnx', 'models'],
   ['ch_ppocr_mobile_v2.0_cls.onnx', 'models'],
   ['DirectML.dll', 'runtime'],
+  // Optional PDF rendering library. Without it, scanned PDF pages report a
+  // clear "place pdfium here" error and everything else is unaffected.
+  ['pdfium.dll', 'runtime'],
+  ['libpdfium.so', 'runtime'],
+  ['libpdfium.dylib', 'runtime'],
   ['onnxruntime_providers_cuda.dll', 'runtime'],
   ['onnxruntime_providers_directml.dll', 'runtime'],
   ['onnxruntime_providers_openvino.dll', 'runtime'],

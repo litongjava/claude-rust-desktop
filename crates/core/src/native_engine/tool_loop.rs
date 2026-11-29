@@ -1891,7 +1891,17 @@ async fn execute_builtin_tool(
             None
         };
         // File reads and searches are synchronous; a blocking thread lets a batch of them overlap.
-        let mut result = if matches!(name, "Read" | "Glob" | "Grep" | "ListDir") {
+        let mut result = if name == "Read" && crate::tools::read::is_pdf_request(&input, cwd) {
+            // Mixed PDF reading streams per-page OCR progress and needs to
+            // await the worker; non-PDF reads stay on the blocking path below.
+            crate::tools::read::execute_bound_async(
+                input,
+                cwd,
+                session.as_ref(),
+                event_tx.clone(),
+            )
+            .await?
+        } else if matches!(name, "Read" | "Glob" | "Grep" | "ListDir") {
             let (name, cwd) = (name.to_owned(), cwd.to_owned());
             tokio::task::spawn_blocking(crate::tools::path_scope::carry(move || {
                 if name == "Read" {

@@ -66,6 +66,18 @@ pub struct Request {
     /// rejected with `unsupported_input`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotate: Option<u16>,
+    /// PDF to render when `op == "ocr_pdf_page"`. The binary payload is empty,
+    /// so a large PDF is never copied through the stdin pipe. The worker opens
+    /// the path itself with a Unicode-aware, seek-based file access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_path: Option<String>,
+    /// 1-based PDF page number for `op == "ocr_pdf_page"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    /// Rendering resolution for `op == "ocr_pdf_page"`, in dots per inch. The
+    /// worker clamps it to `72..=300` and may downscale oversized pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi: Option<u16>,
 }
 
 /// An axis-aligned crop in source-image pixels.
@@ -137,7 +149,8 @@ pub struct WorkerProgress {
     #[serde(rename = "type")]
     pub kind: String,
     pub id: u64,
-    /// `orienting`, `detecting`, `classifying` or `recognizing`.
+    /// `orienting`, `detecting`, `classifying`, `recognizing`, or `rendering`
+    /// for a PDF page before recognition.
     pub stage: String,
     pub current: usize,
     pub total: usize,
@@ -252,6 +265,49 @@ mod tests {
         assert!(request.use_doc_ori.is_none());
         assert!(request.use_cls.is_none());
         assert!(request.use_unwarp.is_none());
+        assert!(request.pdf_path.is_none());
+        assert!(request.page.is_none());
+        assert!(request.dpi.is_none());
+    }
+
+    #[test]
+    fn pdf_page_fields_round_trip_and_the_payload_stays_empty() {
+        let request = Request {
+            id: 9,
+            version: PROTOCOL_VERSION,
+            op: "ocr_pdf_page".into(),
+            image_sha256: None,
+            min_confidence: None,
+            region: None,
+            scale: None,
+            use_doc_ori: None,
+            use_cls: None,
+            use_unwarp: None,
+            rotate: None,
+            pdf_path: Some(r"C:\文档\河南省自然资源厅\报告.pdf".into()),
+            page: Some(27),
+            dpi: Some(150),
+        };
+        let json = serde_json::to_string(&request).unwrap();
+        assert!(json.contains("\"op\":\"ocr_pdf_page\""), "{json}");
+        assert!(json.contains("\"page\":27"), "{json}");
+        assert!(json.contains("\"dpi\":150"), "{json}");
+        let parsed: Request = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.pdf_path.as_deref(), request.pdf_path.as_deref());
+        assert_eq!(parsed.page, Some(27));
+        assert_eq!(parsed.dpi, Some(150));
+        // An image request serializes exactly as before: the PDF fields are
+        // absent, not null.
+        let image_request = Request {
+            pdf_path: None,
+            page: None,
+            dpi: None,
+            ..parsed.clone()
+        };
+        let json = serde_json::to_string(&image_request).unwrap();
+        assert!(!json.contains("pdf_path"), "{json}");
+        assert!(!json.contains("\"page\""), "{json}");
+        assert!(!json.contains("\"dpi\""), "{json}");
     }
 
     #[test]
@@ -268,6 +324,9 @@ mod tests {
             use_cls: Some(true),
             use_unwarp: None,
             rotate: Some(90),
+            pdf_path: None,
+            page: None,
+            dpi: None,
         };
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains("\"rotate\":90"));

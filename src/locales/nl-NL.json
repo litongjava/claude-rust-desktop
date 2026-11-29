@@ -930,6 +930,7 @@
     "stage": {
       "starting": "Starten",
       "orienting": "Pagina-oriëntatie controleren",
+      "rendering": "Pagina wordt weergegeven",
       "detecting": "Tekst detecteren",
       "classifying": "Regeloriëntatie controleren",
       "recognizing": "Tekst herkennen",

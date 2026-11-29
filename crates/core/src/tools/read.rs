@@ -2,7 +2,10 @@
 //! model image content, PDFs by page range and notebooks as cells.
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use crate::native_engine::tool_loop::EngineEvent;
+use tokio::sync::mpsc;
 
 /// Text over this size needs offset/limit or allow_large.
 const MAX_TEXT_BYTES: usize = 256 * 1024;
@@ -14,14 +17,14 @@ pub fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
         summary: Some("Read a workspace file and return its text with 1-based line numbers".into()),
         name: "Read".into(),
-        description: "Read a file and return its text with 1-based line numbers. Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch independent Read calls in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when the model accepts it; PDFs return page text for the pages range; .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
+        description: "Read a file and return its text with 1-based line numbers. Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch independent Read calls in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when the model accepts it; PDFs return page text for the pages range, with scanned pages recognized locally by OCR (marked (OCR); a batch limit defers extra scanned pages, so continue with the next pages range); .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "file_path": {"description": "Path to the file; relative paths resolve against the working directory.", "type": "string"},
                 "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
                 "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
-                "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages.", "type": "string"},
+                "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally and marked (OCR).", "type": "string"},
                 "allow_large": {"description": "Allow text output over the 256 KiB limit; use only when the whole file is really needed.", "type": "boolean"},
                 "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"}
             },
@@ -34,6 +37,87 @@ pub fn definition() -> super::ToolDefinition {
 pub fn execute(input: Value, cwd: &str) -> Result<Value> {
     execute_bound(input, cwd, None)
 }
+
+/// Whether this Read call targets an existing `.pdf` file. Kept cheap: the
+/// tool loop only uses it to choose the asynchronous PDF path, and every other
+/// file keeps the original blocking reader.
+pub(crate) fn is_pdf_request(input: &Value, cwd: &str) -> bool {
+    resolved_file(input, cwd)
+        .ok()
+        .flatten()
+        .is_some_and(|path| is_pdf(&path))
+}
+
+fn is_pdf(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
+}
+
+/// Resolves the input path the same way [`execute_bound`] does, without
+/// reading the file. `None` when the path is a bundled skill resource.
+fn resolved_file(input: &Value, cwd: &str) -> Result<Option<PathBuf>> {
+    let file_path = input["file_path"]
+        .as_str()
+        .ok_or_else(|| anyhow!("file_path required"))?;
+    if crate::skills::bundled_resources::read(Path::new(file_path)).is_some() {
+        return Ok(None);
+    }
+    let path = if super::screenshot_file::readable(Path::new(file_path)) {
+        Path::new(file_path).canonicalize()?
+    } else {
+        PathBuf::from(super::resolve_read_path(file_path, cwd)?)
+    };
+    Ok(Some(path))
+}
+
+/// Asynchronous Read entry point. Only PDFs take the mixed text/OCR path;
+/// everything else is delegated to the original synchronous reader.
+pub(crate) async fn execute_bound_async(
+    input: Value,
+    cwd: &str,
+    session: Option<&crate::db::session_store::SessionDb>,
+    events: mpsc::Sender<EngineEvent>,
+) -> Result<Value> {
+    let service = crate::ocr::service().map(|service| service.as_ref());
+    execute_bound_async_with(input, cwd, session, events, service).await
+}
+
+/// Testable variant with an explicit OCR service.
+pub(crate) async fn execute_bound_async_with(
+    input: Value,
+    cwd: &str,
+    session: Option<&crate::db::session_store::SessionDb>,
+    events: mpsc::Sender<EngineEvent>,
+    service: Option<&crate::ocr::OcrService>,
+) -> Result<Value> {
+    let Some(path) = resolved_file(&input, cwd)? else {
+        return execute_bound(input, cwd, session);
+    };
+    if !is_pdf(&path) {
+        return execute_bound(input, cwd, session);
+    }
+    // Read once, before any await: the tracked read records the file stamp
+    // for a later Edit, and the bytes feed both text extraction and OCR.
+    let bytes = match session {
+        Some(session) => {
+            session.render_tracked_file(&path, |bytes| Ok::<Vec<u8>, anyhow::Error>(bytes))?
+        }
+        None => std::fs::read(&path)?,
+    };
+    let pages = optional_pages(&input)?;
+    crate::ocr::pdf::read_pdf(crate::ocr::pdf::PdfReadRequest {
+        path,
+        bytes,
+        pages,
+        service,
+        sender: events,
+    })
+    .await
+}
+
 pub(crate) fn execute_bound(
     input: Value,
     cwd: &str,
@@ -427,5 +511,272 @@ mod tests {
         assert!(parse_pages("1-21", 30).is_err());
         assert!(parse_pages("6", 5).is_err());
         assert!(parse_pages("4-2", 5).is_err());
+    }
+
+    /// Builds a small valid PDF with one content stream per page and an image
+    /// XObject on pages marked `true`.
+    fn build_pdf(pages: &[(&str, bool)]) -> Vec<u8> {
+        use lopdf::{dictionary, Document, Object, Stream};
+        let mut document = Document::with_version("1.5");
+        let pages_id = document.new_object_id();
+        let font_id = document.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let image_id = document.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0],
+        ));
+        let mut kids = Vec::new();
+        for (text, with_image) in pages {
+            let mut resources = dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+            };
+            if *with_image {
+                resources.set("XObject", dictionary! { "Im0" => image_id });
+            }
+            let resources_id = document.add_object(resources);
+            let content_id = document.add_object(Stream::new(
+                dictionary! {},
+                format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET").into_bytes(),
+            ));
+            let page_id = document.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                "Resources" => resources_id,
+                "Contents" => content_id,
+            });
+            kids.push(Object::from(page_id));
+        }
+        let pages = dictionary! {
+            "Type" => "Pages",
+            "Kids" => kids,
+            "Count" => pages.len() as i64,
+        };
+        document.objects.insert(pages_id, Object::Dictionary(pages));
+        let catalog_id = document.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        document.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        document.save_to(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn test_service(
+        worker: PathBuf,
+        cache_dir: PathBuf,
+        batch_pages: usize,
+    ) -> std::sync::Arc<crate::ocr::OcrService> {
+        crate::ocr::OcrService::new(crate::ocr::OcrConfig {
+            worker,
+            model_dir: PathBuf::new(),
+            timeout: std::time::Duration::from_secs(2),
+            pdf_cache_dir: Some(cache_dir),
+            pdf_dpi: 150,
+            pdf_batch_pages: batch_pages,
+            ..crate::ocr::OcrConfig::default()
+        })
+    }
+
+    /// A process that exits immediately, so a page attempt fails with
+    /// `WorkerCrashed` instead of a missing package (`Unavailable`).
+    fn crashing_worker() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from("cmd.exe")
+        } else {
+            PathBuf::from("/bin/false")
+        }
+    }
+
+    async fn drain_progress(
+        receiver: &mut mpsc::Receiver<EngineEvent>,
+    ) -> Vec<crate::native_engine::tool_loop::OcrProgressEvent> {
+        let mut events = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            if let EngineEvent::OcrProgress(progress) = event {
+                events.push(progress);
+            }
+        }
+        events
+    }
+
+    #[tokio::test]
+    async fn text_only_pdfs_keep_the_original_output_and_emit_no_ocr_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(
+            directory.path().join("text.pdf"),
+            build_pdf(&[
+                (
+                    "First page text that is long enough to be a text layer.",
+                    false,
+                ),
+                (
+                    "Second page also has enough text to stay a text layer.",
+                    false,
+                ),
+            ]),
+        )
+        .unwrap();
+        let (sender, mut receiver) = mpsc::channel(8);
+        let asynchronous =
+            execute_bound_async_with(json!({"file_path": "text.pdf"}), cwd, None, sender, None)
+                .await
+                .unwrap();
+        let synchronous = execute(json!({"file_path": "text.pdf"}), cwd).unwrap();
+        // Pure text PDFs must stay byte-for-byte compatible with the old path.
+        assert_eq!(asynchronous, synchronous);
+        assert!(asynchronous["content"]
+            .as_str()
+            .unwrap()
+            .contains("--- Page 2 ---"));
+        assert!(drain_progress(&mut receiver).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cached_scanned_pages_are_served_without_a_worker_and_report_progress() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        let bytes = build_pdf(&[("", true)]);
+        let sha = crate::ocr::sha256_hex(&bytes);
+        let cache_dir = directory.path().join("ocr-cache");
+        crate::ocr::pdf::write_cached_page(
+            &cache_dir,
+            &sha,
+            &crate::ocr::pdf::CachedPage {
+                page: 1,
+                dpi: 150,
+                text: "缓存文字".into(),
+                lines: Vec::new(),
+                backend: Some("cpu".into()),
+                applied_rotation: Some(90),
+                pipeline_stages: vec!["rendering".into(), "det".into(), "rec".into()],
+                truncated: false,
+                dropped_low_confidence: 0,
+            },
+        )
+        .unwrap();
+        std::fs::write(directory.path().join("scan.pdf"), &bytes).unwrap();
+        let service = test_service(directory.path().join("missing-worker.exe"), cache_dir, 5);
+        let (sender, mut receiver) = mpsc::channel(16);
+        let out = execute_bound_async_with(
+            json!({"file_path": "scan.pdf"}),
+            cwd,
+            None,
+            sender,
+            Some(&service),
+        )
+        .await
+        .unwrap();
+        let content = out["content"].as_str().unwrap();
+        assert!(content.contains("--- Page 1 (OCR) ---"), "{content}");
+        assert!(content.contains("缓存文字"), "{content}");
+        assert_eq!(out["ocr_pages"], 1);
+        assert!(out.get("partial").is_none());
+        let events = drain_progress(&mut receiver).await;
+        let stages: Vec<&str> = events.iter().map(|event| event.stage.as_str()).collect();
+        assert_eq!(stages, ["starting", "cached", "done"], "{stages:?}");
+        assert!(events.last().unwrap().done);
+        assert_eq!(events.last().unwrap().phase, "pdf_page");
+        assert_eq!(events[1].backend.as_deref(), Some("cpu"));
+    }
+
+    #[tokio::test]
+    async fn text_pages_survive_a_missing_ocr_package_with_a_clear_note() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(
+            directory.path().join("mixed.pdf"),
+            build_pdf(&[
+                (
+                    "This page has a real text layer with more than twenty characters.",
+                    false,
+                ),
+                ("", true),
+            ]),
+        )
+        .unwrap();
+        let (sender, mut receiver) = mpsc::channel(8);
+        let out =
+            execute_bound_async_with(json!({"file_path": "mixed.pdf"}), cwd, None, sender, None)
+                .await
+                .unwrap();
+        let content = out["content"].as_str().unwrap();
+        assert!(content.contains("--- Page 1 ---"), "{content}");
+        assert!(content.contains("real text layer"), "{content}");
+        assert!(content.contains("--- Page 2 (OCR failed) ---"), "{content}");
+        assert!(
+            content.contains("OCR package is not installed"),
+            "{content}"
+        );
+        assert_eq!(out["partial"], true);
+        assert_eq!(out["failed_ocr_pages"], json!([2]));
+        assert!(out["ocr_unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("OCR package"));
+        assert!(drain_progress(&mut receiver).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn scanned_pages_beyond_the_batch_limit_are_deferred() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(
+            directory.path().join("scan.pdf"),
+            build_pdf(&[
+                (
+                    "Cover page title that is long enough to be a text layer.",
+                    false,
+                ),
+                ("", true),
+                ("", true),
+                ("", true),
+                ("", true),
+            ]),
+        )
+        .unwrap();
+        let service = test_service(crashing_worker(), directory.path().join("ocr-cache"), 1);
+        let (sender, mut receiver) = mpsc::channel(16);
+        let out = execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": "1-5"}),
+            cwd,
+            None,
+            sender,
+            Some(&service),
+        )
+        .await
+        .unwrap();
+        let content = out["content"].as_str().unwrap();
+        assert!(content.contains("--- Page 1 ---"), "{content}");
+        assert!(content.contains("--- Page 2 (OCR failed) ---"), "{content}");
+        assert!(
+            content.contains("--- Page 3 (OCR deferred) ---"),
+            "{content}"
+        );
+        assert!(
+            content.contains("deferred by batch limit (1 pages/call)"),
+            "{content}"
+        );
+        // Only the first scanned page was attempted; the rest are deferred.
+        assert_eq!(out["deferred_ocr_pages"], json!([3, 4, 5]));
+        assert_eq!(out["partial"], true);
+        assert_eq!(out["failed_ocr_pages"], json!([2]));
+        let events = drain_progress(&mut receiver).await;
+        let stages: Vec<&str> = events.iter().map(|event| event.stage.as_str()).collect();
+        assert_eq!(stages.first(), Some(&"starting"), "{stages:?}");
+        assert_eq!(stages.last(), Some(&"done"), "{stages:?}");
+        assert!(events.last().unwrap().done);
     }
 }

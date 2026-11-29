@@ -930,6 +930,7 @@
     "stage": {
       "starting": "Démarrage",
       "orienting": "Vérification de l'orientation de la page",
+      "rendering": "Rendu de la page",
       "detecting": "Détection du texte",
       "classifying": "Vérification de l'orientation des lignes",
       "recognizing": "Reconnaissance du texte",

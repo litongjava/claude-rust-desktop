@@ -6,6 +6,7 @@
 //! outputs keep their original image bytes.
 
 pub mod hardware;
+pub(crate) mod pdf;
 pub mod policy;
 
 use anyhow::Result;
@@ -109,6 +110,15 @@ pub struct OcrConfig {
     pub idle_timeout: Duration,
     /// Tier the budget was derived from; reported for diagnostics.
     pub tier: hardware::HardwareTier,
+    /// Rendering DPI for scanned PDF pages (120 on the low tier, 150 above).
+    pub pdf_dpi: u32,
+    /// Maximum uncached scanned pages recognized by one `Read` call.
+    pub pdf_batch_pages: usize,
+    /// Optional `pdfium` shared library passed to the worker. `None` keeps the
+    /// worker's own discovery order.
+    pub pdfium_dll: Option<PathBuf>,
+    /// Per-page OCR cache, `<data>/ocr-cache/<pdf sha256>/pNNNN_dpiNNN_v1.json`.
+    pub pdf_cache_dir: Option<PathBuf>,
 }
 
 impl Default for OcrConfig {
@@ -131,6 +141,10 @@ impl Default for OcrConfig {
             max_det_pixels: budget.det_max_pixels,
             idle_timeout: budget.idle_timeout,
             tier: budget.tier,
+            pdf_dpi: budget.pdf_dpi,
+            pdf_batch_pages: budget.pdf_batch_pages,
+            pdfium_dll: None,
+            pdf_cache_dir: None,
         }
     }
 }
@@ -182,6 +196,18 @@ impl OcrConfig {
                 crate::runtime::resolve_default_data_dir()
                     .ok()
                     .map(|dir| source_cache_in(&dir))
+            });
+        let pdfium_dll = std::env::var_os("DC_OCR_PDFIUM_DLL")
+            .map(PathBuf::from)
+            .or_else(|| discover_pdfium(ort_dll.as_deref(), &worker));
+        let pdf_cache_dir = std::env::var_os("DC_OCR_PDF_CACHE_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                crate::runtime::resolve_default_data_dir().ok().map(|dir| {
+                    crate::data_layout::DataLayout::from_root(dir)
+                        .data_root()
+                        .join("ocr-cache")
+                })
             });
         // Provider libraries sit beside the ORT DLL, otherwise beside the
         // worker. The host only uses this to pick a tier; the worker performs
@@ -248,6 +274,10 @@ impl OcrConfig {
             max_det_pixels: budget.det_max_pixels,
             idle_timeout: budget.idle_timeout,
             tier: budget.tier,
+            pdf_dpi: budget.pdf_dpi,
+            pdf_batch_pages: budget.pdf_batch_pages,
+            pdfium_dll,
+            pdf_cache_dir,
         })
     }
 }
@@ -287,6 +317,9 @@ impl Worker {
             .kill_on_drop(true);
         if let Some(dll) = &config.ort_dll {
             command.arg("--ort-dll").arg(dll);
+        }
+        if let Some(dll) = &config.pdfium_dll {
+            command.arg("--pdfium-dll").arg(dll);
         }
         #[cfg(windows)]
         {
@@ -336,28 +369,49 @@ impl Worker {
         image: &[u8],
         image_sha256: &str,
         options: OcrOptions,
+        on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
+    ) -> Result<OcrText, OcrError> {
+        let header = request_header(request_id, "ocr", image_sha256, options);
+        self.exchange_header(request_id, header, image, on_progress)
+            .await
+    }
+
+    /// Sends an `ocr_pdf_page` request. The PDF path travels in the JSON
+    /// header and the binary payload stays empty, so a large file is never
+    /// copied through the pipe.
+    #[allow(clippy::too_many_arguments)]
+    async fn exchange_pdf(
+        &mut self,
+        request_id: u64,
+        pdf_path: &str,
+        pdf_sha256: &str,
+        page: u32,
+        dpi: u16,
+        options: OcrOptions,
+        on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
+    ) -> Result<OcrText, OcrError> {
+        let mut header = request_header(request_id, "ocr_pdf_page", pdf_sha256, options);
+        header["pdf_path"] = serde_json::Value::String(pdf_path.to_owned());
+        header["page"] = serde_json::json!(page);
+        header["dpi"] = serde_json::json!(dpi);
+        self.exchange_header(request_id, header, &[], on_progress)
+            .await
+    }
+
+    async fn exchange_header(
+        &mut self,
+        request_id: u64,
+        header: serde_json::Value,
+        payload: &[u8],
         mut on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, OcrError> {
-        let header = serde_json::json!({
-            "id": request_id,
-            "version": PROTOCOL_VERSION,
-            "op": "ocr",
-            "image_sha256": image_sha256,
-            "min_confidence": options.min_confidence,
-            "region": options.region,
-            "scale": options.scale,
-            "use_doc_ori": options.use_doc_ori,
-            "use_cls": options.use_cls,
-            "use_unwarp": options.use_unwarp,
-            "rotate": options.rotate,
-        });
         let header = serde_json::to_vec(&header)
             .map_err(|error| OcrError::new(ErrorCode::Internal, error.to_string()))?;
-        let mut frame = Vec::with_capacity(8 + header.len() + image.len());
+        let mut frame = Vec::with_capacity(8 + header.len() + payload.len());
         frame.extend_from_slice(&(header.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&(image.len() as u32).to_le_bytes());
+        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         frame.extend_from_slice(&header);
-        frame.extend_from_slice(image);
+        frame.extend_from_slice(payload);
         self.stdin.write_all(&frame).await.map_err(|error| {
             OcrError::new(
                 ErrorCode::WorkerCrashed,
@@ -448,6 +502,43 @@ impl Worker {
 }
 
 type CacheSlot = Arc<Mutex<Option<Arc<OcrText>>>>;
+
+/// One worker request: a single image or one rendered PDF page.
+enum RequestBody<'a> {
+    Image {
+        image: &'a [u8],
+        digest: &'a str,
+    },
+    Pdf {
+        path: &'a str,
+        digest: &'a str,
+        page: u32,
+        dpi: u16,
+    },
+}
+
+/// Shared fields of both request operations. `pdf_path`, `page` and `dpi` are
+/// added by [`Worker::exchange_pdf`] and stay absent for image requests.
+fn request_header(
+    request_id: u64,
+    op: &str,
+    image_sha256: &str,
+    options: OcrOptions,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": request_id,
+        "version": PROTOCOL_VERSION,
+        "op": op,
+        "image_sha256": image_sha256,
+        "min_confidence": options.min_confidence,
+        "region": options.region,
+        "scale": options.scale,
+        "use_doc_ori": options.use_doc_ori,
+        "use_cls": options.use_cls,
+        "use_unwarp": options.use_unwarp,
+        "rotate": options.rotate,
+    })
+}
 
 /// Keeps the last `max_bytes` bytes of diagnostic stderr without splitting a
 /// UTF-8 character. Worker diagnostics can contain localized (non-ASCII)
@@ -607,6 +698,73 @@ impl OcrService {
         options: OcrOptions,
         on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, OcrError> {
+        self.run_request(
+            RequestBody::Image { image, digest },
+            self.config.timeout,
+            options,
+            on_progress,
+        )
+        .await
+    }
+
+    /// Recognizes one scanned PDF page. The page is rendered by the worker at
+    /// `dpi` and then goes through the same detection/recognition pipeline.
+    /// A PDF page may take longer than a screenshot, so the timeout has a
+    /// floor of 15 seconds (20 on the low tier).
+    pub async fn ocr_pdf_page_with_progress(
+        &self,
+        pdf_path: &Path,
+        pdf_sha256: &str,
+        page: u32,
+        dpi: u16,
+        options: OcrOptions,
+        on_progress: &mut (dyn FnMut(WorkerProgress) + Send),
+    ) -> Result<OcrText, OcrError> {
+        validate_rotate(options.rotate)?;
+        if page == 0 {
+            return Err(OcrError::new(
+                ErrorCode::UnsupportedInput,
+                "page must be 1 or greater",
+            ));
+        }
+        // The worker reopens the file by path; a non-UTF-8 host path cannot be
+        // transported over the JSON header.
+        let path = pdf_path.to_str().ok_or_else(|| {
+            OcrError::new(
+                ErrorCode::UnsupportedInput,
+                format!("PDF path is not valid UTF-8: {}", pdf_path.display()),
+            )
+        })?;
+        self.run_request(
+            RequestBody::Pdf {
+                path,
+                digest: pdf_sha256,
+                page,
+                dpi,
+            },
+            self.pdf_timeout(),
+            options,
+            Some(on_progress),
+        )
+        .await
+    }
+
+    fn pdf_timeout(&self) -> Duration {
+        let floor = if self.config.tier == hardware::HardwareTier::Low {
+            Duration::from_secs(20)
+        } else {
+            Duration::from_secs(15)
+        };
+        self.config.timeout.max(floor)
+    }
+
+    async fn run_request(
+        &self,
+        body: RequestBody<'_>,
+        timeout: Duration,
+        options: OcrOptions,
+        on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
+    ) -> Result<OcrText, OcrError> {
         let request_id = self
             .next_request
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -619,8 +777,30 @@ impl OcrService {
             Some(worker) => worker,
             None => Worker::spawn(&self.config).await?,
         };
-        let exchange = worker.exchange(request_id, image, digest, options, on_progress);
-        let result = tokio::time::timeout(self.config.timeout, exchange).await;
+        // The two requests are distinct async functions; box them so the match
+        // yields one future type for the shared timeout.
+        let exchange: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<OcrText, OcrError>> + Send + '_>,
+        > = match body {
+            RequestBody::Image { image, digest } => {
+                Box::pin(worker.exchange(request_id, image, digest, options, on_progress))
+            }
+            RequestBody::Pdf {
+                path,
+                digest,
+                page,
+                dpi,
+            } => Box::pin(worker.exchange_pdf(
+                request_id,
+                path,
+                digest,
+                page,
+                dpi,
+                options,
+                on_progress,
+            )),
+        };
+        let result = tokio::time::timeout(timeout, exchange).await;
         match result {
             Ok(Ok(text)) => {
                 *worker_slot = Some(worker);
@@ -653,7 +833,7 @@ impl OcrService {
                 let _ = worker.child.wait().await;
                 Err(OcrError::new(
                     ErrorCode::Timeout,
-                    format!("OCR timed out after {} ms", self.config.timeout.as_millis()),
+                    format!("OCR timed out after {} ms", timeout.as_millis()),
                 ))
             }
         }
@@ -800,6 +980,33 @@ fn cache_original_in(directory: &Path, bytes: &[u8]) -> Option<PathBuf> {
         }
     }
     Some(path)
+}
+
+fn pdfium_file_name() -> &'static str {
+    if cfg!(windows) {
+        "pdfium.dll"
+    } else if cfg!(target_os = "macos") {
+        "libpdfium.dylib"
+    } else {
+        "libpdfium.so"
+    }
+}
+
+/// PDFium lives beside ONNX Runtime or beside the worker in a packaged
+/// install. A missing library is not an error here: only PDF OCR fails, and
+/// the worker reports the exact expected location.
+fn discover_pdfium(ort_dll: Option<&Path>, worker: &Path) -> Option<PathBuf> {
+    let name = pdfium_file_name();
+    ort_dll
+        .and_then(Path::parent)
+        .map(|directory| directory.join(name))
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            worker
+                .parent()
+                .map(|directory| directory.join(name))
+                .filter(|path| path.is_file())
+        })
 }
 
 /// Packaged layout: the worker beside the executable and `ocr/{models,runtime}`

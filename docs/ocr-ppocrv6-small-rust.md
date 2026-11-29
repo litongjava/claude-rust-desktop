@@ -245,10 +245,26 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 
 ### 8.8 全链路实时 OCR 进度（步骤 1C）
 
-- 新事件 `EngineEvent::OcrProgress(OcrProgressEvent)`：`phase`（`auto_image` / `ocr_tool`，`pdf_page` 预留给 Step 2）、`stage`（`starting`/`orienting`/`detecting`/`classifying`/`recognizing`/`cached`/`failed`/`done`）、`current`、`total`、可选 `page`、可选 `backend`、`message`、`done`。`OcrProgressEvent::finished` 产生收尾帧，`ocr_stage_label` 提供两端共用的人类可读阶段名。
+- 新事件 `EngineEvent::OcrProgress(OcrProgressEvent)`：`phase`（`auto_image` / `ocr_tool` / `pdf_page`）、`stage`（`starting`/`orienting`/`rendering`/`detecting`/`classifying`/`recognizing`/`cached`/`failed`/`done`）、`current`、`total`、可选 `page`、可选 `backend`、`message`、`done`。`OcrProgressEvent::finished` 产生收尾帧，`ocr_stage_label` 提供两端共用的人类可读阶段名。
 - 自动图片 OCR：`apply_openai_messages_with_progress` / `apply_anthropic_messages_with_progress`（旧签名委托给它们）先统计去重后的待识别图片数；为 0 时**不发任何事件**。第一张开始前发一条 `starting`（单图 `Running local OCR on 1 image...`，多图带总数），每张图的 worker 进度帧转成带 `image i/N` 与 `current/total` 的事件，无论成功、部分失败还是全部失败，最后一定发 `done: true`。Worker 回调是同步 `FnMut`，用 `try_send` 投递到 turn 的事件通道，避免在 OCR 路径里 await 或持锁。
 - `OcrImage` 工具：`crates/core/src/tools/ocr.rs` 用 `tokio::task_local!` 绑定当前工具调用的 `mpsc::Sender<EngineEvent>`，由 `tool_loop.rs` 在执行 `OcrImage` 前用 `with_event_sender` 注入，`Tool::execute` 签名与其它工具不受影响。`ToolProgress` 在缺少通道时完全静默，`Drop` 兜底补发 `done`，因此工具错误或提前返回都不会留下僵尸进度条。
 - CLI：`event_json` 把事件序列化为 `{"type":"ocr_progress",…}`（`page`/`backend` 缺省为 `null`）；交互式 `TurnProgress` 与 worker frontend 只更新状态行（`turn_display.set_activity`），`done` 时恢复 `Working`，不写 notice 日志，避免大文档刷屏。
 - Desktop Bridge：`src-tauri/src/bridge/routes/chat.rs` 在 `CompactionNotice` 旁把事件转为同名 SSE JSON。前端 `src/api.ts`（3 处）、`src/api/chat.ts`（2 处）、`src/api/conversations.ts`（1 处）把 `type === 'ocr_progress'` 作为 `onSystem('ocr_progress', message, parsed)` 透传。
-- 前端状态：`useChatStore` 新增 `OcrProgressState` 与 `ocrProgress`/`setOcrProgress`。`createStreamCallbacks` 的 `applyOcrProgress` 在 `done` 时清除、否则更新；`cleanup()`（`onDone`/`onError`/`onDoneSimple`）以及 `setConversationId`/`resetChat` 都会兜底清空，只清除属于当前会话的条目，避免切会话后残留或误删另一会话的进度。
-- UI：`src/components/OcrProgressBanner.tsx` 显示加载图标、i18n 阶段文案（`ocr.stage.*`，18 种语言齐全）、`current/total` 紧凑进度条、`backend` 徽标（CPU/DirectML/CUDA/OpenVINO NPU/QNN）；`MainContent.tsx` 仅当 `ocrProgress.conversationId === activeId && !done` 时挂载。没有图片的对话不会创建任何进度状态。
+- 前端状态：`useChatStore` 新增 `OcrProgressState` 与按会话存储的 `ocrProgressByConversation`/`setOcrProgress`/`clearOcrProgress`。`createStreamCallbacks` 的 `applyOcrProgress` 在 `done` 时只清除该会话的条目、否则更新；`cleanup()`（`onDone`/`onError`/`onDoneSimple`）只清当前流的会话，`resetChat` 清空全部。切换会话不再销毁后台运行中会话的进度，`MainContent` 按 `activeId` 精准读取，切回正在识别的会话时下一条帧到达前也能立即看到已有进度。
+- UI：`src/components/OcrProgressBanner.tsx` 显示加载图标、i18n 阶段文案（`ocr.stage.*`，18 种语言齐全）、`current/total` 紧凑进度条、`backend` 徽标（CPU/DirectML/CUDA/OpenVINO NPU/QNN）；`MainContent.tsx` 仅当 `ocrProgressByConversation[activeId]` 存在且未 `done` 时挂载。没有图片的对话不会创建任何进度状态。
+
+### 8.9 扫描 PDF 混合 OCR（步骤 2 / M3，2026-11-30）
+
+- 协议：请求新增向后兼容的 `pdf_path`、`page`（1-based）、`dpi`；`op` 为 `ocr_pdf_page` 时二进制 payload 必须为空，PDF 路径只走 JSON header，几十 MB 的文件不会经 stdin 反复拷贝。worker 进度阶段新增 `rendering`。
+- worker 端 `pdf.rs` 用 `libloading` 动态加载 `pdfium.dll` / `libpdfium.so` / `libpdfium.dylib`，绝不静态链接；顺序为 `--pdfium-dll` → `DC_OCR_PDFIUM_DLL` → ONNX Runtime 同目录（`runtime/`）→ worker 可执行文件目录。没有 PDFium 时普通图片 OCR 完全不受影响，第一次 PDF 请求返回 `unavailable` 并给出应放置的文件名和已搜索路径；失败会缓存，避免大文档每页重复尝试。
+- 打开文档必须用 `FPDF_LoadCustomDocument` + `std::fs::File`：Windows 下 `FPDF_LoadDocument(const char*)` 走 ANSI codepage，含中文的路径（如 `河南省自然资源厅/…18号.pdf`）会失败；`File::open` 使用 UTF-16 原生 API，`seek_read`/`read_at` 按需取块，100 MB 的 PDF 不会整份读入内存。每页渲染完立即 `FPDF_ClosePage`，文档在返回前 `FPDF_CloseDocument`，Windows 上不会长期锁住用户文件。
+- 渲染尺寸：`FPDF_GetPageWidthF/HeightF` 返回已应用 `/Rotate` 的物理点（72 pt = 1 inch）；`render_size` 按 DPI 换算后强制 `MAX_PDF_RENDER_SIDE = 3200 px` 与 `min(8 MP, max_det_pixels × 2)` 双上限，等比缩小，A0/A3 工程图不会撑爆内存。DPI clamp 到 `72..=300`，缺省 150。
+- 绘制：`FPDFBitmap_Create(w, h, 0)`（BGRx）→ 白色填充 → `FPDF_RenderPageBitmap(..., FPDF_ANNOT | FPDF_PRINTING)`（PDFium 自动应用 `/Rotate 270` 等页面旋转）→ 按 stride 提取 B、G、R → 立即 `FPDFBitmap_Destroy`。页码 0、越界、加密（`FPDF_GetLastError == 4`）、损坏文件都返回明确的 `unsupported_input`。
+- 宿主 `lopdf` 只做结构判断：`pages_with_images` 沿 `Resources`（含继承）查找 `/Subtype /Image` 的 XObject；`classify_page` 规则为非空白字符 ≥20 → `TextLayer`；否则有图像或 0 字符 → `Scanned`；少量文字且无图像（封面/分隔页）→ `TextLayer`。`lopdf` 解析失败时退回纯文本判断，不阻断读取。
+- `OcrConfig` 从硬件预算透出 `pdf_dpi`（Low 120，Standard/Accelerated 150）、`pdf_batch_pages`（Low 3，Standard 5，Accelerated 8）、`pdfium_dll` 与 `pdf_cache_dir`（默认 `<data_root>/ocr-cache`，`DC_OCR_PDF_CACHE_DIR` 覆盖）。`OcrService::ocr_pdf_page_with_progress` 发送 `ocr_pdf_page`，超时下限 15 秒（Low 20 秒）。
+- 逐页缓存：`<cache_dir>/<pdf_sha256>/p{page:04}_dpi{dpi}_v1.json`，存 `page`、`dpi`、`text`、`lines`、`backend`、`applied_rotation`、`pipeline_stages`、`truncated`、`dropped_low_confidence`。先写同目录临时文件再 rename，损坏/截断 JSON 视为未命中；每页完成后立即落盘，中途取消或超时不会丢失已完成页。缓存命中不占本批 OCR 配额、不启动 worker。
+- `Read` 工具：只有已存在的 `.pdf` 走新的异步混合路径，其他文件继续使用原来的 `spawn_blocking(execute_bound)`。纯文字 PDF 的输出与旧实现**逐字节一致**且零 OCR 事件。文字层页直接输出 `--- Page N ---`，扫描页输出 `--- Page N (OCR) ---`。未缓存扫描页超过 `pdf_batch_pages` 时只识别前 N 页，其余输出 `--- Page N (OCR deferred) ---` 并附 `deferred_ocr_pages: [...]`，提示模型用下一页段继续。
+- 进度：`phase = "pdf_page"`，`page` 为具体页码，`message` 含页码和阶段（`rendering`/`detecting`/`recognizing` 等），`current/total` 以扫描页计数。`PageProgress` 的 `Drop` 保证取消时也补发 `done: true`；纯文字 PDF 与没有 OCR 包的纯文字读取都不发任何事件。
+- 容错：`NoText` 视为空白扫描页并缓存空结果；`unavailable`（缺 OCR 包或 PDFium）给出安装提示并保留已提取的文字层页；超时/worker 崩溃保留已成功页，失败页列入 `failed_ocr_pages`，结果带 `partial: true`，绝不丢弃前面已识别的内容。
+- `scripts/prepare-ocr-package.mjs` 把 `pdfium.dll` / `libpdfium.so` / `libpdfium.dylib` 加入 optional/runtime：存在则复制并打印 sha256，不存在时 CPU 包保持原样。
+- 本机 `ocr-package/runtime/` 没有 `pdfium.dll`，因此真实 PDFium 渲染路径（含 `/Rotate 270`、A3 宽幅页、中文路径）未验证；已通过真实 worker 验证“缺失 PDFium 返回清晰 unavailable 且图片 OCR 不受影响”。

@@ -949,6 +949,7 @@
     "stage": {
       "starting": "正在启动",
       "orienting": "正在判断页面方向",
+      "rendering": "正在渲染页面",
       "detecting": "正在检测文字",
       "classifying": "正在判断文本行方向",
       "recognizing": "正在识别文字",

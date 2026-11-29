@@ -930,6 +930,7 @@
     "stage": {
       "starting": "Đang khởi động",
       "orienting": "Đang kiểm tra hướng trang",
+      "rendering": "Đang kết xuất trang",
       "detecting": "Đang phát hiện văn bản",
       "classifying": "Đang kiểm tra hướng dòng",
       "recognizing": "Đang nhận dạng văn bản",

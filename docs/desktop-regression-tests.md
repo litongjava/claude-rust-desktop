@@ -313,3 +313,10 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 4. 识别进行中切到另一个会话：该会话不显示前一个会话的横幅；切回后若原请求仍在运行，横幅恢复显示。请求完成、出错或中断后再次切换，不残留进度条。
 5. 强制结束 OCR worker（任务管理器中结束 `dc-ocr-worker.exe`）后发送图片：横幅在失败后消失，聊天显示 OCR 失败说明，应用不崩溃。
 6. 至少检查英文与中文界面：横幅阶段文案来自 `ocr.stage.*`，不得出现原始键名；同时运行 `src/locales/languages.test.ts` 确认新增键在所有语言中齐全。
+
+## 扫描 PDF 混合 OCR（2026-11-30）
+
+1. 在 Desktop 中让模型 `Read` 一个含扫描页的 PDF：底部「本地 OCR」横幅显示 `PDF page N: …` 与 `current/total`，后端标签正确；文字层页不产生横幅。
+2. 超过批次上限（Low 3 / Standard 5 / Accelerated 8 个未缓存扫描页）时，工具结果出现 `(OCR deferred)` 与 `deferred_ocr_pages`，模型按提示继续读取下一页段后秒回缓存页。
+3. 识别过程中切换会话再切回：该会话的 PDF 进度仍然显示，其他会话不显示；取消/结束请求后横幅消失。
+4. 删除 `ocr-package/runtime/pdfium.dll` 后读取扫描 PDF：文字层页保留，扫描页显示 `(OCR failed)` 安装提示，应用不崩溃；普通截图 OCR 仍正常。

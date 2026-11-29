@@ -930,6 +930,7 @@
     "stage": {
       "starting": "시작 중",
       "orienting": "페이지 방향 확인 중",
+      "rendering": "페이지 렌더링 중",
       "detecting": "텍스트 감지 중",
       "classifying": "줄 방향 확인 중",
       "recognizing": "텍스트 인식 중",

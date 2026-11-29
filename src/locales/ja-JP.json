@@ -930,6 +930,7 @@
     "stage": {
       "starting": "開始中",
       "orienting": "ページの向きを確認中",
+      "rendering": "ページを描画中",
       "detecting": "テキストを検出中",
       "classifying": "行の向きを確認中",
       "recognizing": "テキストを認識中",

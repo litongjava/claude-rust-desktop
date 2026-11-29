@@ -930,6 +930,7 @@
     "stage": {
       "starting": "Memulai",
       "orienting": "Memeriksa orientasi halaman",
+      "rendering": "Merender halaman",
       "detecting": "Mendeteksi teks",
       "classifying": "Memeriksa orientasi baris",
       "recognizing": "Mengenali teks",

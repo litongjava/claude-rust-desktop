@@ -930,6 +930,7 @@
     "stage": {
       "starting": "Başlatılıyor",
       "orienting": "Sayfa yönü denetleniyor",
+      "rendering": "Sayfa oluşturuluyor",
       "detecting": "Metin algılanıyor",
       "classifying": "Satır yönü denetleniyor",
       "recognizing": "Metin tanınıyor",

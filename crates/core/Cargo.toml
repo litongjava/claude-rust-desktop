@@ -58,6 +58,7 @@ tempfile = "3"
 semver = "1"
 snow = "0.10"
 ignore = "0.4"
+lopdf = { version = "0.42", default-features = false }
 pdf-extract = "0.12.1"
 globset = "0.4"
 

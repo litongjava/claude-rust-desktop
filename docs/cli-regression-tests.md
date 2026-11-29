@@ -2045,3 +2045,30 @@ npx tsc --noEmit
 ```
 
 手工检查：用文本模型（`ocr_text` 模式）粘贴一张大截图，CLI 状态行应依次出现检测/识别与 `current/total`，Desktop 底部出现带后端标签的进度条，识别结束或请求失败后进度条立即消失；只发纯文字消息时两端都不出现任何 OCR 提示。
+
+### I52. 扫描 PDF 混合 OCR（步骤 2 / M3）
+
+改动范围：`crates/ocr-protocol/src/lib.rs`、`crates/ocr-worker/src/{main,pdf}.rs`、`crates/ocr-worker/Cargo.toml`、`crates/core/src/ocr/{mod,pdf}.rs`、`crates/core/src/tools/read.rs`、`crates/core/src/native_engine/tool_loop.rs`、`scripts/prepare-ocr-package.mjs`、`Cargo.lock`。
+
+1. 协议兼容：旧图片请求不出现 `pdf_path`/`page`/`dpi` 键；`ocr_pdf_page` 往返保留中文路径、页码与 DPI；`#65` 的旧字段测试继续通过。
+2. worker：`render_size` 在 A0/A3/极端长条下都不超过 3200 px 边长和 `min(8 MP, max_det×2)` 像素；DPI clamp 到 72–300；页码 1-based 且 0/越界被拒绝；空路径、缺页码、文件不存在均返回 `unsupported_input`；缺失或损坏的 PDFium 返回 `unavailable` 且错误信息包含库文件名。
+3. 宿主分类：≥20 个非空白字符为文字层；空白/带图像/仅页码扫描页为扫描页；极简无图封面保留为文字层；`lopdf` 能区分带 `/Subtype /Image` XObject 的页与纯文字页；损坏 PDF 不 panic。
+4. 缓存：`p0003_dpi150_v1.json` 路径、原子写入无 `.tmp` 残留、损坏 JSON 视为未命中、不同 DPI/页码互不串用。
+5. `Read`：纯文字 PDF 的异步输出与旧同步输出完全相等且不带任何 OCR 事件；扫描页缓存命中输出 `(OCR)` 并发出 `starting → cached → done`；缺 OCR 包时保留文字层页、输出 `(OCR failed)`、`partial: true`、`ocr_unavailable`，且零进度事件；未缓存扫描页超批次上限时只尝试前 N 页，其余输出 `(OCR deferred)` 并返回 `deferred_ocr_pages`；单页失败不丢已成功页。
+6. 真实 worker：`ocr_pdf_page` 在无 PDFium 时返回 `unavailable`，之后图片 OCR 仍复用同一 worker 成功。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-ocr-protocol
+cargo test --locked -p deepseek-code-ocr-worker
+cargo test --locked -p deepseek-code-core --lib "ocr::"
+cargo test --locked -p deepseek-code-core --lib "tools::read"
+cargo test --locked -p deepseek-code-core --lib "tools::ocr"
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
+node --check scripts/prepare-ocr-package.mjs
+```
+
+手工检查（需要把 `pdfium.dll` 放入 `ocr-package/runtime/` 或设置 `DC_OCR_PDFIUM_DLL`）：读取一个「前面是带 `/Rotate 270` 的扫描页、中间是文字层、含 A3 宽幅页」的 PDF，确认扫描页输出 `(OCR)` 且文字方向正确、文字层页零 OCR 耗时、A3 页不被放大到超限尺寸、总耗时与内存可接受；中途 Ctrl+C 后重新读取，已完成页应从缓存秒回；删除 `pdfium.dll` 后同一页给出包含库文件名的安装提示，而普通截图 OCR 不受影响。

@@ -930,6 +930,7 @@
     "stage": {
       "starting": "正在啟動",
       "orienting": "正在判斷頁面方向",
+      "rendering": "正在轉譯頁面",
       "detecting": "正在偵測文字",
       "classifying": "正在判斷文字行方向",
       "recognizing": "正在辨識文字",

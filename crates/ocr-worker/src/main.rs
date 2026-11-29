@@ -12,6 +12,7 @@ mod ep;
 mod geometry;
 mod image_input;
 mod model;
+mod pdf;
 mod rec;
 
 use anyhow::{Context, Result};
@@ -27,6 +28,7 @@ use std::time::Instant;
 struct Options {
     model_dir: PathBuf,
     ort_dll: Option<PathBuf>,
+    pdfium_dll: Option<PathBuf>,
     intra_threads: usize,
     backend: ep::BackendPreference,
     rec_batch: usize,
@@ -36,6 +38,7 @@ struct Options {
 fn parse_args() -> Result<Option<Options>> {
     let mut model_dir = None;
     let mut ort_dll = None;
+    let mut pdfium_dll = None;
     let mut intra_threads = 2usize;
     let mut backend = ep::BackendPreference::Auto;
     let mut rec_batch = 2usize;
@@ -45,6 +48,7 @@ fn parse_args() -> Result<Option<Options>> {
         match arg.as_str() {
             "--model-dir" => model_dir = args.next().map(PathBuf::from),
             "--ort-dll" => ort_dll = args.next().map(PathBuf::from),
+            "--pdfium-dll" => pdfium_dll = args.next().map(PathBuf::from),
             "--threads" => {
                 let value = args.next().context("--threads needs a value")?;
                 intra_threads = value.parse().context("--threads must be a number")?;
@@ -71,8 +75,9 @@ fn parse_args() -> Result<Option<Options>> {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: dc-ocr-worker --model-dir <dir> [--ort-dll <path>] [--threads <n>] \
-[--backend auto|cpu|cuda|directml|openvino|npu] [--rec-batch <n>] [--max-det-pixels <n>]"
+                    "usage: dc-ocr-worker --model-dir <dir> [--ort-dll <path>] [--pdfium-dll <path>] \
+[--threads <n>] [--backend auto|cpu|cuda|directml|openvino|npu] [--rec-batch <n>] \
+[--max-det-pixels <n>]"
                 );
                 return Ok(None);
             }
@@ -85,6 +90,7 @@ fn parse_args() -> Result<Option<Options>> {
     Ok(Some(Options {
         model_dir,
         ort_dll,
+        pdfium_dll,
         intra_threads,
         backend,
         rec_batch,
@@ -203,6 +209,9 @@ fn run() -> Result<()> {
     let stdout = std::io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());
+    // pdfium is loaded lazily on the first PDF page and stays initialized for
+    // the life of this process; image requests never touch it.
+    let mut pdf_runtime = PdfRuntime::default();
 
     while let Some((request, payload)) = read_request(&mut reader)? {
         let backend = Some(pipeline.backend().to_owned());
@@ -215,7 +224,15 @@ fn run() -> Result<()> {
                 let _ = write_progress(&mut writer, &frame);
             };
             match catch_unwind(AssertUnwindSafe(|| {
-                handle(&mut pipeline, &request, &payload, &mut progress)
+                handle(
+                    &mut pipeline,
+                    &mut pdf_runtime,
+                    &options,
+                    runtime_dir.as_deref(),
+                    &request,
+                    &payload,
+                    &mut progress,
+                )
             })) {
                 Ok(Ok(response)) => response,
                 Ok(Err(error)) => {
@@ -231,6 +248,47 @@ fn run() -> Result<()> {
         write_response(&mut writer, &response)?;
     }
     Ok(())
+}
+
+/// Lazily initialized pdfium. A failure is cached so a missing library does
+/// not retry loading for every page of a large document.
+#[derive(Default)]
+struct PdfRuntime {
+    loaded: Option<pdf::Pdfium>,
+    error: Option<pdf::PdfError>,
+}
+
+impl PdfRuntime {
+    fn render(
+        &mut self,
+        options: &Options,
+        runtime_dir: Option<&std::path::Path>,
+        path: &std::path::Path,
+        page: u32,
+        dpi: u16,
+    ) -> std::result::Result<image_input::BgrImage, WorkerError> {
+        if self.loaded.is_none() {
+            if let Some(error) = &self.error {
+                return Err(WorkerError::new(
+                    error.code,
+                    anyhow::anyhow!(error.message.clone()),
+                ));
+            }
+            match pdf::Pdfium::load(options.pdfium_dll.as_deref(), runtime_dir) {
+                Ok(loaded) => self.loaded = Some(loaded),
+                Err(error) => {
+                    let result =
+                        WorkerError::new(error.code, anyhow::anyhow!(error.message.clone()));
+                    self.error = Some(error);
+                    return Err(result);
+                }
+            }
+        }
+        let pdfium = self.loaded.as_ref().expect("pdfium was just loaded");
+        pdfium
+            .render_page(path, page, dpi, options.max_det_pixels)
+            .map_err(|error| WorkerError::new(error.code, anyhow::anyhow!(error.message)))
+    }
 }
 
 #[derive(Debug)]
@@ -250,6 +308,9 @@ impl WorkerError {
 
 fn handle(
     pipeline: &mut model::Pipeline,
+    pdf_runtime: &mut PdfRuntime,
+    options: &Options,
+    runtime_dir: Option<&std::path::Path>,
     request: &Request,
     payload: &[u8],
     progress: &mut dyn FnMut(&str, usize, usize),
@@ -264,12 +325,118 @@ fn handle(
             ),
         ));
     }
-    if request.op != "ocr" {
-        return Err(WorkerError::new(
-            ErrorCode::UnsupportedInput,
-            anyhow::anyhow!("unsupported OCR operation: {}", request.op),
-        ));
+    let min_confidence = checked_min_confidence(request.min_confidence)?;
+    let rotate = checked_rotation(request.rotate)?;
+    // `use_unwarp` is accepted for forward compatibility; no unwarp model is
+    // installed, so the stage is a documented no-op.
+    let recognize_options = model::RecognizeOptions {
+        min_confidence,
+        scale: 1.0,
+        rotate,
+        use_doc_ori: request.use_doc_ori == Some(true),
+        use_cls: request.use_cls == Some(true),
+    };
+    let (source_width, source_height, effective_region, applied_scale, extra_stages, result) =
+        match request.op.as_str() {
+            "ocr" => {
+                let (image, region, scale, source_width, source_height) =
+                    image_request(payload, request)?;
+                let result = recognize(pipeline, image, scale, &recognize_options, progress)?;
+                (
+                    source_width,
+                    source_height,
+                    region,
+                    scale,
+                    Vec::new(),
+                    result,
+                )
+            }
+            "ocr_pdf_page" => {
+                if !payload.is_empty() {
+                    return Err(WorkerError::new(
+                        ErrorCode::UnsupportedInput,
+                        anyhow::anyhow!("ocr_pdf_page takes an empty payload"),
+                    ));
+                }
+                let (path, page) = pdf_target(request)?;
+                // Rendering is the first observable stage of a PDF page.
+                progress("rendering", 0, 0);
+                let image = pdf_runtime.render(
+                    options,
+                    runtime_dir,
+                    &path,
+                    page,
+                    request.dpi.unwrap_or(150),
+                )?;
+                let (width, height) = (image.width, image.height);
+                let result = recognize(pipeline, image, None, &recognize_options, progress)?;
+                (
+                    width as u32,
+                    height as u32,
+                    None,
+                    None,
+                    vec!["rendering".to_owned()],
+                    result,
+                )
+            }
+            other => {
+                return Err(WorkerError::new(
+                    ErrorCode::UnsupportedInput,
+                    anyhow::anyhow!("unsupported OCR operation: {other}"),
+                ))
+            }
+        };
+
+    let mut lines: Vec<Line> = result
+        .lines
+        .iter()
+        .map(|line| Line {
+            text: line.text.clone(),
+            confidence: line.confidence,
+            quad: [
+                [line.quad[0].x as f32, line.quad[0].y as f32],
+                [line.quad[1].x as f32, line.quad[1].y as f32],
+                [line.quad[2].x as f32, line.quad[2].y as f32],
+                [line.quad[3].x as f32, line.quad[3].y as f32],
+            ],
+            det_score: Some(line.det_score),
+        })
+        .collect();
+    if let Some(region) = effective_region {
+        offset_quads(&mut lines, region);
     }
+    let (lines, text, truncated) = finalize_lines(lines);
+    let mut pipeline_stages = extra_stages;
+    pipeline_stages.extend(result.pipeline_stages);
+    Ok(Response {
+        id: request.id,
+        ok: true,
+        error: None,
+        width: Some(source_width),
+        height: Some(source_height),
+        text: Some(text),
+        truncated,
+        lines,
+        dropped_low_confidence: result.dropped_low_confidence,
+        region: effective_region,
+        // Report the scale that was actually applied, which may be lower than
+        // requested when the detection budget limited it.
+        scale: applied_scale.map(|_| result.scale as f32),
+        elapsed_ms: Some(started.elapsed().as_millis() as u64),
+        backend: Some(pipeline.backend().to_owned()),
+        applied_rotation: result.applied_rotation,
+        pipeline_stages,
+    })
+}
+
+/// Decodes and crops one `ocr` payload. Returns the image, the effective crop,
+/// the requested scale, and the source dimensions (the crop does not change
+/// the response's width/height contract).
+fn image_request(
+    payload: &[u8],
+    request: &Request,
+) -> std::result::Result<(image_input::BgrImage, Option<Region>, Option<f32>, u32, u32), WorkerError>
+{
     if payload.is_empty() {
         return Err(WorkerError::new(
             ErrorCode::UnsupportedInput,
@@ -315,19 +482,61 @@ fn handle(
             Some(scale)
         }
     };
-    let min_confidence = checked_min_confidence(request.min_confidence)?;
-    let rotate = checked_rotation(request.rotate)?;
-    // `use_unwarp` is accepted for forward compatibility; no unwarp model is
-    // installed, so the stage is a documented no-op.
-    let result = pipeline
+    Ok((
+        image,
+        effective_region,
+        applied_scale,
+        source_width as u32,
+        source_height as u32,
+    ))
+}
+
+/// Validates the path and page of an `ocr_pdf_page` request before pdfium is
+/// touched, so a malformed page never counts against the lazy loader.
+fn pdf_target(request: &Request) -> std::result::Result<(std::path::PathBuf, u32), WorkerError> {
+    let path = request
+        .pdf_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| {
+            WorkerError::new(
+                ErrorCode::UnsupportedInput,
+                anyhow::anyhow!("pdf_path is required for ocr_pdf_page"),
+            )
+        })?;
+    let page = request.page.ok_or_else(|| {
+        WorkerError::new(
+            ErrorCode::UnsupportedInput,
+            anyhow::anyhow!("page is required for ocr_pdf_page"),
+        )
+    })?;
+    let path = std::path::PathBuf::from(path);
+    if !path.is_file() {
+        return Err(WorkerError::new(
+            ErrorCode::UnsupportedInput,
+            anyhow::anyhow!("PDF file not found: {}", path.display()),
+        ));
+    }
+    Ok((path, page))
+}
+
+fn recognize(
+    pipeline: &mut model::Pipeline,
+    image: image_input::BgrImage,
+    scale: Option<f32>,
+    options: &model::RecognizeOptions,
+    progress: &mut dyn FnMut(&str, usize, usize),
+) -> std::result::Result<model::OcrOutput, WorkerError> {
+    pipeline
         .recognize(
             image,
             model::RecognizeOptions {
-                min_confidence,
-                scale: applied_scale.unwrap_or(1.0),
-                rotate,
-                use_doc_ori: request.use_doc_ori == Some(true),
-                use_cls: request.use_cls == Some(true),
+                min_confidence: options.min_confidence,
+                scale: scale.unwrap_or(1.0),
+                rotate: options.rotate,
+                use_doc_ori: options.use_doc_ori,
+                use_cls: options.use_cls,
             },
             progress,
         )
@@ -339,46 +548,7 @@ fn handle(
                 WorkerError::new(ErrorCode::LimitExceeded, anyhow::anyhow!(message))
             }
             model::PipelineError::Other(error) => WorkerError::new(ErrorCode::Internal, error),
-        })?;
-
-    let mut lines: Vec<Line> = result
-        .lines
-        .iter()
-        .map(|line| Line {
-            text: line.text.clone(),
-            confidence: line.confidence,
-            quad: [
-                [line.quad[0].x as f32, line.quad[0].y as f32],
-                [line.quad[1].x as f32, line.quad[1].y as f32],
-                [line.quad[2].x as f32, line.quad[2].y as f32],
-                [line.quad[3].x as f32, line.quad[3].y as f32],
-            ],
-            det_score: Some(line.det_score),
         })
-        .collect();
-    if let Some(region) = effective_region {
-        offset_quads(&mut lines, region);
-    }
-    let (lines, text, truncated) = finalize_lines(lines);
-    Ok(Response {
-        id: request.id,
-        ok: true,
-        error: None,
-        width: Some(source_width as u32),
-        height: Some(source_height as u32),
-        text: Some(text),
-        truncated,
-        lines,
-        dropped_low_confidence: result.dropped_low_confidence,
-        region: effective_region,
-        // Report the scale that was actually applied, which may be lower than
-        // requested when the detection budget limited it.
-        scale: applied_scale.map(|_| result.scale as f32),
-        elapsed_ms: Some(started.elapsed().as_millis() as u64),
-        backend: Some(pipeline.backend().to_owned()),
-        applied_rotation: result.applied_rotation,
-        pipeline_stages: result.pipeline_stages,
-    })
 }
 
 /// Accepts only the four right-angle rotations; anything else is a caller bug
@@ -494,6 +664,47 @@ mod tests {
             let error = checked_min_confidence(Some(value)).unwrap_err();
             assert_eq!(error.code, ErrorCode::UnsupportedInput, "{value}");
         }
+    }
+
+    #[test]
+    fn pdf_requests_need_a_path_page_and_an_existing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing.pdf");
+        let request = |path: Option<&std::path::Path>, page: Option<u32>| Request {
+            id: 1,
+            version: PROTOCOL_VERSION,
+            op: "ocr_pdf_page".into(),
+            image_sha256: None,
+            min_confidence: None,
+            region: None,
+            scale: None,
+            use_doc_ori: None,
+            use_cls: None,
+            use_unwarp: None,
+            rotate: None,
+            pdf_path: path.map(|path| path.to_string_lossy().into_owned()),
+            page,
+            dpi: None,
+        };
+
+        let error = pdf_target(&request(None, Some(1))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnsupportedInput);
+        assert!(format!("{:#}", error.source).contains("pdf_path"));
+
+        let error = pdf_target(&request(Some(&missing), Some(1))).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnsupportedInput);
+        assert!(format!("{:#}", error.source).contains("not found"));
+
+        // A missing page is rejected before the file is even opened.
+        let error = pdf_target(&request(Some(&missing), None)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnsupportedInput);
+        assert!(format!("{:#}", error.source).contains("page is required"));
+
+        let existing = directory.path().join("报告.pdf");
+        std::fs::write(&existing, b"%PDF-1.7\n").unwrap();
+        let (path, page) = pdf_target(&request(Some(&existing), Some(27))).unwrap();
+        assert_eq!(path, existing);
+        assert_eq!(page, 27);
     }
 
     #[test]
