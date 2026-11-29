@@ -1,19 +1,30 @@
 //! End-to-end test for the deferred `OcrImage` tool.
 //!
 //! Needs the optional OCR package. Set `DC_OCR_TEST_WORKER`,
-//! `DC_OCR_TEST_MODEL_DIR`, `DC_OCR_TEST_ORT_DLL` and `DC_OCR_TEST_IMAGE` to
-//! run it; without them the test reports that it skipped.
+//! `DC_OCR_TEST_MODEL_DIR` and `DC_OCR_TEST_ORT_DLL` to run it; without them the
+//! test reports that it skipped. `DC_OCR_TEST_IMAGE` overrides the built-in
+//! `tests/fixtures/ocr-e0425.png` sample.
 
 use serde_json::json;
+
+fn sample_png() -> Option<Vec<u8>> {
+    match std::env::var_os("DC_OCR_TEST_IMAGE") {
+        Some(path) => std::fs::read(path).ok(),
+        None => std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr-e0425.png"),
+        )
+        .ok(),
+    }
+}
 
 #[tokio::test]
 async fn ocr_image_tool_reads_a_cropped_file_region() {
     let (Some(worker), Some(models), Some(image)) = (
         std::env::var_os("DC_OCR_TEST_WORKER"),
         std::env::var_os("DC_OCR_TEST_MODEL_DIR"),
-        std::env::var_os("DC_OCR_TEST_IMAGE"),
+        sample_png(),
     ) else {
-        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL to run");
         return;
     };
     std::env::set_var("DC_OCR_WORKER", &worker);
@@ -26,7 +37,7 @@ async fn ocr_image_tool_reads_a_cropped_file_region() {
     let cache = tempfile::tempdir().unwrap();
     std::env::set_var("DC_OCR_CACHE_DIR", cache.path());
     let cached = cache.path().join("sample.png");
-    std::fs::copy(&image, &cached).unwrap();
+    std::fs::write(&cached, &image).unwrap();
     let workspace = std::env::current_dir().unwrap();
     let input = json!({
         "path": cached.to_string_lossy(),

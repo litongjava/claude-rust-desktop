@@ -1925,7 +1925,7 @@ cargo test --locked -p deepseek-code-core --lib parallel_tool_tests
 cargo test --locked -p deepseek-code-cli project_templates_default_to_known_vision_capabilities
 cargo test --locked -p deepseek-code-ocr-worker
 DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
-DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> DC_OCR_TEST_IMAGE=<screenshot.png> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
 cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
 cargo check --locked -p deepseek-code-cli --all-targets
 cargo check --locked -p deepseek-code-desktop --all-targets
@@ -1953,10 +1953,12 @@ cargo test --locked -p deepseek-code-core --lib tools::ocr
 cargo test --locked -p deepseek-code-core --lib ocr::
 cargo test --locked -p deepseek-code-ocr-worker
 DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
-DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> DC_OCR_TEST_IMAGE=<sample.png> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
 cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline --test ocr_tool
 cargo check --locked -p deepseek-code-core --all-targets
 ```
+
+`DC_OCR_TEST_IMAGE` 可选，默认使用内置 `crates/core/tests/fixtures/ocr-e0425.png`（含 `E0425` 与 `did you mean` 两行文本）。
 
 手工检查：
 

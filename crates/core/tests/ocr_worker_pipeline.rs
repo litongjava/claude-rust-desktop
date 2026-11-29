@@ -3,7 +3,8 @@
 //! The end-to-end cases need the optional OCR package (worker binary, ONNX
 //! artifacts and `onnxruntime.dll`). Set `DC_OCR_TEST_WORKER`,
 //! `DC_OCR_TEST_MODEL_DIR` and `DC_OCR_TEST_ORT_DLL` to run them; without the
-//! package the test reports that it skipped instead of failing.
+//! package the test reports that it skipped instead of failing. `DC_OCR_TEST_IMAGE`
+//! overrides the built-in `tests/fixtures/ocr-e0425.png` sample.
 
 use base64::Engine as _;
 use deepseek_code_core::ocr::{OcrConfig, OcrOptions, OcrService};
@@ -26,8 +27,19 @@ fn test_config() -> Option<OcrConfig> {
 }
 
 fn sample_png() -> Option<Vec<u8>> {
-    let path = std::env::var_os("DC_OCR_TEST_IMAGE")?;
-    std::fs::read(path).ok()
+    match std::env::var_os("DC_OCR_TEST_IMAGE") {
+        Some(path) => std::fs::read(path).ok(),
+        None => {
+            // A deterministic sample: the first line is `error[E0425]...` and
+            // the last says `did you mean`, so a crop can prove it excludes
+            // the other lines.
+            std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/ocr-e0425.png"),
+            )
+            .ok()
+        }
+    }
 }
 
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
