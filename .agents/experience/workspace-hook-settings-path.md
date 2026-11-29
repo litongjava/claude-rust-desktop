@@ -7,7 +7,7 @@ metadata:
 
 ## Symptom
 
-`cargo test -p deepseek-code-cli --test task_input` fails in
+`cargo test -p deepseek-code-cli --test terminal_pty task_input::` fails in
 `cli_task_input_records_each_call_and_fires_tool_hooks` and
 `cli_task_input_pre_hook_denial_writes_no_stdin_bytes` with an empty hook
 journal (0 PreToolUse events) on every platform, while the durable TaskInput
@@ -25,9 +25,9 @@ tests had not run on main since 2026-11-22, so CI did not catch it.
 ## Fix
 
 Write the workspace settings back to `.claude/settings.json` in
-`crates/cli/tests/task_input.rs`.
+`crates/cli/tests/terminal_pty/task_input.rs`.
 
 ## Verification
 
-`cargo test --locked -p deepseek-code-cli --test task_input` reports 5 passed,
+`cargo test --locked -p deepseek-code-cli --test terminal_pty task_input::` reports 5 passed,
 0 failed.

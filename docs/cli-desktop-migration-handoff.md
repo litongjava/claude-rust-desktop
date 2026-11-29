@@ -179,8 +179,8 @@ git diff --check
 
 自动化测试位置：
 
-- `crates/core/tests/peripheral_services.rs`：隔离客户端与独立 HTTP 服务的增改删、认证/隔离/冲突、离线恢复、mutation 重发、重启、共享租约、真实宿主停止、卡住请求取消、导入预览/备份/幂等/回滚、音频 multipart 和错误。
-- `crates/cli/tests/peripheral.rs`：实际启动独立 CLI server 和 host 进程，第二终端停止、两客户端同步/删除；音频文件送达后端并把转写送进 NativeEngine 会话。不使用 Desktop/30085。
+- `crates/core/tests/services_remote/peripheral_services.rs`：隔离客户端与独立 HTTP 服务的增改删、认证/隔离/冲突、离线恢复、mutation 重发、重启、共享租约、真实宿主停止、卡住请求取消、导入预览/备份/幂等/回滚、音频 multipart 和错误。
+- `crates/cli/tests/tools_cli/peripheral.rs`：实际启动独立 CLI server 和 host 进程，第二终端停止、两客户端同步/删除；音频文件送达后端并把转写送进 NativeEngine 会话。不使用 Desktop/30085。
 - `src/components/VoiceInput.test.tsx`、`ServicesSettings.test.tsx`：上传字节、文本只使用一次、权限拒绝、迟到转写不插入、迟到 getUserMedia 释放设备、服务命令与认证失败呈现。
 
 仍缺外部配置：音频转写 URL/model/token；生产团队 HTTPS 端点/token-to-team 配置。CLI 凭据来自命名环境变量；Desktop 使用同名环境变量或安全存储的独立 peripheral 命名空间，核心不依赖 AppHandle，不读取 provider 同步载荷。团队记忆暂不自动注入个人模型上下文。

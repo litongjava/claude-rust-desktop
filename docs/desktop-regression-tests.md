@@ -94,7 +94,7 @@ npm run tauri -- dev
 
 ### D2. 请求失败诊断（共享 core 路径）
 
-使用本机故障服务配一个独立数据目录，不使用真实密钥。原 `api-failure-audit-20261107/desktop/fixture.py` 已在 2026-11-10 的开发支持目录清理中删除，执行本节前需参考 `crates/cli/tests/api_failure_diagnostics.rs` 与 `crates/core/tests/api_failure_*_probe.rs` 中的同类本地 HTTP 场景重建服务。
+使用本机故障服务配一个独立数据目录，不使用真实密钥。原 `api-failure-audit-20261107/desktop/fixture.py` 已在 2026-11-10 的开发支持目录清理中删除，执行本节前需参考 `crates/cli/tests/diagnostics/api_failure_diagnostics.rs` 与 `crates/core/tests/engine_failure/api_failure_*_probe.rs` 中的同类本地 HTTP 场景重建服务。
 
 1. 连接在发送阶段被断开：错误卡片显示失败阶段、类别与实际尝试次数，服务端收到的请求数与之相同；URL 只保留协议、主机和端口。
 2. 服务端返回 401 并在正文中回显 `Bearer`、多项 `Cookie`、`Basic` 凭据：卡片只显示认证失败与状态码，页面全文不含这些值，且只发出 1 次请求。
@@ -132,7 +132,7 @@ Desktop 的模型技能列表和 `Skill` 工具与 CLI 共用 `crates/core` 的�
 
 1. 用独立数据目录启动 Desktop，创建两个会话，各发送不同的消息。核对侧边栏标题、项目和归档状态与 `global.db` 的已发布目录一致，分别打开会话时，历史来自对应的 `sessions/<storage_key>/session.db`。
 2. 对同一数据目录运行 `dcl --data-dir <目录> sessions export <id> --output <file>`。逐行解析 JSONL，核对头部会话 ID、incarnation、消息顺序、审批、附件路径和轨迹中的请求。归档后重复导出。流式回答期间导出时，核对已提交片段和运行状态；随后收到的片段应出现在下一次导出。
-3. 运行 `cargo test --locked -p deepseek-code-desktop --test conversation_generation_bridge --test input_queue_bridge --test trajectory_persistence` 覆盖 Bridge 的生成、排队和轨迹。运行 `cargo test --locked -p deepseek-code-cli --test session_export` 校验导出末行计数、SHA-256、文件名冲突和旧库三个文件的哨兵。
+3. 运行 `cargo test --locked -p deepseek-code-desktop --test conversation_generation_bridge --test input_queue_bridge --test trajectory_persistence` 覆盖 Bridge 的生成、排队和轨迹。运行 `cargo test --locked -p deepseek-code-cli --test sessions_misc session_export::` 校验导出末行计数、SHA-256、文件名冲突和旧库三个文件的哨兵。
 
 ### D5a. 内置资源监控（resource_alert）
 

@@ -19,4 +19,4 @@ Treat the requested auxiliary budget as a ceiling in `generate_with_budget` (`cr
 
 ## Verification
 
-`cargo test --locked -p deepseek-code-core --lib web_fetch` (22 passed) includes `a_tight_context_reserves_only_the_output_room_that_fits` (8192/8192) and `a_roomy_context_keeps_the_configured_summary_budget` (128000 window still requests 8192). `cargo test --locked -p deepseek-code-core --lib native_engine::generation::tests` (15 passed) includes the exact-clamp unit test, and `cargo test --locked -p deepseek-code-core --test compaction_overflow` (7 passed, 1 ignored) confirms compaction's budget behavior is unchanged.
+`cargo test --locked -p deepseek-code-core --lib web_fetch` (22 passed) includes `a_tight_context_reserves_only_the_output_room_that_fits` (8192/8192) and `a_roomy_context_keeps_the_configured_summary_budget` (128000 window still requests 8192). `cargo test --locked -p deepseek-code-core --lib native_engine::generation::tests` (15 passed) includes the exact-clamp unit test, and `cargo test --locked -p deepseek-code-core --test compaction compaction_overflow::` (7 passed, 1 ignored) confirms compaction's budget behavior is unchanged.

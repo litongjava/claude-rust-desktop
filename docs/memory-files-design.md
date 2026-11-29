@@ -332,7 +332,7 @@ P1 为第 2 轮当前实现；其实际测试/日志以 `codex-round-02-report.m
 | --- | --- | --- | --- |
 | P0（第 1 轮） | 现状、设计、决策、证据；无实现 | 文档覆盖、源码引用、hash、只新增设计文档、diff 检查 | 无运行行为变化 |
 | P1 | scope、格式、FileMemoryStore、锁/CAS/journal、索引维护；独立 `memory::files` 模块、无运行时入口，默认仍旧库 | core `--lib memory::files::tests::`：中英文格式、同仓库 worktree、不同 clone、多根/无项目、坏 YAML/links、长索引、双进程冲突、每个提交断点恢复；所有用例隔离 data_dir | 增加内部服务，旧 UI 尚不切换 |
-| P2 | 迁移/导出 v2/回退与只读预览、文件管理 API/CLI | 拟新增 `--test memory_files_migration`：空库/禁用/远程拒绝、坏 metadata、原文字节、含 WAL、未归属、全表 >100 条、重跑/源变化/中断、迁移后修改和删除、逆向 content UNIQUE 冲突；重跑现有 `--test memory_transfer` | Bridge 路径适配与 capability；保留 legacy 操作，不抢先开启新后端 |
+| P2 | 迁移/导出 v2/回退与只读预览、文件管理 API/CLI | 拟新增 `--test memory_files_migration`：空库/禁用/远程拒绝、坏 metadata、原文字节、含 WAL、未归属、全表 >100 条、重跑/源变化/中断、迁移后修改和删除、逆向 content UNIQUE 冲突；重跑现有 `--test agent_memory memory_transfer::` | Bridge 路径适配与 capability；保留 legacy 操作，不抢先开启新后端 |
 | P3 | 首次索引、自动正文召回、停 raw ingest、动态提示词/工具门禁、安全目录写能力 | 拟新增 `--test memory_files_context`、`--test memory_files_permissions`：双协议实际请求、无命中收据、恢复/fork/compact、截断、项目切换、hook wake、禁用、远程失效、ToolSearch/恢复/直接调用绕过；Plan/Router/Coder/ToolScript、symlink/junction/hardlink/TOCTOU/混合 patch | 两端共用引擎；请求快照加入 memoryContext；不可只测 CLI |
 | P4 | MemoryPanel、CLI picker、v2 API、Trajectory、Magic Docs；可控用户切换 | `npm run test:run -- MemoryPanel memory trajectory` 后核对实际文件/测试数；CLI peripheral/真实 PTY；Desktop A/B/D、项目切换及服务器/手机 scope、轨迹历史恢复；删除取消/失败、If-Match 冲突、导入预览 | 完整 UI 改版；真 Desktop 与浏览器层分别记录证据 |
 | P5 | files dream 整理预览、迁移收尾、跨平台和性能达标后新安装默认 files | core dream、CLI peripheral、服务取消/租约；1k/10k 分层性能和检索语料指标；Linux/macOS/Windows 文件原语验收；旧版本回退手册与显式升级入口 | 文件 dream 入口、旧设置暂停说明；自动 apply 独立 opt-in |
@@ -348,7 +348,7 @@ npx tsc --noEmit
 npm run test:run
 ```
 
-重点现有入口：core `--test memory_transfer --test dream`、CLI `--test peripheral`，core lib `native_engine::code_prompt_tests` / `tool_loading` / `permissions` / `tools::path_scope`，以及 CLI ToolScript/Super 门禁场景。运行后必须核对实际 test names/counts/ignored，不以过滤命令 exit=0 认定覆盖；新能力必须有自己的断言，不把旧套件通过称作新模型通过。
+重点现有入口：core `--test agent_memory -- memory_transfer:: dream::`、CLI `--test tools_cli peripheral::`，core lib `native_engine::code_prompt_tests` / `tool_loading` / `permissions` / `tools::path_scope`，以及 CLI ToolScript/Super 门禁场景。运行后必须核对实际 test names/counts/ignored，不以过滤命令 exit=0 认定覆盖；新能力必须有自己的断言，不把旧套件通过称作新模型通过。
 
 发布最低门槛：隔离/路径越界/Plan/并发/迁移数据核对全部通过；双协议真实请求证明索引启动加载和自动召回；CLI 与真实 Desktop 共用 scope 的 CRUD 通过；平台未验证则 files 写入保持实验性或只读。性能目标和新 dream 不提前借用旧 SQLite 测试结论。
 

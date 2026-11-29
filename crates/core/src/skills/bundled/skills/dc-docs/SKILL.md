@@ -301,7 +301,7 @@ cargo build --release --locked -p deepseek-code-cli --bin dcl
 | --- | --- |
 | 核心解析、状态、发现 | `cargo test --locked -p deepseek-code-core --lib <filter>` |
 | CLI 格式化、状态文件、斜杠派发 | `cargo test --locked -p deepseek-code-cli --bin dcl <filter>` |
-| 真实进程、HTTP 形状、会话 DB | `cargo test --locked -p deepseek-code-cli --test <file> <filter>` |
+| 真实进程、HTTP 形状、会话 DB | `cargo test --locked -p deepseek-code-cli --test <group> <module>::<filter>` |
 | REPL 提示、面板渲染、按键处理 | PTY harness（`scripts/drive_dcl.py` / `references/pty-harness.md`） |
 
 修改 `crates/cli` 或 `crates/core` 前先读 `docs/cli-regression-tests.md`；修改 `src/` 或 `src-tauri/` 前先读 `docs/desktop-regression-tests.md`。测试隔离统一使用 `--data-dir <temp>` + 本地 mock 端点，不碰真实会话与凭据。

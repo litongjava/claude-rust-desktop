@@ -9,4 +9,4 @@ description: Freeze the initial resident index before rendering caller-supplied 
 
 **Fix:** Before rendering the caller's first window, freeze its index if absent. Recheck under the shard write lock; never replace a previously frozen prefix.
 
-**Verification:** `cargo test --locked -p deepseek-code-core --test native_compaction -- base64_model_boundary_typed_responses base64_model_boundary_returned_window_and_replay` passed both previously failing cases.
+**Verification:** `cargo test --locked -p deepseek-code-core --test compaction -- native_compaction::base64_model_boundary_typed_responses native_compaction::base64_model_boundary_returned_window_and_replay` passed both previously failing cases.
