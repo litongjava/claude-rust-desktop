@@ -108,8 +108,9 @@ interface ChatState {
   researchMode: boolean;
   openedResearchMsgId: string | null;
   compactStatus: CompactStatus;
-  /** Set while local OCR runs; the banner only shows it for `conversationId`. */
-  ocrProgress: OcrProgressState | null;
+  /** Live local-OCR progress, keyed by conversation so a background run is
+   *  never hidden by another conversation's frames or by switching views. */
+  ocrProgressByConversation: Record<string, OcrProgressState>;
   compactInstruction: string;
   planMode: boolean;
   crossModeWarning: CrossModeWarning | null;
@@ -133,7 +134,8 @@ interface ChatState {
   setResearchMode: (mode: boolean) => void;
   setOpenedResearchMsgId: (id: string | null) => void;
   setCompactStatus: (status: CompactStatus) => void;
-  setOcrProgress: (progress: OcrProgressState | null) => void;
+  setOcrProgress: (progress: OcrProgressState) => void;
+  clearOcrProgress: (conversationId: string) => void;
   setCompactInstruction: (instruction: string) => void;
   setPlanMode: (mode: boolean) => void;
   setCrossModeWarning: (warning: CrossModeWarning | null) => void;
@@ -156,7 +158,7 @@ const initialState = {
   researchMode: false,
   openedResearchMsgId: null as string | null,
   compactStatus: { state: 'idle' as const },
-  ocrProgress: null as OcrProgressState | null,
+  ocrProgressByConversation: {} as Record<string, OcrProgressState>,
   compactInstruction: '',
   planMode: false,
   crossModeWarning: null as CrossModeWarning | null,
@@ -242,7 +244,7 @@ export const useChatStore = create<ChatState>()(
       })),
 
     setConversationTitle: (conversationTitle) => set({ conversationTitle }),
-    setConversationId: (conversationId) => set({ conversationId, ocrProgress: null }),
+    setConversationId: (conversationId) => set({ conversationId }),
     setModelCatalog: (modelCatalog) => set({ modelCatalog }),
 
     setCurrentModel: (currentModel) =>
@@ -254,7 +256,17 @@ export const useChatStore = create<ChatState>()(
     setResearchMode: (researchMode) => set({ researchMode }),
     setOpenedResearchMsgId: (openedResearchMsgId) => set({ openedResearchMsgId }),
     setCompactStatus: (compactStatus) => set({ compactStatus }),
-    setOcrProgress: (ocrProgress) => set({ ocrProgress }),
+    setOcrProgress: (progress) =>
+      set((state) => ({
+        ocrProgressByConversation: { ...state.ocrProgressByConversation, [progress.conversationId]: progress },
+      })),
+    clearOcrProgress: (conversationId) =>
+      set((state) => {
+        if (!(conversationId in state.ocrProgressByConversation)) return state;
+        const ocrProgressByConversation = { ...state.ocrProgressByConversation };
+        delete ocrProgressByConversation[conversationId];
+        return { ocrProgressByConversation };
+      }),
     setCompactInstruction: (compactInstruction) => set({ compactInstruction }),
     setPlanMode: (planMode) => set({ planMode }),
     setCrossModeWarning: (crossModeWarning) => set({ crossModeWarning }),
@@ -364,5 +376,8 @@ export function usePermissionMode() { return useChatStore(s => s.permissionMode)
 export function usePlanMode() { return useChatStore(s => s.planMode); }
 export function useResearchMode() { return useChatStore(s => s.researchMode); }
 export function useCompactStatus() { return useChatStore(s => s.compactStatus); }
-export function useOcrProgress() { return useChatStore(s => s.ocrProgress); }
+/** OCR progress for one conversation; `null` when nothing is running there. */
+export function useOcrProgress(conversationId: string | null | undefined) {
+  return useChatStore(s => (conversationId ? s.ocrProgressByConversation[conversationId] : undefined) ?? null);
+}
 export function useCrossModeWarning() { return useChatStore(s => s.crossModeWarning); }

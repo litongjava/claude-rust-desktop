@@ -404,6 +404,15 @@ struct View {
     text: String,
 }
 
+impl Drop for Progress<'_> {
+    fn drop(&mut self) {
+        // A cancelled turn drops this future without reaching `finish`; the
+        // host must still receive a terminal frame or its banner never clears.
+        // `finish` clears `started` first, so an explicit call stays idempotent.
+        self.finish();
+    }
+}
+
 fn data_url_payload(url: &str) -> Option<&str> {
     url.strip_prefix("data:")?
         .split_once(";base64,")
@@ -780,18 +789,20 @@ mod tests {
     #[test]
     fn progress_emits_one_starting_frame_and_one_terminal_done_frame() {
         let mut events: Vec<OcrProgressEvent> = Vec::new();
-        let mut record = |event: OcrProgressEvent| events.push(event);
-        let mut progress = Progress::new("auto_image", 2, Some(&mut record));
-        progress.begin_image();
-        progress.begin_image(); // only the first image starts the phase
-        progress.worker(
-            WorkerProgress::new(1, "detecting", 0, 0).with_backend(Some("cpu".into())),
-            1,
-        );
-        progress.image_finished();
-        progress.worker(WorkerProgress::new(2, "recognizing", 2, 4), 2);
-        progress.image_finished();
-        progress.finish();
+        {
+            let mut record = |event: OcrProgressEvent| events.push(event);
+            let mut progress = Progress::new("auto_image", 2, Some(&mut record));
+            progress.begin_image();
+            progress.begin_image(); // only the first image starts the phase
+            progress.worker(
+                WorkerProgress::new(1, "detecting", 0, 0).with_backend(Some("cpu".into())),
+                1,
+            );
+            progress.image_finished();
+            progress.worker(WorkerProgress::new(2, "recognizing", 2, 4), 2);
+            progress.image_finished();
+            progress.finish();
+        }
 
         let stages: Vec<_> = events.iter().map(|event| event.stage.as_str()).collect();
         assert_eq!(stages, ["starting", "detecting", "recognizing", "done"]);
@@ -811,10 +822,43 @@ mod tests {
     #[test]
     fn a_request_without_images_emits_no_progress() {
         let mut events: Vec<OcrProgressEvent> = Vec::new();
-        let mut record = |event: OcrProgressEvent| events.push(event);
-        let mut progress = Progress::new("auto_image", 0, Some(&mut record));
-        progress.begin_image();
-        progress.finish();
+        {
+            let mut record = |event: OcrProgressEvent| events.push(event);
+            let mut progress = Progress::new("auto_image", 0, Some(&mut record));
+            progress.begin_image();
+            progress.finish();
+        }
         assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn dropping_a_started_phase_still_emits_a_terminal_frame() {
+        let mut events: Vec<OcrProgressEvent> = Vec::new();
+        {
+            let mut record = |event: OcrProgressEvent| events.push(event);
+            let mut progress = Progress::new("auto_image", 2, Some(&mut record));
+            progress.begin_image();
+            // The future is cancelled here: no explicit `finish` runs.
+        }
+        let stages: Vec<&str> = events.iter().map(|event| event.stage.as_str()).collect();
+        assert_eq!(stages, ["starting", "done"]);
+        assert!(events[1].done);
+        assert_eq!(events[1].phase, "auto_image");
+    }
+
+    #[test]
+    fn an_explicit_finish_makes_the_drop_a_no_op() {
+        let mut events: Vec<OcrProgressEvent> = Vec::new();
+        {
+            let mut record = |event: OcrProgressEvent| events.push(event);
+            let mut progress = Progress::new("ocr_tool", 1, Some(&mut record));
+            progress.begin_image();
+            progress.finish();
+        }
+        assert_eq!(
+            events.iter().filter(|event| event.done).count(),
+            1,
+            "{events:?}"
+        );
     }
 }

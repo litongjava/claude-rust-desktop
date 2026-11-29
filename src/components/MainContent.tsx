@@ -145,7 +145,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     researchMode, setResearchMode,
     openedResearchMsgId, setOpenedResearchMsgId,
     compactStatus, setCompactStatus,
-    ocrProgress, setOcrProgress,
+    ocrProgressByConversation,
     compactInstruction, setCompactInstruction,
     planMode, setPlanMode,
     crossModeWarning, setCrossModeWarning,
@@ -699,7 +699,6 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     setAskUserDialog(null);
     isCreatingRef.current = false;
     setCompactStatus({ state: 'idle' });
-    setOcrProgress(null);
     setReadyConversationId(null);
 
     // Pre-warm engine when user opens a conversation (init in background before they send)
@@ -1881,7 +1880,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     showProjectsSubmenu, showSkillsSubmenu, t]);
 
   // Shared overlays rendered in both MODE 1 and MODE 2
-  const activeOcrProgress = ocrProgress && ocrProgress.conversationId === activeId ? ocrProgress : null;
+  const activeOcrProgress = activeId ? ocrProgressByConversation[activeId] ?? null : null;
   const sharedProjectOverlays = (
     <>
       <VoiceInput isOpen={showVoicePanel} onResult={handleVoiceResult} onClose={closeVoicePanel} />

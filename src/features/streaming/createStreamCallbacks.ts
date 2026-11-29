@@ -150,12 +150,13 @@ export function handleCompactionNotice(event: string, message: string, setStatus
   return true;
 }
 
-/** Store one OCR progress frame, or clear the indicator on the terminal one. */
+/** Store one OCR progress frame for its conversation, or clear that
+ *  conversation's indicator on the terminal one. Other conversations keep
+ *  their own progress while a background run continues. */
 export function applyOcrProgress(conversationId: string, message: string, data: any) {
   if (!data) return;
   if (data.done) {
-    const current = useChatStore.getState().ocrProgress;
-    if (current?.conversationId === conversationId) useChatStore.getState().setOcrProgress(null);
+    useChatStore.getState().clearOcrProgress(conversationId);
     return;
   }
   useChatStore.getState().setOcrProgress({
@@ -248,9 +249,8 @@ export function createStreamCallbacks(ctx: StreamContext) {
     removeStreaming(conversationId);
     messagesBufferRef.current.delete(conversationId);
     activeRequestCountRef.current = Math.max(0, activeRequestCountRef.current - 1);
-    // Never leave a progress banner behind when this stream ends.
-    const progress = useChatStore.getState().ocrProgress;
-    if (progress?.conversationId === conversationId) useChatStore.getState().setOcrProgress(null);
+    // Never leave this conversation's progress banner behind when its stream ends.
+    useChatStore.getState().clearOcrProgress(conversationId);
   }
 
   const onDelta = (_delta: string, full: string) => {
