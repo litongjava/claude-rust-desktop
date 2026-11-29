@@ -1292,11 +1292,13 @@ async fn run(cli: &mut Cli) -> Result<()> {
             command_eprintln!("{}", session.missing_workspace_notice("the prompt"));
             prompt.clear();
         }
+        let mut ran_turn = false;
         if !sdk_stream {
             let initial = session.initial_hook_message.take();
             if single {
                 if let Some(message) = initial {
                     Box::pin(session.turn_initial_hook(cli, &message, &mut input, prompt.trim().is_empty() || cli.output_format == OutputFormat::StreamJson)).await?;
+                    ran_turn = true;
                 }
             }
         }
@@ -1324,12 +1326,21 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 headless_commands::run(cli, &session, command).await?;
             } else {
                 prompt_turn(cli, &mut session, &prompt, &mut input, TurnOrigin::command_line(cli, &prompt)).await?;
+                ran_turn = true;
             }
         }
         if sdk_stream {
             Box::pin(sdk::run(cli,&mut session,(!prompt.trim().is_empty()).then_some(prompt.as_str()),if resumed.is_some() { "resume" } else { "startup" })).await?;
         }
-        if single { return Ok(()); }
+        if single {
+            // A one-shot run keeps its process alive while owned managed work
+            // is still running: its completion notification starts the next
+            // turn. SDK runs have their own frame pump and handle this inside.
+            if !sdk_stream && ran_turn {
+                Box::pin(background_commands::wait_for_managed_background(cli, &mut session)).await?;
+            }
+            return Ok(());
+        }
         let mut skills = skill_commands::load_for_workspace(&paths, &session.workspace).await?;
         input.as_mut().unwrap().set_commands(skill_commands::catalog(&skills));
         input.as_ref().unwrap().set_history(repl::prompt_history(&session)?);

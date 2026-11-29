@@ -711,6 +711,8 @@ async fn run_inner(
     let mut eof = false;
     let mut failed = false;
     let mut started = false;
+    // A failed turn stops automatic background wake-ups, as for any other turn.
+    let mut background_wake = true;
     let mut answered = Vec::<(String, String)>::new();
     let mut suggestions = tokio::task::JoinSet::new();
     // Captures the count before the first poll, so a signal received while a
@@ -819,6 +821,7 @@ async fn run_inner(
                 session.sdk_interrupt = None;
                 signal_scope.rearm_to(observed);
                 result?;
+                background_wake = !failed;
                 continue;
             }
             if message.source != UserSource::SessionStartHook
@@ -978,9 +981,38 @@ async fn run_inner(
             // Signals the turn handled must not end the session; one that
             // arrived after the turn stopped watching still does.
             signal_scope.rearm_to(handled);
+            background_wake = !turn_failed;
             continue;
         }
-        if eof && suggestions.is_empty() {
+        if background_wake && !crate::background_commands::max_turns_reached(session, cli.max_turns)
+        {
+            // Finished managed work becomes a durable task notification; a
+            // queued item starts the next turn with the same frame pump.
+            crate::background_commands::collect_completed(session)?;
+            if let Some(item) = crate::background_commands::next_idle_input(session)? {
+                let notification_failed = Box::pin(run_notification_turn(
+                    cli,
+                    session,
+                    item,
+                    &callbacks,
+                    &mcp,
+                    &permissions,
+                    &mut frames,
+                    &mut queue,
+                    &mut eof,
+                ))
+                .await?;
+                if notification_failed {
+                    failed = true;
+                    background_wake = false;
+                }
+                continue;
+            }
+        }
+        let managed = background_wake
+            && !crate::background_commands::max_turns_reached(session, cli.max_turns)
+            && crate::background_commands::has_managed_background(session);
+        if eof && suggestions.is_empty() && !managed {
             break;
         }
         match tokio::select! {
@@ -993,6 +1025,9 @@ async fn run_inner(
                     Some(Ok(Err(error))) if cli.verbose => eprintln!("Prompt suggestion skipped: {error:#}"),
                     _ => {}
                 }
+                continue;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(150)), if managed => {
                 continue;
             }
         }
@@ -1020,6 +1055,107 @@ async fn run_inner(
         .into());
     }
     Ok(())
+}
+
+/// Runs one queued notification turn while the host can still interrupt it.
+/// User frames queue for the next turn; an interrupt cancels the turn the same
+/// way the mid-turn control does. Returns whether the turn failed.
+async fn run_notification_turn(
+    cli: &Cli,
+    session: &mut Session,
+    item: deepseek_code_core::services::input_queue::QueueItem,
+    callbacks: &crate::sdk_hooks::Broker,
+    mcp: &crate::sdk_control::Broker,
+    permissions: &Permissions,
+    frames: &mut tokio::sync::mpsc::Receiver<Result<Frame>>,
+    queue: &mut VecDeque<UserMessage>,
+    eof: &mut bool,
+) -> Result<bool> {
+    let (interrupt, interrupted) = tokio::sync::watch::channel(false);
+    session.sdk_interrupt = Some(interrupted);
+    let mut input = None;
+    let turn = Box::pin(crate::signals::capture_turn_interrupt(
+        session.dispatch_input(cli, item, &mut input),
+    ));
+    tokio::pin!(turn);
+    let mut failed = false;
+    loop {
+        tokio::select! {
+            (result, _) = &mut turn => {
+                if let Err(error) = result {
+                    failed = true;
+                    if !error.is::<crate::output::ReportedError>() {
+                        crate::session::emit_json(&crate::sdk_messages::error_result(
+                            &session.id,
+                            &format!("{error:#}"),
+                        ))?;
+                    }
+                }
+                return Ok(failed);
+            }
+            frame = frames.recv(), if !*eof => match frame {
+                None => {
+                    *eof = true;
+                    let host_required = callbacks.has_pending()
+                        || mcp.has_pending()
+                        || session.sdk_hooks.as_ref().is_some_and(|runtime| runtime.has_callbacks())
+                        || !session.sdk_mcp.names().is_empty();
+                    callbacks.close();
+                    mcp.close();
+                    session.sdk_mcp.clear();
+                    permissions.closed.store(true, Ordering::SeqCst);
+                    permissions.cancel().await;
+                    if host_required {
+                        // The turn cannot receive the reply it waits for.
+                        session.engine.cancel_turn(&session.id).await;
+                        queue.clear();
+                        failed = true;
+                        crate::session::emit_json(&crate::sdk_messages::error_result(
+                            &session.id,
+                            "SDK input closed while a hook or MCP host was required",
+                        ))?;
+                    }
+                }
+                Some(Err(error)) => {
+                    session.engine.cancel_turn(&session.id).await;
+                    callbacks.cancel_all();
+                    mcp.cancel_all();
+                    permissions.cancel().await;
+                    return Err(error);
+                }
+                Some(Ok(Frame::User(user))) => {
+                    ensure!(
+                        queue.len() < 32,
+                        "SDK pending user queue exceeds 32 messages"
+                    );
+                    queue.push_back(user);
+                }
+                Some(Ok(Frame::Response(value))) => {
+                    route_response(permissions, callbacks, mcp, &value).await?
+                }
+                Some(Ok(Frame::Control(value))) => match value["request"]["subtype"].as_str() {
+                    Some("interrupt") => {
+                        failed = true;
+                        interrupt.send_replace(true);
+                        session.engine.cancel_turn(&session.id).await;
+                        callbacks.cancel_all();
+                        mcp.cancel_all();
+                        permissions.cancel().await;
+                        response(&value["request_id"], Ok(json!({})))?;
+                    }
+                    Some("initialize") => {
+                        response(&value["request_id"], Err(anyhow::anyhow!("Already initialized")))?;
+                    }
+                    _ => response(
+                        &value["request_id"],
+                        Err(anyhow::anyhow!(
+                            "Control changes require an idle session; interrupt the active turn first"
+                        )),
+                    )?,
+                },
+            },
+        }
+    }
 }
 
 fn emit_prompt_suggestion(session: &Session, suggestion: &str) -> Result<()> {
