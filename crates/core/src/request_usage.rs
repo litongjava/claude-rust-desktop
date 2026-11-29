@@ -407,9 +407,21 @@ impl UsageTotals {
             tokens.accepted_prediction,
             tokens.rejected_prediction,
         ];
+        self.add_components(
+            fields.map(|field| field.map(|n| i128::from(direction) * i128::from(n))),
+        );
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        self.requests += other.requests;
+        self.measured += other.measured;
+        self.add_components(other.components);
+    }
+
+    fn add_components(&mut self, fields: [Option<i128>; 12]) {
         for (sum, field) in self.components.iter_mut().zip(fields) {
             if let Some(count) = field {
-                *sum = Some(sum.unwrap_or(0) + i128::from(direction) * i128::from(count));
+                *sum = Some(sum.unwrap_or(0) + count);
             }
         }
     }
@@ -457,7 +469,13 @@ impl UsageTotals {
             .reduce(std::ops::Add::add)
     }
 
-    fn total(&self) -> Option<i128> {
+    /// Uncached input, output, cache reads and writes for numeric statistics.
+    pub fn stats_buckets(&self) -> [i128; 4] {
+        let c = &self.components;
+        [c[0], c[3], c[1], c[2]].map(Option::unwrap_or_default)
+    }
+
+    pub fn total(&self) -> Option<i128> {
         [self.input(), self.components[3]]
             .into_iter()
             .flatten()

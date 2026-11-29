@@ -1050,35 +1050,33 @@ impl SessionRead<'_> {
             "SELECT id,normalized_usage FROM model_requests WHERE origin_session IS NULL",
         )?;
         let mut counts = std::collections::HashMap::new();
-        let mut anonymous = 0i64;
+        let mut totals = crate::request_usage::UsageTotals::default();
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
-            let Some(output) = crate::db::request_repo::tokens(row, 1)?.output else {
-                continue;
-            };
-            let output = i64::try_from(output).unwrap_or(i64::MAX);
+            let record = crate::db::request_repo::tokens(row, 1)?;
             if let Some(id) = row.get::<_, Option<String>>(0)? {
-                counts.insert(id, output);
+                counts.insert(id, record);
             } else {
-                anonymous = anonymous.saturating_add(output);
+                totals.add(record);
             }
         }
         for live in self
             .setting(super::settings::LIVE_REQUESTS)?
             .unwrap_or_default()
         {
-            if live.origin_session.is_some() {
-                continue;
-            }
-            if let (Some(id), Some(tokens)) = (
-                live.id,
-                live.normalized_usage
-                    .and_then(|usage| usage.output),
-            ) {
-                counts.insert(id, i64::try_from(tokens).unwrap_or(i64::MAX));
+            if live.origin_session.is_none() {
+                if let (Some(id), Some(record)) = (
+                    live.id,
+                    live.normalized_usage.filter(|r| r.output.is_some()),
+                ) {
+                    counts.insert(id, record);
+                }
             }
         }
-        Ok(counts.into_values().fold(anonymous, i64::saturating_add))
+        for record in counts.into_values() {
+            totals.add(record);
+        }
+        Ok(i64::try_from(totals.tokens().output.unwrap_or(0)).unwrap_or(i64::MAX))
     }
 
     pub fn transcript_tail(&self) -> Result<Vec<TranscriptExcerpt>> {

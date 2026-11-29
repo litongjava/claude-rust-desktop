@@ -18,7 +18,7 @@ pub struct DailyUsage {
     pub started_ms: i64,
     pub ended_ms: i64,
     pub requests: u64,
-    pub tokens: [i128; 4],
+    pub tokens: UsageTotals,
     pub heat: i128,
 }
 
@@ -44,11 +44,9 @@ fn add_day(days: &mut Days, row: DailyUsage) {
         .and_modify(|total| {
             total.started_ms = total.started_ms.min(row.started_ms);
             total.ended_ms = total.ended_ms.max(row.ended_ms);
-            total.requests += row.requests;
             total.heat += row.heat;
-            for (sum, n) in total.tokens.iter_mut().zip(row.tokens) {
-                *sum += n;
-            }
+            total.tokens.merge(&row.tokens);
+            total.requests = total.tokens.requests() as u64;
         })
         .or_insert(row);
 }
@@ -88,14 +86,7 @@ fn usage_days(
         };
         let day = time.with_timezone(&Local).date_naive();
         let origin: Option<String> = row.get(4)?;
-        let usage = tokens(row, 6)?;
-        let tokens = [
-            usage.input_uncached,
-            usage.output,
-            usage.cache_read,
-            usage.cache_write,
-        ]
-        .map(|n| i128::from(n.unwrap_or(0)));
+        let tokens = UsageTotals::from(tokens(row, 6)?);
         let own = origin.is_none();
         let charge = DailyUsage {
             session: origin.unwrap_or(row.get(3)?),
@@ -104,7 +95,7 @@ fn usage_days(
             started_ms,
             ended_ms,
             requests: 1,
-            heat: tokens.iter().sum::<i128>().max(1),
+            heat: tokens.total().unwrap_or(0).max(1),
             tokens,
         };
         if let Some(id) = row.get::<_, Option<String>>(5)? {

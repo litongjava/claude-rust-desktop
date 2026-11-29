@@ -228,7 +228,7 @@ fn usage_reports_exact_prices_and_retains_healthy_sessions_when_one_is_missing()
             day.started_ms,
             day.ended_ms,
             day.requests,
-            day.tokens,
+            day.tokens.stats_buckets(),
             day.heat
         ),
         (1000, 5000, 2, [20, 0, 7, 0], 27)

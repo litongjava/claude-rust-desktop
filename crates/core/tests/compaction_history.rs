@@ -508,7 +508,7 @@ async fn daily_stats_count_cached_compaction_input_once() {
         let stats = f.store.db.usage(|| false).unwrap();
         assert!(stats.failures.is_empty());
         assert_eq!(stats.days.len(), 1);
-        assert_eq!(stats.days[0].tokens, [20, 3, 80, 0]);
+        assert_eq!(stats.days[0].tokens.stats_buckets(), [20, 3, 80, 0]);
         assert_eq!(stats.days[0].heat, 103);
         assert_eq!(stats.days[0].requests, 1);
     }
@@ -568,7 +568,9 @@ async fn bedrock_compaction_persists_inclusive_input_and_disjoint_cache_counts()
     assert_eq!(usage["cache_read"], 75);
     assert_eq!(usage["cache_write"], 5);
     assert_eq!(
-        f.store.db.usage(|| false).unwrap().days[0].tokens,
+        f.store.db.usage(|| false).unwrap().days[0]
+            .tokens
+            .stats_buckets(),
         [20, 3, 75, 5]
     );
     f.finish().await;
@@ -584,7 +586,7 @@ async fn compaction_records_chat_cache_writes_in_their_own_bucket() {
     let usage = f.store.db.usage(|| false).unwrap();
     assert!(usage.failures.is_empty());
     assert_eq!(usage.days.len(), 1);
-    assert_eq!(usage.days[0].tokens, [20, 3, 75, 5]);
+    assert_eq!(usage.days[0].tokens.stats_buckets(), [20, 3, 75, 5]);
     let (details, input, _) = f
         .store
         .db
@@ -714,7 +716,7 @@ async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> 
         let corpus = f.store.db.usage(|| false)?;
         assert!(corpus.failures.is_empty());
         assert_eq!(corpus.days.len(), 1);
-        assert_eq!(corpus.days[0].tokens, [20, 3, 75, 5]);
+        assert_eq!(corpus.days[0].tokens.stats_buckets(), [20, 3, 75, 5]);
         assert_eq!(corpus.days[0].requests, 1);
         // A real subsequent child request is charged to that child alone.
         f.id = child;

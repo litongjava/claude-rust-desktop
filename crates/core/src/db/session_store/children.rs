@@ -117,17 +117,24 @@ impl ExecutorHistory {
             message_repo::set_tool_call_request_link(c, tool_call_id, request_id, provider_call_id)
         })
     }
-    pub(crate) fn child_request(&self, message: &str, snapshot: &Value) -> Result<u64> {
+    pub(crate) fn child_request(
+        &self,
+        message: &str,
+        snapshot: &Value,
+    ) -> Result<crate::request_usage::UsageTotals> {
         self.child_repo().write("save child request",|c,id|{
             c.execute("INSERT OR IGNORE INTO messages(id,conversation_id,role,content,created_at,sort_order)
                 VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?2))",
                 params![message,id,chrono::Utc::now().to_rfc3339()])?;
             ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'")?.exists([message,id])?,"Child request message identity changed");
+            // The current request may still be streaming. Keep its previously
+            // persisted snapshot out of the base for the next cumulative update.
+            let mut q=c.prepare_cached("SELECT normalized_usage FROM model_requests
+                WHERE conversation_id=?1 AND origin_session IS NULL AND (?2 IS NULL OR id IS NOT ?2)")?;
+            let rows = q.query_map(params![id,snapshot["id"].as_str()], |row| request_repo::tokens(row, 0))?;
+            let prior = rows.collect::<rusqlite::Result<crate::request_usage::UsageTotals>>()?;
             request_repo::save_request(c,message,snapshot)?;
-            let mut q=c.prepare_cached("SELECT normalized_usage FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
-            let rows = q.query_map([id], |row| request_repo::tokens(row, 0))?;
-            let sum = rows.collect::<rusqlite::Result<crate::request_usage::UsageTotals>>()?;
-            Ok(sum.tokens().output.unwrap_or(0))
+            Ok(prior)
         })
     }
 }
