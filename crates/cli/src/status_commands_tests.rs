@@ -63,6 +63,31 @@ fn save_snapshot(session: &Session, snapshot: Value) {
 }
 
 #[tokio::test]
+async fn token_usage_distinguishes_empty_and_partially_measured_sessions() {
+    let (_root, session) = fixture("fixture", Some(4096)).await;
+    assert_eq!(
+        field(&consistent_report(&session).await, "Token usage"),
+        "0 total  (0 input + 0 output)"
+    );
+    save_snapshot(
+        &session,
+        json!({"id":"unknown","usage":{},"normalizedUsage":{}}),
+    );
+    assert_eq!(
+        field(&consistent_report(&session).await, "Token usage"),
+        "unknown total  (unknown input + unknown output)"
+    );
+    save_snapshot(
+        &session,
+        json!({"id":"cache","normalizedUsage":{"cache_read":75}}),
+    );
+    assert_eq!(
+        field(&consistent_report(&session).await, "Token usage"),
+        "75 total  (75 input + unknown output)"
+    );
+}
+
+#[tokio::test]
 async fn known_window_survives_missing_request_and_opaque_live_input() {
     let (_root, session) = fixture("gpt-6-astra", None).await;
     let idle = consistent_report(&session).await;

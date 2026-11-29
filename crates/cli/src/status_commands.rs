@@ -98,7 +98,10 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
         .filter(|row| row["installed"] == true)
         .count();
     let live = crate::session_commands::live_requests(session)?;
-    let (_,input,output) = session.selected_session()?.repository().usage_totals(&live)?;
+    let (usage, _, _) = session
+        .selected_session()?
+        .repository()
+        .usage_totals(&live)?;
     let boundary = deepseek_code_core::services::context_usage::latest_boundary(
         &session.store.db,
         &session.id,
@@ -286,12 +289,7 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
             ),
             (
                 "Token usage",
-                format!(
-                    "{} total  ({} input + {} output)",
-                    token_count(input.saturating_add(output)),
-                    token_count(input),
-                    token_count(output)
-                ),
+                token_usage(&usage),
             ),
             (
                 "Context window",
@@ -408,6 +406,21 @@ fn read_only_text(session: &Session) -> Result<String> {
     output.push_str("  History:      Ctrl+O, /history, /export, /copy\n");
     Ok(output)
 }
+fn token_usage(report: &serde_json::Value) -> String {
+    let count = |key: &str| {
+        report[key]
+            .as_u64()
+            .map(token_count)
+            .unwrap_or_else(|| "unknown".into())
+    };
+    format!(
+        "{} total  ({} input + {} output)",
+        count("total"),
+        count("input_including_cache"),
+        count("output")
+    )
+}
+
 fn token_count(value: u64) -> String {
     if value >= 100_000 {
         format!("{:.0}K", value as f64 / 1000.0)
