@@ -405,12 +405,25 @@ fn complete_sdk_result(payload: Option<Value>, cost: f64) -> Value {
 /// Usage events contain reported counters, including nested cache counters.
 /// Missing or null values do not erase counters already reported by an attempt.
 fn add_reported_usage(total: &mut Value, additional: &Value) {
+    use deepseek_code_core::request_usage::RequestTokens;
+    use serde::Deserialize;
+
+    add_usage_fields(total, additional);
+    if let Some(input) = RequestTokens::deserialize(&*total)
+        .ok()
+        .and_then(RequestTokens::input_including_cache)
+    {
+        total["input_including_cache"] = json!(input);
+    }
+}
+
+fn add_usage_fields(total: &mut Value, additional: &Value) {
     if let Some(fields) = additional.as_object() {
         if !total.is_object() {
             *total = json!({});
         }
         for (key, value) in fields {
-            add_reported_usage(&mut total[key], value);
+            add_usage_fields(&mut total[key], value);
         }
     } else if let Some(count) = additional.as_u64() {
         *total = json!(total.as_u64().unwrap_or(0).saturating_add(count));
@@ -432,11 +445,6 @@ impl RequestUsage {
             replace_reported_usage(current, usage);
             if let Some(normalized) = snapshot.get("normalizedUsage") {
                 replace_reported_usage(current, normalized);
-                let tokens =
-                    deepseek_code_core::request_usage::RequestTokens::from_snapshot(snapshot);
-                if let Some(input) = tokens.input_including_cache() {
-                    current["input_including_cache"] = json!(input);
-                }
             }
         }
     }
@@ -6898,6 +6906,16 @@ mod request_usage_tests {
         unknown.observe(&json!({"id":"a","usage":{"prompt_tokens":0}}));
         assert_eq!(unknown.total(), json!({"prompt_tokens":0}));
     }
+    #[test]
+    fn includes_cache_only_measurements_in_turn_input() {
+        let mut usage = RequestUsage::default();
+        usage.observe(
+            &json!({"id":"a","usage":{},"normalizedUsage":{"input_uncached":20,"cache_write":5}}),
+        );
+        usage.observe(&json!({"id":"b","usage":{},"normalizedUsage":{"cache_read":75}}));
+        assert_eq!(usage.total()["input_including_cache"], 100);
+    }
+
     #[test]
     fn openai_final_usage_replaces_partial_and_null_updates_preserve_cache_counts() {
         let mut usage = RequestUsage::default();
