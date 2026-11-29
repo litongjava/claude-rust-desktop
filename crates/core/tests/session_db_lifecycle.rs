@@ -318,8 +318,13 @@ fn invalid_global_files_fail_closed_without_reinitialization() {
 
 #[test]
 fn memory_preferences_commit_with_the_intent_and_the_seal_controls_visibility() -> Result<()> {
-    use Phase::{BeforeCreateIntentCommit, BeforePublishCommit, BeforeSeal};
-    for phase in [BeforeCreateIntentCommit, BeforeSeal, BeforePublishCommit] {
+    use Phase::{BeforeCreateIntentCommit, BeforePublishCommit, BeforeSeal, CreateIntent};
+    for phase in [
+        BeforeCreateIntentCommit,
+        CreateIntent,
+        BeforeSeal,
+        BeforePublishCommit,
+    ] {
         let tmp = tempdir()?;
         let stores = Stores::open(tmp.path())?;
         let db = global(tmp.path());
@@ -962,10 +967,7 @@ fn windows_sharing_violation_preserves_tombstone_for_retry() {
     assert!(h.delete().is_err());
     assert!(s.open_session(ID).is_err());
     assert_eq!(pending(tmp.path()), 1);
-    assert!(Stores::open(tmp.path())
-        .unwrap()
-        .open_session(ID)
-        .is_err());
+    assert!(Stores::open(tmp.path()).unwrap().open_session(ID).is_err());
     drop((file, h, s));
     drop(Stores::open(tmp.path()).unwrap());
     assert_eq!(pending(tmp.path()), 0);
