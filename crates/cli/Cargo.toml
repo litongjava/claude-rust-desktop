@@ -40,8 +40,11 @@ libc = "0.2.186"
 signal-hook = "0.3"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-# The workflow script engine; the crate ships no Android bindings.
-rquickjs = { version = "0.14.0", features = ["futures", "macro"] }
+# The workflow script engine; the crate ships no Android bindings. `futures`
+# only: the runner uses plain `Async`/`Func` APIs and no `#[rquickjs::…]`
+# attribute macros, so `rquickjs-macro` (and its extra proc-macro pass) stays
+# out of the build graph.
+rquickjs = { version = "0.14.0", features = ["futures"] }
 # Microphone capture; Android has no input device for a terminal program.
 cpal = "0.15"
 

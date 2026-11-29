@@ -12,10 +12,19 @@ crossterm = { path = "vendor/crossterm" }
 version = "3.1.0"
 edition = "2021"
 
-# Keep line tables for useful test failures without the full variable debug
-# information that dominates link time on Windows.
+# Keep line tables for workspace code so test failures still name a file and
+# line, without the full variable debug information that dominates link time on
+# Windows. Third-party crates carry no debug info: their line tables are the
+# bulk of every `.rlib` and `.pdb` that the linker has to read, and a failure
+# inside them is never actionable from this repository.
 [profile.dev]
 debug = 1
 
 [profile.test]
 debug = 1
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test.package."*"]
+debug = 0
