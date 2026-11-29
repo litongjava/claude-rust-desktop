@@ -174,6 +174,47 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn upgrade_preserves_named_access_and_default_acls() -> Result<()> {
+        use rustix::fs::{getxattr, setxattr, XattrFlags};
+        let tmp = tempfile::tempdir()?;
+        let live = tmp.path().join("bundled");
+        install(&live)?;
+        fs::write(live.join(RECORD_FILE), "stale")?;
+        let nested = live.join("skill-creator/references");
+        // Linux POSIX ACL xattr, version 2, with a named user and an explicit mask.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perms, id) in [
+            (1u16, 5u16, u32::MAX),
+            (2, 5, 65534),
+            (4, 0, u32::MAX),
+            (16, 5, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(perms.to_le_bytes());
+            acl.extend(id.to_le_bytes());
+        }
+        let attrs = ["system.posix_acl_access", "system.posix_acl_default"];
+        for dir in [&live, &nested] {
+            for attr in attrs {
+                setxattr(dir, attr, &acl, XattrFlags::empty())?;
+            }
+        }
+        install(&live)?;
+        for dir in [&live, &nested] {
+            for attr in attrs {
+                let mut bytes = vec![0; acl.len()];
+                assert_eq!(getxattr(dir, attr, bytes.as_mut_slice())?, acl.len());
+                assert_eq!(bytes, acl);
+            }
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn recovery_retires_an_interrupted_empty_stage() -> Result<()> {
         for stop in [Phase::Recorded, Phase::Created] {
