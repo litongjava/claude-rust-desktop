@@ -1941,7 +1941,7 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 
 改动范围：`crates/core/src/ocr/`、`crates/core/src/tools/ocr.rs`、`crates/ocr-protocol/`、`crates/ocr-worker/`、`crates/core/src/permissions/manager.rs`。
 
-1. 图片被 OCR 替换前，原始字节按 SHA-256 写入本地缓存（默认 `%LOCALAPPDATA%\deepseek-code\ocr-images`，`DC_OCR_CACHE_DIR` 可覆盖），同一图片只写一次；文字块与失败块都带该路径，文字块含“识别可能不准，需核对标识符/路径/数字/代码”的提示。
+1. 图片被 OCR 替换前，原始字节按 SHA-256 写入本地缓存，位置与 CLI 粘贴图相同（默认 `<data dir>/data/pasted-images`，`<data dir>` 默认 `~/.deepseek-code` 并遵循 `DEEPSEEK_CODE_DATA_DIR`，`DC_OCR_CACHE_DIR` 可覆盖），同一图片只写一次；文字块与失败块都带该路径，文字块含“识别可能不准，需核对标识符/路径/数字/代码”的提示。
 2. `OcrImage` 是延迟加载工具：默认不在请求里，模型先 `ToolLoad(names:["OcrImage"])`；它读取工作区/`Read` 允许路径，也接受 OCR 缓存目录中的路径，其他越界路径仍拒绝。
 3. `region` 以原图像素裁剪，`scale` 在参考缩放/补边之后放大（1～4），放大后超过 24 MP 返回 `limit_exceeded`；`limit_exceeded`/`no_text`/缺包都有明确错误，不崩溃。
 4. 识别宽度按长宽比保留：1900×20 的终端行需要约 4560 像素宽；固定 1024 压缩会丢字符。测试用真实截图或宽图覆盖。

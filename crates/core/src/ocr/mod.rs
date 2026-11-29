@@ -143,15 +143,9 @@ impl OcrConfig {
         let source_cache = std::env::var_os("DC_OCR_CACHE_DIR")
             .map(PathBuf::from)
             .or_else(|| {
-                // `Read`-style path checks allow the OS local data directory,
-                // so the path named in the transcript stays readable by
-                // `OcrImage` in the default permission mode.
-                dirs::data_local_dir().map(|dir| dir.join("deepseek-code").join("ocr-images"))
-            })
-            .or_else(|| {
                 crate::runtime::resolve_default_data_dir()
                     .ok()
-                    .map(|dir| dir.join("data").join("pasted-images").join("ocr"))
+                    .map(|dir| source_cache_in(&dir))
             });
         Ok(Self {
             worker,
@@ -485,6 +479,12 @@ fn image_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// OCR originals live beside clipboard images, in the directory the CLI
+/// already uses for them.
+fn source_cache_in(data_dir: &Path) -> PathBuf {
+    crate::data_layout::DataLayout::from_root(data_dir).pasted_images()
+}
+
 /// Writes an image into the source cache, content-addressed by SHA-256 so a
 /// repeated image resolves to the same path without a second copy.
 fn cache_original_in(directory: &Path, bytes: &[u8]) -> Option<PathBuf> {
@@ -671,6 +671,14 @@ mod tests {
         assert!(text.contains("Image not sent"));
         assert!(text.contains("/tmp/shot.png"));
         assert!(text.contains("original image was not sent"));
+    }
+
+    #[test]
+    fn source_cache_reuses_the_pasted_image_directory() {
+        assert_eq!(
+            source_cache_in(Path::new("/data/root")),
+            Path::new("/data/root").join("data").join("pasted-images")
+        );
     }
 
     #[test]

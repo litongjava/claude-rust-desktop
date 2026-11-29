@@ -213,7 +213,7 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 
 ### 8.5 原图留存与按需 `OcrImage` 工具
 
-- 把图片替换为 OCR 文字前，宿主按 SHA-256 把原始字节写入本地缓存（默认 `%LOCALAPPDATA%\deepseek-code\ocr-images\<sha256>.<ext>`，可用 `DC_OCR_CACHE_DIR` 覆盖）。同一图片只写一次；缓存不自动删除，清理目录即可。
+- 把图片替换为 OCR 文字前，宿主按 SHA-256 把原始字节写入本地缓存，位置就是 CLI 粘贴图目录（默认 `<data dir>/data/pasted-images/<sha256>.<ext>`，`<data dir>` 默认 `~/.deepseek-code` 并遵循 `DEEPSEEK_CODE_DATA_DIR`，可用 `DC_OCR_CACHE_DIR` 覆盖）。同一图片只写一次；缓存不自动删除，清理目录即可。
 - OCR 文字块包含：机器识别声明与原图路径、准确率警告（“can be inaccurate; verify exact identifiers, paths, numbers and code”）、识别正文。OCR 失败块也带原图路径，并明确“原图未发送”。
 - `OcrImage` 是延迟加载的内置工具：不在 `CORE_TOOLS`，默认 `on_demand`，模型需先 `ToolLoad(names:["OcrImage"])`。参数为 `path`、可选 `region{x,y,width,height}`、`scale`（1～4）、`min_confidence`。
 - 路径规则：工作区与普通 `Read` 允许的目录按原规则校验；OCR 缓存目录中的路径即使在工作区外也接受，因为文字块已明确告知该路径。不接受其他越界路径。

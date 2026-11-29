@@ -289,7 +289,7 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 
 ### 原图路径与按需 `OcrImage`（2026-11-29）
 
-1. 纯文本模型自动 OCR 后，请求副本中的文字块应包含“Original image saved locally: …”与“Recognition can be inaccurate…”；原图文件位于 `%LOCALAPPDATA%\deepseek-code\ocr-images`（或 `DC_OCR_CACHE_DIR`），同名文件只保留一份。
+1. 纯文本模型自动 OCR 后，请求副本中的文字块应包含“Original image saved locally: …”与“Recognition can be inaccurate…”；原图文件位于 `<data dir>/data/pasted-images`（与 CLI 粘贴图同目录，`<data dir>` 默认 `~/.deepseek-code` 并遵循 `DEEPSEEK_CODE_DATA_DIR`，或 `DC_OCR_CACHE_DIR`），同名文件只保留一份。
 2. 在同一个会话中让模型 `ToolLoad(names:["OcrImage"])`，再调用 `OcrImage(path, region, scale:2)`：只返回该区域文字；`region` 坐标以原图像素为准。越界路径（非工作区、非缓存目录）被拒绝。
 3. 关闭并重开 Desktop 后，缓存路径仍可被 `OcrImage` 读取；删除缓存文件后返回可读错误，不影响其他工具。
 4. 视觉模型（`preserve`）请求中不出现 `OcrImage` 的自动调用，也不生成缓存文件。
