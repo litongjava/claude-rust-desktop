@@ -522,6 +522,10 @@ impl OcrService {
         options: OcrOptions,
         on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, OcrError> {
+        // Validate before anything can serve a cached result: the worker would
+        // reject the angle anyway, and `Some(360)` must not alias the upright
+        // cache entry.
+        validate_rotate(options.rotate)?;
         if image.is_empty() {
             return Err(OcrError::new(ErrorCode::UnsupportedInput, "empty image"));
         }
@@ -546,7 +550,9 @@ impl OcrService {
         let mut slot_guard = slot.lock().await;
         if let Some(cached) = slot_guard.as_ref() {
             if let Some(callback) = on_progress {
-                callback(WorkerProgress::new(0, "cached", 1, 1));
+                callback(
+                    WorkerProgress::new(0, "cached", 1, 1).with_backend(cached.backend.clone()),
+                );
             }
             return Ok((**cached).clone());
         }
@@ -691,14 +697,32 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+fn validate_rotate(rotate: Option<u16>) -> Result<(), OcrError> {
+    match rotate {
+        Some(degrees) if !matches!(degrees, 0 | 90 | 180 | 270) => Err(OcrError::new(
+            ErrorCode::UnsupportedInput,
+            "rotate must be 0, 90, 180 or 270 degrees",
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn cache_key(digest: &str, options: &OcrOptions) -> String {
     // The defaults must share one cache entry: no crop, no explicit upscale,
     // no rotation and no optional stage all describe the automatic OCR path.
     let scale = options
         .scale
         .filter(|scale| (*scale - 1.0).abs() > f32::EPSILON);
-    let rotate = options.rotate.filter(|degrees| degrees % 360 != 0);
-    let doc_ori = options.use_doc_ori.filter(|enabled| *enabled);
+    // Only a real angle changes the result; `Some(0)` is still significant
+    // because it suppresses `use_doc_ori`.
+    let rotate = options.rotate.filter(|&degrees| degrees != 0);
+    // An explicit angle (including `Some(0)`) always overrides the whole-page
+    // classifier, so the flag must not split the cache entry in that case.
+    let doc_ori = if options.rotate.is_some() {
+        None
+    } else {
+        options.use_doc_ori.filter(|enabled| *enabled)
+    };
     let cls = options.use_cls.filter(|enabled| *enabled);
     let unwarp = options.use_unwarp.filter(|enabled| *enabled);
     if options.region.is_none()
@@ -1051,17 +1075,71 @@ mod tests {
                 "{option:?}"
             );
         }
-        // A full 360-degree turn is still upright.
+    }
+
+    #[test]
+    fn an_explicit_zero_rotation_suppresses_the_doc_classifier() {
+        let full = OcrOptions::default();
+        // `Some(0)` means the caller checked the orientation, so the classifier
+        // never runs even when the flag is set. This must be the default entry,
+        // not collide with the classifier entry.
         assert_eq!(
             cache_key(
                 "digest",
                 &OcrOptions {
-                    rotate: Some(360),
+                    rotate: Some(0),
+                    use_doc_ori: Some(true),
                     ..full
                 }
             ),
             cache_key("digest", &full)
         );
+        assert_ne!(
+            cache_key(
+                "digest",
+                &OcrOptions {
+                    use_doc_ori: Some(true),
+                    ..full
+                }
+            ),
+            cache_key("digest", &full)
+        );
+        // A non-zero angle also overrides the classifier, so the flag must not
+        // split its entry.
+        assert_eq!(
+            cache_key(
+                "digest",
+                &OcrOptions {
+                    rotate: Some(90),
+                    use_doc_ori: Some(true),
+                    ..full
+                }
+            ),
+            cache_key(
+                "digest",
+                &OcrOptions {
+                    rotate: Some(90),
+                    ..full
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn only_right_angle_rotations_are_accepted_before_the_cache() {
+        for degrees in [0u16, 90, 180, 270] {
+            assert!(validate_rotate(Some(degrees)).is_ok(), "{degrees}");
+        }
+        assert!(validate_rotate(None).is_ok());
+        for degrees in [1u16, 45, 89, 91, 360, 450] {
+            let error = validate_rotate(Some(degrees)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::UnsupportedInput, "{degrees}");
+            assert!(
+                error.message.contains("0, 90, 180 or 270"),
+                "{}",
+                error.message
+            );
+        }
     }
 
     #[test]

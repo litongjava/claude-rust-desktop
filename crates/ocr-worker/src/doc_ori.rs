@@ -14,8 +14,10 @@ use crate::classify;
 use crate::image_input::BgrImage;
 
 pub const DOC_ORI_FILE: &str = "PP-LCNet_x1_0_doc_ori.onnx";
-/// Below this softmax probability the page is left untouched.
+/// Below this probability the page is left untouched.
 pub const DOC_ORI_THRESHOLD: f32 = 0.90;
+/// The reference resizes the short side to 256, then center-crops 224x224.
+const RESIZE_SHORT_SIDE: usize = 256;
 const SIZE: usize = 224;
 const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 const STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -48,7 +50,10 @@ impl DocOrientation {
     /// Returns the clockwise rotation and its confidence, or `None` when the
     /// page is already upright or the classifier is not confident enough.
     pub fn classify(&mut self, image: &BgrImage) -> Result<(Option<u16>, f32)> {
-        let input = classify::normalized_input(image, SIZE, SIZE, MEAN, STD);
+        // The official inference.yml does not squash the page: it scales the
+        // short side to 256 and center-crops 224x224, preserving the aspect.
+        let cropped = classify::resize_short_center_crop(image, RESIZE_SHORT_SIDE, SIZE);
+        let input = classify::normalized_input(&cropped, SIZE, SIZE, MEAN, STD);
         let tensor = Tensor::from_array(([1usize, 3, SIZE, SIZE], input))?;
         let scores = classify::run_scores(&mut self.session, tensor)
             .context("doc orientation classification failed")?;
@@ -77,6 +82,14 @@ mod tests {
         assert!(confidence > 0.99);
         assert_eq!(rotation_from_scores(&[0.0, 0.0, 9.0, 0.0]).0, Some(180));
         assert_eq!(rotation_from_scores(&[0.0, 0.0, 0.0, 9.0]).0, Some(270));
+    }
+
+    #[test]
+    fn a_softmaxed_output_still_triggers_the_rotation() {
+        // A second Softmax would map 0.997 to about 0.474, below the threshold.
+        let (rotation, confidence) = rotation_from_scores(&[0.001, 0.997, 0.001, 0.001]);
+        assert_eq!(rotation, Some(90));
+        assert!((confidence - 0.997).abs() < 1e-6, "{confidence}");
     }
 
     #[test]

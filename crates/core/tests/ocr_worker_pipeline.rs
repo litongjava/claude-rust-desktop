@@ -101,6 +101,38 @@ async fn empty_image_is_rejected_before_starting_a_worker() {
 }
 
 #[tokio::test]
+async fn an_invalid_rotation_is_rejected_before_starting_a_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = OcrService::new(OcrConfig {
+        worker: dir.path().join("absent-worker.exe"),
+        model_dir: dir.path().to_path_buf(),
+        ort_dll: None,
+        timeout: Duration::from_secs(2),
+        threads: 1,
+        source_cache: None,
+        ..OcrConfig::default()
+    });
+    for degrees in [45u16, 360] {
+        let error = service
+            .recognize_with(
+                b"png-bytes",
+                OcrOptions {
+                    rotate: Some(degrees),
+                    ..OcrOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            deepseek_code_ocr_protocol::ErrorCode::UnsupportedInput,
+            "{degrees}"
+        );
+        assert!(error.message.contains("0, 90, 180 or 270"), "{degrees}");
+    }
+}
+
+#[tokio::test]
 async fn oversized_image_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let service = OcrService::new(OcrConfig {
@@ -134,6 +166,36 @@ async fn packaged_worker_recognizes_a_screenshot_and_caches_the_result() {
     assert!(first.text.contains("did you mean"), "{}", first.text);
     let second = service.recognize(&image).await.expect("cached OCR run");
     assert_eq!(first.text, second.text);
+}
+
+/// A cache hit still reports one terminal progress frame, including the
+/// backend of the result that was originally computed.
+#[tokio::test]
+async fn a_cached_result_reports_the_original_backend() {
+    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
+        return;
+    };
+    let service = OcrService::new(config);
+    let first = service.recognize(&image).await.expect("first OCR run");
+    let backend = first
+        .backend
+        .clone()
+        .expect("the worker reports its execution provider");
+    let mut frames = Vec::new();
+    let second = service
+        .recognize_with_progress(&image, OcrOptions::default(), &mut |progress| {
+            frames.push(progress)
+        })
+        .await
+        .expect("cached OCR run");
+    assert_eq!(second.text, first.text);
+    assert_eq!(frames.len(), 1, "one terminal cached frame");
+    assert_eq!(frames[0].stage, "cached");
+    assert_eq!(frames[0].current, 1);
+    assert_eq!(frames[0].total, 1);
+    assert_eq!(frames[0].backend.as_deref(), Some(backend.as_str()));
+    service.shutdown().await;
 }
 
 /// The optional orientation models are not part of the test package, so an
