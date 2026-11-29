@@ -82,8 +82,12 @@ impl RuntimePaths {
         if !path.exists() {
             return Ok(AppConfig::default());
         }
-        serde_json::from_str(&std::fs::read_to_string(&path)?)
-            .with_context(|| format!("Invalid config: {}", path.display()))
+        let mut config: AppConfig = serde_json::from_str(&std::fs::read_to_string(&path)?)
+            .with_context(|| format!("Invalid config: {}", path.display()))?;
+        // Match `ConfigManager`: stored flags written before images were the
+        // default must not hide the image policy for a known multimodal model.
+        crate::config::normalize_model_capabilities(&mut config);
+        Ok(config)
     }
 
     pub fn providers(&self) -> Result<Vec<Provider>> {
@@ -99,8 +103,14 @@ impl RuntimePaths {
         if !path.exists() {
             return Ok(Vec::new());
         }
-        serde_json::from_str(&std::fs::read_to_string(&path)?)
-            .with_context(|| format!("Invalid providers: {}", path.display()))
+        let mut providers: Vec<Provider> = serde_json::from_str(&std::fs::read_to_string(&path)?)
+            .with_context(|| format!("Invalid providers: {}", path.display()))?;
+        for provider in &mut providers {
+            for model in &mut provider.models {
+                crate::native_engine::provider_manager::normalize_model_vision(model);
+            }
+        }
+        Ok(providers)
     }
 
     /// The single path contract for this data directory.
@@ -1184,6 +1194,38 @@ mod data_dir_tests {
             PathBuf::from("/data/dcl")
         );
         assert!(resolve(None, None).is_err());
+    }
+
+    #[test]
+    fn providers_file_repairs_stale_vision_flags_and_config_is_normalized() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+        std::fs::create_dir_all(paths.layout().config_root()).unwrap();
+        std::fs::write(
+            paths.layout().config_file("providers.json"),
+            r#"[{"id":"p","name":"p","base_url":"http://localhost","api_key":"","api_format":"openai","enabled":true,
+                "models":[
+                  {"id":"old-unknown-model","name":"Old","enabled":true,"supports_vision":false,"supports_web_search":false},
+                  {"id":"deepseek-v4-pro","name":"DS","enabled":true,"supports_vision":false,"supports_web_search":false}
+                ]}]"#,
+        )
+        .unwrap();
+        let providers = paths.providers().unwrap();
+        assert!(providers[0].models[0].supports_vision);
+        assert!(!providers[0].models[1].supports_vision);
+
+        std::fs::remove_file(paths.layout().config_file("providers.json")).unwrap();
+        std::fs::write(
+            paths.layout().config_file("config.json"),
+            r#"{"providers":[{"id":"p","name":"p","base_url":"http://localhost","provider_type":"openai","enabled":true,
+                "is_default":false,"settings":{},"supports_web_search":false,
+                "models":[{"id":"deepseek-v4.1-flash","name":"Flash","enabled":true,
+                  "supports_vision":false,"supports_tools":true,"supports_streaming":true,
+                  "context_window":null,"cost_per_1k_input":null,"cost_per_1k_output":null}]}]}"#,
+        )
+        .unwrap();
+        let config = paths.read_config().unwrap();
+        assert!(config.providers[0].models[0].supports_vision);
     }
 }
 

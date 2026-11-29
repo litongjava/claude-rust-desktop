@@ -48,7 +48,8 @@ fn parse_models(value: &Value, old: &[ModelConfig]) -> Result<Vec<ModelConfig>, 
             image_mode:match v.get("imageMode") {
                 None => previous.and_then(|m| m.image_mode.clone()),
                 Some(Value::Null) => None,
-                Some(Value::String(mode)) => Some(mode.clone()),
+                Some(Value::String(mode)) if matches!(mode.as_str(), "preserve" | "ocr_text") => Some(mode.clone()),
+                Some(Value::String(mode)) => return Err(format!("Unsupported image mode: {mode}")),
                 Some(_) => previous.and_then(|m| m.image_mode.clone()),
             },
             api:v["api"].as_str().map(String::from).or_else(|| previous.and_then(|m| m.api.clone())),
@@ -299,5 +300,27 @@ mod provider_configuration_tests {
         assert!(config.add_provider(provider).is_err());
         assert!(config.get_config().providers.is_empty());
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn image_mode_accepts_only_the_two_policies() {
+        for mode in ["preserve", "ocr_text"] {
+            let provider = parse_provider(
+                json!({"id":"p","name":"P","baseUrl":"https://example.com/v1","models":[{"id":"m","imageMode":mode}]}),
+                None,
+            )
+            .unwrap();
+            assert_eq!(provider.models[0].image_mode.as_deref(), Some(mode));
+        }
+        let null = parse_provider(
+            json!({"id":"p","name":"P","baseUrl":"https://example.com/v1","models":[{"id":"m","imageMode":null}]}),
+            None,
+        )
+        .unwrap();
+        assert!(null.models[0].image_mode.is_none());
+        for invalid in [json!("ocr_magic"), json!("PRESERVE")] {
+            let value = json!({"id":"p","name":"P","baseUrl":"https://example.com/v1","models":[{"id":"m","imageMode":invalid}]});
+            assert!(parse_provider(value, None).is_err());
+        }
     }
 }

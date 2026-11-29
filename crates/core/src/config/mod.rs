@@ -123,7 +123,7 @@ fn default_true() -> bool { true }
 /// `supports_vision` never gated the request path, so a stale `false` only
 /// mislabels the model. Known text-only families keep their flag; every other
 /// model is corrected to accept images.
-fn normalize_model_capabilities(config: &mut AppConfig) {
+pub(crate) fn normalize_model_capabilities(config: &mut AppConfig) {
     for provider in &mut config.providers {
         for model in &mut provider.models {
             if !model.supports_vision

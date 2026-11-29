@@ -24,6 +24,55 @@ struct SyncProviderPayload {
 
 use deepseek_code_core::db::{message_repo::MessageRow, session_store::SyncHeader};
 
+/// One synced model, preserving the input capabilities and the explicit image
+/// policy. Older clients do not send them; those keep the previous default
+/// (image and text input) instead of being forced to vision.
+fn sync_model(m: &serde_json::Value) -> crate::config::ModelConfig {
+    let input_types = m
+        .get("inputTypes")
+        .and_then(|value| value.as_array())
+        .filter(|types| !types.is_empty());
+    let supports = |kind: &str, name: &str, fallback: bool| {
+        input_types
+            .map(|types| types.iter().any(|value| value == kind))
+            .unwrap_or_else(|| {
+                m.get(name)
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(fallback)
+            })
+    };
+    crate::config::ModelConfig {
+        id: m
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        name: m
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        enabled: m.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+        image_mode: m
+            .get("imageMode")
+            .and_then(|v| v.as_str())
+            .filter(|mode| matches!(*mode, "preserve" | "ocr_text"))
+            .map(String::from),
+        max_tokens: m
+            .get("maxTokens")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32),
+        supports_vision: supports("image", "supportsVision", true),
+        supports_text: supports("text", "supportsText", true),
+        api: None,
+        supports_tools: true,
+        supports_streaming: true,
+        context_window: None,
+        cost_per_1k_input: None,
+        cost_per_1k_output: None,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SyncPushRequest {
@@ -74,39 +123,8 @@ async fn sync_push(
                     } else {
                         "openai".to_string()
                     };
-                    let models: Vec<crate::config::ModelConfig> = sync_p
-                        .models
-                        .iter()
-                        .map(|m| crate::config::ModelConfig {
-                            id: m
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            name: m
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string(),
-                            enabled: m.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
-                            image_mode: m
-                                .get("imageMode")
-                                .and_then(|v| v.as_str())
-                                .map(String::from),
-                            max_tokens: m
-                                .get("maxTokens")
-                                .and_then(|v| v.as_u64())
-                                .map(|v| v as u32),
-                            supports_vision: true,
-                            supports_text: true,
-                            api: None,
-                            supports_tools: true,
-                            supports_streaming: true,
-                            context_window: None,
-                            cost_per_1k_input: None,
-                            cost_per_1k_output: None,
-                        })
-                        .collect();
+                    let models: Vec<crate::config::ModelConfig> =
+                        sync_p.models.iter().map(sync_model).collect();
 
                     let existing = config.providers.iter().position(|p| p.id == sync_p.id);
                     let merged = crate::config::ProviderConfig {
@@ -208,11 +226,18 @@ async fn sync_pull(
                     "apiKey": p.api_key,
                     "baseUrl": p.base_url,
                     "format": p.provider_type,
-                    "models": p.models.iter().map(|m| serde_json::json!({
-                        "id": m.id,
-                        "name": m.name,
-                        "enabled": m.enabled,
-                    })).collect::<Vec<_>>(),
+                    "models": p.models.iter().map(|m| {
+                        let mut input_types = Vec::new();
+                        if m.supports_text { input_types.push("text"); }
+                        if m.supports_vision { input_types.push("image"); }
+                        serde_json::json!({
+                            "id": m.id,
+                            "name": m.name,
+                            "enabled": m.enabled,
+                            "inputTypes": input_types,
+                            "imageMode": m.image_mode,
+                        })
+                    }).collect::<Vec<_>>(),
                     "enabled": p.enabled,
                 })
             })
@@ -279,4 +304,37 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/data/sync/push", post(sync_push))
         .route("/data/sync/pull", post(sync_pull))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synced_models_keep_text_only_capabilities_and_image_mode() {
+        let model = sync_model(&serde_json::json!({
+            "id": "deepseek-v4-pro",
+            "inputTypes": ["text"],
+            "imageMode": "ocr_text",
+        }));
+        assert!(!model.supports_vision);
+        assert!(model.supports_text);
+        assert_eq!(model.image_mode.as_deref(), Some("ocr_text"));
+
+        let legacy = sync_model(&serde_json::json!({"id": "unknown"}));
+        assert!(legacy.supports_vision);
+        assert!(legacy.supports_text);
+
+        let explicit = sync_model(&serde_json::json!({
+            "id": "unknown",
+            "supportsVision": false,
+        }));
+        assert!(!explicit.supports_vision);
+
+        let invalid = sync_model(&serde_json::json!({
+            "id": "unknown",
+            "imageMode": "magic",
+        }));
+        assert!(invalid.image_mode.is_none());
+    }
 }
