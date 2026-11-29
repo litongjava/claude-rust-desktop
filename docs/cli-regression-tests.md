@@ -2017,3 +2017,31 @@ cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline --test ocr_
 ```
 
 手工检查：在 `OcrImage` 调用中传 `{"rotate": 90}`，确认返回 `applied_rotation` 与 `pipeline_stages`；传 `{"auto_rotate": true}` 且未安装方向模型时仍能正常识别。
+
+### I51. 全链路实时 OCR 进度（步骤 1C）
+
+改动范围：`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/ocr/policy.rs`、`crates/core/src/tools/ocr.rs`、`crates/cli/src/{session,worker_frontend}.rs`、`src-tauri/src/bridge/routes/chat.rs`、`src/api.ts`、`src/api/chat.ts`、`src/api/conversations.ts`、`src/features/streaming/createStreamCallbacks.ts`、`src/stores/useChatStore.ts`、`src/components/{OcrProgressBanner,MainContent}.tsx`、`src/locales/*.json`。
+
+1. 无图片对话零噪音：`convert_openai_messages_with_progress` / `convert_anthropic_messages_with_progress` 在图片数为 0 或 OCR 包缺失时不产生任何 `OcrProgressEvent`；`tools::ocr` 在没有任务通道时保持静默。
+2. 自动 OCR（`auto_image`）：有 N 张去重图片时第一条为 `starting`，中间帧带 `image i/N`、`current/total` 与 `backend`，无论成功或失败最后一条必为 `done: true`。
+3. `OcrImage`（`ocr_tool`）：`with_event_sender` 注入的通道收到 `starting`、worker 阶段帧和收尾 `done`；工具提前返回或 panic 时 `Drop` 仍补发 `done`。
+4. CLI：`event_json` 输出 `{"type":"ocr_progress","phase","stage","current","total","page","backend","message","done"}`；交互式状态行随阶段更新，`done` 后恢复 `Working`，notice 列表在连续帧下保持为空。
+5. Desktop SSE：Bridge 原样转发，`src/api.ts`、`src/api/chat.ts`、`src/api/conversations.ts` 均以 `onSystem('ocr_progress', message, parsed)` 透传一次。
+6. 前端清理：`done: true`、`onDone`、`onError`、切换会话和 `resetChat` 都会清空 `ocrProgress`；其它会话的 `done` 不得清除当前会话的进度条。
+7. Banner：显示阶段文案、`current/total` 与进度条、`CPU`/`DirectML`/`CUDA`/`OpenVINO NPU` 等后端标签；`done` 或空态不渲染；18 种语言字典必须与 `en` 键完整对齐。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-ocr-protocol -p deepseek-code-ocr-worker
+cargo test --locked -p deepseek-code-core --lib "ocr::"
+cargo test --locked -p deepseek-code-core --lib "tools::ocr"
+cargo test --locked -p deepseek-code-cli --bin dcl ocr_progress_serializes_every_field
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
+npx vitest run src/components/OcrProgressBanner.test.tsx src/features/streaming/ocrProgress.test.ts src/api/streaming-order.test.ts
+npx tsc --noEmit
+```
+
+手工检查：用文本模型（`ocr_text` 模式）粘贴一张大截图，CLI 状态行应依次出现检测/识别与 `current/total`，Desktop 底部出现带后端标签的进度条，识别结束或请求失败后进度条立即消失；只发纯文字消息时两端都不出现任何 OCR 提示。

@@ -33,6 +33,19 @@ export interface CompactStatus {
   message?: string;
 }
 
+/** Live local-OCR progress for the conversation that started the OCR run. */
+export interface OcrProgressState {
+  conversationId: string;
+  phase: string;
+  stage: string;
+  current: number;
+  total: number;
+  page: number | null;
+  backend: string | null;
+  message: string;
+  done: boolean;
+}
+
 export interface ChatMessage {
   requestError?: import('../utils/chatErrors').RequestErrorDetails | null;
   id?: string;
@@ -95,6 +108,8 @@ interface ChatState {
   researchMode: boolean;
   openedResearchMsgId: string | null;
   compactStatus: CompactStatus;
+  /** Set while local OCR runs; the banner only shows it for `conversationId`. */
+  ocrProgress: OcrProgressState | null;
   compactInstruction: string;
   planMode: boolean;
   crossModeWarning: CrossModeWarning | null;
@@ -118,6 +133,7 @@ interface ChatState {
   setResearchMode: (mode: boolean) => void;
   setOpenedResearchMsgId: (id: string | null) => void;
   setCompactStatus: (status: CompactStatus) => void;
+  setOcrProgress: (progress: OcrProgressState | null) => void;
   setCompactInstruction: (instruction: string) => void;
   setPlanMode: (mode: boolean) => void;
   setCrossModeWarning: (warning: CrossModeWarning | null) => void;
@@ -140,6 +156,7 @@ const initialState = {
   researchMode: false,
   openedResearchMsgId: null as string | null,
   compactStatus: { state: 'idle' as const },
+  ocrProgress: null as OcrProgressState | null,
   compactInstruction: '',
   planMode: false,
   crossModeWarning: null as CrossModeWarning | null,
@@ -225,7 +242,7 @@ export const useChatStore = create<ChatState>()(
       })),
 
     setConversationTitle: (conversationTitle) => set({ conversationTitle }),
-    setConversationId: (conversationId) => set({ conversationId }),
+    setConversationId: (conversationId) => set({ conversationId, ocrProgress: null }),
     setModelCatalog: (modelCatalog) => set({ modelCatalog }),
 
     setCurrentModel: (currentModel) =>
@@ -237,6 +254,7 @@ export const useChatStore = create<ChatState>()(
     setResearchMode: (researchMode) => set({ researchMode }),
     setOpenedResearchMsgId: (openedResearchMsgId) => set({ openedResearchMsgId }),
     setCompactStatus: (compactStatus) => set({ compactStatus }),
+    setOcrProgress: (ocrProgress) => set({ ocrProgress }),
     setCompactInstruction: (compactInstruction) => set({ compactInstruction }),
     setPlanMode: (planMode) => set({ planMode }),
     setCrossModeWarning: (crossModeWarning) => set({ crossModeWarning }),
@@ -346,4 +364,5 @@ export function usePermissionMode() { return useChatStore(s => s.permissionMode)
 export function usePlanMode() { return useChatStore(s => s.planMode); }
 export function useResearchMode() { return useChatStore(s => s.researchMode); }
 export function useCompactStatus() { return useChatStore(s => s.compactStatus); }
+export function useOcrProgress() { return useChatStore(s => s.ocrProgress); }
 export function useCrossModeWarning() { return useChatStore(s => s.crossModeWarning); }

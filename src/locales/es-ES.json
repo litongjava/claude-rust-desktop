@@ -925,6 +925,19 @@
     "settings": "configuración",
     "saved": "Guardado. Los nuevos comandos y terminales usarán esta configuración."
   },
+  "ocr": {
+    "running": "OCR local",
+    "stage": {
+      "starting": "Iniciando",
+      "orienting": "Comprobando la orientación de la página",
+      "detecting": "Detectando texto",
+      "classifying": "Comprobando la orientación de las líneas",
+      "recognizing": "Reconociendo texto",
+      "cached": "Usando el resultado en caché",
+      "failed": "Error",
+      "done": "Finalizado"
+    }
+  },
   "network": {
     "unreachable": "No se puede conectar con el servidor. Comprueba la conexión de red o si el servidor está en ejecución y vuelve a intentarlo."
   },

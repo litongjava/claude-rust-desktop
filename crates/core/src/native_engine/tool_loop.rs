@@ -159,6 +159,9 @@ pub enum EngineEvent {
     },
     /// Progress or status notice emitted during automatic context compaction.
     CompactionNotice(String),
+    /// Live local-OCR progress. A phase that emitted `starting` always ends
+    /// with a `done: true` frame so hosts can clear their indicator.
+    OcrProgress(OcrProgressEvent),
     /// A host resource warning drained by the active turn. Idle hosts never
     /// receive it, so an unattended session cannot be woken by host load.
     ResourceAlert(crate::services::resource_monitor::ResourceAlert),
@@ -247,6 +250,82 @@ pub enum EngineEvent {
         request_id: String,
         provider_call_id: String,
     },
+}
+
+/// One live local-OCR progress update.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OcrProgressEvent {
+    /// `"auto_image"` | `"ocr_tool"` | `"pdf_page"` (reserved for PDF OCR).
+    pub phase: String,
+    /// `starting`, `orienting`, `detecting`, `classifying`, `recognizing`,
+    /// `cached`, `failed`, or the terminal `done`.
+    pub stage: String,
+    pub current: usize,
+    pub total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    pub message: String,
+    pub done: bool,
+}
+
+impl OcrProgressEvent {
+    pub fn new(
+        phase: impl Into<String>,
+        stage: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            phase: phase.into(),
+            stage: stage.into(),
+            current: 0,
+            total: 0,
+            page: None,
+            backend: None,
+            message: message.into(),
+            done: false,
+        }
+    }
+
+    /// The terminal frame every started phase must emit.
+    pub fn finished(phase: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            done: true,
+            ..Self::new(phase, "done", message)
+        }
+    }
+
+    pub fn with_counts(mut self, current: usize, total: usize) -> Self {
+        self.current = current;
+        self.total = total;
+        self
+    }
+
+    pub fn with_page(mut self, page: Option<usize>) -> Self {
+        self.page = page;
+        self
+    }
+
+    pub fn with_backend(mut self, backend: Option<String>) -> Self {
+        self.backend = backend;
+        self
+    }
+}
+
+/// Human-readable stage text shared by both OCR phases.
+pub fn ocr_stage_label(stage: &str) -> &'static str {
+    match stage {
+        "starting" => "starting",
+        "orienting" => "checking page orientation",
+        "detecting" => "detecting text",
+        "classifying" => "checking line orientation",
+        "recognizing" => "recognizing text",
+        "cached" => "using a cached result",
+        "failed" => "failed",
+        "done" => "finished",
+        _ => "working",
+    }
 }
 
 /// Tools the model loaded with ToolLoad, in the order they were first loaded.
@@ -1823,6 +1902,15 @@ async fn execute_builtin_tool(
             .await??
         } else if name == "WebFetch" {
             crate::tools::execute_web_fetch_async(input, web_fetch_proxy.as_deref()).await?
+        } else if name == "OcrImage" {
+            // The tool reports its stages through the turn's event channel;
+            // the task-local leaves the `Tool` trait and every other tool
+            // untouched.
+            crate::tools::ocr::with_event_sender(
+                event_tx.clone(),
+                crate::tools::execute_tool_async(name, input, cwd),
+            )
+            .await?
         } else {
             crate::tools::execute_tool_async(name, input, cwd).await?
         };
@@ -6269,9 +6357,13 @@ impl ToolLoopExecutor {
             }
 
             // Only this request copy changes; saved messages keep their images.
-            crate::ocr::policy::apply_anthropic_messages(
+            let ocr_events = self.event_tx.clone();
+            crate::ocr::policy::apply_anthropic_messages_with_progress(
                 &mut request_messages,
                 &self.provider.model,
+                Some(&mut |progress| {
+                    let _ = ocr_events.try_send(EngineEvent::OcrProgress(progress));
+                }),
             )
             .await;
 
@@ -7152,8 +7244,15 @@ impl ToolLoopExecutor {
             }
 
             // Only this request copy changes; saved messages keep their images.
-            crate::ocr::policy::apply_openai_messages(&mut request_messages, &self.provider.model)
-                .await;
+            let ocr_events = self.event_tx.clone();
+            crate::ocr::policy::apply_openai_messages_with_progress(
+                &mut request_messages,
+                &self.provider.model,
+                Some(&mut |progress| {
+                    let _ = ocr_events.try_send(EngineEvent::OcrProgress(progress));
+                }),
+            )
+            .await;
 
             // One snapshot per request: the definitions, the request snapshot
             // and the tool directory all come from the same settings and

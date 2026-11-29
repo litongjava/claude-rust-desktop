@@ -13,7 +13,7 @@ use tokio::sync::RwLock;
 pub(crate) mod base64_collapse;
 mod lsp;
 mod notebook;
-mod ocr;
+pub(crate) mod ocr;
 pub mod plan_import;
 pub(crate) mod read;
 mod search;

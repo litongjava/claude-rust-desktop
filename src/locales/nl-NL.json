@@ -925,6 +925,19 @@
     "settings": "configuratie",
     "saved": "Opgeslagen. Nieuwe opdrachten en terminals gebruiken deze instellingen."
   },
+  "ocr": {
+    "running": "Lokale OCR",
+    "stage": {
+      "starting": "Starten",
+      "orienting": "Pagina-oriëntatie controleren",
+      "detecting": "Tekst detecteren",
+      "classifying": "Regeloriëntatie controleren",
+      "recognizing": "Tekst herkennen",
+      "cached": "Cached resultaat gebruiken",
+      "failed": "Mislukt",
+      "done": "Voltooid"
+    }
+  },
   "network": {
     "unreachable": "De server is niet bereikbaar. Controleer de netwerkverbinding of de server actief is en probeer het opnieuw."
   },

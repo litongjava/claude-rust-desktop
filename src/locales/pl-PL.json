@@ -925,6 +925,19 @@
     "settings": "konfiguracja",
     "saved": "Zapisano. Nowe polecenia i terminale użyją tych ustawień."
   },
+  "ocr": {
+    "running": "Lokalny OCR",
+    "stage": {
+      "starting": "Uruchamianie",
+      "orienting": "Sprawdzanie orientacji strony",
+      "detecting": "Wykrywanie tekstu",
+      "classifying": "Sprawdzanie orientacji wierszy",
+      "recognizing": "Rozpoznawanie tekstu",
+      "cached": "Używanie wyniku z pamięci podręcznej",
+      "failed": "Niepowodzenie",
+      "done": "Zakończono"
+    }
+  },
   "network": {
     "unreachable": "Nie można połączyć się z serwerem. Sprawdź połączenie sieciowe lub czy serwer działa, a następnie spróbuj ponownie."
   },

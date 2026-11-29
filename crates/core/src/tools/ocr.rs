@@ -5,10 +5,27 @@
 //! process; no image bytes leave the machine because of this tool.
 
 use super::ToolDefinition;
+use crate::native_engine::tool_loop::{ocr_stage_label, EngineEvent, OcrProgressEvent};
+use crate::ocr::{OcrError, OcrOptions, OcrService, OcrText};
 use anyhow::{bail, Context, Result};
-use deepseek_code_ocr_protocol::{ErrorCode, Region, MAX_IMAGE_BYTES, MAX_SCALE};
+use deepseek_code_ocr_protocol::{ErrorCode, Region, WorkerProgress, MAX_IMAGE_BYTES, MAX_SCALE};
 use serde_json::{json, Value};
 use std::path::Path;
+use tokio::sync::mpsc;
+
+tokio::task_local! {
+    /// Set by the tool loop for one `OcrImage` call, so the tool can stream
+    /// stage updates without changing the `Tool` trait or every other tool.
+    static EVENT_TX: mpsc::Sender<EngineEvent>;
+}
+
+/// Runs `future` with the turn's event channel available to this tool.
+pub(crate) async fn with_event_sender<F: std::future::Future>(
+    sender: mpsc::Sender<EngineEvent>,
+    future: F,
+) -> F::Output {
+    EVENT_TX.scope(sender, future).await
+}
 
 pub fn definition() -> ToolDefinition {
     ToolDefinition {
@@ -135,20 +152,19 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
         None | Some(Value::Null) => false,
         Some(value) => value.as_bool().context("auto_rotate must be a boolean")?,
     };
-    let result = match service
-        .recognize_with(
-            &bytes,
-            crate::ocr::OcrOptions {
-                region,
-                scale: Some(scale),
-                min_confidence,
-                rotate,
-                use_doc_ori: auto_rotate.then_some(true),
-                ..crate::ocr::OcrOptions::default()
-            },
-        )
-        .await
-    {
+    let options = OcrOptions {
+        region,
+        scale: Some(scale),
+        min_confidence,
+        rotate,
+        use_doc_ori: auto_rotate.then_some(true),
+        ..OcrOptions::default()
+    };
+    let mut progress = ToolProgress::from_task_local();
+    progress.start();
+    let result = progress.recognize(service.as_ref(), &bytes, options).await;
+    progress.finish();
+    let result = match result {
         Ok(result) => result,
         Err(error) if error.code == ErrorCode::NoText => {
             return Ok(json!({
@@ -192,6 +208,91 @@ detection input within its pixel budget."
         payload["applied_rotation"] = json!(rotation);
     }
     Ok(payload)
+}
+
+/// Sends `ocr_tool` progress through the task-local channel, if the tool loop
+/// installed one. Outside a turn (tests, direct calls) it is inert.
+struct ToolProgress {
+    sender: Option<mpsc::Sender<EngineEvent>>,
+    started: bool,
+    finished: bool,
+}
+
+impl ToolProgress {
+    fn from_task_local() -> Self {
+        Self {
+            sender: EVENT_TX.try_with(|sender| sender.clone()).ok(),
+            started: false,
+            finished: false,
+        }
+    }
+
+    fn send(&self, event: OcrProgressEvent) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.try_send(EngineEvent::OcrProgress(event));
+        }
+    }
+
+    fn start(&mut self) {
+        if self.sender.is_none() || self.started {
+            return;
+        }
+        self.started = true;
+        self.send(OcrProgressEvent::new(
+            "ocr_tool",
+            "starting",
+            "Running local OCR on the image...",
+        ));
+    }
+
+    async fn recognize(
+        &mut self,
+        service: &OcrService,
+        bytes: &[u8],
+        options: OcrOptions,
+    ) -> std::result::Result<OcrText, OcrError> {
+        let Some(sender) = self.sender.clone() else {
+            return service.recognize_with(bytes, options).await;
+        };
+        let mut on_worker = |frame: WorkerProgress| {
+            let label = ocr_stage_label(&frame.stage);
+            let message = if frame.total > 0 {
+                format!("Local OCR: {label} {}/{}", frame.current, frame.total)
+            } else {
+                format!("Local OCR: {label}")
+            };
+            let event = OcrProgressEvent::new("ocr_tool", frame.stage, message)
+                .with_counts(frame.current, frame.total)
+                .with_backend(frame.backend);
+            let _ = sender.try_send(EngineEvent::OcrProgress(event));
+        };
+        let result = service
+            .recognize_with_progress(bytes, options, &mut on_worker)
+            .await;
+        if let Err(error) = &result {
+            let _ = sender.try_send(EngineEvent::OcrProgress(OcrProgressEvent::new(
+                "ocr_tool",
+                "failed",
+                format!("Local OCR failed: {}", error.message),
+            )));
+        }
+        result
+    }
+
+    fn finish(&mut self) {
+        if !self.started || self.finished {
+            return;
+        }
+        self.finished = true;
+        self.send(OcrProgressEvent::finished("ocr_tool", "Local OCR finished"));
+    }
+}
+
+impl Drop for ToolProgress {
+    fn drop(&mut self) {
+        // A panic or an early return must not leave a progress banner behind.
+        self.finish();
+    }
 }
 
 /// Validates the explicit clockwise rotation, if the caller supplied one.
@@ -349,5 +450,34 @@ mod tests {
         );
         assert_eq!(optional_number(&json!({}), "scale").unwrap(), None);
         assert!(optional_number(&json!({"scale": "two"}), "scale").is_err());
+    }
+
+    #[test]
+    fn tool_progress_is_inert_without_a_turn_channel() {
+        assert!(ToolProgress::from_task_local().sender.is_none());
+    }
+
+    #[tokio::test]
+    async fn tool_progress_reports_start_and_done_through_the_task_local_channel() {
+        let (sender, mut receiver) = mpsc::channel(8);
+        with_event_sender(sender, async {
+            let mut progress = ToolProgress::from_task_local();
+            assert!(progress.sender.is_some());
+            progress.start();
+            progress.finish();
+        })
+        .await;
+        let mut events = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            if let EngineEvent::OcrProgress(progress) = event {
+                events.push(progress);
+            }
+        }
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].phase, "ocr_tool");
+        assert_eq!(events[0].stage, "starting");
+        assert!(!events[0].done);
+        assert_eq!(events[1].stage, "done");
+        assert!(events[1].done);
     }
 }

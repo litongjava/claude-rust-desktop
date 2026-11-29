@@ -925,6 +925,19 @@
     "settings": "configuration",
     "saved": "Enregistré. Ces paramètres s’appliquent aux nouvelles commandes et aux nouveaux terminaux."
   },
+  "ocr": {
+    "running": "OCR local",
+    "stage": {
+      "starting": "Démarrage",
+      "orienting": "Vérification de l'orientation de la page",
+      "detecting": "Détection du texte",
+      "classifying": "Vérification de l'orientation des lignes",
+      "recognizing": "Reconnaissance du texte",
+      "cached": "Utilisation du résultat en cache",
+      "failed": "Échec",
+      "done": "Terminé"
+    }
+  },
   "network": {
     "unreachable": "Impossible de joindre le serveur. Vérifiez votre connexion réseau ou que le serveur fonctionne, puis réessayez."
   },

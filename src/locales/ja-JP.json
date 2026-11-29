@@ -925,6 +925,19 @@
     "settings": "設定",
     "saved": "保存しました。新しいコマンドとターミナルに適用されます。"
   },
+  "ocr": {
+    "running": "ローカル OCR",
+    "stage": {
+      "starting": "開始中",
+      "orienting": "ページの向きを確認中",
+      "detecting": "テキストを検出中",
+      "classifying": "行の向きを確認中",
+      "recognizing": "テキストを認識中",
+      "cached": "キャッシュ結果を使用",
+      "failed": "失敗",
+      "done": "完了"
+    }
+  },
   "network": {
     "unreachable": "サーバーに接続できません。ネットワーク接続またはサーバーが動作しているかを確認して、もう一度お試しください。"
   },

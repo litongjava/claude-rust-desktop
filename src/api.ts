@@ -1273,6 +1273,8 @@ export function reconnectStream(
             if ((parsed.type === 'request_snapshot' || parsed.type === 'turn_timing') && onSystem) onSystem(parsed.type, '', parsed);
             if (parsed.type === 'compaction_notice') {
               onSystem?.('compaction_notice', parsed.message || '', parsed);
+            } else if (parsed.type === 'ocr_progress') {
+              onSystem?.('ocr_progress', parsed.message || '', parsed);
             } else if (parsed.type === 'resource_alert' && onSystem) {
               onSystem('resource_alert', parsed.summary || '', parsed);
             }
@@ -1895,6 +1897,8 @@ export async function sendMessageNative(
               onSystem?.('request_snapshot', '', event);
             } else if (event.type === 'compaction_notice') {
               onSystem?.('compaction_notice', event.message || '', event);
+            } else if (event.type === 'ocr_progress') {
+              onSystem?.('ocr_progress', event.message || '', event);
             } else if (event.type === 'resource_alert') {
               onSystem?.('resource_alert', event.summary || '', event);
             } else if (event.type === 'message_start') {
@@ -2390,6 +2394,8 @@ export async function sendMessage(
 
           if (parsed.type === 'compaction_notice') {
             onSystem?.('compaction_notice', parsed.message || '', parsed);
+          } else if (parsed.type === 'ocr_progress') {
+            onSystem?.('ocr_progress', parsed.message || '', parsed);
           } else if (parsed.type === 'resource_alert') {
             onSystem?.('resource_alert', parsed.summary || '', parsed);
             continue;

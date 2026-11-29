@@ -925,6 +925,19 @@
     "settings": "設定",
     "saved": "已儲存。新命令和終端將使用這些設定。"
   },
+  "ocr": {
+    "running": "本機 OCR",
+    "stage": {
+      "starting": "正在啟動",
+      "orienting": "正在判斷頁面方向",
+      "detecting": "正在偵測文字",
+      "classifying": "正在判斷文字行方向",
+      "recognizing": "正在辨識文字",
+      "cached": "使用快取結果",
+      "failed": "辨識失敗",
+      "done": "已完成"
+    }
+  },
   "network": {
     "unreachable": "無法連線到伺服器。請檢查網路連線或伺服器是否正在執行，然後重試。"
   },

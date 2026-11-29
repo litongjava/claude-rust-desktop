@@ -925,6 +925,19 @@
     "settings": "configurazione",
     "saved": "Salvato. I nuovi comandi e terminali useranno queste impostazioni."
   },
+  "ocr": {
+    "running": "OCR locale",
+    "stage": {
+      "starting": "Avvio",
+      "orienting": "Verifica dell'orientamento della pagina",
+      "detecting": "Rilevamento del testo",
+      "classifying": "Verifica dell'orientamento delle righe",
+      "recognizing": "Riconoscimento del testo",
+      "cached": "Uso del risultato in cache",
+      "failed": "Non riuscito",
+      "done": "Completato"
+    }
+  },
   "network": {
     "unreachable": "Impossibile raggiungere il server. Controlla la connessione di rete o che il server sia in esecuzione, quindi riprova."
   },

@@ -293,3 +293,23 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 2. 在同一个会话中让模型 `ToolLoad(names:["OcrImage"])`，再调用 `OcrImage(path, region, scale:2)`：只返回该区域文字；`region` 坐标以原图像素为准，`quad` 也在原图像素坐标系；越界起点或零宽高返回明确错误，越界路径（非工作区、非缓存目录）被拒绝。
 3. 关闭并重开 Desktop 后，缓存路径仍可被 `OcrImage` 读取；删除缓存文件后返回可读错误，不影响其他工具。
 4. 视觉模型（`preserve`）请求中不出现 `OcrImage` 的自动调用，也不生成缓存文件。
+
+## 实时 OCR 进度条（2026-11-29）
+
+自动检查：
+
+```bash
+npx tsc --noEmit
+npm run test:run
+cargo test --locked -p deepseek-code-cli --bin dcl ocr_progress_serializes_every_field
+cargo check --locked -p deepseek-code-desktop --all-targets
+```
+
+在真实 Desktop/WebView 中：
+
+1. 用纯文本模型（自动或“总是发送 OCR 文字”）粘贴一张大截图发送：底部出现“本地 OCR”横幅，阶段文案随 `detecting`/`recognizing` 变化，计数为 `current/total`，右侧显示实际后端（如 `CPU`、`DirectML`）。识别结束后横幅立即消失，模型回复照常出现。
+2. 让模型 `ToolLoad` 后调用 `OcrImage`：同一横幅显示 `ocr_tool` 阶段；工具报错（例如路径不存在）时横幅也消失，错误作为工具结果返回。
+3. 只发送纯文字消息：整个过程不出现 OCR 横幅，Bridge SSE 中没有 `ocr_progress` 事件。
+4. 识别进行中切到另一个会话：该会话不显示前一个会话的横幅；切回后若原请求仍在运行，横幅恢复显示。请求完成、出错或中断后再次切换，不残留进度条。
+5. 强制结束 OCR worker（任务管理器中结束 `dc-ocr-worker.exe`）后发送图片：横幅在失败后消失，聊天显示 OCR 失败说明，应用不崩溃。
+6. 至少检查英文与中文界面：横幅阶段文案来自 `ocr.stage.*`，不得出现原始键名；同时运行 `src/locales/languages.test.ts` 确认新增键在所有语言中齐全。

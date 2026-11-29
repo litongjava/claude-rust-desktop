@@ -150,6 +150,27 @@ export function handleCompactionNotice(event: string, message: string, setStatus
   return true;
 }
 
+/** Store one OCR progress frame, or clear the indicator on the terminal one. */
+export function applyOcrProgress(conversationId: string, message: string, data: any) {
+  if (!data) return;
+  if (data.done) {
+    const current = useChatStore.getState().ocrProgress;
+    if (current?.conversationId === conversationId) useChatStore.getState().setOcrProgress(null);
+    return;
+  }
+  useChatStore.getState().setOcrProgress({
+    conversationId,
+    phase: typeof data.phase === 'string' ? data.phase : '',
+    stage: typeof data.stage === 'string' ? data.stage : '',
+    current: Number.isFinite(data.current) ? Number(data.current) : 0,
+    total: Number.isFinite(data.total) ? Number(data.total) : 0,
+    page: typeof data.page === 'number' ? data.page : null,
+    backend: typeof data.backend === 'string' && data.backend ? data.backend : null,
+    message: typeof data.message === 'string' && data.message ? data.message : (message || ''),
+    done: false,
+  });
+}
+
 type ReconnectContext = Pick<StreamContext,
   'setCompactStatus' | 'setMessagesFor' | 'setPlanMode' | 'setAskUserDialog' |
   'setToolPermissionDialog' | 'setPermissionApproval' | 'setTokenUsage' | 'setActiveTasks'
@@ -161,6 +182,10 @@ export function createReconnectSystemCallback({
 }: ReconnectContext) {
   return (event: string, message: string, data: any) => {
     if (handleCompactionNotice(event, message, setCompactStatus)) return;
+    if (event === 'ocr_progress') {
+      applyOcrProgress(convId, message, data);
+      return;
+    }
     if (event === 'resource_alert') {
       showResourceAlert({ summary: data?.summary || message });
     }
@@ -223,6 +248,9 @@ export function createStreamCallbacks(ctx: StreamContext) {
     removeStreaming(conversationId);
     messagesBufferRef.current.delete(conversationId);
     activeRequestCountRef.current = Math.max(0, activeRequestCountRef.current - 1);
+    // Never leave a progress banner behind when this stream ends.
+    const progress = useChatStore.getState().ocrProgress;
+    if (progress?.conversationId === conversationId) useChatStore.getState().setOcrProgress(null);
   }
 
   const onDelta = (_delta: string, full: string) => {
@@ -371,6 +399,7 @@ export function createStreamCallbacks(ctx: StreamContext) {
   const onSystemEvents = (event: string, message: string, data: any) => {
     if (!isStreamSessionActive(conversationId, streamRequestId)) return;
     if (handleCompactionNotice(event, message, setCompactStatus)) return;
+    if (event === 'ocr_progress') { applyOcrProgress(conversationId, message, data); return; }
     if (event === 'resource_alert') { reportResourceAlert(message, data); return; }
     if (event === 'queued_input' && data?.queueItem) {
       useBusySendStore.getState().accept(conversationId, data.queueItem);
@@ -677,6 +706,7 @@ export function createStreamCallbacks(ctx: StreamContext) {
     if (event === 'context_reset') { onSystemEvents(event, message, data); return; }
     if (!isStreamSessionActive(conversationId, streamRequestId)) return;
     if (handleCompactionNotice(event, message, setCompactStatus)) return;
+    if (event === 'ocr_progress') { applyOcrProgress(conversationId, message, data); return; }
     if (event === 'resource_alert') { reportResourceAlert(message, data); return; }
     if (event === 'queued_input' && data?.queueItem) {
       useBusySendStore.getState().accept(conversationId, data.queueItem);

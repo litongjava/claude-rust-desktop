@@ -599,6 +599,8 @@ export async function reconnectStream(
             if ((parsed.type === 'request_snapshot' || parsed.type === 'turn_timing') && onSystem) onSystem(parsed.type, '', parsed);
             if (parsed.type === 'compaction_notice') {
               onSystem?.('compaction_notice', parsed.message || '', parsed);
+            } else if (parsed.type === 'ocr_progress') {
+              onSystem?.('ocr_progress', parsed.message || '', parsed);
             } else if (parsed.type === 'resource_alert' && onSystem) {
               onSystem('resource_alert', parsed.summary || '', parsed);
             }

@@ -925,6 +925,19 @@
     "settings": "cấu hình",
     "saved": "Đã lưu. Lệnh và terminal mới sẽ dùng các cài đặt này."
   },
+  "ocr": {
+    "running": "OCR cục bộ",
+    "stage": {
+      "starting": "Đang khởi động",
+      "orienting": "Đang kiểm tra hướng trang",
+      "detecting": "Đang phát hiện văn bản",
+      "classifying": "Đang kiểm tra hướng dòng",
+      "recognizing": "Đang nhận dạng văn bản",
+      "cached": "Dùng kết quả trong bộ nhớ đệm",
+      "failed": "Thất bại",
+      "done": "Hoàn tất"
+    }
+  },
   "network": {
     "unreachable": "Không thể kết nối tới máy chủ. Hãy kiểm tra kết nối mạng hoặc máy chủ có đang chạy không, rồi thử lại."
   },

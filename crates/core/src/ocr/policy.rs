@@ -10,8 +10,9 @@ use crate::native_engine::anthropic_client::{
     AnthropicContent, AnthropicMessage, ContentBlock, ImageSource,
 };
 use crate::native_engine::openai_client::{OpenAIContent, OpenAIContentPart, OpenAIMessage};
-use deepseek_code_ocr_protocol::ErrorCode;
-use std::collections::HashMap;
+use crate::native_engine::tool_loop::{ocr_stage_label, OcrProgressEvent};
+use deepseek_code_ocr_protocol::{ErrorCode, WorkerProgress};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageMode {
@@ -50,10 +51,25 @@ pub async fn apply_openai_messages(
     messages: &mut [OpenAIMessage],
     model: &crate::native_engine::provider_manager::ModelConfig,
 ) -> bool {
+    apply_openai_messages_with_progress(messages, model, None).await
+}
+
+/// Same as [`apply_openai_messages`], reporting one [`OcrProgressEvent`] per
+/// stage. No event is emitted when the request has no image needing OCR.
+pub async fn apply_openai_messages_with_progress(
+    messages: &mut [OpenAIMessage],
+    model: &crate::native_engine::provider_manager::ModelConfig,
+    on_progress: Option<&mut (dyn FnMut(OcrProgressEvent) + Send)>,
+) -> bool {
     if !image_mode(model).is_ocr() {
         return false;
     }
-    convert_openai_messages_with(messages, super::service().map(|service| service.as_ref())).await
+    convert_openai_messages_with_progress(
+        messages,
+        super::service().map(|service| service.as_ref()),
+        on_progress,
+    )
+    .await
 }
 
 /// Same as [`apply_openai_messages`] with an explicit service. `None`
@@ -63,18 +79,34 @@ pub async fn convert_openai_messages_with(
     messages: &mut [OpenAIMessage],
     service: Option<&OcrService>,
 ) -> bool {
+    convert_openai_messages_with_progress(messages, service, None).await
+}
+
+/// Progress-reporting variant of [`convert_openai_messages_with`].
+pub async fn convert_openai_messages_with_progress(
+    messages: &mut [OpenAIMessage],
+    service: Option<&OcrService>,
+    on_progress: Option<&mut (dyn FnMut(OcrProgressEvent) + Send)>,
+) -> bool {
+    let total = count_openai_images(messages, service.is_some());
+    let mut progress = Progress::new("auto_image", total, on_progress);
     let mut views = HashMap::new();
     for message in messages.iter() {
         if let OpenAIContent::Multi(parts) = &message.content {
             for part in parts {
                 if let OpenAIContentPart::Image { image_url } = part {
                     if let Some(encoded) = data_url_payload(&image_url.url) {
-                        view_for_encoded(encoded, service, &mut views).await;
+                        view_for_encoded(encoded, service, &mut views, &mut progress).await;
                     }
                 }
             }
         }
     }
+    progress.finish();
+    replace_openai_images(messages, &views)
+}
+
+fn replace_openai_images(messages: &mut [OpenAIMessage], views: &HashMap<String, View>) -> bool {
     let mut converted = false;
     for message in messages.iter_mut() {
         let OpenAIContent::Multi(parts) = &mut message.content else {
@@ -106,11 +138,25 @@ pub async fn apply_anthropic_messages(
     messages: &mut [AnthropicMessage],
     model: &crate::native_engine::provider_manager::ModelConfig,
 ) -> bool {
+    apply_anthropic_messages_with_progress(messages, model, None).await
+}
+
+/// Same as [`apply_anthropic_messages`], reporting one [`OcrProgressEvent`]
+/// per stage. No event is emitted when the request has no image needing OCR.
+pub async fn apply_anthropic_messages_with_progress(
+    messages: &mut [AnthropicMessage],
+    model: &crate::native_engine::provider_manager::ModelConfig,
+    on_progress: Option<&mut (dyn FnMut(OcrProgressEvent) + Send)>,
+) -> bool {
     if !image_mode(model).is_ocr() {
         return false;
     }
-    convert_anthropic_messages_with(messages, super::service().map(|service| service.as_ref()))
-        .await
+    convert_anthropic_messages_with_progress(
+        messages,
+        super::service().map(|service| service.as_ref()),
+        on_progress,
+    )
+    .await
 }
 
 /// Same as [`apply_anthropic_messages`] with an explicit service. Returns
@@ -119,6 +165,17 @@ pub async fn convert_anthropic_messages_with(
     messages: &mut [AnthropicMessage],
     service: Option<&OcrService>,
 ) -> bool {
+    convert_anthropic_messages_with_progress(messages, service, None).await
+}
+
+/// Progress-reporting variant of [`convert_anthropic_messages_with`].
+pub async fn convert_anthropic_messages_with_progress(
+    messages: &mut [AnthropicMessage],
+    service: Option<&OcrService>,
+    on_progress: Option<&mut (dyn FnMut(OcrProgressEvent) + Send)>,
+) -> bool {
+    let total = count_anthropic_images(messages, service.is_some());
+    let mut progress = Progress::new("auto_image", total, on_progress);
     let mut views = HashMap::new();
     for message in messages.iter() {
         let AnthropicContent::Blocks(blocks) = &message.content else {
@@ -128,16 +185,24 @@ pub async fn convert_anthropic_messages_with(
             match block {
                 ContentBlock::Image { source } => {
                     if let Some(encoded) = image_source_payload(source) {
-                        view_for_encoded(encoded, service, &mut views).await;
+                        view_for_encoded(encoded, service, &mut views, &mut progress).await;
                     }
                 }
                 ContentBlock::ToolResult { content, .. } => {
-                    collect_tool_result_images(content, service, &mut views).await;
+                    collect_tool_result_images(content, service, &mut views, &mut progress).await;
                 }
                 _ => {}
             }
         }
     }
+    progress.finish();
+    replace_anthropic_blocks(messages, &views)
+}
+
+fn replace_anthropic_blocks(
+    messages: &mut [AnthropicMessage],
+    views: &HashMap<String, View>,
+) -> bool {
     let mut converted = false;
     for message in messages.iter_mut() {
         let AnthropicContent::Blocks(blocks) = &mut message.content else {
@@ -159,13 +224,176 @@ pub async fn convert_anthropic_messages_with(
                     converted = true;
                 }
                 ContentBlock::ToolResult { content, .. } => {
-                    converted |= replace_tool_result_images(content, &views);
+                    converted |= replace_tool_result_images(content, views);
                 }
                 _ => {}
             }
         }
     }
     converted
+}
+
+/// Counts how many distinct images will actually be sent through OCR. Payloads
+/// are deduplicated by the same key as the request replacement, and a missing
+/// service counts as zero because no recognition can start.
+fn count_openai_images(messages: &[OpenAIMessage], ocr_enabled: bool) -> usize {
+    if !ocr_enabled {
+        return 0;
+    }
+    let mut keys = HashSet::new();
+    for message in messages {
+        if let OpenAIContent::Multi(parts) = &message.content {
+            for part in parts {
+                if let OpenAIContentPart::Image { image_url } = part {
+                    if let Some(encoded) = data_url_payload(&image_url.url) {
+                        keys.insert(encoded_key(encoded));
+                    }
+                }
+            }
+        }
+    }
+    keys.len()
+}
+
+fn count_anthropic_images(messages: &[AnthropicMessage], ocr_enabled: bool) -> usize {
+    if !ocr_enabled {
+        return 0;
+    }
+    let mut keys = HashSet::new();
+    for message in messages {
+        let AnthropicContent::Blocks(blocks) = &message.content else {
+            continue;
+        };
+        for block in blocks {
+            match block {
+                ContentBlock::Image { source } => {
+                    if let Some(encoded) = image_source_payload(source) {
+                        keys.insert(encoded_key(encoded));
+                    }
+                }
+                ContentBlock::ToolResult { content, .. } => collect_image_keys(content, &mut keys),
+                _ => {}
+            }
+        }
+    }
+    keys.len()
+}
+
+fn collect_image_keys(value: &serde_json::Value, keys: &mut HashSet<String>) {
+    match value {
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_image_keys(item, keys);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if let Some(encoded) = json_image_payload(map) {
+                keys.insert(encoded_key(encoded));
+                return;
+            }
+            for nested in map.values() {
+                collect_image_keys(nested, keys);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Per-request progress state shared by both protocols. It emits `starting`
+/// once before the first recognition and always emits a terminal `done` frame
+/// after the last one.
+struct Progress<'a> {
+    phase: &'static str,
+    total: usize,
+    completed: usize,
+    started: bool,
+    callback: Option<&'a mut (dyn FnMut(OcrProgressEvent) + Send)>,
+}
+
+impl<'a> Progress<'a> {
+    fn new(
+        phase: &'static str,
+        total: usize,
+        callback: Option<&'a mut (dyn FnMut(OcrProgressEvent) + Send)>,
+    ) -> Self {
+        Self {
+            phase,
+            total,
+            completed: 0,
+            started: false,
+            callback,
+        }
+    }
+
+    fn send(&mut self, event: OcrProgressEvent) {
+        if let Some(callback) = self.callback.as_deref_mut() {
+            callback(event);
+        }
+    }
+
+    fn begin_image(&mut self) {
+        if self.started || self.callback.is_none() || self.total == 0 {
+            return;
+        }
+        self.started = true;
+        let message = if self.total == 1 {
+            "Running local OCR on 1 image...".to_owned()
+        } else {
+            format!("Running local OCR on {} images...", self.total)
+        };
+        self.send(OcrProgressEvent::new(self.phase, "starting", message));
+    }
+
+    fn image_ordinal(&self) -> usize {
+        (self.completed + 1).min(self.total.max(1))
+    }
+
+    fn worker(&mut self, frame: WorkerProgress, index: usize) {
+        let label = ocr_stage_label(&frame.stage);
+        let counts = if frame.total > 0 {
+            format!(" {}/{}", frame.current, frame.total)
+        } else {
+            String::new()
+        };
+        let message = if self.total > 1 {
+            format!("Local OCR image {index}/{}: {label}{counts}", self.total)
+        } else {
+            format!("Local OCR: {label}{counts}")
+        };
+        let event = OcrProgressEvent::new(self.phase, frame.stage, message)
+            .with_counts(frame.current, frame.total)
+            .with_backend(frame.backend);
+        self.send(event);
+    }
+
+    fn failed(&mut self, index: usize, error: &OcrError) {
+        // Without a started phase there is no banner to update; the caller's
+        // failure block still tells the model what happened.
+        if !self.started {
+            return;
+        }
+        let message = if self.total > 1 {
+            format!(
+                "Local OCR image {index}/{} failed: {}",
+                self.total, error.message
+            )
+        } else {
+            format!("Local OCR failed: {}", error.message)
+        };
+        self.send(OcrProgressEvent::new(self.phase, "failed", message));
+    }
+
+    fn image_finished(&mut self) {
+        self.completed += 1;
+    }
+
+    fn finish(&mut self) {
+        if !self.started {
+            return;
+        }
+        self.started = false;
+        self.send(OcrProgressEvent::finished(self.phase, "Local OCR finished"));
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +440,7 @@ async fn view_for_encoded(
     encoded: &str,
     service: Option<&OcrService>,
     views: &mut HashMap<String, View>,
+    progress: &mut Progress<'_>,
 ) {
     let key = encoded_key(encoded);
     if views.contains_key(&key) {
@@ -219,28 +448,45 @@ async fn view_for_encoded(
     }
     use base64::Engine;
     let view = match base64::engine::general_purpose::STANDARD.decode(encoded) {
-        Ok(bytes) => view_for_bytes(&bytes, service).await,
+        Ok(bytes) => view_for_bytes(&bytes, service, progress).await,
         Err(_) => unsupported_view("the image is not valid base64"),
     };
     views.insert(key, view);
 }
 
-async fn view_for_bytes(bytes: &[u8], service: Option<&OcrService>) -> View {
+async fn view_for_bytes(
+    bytes: &[u8],
+    service: Option<&OcrService>,
+    progress: &mut Progress<'_>,
+) -> View {
     // Keep the original so the model can crop and retry with OcrImage.
     let source_path = service.and_then(|service| service.cache_source(bytes));
     let block = match service {
-        Some(service) => match service.recognize(bytes).await {
-            Ok(result) => {
-                let note = result.truncated.then_some(
-                    "The recognized text was truncated; re-capture a smaller region if needed.",
-                );
-                transcript_block(&result.text, note, source_path.as_deref())
+        Some(service) => {
+            progress.begin_image();
+            let index = progress.image_ordinal();
+            let result = {
+                let mut on_worker = |frame: WorkerProgress| progress.worker(frame, index);
+                service
+                    .recognize_with_progress(bytes, super::OcrOptions::default(), &mut on_worker)
+                    .await
+            };
+            match result {
+                Ok(result) => {
+                    progress.image_finished();
+                    let note = result.truncated.then_some(
+                        "The recognized text was truncated; re-capture a smaller region if needed.",
+                    );
+                    transcript_block(&result.text, note, source_path.as_deref())
+                }
+                Err(error) => {
+                    progress.failed(index, &error);
+                    progress.image_finished();
+                    tracing::warn!(module = "Ocr", "OCR failed: {}", error.message);
+                    failure_block(&error, source_path.as_deref())
+                }
             }
-            Err(error) => {
-                tracing::warn!(module = "Ocr", "OCR failed: {}", error.message);
-                failure_block(&error, source_path.as_deref())
-            }
-        },
+        }
         None => failure_block(
             &OcrError {
                 code: ErrorCode::Unavailable,
@@ -254,25 +500,26 @@ async fn view_for_bytes(bytes: &[u8], service: Option<&OcrService>) -> View {
 }
 
 /// Base64-free recursion into an Anthropic tool result content array.
-fn collect_tool_result_images<'a>(
-    value: &'a serde_json::Value,
-    service: Option<&'a OcrService>,
-    views: &'a mut HashMap<String, View>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+fn collect_tool_result_images<'value, 'progress>(
+    value: &'value serde_json::Value,
+    service: Option<&'value OcrService>,
+    views: &'value mut HashMap<String, View>,
+    progress: &'value mut Progress<'progress>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'value>> {
     Box::pin(async move {
         match value {
             serde_json::Value::Array(items) => {
                 for item in items {
-                    collect_tool_result_images(item, service, views).await;
+                    collect_tool_result_images(item, service, views, progress).await;
                 }
             }
             serde_json::Value::Object(map) => {
                 if let Some(encoded) = json_image_payload(map) {
-                    view_for_encoded(encoded, service, views).await;
+                    view_for_encoded(encoded, service, views, progress).await;
                     return;
                 }
                 for nested in map.values() {
-                    collect_tool_result_images(nested, service, views).await;
+                    collect_tool_result_images(nested, service, views, progress).await;
                 }
             }
             _ => {}
@@ -418,7 +665,17 @@ mod tests {
                     image_url: ImageUrl { url: url.into() },
                 },
             ]))];
-            assert!(convert_openai_messages_with(&mut messages, None).await);
+            let mut events = Vec::new();
+            assert!(
+                convert_openai_messages_with_progress(
+                    &mut messages,
+                    None,
+                    Some(&mut |event| events.push(event))
+                )
+                .await
+            );
+            // Without a service no OCR runs, so there is nothing to report.
+            assert!(events.is_empty(), "{events:?}");
             let OpenAIContent::Multi(parts) = &messages[0].content else {
                 panic!("expected content parts");
             };
@@ -432,7 +689,16 @@ mod tests {
     #[tokio::test]
     async fn ocr_text_mode_reports_no_conversion_without_images() {
         let mut messages = vec![openai_message(OpenAIContent::Text("hello".into()))];
-        assert!(!convert_openai_messages_with(&mut messages, None).await);
+        let mut events = Vec::new();
+        assert!(
+            !convert_openai_messages_with_progress(
+                &mut messages,
+                None,
+                Some(&mut |event| events.push(event))
+            )
+            .await
+        );
+        assert!(events.is_empty());
         let mut with_text_part = vec![openai_message(OpenAIContent::Multi(vec![
             OpenAIContentPart::Text { text: "hi".into() },
         ]))];
@@ -467,5 +733,88 @@ mod tests {
             .as_str()
             .unwrap_or_default()
             .contains("Image not sent"));
+    }
+
+    #[test]
+    fn image_counts_deduplicate_the_same_payload() {
+        use crate::native_engine::openai_client::ImageUrl;
+        let image = |url: &str| {
+            openai_message(OpenAIContent::Multi(vec![OpenAIContentPart::Image {
+                image_url: ImageUrl { url: url.into() },
+            }]))
+        };
+        let messages = vec![
+            image("data:image/png;base64,AAAA"),
+            image("data:image/png;base64,AAAA"),
+            image("data:image/png;base64,BBBB"),
+        ];
+        assert_eq!(count_openai_images(&messages, true), 2);
+        // Without OCR nothing starts, so zero progress frames are counted.
+        assert_eq!(count_openai_images(&messages, false), 0);
+    }
+
+    #[tokio::test]
+    async fn a_missing_service_that_needs_ocr_emits_no_progress() {
+        use crate::native_engine::openai_client::ImageUrl;
+        let mut messages = vec![openai_message(OpenAIContent::Multi(vec![
+            OpenAIContentPart::Image {
+                image_url: ImageUrl {
+                    url: "data:image/png;base64,AAAA".into(),
+                },
+            },
+        ]))];
+        let mut events: Vec<OcrProgressEvent> = Vec::new();
+        assert!(
+            convert_openai_messages_with_progress(
+                &mut messages,
+                None,
+                Some(&mut |event| events.push(event))
+            )
+            .await
+        );
+        // The failure note replaces the image, but no OCR started, so a
+        // host never sees a progress frame that would need clearing.
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn progress_emits_one_starting_frame_and_one_terminal_done_frame() {
+        let mut events: Vec<OcrProgressEvent> = Vec::new();
+        let mut record = |event: OcrProgressEvent| events.push(event);
+        let mut progress = Progress::new("auto_image", 2, Some(&mut record));
+        progress.begin_image();
+        progress.begin_image(); // only the first image starts the phase
+        progress.worker(
+            WorkerProgress::new(1, "detecting", 0, 0).with_backend(Some("cpu".into())),
+            1,
+        );
+        progress.image_finished();
+        progress.worker(WorkerProgress::new(2, "recognizing", 2, 4), 2);
+        progress.image_finished();
+        progress.finish();
+
+        let stages: Vec<_> = events.iter().map(|event| event.stage.as_str()).collect();
+        assert_eq!(stages, ["starting", "detecting", "recognizing", "done"]);
+        assert_eq!(events[0].message, "Running local OCR on 2 images...");
+        assert!(
+            events[1].message.contains("image 1/2"),
+            "{}",
+            events[1].message
+        );
+        assert_eq!(events[1].backend.as_deref(), Some("cpu"));
+        assert!(events[2].message.contains("2/4"), "{}", events[2].message);
+        assert_eq!((events[2].current, events[2].total), (2, 4));
+        assert!(events[3].done);
+        assert!(events[3].stage == "done");
+    }
+
+    #[test]
+    fn a_request_without_images_emits_no_progress() {
+        let mut events: Vec<OcrProgressEvent> = Vec::new();
+        let mut record = |event: OcrProgressEvent| events.push(event);
+        let mut progress = Progress::new("auto_image", 0, Some(&mut record));
+        progress.begin_image();
+        progress.finish();
+        assert!(events.is_empty(), "{events:?}");
     }
 }

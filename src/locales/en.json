@@ -944,6 +944,19 @@
     "settings": "configuration",
     "saved": "Saved. New commands and terminals use these settings."
   },
+  "ocr": {
+    "running": "Local OCR",
+    "stage": {
+      "starting": "Starting",
+      "orienting": "Checking page orientation",
+      "detecting": "Detecting text",
+      "classifying": "Checking line orientation",
+      "recognizing": "Recognizing text",
+      "cached": "Using cached result",
+      "failed": "Failed",
+      "done": "Finished"
+    }
+  },
   "network": {
     "unreachable": "Cannot reach the server. Check your network connection or whether the server is running, then try again."
   },

@@ -925,6 +925,19 @@
     "settings": "configuração",
     "saved": "Salvo. Novos comandos e terminais usarão estas configurações."
   },
+  "ocr": {
+    "running": "OCR local",
+    "stage": {
+      "starting": "Iniciando",
+      "orienting": "Verificando a orientação da página",
+      "detecting": "Detectando texto",
+      "classifying": "Verificando a orientação das linhas",
+      "recognizing": "Reconhecendo texto",
+      "cached": "Usando resultado em cache",
+      "failed": "Falhou",
+      "done": "Concluído"
+    }
+  },
   "network": {
     "unreachable": "Não foi possível conectar ao servidor. Verifique a conexão de rede ou se o servidor está em execução e tente novamente."
   },
