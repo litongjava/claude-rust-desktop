@@ -302,7 +302,7 @@ mod tests {
             value: json!({"session_id":id,"status":"running"}),
             event_tx,
             request_id: String::new(),
-            request_base: 0,
+            request_base: Default::default(),
             streamed_bytes: 0,
         };
         let (tx, rx) = tokio::sync::mpsc::channel(64);
