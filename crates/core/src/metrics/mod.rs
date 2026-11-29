@@ -72,7 +72,7 @@ impl Counter {
     }
 
     pub fn inc_by(&self, value: f64) {
-        if value != 0.0 && !value.is_nan() {
+        if value.is_finite() && value > 0.0 {
             add_f64(&self.bits, value);
         }
     }
@@ -230,7 +230,9 @@ impl Histogram {
         cumulative += self.counts[self.bounds.len()].load(RELAXED);
         let _ = writeln!(out, "{}_bucket{{le=\"+Inf\"}} {}", self.name, cumulative);
         let _ = writeln!(out, "{}_sum {}", self.name, self.sum());
-        let _ = writeln!(out, "{}_count {}", self.name, self.count());
+        // Reuse the bucket snapshot so a concurrent `observe` cannot make
+        // `_count` disagree with the `+Inf` bucket in the same scrape.
+        let _ = writeln!(out, "{}_count {}", self.name, cumulative);
     }
 }
 
@@ -350,6 +352,18 @@ mod tests {
         counter.inc_by(2.5);
         counter.inc_by(0.0);
         assert_eq!(counter.get(), 3.5);
+    }
+
+    #[test]
+    fn counter_ignores_non_positive_and_non_finite_increments() {
+        let counter = Counter::new("guarded_total", "guarded counter");
+        counter.inc_by(2.0);
+        counter.inc_by(-1.0);
+        counter.inc_by(0.0);
+        counter.inc_by(f64::NAN);
+        counter.inc_by(f64::INFINITY);
+        counter.inc_by(f64::NEG_INFINITY);
+        assert_eq!(counter.get(), 2.0);
     }
 
     #[test]
