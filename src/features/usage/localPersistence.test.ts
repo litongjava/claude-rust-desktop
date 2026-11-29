@@ -20,7 +20,7 @@ it('keeps current measured usage after saving and opening a local conversation',
   expect(saved[0].requestSnapshots).toHaveLength(2);
   const reopened = await getConversation(id);
   const { total, available } = aggregateUsage(reopened.messages);
-  expect(saved[0]).toHaveProperty('usageTotals', { session, message: session });
+  expect(saved[0].usageTotals).toEqual({ session, message: session });
   expect(reopened.messages[0].usageTotals).toEqual({ session, message: session });
   expect({ total, available }).toEqual({ total:206, available:true });
 });
