@@ -78,6 +78,7 @@ mod tests {
             cache_read: Some(cache_read),
             cache_write: None,
             output: Some(output),
+            ..Default::default()
         }
     }
 

@@ -513,13 +513,15 @@ fn log_request(
     budget: u32,
     source: BudgetSource,
     finish: Option<&str>,
-    usage: Option<(u32, u32)>,
-    reasoning: Option<u32>,
+    usage: crate::request_usage::RequestTokens,
     elapsed: std::time::Duration,
 ) {
-    let (prompt, completion) = usage.unwrap_or_default();
+    let prompt = usage.input_including_cache();
+    let completion = usage.output;
     // A provider that does not report reasoning usage is unknown, not zero.
-    let reasoning = reasoning.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
+    let reasoning = usage
+        .reasoning
+        .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
     tracing::info!(
         module = "Compaction",
         stage = label.unwrap_or("generate"),
@@ -1437,7 +1439,8 @@ async fn generate_followup(
                 }
                 if event.get("usage").is_some() || event["message"].get("usage").is_some() {
                     if let Some(metrics) = &mut metrics {
-                        metrics.observe_usage(trace.usage());
+                        let (raw, tokens) = trace.measurement();
+                        metrics.record(raw, tokens);
                     }
                 }
             }
@@ -1448,7 +1451,6 @@ async fn generate_followup(
     let reason = snapshot["finishReason"].as_str().unwrap_or_default();
     if let Some(metrics) = metrics {
         metrics.finish(
-            snapshot.get("providerUsage").unwrap_or(&snapshot["usage"]),
             reason,
             snapshot["status"].as_str().unwrap_or("incomplete"),
         )?;
@@ -1525,7 +1527,7 @@ async fn generate_request(
     let operation = async {
         let started = std::time::Instant::now();
         let mut options = options;
-        let metrics = if options.compaction_metrics.is_some() {
+        let mut metrics = if options.compaction_metrics.is_some() {
             let api = if provider.provider.builtin_id.is_some() {
                 super::provider_runtime::resolved_transport(&provider)?.1
             } else if provider.provider.api_format == super::provider_manager::ApiFormat::Anthropic
@@ -1560,15 +1562,11 @@ async fn generate_request(
                     max_tokens,
                 )
                 .await?;
-            let usage = response
-                .usage
-                .as_ref()
-                .map(|usage| (usage.prompt_tokens, usage.completion_tokens));
-            let reasoning = response
-                .usage
-                .as_ref()
-                .and_then(|usage| usage.completion_tokens_details.as_ref())
-                .and_then(|details| details.reasoning_tokens);
+            let raw = response.usage.as_ref().unwrap_or(&serde_json::Value::Null);
+            let (raw, usage) = crate::request_usage::RequestTokens::from_report("openai", raw);
+            if let Some(metrics) = metrics.as_mut() {
+                metrics.record(raw, usage);
+            }
             let choice = response
                 .choices
                 .into_iter()
@@ -1582,7 +1580,7 @@ async fn generate_request(
                     }
                     _ => "incomplete",
                 };
-                metrics.finish(&serde_json::to_value(&response.usage)?, &finish, status)?;
+                metrics.finish(&finish, status)?;
             }
             log_request(
                 label,
@@ -1591,7 +1589,6 @@ async fn generate_request(
                 source,
                 Some(&finish),
                 usage,
-                reasoning,
                 started.elapsed(),
             );
             match finish.as_str() {
@@ -1608,7 +1605,11 @@ async fn generate_request(
                 OpenAIContent::Text(text) => text,
                 _ => anyhow::bail!("Expected text response"),
             };
-            (text, finish, usage.map(|(_, completion)| completion))
+            (
+                text,
+                finish,
+                usage.output.and_then(|n| u32::try_from(n).ok()),
+            )
         } else {
             let response = AnthropicClient::new()
                 .with_request_options(options.clone())
@@ -1624,21 +1625,19 @@ async fn generate_request(
                     max_tokens,
                 )
                 .await?;
-            let usage = response
-                .usage
-                .as_ref()
-                .map(|usage| (usage.input_tokens, usage.output_tokens));
+            let raw = response.usage.as_ref().unwrap_or(&serde_json::Value::Null);
+            let (raw, usage) = crate::request_usage::RequestTokens::from_report("anthropic", raw);
             let finish = response.stop_reason.unwrap_or_default();
-            if let Some(metrics) = metrics {
+            if let Some(mut metrics) = metrics {
+                metrics.record(raw, usage);
                 let status = match finish.as_str() {
                     "stop" | "end_turn" | "stop_sequence" | "tool_calls" | "tool_use" => {
                         "completed"
                     }
                     _ => "incomplete",
                 };
-                metrics.finish(&serde_json::to_value(&response.usage)?, &finish, status)?;
+                metrics.finish(&finish, status)?;
             }
-            // Anthropic usage carries no reasoning breakdown; it stays unknown.
             log_request(
                 label,
                 estimate,
@@ -1646,7 +1645,6 @@ async fn generate_request(
                 source,
                 Some(&finish),
                 usage,
-                None,
                 started.elapsed(),
             );
             match finish.as_str() {
@@ -1665,7 +1663,11 @@ async fn generate_request(
                     _ => {}
                 }
             }
-            (text, finish, usage.map(|(_, completion)| completion))
+            (
+                text,
+                finish,
+                usage.output.and_then(|n| u32::try_from(n).ok()),
+            )
         };
         validate_result(text, max_tokens, finish, completion)
     };

@@ -490,7 +490,7 @@ impl AutoClassifier {
                     .await?;
                 let usage = response
                     .usage
-                    .map(|u| ClassifierUsage::reported("openai", &json!(u)));
+                    .map(|u| ClassifierUsage::reported("openai", &u));
                 if response.choices.len() != 1 {
                     return Ok((Err(Failure::InvalidResponse), usage));
                 }
@@ -528,7 +528,7 @@ impl AutoClassifier {
                     .await?;
                 let usage = response
                     .usage
-                    .map(|u| ClassifierUsage::reported("anthropic", &json!(u)));
+                    .map(|u| ClassifierUsage::reported("anthropic", &u));
                 if response.stop_reason.as_deref() != Some("end_turn") {
                     return Ok((Err(Failure::InvalidResponse), usage));
                 }

@@ -12,6 +12,7 @@ pub struct RequestTrace {
     tool_indices: BTreeMap<u64, usize>,
     arguments: BTreeMap<usize, String>,
     usage: Value,
+    tokens: crate::request_usage::RequestTokens,
     finish_reason: Option<String>,
     response_id: Option<String>,
     response_finished: bool,
@@ -42,6 +43,7 @@ impl RequestTrace {
             tool_indices: BTreeMap::new(),
             arguments: BTreeMap::new(),
             usage: json!({}),
+            tokens: Default::default(),
             finish_reason: None,
             response_id: None,
             response_finished: false,
@@ -100,21 +102,12 @@ impl RequestTrace {
         capture
     }
 
-    fn tokens(&self) -> crate::request_usage::RequestTokens {
-        crate::request_usage::RequestTokens::reported(
-            self.usage["providerApi"]
-                .as_str()
-                .or_else(|| self.snapshot["apiFormat"].as_str())
-                .unwrap_or_default(),
-            self.usage.get("providerUsage").unwrap_or(&self.usage),
-        )
-    }
-
     /// Preserve the stream protocol fields and expose this request's cumulative measurement.
     pub(super) fn usage_event(&self, raw: &Value) -> Value {
         let mut event = raw.clone();
         if let Some(fields) = event.as_object_mut() {
-            let tokens = self.tokens();
+            fields.remove("normalizedUsage");
+            let tokens = self.tokens;
             fields.insert(
                 "input_including_cache".into(),
                 json!(tokens.input_including_cache()),
@@ -137,8 +130,11 @@ impl RequestTrace {
         }
         if let Some(usage) = snapshot["usage"].as_object_mut() {
             usage.remove("providerApi");
+            usage.remove("normalizedUsage");
         }
-        snapshot["normalizedUsage"] = json!(self.tokens());
+        snapshot["normalizedUsage"] = json!(self.tokens);
+        snapshot["inputTokens"] = json!(self.tokens.input_including_cache());
+        snapshot["totalTokens"] = json!(self.tokens.total());
         if let Some(usage) = self.context_capture.as_ref().and_then(|c| c.snapshot()) {
             snapshot["contextUsage"] = serde_json::to_value(usage).unwrap_or(Value::Null);
         }
@@ -200,27 +196,20 @@ impl RequestTrace {
         self.first_content_ms.is_some()
     }
 
-    pub(super) fn usage(&self) -> &Value {
-        &self.usage
+    pub(super) fn measurement(&self) -> (&Value, crate::request_usage::RequestTokens) {
+        (
+            self.usage.get("providerUsage").unwrap_or(&self.usage),
+            self.tokens,
+        )
     }
 
     fn merge_usage(&mut self, usage: &Value) {
-        fn update(current: &mut Value, reported: &Value) {
-            if let Some(fields) = reported.as_object() {
-                if !current.is_object() {
-                    *current = json!({});
-                }
-                for (key, value) in fields {
-                    if !value.is_null() {
-                        update(&mut current[key], value);
-                    }
-                }
-            } else if !reported.is_null() {
-                // Reports within one request are cumulative, never additive.
-                *current = reported.clone();
-            }
-        }
-        update(&mut self.usage, usage);
+        crate::request_usage::merge_report(&mut self.usage, usage);
+        self.tokens = crate::request_usage::RequestTokens::from_report(
+            self.snapshot["apiFormat"].as_str().unwrap_or_default(),
+            &self.usage,
+        )
+        .1;
     }
 
     fn append_text(&mut self, kind: &str, text: &str) {
@@ -490,16 +479,11 @@ impl RequestTrace {
             self.blocks[*position]["input"] =
                 serde_json::from_str::<Value>(args).unwrap_or_else(|_| json!(args));
         }
-        let tokens = self.tokens();
+        let tokens = self.tokens;
         let input = tokens.input_including_cache();
         let output = tokens.output;
-        let reasoning = self.usage["completion_tokens_details"]["reasoning_tokens"]
-            .as_u64()
-            .or_else(|| self.usage["output_tokens_details"]["reasoning_tokens"].as_u64())
-            .or_else(|| self.usage["reasoning_tokens"].as_u64());
-        let content = output
-            .zip(reasoning)
-            .and_then(|(output, reasoning)| output.checked_sub(reasoning));
+        let reasoning = tokens.reasoning;
+        let content = tokens.content;
         crate::metrics::TOKENS_CONSUMED
             .inc_by(input.unwrap_or(0) as f64 + output.unwrap_or(0) as f64);
         let cache_read = tokens.cache_read;

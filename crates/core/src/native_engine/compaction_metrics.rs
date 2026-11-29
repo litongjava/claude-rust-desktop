@@ -51,23 +51,27 @@ impl CompactionMetrics {
     }
 
     pub(crate) fn observe_usage(&mut self, usage: &Value) {
-        let snapshot = &mut self.snapshot;
-        let raw = usage.get("providerUsage").unwrap_or(usage);
-        let tokens = crate::request_usage::RequestTokens::reported(
-            snapshot["apiFormat"].as_str().unwrap_or_default(),
-            raw,
+        let (raw, tokens) = crate::request_usage::RequestTokens::from_report(
+            self.snapshot["apiFormat"].as_str().unwrap_or_default(),
+            usage,
         );
+        self.record(raw, tokens);
+    }
+
+    pub(crate) fn record(&mut self, raw: &Value, tokens: crate::request_usage::RequestTokens) {
+        let snapshot = &mut self.snapshot;
+        snapshot["reasoningTokens"] = json!(tokens.reasoning);
+        snapshot["contentTokens"] = json!(tokens.content);
         snapshot["normalizedUsage"] = json!(tokens);
         snapshot["inputTokens"] = json!(tokens.input_including_cache());
         snapshot["cacheReadTokens"] = json!(tokens.cache_read);
         snapshot["cacheWriteTokens"] = json!(tokens.cache_write);
         snapshot["outputTokens"] = json!(tokens.output);
-        snapshot["totalTokens"] = json!(tokens.total().or_else(|| usage["total_tokens"].as_u64()));
+        snapshot["totalTokens"] = json!(tokens.total());
         snapshot["usage"] = raw.clone();
     }
 
-    pub(crate) fn finish(mut self, usage: &Value, reason: &str, status: &str) -> Result<()> {
-        self.observe_usage(usage);
+    pub(crate) fn finish(mut self, reason: &str, status: &str) -> Result<()> {
         self.snapshot["status"] = json!(status);
         self.snapshot["finishReason"] = json!(reason);
         self.snapshot["endedAt"] = json!(chrono::Utc::now().timestamp_millis());

@@ -64,7 +64,11 @@ pub struct OpenAIResponse {
     pub created: u64,
     pub model: String,
     pub choices: Vec<OpenAIChoice>,
-    pub usage: Option<OpenAIUsage>,
+    #[serde(
+        default,
+        deserialize_with = "crate::request_usage::deserialize_provider_usage"
+    )]
+    pub usage: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -72,27 +76,6 @@ pub struct OpenAIChoice {
     pub index: usize,
     pub message: OpenAIMessage,
     pub finish_reason: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct OpenAIUsage {
-    #[serde(flatten)]
-    pub extra: std::collections::BTreeMap<String, Value>,
-    pub prompt_tokens: u32,
-    pub completion_tokens: u32,
-    pub total_tokens: u32,
-    /// Providers that report reasoning accounting put it here; omission or
-    /// null means unknown, never zero.
-    #[serde(default)]
-    pub completion_tokens_details: Option<CompletionTokensDetails>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CompletionTokensDetails {
-    #[serde(flatten)]
-    pub extra: std::collections::BTreeMap<String, Value>,
-    #[serde(default)]
-    pub reasoning_tokens: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -304,7 +287,11 @@ impl OpenAIClient {
                     // Streaming providers may omit usage or send null until final accounting.
                     // Keep the last reported usage when a later chunk has no accounting.
                     if let Some(reported) = value.get("usage").filter(|usage| !usage.is_null()) {
-                        usage = Some(serde_json::from_value(reported.clone())?);
+                        anyhow::ensure!(reported.is_object(), "Invalid provider usage");
+                        crate::request_usage::merge_report(
+                            usage.get_or_insert(Value::Null),
+                            reported,
+                        );
                     }
                 }
                 // The classifier has no tool loop and expects a tiny JSON answer.

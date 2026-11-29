@@ -53,6 +53,8 @@ pub(super) fn remove_anonymous_snapshot(
 }
 
 fn apply_request(conn: &Connection, message_id: &str, request: &Value, sql: &str) -> Result<()> {
+    let tokens = crate::request_usage::RequestTokens::from_snapshot(request);
+    let count = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     let integer = |key: &str| request[key].as_i64();
     let text = |key: &str| request[key].as_str();
     conn.execute(
@@ -63,13 +65,13 @@ fn apply_request(conn: &Connection, message_id: &str, request: &Value, sql: &str
             ":format": text("apiFormat"), ":status": text("status"), ":start": integer("startedAt"),
             ":first": integer("firstTokenAt"), ":end": integer("endedAt"), ":duration": integer("totalDurationMs"),
             ":ttft": integer("ttftMs"), ":generation": integer("generationMs"),
-            ":throughput": request["throughputTokensPerSecond"].as_f64(), ":input": integer("inputTokens"),
-            ":output": integer("outputTokens"), ":reasoning": integer("reasoningTokens"), ":content": integer("contentTokens"),
-            ":total": integer("totalTokens"), ":cache_read": integer("cacheReadTokens"), ":cache_write": integer("cacheWriteTokens"),
+            ":throughput": request["throughputTokensPerSecond"].as_f64(), ":input": count(tokens.input_including_cache()),
+            ":output": count(tokens.output), ":reasoning": count(tokens.reasoning), ":content": count(tokens.content),
+            ":total": count(tokens.total()), ":cache_read": count(tokens.cache_read), ":cache_write": count(tokens.cache_write),
             ":max_output": integer("maxOutputTokens"), ":effort": text("effort"), ":finish": text("finishReason"),
             ":response_id": text("responseId"), ":timing_source": text("timingSource"), ":error": text("error"),
             ":blocks": serde_json::to_string(request.get("responseBlocks").unwrap_or(&serde_json::json!([])))?,
-            ":normalized": serde_json::to_string(&crate::request_usage::RequestTokens::from_snapshot(request))?,
+            ":normalized": serde_json::to_string(&tokens)?,
             ":origin": text("originSession"),
             ":usage": request.get("providerUsage").or_else(||request.get("usage")).map(serde_json::to_string).transpose()?,
         },

@@ -97,19 +97,11 @@ pub struct AnthropicResponse {
     pub model: String,
     pub stop_reason: Option<String>,
     pub stop_sequence: Option<String>,
-    pub usage: Option<UsageInfo>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct UsageInfo {
-    #[serde(flatten)]
-    pub extra: std::collections::BTreeMap<String, Value>,
-    pub input_tokens: u32,
-    pub output_tokens: u32,
-    #[serde(default)]
-    pub cache_creation_input_tokens: Option<u32>,
-    #[serde(default)]
-    pub cache_read_input_tokens: Option<u32>,
+    #[serde(
+        default,
+        deserialize_with = "crate::request_usage::deserialize_provider_usage"
+    )]
+    pub usage: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -139,7 +131,11 @@ pub struct StreamMessage {
     pub content: Option<Vec<ContentBlock>>,
     pub model: Option<String>,
     pub stop_reason: Option<String>,
-    pub usage: Option<UsageInfo>,
+    #[serde(
+        default,
+        deserialize_with = "crate::request_usage::deserialize_provider_usage"
+    )]
+    pub usage: Option<Value>,
 }
 
 

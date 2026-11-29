@@ -10,6 +10,7 @@ pub(super) struct State {
     arguments: BTreeMap<usize, String>,
     items: Vec<Value>,
     usage: Value,
+    raw_usage: Value,
     id: Value,
     model: Value,
     finish: Option<String>,
@@ -40,6 +41,10 @@ impl State {
         );
         self.tool_index += 1;
         value
+    }
+    fn report(&mut self, api: &str, update: &Value) {
+        crate::request_usage::merge_report(&mut self.raw_usage, update);
+        self.usage = crate::request_usage::RequestTokens::chat_event(api, &self.raw_usage);
     }
     fn end(&self, api: &str, items: Value) -> Value {
         let mut value = chunk(json!({}));
@@ -103,7 +108,7 @@ impl State {
             "message_start" => {
                 self.id = event["message"]["id"].clone();
                 self.model = event["message"]["model"].clone();
-                self.usage = event["message"]["usage"].clone();
+                self.report(api, &event["message"]["usage"]);
                 out.push(chunk(json!({"role":"assistant"})));
             }
             "content_block_start" => {
@@ -167,10 +172,8 @@ impl State {
                 }
             }
             "message_delta" => {
-                if let Some(u) = event["usage"].as_object() {
-                    for (key, value) in u {
-                        self.usage[key] = value.clone();
-                    }
+                if let Some(u) = event.get("usage") {
+                    self.report(api, u);
                 }
                 self.finish = event["delta"]["stop_reason"].as_str().map(|r| {
                     match r {
@@ -186,7 +189,6 @@ impl State {
                 if !self.arguments.is_empty() {
                     bail!("Anthropic stream ended with incomplete tool arguments");
                 }
-                self.usage = crate::request_usage::RequestTokens::chat_event(api, &self.usage);
                 self.finished = true;
                 out.push(self.end(api, json!(self.blocks.values().collect::<Vec<_>>())));
             }
@@ -259,7 +261,7 @@ impl State {
                 self.id = response["id"].clone();
                 self.model = response["model"].clone();
                 let u = &response["usage"];
-                self.usage = crate::request_usage::RequestTokens::chat_event("openai-responses", u);
+                self.report("openai-responses", u);
                 if event["type"] == "response.incomplete" {
                     self.finish = Some(
                         if response["incomplete_details"]["reason"] == "max_output_tokens" {
@@ -327,7 +329,7 @@ impl State {
             }
         }
         if let Some(u) = event.get("usageMetadata") {
-            self.usage = crate::request_usage::RequestTokens::chat_event("google-generative-ai", u);
+            self.report("google-generative-ai", u);
             self.usage["completion_tokens_details"] =
                 json!({"reasoning_tokens": u["thoughtsTokenCount"]});
             if let Some(total) = u.get("totalTokenCount") {
@@ -426,10 +428,7 @@ impl State {
             }
             "metadata" => {
                 let usage = &payload["usage"];
-                self.usage = crate::request_usage::RequestTokens::chat_event(
-                    "bedrock-converse-stream",
-                    usage,
-                );
+                self.report("bedrock-converse-stream", usage);
             }
             kind if kind.ends_with("Exception") => {
                 bail!("Bedrock stream exception {kind}: {}", payload["message"])

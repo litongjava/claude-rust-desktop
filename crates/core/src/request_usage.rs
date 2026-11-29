@@ -8,6 +8,12 @@ pub struct RequestTokens {
     pub cache_read: Option<u64>,
     pub cache_write: Option<u64>,
     pub output: Option<u64>,
+    pub reasoning: Option<u64>,
+    pub content: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_5m: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h: Option<u64>,
 }
 
 impl RequestTokens {
@@ -22,6 +28,7 @@ impl RequestTokens {
             cache_read,
             cache_write,
             output,
+            ..Default::default()
         }
     }
 
@@ -43,12 +50,24 @@ impl RequestTokens {
     }
 
     fn anthropic(u: &Value) -> Self {
-        Self::split(
-            u["input_tokens"].as_u64(),
-            u["cache_read_input_tokens"].as_u64(),
-            u["cache_creation_input_tokens"].as_u64(),
-            u["output_tokens"].as_u64(),
-        )
+        let cache_write_5m = u["cache_creation"]["ephemeral_5m_input_tokens"].as_u64();
+        let cache_write_1h = u["cache_creation"]["ephemeral_1h_input_tokens"].as_u64();
+        let cache_write = u["cache_creation_input_tokens"].as_u64().or_else(|| {
+            [cache_write_5m, cache_write_1h]
+                .into_iter()
+                .flatten()
+                .reduce(u64::saturating_add)
+        });
+        Self {
+            cache_write_5m,
+            cache_write_1h,
+            ..Self::split(
+                u["input_tokens"].as_u64(),
+                u["cache_read_input_tokens"].as_u64(),
+                cache_write,
+                u["output_tokens"].as_u64(),
+            )
+        }
     }
 
     fn chat(u: &Value) -> Self {
@@ -56,6 +75,7 @@ impl RequestTokens {
         let prompt = u["prompt_tokens"].as_u64();
         let read = details["cached_tokens"]
             .as_u64()
+            .or_else(|| u["cache_read_input_tokens"].as_u64())
             .or_else(|| u["prompt_cache_hit_tokens"].as_u64())
             .or_else(|| u["cached_tokens"].as_u64())
             .or_else(|| {
@@ -110,8 +130,20 @@ impl RequestTokens {
         )
     }
 
+    /// Catalog adapters transport a measurement beside the complete native report.
+    pub(crate) fn from_report<'a>(api: &str, report: &'a Value) -> (&'a Value, Self) {
+        if let (Some(raw), Some(tokens)) =
+            (report.get("providerUsage"), report.get("normalizedUsage"))
+        {
+            if let Ok(tokens) = Self::deserialize(tokens) {
+                return (raw, tokens);
+            }
+        }
+        (report, Self::reported(api, report))
+    }
+
     pub fn reported(api: &str, raw: &Value) -> Self {
-        if raw.get("prompt_tokens").is_some()
+        let mut tokens = if raw.get("prompt_tokens").is_some()
             || raw.get("completion_tokens").is_some()
             || raw.get("prompt_tokens_details").is_some()
             || raw.get("prompt_cache_hit_tokens").is_some()
@@ -126,38 +158,79 @@ impl RequestTokens {
             Self::bedrock(raw)
         } else {
             Self::anthropic(raw)
-        }
+        };
+        tokens.reasoning = raw["completion_tokens_details"]["reasoning_tokens"]
+            .as_u64()
+            .or_else(|| raw["output_tokens_details"]["reasoning_tokens"].as_u64())
+            .or_else(|| raw["reasoning_tokens"].as_u64())
+            .or_else(|| raw["thoughtsTokenCount"].as_u64());
+        tokens.content = tokens
+            .output
+            .zip(tokens.reasoning)
+            .and_then(|(all, reasoning)| all.checked_sub(reasoning));
+        tokens
     }
 
     pub fn input_including_cache(self) -> Option<u64> {
-        self.input_uncached.map(|n| {
-            n.saturating_add(self.cache_read.unwrap_or(0))
-                .saturating_add(self.cache_write.unwrap_or(0))
-        })
+        UsageTotals::from(self).input().map(clamp)
     }
 
     pub fn total(self) -> Option<u64> {
-        self.input_including_cache()
-            .zip(self.output)
-            .map(|(i, o)| i.saturating_add(o))
+        UsageTotals::from(self).total().map(clamp)
     }
 
-    pub fn accumulate(&mut self, other: Self) {
-        fn add(a: &mut Option<u64>, b: Option<u64>) {
-            if let Some(b) = b {
-                *a = Some(a.unwrap_or(0).saturating_add(b));
+    /// Build the result once, after all physical requests in the turn have been summed.
+    pub fn sdk_usage(self, format: SdkUsageFormat) -> Value {
+        if self == Self::default() {
+            return json!({});
+        }
+        let input = self.input_including_cache();
+        let mut usage = json!(self);
+        usage["input_including_cache"] = json!(input);
+        match format {
+            SdkUsageFormat::Anthropic => {
+                if self.cache_write_5m.is_some() || self.cache_write_1h.is_some() {
+                    usage["cache_creation"] = json!({
+                        "ephemeral_5m_input_tokens": self.cache_write_5m,
+                        "ephemeral_1h_input_tokens": self.cache_write_1h
+                    });
+                }
+                usage["input_tokens"] = json!(self.input_uncached);
+                usage["output_tokens"] = json!(self.output);
+                usage["cache_read_input_tokens"] = json!(self.cache_read);
+                usage["cache_creation_input_tokens"] = json!(self.cache_write);
+            }
+            SdkUsageFormat::Chat | SdkUsageFormat::Responses => {
+                let prompt =
+                    json!({"cached_tokens":self.cache_read,"cache_write_tokens":self.cache_write});
+                let completion = json!({"reasoning_tokens":self.reasoning});
+                usage["prompt_tokens"] = json!(input);
+                usage["prompt_cache_hit_tokens"] = json!(self.cache_read);
+                usage["prompt_cache_miss_tokens"] = json!([self.input_uncached, self.cache_write]
+                    .into_iter()
+                    .flatten()
+                    .reduce(u64::saturating_add));
+                usage["completion_tokens"] = json!(self.output);
+                usage["total_tokens"] = json!(self.total());
+                usage["cache_creation_input_tokens"] = json!(self.cache_write);
+                usage["cache_read_input_tokens"] = json!(self.cache_read);
+                usage["prompt_tokens_details"] = prompt.clone();
+                usage["completion_tokens_details"] = completion.clone();
+                if format == SdkUsageFormat::Responses {
+                    usage["input_tokens"] = json!(input);
+                    usage["output_tokens"] = json!(self.output);
+                    usage["input_tokens_details"] = prompt;
+                    usage["output_tokens_details"] = completion;
+                }
             }
         }
-        add(&mut self.input_uncached, other.input_uncached);
-        add(&mut self.cache_read, other.cache_read);
-        add(&mut self.cache_write, other.cache_write);
-        add(&mut self.output, other.output);
+        usage
     }
 
     pub fn from_snapshot(snapshot: &Value) -> Self {
         snapshot
             .get("normalizedUsage")
-            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .and_then(|value| Self::deserialize(value).ok())
             .unwrap_or_default()
     }
 
@@ -175,13 +248,192 @@ impl RequestTokens {
         json!({"prompt_tokens":tokens.input_including_cache(),"completion_tokens":tokens.output,
             "total_tokens":raw["total_tokens"].as_u64().or_else(||raw["totalTokens"].as_u64()).or_else(||tokens.total()),
             "prompt_tokens_details":details,"cache_creation_input_tokens":tokens.cache_write,
-            "completion_tokens_details":raw["output_tokens_details"],"providerUsage":raw,"providerApi":api})
+            "completion_tokens_details":raw["output_tokens_details"],"providerUsage":raw,"providerApi":api,
+            "normalizedUsage":tokens})
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SdkUsageFormat {
+    Chat,
+    Anthropic,
+    Responses,
+}
+
+/// Signed wide arithmetic also supports reversing projection deltas after a replacement.
+#[derive(Default)]
+pub struct UsageTotals {
+    components: [Option<i128>; 8],
+    requests: i64,
+    measured: i64,
+}
+
+impl From<RequestTokens> for UsageTotals {
+    fn from(tokens: RequestTokens) -> Self {
+        let mut sum = Self::default();
+        sum.add(tokens);
+        sum
+    }
+}
+
+fn clamp(n: i128) -> u64 {
+    n.clamp(0, u64::MAX as i128) as u64
+}
+
+impl UsageTotals {
+    pub(crate) fn requests(&self) -> i64 {
+        self.requests
+    }
+
+    pub fn add(&mut self, record: RequestTokens) {
+        self.apply(record, 1);
+    }
+
+    pub(crate) fn apply(&mut self, tokens: RequestTokens, direction: i64) {
+        self.requests += direction;
+        if tokens != RequestTokens::default() {
+            self.measured += direction;
+        }
+        let fields = [
+            tokens.input_uncached,
+            tokens.cache_read,
+            tokens.cache_write,
+            tokens.output,
+            tokens.reasoning,
+            tokens.content,
+            tokens.cache_write_5m,
+            tokens.cache_write_1h,
+        ];
+        for (sum, field) in self.components.iter_mut().zip(fields) {
+            if let Some(count) = field {
+                *sum = Some(sum.unwrap_or(0) + i128::from(direction) * i128::from(count));
+            }
+        }
+    }
+
+    pub fn tokens(&self) -> RequestTokens {
+        let [input_uncached, cache_read, cache_write, output, reasoning, content, cache_write_5m, cache_write_1h] =
+            self.components.map(|value| value.map(clamp));
+        RequestTokens {
+            input_uncached,
+            cache_read,
+            cache_write,
+            output,
+            reasoning,
+            content,
+            cache_write_5m,
+            cache_write_1h,
+        }
+    }
+
+    /// A group with no requests has a known zero total. An unreported
+    /// component stays null for a nonempty group until a request measures it.
+    pub fn report(&self) -> Value {
+        let mut record = json!(self.tokens());
+        record["input_including_cache"] = json!(self.input().map(clamp));
+        record["total"] = json!(self.total().map(clamp));
+        if self.requests == 0 {
+            for field in record.as_object_mut().unwrap().values_mut() {
+                *field = json!(0);
+            }
+        }
+        record["requests"] = json!(self.requests);
+        record["measured_requests"] = json!(self.measured);
+        record
+    }
+
+    fn input(&self) -> Option<i128> {
+        self.components[..3]
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(std::ops::Add::add)
+    }
+
+    fn total(&self) -> Option<i128> {
+        [self.input(), self.components[3]]
+            .into_iter()
+            .flatten()
+            .reduce(std::ops::Add::add)
+    }
+
+    pub(crate) fn projection(&self) -> [i128; 3] {
+        [self.input(), self.components[3], self.total()].map(Option::unwrap_or_default)
+    }
+}
+
+impl FromIterator<RequestTokens> for UsageTotals {
+    fn from_iter<I: IntoIterator<Item = RequestTokens>>(records: I) -> Self {
+        let mut sum = Self::default();
+        for record in records {
+            sum.add(record);
+        }
+        sum
+    }
+}
+
+pub(crate) fn deserialize_provider_usage<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Value>, D::Error> {
+    Ok(Option::<serde_json::Map<String, Value>>::deserialize(d)?.map(Value::Object))
+}
+
+/// Merge cumulative reports without erasing a previously reported counter.
+pub(crate) fn merge_report(current: &mut Value, reported: &Value) {
+    if let Some(fields) = reported.as_object() {
+        if !current.is_object() {
+            *current = json!({});
+        }
+        for (key, value) in fields {
+            if !value.is_null() || current.get(key).is_none() {
+                merge_report(&mut current[key], value);
+            }
+        }
+    } else if !reported.is_null() {
+        *current = reported.clone();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_chat_cache_and_partial_reports_share_one_input_metric() {
+        let flat = RequestTokens::reported(
+            "openai",
+            &json!({"prompt_tokens":100,
+            "cache_read_input_tokens":75,"cache_creation_input_tokens":5,"completion_tokens":10,
+            "completion_tokens_details":{"reasoning_tokens":7}}),
+        );
+        assert_eq!(flat.input_uncached, Some(20));
+        assert_eq!(flat.cache_read, Some(75));
+        assert_eq!(flat.cache_write, Some(5));
+        assert_eq!((flat.reasoning, flat.content), (Some(7), Some(3)));
+        let cached = RequestTokens::reported(
+            "openai",
+            &json!({"prompt_tokens_details":{"cached_tokens":75}}),
+        );
+        assert_eq!(cached.input_including_cache(), Some(75));
+        let sum: UsageTotals = [flat, cached].into_iter().collect();
+        assert_eq!(sum.report()["input_including_cache"], 175);
+        assert_eq!(sum.projection(), [175, 10, 185]);
+    }
+
+    #[test]
+    fn anthropic_cache_lifetimes_sum_without_double_charging_input() {
+        let totals: UsageTotals = [
+            json!({"cache_creation_input_tokens":5,"cache_creation":{"ephemeral_5m_input_tokens":5}}),
+            json!({"cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}}),
+        ].iter().map(|raw| RequestTokens::reported("anthropic", raw)).collect();
+        let result = totals.tokens().sdk_usage(SdkUsageFormat::Anthropic);
+        assert_eq!(
+            result["cache_creation"],
+            json!({"ephemeral_5m_input_tokens":7,"ephemeral_1h_input_tokens":3})
+        );
+        assert_eq!(result["cache_creation_input_tokens"], 10);
+        assert_eq!(result["input_including_cache"], 10);
+    }
 
     #[test]
     fn preserves_missing_counters_and_explicit_zero() {
@@ -208,7 +460,11 @@ mod tests {
                 "google-generative-ai",
                 &json!({"promptTokenCount":100,"cachedContentTokenCount":75,"candidatesTokenCount":2,"thoughtsTokenCount":1})
             ),
-            RequestTokens::split(Some(25), Some(75), None, Some(3))
+            RequestTokens {
+                reasoning: Some(1),
+                content: Some(2),
+                ..RequestTokens::split(Some(25), Some(75), None, Some(3))
+            }
         );
     }
 
