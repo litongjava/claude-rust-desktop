@@ -835,11 +835,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                             );
                             let mut value = serde_json::to_value(skill)?;
                             value["state"] = serde_json::Value::String(state.label().into());
-                            // `enabled` follows the effective state, so a built-in
-                            // that is off by default never reads as enabled.
-                            value["enabled"] = serde_json::Value::Bool(
-                                state != deepseek_code_core::skills::states::SkillState::Off,
-                            );
+                            value["enabled"] = serde_json::Value::Bool(state.enables(skill.enabled));
                             Ok(value)
                         })
                         .collect::<Result<Vec<_>>>()?;

@@ -719,6 +719,42 @@ fn run_skills(data: &std::path::Path, args: &[&str]) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+#[tokio::test]
+async fn skills_list_honors_personal_enablement_and_command_state() {
+    use deepseek_code_core::skills::{discovery::discover, states, SkillsManager};
+
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let manager = SkillsManager::with_path(data.join("skills"));
+    let name = "personal-review";
+    let skill = manager
+        .create_skill(name, "Fixture", "Personal workflow")
+        .unwrap();
+    let check = |state: &str, enabled: bool| {
+        let list = run_skills(&data, &["list"]);
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == skill.id)
+            .unwrap();
+        assert_eq!(row["source"], "user");
+        assert_eq!(row["state"], state);
+        assert_eq!(row["enabled"], enabled);
+        assert_eq!(
+            discover(&data, temp.path()).unwrap().contains_key(name),
+            enabled
+        );
+    };
+    check("user", true);
+    assert!(!manager.toggle_skill(&skill.id).await.unwrap());
+    check("user", false);
+    states::set(&data, name, states::SkillState::Off).unwrap();
+    check("off", false);
+    assert!(manager.toggle_skill(&skill.id).await.unwrap());
+    check("off", false);
+}
+
 fn listed_state(data: &std::path::Path, name: &str) -> String {
     let skills = run_skills(data, &["list"]);
     let skill = skills
