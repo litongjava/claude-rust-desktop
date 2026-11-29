@@ -126,6 +126,8 @@ Desktop 的模型技能列表和 `Skill` 工具与 CLI 共用 `crates/core` 的�
 4. `enabled: false` 与 `disable-model-invocation` 的显示和调用行为与 CLI 一致。
 5. `<数据目录>/skills/bundled`、`mcp` 中的同名副本不覆盖内置工作流。
 
+运行 `cargo test --locked -p deepseek-code-desktop --test skills_bridge -- --exact superpowers_survive_publication` 验证安装与编辑。离线包安装到空的个人技能目录后，首次发布内置技能应保留原文件。通过 Bridge 安装、编辑并停用该技能，再把内置版本标记改为过期；重新读取时应返回个人技能的修改内容和停用状态。
+
 ### D5. 会话分库与 CLI 导出
 
 1. 用独立数据目录启动 Desktop，创建两个会话，各发送不同的消息。核对侧边栏标题、项目和归档状态与 `global.db` 的已发布目录一致，分别打开会话时，历史来自对应的 `sessions/<storage_key>/session.db`。
