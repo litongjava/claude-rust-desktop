@@ -87,43 +87,105 @@ pub(super) fn recover(parent: &Path, lock: &mut File) -> Result<()> {
     // barrier before removing it, including on retry after a failed fsync.
     #[cfg(unix)]
     File::open(parent)?.sync_all()?;
-    if stage.try_exists()? {
-        #[cfg(unix)]
-        let parent_device = std::os::unix::fs::MetadataExt::dev(&fs::metadata(parent)?);
-        // A retired tree can contain links or mounted directories. Only remove
-        // entries on this filesystem; never descend into another mount.
-        for entry in WalkDir::new(&stage).follow_root_links(false) {
-            let entry = entry?;
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            check_mount(entry.path())?;
-            if entry.file_type().is_dir() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-                    let meta = entry.metadata()?;
-                    ensure!(meta.dev() == parent_device, "Mounted bundled directory");
-                    let mode = meta.mode();
-                    if mode & 0o700 != 0o700 {
-                        fs::set_permissions(
-                            entry.path(),
-                            fs::Permissions::from_mode(mode | 0o700),
-                        )?;
-                    }
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::MetadataExt;
-                    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-                    ensure!(
-                        entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0,
-                        "Mounted bundled directory"
-                    );
-                }
-            }
-        }
-        fs::remove_dir_all(&stage)?;
+    match fs::symlink_metadata(&stage) {
+        Ok(_) => retire(&stage, Uuid::from_bytes(id))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
     }
     lock.set_len(0)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Directory,
+    File,
+}
+
+static MANIFEST: std::sync::LazyLock<std::collections::HashMap<PathBuf, Kind>> =
+    std::sync::LazyLock::new(|| {
+        let mut names = std::collections::HashMap::new();
+        names.insert(PathBuf::from(super::RECORD_FILE), Kind::File);
+        for &(skill, relative, _) in super::FILES {
+            let path = Path::new(skill).join(relative);
+            for parent in path.ancestors().skip(1) {
+                names.insert(parent.to_owned(), Kind::Directory);
+            }
+            names.insert(path, Kind::File);
+        }
+        names
+    });
+
+fn retire(stage: &Path, id: Uuid) -> Result<()> {
+    // An unrecognized entry has no manifest owner. Retain that generation out
+    // of discovery rather than migrate it or recursively delete its contents.
+    let retain = || {
+        fs::rename(
+            stage,
+            stage.with_file_name(format!(".bundled-retired-{id}")),
+        )
+    };
+    let mut entries = Vec::new();
+    #[cfg(unix)]
+    let parent_device = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(stage.parent().expect("stage has a parent"))?.dev()
+    };
+    for item in WalkDir::new(stage).follow_root_links(false) {
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(e)
+                if e.io_error()
+                    .is_some_and(|e| e.kind() == ErrorKind::PermissionDenied) =>
+            {
+                return Ok(retain()?);
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let path = entry.path();
+        let kind = MANIFEST.get(path.strip_prefix(stage)?);
+        if !matches!((kind, entry.file_type()), (Some(Kind::File), t) if t.is_file())
+            && !matches!((kind, entry.file_type()), (Some(Kind::Directory), t) if t.is_dir())
+        {
+            return Ok(retain()?);
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        check_mount(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                entry.metadata()?.dev() == parent_device,
+                "Mounted bundled entry"
+            );
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            if entry.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                return Ok(retain()?);
+            }
+        }
+        entries.push((entry.into_path(), *kind.unwrap()));
+    }
+    #[cfg(unix)]
+    for (path, _) in entries.iter().filter(|(_, kind)| *kind == Kind::Directory) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::symlink_metadata(path)?.permissions().mode();
+        if mode & 0o700 != 0o700 {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
+        }
+    }
+    for (path, kind) in entries.into_iter().rev() {
+        match kind {
+            Kind::Directory => match fs::remove_dir(path) {
+                Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => return Ok(retain()?),
+                result => result?,
+            },
+            Kind::File => fs::remove_file(path)?,
+        }
+    }
     Ok(())
 }
 

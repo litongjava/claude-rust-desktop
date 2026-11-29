@@ -47,6 +47,7 @@ pub(super) fn visible_entry(entry: &walkdir::DirEntry) -> bool {
     entry.depth() != 1
         || !entry.file_name().to_str().is_some_and(|name| {
             name.strip_prefix(".bundled-stage-")
+                .or_else(|| name.strip_prefix(".bundled-retired-"))
                 .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
         })
 }
@@ -252,6 +253,17 @@ mod tests {
                 }
                 install(&live)?;
                 assert_generation(&live)?;
+                if existing {
+                    let archive = fs::read_dir(temp.path())?
+                        .filter_map(|e| e.ok())
+                        .find(|e| {
+                            e.file_name()
+                                .to_string_lossy()
+                                .starts_with(".bundled-retired-")
+                        })
+                        .expect("unowned content retained");
+                    assert_eq!(fs::read(archive.path().join("retired"))?, b"retired");
+                }
                 assert_eq!(fs::read(&user)?, b"user");
                 assert!(fs::read_dir(temp.path())?.all(|e| !e
                     .unwrap()
