@@ -4,6 +4,7 @@
 
 mod async_rewake;
 mod background_supervisor_heartbeat;
+mod background_wakeup;
 mod conpty_worker;
 mod live_observation;
 mod live_writes_busy;
