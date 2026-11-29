@@ -399,6 +399,63 @@ async fn request_policy_turns_an_image_into_ocr_text_for_a_text_only_model() {
     );
 }
 
+/// The automatic image fallback reports real worker stages before the final
+/// text replaces the image block.
+#[tokio::test]
+async fn automatic_ocr_reports_progress_from_the_real_worker() {
+    use deepseek_code_core::native_engine::openai_client::{
+        ImageUrl, OpenAIContent, OpenAIContentPart, OpenAIMessage,
+    };
+    use deepseek_code_core::ocr::policy;
+    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
+        return;
+    };
+    let service = OcrService::new(config);
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&image);
+    let mut messages = vec![OpenAIMessage {
+        role: "user".into(),
+        content: OpenAIContent::Multi(vec![OpenAIContentPart::Image {
+            image_url: ImageUrl {
+                url: format!("data:image/png;base64,{encoded}"),
+            },
+        }]),
+        tool_calls: None,
+        tool_call_id: None,
+        reasoning_content: None,
+        provider_content: None,
+    }];
+    let mut events = Vec::new();
+    let converted = policy::convert_openai_messages_with_progress(
+        &mut messages,
+        Some(&service),
+        Some(&mut |event| events.push(event)),
+    )
+    .await;
+    assert!(converted);
+    let stages: Vec<&str> = events.iter().map(|event| event.stage.as_str()).collect();
+    assert_eq!(stages.first(), Some(&"starting"), "{stages:?}");
+    assert!(stages.contains(&"detecting"), "{stages:?}");
+    assert!(stages.contains(&"recognizing"), "{stages:?}");
+    assert_eq!(stages.last(), Some(&"done"), "{stages:?}");
+    let done = events.last().unwrap();
+    assert!(done.done);
+    assert_eq!(done.phase, "auto_image");
+    assert!(
+        events.iter().any(|event| event.backend.is_some()),
+        "{events:?}"
+    );
+    let OpenAIContent::Multi(parts) = &messages[0].content else {
+        panic!("expected content parts");
+    };
+    assert!(matches!(parts[0], OpenAIContentPart::Text { .. }));
+    let OpenAIContentPart::Text { text } = &parts[0] else {
+        unreachable!()
+    };
+    assert!(text.contains("E0425"), "{text}");
+    service.shutdown().await;
+}
+
 /// An unknown model with legacy `supports_vision: false` still keeps images.
 #[tokio::test]
 async fn unknown_models_keep_their_image_in_the_request() {
