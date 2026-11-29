@@ -8,6 +8,7 @@ Examples:
   python inspect_dcl.py stream run.jsonl --tail 15
   python inspect_dcl.py requests <session-id> --show-tools 1
   python inspect_dcl.py requests <session-id> --prefix-diff 1 2
+  python inspect_dcl.py requests <session-id> --reasoning [SEQ] --json
 """
 
 from collections import Counter, defaultdict
@@ -152,29 +153,31 @@ def cmd_session(args):
 
     conn, tmp_dir = open_sqlite_readonly(db_path)
     try:
-        cur = conn.cursor()
-        reqs = [dict(r) for r in cur.execute("SELECT * FROM model_requests ORDER BY rowid")]
-        tcs = [
-            dict(r)
-            for r in cur.execute(
-                """
-                SELECT tc.*, tt.duration_ms AS tc_duration_ms
-                FROM tool_calls tc
-                LEFT JOIN tool_call_timings tt ON tc.id = tt.tool_call_id
-                ORDER BY tc.rowid
-                """
-            )
-        ]
-        msgs = [
-            dict(m)
-            for m in cur.execute(
-                "SELECT rowid, id, role, created_at, length(content) AS len, substr(content, 1, 100) AS preview FROM messages ORDER BY rowid"
-            )
-        ]
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        missing = {"messages", "model_requests", "tool_calls", "tool_call_timings"} - tables
+        if missing:
+            print("Note: missing tables: " + ", ".join(sorted(missing))
+                  + "; corresponding statistics are unavailable.", file=sys.stderr)
+
+        reqs, tcs, msgs = [], [], []
+        if "model_requests" in tables:
+            reqs = [dict(r) for r in conn.execute("SELECT * FROM model_requests ORDER BY rowid")]
+        if "tool_calls" in tables:
+            sql = "SELECT * FROM tool_calls ORDER BY rowid"
+            if "tool_call_timings" in tables:
+                sql = ("SELECT tc.*, tt.duration_ms AS tc_duration_ms FROM tool_calls tc "
+                       "LEFT JOIN tool_call_timings tt ON tc.id = tt.tool_call_id ORDER BY tc.rowid")
+            tcs = [dict(r) for r in conn.execute(sql)]
+        if "messages" in tables:
+            msgs = list(conn.execute(
+                "SELECT rowid, role, created_at, length(content) AS len, "
+                "substr(content, 1, 100) AS preview FROM messages ORDER BY rowid"
+            ))
     finally:
         conn.close()
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    have_tool_times = not ({"tool_calls", "tool_call_timings"} & missing)
     tot_model_ms = sum((r.get("total_duration_ms") or 0) for r in reqs)
     tot_ttft_ms = sum((r.get("ttft_ms") or 0) for r in reqs)
     tot_gen_ms = sum((r.get("generation_ms") or 0) for r in reqs)
@@ -256,7 +259,7 @@ def cmd_session(args):
             "model_total_s": round(tot_model_ms / 1000.0, 1),
             "ttft_total_s": round(tot_ttft_ms / 1000.0, 1),
             "generation_total_s": round(tot_gen_ms / 1000.0, 1),
-            "tool_total_s": round(tot_tc_ms / 1000.0, 1),
+            "tool_total_s": round(tot_tc_ms / 1000.0, 1) if have_tool_times else None,
             "avg_model_s": round((tot_model_ms / max(1, len(reqs))) / 1000.0, 2),
         },
         "tokens": {
@@ -277,13 +280,16 @@ def cmd_session(args):
         "tools": {
             name: {
                 "count": cnt,
-                "total_s": round(tool_dur[name] / 1000.0, 1),
-                "avg_ms": round(tool_dur[name] / cnt),
+                "total_s": round(tool_dur[name] / 1000.0, 1) if have_tool_times else None,
+                "avg_ms": round(tool_dur[name] / cnt) if have_tool_times else None,
             }
             for name, cnt in tool_counts.most_common()
         },
         "bash": bash_stats,
     }
+
+    if missing:
+        report["missing_tables"] = sorted(missing)
 
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -296,10 +302,11 @@ def cmd_session(args):
     print(f"Models: {report['models']} | Efforts: {report['efforts']}")
     t = report["timing"]
     wall_str = f"{t['wall_clock_s']}s ({t['wall_clock_s']/60:.1f}m)" if t["wall_clock_s"] is not None else "n/a"
+    tool_time = f"{t['tool_total_s']}s" if have_tool_times else "n/a"
     print(
         f"Timing: wall={wall_str} | model={t['model_total_s']}s "
         f"(ttft={t['ttft_total_s']}s, gen={t['generation_total_s']}s, avg={t['avg_model_s']}s/req) "
-        f"| tools={t['tool_total_s']}s"
+        f"| tools={tool_time}"
     )
     tk = report["tokens"]
     print(
@@ -309,7 +316,9 @@ def cmd_session(args):
 
     print(f"\n--- Tool Breakdown ({len(tcs)} calls across {len(reqs)} requests) ---")
     for name, info in report["tools"].items():
-        print(f"  {name:24s}: {info['count']:4d} calls | total={info['total_s']:7.1f}s | avg={info['avg_ms']:6d}ms")
+        duration = (f"total={info['total_s']:7.1f}s | avg={info['avg_ms']:6d}ms"
+                    if have_tool_times else "timing unavailable")
+        print(f"  {name:24s}: {info['count']:4d} calls | {duration}")
 
     b = report["batching"]
     print(
@@ -337,7 +346,7 @@ def cmd_session(args):
                 f"ttft={m['ttft_ms']}ms dur={m['total_duration_ms']}ms"
             )
 
-    if args.top > 0 and tcs:
+    if args.top > 0 and tcs and have_tool_times:
         print(f"\n--- Top {args.top} Slowest Tool Calls ---")
         for tc in sorted(tcs, key=lambda x: x.get("tc_duration_ms") or 0, reverse=True)[: args.top]:
             preview = (tc.get("input") or "").replace("\n", " ")[:120]
@@ -579,30 +588,195 @@ def load_request_records(rec_dir):
                 "response_path": resp_path if resp_path.is_file() else None,
             }
         )
-    return records
+    return sorted(records, key=lambda r: (r["seq"] or 0, r["meta"].get("attempt") or 0))
 
 
-def extract_tool_names(req_body):
-    tools = req_body.get("tools") or []
+def request_protocol(body):
+    if "input" in body or "instructions" in body:
+        return "responses"
+    if "system" in body or "anthropic_version" in body or "thinking" in body:
+        return "anthropic"
+    tools = body.get("tools") or []
+    if any("input_schema" in tool for tool in tools):
+        return "anthropic"
+    if any("function" in tool for tool in tools) or "stream_options" in body:
+        return "chat"
+    # Some Anthropic requests omit system and tools. Look for a distinctive
+    # content block; plain role/text alone does not distinguish the formats.
+    for message in body.get("messages", []):
+        if (message.get("role") in ("tool", "system", "developer")
+                or "tool_calls" in message or "reasoning_content" in message):
+            return "chat"
+        content = message.get("content")
+        if isinstance(content, list) and any(
+            b.get("type") in ("thinking", "redacted_thinking", "tool_use", "tool_result", "image", "document")
+            for b in content if isinstance(b, dict)
+        ):
+            return "anthropic"
+    return "chat/anthropic"
+
+
+def request_history(body):
+    if "input" in body:
+        history = body["input"]
+        if isinstance(history, str):
+            return [{"role": "user", "content": history}]
+        return history or []
+    return body.get("messages") or []
+
+
+def extract_tool_names(body):
     names = []
-    for item in tools:
-        if not isinstance(item, dict):
-            continue
-        if "name" in item:
-            names.append(item["name"])
-        elif isinstance(item.get("function"), dict) and "name" in item["function"]:
-            names.append(item["function"]["name"])
+    for tool in body.get("tools") or []:
+        if isinstance(tool, dict):
+            # Chat wraps function definitions; Responses and Anthropic use name.
+            name = tool.get("name") or (tool.get("function") or {}).get("name") or tool.get("type")
+            if name:
+                names.append(name)
     return names
 
 
-def extract_system_text(req_body):
-    if "system" in req_body:
-        return json.dumps(req_body["system"], ensure_ascii=False, sort_keys=True)
-    if "instructions" in req_body:
-        return json.dumps(req_body["instructions"], ensure_ascii=False, sort_keys=True)
-    msgs = req_body.get("messages") or []
-    sys_msgs = [m for m in msgs if isinstance(m, dict) and m.get("role") in ("system", "developer")]
-    return json.dumps(sys_msgs, ensure_ascii=False, sort_keys=True)
+def system_parts(body):
+    parts = [body[k] for k in ("instructions", "system") if k in body]
+    parts.extend(item for item in request_history(body)
+                 if item.get("role") in ("system", "developer"))
+    return parts
+
+
+def block_text(value):
+    """Read text from a wire string or ordered text blocks, retaining Unicode."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(block.get("text", "") for block in value if isinstance(block, dict))
+    return ""
+
+
+def extract_system_text(body):
+    return "\n".join(block_text(part.get("content") if isinstance(part, dict) else part)
+                     for part in system_parts(body))
+
+
+def has_user_input(content):
+    # Anthropic wraps tool results in a user message, sometimes alongside an
+    # injected reminder. A mixed message may also contain genuine user input.
+    if isinstance(content, str):
+        return bool(re.sub(r"<system-reminder>.*?</system-reminder>", "", content, flags=re.S).strip())
+    for block in content or []:
+        kind = block.get("type")
+        if kind in ("text", "input_text") and has_user_input(block.get("text", "")):
+            return True
+        if kind in ("image", "document", "image_url", "input_image", "input_file", "file", "input_audio"):
+            return True
+    return False
+
+
+def anthropic_block(block):
+    kind = block["type"]
+    details = {"type": kind}
+    if kind in ("thinking", "redacted_thinking"):
+        field = "thinking" if kind == "thinking" else "data"
+        details["chars"] = len(block.get(field) or "")
+        details["signature_chars"] = len(block.get("signature") or "")
+    return details
+
+
+def reasoning_report(body):
+    protocol = request_protocol(body)
+    sequence = []
+    assistants = []  # (wire index, carries reasoning), one per assistant entry
+    last_user = None
+    response_open = False
+    for i, item in enumerate(request_history(body)):
+        role = item.get("role")
+        kind = item.get("type", "message")
+        content = item.get("content")
+        if role == "user" and has_user_input(content):
+            last_user = i
+
+        entry = {"type": kind}
+        if role:
+            entry["role"] = role
+        if protocol == "responses":
+            if kind == "reasoning":
+                for key in ("summary", "content", "encrypted_content"):
+                    if key in item and item[key] is not None:
+                        entry[key + "_chars"] = len(block_text(item[key]))
+                carries_reasoning = any(value for key, value in entry.items() if key.endswith("_chars"))
+                assistants.append((i, carries_reasoning))
+                response_open = True
+            elif kind == "function_call" or role == "assistant":
+                # Sibling calls and the message of the same response share its
+                # preceding reasoning item. A tool output begins a new group.
+                if not response_open:
+                    assistants.append((i, False))
+                response_open = True
+            else:
+                response_open = False
+        elif protocol == "chat":
+            if role == "assistant":
+                chars = len(block_text(item.get("reasoning_content")))
+                entry.update(reasoning_content_chars=chars, tool_calls=len(item.get("tool_calls") or []))
+                assistants.append((i, chars > 0))
+        else:
+            blocks = []
+            carries_reasoning = False
+            if isinstance(content, list):
+                blocks = [anthropic_block(block) for block in content]
+                carries_reasoning = any(b.get("chars") or b.get("signature_chars") for b in blocks)
+            if blocks:
+                entry["blocks"] = blocks
+            if role == "assistant":
+                assistants.append((i, carries_reasoning))
+        sequence.append(entry)
+
+    counts = {key: {"with_reasoning": 0, "without_reasoning": 0}
+              for key in ("before_last_user", "after_last_user")}
+    if last_user is None:
+        counts["no_user"] = {"with_reasoning": 0, "without_reasoning": 0}
+    for index, carries in assistants:
+        side = "no_user"
+        if last_user is not None:
+            side = "before_last_user" if index < last_user else "after_last_user"
+        counts[side]["with_reasoning" if carries else "without_reasoning"] += 1
+    return {"protocol": protocol, "last_user_index": last_user, "counts": counts, "sequence": sequence}
+
+
+def entry_label(entry, protocol=None):
+    kind = entry["type"]
+    role = entry.get("role")
+    label = role if kind == "message" and role else kind
+    if protocol == "responses" and kind == "message":
+        return f"message({label})"
+    if "reasoning_content_chars" in entry:
+        return f"{label}[reasoning_content={entry['reasoning_content_chars']} chars, tool_calls={entry['tool_calls']}]"
+    if "blocks" in entry:
+        return label + "[" + ", ".join(entry_label(b) for b in entry["blocks"]) + "]"
+    if "signature_chars" in entry:
+        return f"{label}[{entry['chars']} chars, signature={entry['signature_chars']}]"
+    if kind == "reasoning":
+        fields = [f"{k[:-6]}={v}" for k, v in entry.items() if k.endswith("_chars")]
+        return "reasoning[" + ", ".join(fields) + "]"
+    return label
+
+
+LAST_MAIN = object()
+
+
+def read_request(records, seq):
+    if seq is LAST_MAIN:
+        candidates = (r for r in reversed(records) if r["meta"].get("purpose") == "main")
+        label = "last main request"
+    else:
+        candidates = (r for r in reversed(records) if r["seq"] == seq)
+        label = f"request #{seq}"
+    record = next(candidates, None)
+    if not record or not record["request_path"]:
+        raise ValueError(f"No recorded body for {label}")
+    body = json.loads(record["request_path"].read_text(encoding="utf-8"))
+    if not isinstance(body, dict):
+        raise ValueError(f"Invalid request body for {label}")
+    return record, body
 
 
 def cmd_requests(args):
@@ -616,50 +790,68 @@ def cmd_requests(args):
     records = load_request_records(rec_dir)
     compactions = sorted(rec_dir.glob("compaction-*.json"))
 
+    if args.reasoning is not None:
+        record, body = read_request(records, args.reasoning)
+        replay = reasoning_report(body)
+        replay.update(seq=record["seq"], attempt=record["meta"].get("attempt"))
+        if args.json:
+            print(json.dumps(replay, ensure_ascii=False))
+        else:
+            print(f"Request #{replay['seq']} | {replay['protocol']} | last user index={replay['last_user_index']}")
+            for side, counts in replay["counts"].items():
+                print(f"{side}: with_reasoning={counts['with_reasoning']} without_reasoning={counts['without_reasoning']}")
+            labels = [entry_label(entry, replay["protocol"]) for entry in replay["sequence"]]
+            for offset in range(0, len(labels), 6):
+                print(f"{offset:4d}  " + " > ".join(labels[offset:offset + 6]))
+        return 0
+
     if args.show_tools is not None:
-        match = next((r for r in records if r["seq"] == args.show_tools), None)
-        if not match or not match["request_path"]:
-            print(f"Error: request #{args.show_tools} not found in {rec_dir}", file=sys.stderr)
-            return 1
-        body = json.loads(match["request_path"].read_text(encoding="utf-8", errors="replace"))
+        match, body = read_request(records, args.show_tools)
         tools = extract_tool_names(body)
-        sys_text = extract_system_text(body)
-        msgs = body.get("messages") or body.get("input") or []
-        print(f"=== Request #{match['seq']} ({match['base']}) ===")
-        print(
-            f"model={body.get('model')} | max_tokens={body.get('max_tokens') or body.get('max_completion_tokens') or body.get('max_output_tokens')} "
-            f"| reasoning={body.get('reasoning') or body.get('reasoning_effort') or body.get('thinking')}"
-        )
-        print(f"system_chars={len(sys_text):,} | messages={len(msgs)} | tools={len(tools)}")
+        info = {
+            "seq": match["seq"], "protocol": request_protocol(body), "model": body.get("model"),
+            "max_tokens": body.get("max_tokens") or body.get("max_completion_tokens") or body.get("max_output_tokens"),
+            "reasoning": body.get("reasoning") or body.get("reasoning_effort") or body.get("thinking"),
+            "system_chars": len(extract_system_text(body)), "messages": len(request_history(body)), "tool_names": tools,
+        }
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False))
+            return 0
+        print(f"=== Request #{match['seq']} ({match['base']}, {info['protocol']}) ===")
+        print(f"model={info['model']} | max_tokens={info['max_tokens']} | reasoning={info['reasoning']}")
+        print(f"system_chars={info['system_chars']:,} | messages={info['messages']} | tools={len(tools)}")
         print("tool_names:", ", ".join(tools))
         return 0
 
     if args.prefix_diff is not None:
         seq_a, seq_b = args.prefix_diff
-        rec_a = next((r for r in records if r["seq"] == seq_a), None)
-        rec_b = next((r for r in records if r["seq"] == seq_b), None)
-        if not rec_a or not rec_b or not rec_a["request_path"] or not rec_b["request_path"]:
-            print(f"Error: requests #{seq_a} and/or #{seq_b} not found", file=sys.stderr)
-            return 1
-        body_a = json.loads(rec_a["request_path"].read_text(encoding="utf-8", errors="replace"))
-        body_b = json.loads(rec_b["request_path"].read_text(encoding="utf-8", errors="replace"))
-        print(f"=== Prefix Diff: #{seq_a} vs #{seq_b} ===")
-        sys_same = extract_system_text(body_a) == extract_system_text(body_b)
+        _, body_a = read_request(records, seq_a)
+        _, body_b = read_request(records, seq_b)
+        protocols = [request_protocol(body) for body in (body_a, body_b)]
+        sys_same = system_parts(body_a) == system_parts(body_b)
         tools_a = extract_tool_names(body_a)
         tools_b = extract_tool_names(body_b)
-        tools_same = json.dumps(body_a.get("tools"), sort_keys=True) == json.dumps(body_b.get("tools"), sort_keys=True)
+        tools_same = body_a.get("tools") == body_b.get("tools")
+        # Compare actual wire items. A scalar Responses input counts as one
+        # item but differs from an explicit user message containing that text.
+        msgs_a, msgs_b = ([body["input"]] if isinstance(body.get("input"), str) else request_history(body)
+                          for body in (body_a, body_b))
+        first_diff = next((i for i, (a, b) in enumerate(zip(msgs_a, msgs_b)) if a != b), None)
+        added = [t for t in tools_b if t not in tools_a]
+        removed = [t for t in tools_a if t not in tools_b]
+        if args.json:
+            print(json.dumps({"sequences": [seq_a, seq_b], "protocols": protocols,
+                              "system_identical": sys_same, "tools_identical": tools_same,
+                              "added_tools": added, "removed_tools": removed,
+                              "lengths": [len(msgs_a), len(msgs_b)], "first_different_item": first_diff,
+                              "shared_items": min(len(msgs_a), len(msgs_b)) if first_diff is None else first_diff}))
+            return 0
+        print(f"=== Prefix Diff: #{seq_a} ({protocols[0]}) vs #{seq_b} ({protocols[1]}) ===")
         print(f"system identical: {sys_same}")
         print(f"tools identical:  {tools_same} (count {len(tools_a)} -> {len(tools_b)})")
         if tools_a != tools_b:
-            print(f"  added tools:   {[t for t in tools_b if t not in tools_a]}")
-            print(f"  removed tools: {[t for t in tools_a if t not in tools_b]}")
-        msgs_a = body_a.get("messages") or body_a.get("input") or []
-        msgs_b = body_b.get("messages") or body_b.get("input") or []
-        first_diff = None
-        for idx in range(min(len(msgs_a), len(msgs_b))):
-            if msgs_a[idx] != msgs_b[idx]:
-                first_diff = idx
-                break
+            print(f"  added tools:   {added}")
+            print(f"  removed tools: {removed}")
         if first_diff is None:
             print(f"shared message prefix identical across all {min(len(msgs_a), len(msgs_b))} messages (len {len(msgs_a)} -> {len(msgs_b)})")
         else:
@@ -727,14 +919,21 @@ def main():
     p_req = sub.add_parser("requests", help="Inspect diagnostics/request-records for a session")
     p_req.add_argument("target", help="Session ID or path to request-records/<session> directory")
     p_req.add_argument("--data-dir", help="Override DEEPSEEK_CODE_DATA_DIR")
-    p_req.add_argument("--show-tools", type=int, metavar="SEQ", help="Show model/system/tools of request #SEQ")
-    p_req.add_argument("--prefix-diff", type=int, nargs=2, metavar=("A", "B"), help="Compare prompt prefix of requests #A and #B")
+    mode = p_req.add_mutually_exclusive_group()
+    mode.add_argument("--reasoning", nargs="?", const=LAST_MAIN, type=int, metavar="SEQ",
+                      help="Show reasoning replay for SEQ (default: last main request)")
+    mode.add_argument("--show-tools", type=int, metavar="SEQ", help="Show model/system/tools of request #SEQ")
+    mode.add_argument("--prefix-diff", type=int, nargs=2, metavar=("A", "B"), help="Compare prompt prefix of requests #A and #B")
     p_req.add_argument("--json", action="store_true", help="Emit JSON summary")
     p_req.set_defaults(func=cmd_requests)
 
     args = parser.parse_args()
-    sys.exit(args.func(args))
+    try:
+        return args.func(args)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

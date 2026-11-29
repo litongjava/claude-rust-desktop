@@ -299,7 +299,13 @@ python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --show-tools 
 
 # 对比相邻两次请求的 system / tools / messages 前缀差异，定位 prompt cache 失效点
 python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --prefix-diff "$MAIN_SEQ" "$NEXT_MAIN_SEQ"
+
+# 默认查看最后一条 purpose=main 的请求；指定序号可检查其他请求，--json 输出结构化结果
+python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --reasoning
+python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --reasoning "$MAIN_SEQ" --json
 ```
+
+`--reasoning` 按请求体识别协议，按原顺序显示角色、内容块及字符数。Chat Completions 的 `reasoning_content` 在 assistant 消息上；Responses 的独立 `reasoning` 项位于本次响应的函数调用前，可携带摘要、原文或密文；Anthropic 在 assistant 消息中使用 `thinking` / `redacted_thinking` 块，可检查签名长度。计数以最后一条实际用户输入为界，工具结果和单独的系统提醒不算新输入。Responses 将同一组连续的函数调用与 assistant 消息合计一次；新的 reasoning 项另起一组。
 
 1. **验证 System Prompt、Reminder 与工具 Schema**：先按 session ID 列请求，再结合 `.meta.json` 的 `purpose`、输入中的本轮用户原文和 `tools` 确认主对话；`0001` 可能只是生成会话标题，最后一条也可能是重试或压缩。按协议读 `.request.json`：Responses 看 `instructions` 和 `input`；Chat Completions 按 `messages[].role` 分开读系统与用户消息；Anthropic 看顶层 `system` 和 `messages`，注意内容可能是块数组。定位 reminder 时记录所属角色、消息位置和块的相对顺序，不写死块总数。
 2. **定位 Prompt Cache 失效**：用 `--prefix-diff A B` 对比相邻两次 `.request.json` 的 `tools`、`system` 与 `messages` 前缀，找出导致前缀变化的字段。前缀相同不等于缓存命中；命中量看 provider 返回的 usage。
