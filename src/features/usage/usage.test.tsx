@@ -45,7 +45,11 @@ describe('session usage', () => {
   });
   it('counts a request once after updates and keeps sessions independent', () => {
     expect(aggregateUsage([{ requestSnapshots: [request({ outputTokens: 1 }), request({ outputTokens: 12 })] }]).output).toBe(12);
-    expect(aggregateUsage([])).toMatchObject({ total: 0, available: false, cacheHit: null });
+    const fork = [{ requestSnapshots: [request({ originSession: 'parent', inputTokens: 100 })] }];
+    expect(aggregateUsage(fork)).toMatchObject({ total: 0, available: true, cacheHit: null });
+    expect(sessionStatistics(fork)).toMatchObject({ steps: 0, llmMs: null, tps: null });
+    expect(aggregateUsage([{ requestSnapshots: [request()] }]).available).toBe(false);
+    expect(aggregateUsage([])).toMatchObject({ total: 0, available: true, cacheHit: null });
   });
   it('uses weighted generation throughput and union of parallel tool times', () => {
     const stats = sessionStatistics([{ role: 'user' }, { role: 'assistant', requestSnapshots: [request({ outputTokens: 100, generationMs: 1000, totalDurationMs: 1500, ttftMs: 500 }), request({ id: 'second', outputTokens: 100, generationMs: 3000, totalDurationMs: 4000, ttftMs: 1000 })], toolCalls: [{ startedAt: 5000, endedAt: 7000 }, { startedAt: 6000, endedAt: 8000 }] }]);

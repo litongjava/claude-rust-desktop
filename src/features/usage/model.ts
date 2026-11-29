@@ -33,20 +33,24 @@ export function requestUsage(request: RequestSnapshot) {
     cacheReported: usage?.cache_read != null };
 }
 
+function ownedRequests(messages: any[], includeRecorded: boolean) {
+  return sessionRequests(messages, includeRecorded).filter(request => !request.originSession);
+}
+
 export function aggregateUsage(messages: any[]) {
-  const requests = sessionRequests(messages, true).filter(request => !request.originSession);
+  const requests = ownedRequests(messages, true);
   const totals = requests.map(requestUsage).reduce((sum, usage) => ({
     uncachedInput: sum.uncachedInput + usage.uncachedInput, cachedInput: sum.cachedInput + usage.cachedInput,
     cacheWrite: sum.cacheWrite + usage.cacheWrite, output: sum.output + usage.output, total: sum.total + usage.total,
     available: sum.available || usage.available, cacheReported: sum.cacheReported || usage.cacheReported,
     measuredRequests: sum.measuredRequests + Number(usage.available),
-  }), { uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, total: 0, available: false, cacheReported: false, measuredRequests: 0 });
+  }), { uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, total: 0, available: requests.length === 0, cacheReported: false, measuredRequests: 0 });
   const input = totals.uncachedInput + totals.cachedInput + totals.cacheWrite;
   return { ...totals, requests, cacheHit: totals.cacheReported && input > 0 ? totals.cachedInput / input * 100 : null };
 }
 
 export function sessionStatistics(messages: any[]) {
-  const requests = sessionRequests(messages);
+  const requests = ownedRequests(messages, false);
   const durations = requests.map(r => number(r.totalDurationMs) ?? (r.endedAt != null ? number(r.endedAt - r.startedAt) : null)).filter((v): v is number => v != null);
   const ttfts = requests.map(r => number(r.ttftMs)).filter((v): v is number => v != null);
   const generated = requests.filter(r => number(r.normalizedUsage?.output) != null && (number(r.generationMs) ?? 0) > 0);
