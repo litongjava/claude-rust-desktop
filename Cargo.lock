@@ -1674,6 +1674,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "deepseek-code-computer-use"
+version = "3.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "enigo",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "deepseek-code-core"
 version = "3.1.0"
 dependencies = [
@@ -1685,10 +1701,12 @@ dependencies = [
  "bytes",
  "chrono",
  "cron",
+ "deepseek-code-computer-use",
+ "deepseek-code-foundation",
+ "deepseek-code-toolscript",
  "diffy",
  "dirs 5.0.1",
  "dunce",
- "enigo",
  "flate2",
  "futures",
  "glob",
@@ -1708,7 +1726,6 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "ring",
- "rquickjs",
  "rusqlite",
  "rustix 1.1.4",
  "scraper",
@@ -1802,6 +1819,39 @@ dependencies = [
  "uuid",
  "walkdir",
  "windows 0.58.0",
+]
+
+[[package]]
+name = "deepseek-code-foundation"
+version = "3.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "diffy",
+ "dirs 5.0.1",
+ "glob",
+ "jsonschema",
+ "regex",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "walkdir",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "deepseek-code-toolscript"
+version = "3.1.0"
+dependencies = [
+ "async-trait",
+ "rquickjs",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]

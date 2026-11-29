@@ -10,7 +10,7 @@ mod file_lock;
 pub use file_lock::{lock_file, try_lock_file, unlock_file};
 
 #[cfg(windows)]
-pub(crate) fn windows_file_id(file: &fs::File) -> Result<(u64, u64)> {
+pub fn windows_file_id(file: &fs::File) -> Result<(u64, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::HANDLE,
@@ -25,12 +25,12 @@ pub(crate) fn windows_file_id(file: &fs::File) -> Result<(u64, u64)> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DirectoryId {
+pub struct DirectoryId {
     object: (u64, u64),
     created: std::time::SystemTime,
 }
 
-pub(crate) fn directory_id(path: &Path) -> Result<DirectoryId> {
+pub fn directory_id(path: &Path) -> Result<DirectoryId> {
     #[cfg(unix)]
     let (metadata, object) = {
         use std::os::unix::fs::MetadataExt;

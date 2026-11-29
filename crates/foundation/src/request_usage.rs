@@ -139,7 +139,7 @@ impl RequestTokens {
     }
 
     /// Catalog adapters transport a measurement beside the complete native report.
-    pub(crate) fn from_report<'a>(api: &str, report: &'a Value) -> (&'a Value, Self) {
+    pub fn from_report<'a>(api: &str, report: &'a Value) -> (&'a Value, Self) {
         if let (Some(raw), Some(tokens)) =
             (report.get("providerUsage"), report.get("normalizedUsage"))
         {
@@ -200,7 +200,7 @@ impl RequestTokens {
     }
 
     /// Build the result once, after all physical requests in the turn have been summed.
-    pub(crate) fn sdk_usage(self, format: SdkUsageFormat, mut provider: Value) -> Value {
+    pub fn sdk_usage(self, format: SdkUsageFormat, mut provider: Value) -> Value {
         if self == Self::default() {
             return provider;
         }
@@ -269,7 +269,7 @@ impl RequestTokens {
 
     /// Catalog streaming adapters expose Chat compatibility counters and retain
     /// the native object for the trace and for durable per-request storage.
-    pub(crate) fn chat_event(api: &str, raw: &Value) -> Value {
+    pub fn chat_event(api: &str, raw: &Value) -> Value {
         if !raw.is_object() {
             return Value::Null;
         }
@@ -294,7 +294,7 @@ pub enum SdkUsageFormat {
 }
 
 impl SdkUsageFormat {
-    pub(crate) fn matches(self, protocol: &str) -> bool {
+    pub fn matches(self, protocol: &str) -> bool {
         matches!(
             (self, protocol),
             (Self::Chat, "openai" | "openai-completions")
@@ -308,7 +308,7 @@ impl SdkUsageFormat {
 }
 
 // Merge accumulated physical requests, distinct from patching one cumulative stream report.
-pub(crate) fn add_provider_report(sum: &mut Value, report: Value) {
+pub fn add_provider_report(sum: &mut Value, report: Value) {
     match report {
         Value::Object(fields) => {
             if !sum.is_object() {
@@ -380,7 +380,7 @@ fn clamp(n: i128) -> u64 {
 }
 
 impl UsageTotals {
-    pub(crate) fn requests(&self) -> i64 {
+    pub fn requests(&self) -> i64 {
         self.requests
     }
 
@@ -388,7 +388,7 @@ impl UsageTotals {
         self.apply(record, 1);
     }
 
-    pub(crate) fn apply(&mut self, tokens: RequestTokens, direction: i64) {
+    pub fn apply(&mut self, tokens: RequestTokens, direction: i64) {
         self.requests += direction;
         if tokens != RequestTokens::default() {
             self.measured += direction;
@@ -482,7 +482,7 @@ impl UsageTotals {
             .reduce(std::ops::Add::add)
     }
 
-    pub(crate) fn projection(&self) -> [i128; 3] {
+    pub fn projection(&self) -> [i128; 3] {
         [self.input(), self.components[3], self.total()].map(Option::unwrap_or_default)
     }
 }
@@ -497,7 +497,7 @@ impl FromIterator<RequestTokens> for UsageTotals {
     }
 }
 
-pub(crate) fn deserialize_provider_usage<'de, D: serde::Deserializer<'de>>(
+pub fn deserialize_provider_usage<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Value>, D::Error> {
     Ok(Option::<serde_json::Map<String, Value>>::deserialize(d)?.map(Value::Object))
@@ -505,7 +505,7 @@ pub(crate) fn deserialize_provider_usage<'de, D: serde::Deserializer<'de>>(
 
 /// A catalog adapter already accumulated the raw fields and derived their measurement.
 /// Replace that whole measurement so a corrected report can invalidate a derived field.
-pub(crate) fn merge_transport_report(current: &mut Value, update: &Value) {
+pub fn merge_transport_report(current: &mut Value, update: &Value) {
     if update.get("providerApi").is_some() && update.get("normalizedUsage").is_some() {
         *current = update.clone();
     } else {
@@ -514,7 +514,7 @@ pub(crate) fn merge_transport_report(current: &mut Value, update: &Value) {
 }
 
 /// Merge cumulative reports without erasing a previously reported counter.
-pub(crate) fn merge_report(current: &mut Value, reported: &Value) {
+pub fn merge_report(current: &mut Value, reported: &Value) {
     if let Some(fields) = reported.as_object() {
         if !current.is_object() {
             *current = json!({});

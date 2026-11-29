@@ -1,0 +1,15 @@
+[package]
+name = "deepseek-code-toolscript"
+version.workspace = true
+edition.workspace = true
+description = "Bounded embedded JavaScript orchestration for DeepSeek Code ToolScript"
+
+[dependencies]
+async-trait = "0.1"
+serde_json = "1"
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# The crate ships no Android bindings, so the engine stays cfg-gated there.
+rquickjs = { version = "0.14.0", features = ["futures"] }

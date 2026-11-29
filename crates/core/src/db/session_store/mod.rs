@@ -49,11 +49,15 @@ pub use mcp_control::McpControl;
 mod global_format;
 mod history;
 
+#[cfg(feature = "desktop")]
 mod im;
+#[cfg(feature = "desktop")]
 pub use im::FeishuChatMapping;
+#[cfg(feature = "desktop")]
 mod im_catalog;
 mod learning;
 pub use learning::LearningRecords;
+#[cfg(feature = "desktop")]
 pub use im_catalog::ImCatalog;
 mod im_permissions;
 pub use im_permissions::{ImPermissionChange, ImPermissions};

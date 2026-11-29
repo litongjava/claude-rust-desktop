@@ -337,6 +337,7 @@ impl Stores {
         Ok((lease, sealed))
     }
 
+    #[cfg(feature = "desktop")]
     pub fn feishu_conversation(&self,chat:&str,title:Option<String>)->Result<super::im::FeishuChatMapping> {
         if let Some(row)=self.feishu_mapping(chat)? {return Ok(row);}
         let id=uuid::Uuid::new_v4().to_string();
