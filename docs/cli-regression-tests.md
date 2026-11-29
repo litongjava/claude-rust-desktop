@@ -1954,3 +1954,24 @@ cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::steering
 ```bash
 cargo test --locked -p deepseek-code-cli --bin dcl -- repl:: prompt_history set_history_replaces_prior_session_prompts_on_switch
 ```
+
+### I49. 后台任务完成唤醒与前台 `sleep` 轮询守卫
+
+改动范围：`crates/core/src/tools/managed_work.rs`、`crates/core/src/tools/sleep_guard.rs`、`crates/core/src/tools/mod.rs`、`crates/core/src/tools/background_shell.rs`、`crates/core/src/tools/shell_tool_description.rs`、`crates/core/src/tools/shell_notifications.rs`、`crates/core/src/services/background_sessions.rs`、`crates/cli/src/background_commands.rs`、`crates/cli/src/main.rs`、`crates/cli/src/sdk.rs`、`crates/cli/tests/background_wakeup.rs`。
+
+1. `-p`/`--print` 与 SDK `stream-json` 在任何托管后台工作（managed shell、Monitor、后台 Agent）结束前不退出：每轮正常结束后以约 150 ms 的零模型请求轮询收集完成通知，收到通知后继续下一轮；SDK 在首轮 `result` 后上游关闭 stdin（`steer_run.py` 行为）时仍保持流打开，直到通知轮完成且没有托管工作。非托管的 `Bash(detach: true)` 服务不阻塞退出。
+2. `<task-notification>` 只带 task ID、`<output-file>`、状态与摘要，不包含 `stdout.log` / `stderr.log` 正文；模型被唤醒后用 `Read`、`Grep` 或管道按需读取输出文件。TaskGet 读到终态托管 shell 时同时声明该完成通知，因此已经读到最终快照的任务不会再触发一次唤醒。
+3. 当前会话有运行中的托管工作时，前台 `Bash` 的前导 `sleep <dur>`、`Start-Sleep`、`timeout /t`、`ping -n/-c ... 127.0.0.1` 或前导轮询循环返回 `blocked` 引导错误且不执行命令；`run_in_background: true`、`detach: true`、作为参数/引号文本出现的 `sleep`、以及无托管工作时的 `sleep` 均放行。错误列出正在运行的任务 ID 与 subject。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib tools::sleep_guard
+cargo test --locked -p deepseek-code-core --lib tools::managed_work
+cargo test --locked -p deepseek-code-core --lib tools::foreground_wait_guard
+cargo test --locked -p deepseek-code-core --lib tools::shell_notifications
+cargo test --locked -p deepseek-code-cli --test background_wakeup
+cargo test --locked -p deepseek-code-cli --test sdk
+```
+
+`background_wakeup` 的打印用例验证两轮 `result`、4 次模型请求及通知中不含日志正文；SDK 用例在首个 `result` 后关闭 stdin 并等待第二个 `result`；detach 用例用一个只有测试稍后写入 `release` 才退出的服务证明非托管服务不拖延进程退出。
