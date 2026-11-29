@@ -76,7 +76,7 @@ async fn known_window_survives_missing_request_and_opaque_live_input() {
         &session,
         json!({"id":"older", "source":"native_engine","providerId":"fixture",
         "model":"gpt-6-astra", "startedAt":1, "status":"completed",
-        "inputTokens":72000, "outputTokens":100,
+        "normalizedUsage":{"input_uncached":72000,"output":100},
         "usage":{"input_tokens":72000,"output_tokens":100}}),
     );
     let usage = ContextUsage::from_body(
@@ -89,7 +89,7 @@ async fn known_window_survives_missing_request_and_opaque_live_input() {
     );
     assert!(usage.estimated_input_tokens.is_none());
     let snapshot = json!({"id":"current","source":"native_engine","providerId":"fixture","model":"gpt-6-astra",
-        "startedAt":2,"status":"running","inputTokens":null,"outputTokens":null,
+        "startedAt":2,"status":"running","normalizedUsage":{"input_uncached":null,"output":null},
         "contextUsage":usage});
     crate::session_commands::save_live_requests(&session, &[snapshot.clone()]).unwrap();
     let live = consistent_report(&session).await;
@@ -129,7 +129,7 @@ async fn reported_and_estimated_usage_agree_before_and_after_persistence() {
         usage.estimated_input_tokens = Some(64000);
         let snapshot = json!({"id":format!("r-{index}"), "model":"gpt-6-astra",
             "source":"native_engine","providerId":"fixture", "startedAt":index+1, "status":"completed",
-            "inputTokens":reported, "outputTokens":10,
+            "normalizedUsage":{"input_uncached":reported,"output":10},
             "usage":{"input_tokens":reported,"output_tokens":10},"contextUsage":usage});
         crate::session_commands::save_live_requests(&session, &[snapshot.clone()]).unwrap();
         let live = consistent_report(&session).await;
@@ -150,7 +150,8 @@ async fn unconfigured_unknown_model_does_not_invent_a_window_or_percentage() {
     save_snapshot(
         &session,
         json!({"id":"r","source":"native_engine","providerId":"fixture",
-        "model":"custom-unknown-model","status":"completed","usage":{"input_tokens":1000}}),
+        "model":"custom-unknown-model","status":"completed",
+        "normalizedUsage":{"input_uncached":1000},"usage":{"input_tokens":1000}}),
     );
     let report = consistent_report(&session).await;
     assert_eq!(
@@ -168,9 +169,9 @@ async fn unconfigured_unknown_model_does_not_invent_a_window_or_percentage() {
 async fn auxiliary_search_cannot_replace_live_parent_context() {
     let (_root, session) = fixture("gpt-6-astra", None).await;
     let parent = json!({"id":"parent", "source":"native_engine","providerId":"fixture", "model":"gpt-6-astra",
-        "startedAt":1, "inputTokens":72000, "outputTokens":100});
+        "startedAt":1, "normalizedUsage":{"input_uncached":72000,"output":100}});
     let search = json!({"id":"search", "source":"web_search", "model":"gpt-6-astra",
-        "startedAt":2, "inputTokens":10, "outputTokens":5});
+        "startedAt":2, "normalizedUsage":{"input_uncached":10,"output":5}});
     crate::session_commands::save_live_requests(&session, &[parent.clone(), search]).unwrap();
     let report = consistent_report(&session).await;
     assert_eq!(
@@ -206,7 +207,7 @@ async fn a_committed_compaction_replaces_pre_compaction_usage_and_counts_once() 
             message_repo::save_request_snapshots(
                 conn,
                 &answer,
-                &json!([{"id":"before","source":"native_engine","providerId":"fixture","model":"gpt-6-astra","startedAt":1000,"status":"completed","inputTokens":90000,"usage":{"input_tokens":90000},"contextUsage":usage}]),
+                &json!([{"id":"before","source":"native_engine","providerId":"fixture","model":"gpt-6-astra","startedAt":1000,"status":"completed","normalizedUsage":{"input_uncached":90000},"usage":{"input_tokens":90000},"contextUsage":usage}]),
             )
         })
         .unwrap()
@@ -275,7 +276,7 @@ async fn a_committed_compaction_replaces_pre_compaction_usage_and_counts_once() 
     // A request that recorded this boundary restores measured usage.
     save_snapshot(
         &session,
-        json!({"id":"after","source":"native_engine","providerId":"fixture","contextBoundary":boundary_id,"model":"gpt-6-astra","startedAt":boundary.created_at_ms.unwrap_or(0) + 1000,"status":"completed","inputTokens":48000,"outputTokens":10,
+        json!({"id":"after","source":"native_engine","providerId":"fixture","contextBoundary":boundary_id,"model":"gpt-6-astra","startedAt":boundary.created_at_ms.unwrap_or(0) + 1000,"status":"completed","normalizedUsage":{"input_uncached":48000,"output":10},
             "usage":{"input_tokens":48000,"output_tokens":10}}),
     );
     let report = consistent_report(&session).await;
@@ -287,7 +288,7 @@ async fn a_committed_compaction_replaces_pre_compaction_usage_and_counts_once() 
     // when it started in the boundary's own millisecond.
     save_snapshot(
         &session,
-        json!({"id":"late-old","source":"native_engine","providerId":"fixture","model":"gpt-6-astra","startedAt":boundary.created_at_ms.unwrap_or(0),"status":"completed","inputTokens":120000,"outputTokens":10,
+        json!({"id":"late-old","source":"native_engine","providerId":"fixture","model":"gpt-6-astra","startedAt":boundary.created_at_ms.unwrap_or(0),"status":"completed","normalizedUsage":{"input_uncached":120000,"output":10},
             "usage":{"input_tokens":120000,"output_tokens":10}}),
     );
     let report = consistent_report(&session).await;

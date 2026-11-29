@@ -318,11 +318,6 @@ impl DbManager {
         self.with_conn(|conn| -> Result<()> {
             write_tx(conn, "schema init", deadline, |tx| {
                 tx.execute_batch(schema::SCHEMA_SQL)?;
-                if !tx.prepare("SELECT 1 FROM pragma_table_info('model_requests') WHERE name='normalized_usage'")?.exists([])? {
-                    tx.execute_batch("ALTER TABLE model_requests ADD COLUMN normalized_usage TEXT;
-                        ALTER TABLE model_requests ADD COLUMN origin_session TEXT;")?;
-                    tx.execute_batch(request_repo::RECOVER_REQUEST_OWNERS)?;
-                }
                 context_search_index::migrate(tx)?;
                 crate::services::migrate(tx)?;
                 crate::services::input_queue::migrate(tx)?;

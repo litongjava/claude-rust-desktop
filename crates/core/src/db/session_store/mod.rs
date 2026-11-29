@@ -735,11 +735,6 @@ fn verify_manifest(c: &Connection, store: &str, id: &str, incarnation: &str) -> 
 pub struct SessionRead<'a>(&'a Connection);
 impl SessionRead<'_> {
     pub fn initial_message(&self) -> Result<Option<FirstMessage>> {
-        self.initial_message_with_origin(true)
-    }
-
-    // Pre-v3 shards have no message_metadata until the upgrade installs it.
-    fn initial_message_with_origin(&self, has_metadata: bool) -> Result<Option<FirstMessage>> {
         let pair = self
             .0
             .query_row(
@@ -760,12 +755,7 @@ impl SessionRead<'_> {
             .optional()?;
         pair.map(|(id, text, json)| {
             Ok(FirstMessage {
-                origin: if has_metadata {
-                    message_origin(self.0, &id)?
-                } else {
-                    None
-                }
-                .unwrap_or_else(|| "legacy".into()),
+                origin: message_origin(self.0, &id)?.unwrap_or_else(|| "legacy".into()),
                 text,
                 typed: json.map(|value| serde_json::from_str(&value)).transpose()?,
             })

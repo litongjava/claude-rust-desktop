@@ -39,7 +39,7 @@ pub(super) fn remove_anonymous_snapshot(
 ) -> Result<()> {
     apply_request(conn, message_id, request,
         "DELETE FROM model_requests WHERE rowid=(
-            SELECT rowid FROM model_requests WHERE (normalized_usage IS NULL OR normalized_usage=:normalized) AND origin_session IS :origin AND id IS NULL AND message_id=:message AND
+            SELECT rowid FROM model_requests WHERE normalized_usage=:normalized AND origin_session IS :origin AND id IS NULL AND message_id=:message AND
             (id, request_number, provider_id, model, response_model, api_format, status,
              started_at_ms, first_token_at_ms, ended_at_ms, total_duration_ms, ttft_ms, generation_ms,
              throughput_tokens_per_second, input_tokens, output_tokens, reasoning_tokens, content_tokens,
@@ -77,38 +77,17 @@ fn apply_request(conn: &Connection, message_id: &str, request: &Value, sql: &str
     Ok(())
 }
 
-/// Shared SELECT layout for durable request readers and projection deltas.
-pub(crate) const USAGE_COLUMNS: &str = "input_tokens, output_tokens, total_tokens, normalized_usage, api_format, CASE WHEN normalized_usage IS NULL THEN usage_json END, cache_read_tokens, cache_write_tokens";
-
+/// Read only the measurement recorded at the request boundary.
 pub(crate) fn tokens(
     row: &rusqlite::Row<'_>,
-    index: usize,
+    column: usize,
 ) -> rusqlite::Result<crate::request_usage::RequestTokens> {
-    if let Some(normalized) = row.get::<_, Option<String>>(index + 3)? {
-        return serde_json::from_str(&normalized).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(
-                index + 3,
-                rusqlite::types::Type::Text,
-                Box::new(e),
-            )
-        });
-    }
-    let integer = |offset| row.get::<_, Option<i64>>(index + offset);
-    let raw = row
-        .get::<_, Option<String>>(index + 5)?
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
-    Ok(crate::request_usage::RequestTokens::from_snapshot(
-        &serde_json::json!({
-            "inputTokens":integer(0)?, "outputTokens":integer(1)?, "totalTokens":integer(2)?,
-            "apiFormat":row.get::<_,Option<String>>(index+4)?, "usage":raw,
-            "cacheReadTokens":integer(6)?, "cacheWriteTokens":integer(7)?
-        }),
-    ))
+    let json: String = row.get(column)?;
+    serde_json::from_str(&json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
 }
-
-/// Old forks remapped request IDs but retained the native engine session identity.
-pub(super) const RECOVER_REQUEST_OWNERS: &str = "UPDATE model_requests AS r SET origin_session = json_extract(j.value,'$.sessionId')
-FROM message_trajectory t, json_each(CASE WHEN json_valid(t.requests_json) THEN t.requests_json END) j
-WHERE j.type='object' AND r.origin_session IS NULL AND r.message_id=t.message_id
-AND r.id=json_extract(j.value,'$.id') AND json_type(j.value,'$.sessionId')='text'
-AND json_extract(j.value,'$.sessionId') <> r.conversation_id;";

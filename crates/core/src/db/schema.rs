@@ -144,7 +144,7 @@ CREATE TABLE IF NOT EXISTS model_requests (
     error TEXT,
     response_blocks_json TEXT NOT NULL DEFAULT '[]',
     usage_json TEXT,
-    normalized_usage TEXT,
+    normalized_usage TEXT NOT NULL DEFAULT '{}',
     origin_session TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_model_requests_conversation ON model_requests(conversation_id, request_number);

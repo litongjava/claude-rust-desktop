@@ -122,9 +122,9 @@ fn usage_rows(session: &Session, paths: &RuntimePaths) -> Result<Vec<String>> {
         format!(
             "Usage:                 {} uncached input, {} output, {} cache read, {} cache write",
             count("input_uncached"),
-            count("output_tokens"),
-            count("cache_read_tokens"),
-            count("cache_write_tokens")
+            count("output"),
+            count("cache_read"),
+            count("cache_write")
         ),
     ])
 }

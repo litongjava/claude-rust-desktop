@@ -206,9 +206,9 @@ fn usage_reports_exact_prices_and_retains_healthy_sessions_when_one_is_missing()
     a.write(|w| {
         let message=w.append("assistant","answer")?;
         w.snapshots(&message,&json!([
-            {"id":"r1","startedAt":1000,"endedAt":2000,"inputTokens":20,"model":"one","usage":{"cost_usd":0.25}},
-            {"id":"r2","startedAt":3000,"endedAt":5000,"cacheReadTokens":7,"model":"one"},
-            {"id":"r3","startedAt":86_401_000,"model":"two","outputTokens":19}
+            {"id":"r1","startedAt":1000,"endedAt":2000,"normalizedUsage":{"input_uncached":20},"model":"one","usage":{"cost_usd":0.25}},
+            {"id":"r2","startedAt":3000,"endedAt":5000,"normalizedUsage":{"cache_read":7},"model":"one"},
+            {"id":"r3","startedAt":86_401_000,"model":"two","normalizedUsage":{"output":19}}
         ]))
     })?;
     let b = uuid::Uuid::new_v4().to_string();

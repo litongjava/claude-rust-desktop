@@ -124,7 +124,7 @@ impl ExecutorHistory {
                 params![message,id,chrono::Utc::now().to_rfc3339()])?;
             ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'")?.exists([message,id])?,"Child request message identity changed");
             request_repo::save_request(c,message,snapshot)?;
-            let mut q=c.prepare_cached(&format!("SELECT {} FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL", request_repo::USAGE_COLUMNS))?;
+            let mut q=c.prepare_cached("SELECT normalized_usage FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
             let mut total=0u64;
             let mut rows = q.query([id])?;
             while let Some(row) = rows.next()? {total=total.saturating_add(request_repo::tokens(row,0)?.output.unwrap_or(0));}

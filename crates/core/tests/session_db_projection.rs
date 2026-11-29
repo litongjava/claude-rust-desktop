@@ -95,7 +95,7 @@ fn projection_replaces_usage_and_recomputes_after_fork_rewind_and_restart() -> R
             let m = w.segment(&turn)?;
             w.snapshots(
                 &m,
-                &json!([{"id":"old","totalTokens":100},{"id":"kept","inputTokens":10}]),
+                &json!([{"id":"old","normalizedUsage":{"output":100}},{"id":"kept","normalizedUsage":{"input_uncached":10}}]),
             )?;
             w.set_request_metadata("kept", &json!({"traced":true}))?;
             w.set_message_metadata(&m, &json!({"type":"trace"}))?;
@@ -107,7 +107,7 @@ fn projection_replaces_usage_and_recomputes_after_fork_rewind_and_restart() -> R
         a.write(|w| {
             w.snapshots(
                 &assistant,
-                &json!([{"id":"kept","inputTokens":4,"outputTokens":3}]),
+                &json!([{"id":"kept","normalizedUsage":{"input_uncached":4,"output":3}}]),
             )
         })?;
         let p = s.global().summary(A)?.unwrap();
@@ -358,80 +358,42 @@ fn remove_v4_features(c: &Connection) -> Result<()> {
         }
     }
     c.execute_batch("DROP TABLE projection_state; DROP TABLE request_metric_deltas")?;
-    c.execute_batch(
-        "ALTER TABLE model_requests DROP COLUMN normalized_usage;
-        ALTER TABLE model_requests DROP COLUMN origin_session;",
-    )?;
     Ok(())
 }
 
 #[test]
-fn upgrading_a_populated_p2_root_backfills_chunks_and_usage() -> Result<()> {
+fn incompatible_usage_schema_is_rejected_without_changing_history() -> Result<()> {
     let root = tempdir()?;
-    let text = format!("{}archived needle", "x".repeat(70_000));
-    let seal = {
-        let s = Stores::open(root.path())?;
-        let a = s.create(A, Default::default())?;
-        a.write(|w| {
-            let m = w.append("assistant", &text)?;
-            w.snapshots(&m, &json!([{"id":"old","totalTokens":19}]))
-        })?;
-        a.incarnation().to_owned()
-    };
-    let path = root.path().join("data/sessions").join(A).join("session.db");
     {
-        let c = Connection::open(&path)?;
-        c.execute_batch("BEGIN IMMEDIATE")?;
-        for owner in ["messages", "tool_calls"] {
-            for operation in ["insert", "update", "delete"] {
-                c.execute_batch(&format!("DROP TRIGGER context_search_{owner}_{operation}"))?;
-            }
-        }
-        remove_v4_features(&c)?;
-        for table in [
-            "context_search_chunks",
-            "context_search_sources",
-            "message_metadata",
-            "request_metadata",
-            "approved_plan_boundaries",
-            "file_read_stamps",
-            "peripheral_settings",
-            "compaction_checkpoint",
-            "compaction_request",
-        ] {
-            c.execute_batch(&format!("DROP TABLE {table}"))?;
-        }
-        c.execute_batch("PRAGMA user_version=2; COMMIT")?;
-        let g = Connection::open(root.path().join("global.db"))?;
-        g.execute_batch(
-            "BEGIN IMMEDIATE; DROP TABLE global_settings;
-            DROP INDEX inbox_notices;
-            ALTER TABLE session_inbox DROP COLUMN notified;
-            ALTER TABLE session_inbox DROP COLUMN recipient_source;
-            ALTER TABLE conversations DROP COLUMN request_count;
-            ALTER TABLE conversations DROP COLUMN input_tokens;
-            ALTER TABLE conversations DROP COLUMN output_tokens;
-            ALTER TABLE conversations DROP COLUMN total_tokens;
-            PRAGMA user_version=3; COMMIT",
-        )?;
+        let stores = Stores::open(root.path())?;
+        stores
+            .create(A, Default::default())?
+            .write(|w| w.append("assistant", "saved reply"))?;
     }
-    let s = Stores::open(root.path())?;
-    let p = s.global().summary(A)?.unwrap();
-    assert_eq!((p.count, p.request_count, p.total_tokens), (1, 1, 19));
-    let a = s.open_session(A)?;
-    assert_eq!(a.incarnation(), seal);
-    let result: Value =
-        serde_json::from_str(&a.context_search(json!({"query":"archived needle"}))?)?;
-    assert_eq!(result["matches"].as_array().unwrap().len(), 1);
-    // The reader selects its bounded query plan with INDEXED BY. Losing a
-    // required index makes this shard unreadable even if the tables survive.
-    Connection::open(&path)?.execute_batch("DROP INDEX context_search_boundary_order")?;
-    assert!(s
+    let path = root.path().join("data/sessions").join(A).join("session.db");
+    let c = Connection::open(&path)?;
+    c.execute_batch(
+        "ALTER TABLE model_requests RENAME COLUMN normalized_usage TO previous_usage;
+        PRAGMA user_version=15",
+    )?;
+    drop(c);
+
+    let stores = Stores::open(root.path())?;
+    let error = stores
         .open_session(A)
         .err()
-        .unwrap()
-        .to_string()
-        .contains("search index"));
+        .expect("unsupported accounting format");
+    assert!(format!("{error:#}").contains("model_requests.normalized_usage"));
+    let c = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    assert_eq!(
+        c.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?,
+        15
+    );
+    assert_eq!(
+        c.query_row("SELECT content FROM messages", [], |r| r
+            .get::<_, String>(0))?,
+        "saved reply"
+    );
     Ok(())
 }
 
@@ -487,13 +449,18 @@ fn clamped_summary_preserves_committed_history_and_reverses_on_replacement() -> 
         let m = w.append("assistant", "saved")?;
         w.snapshots(
             &m,
-            &json!([{"id":"one","inputTokens":i64::MAX},{"id":"two","inputTokens":1}]),
+            &json!([{"id":"one","normalizedUsage":{"input_uncached":i64::MAX}},{"id":"two","normalizedUsage":{"input_uncached":1}}]),
         )?;
         Ok(m)
     })?;
     assert_eq!(a.read(|r| r.messages())?[0].content, "saved");
     assert_eq!(s.global().summary(A)?.unwrap().input_tokens, i64::MAX);
-    a.write(|w| w.snapshots(&m, &json!([{"id":"two","inputTokens":1}])))?;
+    a.write(|w| {
+        w.snapshots(
+            &m,
+            &json!([{"id":"two","normalizedUsage":{"input_uncached":1}}]),
+        )
+    })?;
     let p = s.global().summary(A)?.unwrap();
     assert_eq!((p.count, p.input_tokens), (1, 1));
     Ok(())
@@ -506,9 +473,9 @@ fn replacing_anonymous_snapshot_metrics_preserves_independent_requests() -> Resu
     let a = stores.create(A, Default::default())?;
     let message = a.write(|w| {
         let m = w.append("assistant", "result")?;
-        w.normalized_request(&m, &json!({"inputTokens": 11}))?;
-        w.snapshots(&m, &json!([{"inputTokens": 3}, {"inputTokens": 3}]))?;
-        w.normalized_request(&m, &json!({"inputTokens": 7}))?;
+        w.normalized_request(&m, &json!({"normalizedUsage":{"input_uncached":11}}))?;
+        w.snapshots(&m, &json!([{"normalizedUsage":{"input_uncached":3}}, {"normalizedUsage":{"input_uncached":3}}]))?;
+        w.normalized_request(&m, &json!({"normalizedUsage":{"input_uncached":7}}))?;
         Ok(m)
     })?;
     let fork = a.branch("anonymous-fork", Branch::Full)?;
@@ -519,7 +486,7 @@ fn replacing_anonymous_snapshot_metrics_preserves_independent_requests() -> Resu
             (before.request_count, before.input_tokens),
             if session.id() == A { (4, 24) } else { (0, 0) }
         );
-        session.write(|w| w.snapshots(m, &json!([{"inputTokens": 2}])))?;
+        session.write(|w| w.snapshots(m, &json!([{"normalizedUsage":{"input_uncached":2}}])))?;
         let after = stores.global().summary(session.id())?.unwrap();
         assert_eq!(
             (after.request_count, after.input_tokens),
@@ -641,7 +608,7 @@ fn fix_overflowing_usage_publishes_and_forks() -> Result<()> {
     let a = s.create(A, Default::default())?;
     let m = a.write(|w| {
         let m = w.append("assistant","response")?;
-        w.snapshots(&m,&json!([{"id":"big","inputTokens":i64::MAX,"outputTokens":10},{"id":"small","inputTokens":7}]))?;
+        w.snapshots(&m,&json!([{"id":"big","normalizedUsage":{"input_uncached":i64::MAX,"output":10}},{"id":"small","normalizedUsage":{"input_uncached":7}}]))?;
         Ok(m)
     })?;
     let fork = a.branch("large-usage", Branch::Full)?;
@@ -661,7 +628,12 @@ fn fix_overflowing_usage_publishes_and_forks() -> Result<()> {
             }
         );
     }
-    a.write(|w| w.snapshots(&m, &json!([{"id":"small","inputTokens":7}])))?;
+    a.write(|w| {
+        w.snapshots(
+            &m,
+            &json!([{"id":"small","normalizedUsage":{"input_uncached":7}}]),
+        )
+    })?;
     assert_eq!(s.global().summary(A)?.unwrap().total_tokens, 7);
     Ok(())
 }
@@ -848,7 +820,7 @@ fn typed_session_settings_resume_in_their_own_shard() -> Result<()> {
     let rules = std::collections::HashMap::from([("Read".to_owned(), PermissionAction::Allow)]);
     let config = vec![None, Some("local settings".to_owned()), None];
     let requests: Vec<LiveRequest> = serde_json::from_value(
-        json!([{"id":"r","startedAt":1234,"inputTokens":45,"prompt":"discard"}]),
+        json!([{"id":"r","startedAt":1234,"normalizedUsage":{"input_uncached":45},"prompt":"discard"}]),
     )?;
     let display = Display {
         diff_staged: true,

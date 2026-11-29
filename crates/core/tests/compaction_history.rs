@@ -565,8 +565,8 @@ async fn bedrock_compaction_persists_inclusive_input_and_disjoint_cache_counts()
         .usage_totals(&[])
         .unwrap();
     assert_eq!((input, output), (100, 3));
-    assert_eq!(usage["cache_read_tokens"], 75);
-    assert_eq!(usage["cache_write_tokens"], 5);
+    assert_eq!(usage["cache_read"], 75);
+    assert_eq!(usage["cache_write"], 5);
     assert_eq!(
         f.store.db.usage(|| false).unwrap().days[0].tokens,
         [20, 3, 75, 5]
@@ -594,70 +594,40 @@ async fn compaction_records_chat_cache_writes_in_their_own_bucket() {
         .usage_totals(&[])
         .unwrap();
     assert_eq!(input, 0);
-    assert!(details["cache_write_tokens"].is_null());
+    assert_eq!(details["cache_write"], 0);
     f.finish().await;
 }
 
-#[tokio::test]
-async fn historical_bedrock_daily_buckets_survive_a_compaction_fork() -> anyhow::Result<()> {
-    let f = Fixture::new(128_000).await;
-    let shard = f.store.db.open_session(&f.id)?;
-    shard.write(|w| {
-        let message = w.append("assistant", "Historical request")?;
-        w.normalized_request(&message, &json!({"id":"old-bedrock","model":"model","apiFormat":"bedrock-converse-stream","startedAt":1,"inputTokens":20,"outputTokens":3,"cacheReadTokens":75,"cacheWriteTokens":5,"totalTokens":103,"usage":{"prompt_tokens":20,"completion_tokens":3,"total_tokens":103,"prompt_tokens_details":{"cached_tokens":75},"cache_creation_input_tokens":5}}))?;
-        w.set_request_metadata("old-bedrock", &json!({"kind":"compaction"}))
-    })?;
-    let path = f
-        .paths
-        .data_dir
-        .join("data/sessions")
-        .join(&f.id)
-        .join("session.db");
-    let db = rusqlite::Connection::open(path)?;
-    db.execute(
-        "UPDATE model_requests SET normalized_usage=NULL WHERE id='old-bedrock'",
-        [],
-    )?;
-    let before: String = db.query_row(
-        "SELECT usage_json FROM model_requests WHERE id='old-bedrock'",
-        [],
-        |r| r.get(0),
-    )?;
-    let (details, input, output) = shard.repository().usage_totals(&[])?;
-    assert_eq!((input, output), (100, 3));
-    assert_eq!(details["input_uncached"], 20);
-    assert_eq!(db.query_row("SELECT usage_json FROM model_requests WHERE id='old-bedrock' AND normalized_usage IS NULL AND input_tokens=20",[],|r|r.get::<_,String>(0))?,before);
-    f.store.fork(&f.id)?;
-    let usage = f.store.db.usage(|| false)?;
-    assert!(usage.failures.is_empty());
-    assert_eq!(usage.days.len(), 1);
-    let day = &usage.days[0];
-    assert_eq!(
-        (day.requests, day.heat, day.tokens),
-        (1, 103, [20, 3, 75, 5])
-    );
-    f.finish().await;
-    Ok(())
-}
 
 #[tokio::test]
 async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> anyhow::Result<()> {
-    for (format, builtin, api, raw_key, wire_input) in [
-        ("openai", None, None, "prompt_tokens", 100),
-        ("anthropic", None, None, "input_tokens", 20),
+    for (format, builtin, api, wire_usage) in [
+        (
+            "openai",
+            None,
+            None,
+            json!({"prompt_tokens":100,"completion_tokens":3,"total_tokens":103,
+            "prompt_tokens_details":{"cached_tokens":75,"cache_write_tokens":5}}),
+        ),
+        (
+            "anthropic",
+            None,
+            None,
+            json!({"input_tokens":20,"output_tokens":3,
+            "cache_read_input_tokens":75,"cache_creation_input_tokens":5}),
+        ),
         (
             "openai",
             Some("openai"),
             Some("openai-responses"),
-            "input_tokens",
-            100,
+            json!({"input_tokens":100,"output_tokens":3,
+            "input_tokens_details":{"cached_tokens":75,"cache_write_tokens":5}}),
         ),
         (
             "openai",
             Some("amazon-bedrock"),
             Some("bedrock-converse-stream"),
-            "inputTokens",
-            20,
+            json!({"inputTokens":20,"cacheReadInputTokens":75,"cacheWriteInputTokens":5,"outputTokens":3,"totalTokens":103}),
         ),
     ] {
         let mut f = Fixture::new(128000).await;
@@ -689,11 +659,19 @@ async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> 
             [&message],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        assert_eq!(serde_json::from_str::<Value>(&raw)?[raw_key], wire_input);
+        assert_eq!(serde_json::from_str::<Value>(&raw)?, wire_usage);
         assert_eq!(serde_json::from_str::<Value>(&normalized)?, fields);
         let (usage, input, output) = parent.repository().usage_totals(&[])?;
         assert_eq!((input, output), (100, 3));
-        assert_eq!(usage["input_tokens"], usage["input_including_cache"]);
+        assert_eq!(usage["input_including_cache"], 100);
+        for alias in [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        ] {
+            assert!(usage.get(alias).is_none());
+        }
         for (key, value) in fields.as_object().unwrap() {
             assert_eq!(usage[key], *value);
         }

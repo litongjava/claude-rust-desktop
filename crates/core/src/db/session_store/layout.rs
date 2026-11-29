@@ -282,6 +282,7 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             if kind == SESSION {
                 if version < 4 {
                     install_session_v4(&tx)?;
+                    super::history::flush_summary(&tx)?;
                 }
                 if version < 5 {
                     tx.execute_batch(include_str!("session_v5.sql"))?;
@@ -295,6 +296,7 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
                 if version < 10 {
                     tx.execute_batch(include_str!("session_v10.sql"))?;
                     tx.execute("UPDATE projection_state SET prompts_dirty=1", [])?;
+                    super::history::flush_summary(tx)?;
                     tx.execute(
                         "UPDATE manifest SET content_revision=content_revision+1",
                         [],
@@ -315,15 +317,6 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             }
             if kind == SESSION && version < 15 {
                 crate::db::context_search_index::migrate(tx)?;
-            }
-            if kind == SESSION && version < 16 {
-                tx.execute_batch(include_str!("session_v16.sql"))?;
-                tx.execute_batch(crate::db::request_repo::RECOVER_REQUEST_OWNERS)?;
-                super::history::flush_summary(tx)?;
-                tx.execute(
-                    "UPDATE manifest SET content_revision=content_revision+1",
-                    [],
-                )?;
             }
             if kind == GLOBAL {
                 if version < 5 {
@@ -385,7 +378,7 @@ fn install_state(c: &Connection, kind: i32) -> Result<()> {
 fn verify_version(conn: &Connection, kind: i32, expected: i32) -> Result<()> {
     verify_structure(conn, kind, expected)?;
     if kind == SESSION {
-        verify_history(conn, expected)?;
+        verify_history(conn)?;
     }
     Ok(())
 }
@@ -397,21 +390,12 @@ pub(super) fn verify_structure(conn: &Connection, kind: i32, expected: i32) -> R
 // The exporter's source reader has checked the WAL header before making an
 // anonymous cold snapshot. SQLite uses a rollback journal for that private DB.
 pub(super) fn verify_export(conn: &Connection, kind: i32) -> Result<()> {
-    let version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))?;
-    // V15 has the same backup tables, without the additive accounting columns.
-    let expected = if kind == SESSION && version == 15 {
-        15
-    } else {
-        schema_version(kind)
-    };
-    let mode = if conn.path() == Some("") {
-        "delete"
-    } else {
-        "wal"
-    };
-    verify_tables(conn, kind, expected, mode)?;
+    if conn.path() != Some("") {
+        return verify(conn, kind);
+    }
+    verify_tables(conn, kind, schema_version(kind), "delete")?;
     if kind == SESSION {
-        verify_history(conn, expected)?;
+        verify_history(conn)?;
     }
     Ok(())
 }
@@ -470,7 +454,7 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
             ("mcp_tool_outputs", "conversation_id tool_use_id content_json metadata_json display_text is_error"),
             ("message_trajectory", "message_id requests_json"),
             ("message_turns", "message_id turn_id"),
-            ("model_requests", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json"),
+            ("model_requests", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json normalized_usage origin_session"),
             ("native_boundaries", "message_id value"),
             ("compaction_state", "singleton local_count"),
             ("permission_approvals", "id conversation_id message_id tool_name action risk_level status user_decision decision_reason created_at decided_at"),
@@ -484,9 +468,6 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
             ("tool_queued_inputs", "tool_call_id inputs_json"),
         ]
     };
-    if kind == SESSION && expected >= 16 {
-        conn.prepare("SELECT normalized_usage, origin_session FROM model_requests LIMIT 0")?;
-    }
     if kind == GLOBAL && expected >= 17 {
         conn.prepare("SELECT prompt_origin FROM session_input_queue LIMIT 0")?;
     }
@@ -547,7 +528,7 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
             "Missing required session summary index or trigger"
         );
         &[("projection_state","singleton transcript_bytes first_prompt latest_prompt prompts_dirty history_edit request_count input_tokens output_tokens total_tokens"),
-          ("compaction_request","target_message"), ("compaction_cancellations","id reason"), ("file_read_stamps","digest"), ("request_metric_deltas","direction input output total")]
+          ("compaction_request","target_message"), ("compaction_cancellations","id reason"), ("file_read_stamps","digest"), ("request_metric_deltas","direction normalized_usage")]
     } else {
         &[]
     };
@@ -711,7 +692,7 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     Ok(())
 }
 
-fn verify_history(conn: &Connection, version: i32) -> Result<()> {
+fn verify_history(conn: &Connection) -> Result<()> {
     let (seal, count): (String, i64) = conn.query_row(
             "SELECT singleton,store_uuid,id,incarnation,sealed_operation,created_at,updated_at,
                     message_count,content_revision,last_turn_status FROM manifest WHERE singleton=1",
@@ -730,7 +711,7 @@ fn verify_history(conn: &Connection, version: i32) -> Result<()> {
         return Err(InvalidFormat("Invalid session seal".into()).into());
     }
     let first = super::SessionRead(conn)
-        .initial_message_with_origin(version >= 3)
+        .initial_message()
         .context("decoding initial message")?;
     ensure!(
         count >= 0 && first.is_some() == (count > 0),
@@ -787,7 +768,6 @@ pub(super) fn initialize(
         tx.execute_batch(include_str!("session_v10.sql"))?;
         tx.execute_batch(include_str!("session_v11.sql"))?;
         tx.execute_batch(include_str!("session_v12.sql"))?;
-        tx.execute_batch(include_str!("session_v16.sql"))?;
     }
     if kind == GLOBAL {
         install_global_v5(&tx)?;

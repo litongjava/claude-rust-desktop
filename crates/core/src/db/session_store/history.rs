@@ -67,7 +67,7 @@ pub(super) fn flush_summary(c: &Connection) -> Result<()> {
         )?;
     }
     let mut stmt = c.prepare(
-        "SELECT direction,input,output,total,normalized_usage,api_format,usage_json,cache_read_tokens,cache_write_tokens FROM request_metric_deltas",
+        "SELECT direction,normalized_usage FROM request_metric_deltas",
     )?;
     let mut rows = stmt.query([])?;
     let mut delta = [0i128; 4];
@@ -77,11 +77,7 @@ pub(super) fn flush_summary(c: &Connection) -> Result<()> {
         let tokens = crate::db::request_repo::tokens(r, 1)?;
         let input = i128::from(tokens.input_including_cache().unwrap_or(0));
         let output = i128::from(tokens.output.unwrap_or(0));
-        let total = tokens
-            .total()
-            .map(i128::from)
-            .or(r.get::<_, Option<i64>>(3)?.map(i128::from))
-            .unwrap_or(input + output);
+        let total = input + output;
         for (sum, value) in delta.iter_mut().zip([1, input, output, total]) {
             *sum += sign * value;
         }
@@ -1056,10 +1052,9 @@ impl SessionRead<'_> {
     }
 
     pub fn output_tokens(&self) -> Result<i64> {
-        let mut query = self.0.prepare(&format!(
-            "SELECT id,{} FROM model_requests WHERE origin_session IS NULL",
-            crate::db::request_repo::USAGE_COLUMNS
-        ))?;
+        let mut query = self.0.prepare(
+            "SELECT id,normalized_usage FROM model_requests WHERE origin_session IS NULL",
+        )?;
         let mut counts = std::collections::HashMap::new();
         let mut anonymous = 0i64;
         let mut rows = query.query([])?;
@@ -1084,7 +1079,7 @@ impl SessionRead<'_> {
             if let (Some(id), Some(tokens)) = (
                 live.id,
                 live.normalized_usage
-                    .map_or(live.output_tokens, |usage| usage.output),
+                    .and_then(|usage| usage.output),
             ) {
                 counts.insert(id, i64::try_from(tokens).unwrap_or(i64::MAX));
             }

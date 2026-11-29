@@ -232,13 +232,6 @@ impl<W: Write> Stream<'_, W> {
         } else {
             ""
         };
-        let columns = if kind == "model_request"
-            && db.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))? < 16
-        {
-            columns.trim_end_matches(" normalized_usage origin_session")
-        } else {
-            columns
-        };
         let mut ids = db.prepare(&format!(
             "SELECT rowid FROM {table} {filter} ORDER BY {order}"
         ))?;
@@ -277,26 +270,6 @@ impl<W: Write> Stream<'_, W> {
                 &mut pending,
                 self.check,
             )?;
-        }
-        if kind == "model_request" && record["normalized_usage"].is_null() {
-            let mut projection = crate::db::request_repo::USAGE_COLUMNS.to_owned();
-            if !columns.ends_with("origin_session") {
-                projection = projection.replace("normalized_usage", "NULL");
-                record["origin_session"] = db.query_row(
-                    "SELECT coalesce((SELECT json_extract(value,'$.originSession') FROM request_metadata
-                     WHERE request_id=r.id AND json_extract(value,'$.kind')='compaction'),
-                     (SELECT json_extract(j.value,'$.sessionId') FROM message_trajectory t,
-                     json_each(CASE WHEN json_valid(t.requests_json) THEN t.requests_json END) j
-                     WHERE t.message_id=r.message_id AND j.type='object' AND json_extract(j.value,'$.id')=r.id
-                     AND json_extract(j.value,'$.sessionId')<>r.conversation_id LIMIT 1))
-                     FROM model_requests r WHERE r.rowid=?1", [rowid], |r| r.get::<_,Option<String>>(0))?.into();
-            }
-            let usage = db
-                .prepare_cached(&format!(
-                    "SELECT {projection} FROM model_requests WHERE rowid=?1"
-                ))?
-                .query_row([rowid], |r| crate::db::request_repo::tokens(r, 0))?;
-            record["normalized_usage"] = serde_json::to_string(&usage)?.into();
         }
         if kind == "message" {
             let (turn,typed): (Option<i64>,Option<i64>) = db.query_row(

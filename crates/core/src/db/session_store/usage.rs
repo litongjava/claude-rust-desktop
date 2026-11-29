@@ -22,7 +22,7 @@ pub struct DailyUsage {
     pub heat: i128,
 }
 
-use crate::db::request_repo::{tokens, USAGE_COLUMNS};
+use crate::db::request_repo::tokens;
 use crate::request_usage::RequestTokens;
 
 impl SessionRead<'_> {
@@ -76,7 +76,7 @@ fn usage_days(
     };
     let mut q = conn.prepare(&format!(
         "SELECT started_at_ms, coalesce(ended_at_ms,started_at_ms), coalesce(model,''), conversation_id,
-                origin_session, {physical_id}, {USAGE_COLUMNS}
+                origin_session, {physical_id}, normalized_usage
          FROM {tables} WHERE started_at_ms IS NOT NULL AND (origin_session IS NULL OR {physical_id} IS NOT NULL)"))?;
     let mut rows = q.query([])?;
     while let Some(row) = rows.next()? {
@@ -278,11 +278,11 @@ impl super::SessionRepository<'_> {
     /// Compaction has no assistant snapshot in the SDK event stream.
     pub fn compaction_usage_for_turn(&self, turn: &str) -> Result<Vec<(String, RequestTokens)>> {
         self.read(|conn, session| {
-            let mut query = conn.prepare_cached(&format!("SELECT {USAGE_COLUMNS} FROM model_requests r
+            let mut query = conn.prepare_cached("SELECT api_format,normalized_usage FROM model_requests r
                 JOIN request_metadata m ON m.request_id=r.id WHERE r.conversation_id=?1 AND r.origin_session IS NULL
-                AND json_extract(m.value,'$.kind')='compaction' AND json_extract(m.value,'$.turnId')=?2"))?;
+                AND json_extract(m.value,'$.kind')='compaction' AND json_extract(m.value,'$.turnId')=?2")?;
             let rows = query.query_map([session, turn], |row| {
-                Ok((row.get::<_,Option<String>>(4)?.unwrap_or_default(), tokens(row, 0)?))
+                Ok((row.get::<_,Option<String>>(0)?.unwrap_or_default(), tokens(row, 1)?))
             })?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
@@ -293,8 +293,8 @@ impl super::SessionRepository<'_> {
         self.read(|c,id| {
             let tx=if c.is_autocommit() {Some(c.unchecked_transaction()?)} else {None};
             let c=tx.as_deref().unwrap_or(c);
-            let mut stmt=c.prepare_cached(&format!("SELECT total_duration_ms,{USAGE_COLUMNS}
-                FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL"))?;
+            let mut stmt=c.prepare_cached("SELECT total_duration_ms,normalized_usage
+                FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
             let mut rows=stmt.query([id])?;
             let mut sum = RequestTokens::default();
             let mut ms = None::<u64>;
@@ -324,8 +324,7 @@ impl super::SessionRepository<'_> {
             }
             let inclusive = sum.input_including_cache();
             let usage=serde_json::json!({"session_id":id,"requests":count,"duration_ms":ms,
-                "input_including_cache":inclusive,"input_tokens":inclusive,"output_tokens":sum.output,
-                "cache_read_tokens":sum.cache_read,"cache_write_tokens":sum.cache_write,
+                "input_including_cache":inclusive,
                 "input_uncached":sum.input_uncached,"cache_read":sum.cache_read,"cache_write":sum.cache_write,"output":sum.output});
             let input=inclusive.unwrap_or(0);
             let output=sum.output.unwrap_or(0);
