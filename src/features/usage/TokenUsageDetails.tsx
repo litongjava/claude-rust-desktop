@@ -14,7 +14,7 @@ export default function TokenUsageDetails({ usage, showModels = false }: { usage
       || 'Unknown provider';
     return `${providerName} / ${request.responseModel || request.model || 'Unknown model'}`;
   }))];
-  const token = (value: number) => usage.available ? `${value.toLocaleString()} tok` : 'Unavailable';
+  const token = (value: number | null) => value != null ? `${value.toLocaleString()} tok` : 'Unavailable';
   return <>
     <div className="flex items-center justify-between gap-4 border-b border-deepseek-border pb-3 mb-2 font-medium"><span className="flex items-center gap-2"><Database size={18} />{showModels ? 'Turn usage' : 'Token usage'}</span><span>{token(usage.total)}</span></div>
     {showModels && <UsageRow label="Provider / model">{models.join(', ') || 'Unavailable'}</UsageRow>}

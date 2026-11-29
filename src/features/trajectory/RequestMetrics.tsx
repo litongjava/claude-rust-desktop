@@ -1,4 +1,3 @@
-import { requestUsage } from '../usage/model';
 import type { RequestSnapshot } from './model';
 
 export function timestamp(value?: number | null): string {
@@ -17,7 +16,7 @@ export default function RequestMetrics({ request: r, status, timingOnly = false,
   const row = (label: string, value: React.ReactNode) => <><dt className="text-deepseek-textSecondary">{label}</dt><dd className="min-w-0 break-words">{value}</dd></>;
   const effectiveStatus = r.status === 'running' && status === 'interrupted' ? status : r.status || status;
   const usage = r.normalizedUsage;
-  const input = usage?.input_uncached == null ? null : requestUsage(r).totalInput;
+  const input = r.inputTokens;
   return <>
     {!timingOnly && <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
       {row('Source', onSelectRequest ? <button type="button" className="text-left hover:underline" onClick={() => onSelectRequest(r.id)}>Request #{r.number} ›</button> : `Request #${r.number}`)}
@@ -26,7 +25,7 @@ export default function RequestMetrics({ request: r, status, timingOnly = false,
       {row('Reasoning', tokens(r.reasoningTokens))}
       {row('Content', tokens(r.contentTokens))}
       {row('Input (including cache)', tokens(input))}
-      {row('Total tokens', tokens(input != null && usage?.output != null ? input + usage.output : null))}
+      {row('Total tokens', tokens(r.totalTokens))}
       {usage?.cache_read != null && row('Cache read', tokens(usage.cache_read))}
       {usage?.cache_write != null && row('Cache write', tokens(usage.cache_write))}
       {row('Model', r.responseModel || r.model)}

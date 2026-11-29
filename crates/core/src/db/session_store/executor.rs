@@ -42,6 +42,10 @@ impl DbManager {
 }
 
 impl ExecutorHistory {
+    pub fn display_usage(&self, message: &str) -> Result<Value> {
+        self.read(|conn, id| crate::db::transcript::display_usage(conn, id, message))
+    }
+
     pub(crate) fn address(&self)->Option<super::HistoryAddress>{
         match self {Self::Session(s)=>Some(s.address()), Self::Shared(..)=>None}
     }

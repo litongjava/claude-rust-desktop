@@ -63,13 +63,13 @@ const cmdModel: SlashCommand = (_activeId, args) => {
 const cmdCost: SlashCommand = () => {
   const usage = aggregateUsage(useChatStore.getState().messages);
   if (usage.available) {
-    const input = usage.uncachedInput + usage.cachedInput + usage.cacheWrite;
+    const input = usage.totalInput;
     const total = usage.total;
     sysMsg(
       `**Token Usage (this session):**\n\n` +
-        `Input (including cache): ${input.toLocaleString()} tokens\n` +
-        `Output: ${usage.output.toLocaleString()} tokens\n` +
-        `Total: ${total.toLocaleString()} tokens`,
+        `Input (including cache): ${input?.toLocaleString() ?? 'Unavailable'} tokens\n` +
+        `Output: ${usage.output?.toLocaleString() ?? 'Unavailable'} tokens\n` +
+        `Total: ${total?.toLocaleString() ?? 'Unavailable'} tokens`,
     );
   } else {
     sysMsg('No token usage data available for this session yet.');
@@ -167,15 +167,15 @@ const cmdUsage: SlashCommand = () => {
   const { messages, currentModel } = useChatStore.getState();
   const usage = aggregateUsage(messages);
   if (usage.available) {
-    const input = usage.uncachedInput + usage.cachedInput + usage.cacheWrite;
+    const input = usage.totalInput;
     const total = usage.total;
-    const ratio = usage.output / Math.max(1, input);
+    const ratio = usage.output != null && input != null && input > 0 ? usage.output / input : null;
     sysMsg(
       `**Detailed Token Usage:**\n\n` +
-        `Input Tokens (including cache): ${input.toLocaleString()}\n` +
-        `Output Tokens: ${usage.output.toLocaleString()}\n` +
-        `Total Tokens: ${total.toLocaleString()}\n` +
-        `Output/Input Ratio: ${ratio.toFixed(2)}\n` +
+        `Input Tokens (including cache): ${input?.toLocaleString() ?? 'Unavailable'}\n` +
+        `Output Tokens: ${usage.output?.toLocaleString() ?? 'Unavailable'}\n` +
+        `Total Tokens: ${total?.toLocaleString() ?? 'Unavailable'}\n` +
+        `Output/Input Ratio: ${ratio?.toFixed(2) ?? 'Unavailable'}\n` +
         `Messages Sent: ${messages.filter((m) => m.role === 'user').length}\n` +
         `Model: ${currentModel || 'default'}`,
     );

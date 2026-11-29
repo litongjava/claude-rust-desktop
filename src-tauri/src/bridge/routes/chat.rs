@@ -393,12 +393,14 @@ pub(super) async fn start_authorized_chat(
                     let writer = history.clone();
                     let message_id = assistant_id.clone();
                     let snapshots = serde_json::json!(request_snapshots);
-                    let saved = tokio::task::spawn_blocking(move || writer.save_segment(&message_id, SegmentUpdate {
-                        snapshots: Some(&snapshots), ..Default::default()
-                    })).await;
-                    let persisted = matches!(saved, Ok(Ok(())));
+                    let saved = tokio::task::spawn_blocking(move || {
+                        writer.save_segment(&message_id, SegmentUpdate { snapshots: Some(&snapshots), ..Default::default() })?;
+                        Ok::<_, anyhow::Error>(writer.display_usage(&message_id))
+                    }).await;
+                    let persisted = matches!(saved, Ok(Ok(_)));
                     if !persisted { tracing::error!("Could not persist trajectory request: {:?}", saved); }
-                    Some(serde_json::json!({"type": "request_snapshot", "snapshot": snapshot, "persisted": persisted}))
+                    let totals = saved.ok().and_then(Result::ok).and_then(Result::ok);
+                    Some(serde_json::json!({"type":"request_snapshot","snapshot":snapshot,"persisted":persisted,"usageTotals":totals}))
                 }
                 crate::native_engine::tool_loop::EngineEvent::MessageStart { model } => {
                     Some(serde_json::json!({

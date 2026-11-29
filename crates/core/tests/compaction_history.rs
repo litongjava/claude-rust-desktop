@@ -636,7 +636,7 @@ async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> 
         f.provider.models[0].api = api.map(String::from);
         f.append("user", "cache write fixture");
         let snapshot = f.send_selected("model", None).await;
-        let fields = json!({"input_uncached":20,"cache_read":75,"cache_write":5,"output":3});
+        let fields = json!({"input_uncached":20,"cache_read":75,"cache_write":5,"output":3,"reasoning":null,"content":null});
         assert_eq!(snapshot["normalizedUsage"], fields, "{format} {api:?}");
         let parent = f.store.db.open_session(&f.id)?;
         let message = parent.write(|w| {
@@ -675,6 +675,28 @@ async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> 
         for (key, value) in fields.as_object().unwrap() {
             assert_eq!(usage[key], *value);
         }
+        let mut export = Vec::new();
+        deepseek_code_core::db::session_store::Stores::export_session(
+            &f.paths.data_dir,
+            &f.id,
+            &mut export,
+        )?;
+        let footer: Value =
+            serde_json::from_str(std::str::from_utf8(&export)?.lines().last().unwrap())?;
+        let mut accounting = usage.clone();
+        accounting.as_object_mut().unwrap().remove("session_id");
+        accounting.as_object_mut().unwrap().remove("duration_ms");
+        assert_eq!(footer["usage"], accounting);
+        let history = parent.read(|r| r.enriched_messages())?;
+        let totals = &history.last().unwrap()["usageTotals"];
+        for scope in ["session", "message"] {
+            assert_eq!(totals[scope]["input_including_cache"], 100);
+            assert_eq!(totals[scope]["total"], 103);
+        }
+        assert_eq!(
+            parent.repository().cost(&Default::default())?["usage"]["total"],
+            103
+        );
         let child = f.store.fork(&f.id)?;
         let grandchild = f.store.fork(&child)?;
         for id in [&child, &grandchild] {

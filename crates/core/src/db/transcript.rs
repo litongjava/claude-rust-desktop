@@ -51,6 +51,30 @@ impl MessageIds {
     }
 }
 
+/// Return the same two scopes published with a persisted Desktop transcript.
+pub(crate) fn display_usage(
+    conn: &rusqlite::Connection,
+    id: &str,
+    message: &str,
+) -> anyhow::Result<serde_json::Value> {
+    use crate::request_usage::UsageTotals;
+    let mut all = UsageTotals::default();
+    let mut local = UsageTotals::default();
+    let mut stmt = conn.prepare_cached(
+        "SELECT message_id=?2, normalized_usage FROM model_requests
+        WHERE conversation_id=?1 AND origin_session IS NULL",
+    )?;
+    let mut rows = stmt.query([id, message])?;
+    while let Some(row) = rows.next()? {
+        let tokens = super::request_repo::tokens(row, 1)?;
+        all.add(tokens);
+        if row.get::<_, bool>(0)? {
+            local.add(tokens);
+        }
+    }
+    Ok(serde_json::json!({"session":all.report(), "message":local.report()}))
+}
+
 pub fn enriched_messages(
     conn: &rusqlite::Connection,
     id: &str,
@@ -72,10 +96,11 @@ pub fn enriched_messages(
             .unwrap_or_else(|| format!("anonymous:{rowid}"));
         accounting.entry(row.get(0)?).or_default().push(serde_json::json!({
             "id":key,"model":row.get::<_,Option<String>>(3)?,"providerId":row.get::<_,Option<String>>(4)?,
-            "normalizedUsage":tokens,"totalTokens":tokens.total(),
+            "normalizedUsage":tokens,"inputTokens":tokens.input_including_cache(),"totalTokens":tokens.total(),
             "originSession":row.get::<_,Option<String>>(6)?
         }));
     }
+    let mut session_usage = crate::request_usage::UsageTotals::default();
     messages
         .iter()
         .map(|msg| {
@@ -84,9 +109,16 @@ pub fn enriched_messages(
             value["requestSnapshots"] =
                 super::message_repo::get_request_snapshots(conn, &msg.id)
                     .unwrap_or_else(|_| serde_json::json!([]));
+            let mut message_usage = crate::request_usage::UsageTotals::default();
             if let Some(recorded) = accounting.remove(&msg.id) {
+                for request in recorded.iter().filter(|r| r["originSession"].is_null()) {
+                    let tokens = crate::request_usage::RequestTokens::from_snapshot(request);
+                    session_usage.add(tokens);
+                    message_usage.add(tokens);
+                }
                 value["recordedUsage"] = serde_json::Value::Array(recorded);
             }
+            value["usageTotals"] = serde_json::json!({"session":session_usage.report(), "message":message_usage.report()});
             if let Some(turn) = crate::db::turn_repo::get_message_turn(conn, &msg.id)?
             {
                 value["turn"] = serde_json::to_value(turn)?;

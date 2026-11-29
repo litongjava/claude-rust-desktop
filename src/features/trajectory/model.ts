@@ -33,6 +33,8 @@ export interface RequestSnapshot {
   throughputTokensPerSecond?: number | null;
   originSession?: string;
   normalizedUsage?: {
+    reasoning?: number | null;
+    content?: number | null;
     input_uncached: number | null;
     cache_read: number | null;
     cache_write: number | null;

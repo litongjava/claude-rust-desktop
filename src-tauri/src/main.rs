@@ -391,8 +391,7 @@ fn main() {
                                                 message_type: MessageType::Card, thread_id: msg.thread_id.clone(), extra: None,
                                             }).await;
                                             // Track tokens consumed in this Feishu conversation
-                                            let mut total = deepseek_code_core::request_usage::RequestTokens::default();
-                                            for tokens in request_usage.values() { total.accumulate(*tokens); }
+                                            let total = request_usage.values().copied().collect::<deepseek_code_core::request_usage::UsageTotals>().tokens();
                                             let total_input_tokens = total.input_including_cache().unwrap_or(0);
                                             let total_output_tokens = total.output.unwrap_or(0);
                                             if total_input_tokens > 0 || total_output_tokens > 0 {

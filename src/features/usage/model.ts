@@ -26,9 +26,9 @@ export function requestUsage(request: RequestSnapshot) {
   const cachedInput = usage?.cache_read ?? 0;
   const cacheWrite = usage?.cache_write ?? 0;
   const output = usage?.output ?? 0;
-  const totalInput = uncachedInput + cachedInput + cacheWrite;
+  const totalInput = request.inputTokens ?? 0;
   return { uncachedInput, cachedInput, cacheWrite, output, totalInput,
-    total: totalInput + output,
+    total: request.totalTokens ?? 0,
     available: Object.values(usage ?? {}).some(n => n != null),
     cacheReported: usage?.cache_read != null };
 }
@@ -37,16 +37,24 @@ function ownedRequests(messages: any[], includeRecorded: boolean) {
   return sessionRequests(messages, includeRecorded).filter(request => !request.originSession);
 }
 
-export function aggregateUsage(messages: any[]) {
+/** The engine supplies the prefix total for each message and its own charges separately. */
+export function aggregateUsage(messages: any[], scope: 'session' | 'message' = 'session') {
   const requests = ownedRequests(messages, true);
-  const totals = requests.map(requestUsage).reduce((sum, usage) => ({
-    uncachedInput: sum.uncachedInput + usage.uncachedInput, cachedInput: sum.cachedInput + usage.cachedInput,
-    cacheWrite: sum.cacheWrite + usage.cacheWrite, output: sum.output + usage.output, total: sum.total + usage.total,
-    available: sum.available || usage.available, cacheReported: sum.cacheReported || usage.cacheReported,
-    measuredRequests: sum.measuredRequests + Number(usage.available),
-  }), { uncachedInput: 0, cachedInput: 0, cacheWrite: 0, output: 0, total: 0, available: requests.length === 0, cacheReported: false, measuredRequests: 0 });
-  const input = totals.uncachedInput + totals.cachedInput + totals.cacheWrite;
-  return { ...totals, requests, cacheHit: totals.cacheReported && input > 0 ? totals.cachedInput / input * 100 : null };
+  const saved = [...messages].reverse().find(message => message.usageTotals)?.usageTotals[scope];
+  // A standalone response preview can also display the request measurement directly.
+  const single = requests.length === 1 ? requests[0] : undefined;
+  const counts = saved ?? single?.normalizedUsage;
+  const empty = (saved?.requests ?? requests.length) === 0;
+  const count = (value: unknown) => number(value) ?? (empty ? 0 : null);
+  const input = count(saved ? saved.input_including_cache : single?.inputTokens);
+  const total = count(saved ? saved.total : single?.totalTokens);
+  const measuredRequests: number = saved?.measured_requests ?? Number(single != null && requestUsage(single).available);
+  const cachedInput = count(counts?.cache_read);
+  return { requests, total, totalInput: input, uncachedInput: count(counts?.input_uncached),
+    cachedInput, cacheWrite: count(counts?.cache_write), output: count(counts?.output), measuredRequests,
+    available: empty || measuredRequests > 0,
+    cacheReported: measuredRequests > 0 && counts?.cache_read != null,
+    cacheHit: cachedInput != null && input != null && input > 0 ? cachedInput / input * 100 : null };
 }
 
 export function sessionStatistics(messages: any[]) {
@@ -86,10 +94,10 @@ export function contextBreakdown(messages: any[], limit?: number | null) {
   const systemTokens = Math.max(0, estimateTokens(system) - skillTokens);
   const toolTokens = tools.reduce((sum, tool) => sum + tool.tokens, 0);
   const reported = latest ? requestUsage(latest) : null;
-  const knownInput = latest?.normalizedUsage?.input_uncached != null;
+  const knownInput = latest?.inputTokens != null;
   // The latest completed request reflects active context even after compaction;
   // session token totals must never be used as a context size.
-  const used = knownInput ? reported!.totalInput + reported!.output : systemTokens + skillTokens + toolTokens + messages.reduce((sum, m) => sum + estimateTokens(m.content) + estimateTokens(m.thinking || '') + (m.toolCalls?.length ? estimateTokens(m.toolCalls) : 0), 0);
+  const used = knownInput ? reported!.total : systemTokens + skillTokens + toolTokens + messages.reduce((sum, m) => sum + estimateTokens(m.content) + estimateTokens(m.thinking || '') + (m.toolCalls?.length ? estimateTokens(m.toolCalls) : 0), 0);
   const fixed = systemTokens + skillTokens + toolTokens;
   const scale = fixed > used && fixed > 0 ? used / fixed : 1;
   const mcp = Math.floor(tools.filter(t => t.mcp).reduce((sum, t) => sum + t.tokens, 0) * scale);

@@ -340,7 +340,7 @@ export function createStreamCallbacks(ctx: StreamContext) {
     const usage = request.normalizedUsage;
     if (usage && request.status !== 'running' && !request.originSession && !accounted.has(request.id)) {
       accounted.add(request.id);
-      const input = (usage.input_uncached ?? 0) + (usage.cache_read ?? 0) + (usage.cache_write ?? 0);
+      const input = request.inputTokens ?? 0;
       const output = usage.output ?? 0;
       if (input || output) trackTokensUsed(input, output, request.model);
     }
@@ -361,6 +361,7 @@ export function createStreamCallbacks(ctx: StreamContext) {
         snapshots.push({ ...data.snapshot, persisted: data.persisted });
       }
       last.requestSnapshots = snapshots;
+      if (data.usageTotals) last.usageTotals = data.usageTotals;
       return next;
     });
   };
