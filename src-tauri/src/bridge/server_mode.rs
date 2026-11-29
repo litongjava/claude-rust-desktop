@@ -37,6 +37,25 @@ pub struct ServeOptions {
     /// The operator accepts plain HTTP on a network address. The access token and
     /// session cookie then cross the network unencrypted.
     pub allow_http: bool,
+    /// Serve `GET /metrics`. Off unless asked for: the exposition reveals request,
+    /// tool and token volume, and most deployments never scrape it.
+    pub enable_metrics: bool,
+}
+
+/// Whether an opt-in switch was set to a true value (`1`, `true`, `yes`, `on`).
+pub fn parse_enable_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// `DEEPSEEK_CODE_ENABLE_METRICS` turns on `GET /metrics` for Desktop and
+/// `dcd-server` alike; `dcd-server --enable-metrics` sets the same option.
+pub fn metrics_enabled_from_env() -> bool {
+    std::env::var("DEEPSEEK_CODE_ENABLE_METRICS")
+        .map(|value| parse_enable_flag(&value))
+        .unwrap_or(false)
 }
 
 impl ServeOptions {
@@ -52,6 +71,7 @@ impl ServeOptions {
             tls: None,
             behind_https_proxy: false,
             allow_http: false,
+            enable_metrics: false,
         }
     }
 
@@ -374,6 +394,17 @@ mod tests {
         assert_eq!(p.check(&Method::GET, "/api/conversations", &cookie), Access::Allow);
         let wrong = headers(&[("cookie", "dcd_token=access-token-0123456788")]);
         assert!(matches!(p.check(&Method::GET, "/api/conversations", &wrong), Access::Deny(..)));
+    }
+
+    #[test]
+    fn metrics_are_opt_in_through_the_flag_or_the_environment() {
+        for value in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(parse_enable_flag(value), "{value}");
+        }
+        for value in ["", "0", "false", "off", "no", "enabled"] {
+            assert!(!parse_enable_flag(value), "{value}");
+        }
+        assert!(!ServeOptions::local(0).enable_metrics);
     }
 
     #[test]

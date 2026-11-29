@@ -27,6 +27,7 @@ Serves the DeepSeek Code web UI and API.
   --allow-http               Allow plain HTTP on a network address (the token is
                              sent unencrypted; clipboard and microphone need HTTPS)
   --allow-origin <origin>    Also accept API calls from this origin (repeatable)
+  --enable-metrics           Serve GET /metrics (also DEEPSEEK_CODE_ENABLE_METRICS=1)
   --dangerously-skip-permissions
                              Start in bypass mode
 
@@ -71,6 +72,7 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
             "--behind-https-proxy" => parsed.options.behind_https_proxy = true,
             "--allow-http" => parsed.options.allow_http = true,
             "--allow-origin" => parsed.options.allowed_origins.push(value("--allow-origin")?),
+            "--enable-metrics" => parsed.options.enable_metrics = true,
             "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {
                 parsed.permissions.push(arg)
             }
@@ -213,6 +215,12 @@ mod tests {
         let mut args = parse(&["--host", "0.0.0.0"]).unwrap();
         args.options.access_token = Some("access-token-0123456789".into());
         assert!(args.options.validate().is_err());
+    }
+
+    #[test]
+    fn metrics_require_an_explicit_opt_in() {
+        assert!(!parse(&[]).unwrap().options.enable_metrics);
+        assert!(parse(&["--enable-metrics"]).unwrap().options.enable_metrics);
     }
 
     #[test]
