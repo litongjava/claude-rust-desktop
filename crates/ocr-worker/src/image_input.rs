@@ -33,18 +33,6 @@ impl BgrImage {
     }
 }
 
-#[cfg(test)]
-impl BgrImage {
-    pub fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
-        let offset = (y * self.width + x) * 3;
-        [
-            self.pixels[offset],
-            self.pixels[offset + 1],
-            self.pixels[offset + 2],
-        ]
-    }
-}
-
 pub fn decode(bytes: &[u8]) -> Result<BgrImage> {
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()

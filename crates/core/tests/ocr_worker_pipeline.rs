@@ -30,6 +30,15 @@ fn sample_png() -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    (bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")).then(|| {
+        (
+            u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
+            u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
+        )
+    })
+}
+
 #[tokio::test]
 async fn missing_worker_reports_unavailable() {
     let dir = tempfile::tempdir().unwrap();
@@ -94,7 +103,9 @@ async fn packaged_worker_recognizes_a_screenshot_and_caches_the_result() {
     let service = OcrService::new(config);
     let first = service.recognize(&image).await.expect("first OCR run");
     assert!(first.text.contains("E0425"), "{}", first.text);
-    assert!(first.text.contains("lib.rs:42"), "{}", first.text);
+    // A second line proves the full-image path keeps every detected line.
+    // (The fixture's lowercase `l` is a known misread candidate.)
+    assert!(first.text.contains("did you mean"), "{}", first.text);
     let second = service.recognize(&image).await.expect("cached OCR run");
     assert_eq!(first.text, second.text);
 }
@@ -269,11 +280,66 @@ async fn a_cropped_region_with_upscale_returns_only_that_line() {
         .await
         .expect("cropped OCR run");
     assert!(result.text.contains("E0425"), "{}", result.text);
-    assert!(!result.text.contains("lib.rs:42"), "{}", result.text);
+    assert!(!result.text.contains("did you mean"), "{}", result.text);
     assert_eq!(result.scale, Some(2.0));
     assert_eq!(result.region.unwrap().width, 1000);
-    // Width and height describe the source crop; quads use those coordinates.
-    assert_eq!((result.width, result.height), (1000, 70));
+    // Width and height describe the original image; `region` names the
+    // effective crop and every quad point uses original-image pixels.
+    if let Some(dimensions) = png_dimensions(&image) {
+        assert_eq!((result.width, result.height), dimensions);
+    }
+    assert!(result.width >= 1000 && result.height >= 70);
+    for line in &result.lines {
+        for point in line.quad {
+            assert!(
+                point[0] >= 0.0 && point[0] <= result.width as f32,
+                "{point:?}"
+            );
+            assert!(
+                point[1] >= 0.0 && point[1] <= result.height as f32,
+                "{point:?}"
+            );
+        }
+    }
+}
+
+/// A crop reports the source size and quads in source-image pixels, so the
+/// model can use a returned quad for the next `OcrImage` region.
+#[tokio::test]
+async fn a_cropped_region_reports_source_image_quad_coordinates() {
+    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
+        return;
+    };
+    let service = OcrService::new(config);
+    let result = service
+        .recognize_with(
+            &image,
+            OcrOptions {
+                region: Some(Region {
+                    x: 0,
+                    y: 60,
+                    width: 1200,
+                    height: 110,
+                }),
+                scale: None,
+                min_confidence: None,
+            },
+        )
+        .await
+        .expect("offset OCR run");
+    let dimensions = png_dimensions(&image).expect("PNG fixture");
+    assert_eq!((result.width, result.height), dimensions);
+    assert_eq!(result.region.unwrap().y, 60);
+    assert!(!result.lines.is_empty());
+    for line in &result.lines {
+        for point in line.quad {
+            assert!(
+                point[1] >= 59.5 && point[1] <= dimensions.1 as f32,
+                "quad point {point:?} is outside the source image"
+            );
+        }
+    }
 }
 
 #[test]

@@ -169,20 +169,25 @@ pub fn apply_vertical_padding(
     )
 }
 
-/// Detection input: grow the short side to `limit_side`, align both axes to
-/// 32 pixels, and return normalized CHW float32 BGR data.
-pub fn det_input(image: &BgrImage, limit_side: usize) -> Option<(Vec<f32>, usize, usize)> {
-    let (height, width) = (image.height, image.width);
+/// The aligned detection input size, without allocating or resizing anything.
+///
+/// Callers check the pixel budget with this before [`det_input`] allocates the
+/// image and the normalized CHW tensor.
+pub fn det_input_size(width: usize, height: usize, limit_side: usize) -> Option<(usize, usize)> {
     let ratio = if width.min(height) < limit_side {
-        limit_side as f64 / width.min(height) as f64
+        limit_side as f64 / width.min(height).max(1) as f64
     } else {
         1.0
     };
     let resize_w = round_to_32(width as f64 * ratio);
     let resize_h = round_to_32(height as f64 * ratio);
-    if resize_w == 0 || resize_h == 0 {
-        return None;
-    }
+    (resize_w > 0 && resize_h > 0).then_some((resize_w, resize_h))
+}
+
+/// Detection input: grow the short side to `limit_side`, align both axes to
+/// 32 pixels, and return normalized CHW float32 BGR data.
+pub fn det_input(image: &BgrImage, limit_side: usize) -> Option<(Vec<f32>, usize, usize)> {
+    let (resize_w, resize_h) = det_input_size(image.width, image.height, limit_side)?;
     let resized = resize_bilinear(image, resize_w, resize_h);
     let mut data = vec![0f32; 3 * resize_w * resize_h];
     for y in 0..resize_h {
@@ -357,21 +362,7 @@ fn convex_hull(points: &[Point]) -> Vec<Point> {
 pub fn min_area_rect(points: &[Point]) -> (Quad, f64) {
     let hull = convex_hull(points);
     if hull.len() < 3 {
-        let (xs, ys): (Vec<f64>, Vec<f64>) = (
-            hull.iter().map(|p| p.x).collect(),
-            hull.iter().map(|p| p.y).collect(),
-        );
-        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let quad = [
-            Point::new(min_x, min_y),
-            Point::new(max_x, min_y),
-            Point::new(max_x, max_y),
-            Point::new(min_x, max_y),
-        ];
-        return (quad, (max_x - min_x).min(max_y - min_y));
+        return axis_aligned_rect(&hull);
     }
     let mut best_area = f64::INFINITY;
     let mut best: Option<(Point, Point, f64, f64, f64, f64)> = None;
@@ -414,7 +405,9 @@ pub fn min_area_rect(points: &[Point]) -> (Quad, f64) {
         }
     }
     let Some((u, v, min_u, max_u, min_v, max_v)) = best else {
-        return (order_points_clockwise(&hull[..4]), 0.0);
+        // Every hull edge is degenerate (all points coincide); the rotating
+        // calipers have no direction to use, so reuse the bounding box.
+        return axis_aligned_rect(&hull);
     };
     let corners = [
         (min_u, min_v),
@@ -426,6 +419,27 @@ pub fn min_area_rect(points: &[Point]) -> (Quad, f64) {
     let quad = order_points_clockwise(&corners);
     let shorter = quad_width(&quad).min(quad_height(&quad));
     (quad, shorter)
+}
+
+fn axis_aligned_rect(points: &[Point]) -> (Quad, f64) {
+    if points.is_empty() {
+        return ([Point::new(0.0, 0.0); 4], 0.0);
+    }
+    let (xs, ys): (Vec<f64>, Vec<f64>) = (
+        points.iter().map(|p| p.x).collect(),
+        points.iter().map(|p| p.y).collect(),
+    );
+    let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let quad = [
+        Point::new(min_x, min_y),
+        Point::new(max_x, min_y),
+        Point::new(max_x, max_y),
+        Point::new(min_x, max_y),
+    ];
+    (quad, (max_x - min_x).min(max_y - min_y))
 }
 
 /// Offsets a convex polygon outward by `distance`. The reference uses a
@@ -728,6 +742,39 @@ mod tests {
         assert!((polygon_area(&quad) - 4000.0).abs() < 1.0);
         assert!((shorter - 40.0).abs() < 1.0);
         assert!((quad_width(&quad) - 100.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn det_input_size_matches_the_allocated_tensor() {
+        let image = BgrImage {
+            width: 1200,
+            height: 1000,
+            pixels: vec![0; 1200 * 1000 * 3],
+        };
+        let (width, height) = det_input_size(image.width, image.height, 736).unwrap();
+        let (data, actual_width, actual_height) = det_input(&image, 736).unwrap();
+        assert_eq!((width, height), (actual_width, actual_height));
+        assert_eq!(data.len(), 3 * width * height);
+        // The aligned short side grows to the limit and both axes stay on a
+        // multiple of 32.
+        assert_eq!(height % 32, 0);
+        assert!(height >= 736);
+    }
+
+    #[test]
+    fn min_area_rect_handles_degenerate_points() {
+        // Three coincident points: no hull edge has a direction, so the
+        // rotating calipers have no rectangle. This must not panic.
+        let (quad, shorter) = min_area_rect(&[Point::new(5.0, 7.0); 3]);
+        assert_eq!(quad, [Point::new(5.0, 7.0); 4]);
+        assert_eq!(shorter, 0.0);
+        let nearly = [
+            Point::new(5.0, 7.0),
+            Point::new(5.0 + f64::EPSILON / 2.0, 7.0),
+            Point::new(5.0, 7.0 + f64::EPSILON / 2.0),
+        ];
+        let (quad, _) = min_area_rect(&nearly);
+        assert!(quad.iter().all(|point| point.x >= 5.0 && point.y >= 7.0));
     }
 
     #[test]

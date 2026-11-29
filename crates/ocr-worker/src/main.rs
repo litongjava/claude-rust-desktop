@@ -206,26 +206,23 @@ fn handle(
     }
     let mut image = image_input::decode(payload)
         .map_err(|error| WorkerError::new(ErrorCode::UnsupportedInput, error))?;
+    // The response reports the source image size; `region` names the crop, and
+    // line quads are mapped back to these source pixels.
+    let (source_width, source_height) = (image.width, image.height);
     let effective_region = match request.region {
         None => None,
         Some(region) => {
-            let x = (region.x as usize).min(image.width.saturating_sub(1));
-            let y = (region.y as usize).min(image.height.saturating_sub(1));
-            let width = (region.width as usize).min(image.width - x);
-            let height = (region.height as usize).min(image.height - y);
-            if width == 0 || height == 0 {
-                return Err(WorkerError::new(
-                    ErrorCode::UnsupportedInput,
-                    anyhow::anyhow!("the requested region is outside the image"),
-                ));
-            }
-            image = image.crop(x, y, width, height);
-            Some(Region {
-                x: x as u32,
-                y: y as u32,
-                width: width as u32,
-                height: height as u32,
-            })
+            let region =
+                clamped_region(source_width, source_height, region).map_err(|message| {
+                    WorkerError::new(ErrorCode::UnsupportedInput, anyhow::anyhow!(message))
+                })?;
+            image = image.crop(
+                region.x as usize,
+                region.y as usize,
+                region.width as usize,
+                region.height as usize,
+            );
+            Some(region)
         }
     };
     let applied_scale = match request.scale {
@@ -252,7 +249,7 @@ fn handle(
             model::PipelineError::Other(error) => WorkerError::new(ErrorCode::Internal, error),
         })?;
 
-    let lines: Vec<Line> = result
+    let mut lines: Vec<Line> = result
         .lines
         .iter()
         .map(|line| Line {
@@ -267,21 +264,184 @@ fn handle(
             det_score: Some(line.det_score),
         })
         .collect();
-    let (text, truncated) = bounded_text(&lines, MAX_TEXT_BYTES);
-    let line_count = lines.len();
-    let lines = lines.into_iter().take(MAX_LINES).collect::<Vec<Line>>();
+    if let Some(region) = effective_region {
+        offset_quads(&mut lines, region);
+    }
+    let (lines, text, truncated) = finalize_lines(lines);
     Ok(Response {
         id: request.id,
         ok: true,
         error: None,
-        width: Some(result.width),
-        height: Some(result.height),
+        width: Some(source_width as u32),
+        height: Some(source_height as u32),
         text: Some(text),
-        truncated: truncated || line_count > MAX_LINES,
+        truncated,
         lines,
         dropped_low_confidence: result.dropped_low_confidence,
         region: effective_region,
-        scale: applied_scale,
+        // Report the scale that was actually applied, which may be lower than
+        // requested when the detection budget limited it.
+        scale: applied_scale.map(|_| result.scale as f32),
         elapsed_ms: Some(started.elapsed().as_millis() as u64),
     })
+}
+
+/// Validates a requested crop against the source image. A start outside the
+/// image is an error, never a one-pixel edge strip; a crop crossing the right
+/// or bottom edge is clamped there.
+fn clamped_region(width: usize, height: usize, region: Region) -> Result<Region, &'static str> {
+    let x = region.x as usize;
+    let y = region.y as usize;
+    if x >= width || y >= height {
+        return Err("the requested region starts outside the image");
+    }
+    if region.width == 0 || region.height == 0 {
+        return Err("the requested region has no pixels");
+    }
+    Ok(Region {
+        x: region.x,
+        y: region.y,
+        width: (region.width as usize).min(width - x) as u32,
+        height: (region.height as usize).min(height - y) as u32,
+    })
+}
+
+/// Moves crop-relative line quads into source-image pixels, matching the
+/// protocol's `Line.quad` contract.
+fn offset_quads(lines: &mut [Line], region: Region) {
+    for line in lines {
+        for point in &mut line.quad {
+            point[0] += region.x as f32;
+            point[1] += region.y as f32;
+        }
+    }
+}
+
+/// Applies the line and text budgets in that order, so `text` never contains
+/// lines that were dropped from `lines`.
+fn finalize_lines(mut lines: Vec<Line>) -> (Vec<Line>, String, bool) {
+    let exceeded_line_limit = lines.len() > MAX_LINES;
+    lines.truncate(MAX_LINES);
+    let (text, text_truncated) = bounded_text(&lines, MAX_TEXT_BYTES);
+    (lines, text, text_truncated || exceeded_line_limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str) -> Line {
+        Line {
+            text: text.into(),
+            confidence: 0.9,
+            quad: [[0.0, 0.0]; 4],
+            det_score: None,
+        }
+    }
+
+    #[test]
+    fn regions_starting_outside_the_image_are_rejected() {
+        for region in [
+            Region {
+                x: 100,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            Region {
+                x: 0,
+                y: 50,
+                width: 10,
+                height: 10,
+            },
+            Region {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 10,
+            },
+            Region {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 0,
+            },
+        ] {
+            assert!(clamped_region(100, 50, region).is_err(), "{region:?}");
+        }
+        // The last pixel is still a valid one-pixel crop.
+        assert_eq!(
+            clamped_region(
+                100,
+                50,
+                Region {
+                    x: 99,
+                    y: 49,
+                    width: 10,
+                    height: 10
+                }
+            )
+            .unwrap(),
+            Region {
+                x: 99,
+                y: 49,
+                width: 1,
+                height: 1
+            }
+        );
+    }
+
+    #[test]
+    fn regions_crossing_the_edge_are_clamped() {
+        assert_eq!(
+            clamped_region(
+                100,
+                50,
+                Region {
+                    x: 40,
+                    y: 20,
+                    width: 100,
+                    height: 100
+                }
+            )
+            .unwrap(),
+            Region {
+                x: 40,
+                y: 20,
+                width: 60,
+                height: 30
+            }
+        );
+    }
+
+    #[test]
+    fn quads_are_offset_into_source_pixels() {
+        let mut lines = vec![line("a")];
+        lines[0].quad = [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0], [7.0, 8.0]];
+        offset_quads(
+            &mut lines,
+            Region {
+                x: 10,
+                y: 20,
+                width: 30,
+                height: 40,
+            },
+        );
+        assert_eq!(
+            lines[0].quad,
+            [[11.0, 22.0], [13.0, 24.0], [15.0, 26.0], [17.0, 28.0]]
+        );
+    }
+
+    #[test]
+    fn text_is_built_from_the_bounded_line_list() {
+        let lines: Vec<Line> = (0..MAX_LINES + 5)
+            .map(|index| line(&format!("line-{index}")))
+            .collect();
+        let (lines, text, truncated) = finalize_lines(lines);
+        assert_eq!(lines.len(), MAX_LINES);
+        assert_eq!(text.lines().count(), MAX_LINES);
+        assert!(truncated);
+        assert!(!text.contains("line-200"), "{text}");
+    }
 }

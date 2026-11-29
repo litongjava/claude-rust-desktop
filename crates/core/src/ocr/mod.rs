@@ -216,10 +216,7 @@ impl Worker {
                         Ok(count) => {
                             let mut guard = tail.lock().await;
                             guard.push_str(&String::from_utf8_lossy(&buffer[..count]));
-                            if guard.len() > STDERR_TAIL_BYTES {
-                                let keep = guard.len() - STDERR_TAIL_BYTES;
-                                guard.drain(..keep);
-                            }
+                            trim_stderr_tail(&mut guard, STDERR_TAIL_BYTES);
                         }
                     }
                 }
@@ -317,6 +314,20 @@ impl Worker {
 }
 
 type CacheSlot = Arc<Mutex<Option<Arc<OcrText>>>>;
+
+/// Keeps the last `max_bytes` bytes of diagnostic stderr without splitting a
+/// UTF-8 character. Worker diagnostics can contain localized (non-ASCII)
+/// paths, so a raw byte drain would panic on a character boundary.
+fn trim_stderr_tail(tail: &mut String, max_bytes: usize) {
+    if tail.len() <= max_bytes {
+        return;
+    }
+    let mut keep = tail.len() - max_bytes;
+    while keep < tail.len() && !tail.is_char_boundary(keep) {
+        keep += 1;
+    }
+    tail.drain(..keep);
+}
 
 pub struct OcrService {
     config: OcrConfig,
@@ -433,10 +444,17 @@ impl OcrService {
                 Ok(text)
             }
             Ok(Err(error)) => {
-                // The worker may still hold an unread response after a decode
-                // or protocol error; discard it with the process.
-                let _ = worker.child.start_kill();
-                let _ = worker.child.wait().await;
+                // The worker writes a complete error response and stays in
+                // protocol sync for these business errors; reuse it instead of
+                // reloading the ONNX models for every blank image.
+                if worker_is_reusable(error.code) {
+                    *worker_slot = Some(worker);
+                } else {
+                    // The worker may still hold an unread response after a
+                    // protocol error; discard it with the process.
+                    let _ = worker.child.start_kill();
+                    let _ = worker.child.wait().await;
+                }
                 Err(error)
             }
             Err(_) => {
@@ -456,12 +474,25 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn cache_key(digest: &str, options: &OcrOptions) -> String {
-    if options.region.is_none() && options.scale.is_none() && options.min_confidence.is_none() {
+    // `scale: Some(1.0)` is the automatic-OCR behavior and must share its
+    // cache entry with `scale: None`.
+    let scale = options
+        .scale
+        .filter(|scale| (*scale - 1.0).abs() > f32::EPSILON);
+    if options.region.is_none() && scale.is_none() && options.min_confidence.is_none() {
         return digest.to_owned();
     }
     format!(
         "{digest}|{:?}|{:?}|{:?}",
-        options.region, options.scale, options.min_confidence
+        options.region, scale, options.min_confidence
+    )
+}
+
+/// Whether a worker that returned `code` is still in a clean protocol state.
+fn worker_is_reusable(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::NoText | ErrorCode::UnsupportedInput | ErrorCode::LimitExceeded
     )
 }
 
@@ -493,7 +524,23 @@ fn cache_original_in(directory: &Path, bytes: &[u8]) -> Option<PathBuf> {
         return Some(path);
     }
     std::fs::create_dir_all(directory).ok()?;
-    std::fs::write(&path, bytes).ok()?;
+    // Write beside the target and rename so a concurrent reader never sees a
+    // half-written image. The unique name keeps two writers from colliding.
+    static TEMPORARY_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let temporary = directory.join(format!(
+        ".{}.{}.{}.tmp",
+        path.file_name()?.to_str()?,
+        std::process::id(),
+        TEMPORARY_IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::write(&temporary, bytes).ok()?;
+    if std::fs::rename(&temporary, &path).is_err() {
+        // Another writer won the race (or the target appeared meanwhile).
+        let _ = std::fs::remove_file(&temporary);
+        if !path.is_file() {
+            return None;
+        }
+    }
     Some(path)
 }
 
@@ -674,6 +721,64 @@ mod tests {
     }
 
     #[test]
+    fn stderr_tail_keeps_utf8_boundaries() {
+        let mut tail = String::new();
+        for _ in 0..2000 {
+            tail.push_str("路径错误：无效的模型文件\n");
+        }
+        assert!(tail.len() > STDERR_TAIL_BYTES);
+        trim_stderr_tail(&mut tail, STDERR_TAIL_BYTES);
+        assert!(tail.len() <= STDERR_TAIL_BYTES);
+        // The retained tail is valid text and still ends with the same line.
+        assert!(tail.ends_with("路径错误：无效的模型文件\n"));
+    }
+
+    #[test]
+    fn business_errors_keep_the_worker_and_protocol_errors_do_not() {
+        for code in [
+            ErrorCode::NoText,
+            ErrorCode::UnsupportedInput,
+            ErrorCode::LimitExceeded,
+        ] {
+            assert!(worker_is_reusable(code));
+        }
+        for code in [
+            ErrorCode::Unavailable,
+            ErrorCode::WorkerCrashed,
+            ErrorCode::Timeout,
+            ErrorCode::Internal,
+            ErrorCode::ModelMismatch,
+        ] {
+            assert!(!worker_is_reusable(code));
+        }
+    }
+
+    #[test]
+    fn scale_one_shares_the_full_image_cache_entry() {
+        let full = OcrOptions::default();
+        assert_eq!(
+            cache_key(
+                "digest",
+                &OcrOptions {
+                    scale: Some(1.0),
+                    ..full
+                }
+            ),
+            cache_key("digest", &full)
+        );
+        assert_ne!(
+            cache_key(
+                "digest",
+                &OcrOptions {
+                    scale: Some(2.0),
+                    ..full
+                }
+            ),
+            cache_key("digest", &full)
+        );
+    }
+
+    #[test]
     fn source_cache_reuses_the_pasted_image_directory() {
         assert_eq!(
             source_cache_in(Path::new("/data/root")),
@@ -695,6 +800,18 @@ mod tests {
         // A second call returns the same path without rewriting.
         let again = cache_original_in(dir.path(), bytes).unwrap();
         assert_eq!(path, again);
+        // Concurrent writers leave one content file and no temporary files.
+        let directory = dir.path().to_path_buf();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let directory = directory.clone();
+                std::thread::spawn(move || cache_original_in(&directory, bytes).unwrap())
+            })
+            .collect();
+        for handle in handles {
+            assert_eq!(handle.join().unwrap(), path);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert!(cache_original_in(dir.path(), b"not an image").is_none());
     }
 

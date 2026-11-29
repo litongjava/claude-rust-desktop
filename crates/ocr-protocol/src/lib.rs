@@ -17,11 +17,10 @@ pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 /// The outer resize can produce a square 2016x2016 image (4,064,256 pixels), so
 /// a 3 MiB cap would reject valid near-square screenshots before detection.
 pub const MAX_DET_PIXELS: u64 = 4 * 1024 * 1024;
-/// Largest upscale factor accepted for a cropped OCR region.
+/// Largest upscale factor accepted for a cropped OCR region. The worker may
+/// apply a smaller factor so the aligned detection input stays within
+/// [`MAX_DET_PIXELS`]; the response reports the factor actually applied.
 pub const MAX_SCALE: f32 = 4.0;
-/// Upper bound after cropping and upscaling, so a small crop cannot allocate
-/// an unbounded tensor.
-pub const MAX_PROCESSED_PIXELS: u64 = 24 * 1024 * 1024;
 /// Maximum number of recognized lines returned for one image.
 pub const MAX_LINES: usize = 200;
 /// Maximum UTF-8 bytes of recognized text returned for one image.
@@ -75,8 +74,11 @@ pub struct Response {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorBody>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Source image width in pixels. A requested crop does not change it;
+    /// `region` names the crop and `lines[].quad` stays in these coordinates.
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Source image height in pixels, see [`Response::width`].
     pub height: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Line>,

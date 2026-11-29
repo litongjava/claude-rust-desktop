@@ -5,11 +5,12 @@
 //! be text-only. An unknown capability never triggers OCR, so old metadata
 //! that says `false` cannot silently change behavior.
 
-use super::{
-    failure_block, image_bytes, service, sha256_hex, transcript_block, OcrError, OcrService,
+use super::{failure_block, sha256_hex, transcript_block, OcrError, OcrService};
+use crate::native_engine::anthropic_client::{
+    AnthropicContent, AnthropicMessage, ContentBlock, ImageSource,
 };
-use crate::native_engine::anthropic_client::{AnthropicContent, AnthropicMessage, ContentBlock};
 use crate::native_engine::openai_client::{OpenAIContent, OpenAIContentPart, OpenAIMessage};
+use deepseek_code_ocr_protocol::ErrorCode;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,16 +53,16 @@ pub async fn apply_openai_messages(
     if !image_mode(model).is_ocr() {
         return false;
     }
-    convert_openai_messages_with(messages, service().map(|service| service.as_ref())).await;
-    true
+    convert_openai_messages_with(messages, super::service().map(|service| service.as_ref())).await
 }
 
-/// Same as [`convert_openai_messages`] with an explicit service. `None`
+/// Same as [`apply_openai_messages`] with an explicit service. `None`
 /// produces an explicit failure note instead of sending the original image.
+/// Returns whether at least one image block was replaced.
 pub async fn convert_openai_messages_with(
     messages: &mut [OpenAIMessage],
     service: Option<&OcrService>,
-) {
+) -> bool {
     let mut views = HashMap::new();
     for message in messages.iter() {
         if let OpenAIContent::Multi(parts) = &message.content {
@@ -74,6 +75,7 @@ pub async fn convert_openai_messages_with(
             }
         }
     }
+    let mut converted = false;
     for message in messages.iter_mut() {
         let OpenAIContent::Multi(parts) = &mut message.content else {
             continue;
@@ -82,14 +84,20 @@ pub async fn convert_openai_messages_with(
             let OpenAIContentPart::Image { image_url } = part else {
                 continue;
             };
-            let Some(encoded) = data_url_payload(&image_url.url) else {
-                continue;
-            };
-            if let Some(view) = take_view(encoded, &views) {
-                *part = OpenAIContentPart::Text { text: view.text };
-            }
+            let text = data_url_payload(&image_url.url)
+                .and_then(|encoded| {
+                    views
+                        .get(&encoded_key(encoded))
+                        .map(|view| view.text.clone())
+                })
+                .unwrap_or_else(|| {
+                    unsupported_view("the image is not an inline base64 data URL").text
+                });
+            *part = OpenAIContentPart::Text { text };
+            converted = true;
         }
     }
+    converted
 }
 
 /// Applies the stored image policy for `model` to a built Anthropic request,
@@ -101,15 +109,16 @@ pub async fn apply_anthropic_messages(
     if !image_mode(model).is_ocr() {
         return false;
     }
-    convert_anthropic_messages_with(messages, service().map(|service| service.as_ref())).await;
-    true
+    convert_anthropic_messages_with(messages, super::service().map(|service| service.as_ref()))
+        .await
 }
 
-/// Same as [`convert_anthropic_messages`] with an explicit service.
+/// Same as [`apply_anthropic_messages`] with an explicit service. Returns
+/// whether at least one image block was replaced.
 pub async fn convert_anthropic_messages_with(
     messages: &mut [AnthropicMessage],
     service: Option<&OcrService>,
-) {
+) -> bool {
     let mut views = HashMap::new();
     for message in messages.iter() {
         let AnthropicContent::Blocks(blocks) = &message.content else {
@@ -118,7 +127,9 @@ pub async fn convert_anthropic_messages_with(
         for block in blocks {
             match block {
                 ContentBlock::Image { source } => {
-                    view_for_encoded(&source.data, service, &mut views).await;
+                    if let Some(encoded) = image_source_payload(source) {
+                        view_for_encoded(encoded, service, &mut views).await;
+                    }
                 }
                 ContentBlock::ToolResult { content, .. } => {
                     collect_tool_result_images(content, service, &mut views).await;
@@ -127,6 +138,7 @@ pub async fn convert_anthropic_messages_with(
             }
         }
     }
+    let mut converted = false;
     for message in messages.iter_mut() {
         let AnthropicContent::Blocks(blocks) = &mut message.content else {
             continue;
@@ -134,17 +146,26 @@ pub async fn convert_anthropic_messages_with(
         for block in blocks.iter_mut() {
             match block {
                 ContentBlock::Image { source } => {
-                    if let Some(view) = take_view(&source.data, &views) {
-                        *block = ContentBlock::Text { text: view.text };
-                    }
+                    let text = image_source_payload(source)
+                        .and_then(|encoded| {
+                            views
+                                .get(&encoded_key(encoded))
+                                .map(|view| view.text.clone())
+                        })
+                        .unwrap_or_else(|| {
+                            unsupported_view("the image is not an inline base64 image").text
+                        });
+                    *block = ContentBlock::Text { text };
+                    converted = true;
                 }
                 ContentBlock::ToolResult { content, .. } => {
-                    replace_tool_result_images(content, &views);
+                    converted |= replace_tool_result_images(content, &views);
                 }
                 _ => {}
             }
         }
     }
+    converted
 }
 
 #[derive(Debug, Clone)]
@@ -161,27 +182,50 @@ fn data_url_payload(url: &str) -> Option<&str> {
         .map(|(_, data)| data)
 }
 
+/// The embedded base64 payload of an Anthropic image source.
+fn image_source_payload(source: &ImageSource) -> Option<&str> {
+    (source.source_type == "base64" && !source.data.is_empty()).then_some(source.data.as_str())
+}
+
+/// A per-request key for one embedded image. Hashing the encoded text avoids
+/// decoding and hashing the image bytes a second time during replacement.
+fn encoded_key(encoded: &str) -> String {
+    sha256_hex(encoded.as_bytes())
+}
+
+/// A replacement block for an image that cannot be converted. A text-only
+/// model must never receive the original block, even when it is a remote URL
+/// or invalid base64.
+fn unsupported_view(message: &str) -> View {
+    let block = failure_block(
+        &OcrError {
+            code: ErrorCode::UnsupportedInput,
+            message: message.into(),
+        },
+        None,
+    );
+    let text = block["text"].as_str().unwrap_or_default().to_owned();
+    View { block, text }
+}
+
 async fn view_for_encoded(
     encoded: &str,
     service: Option<&OcrService>,
     views: &mut HashMap<String, View>,
 ) {
-    use base64::Engine;
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
-        return;
-    };
-    view_for_bytes(&bytes, service, views).await;
-}
-
-async fn view_for_bytes(
-    bytes: &[u8],
-    service: Option<&OcrService>,
-    views: &mut HashMap<String, View>,
-) {
-    let digest = sha256_hex(bytes);
-    if views.contains_key(&digest) {
+    let key = encoded_key(encoded);
+    if views.contains_key(&key) {
         return;
     }
+    use base64::Engine;
+    let view = match base64::engine::general_purpose::STANDARD.decode(encoded) {
+        Ok(bytes) => view_for_bytes(&bytes, service).await,
+        Err(_) => unsupported_view("the image is not valid base64"),
+    };
+    views.insert(key, view);
+}
+
+async fn view_for_bytes(bytes: &[u8], service: Option<&OcrService>) -> View {
     // Keep the original so the model can crop and retry with OcrImage.
     let source_path = service.and_then(|service| service.cache_source(bytes));
     let block = match service {
@@ -199,14 +243,14 @@ async fn view_for_bytes(
         },
         None => failure_block(
             &OcrError {
-                code: deepseek_code_ocr_protocol::ErrorCode::Unavailable,
+                code: ErrorCode::Unavailable,
                 message: "the optional OCR package is not installed".into(),
             },
             None,
         ),
     };
     let text = block["text"].as_str().unwrap_or_default().to_owned();
-    views.insert(digest, View { block, text });
+    View { block, text }
 }
 
 /// Base64-free recursion into an Anthropic tool result content array.
@@ -223,11 +267,9 @@ fn collect_tool_result_images<'a>(
                 }
             }
             serde_json::Value::Object(map) => {
-                if map.get("type").and_then(|value| value.as_str()) == Some("image") {
-                    if let Some(bytes) = image_bytes(value) {
-                        view_for_bytes(&bytes, service, views).await;
-                        return;
-                    }
+                if let Some(encoded) = json_image_payload(map) {
+                    view_for_encoded(encoded, service, views).await;
+                    return;
                 }
                 for nested in map.values() {
                     collect_tool_result_images(nested, service, views).await;
@@ -238,37 +280,66 @@ fn collect_tool_result_images<'a>(
     })
 }
 
-fn replace_tool_result_images(value: &mut serde_json::Value, views: &HashMap<String, View>) {
-    match value {
-        serde_json::Value::Array(items) => {
-            for item in items.iter_mut() {
-                replace_tool_result_images(item, views);
-            }
+fn is_image_object(map: &serde_json::Map<String, serde_json::Value>) -> bool {
+    matches!(
+        map.get("type").and_then(|value| value.as_str()),
+        Some("image" | "image_url")
+    )
+}
+
+/// The embedded base64 payload of a JSON image block, without decoding it.
+fn json_image_payload(map: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
+    match map.get("type").and_then(|value| value.as_str())? {
+        "image" => {
+            let source = map.get("source")?.as_object()?;
+            (source.get("type")?.as_str()? == "base64")
+                .then(|| source.get("data")?.as_str())
+                .flatten()
         }
-        serde_json::Value::Object(map) => {
-            if let Some(bytes) = image_bytes(&serde_json::Value::Object(map.clone())) {
-                if let Some(view) = views.get(&sha256_hex(&bytes)) {
-                    *value = view.block.clone();
-                    return;
-                }
-            }
-            let serde_json::Value::Object(map) = value else {
-                return;
-            };
-            for nested in map.values_mut() {
-                replace_tool_result_images(nested, views);
-            }
-        }
-        _ => {}
+        "image_url" => data_url_payload(map.get("image_url")?.get("url")?.as_str()?),
+        _ => None,
     }
 }
 
-fn take_view(encoded: &str, views: &HashMap<String, View>) -> Option<View> {
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .ok()?;
-    views.get(&sha256_hex(&bytes)).cloned()
+fn replace_tool_result_images(
+    value: &mut serde_json::Value,
+    views: &HashMap<String, View>,
+) -> bool {
+    match value {
+        serde_json::Value::Array(items) => {
+            let mut converted = false;
+            for item in items.iter_mut() {
+                converted |= replace_tool_result_images(item, views);
+            }
+            converted
+        }
+        serde_json::Value::Object(map) => {
+            if is_image_object(map) {
+                let replacement = {
+                    json_image_payload(map)
+                        .and_then(|encoded| {
+                            views
+                                .get(&encoded_key(encoded))
+                                .map(|view| view.block.clone())
+                        })
+                        .unwrap_or_else(|| {
+                            unsupported_view("the tool result image is not inline base64").block
+                        })
+                };
+                *value = replacement;
+                return true;
+            }
+            let serde_json::Value::Object(map) = value else {
+                return false;
+            };
+            let mut converted = false;
+            for nested in map.values_mut() {
+                converted |= replace_tool_result_images(nested, views);
+            }
+            converted
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -322,5 +393,79 @@ mod tests {
             image_mode(&model("claude-opus", true, Some("ocr_text"))),
             ImageMode::OcrText
         );
+    }
+
+    fn openai_message(content: OpenAIContent) -> OpenAIMessage {
+        OpenAIMessage {
+            role: "user".into(),
+            content,
+            tool_calls: None,
+            tool_call_id: None,
+            reasoning_content: None,
+            provider_content: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn ocr_text_mode_replaces_images_it_cannot_decode() {
+        use crate::native_engine::openai_client::ImageUrl;
+        for url in [
+            "https://example.invalid/screenshot.png",
+            "data:image/png;base64,not-base64!",
+        ] {
+            let mut messages = vec![openai_message(OpenAIContent::Multi(vec![
+                OpenAIContentPart::Image {
+                    image_url: ImageUrl { url: url.into() },
+                },
+            ]))];
+            assert!(convert_openai_messages_with(&mut messages, None).await);
+            let OpenAIContent::Multi(parts) = &messages[0].content else {
+                panic!("expected content parts");
+            };
+            let OpenAIContentPart::Text { text } = &parts[0] else {
+                panic!("a text-only model must not receive the original image block");
+            };
+            assert!(text.contains("Image not sent"), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ocr_text_mode_reports_no_conversion_without_images() {
+        let mut messages = vec![openai_message(OpenAIContent::Text("hello".into()))];
+        assert!(!convert_openai_messages_with(&mut messages, None).await);
+        let mut with_text_part = vec![openai_message(OpenAIContent::Multi(vec![
+            OpenAIContentPart::Text { text: "hi".into() },
+        ]))];
+        assert!(!convert_openai_messages_with(&mut with_text_part, None).await);
+    }
+
+    #[tokio::test]
+    async fn anthropic_tool_result_images_are_replaced() {
+        use base64::Engine;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nx");
+        let content = serde_json::json!([{
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": encoded}
+        }]);
+        let mut messages = vec![AnthropicMessage {
+            role: "user".into(),
+            content: AnthropicContent::Blocks(vec![ContentBlock::ToolResult {
+                tool_use_id: "tool".into(),
+                content,
+                is_error: None,
+            }]),
+        }];
+        assert!(convert_anthropic_messages_with(&mut messages, None).await);
+        let AnthropicContent::Blocks(blocks) = &messages[0].content else {
+            panic!("expected blocks");
+        };
+        let ContentBlock::ToolResult { content, .. } = &blocks[0] else {
+            panic!("expected a tool result");
+        };
+        assert_eq!(content[0]["type"], "text", "{content}");
+        assert!(content[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Image not sent"));
     }
 }

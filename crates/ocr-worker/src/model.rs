@@ -2,13 +2,13 @@
 
 use crate::det::{self, DetBox};
 use crate::geometry::{
-    apply_vertical_padding, crop_quad, det_input, map_boxes_to_original, resize_bicubic,
-    resize_within_bounds, Quad, Transform,
+    apply_vertical_padding, crop_quad, det_input, det_input_size, map_boxes_to_original,
+    resize_bicubic, resize_within_bounds, Quad, Transform,
 };
 use crate::image_input::BgrImage;
 use crate::rec::Recognizer;
 use anyhow::{bail, Context, Result};
-use deepseek_code_ocr_protocol::{MAX_DET_PIXELS, MAX_PROCESSED_PIXELS};
+use deepseek_code_ocr_protocol::MAX_DET_PIXELS;
 use ort::session::Session;
 use ort::value::Tensor;
 use sha2::{Digest, Sha256};
@@ -38,10 +38,10 @@ pub struct OcrLine {
 
 #[derive(Debug, Clone)]
 pub struct OcrOutput {
-    pub width: u32,
-    pub height: u32,
     pub lines: Vec<OcrLine>,
     pub dropped_low_confidence: usize,
+    /// Upscale actually applied after the detection budget was accounted for.
+    pub scale: f64,
 }
 
 #[derive(Debug)]
@@ -90,15 +90,13 @@ impl Pipeline {
             apply_vertical_padding(working, transform, WIDTH_HEIGHT_RATIO, VERTICAL_MIN_HEIGHT);
         // Upscale after the reference bounds pass. Doing it before would let
         // the 2000-pixel long-side shrink cancel the requested extra detail.
-        let scale = f64::from(scale.max(1.0));
+        // The requested factor is capped here so the aligned detection input
+        // stays inside `MAX_DET_PIXELS`; the effective value goes back to the
+        // host instead of failing after allocating the tensor.
+        let scale = fit_scale(working.width, working.height, f64::from(scale.max(1.0)))?;
         let (working, transform) = if scale > 1.0 {
             let scaled_width = (working.width as f64 * scale).round().max(1.0) as usize;
             let scaled_height = (working.height as f64 * scale).round().max(1.0) as usize;
-            if (scaled_width as u64).saturating_mul(scaled_height as u64) > MAX_PROCESSED_PIXELS {
-                return Err(PipelineError::Limit(format!(
-                    "scaled image {scaled_width}x{scaled_height} exceeds {MAX_PROCESSED_PIXELS} pixels; use a smaller region or scale"
-                )));
-            }
             (
                 resize_bicubic(&working, scaled_width, scaled_height),
                 Transform { scale, ..transform },
@@ -106,15 +104,24 @@ impl Pipeline {
         } else {
             (working, transform)
         };
+        let Some((expected_width, expected_height)) =
+            det_input_size(working.width, working.height, DET_LIMIT_SIDE)
+        else {
+            return Err(PipelineError::NoText);
+        };
+        if (expected_width as u64).saturating_mul(expected_height as u64) > MAX_DET_PIXELS {
+            return Err(PipelineError::Limit(format!(
+                "detection input {expected_width}x{expected_height} exceeds {MAX_DET_PIXELS} pixels"
+            )));
+        }
         let Some((tensor_data, input_width, input_height)) = det_input(&working, DET_LIMIT_SIDE)
         else {
             return Err(PipelineError::NoText);
         };
-        if (input_width as u64).saturating_mul(input_height as u64) > MAX_DET_PIXELS {
-            return Err(PipelineError::Limit(format!(
-                "detection input {input_width}x{input_height} exceeds {MAX_DET_PIXELS} pixels"
-            )));
-        }
+        debug_assert_eq!(
+            (input_width, input_height),
+            (expected_width, expected_height)
+        );
         let input = Tensor::from_array(([1usize, 3, input_height, input_width], tensor_data))
             .map_err(|error| PipelineError::Other(anyhow::anyhow!(error)))?;
         let outputs = self
@@ -179,12 +186,48 @@ impl Pipeline {
             return Err(PipelineError::NoText);
         }
         Ok(OcrOutput {
-            width: width as u32,
-            height: height as u32,
             lines,
             dropped_low_confidence,
+            scale,
         })
     }
+}
+
+/// Largest scale not above `requested` whose aligned detection input fits
+/// `MAX_DET_PIXELS`. The detection tensor is allocated before inference, so an
+/// upscale that cannot fit must be reduced here, before `det_input` allocates
+/// anything. `Err` means even the unscaled image does not fit.
+fn fit_scale(width: usize, height: usize, requested: f64) -> Result<f64, PipelineError> {
+    let requested = requested.max(1.0);
+    let fits = |scale: f64| {
+        let scaled_width = (width as f64 * scale).round().max(1.0) as usize;
+        let scaled_height = (height as f64 * scale).round().max(1.0) as usize;
+        det_input_size(scaled_width, scaled_height, DET_LIMIT_SIDE).is_some_and(
+            |(det_width, det_height)| {
+                (det_width as u64).saturating_mul(det_height as u64) <= MAX_DET_PIXELS
+            },
+        )
+    };
+    if fits(requested) {
+        return Ok(requested);
+    }
+    let (det_width, det_height) =
+        det_input_size(width, height, DET_LIMIT_SIDE).unwrap_or((width, height));
+    if !fits(1.0) {
+        return Err(PipelineError::Limit(format!(
+            "detection input {det_width}x{det_height} exceeds {MAX_DET_PIXELS} pixels"
+        )));
+    }
+    let (mut low, mut high) = (1.0f64, requested);
+    for _ in 0..32 {
+        let middle = (low + high) / 2.0;
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
 }
 
 fn verified_artifact(path: &Path, expected_bytes: usize, expected_sha256: &str) -> Result<Vec<u8>> {
@@ -210,5 +253,35 @@ fn verified_artifact(path: &Path, expected_bytes: usize, expected_sha256: &str) 
 impl From<DetBox> for Quad {
     fn from(item: DetBox) -> Self {
         item.quad
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_requested_scale_is_capped_to_the_detection_budget() {
+        // 1200x1000 at scale 2 would align to 2400x2016 (4.8 MP); the largest
+        // fitting factor is used instead of failing after allocating it.
+        let scale = fit_scale(1200, 1000, 2.0).unwrap();
+        assert!(scale > 1.5 && scale < 2.0, "{scale}");
+        let scaled_width = (1200.0 * scale).round() as usize;
+        let scaled_height = (1000.0 * scale).round() as usize;
+        let (det_width, det_height) =
+            det_input_size(scaled_width, scaled_height, DET_LIMIT_SIDE).unwrap();
+        assert!((det_width as u64) * (det_height as u64) <= MAX_DET_PIXELS);
+        assert_eq!(fit_scale(1200, 1000, 1.0).unwrap(), 1.0);
+    }
+
+    #[test]
+    fn an_unscaled_image_that_cannot_fit_is_rejected_before_detection() {
+        // A very tall thin image grows the short side to the detection limit,
+        // producing an input far above the budget even without upscaling.
+        assert!(matches!(
+            fit_scale(32, 2016, 1.0),
+            Err(PipelineError::Limit(_))
+        ));
+        assert_eq!(fit_scale(2000, 2000, 1.0).unwrap(), 1.0);
     }
 }

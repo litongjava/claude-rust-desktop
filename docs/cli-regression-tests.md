@@ -1943,7 +1943,7 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 
 1. 图片被 OCR 替换前，原始字节按 SHA-256 写入本地缓存，位置与 CLI 粘贴图相同（默认 `<data dir>/data/pasted-images`，`<data dir>` 默认 `~/.deepseek-code` 并遵循 `DEEPSEEK_CODE_DATA_DIR`，`DC_OCR_CACHE_DIR` 可覆盖），同一图片只写一次；文字块与失败块都带该路径，文字块含“识别可能不准，需核对标识符/路径/数字/代码”的提示。
 2. `OcrImage` 是延迟加载工具：默认不在请求里，模型先 `ToolLoad(names:["OcrImage"])`；它读取工作区/`Read` 允许路径，也接受 OCR 缓存目录中的路径，其他越界路径仍拒绝。
-3. `region` 以原图像素裁剪，`scale` 在参考缩放/补边之后放大（1～4），放大后超过 24 MP 返回 `limit_exceeded`；`limit_exceeded`/`no_text`/缺包都有明确错误，不崩溃。
+3. `region` 以原图像素裁剪：起点越界或宽高为 0 返回 `unsupported_input`，右/下越界夹取；`scale` 在参考缩放/补边之后应用（1～4），检测输入始终 ≤4 MP，放不下时降到最大可用倍数并回带实际 `scale`；响应 `width`/`height` 是原图尺寸，`Line.quad` 是原图像素坐标。
 4. 识别宽度按长宽比保留：1900×20 的终端行需要约 4560 像素宽；固定 1024 压缩会丢字符。测试用真实截图或宽图覆盖。
 
 自动回归：
@@ -1960,6 +1960,6 @@ cargo check --locked -p deepseek-code-core --all-targets
 
 手工检查：
 
-1. 纯文本模型自动 OCR 后，检查文字块包含原图路径与准确率提示；`ToolLoad(["OcrImage"])` 后按路径 + 区域 + `scale:2` 重读，结果只包含该区域的行。
+1. 纯文本模型自动 OCR 后，检查文字块包含原图路径与准确率提示；`ToolLoad(["OcrImage"])` 后按路径 + 区域 + `scale:2` 重读，结果只包含该区域的行，且 `quad` 坐标落在原图范围内。
 2. 重启 `dcl` 后同一路径仍可读；删除缓存目录后该路径报“无法读取”，但不影响其他工具。
 3. 把同一条 OCR 文字发给视觉模型不会出现该工具，也不需要它。

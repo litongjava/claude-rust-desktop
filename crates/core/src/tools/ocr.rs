@@ -120,13 +120,6 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
             bail!("min_confidence must be between 0 and 1");
         }
     }
-    let service = crate::ocr::service().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Local OCR is unavailable: install the optional OCR package \
-(dc-ocr-worker.exe and ocr/models) next to the executable, or set \
-DC_OCR_WORKER and DC_OCR_MODEL_DIR."
-        )
-    })?;
     let result = match service
         .recognize_with(
             &bytes,
@@ -152,6 +145,15 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
         }
         Err(error) => return Err(anyhow::anyhow!("OCR failed: {}", error.message)),
     };
+    let mut note = String::from(
+        "Local OCR can misread look-alike characters; verify exact identifiers, paths, numbers and code before relying on them.",
+    );
+    if let Some(applied) = result.scale.filter(|applied| *applied + 0.01 < scale) {
+        note.push_str(&format!(
+            " The requested scale {scale} was reduced to {applied} to keep the \
+detection input within its pixel budget."
+        ));
+    }
     Ok(json!({
         "success": true,
         "source": resolved,
@@ -162,7 +164,7 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
         "text": result.text,
         "lines": result.lines,
         "truncated": result.truncated,
-        "note": "Local OCR can misread look-alike characters; verify exact identifiers, paths, numbers and code before relying on them."
+        "note": note
     }))
 }
 

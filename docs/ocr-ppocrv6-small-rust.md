@@ -132,8 +132,8 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 | 项目 | 起测值与超限行为 |
 |---|---|
 | CPU / 并发 | 每个宿主至多一个惰性 worker、一个运行作业、一个有界等待队列（建议 4）。顺序图执行，ORT 算子内 2 线程起测，分别试 1/2/4；不用逻辑核总数开满线程。CLI 与桌面同时开要单独测，两进程不会自动共享此限额。空闲 120 秒退出并释放模型。 |
-| 图片 / det | 沿用单图 5 MiB；解码前限 16 MP，det 对齐后的面积再限 4 MP（外层 32 对齐后可到 2016×2016），均先做安全乘法。过大明确降采样/拒绝，让用户裁剪；测试小号字体是否因降采样丢符号。 |
-| rec / 输出 | 每批先用 1～2 行（上游默认 6）；每条按 `48 * 宽/高` 保留长宽比，批次宽度取最宽行，最小 320，安全上限 20480，禁止用固定宽度压缩宽行。放大只用于用户显式请求（`scale` 1～4），裁剪放大后限 24 MP。每页最多 200 行，输出建议每图 32 KiB、每请求 64 KiB UTF-8；按完整行裁剪并返回 `truncated`。例：仅 `B=1,W=320` 的 `[1,40,18710]` 输出就约 2.85 MiB，不能只看权重估内存。 |
+| 图片 / det | 沿用单图 5 MiB；解码前限 16 MP，det 对齐后的面积再限 4 MP（外层 32 对齐后可到 2016×2016），均先做安全乘法。`scale>1` 时先在分配任何张量前用同一 4 MP 上限校验：放不下的缩小倍数取最大可用值并回带实际 `scale`，连原图都放不下才明确拒绝。过大明确降采样/拒绝，让用户裁剪；测试小号字体是否因降采样丢符号。 |
+| rec / 输出 | 每批先用 1～2 行（上游默认 6）；每条按 `48 * 宽/高` 保留长宽比，批次宽度取最宽行，最小 320，安全上限 20480，禁止用固定宽度压缩宽行。放大只用于用户显式请求（`scale` 1～4），检测输入始终不超过 4 MP，因此实际放大倍数可能小于请求值。每页最多 200 行，输出建议每图 32 KiB、每请求 64 KiB UTF-8；按完整行裁剪并返回 `truncated`。例：仅 `B=1,W=320` 的 `[1,40,18710]` 输出就约 2.85 MiB，不能只看权重估内存。 |
 | PDF / 时间 | OCR 分支建议文件上限 32 MiB（附件仍是 5 MiB）、每次最多识别 5 个扫描页、渲染后每页最多 3 MP。图任务 8 秒、PDF 作业 30 秒作为首轮超时，另设取消宽限；给出跳过的页及下一次应指定的范围。 |
 | 失败 | 区分 `Unavailable`（没装/缺 DLL）、`ModelMismatch`、`UnsupportedInput`、`LimitExceeded`、`NoText`、`Cancelled`、`Timeout`、`WorkerCrashed`。用户只看到原因和可操作的下一步；无字/缺包不破坏原图和已有文字层，不把上一张图的结果复用给下一张。 |
 
@@ -176,7 +176,7 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 
 | 路径 | 内容 |
 |---|---|
-| `crates/ocr-protocol/` | 宿主与 worker 的帧格式（8 字节长度前缀 + JSON 头 + 原始图片字节）、请求/响应类型、预算常量（5 MiB 图片、16 MP 解码上限、4 MP 检测输入、24 MP 裁剪放大上限、1～4× 放大、200 行、32 KiB 文本）。 |
+| `crates/ocr-protocol/` | 宿主与 worker 的帧格式（8 字节长度前缀 + JSON 头 + 原始图片字节）、请求/响应类型、预算常量（5 MiB 图片、16 MP 解码上限、4 MP 检测输入、1～4× 放大、200 行、32 KiB 文本）。 |
 | `crates/ocr-worker/` | `dc-ocr-worker` 二进制：图片解码（PNG/JPEG/GIF/WebP、EXIF 方向、透明背景合成）、双层缩放与补边、DB 后处理（0.3/0.5/1.6、2×2 膨胀、轮廓返回顺序前 1000、最小外接矩形、外扩、四点拟合）、透视裁切（双三次 + 边界复制、≥1.5 转 90°）、rec 分批与右侧补 `0.0`、CTC 解码。模型 hash、字节数和类别数在加载时校验。 |
 | `crates/core/src/ocr/mod.rs` | `OcrService`：惰性 worker、单作业、按图片 SHA-256 合并在途请求并做进程内缓存、8 秒默认超时、超时/崩溃后丢弃 worker。`OcrConfig::discover` 只从可执行文件目录和环境变量定位包，不搜索工作区或 `PATH`。 |
 | `crates/core/src/ocr/policy.rs` | 图片视图选择，以及 OpenAI 协议（Chat/Responses/Gemini 共用）与 Anthropic（含 `tool_result` 内嵌图片）请求副本的替换。保存的消息和工具输出不变。 |
@@ -217,5 +217,5 @@ let (shape, probabilities) = out["fetch_name_0"].try_extract_tensor::<f32>()?;
 - OCR 文字块包含：机器识别声明与原图路径、准确率警告（“can be inaccurate; verify exact identifiers, paths, numbers and code”）、识别正文。OCR 失败块也带原图路径，并明确“原图未发送”。
 - `OcrImage` 是延迟加载的内置工具：不在 `CORE_TOOLS`，默认 `on_demand`，模型需先 `ToolLoad(names:["OcrImage"])`。参数为 `path`、可选 `region{x,y,width,height}`、`scale`（1～4）、`min_confidence`。
 - 路径规则：工作区与普通 `Read` 允许的目录按原规则校验；OCR 缓存目录中的路径即使在工作区外也接受，因为文字块已明确告知该路径。不接受其他越界路径。
-- `region` 在图片解码后裁剪，坐标以原图像素为准；`scale` 在参考缩放/补边之后应用，因此不会被 2000 长边收缩抵消；结果回带实际裁剪和缩放。放大后超过 24 MP 返回 `limit_exceeded`。
+- `region` 在图片解码后裁剪，坐标以原图像素为准：起点必须落在图内，右/下越界会被夹取，起点越界或宽高为 0 直接报 `unsupported_input`（不会静默裁出 1 像素边缘条）。`scale` 在参考缩放/补边之后应用，因此不会被 2000 长边收缩抵消；检测输入始终限制在 4 MP，请求倍数放不下时会降到最大可用值并回带实际 `scale`（`1200x1000 @ scale=2` 会以约 1.87 倍执行，而不是先分配张量再失败）。响应中的 `width`/`height` 是原图尺寸，`region` 是实际裁剪框；`Line.quad` 始终是原图像素坐标，可直接用于下一次 `OcrImage` 区域裁剪。
 - `OcrImage` 只读，不写文件；单次识别仍走同一个 worker 与缓存。

@@ -44,7 +44,7 @@ async fn ocr_image_tool_reads_a_cropped_file_region() {
     assert_eq!(result["scale"], 2.0, "{result}");
     let text = result["text"].as_str().unwrap_or_default();
     assert!(text.contains("E0425"), "{text}");
-    assert!(!text.contains("lib.rs:42"), "{text}");
+    assert!(!text.contains("did you mean"), "{text}");
     assert!(result["lines"]
         .as_array()
         .is_some_and(|lines| !lines.is_empty()));
