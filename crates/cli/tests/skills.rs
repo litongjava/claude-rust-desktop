@@ -644,56 +644,17 @@ fn skills_list_and_help_expose_the_embedded_task_template() {
 }
 
 #[test]
-fn skills_list_migrates_the_pristine_placeholder_and_lists_one_skill_creator() {
+fn skills_list_replaces_a_stale_bundle_and_preserves_separate_user_skills() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
     let stub = data.join("skills/bundled/skill-creator");
     std::fs::create_dir_all(stub.join("agents")).unwrap();
-    std::fs::write(
-        stub.join("SKILL.md"),
-        r#"---
-name: skill-creator
-description: A toolkit for creating, evaluating, and improving Claude skills
-whenToUse: When you want to build a new skill, evaluate an existing one, or generate synthetic training data for skills
----
-
-# Skill Creator
-
-A comprehensive toolkit for creating, evaluating, and improving Claude skills.
-
-## Usage
-
-This skill provides utilities for:
-- Creating new skills from templates
-- Evaluating skill quality
-- Generating training data
-- Packaging skills for distribution
-
-## Files
-
-- `agents/` - Agent definitions for different evaluation tasks
-- `scripts/` - Utility scripts for skill development
-- `eval-viewer/` - Evaluation result visualization
-- `references/` - Schema definitions and documentation
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        stub.join("agents/analyzer.md"),
-        "# Analyzer\n\nAnalyzes skill structure and quality.",
-    )
-    .unwrap();
-    std::fs::write(
-        stub.join("agents/grader.md"),
-        "# Grader\n\nGrades skill performance.",
-    )
-    .unwrap();
-    std::fs::create_dir_all(data.join("skills/bundled/legacy-review")).unwrap();
-    std::fs::write(
-        data.join("skills/bundled/legacy-review/SKILL.md"),
-        "user sibling",
-    )
-    .unwrap();
+    std::fs::write(stub.join("SKILL.md"), "stale local edit").unwrap();
+    std::fs::write(stub.join("agents/old.md"), "stale resource").unwrap();
+    let user_skill = data.join("skills/local-review/SKILL.md");
+    std::fs::create_dir_all(user_skill.parent().unwrap()).unwrap();
+    let user_content = "---\nname: local-review\ndescription: User skill\n---\nReview locally";
+    std::fs::write(&user_skill, user_content).unwrap();
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_dcl"))
         .args(["--data-dir", data.to_str().unwrap(), "skills", "list"])
@@ -717,15 +678,8 @@ This skill provides utilities for:
     assert!(files.iter().any(|file| file["name"] == "license.txt"));
     assert!(stub.join("SKILL.md").exists());
     assert!(!stub.join("agents").exists());
-    // The edited sibling belongs to the user and survives; pristine generated
-    // legacy skills are neither installed nor listed any more.
-    assert_eq!(
-        std::fs::read_to_string(data.join("skills/bundled/legacy-review/SKILL.md")).unwrap(),
-        "user sibling"
-    );
-    for name in ["build", "commit", "document", "test"] {
-        assert!(!data.join(format!("skills/bundled/legacy-{name}")).exists());
-    }
+    assert_eq!(std::fs::read_to_string(user_skill).unwrap(), user_content);
+    assert!(skills.iter().any(|skill| skill["name"] == "local-review"));
 
     let help = std::process::Command::new(env!("CARGO_BIN_EXE_dcl"))
         .args([
@@ -763,6 +717,42 @@ fn run_skills(data: &std::path::Path, args: &[&str]) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn skills_list_honors_personal_enablement_and_command_state() {
+    use deepseek_code_core::skills::{discovery::discover, states, SkillsManager};
+
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let manager = SkillsManager::with_path(data.join("skills"));
+    let name = "personal-review";
+    let skill = manager
+        .create_skill(name, "Fixture", "Personal workflow")
+        .unwrap();
+    let check = |state: &str, enabled: bool| {
+        let list = run_skills(&data, &["list"]);
+        let row = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == skill.id)
+            .unwrap();
+        assert_eq!(row["source"], "user");
+        assert_eq!(row["state"], state);
+        assert_eq!(row["enabled"], enabled);
+        assert_eq!(
+            discover(&data, temp.path()).unwrap().contains_key(name),
+            enabled
+        );
+    };
+    check("user", true);
+    assert!(!manager.toggle_skill(&skill.id).await.unwrap());
+    check("user", false);
+    states::set(&data, name, states::SkillState::Off).unwrap();
+    check("off", false);
+    assert!(manager.toggle_skill(&skill.id).await.unwrap());
+    check("off", false);
 }
 
 fn listed_state(data: &std::path::Path, name: &str) -> String {

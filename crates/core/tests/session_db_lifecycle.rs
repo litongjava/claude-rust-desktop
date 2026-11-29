@@ -317,6 +317,56 @@ fn invalid_global_files_fail_closed_without_reinitialization() {
 }
 
 #[test]
+fn memory_preferences_commit_with_the_intent_and_the_seal_controls_visibility() -> Result<()> {
+    use Phase::{BeforeCreateIntentCommit, BeforePublishCommit, BeforeSeal, CreateIntent};
+    for phase in [
+        BeforeCreateIntentCommit,
+        CreateIntent,
+        BeforeSeal,
+        BeforePublishCommit,
+    ] {
+        let tmp = tempdir()?;
+        let stores = Stores::open(tmp.path())?;
+        let db = global(tmp.path());
+        let preferences = || {
+            query::<i64>(
+                &db,
+                "SELECT count(*) FROM global_settings WHERE domain='machine' AND name IN
+             ('memory.files.config', 'memory.files.active')",
+            )
+        };
+        assert_eq!(preferences(), 0);
+        let error = stop_at(&stores, phase).create(ID, first()).err().unwrap();
+        assert!(
+            format!("{error:#}").contains(&format!("interrupt at {phase:?}")),
+            "{error:#}"
+        );
+        assert_eq!(
+            preferences(),
+            if phase == BeforeCreateIntentCommit {
+                0
+            } else {
+                2
+            }
+        );
+        assert_eq!(query::<i64>(&db, "SELECT count(*) FROM conversations"), 0);
+        drop(stores);
+        let reopened = Stores::open(tmp.path())?;
+        assert_eq!(pending(tmp.path()), 0);
+        if phase == BeforePublishCommit {
+            assert_eq!(
+                reopened.open_session(ID)?.read(|r| r.initial_message())?,
+                Some(first_message())
+            );
+        } else {
+            assert!(reopened.open_session(ID).is_err());
+            assert!(!shard(tmp.path()).exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn recover_every_create_boundary() {
     use Phase::*;
     for phase in [
@@ -917,10 +967,7 @@ fn windows_sharing_violation_preserves_tombstone_for_retry() {
     assert!(h.delete().is_err());
     assert!(s.open_session(ID).is_err());
     assert_eq!(pending(tmp.path()), 1);
-    assert!(Stores::open(tmp.path())
-        .unwrap()
-        .open_session(ID)
-        .is_err());
+    assert!(Stores::open(tmp.path()).unwrap().open_session(ID).is_err());
     drop((file, h, s));
     drop(Stores::open(tmp.path()).unwrap());
     assert_eq!(pending(tmp.path()), 0);

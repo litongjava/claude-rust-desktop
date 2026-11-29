@@ -15,17 +15,19 @@ export default function RequestMetrics({ request: r, status, timingOnly = false,
 }) {
   const row = (label: string, value: React.ReactNode) => <><dt className="text-deepseek-textSecondary">{label}</dt><dd className="min-w-0 break-words">{value}</dd></>;
   const effectiveStatus = r.status === 'running' && status === 'interrupted' ? status : r.status || status;
+  const usage = r.normalizedUsage;
+  const input = r.inputTokens;
   return <>
     {!timingOnly && <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
       {row('Source', onSelectRequest ? <button type="button" className="text-left hover:underline" onClick={() => onSelectRequest(r.id)}>Request #{r.number} ›</button> : `Request #${r.number}`)}
       {row('Status', statusLabel[effectiveStatus] || effectiveStatus)}
-      {row('Tokens', tokens(r.outputTokens))}
+      {row('Tokens', tokens(usage?.output))}
       {row('Reasoning', tokens(r.reasoningTokens))}
       {row('Content', tokens(r.contentTokens))}
-      {row('Input', tokens(r.inputTokens))}
+      {row('Input (including cache)', tokens(input))}
       {row('Total tokens', tokens(r.totalTokens))}
-      {r.cacheReadTokens != null && row('Cache read', tokens(r.cacheReadTokens))}
-      {r.cacheWriteTokens != null && row('Cache write', tokens(r.cacheWriteTokens))}
+      {usage?.cache_read != null && row('Cache read', tokens(usage.cache_read))}
+      {usage?.cache_write != null && row('Cache write', tokens(usage.cache_write))}
       {row('Model', r.responseModel || r.model)}
       {r.providerId && row('Provider', r.providerId)}
       {r.finishReason && row('Finish reason', r.finishReason)}

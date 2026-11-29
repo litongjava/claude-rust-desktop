@@ -28,15 +28,14 @@ CREATE TRIGGER projection_typed_delete AFTER DELETE ON message_user_content BEGI
 
 -- Fold the transaction's deltas with wide arithmetic before commit. Keep the
 -- sign separate so even the minimum signed SQLite integer can be subtracted.
-CREATE TABLE request_metric_deltas(direction INTEGER NOT NULL, input INTEGER, output INTEGER, total INTEGER);
-INSERT INTO request_metric_deltas SELECT 1,input_tokens,output_tokens,total_tokens FROM model_requests;
-CREATE TRIGGER projection_request_insert AFTER INSERT ON model_requests BEGIN
-    INSERT INTO request_metric_deltas VALUES(1,NEW.input_tokens,NEW.output_tokens,NEW.total_tokens);
+CREATE TABLE request_metric_deltas(direction INTEGER NOT NULL, normalized_usage TEXT NOT NULL);
+CREATE TRIGGER projection_request_insert AFTER INSERT ON model_requests WHEN NEW.origin_session IS NULL BEGIN
+    INSERT INTO request_metric_deltas VALUES(1,NEW.normalized_usage);
 END;
-CREATE TRIGGER projection_request_update AFTER UPDATE OF input_tokens,output_tokens,total_tokens ON model_requests BEGIN
-    INSERT INTO request_metric_deltas VALUES(-1,OLD.input_tokens,OLD.output_tokens,OLD.total_tokens);
-    INSERT INTO request_metric_deltas VALUES(1,NEW.input_tokens,NEW.output_tokens,NEW.total_tokens);
+CREATE TRIGGER projection_request_update AFTER UPDATE OF normalized_usage,origin_session ON model_requests BEGIN
+    INSERT INTO request_metric_deltas SELECT -1,OLD.normalized_usage WHERE OLD.origin_session IS NULL;
+    INSERT INTO request_metric_deltas SELECT 1,NEW.normalized_usage WHERE NEW.origin_session IS NULL;
 END;
-CREATE TRIGGER projection_request_delete AFTER DELETE ON model_requests BEGIN
-    INSERT INTO request_metric_deltas VALUES(-1,OLD.input_tokens,OLD.output_tokens,OLD.total_tokens);
+CREATE TRIGGER projection_request_delete AFTER DELETE ON model_requests WHEN OLD.origin_session IS NULL BEGIN
+    INSERT INTO request_metric_deltas VALUES(-1,OLD.normalized_usage);
 END;

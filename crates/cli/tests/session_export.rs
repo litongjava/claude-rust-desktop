@@ -505,6 +505,8 @@ async fn export_sessions_generated_by_both_streaming_protocols() -> Result<()> {
                 .arg(root.path())
                 .args([
                     "--print",
+                    "--output-format",
+                    "stream-json",
                     "--provider",
                     "fixture",
                     "--model",
@@ -526,6 +528,15 @@ async fn export_sessions_generated_by_both_streaming_protocols() -> Result<()> {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+        let result = std::str::from_utf8(&out.stdout)?.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|frame| frame["type"] == "result").context("missing SDK result")?;
+        let session = Stores::open(&data)?.open_session(&id)?;
+        let (usage, _, _) = session.repository().usage_totals(&[])?;
+        assert_eq!(usage["requests"], 1);
+        for field in ["input_uncached", "cache_read", "cache_write", "output", "input_including_cache"] {
+            assert_eq!(result["usage"][field], usage[field], "{protocol} {field}");
+        }
         let bytes = stdout(&data, &id)?;
         assert!(!std::str::from_utf8(&bytes)?.contains("excluded-provider-secret"));
         let rows = decode(&bytes)?;
@@ -538,6 +549,19 @@ async fn export_sessions_generated_by_both_streaming_protocols() -> Result<()> {
         assert!(
             req.iter().any(|r| r["api_format"] == protocol),
             "missing normalized {protocol} request"
+        );
+        let request = req.iter().find(|r| r["api_format"] == protocol).unwrap();
+        let normalized: Value =
+            serde_json::from_str(request["normalized_usage"].as_str().unwrap())?;
+        let raw: Value = serde_json::from_str(request["usage_json"].as_str().unwrap())?;
+        assert_eq!(normalized["output"], 3);
+        assert_eq!(
+            raw[if protocol == "anthropic" {
+                "output_tokens"
+            } else {
+                "completion_tokens"
+            }],
+            3
         );
         assert!(!of(&rows, "request_snapshot").is_empty());
     }
@@ -835,6 +859,7 @@ fn leave_pending_delete_for_host_recovery() -> Result<()> {
     assert_eq!(intent()?, pending);
     Ok(())
 }
+
 
 #[test]
 fn export_closed_databases_without_creating_sqlite_sidecars() -> Result<()> {

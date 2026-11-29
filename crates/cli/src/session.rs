@@ -392,7 +392,9 @@ fn complete_sdk_result(payload: Option<Value>, cost: f64) -> Value {
     let mut result = json!({"type":"result", "result":"", "usage":{}, "num_turns":0,
         "permission_denials":[], "structured_output":null, "stop_reason":null,
         "uuid":uuid::Uuid::new_v4().to_string()});
-    if let Some(Value::Object(fields)) = payload {
+    if let Some(Value::Object(mut fields)) = payload {
+        // Only the durable turn measurement supplies the final usage map.
+        fields.remove("usage");
         for (key, value) in fields {
             result[&key] = value;
         }
@@ -402,66 +404,9 @@ fn complete_sdk_result(payload: Option<Value>, cost: f64) -> Value {
     result
 }
 
-/// Usage events contain reported counters, including nested cache counters.
-/// Missing or null values do not erase counters already reported by an attempt.
-fn add_reported_usage(total: &mut Value, additional: &Value) {
-    if let Some(fields) = additional.as_object() {
-        if !total.is_object() {
-            *total = json!({});
-        }
-        for (key, value) in fields {
-            add_reported_usage(&mut total[key], value);
-        }
-    } else if let Some(count) = additional.as_u64() {
-        *total = json!(total.as_u64().unwrap_or(0).saturating_add(count));
-    } else if !additional.is_null() {
-        *total = additional.clone();
-    }
-}
-
-/// Request snapshots carry identity; Usage events alone cannot distinguish a
-/// cumulative update from another request. This survives message segment resets.
-#[derive(Default)]
-struct RequestUsage(std::collections::BTreeMap<String, Value>);
-
-impl RequestUsage {
-    fn observe(&mut self, snapshot: &Value) {
-        if let (Some(id), Some(usage)) = (snapshot["id"].as_str(), snapshot.get("usage")) {
-            replace_reported_usage(
-                self.0.entry(id.to_owned()).or_insert_with(|| json!({})),
-                usage,
-            );
-        }
-    }
-
-    fn total(&self) -> Value {
-        let mut total = json!({});
-        for usage in self.0.values() {
-            add_reported_usage(&mut total, usage);
-        }
-        total
-    }
-}
-
-fn replace_reported_usage(current: &mut Value, update: &Value) {
-    if let Some(fields) = update.as_object() {
-        if !current.is_object() {
-            *current = json!({});
-        }
-        for (key, value) in fields {
-            if !value.is_null() {
-                replace_reported_usage(&mut current[key], value);
-            }
-        }
-    } else if !update.is_null() {
-        *current = update.clone();
-    }
-}
-
 fn merge_attempt_results(previous: Option<Value>, next: Option<Value>) -> Value {
     let previous = complete_sdk_result(previous, 0.0);
     let mut next = complete_sdk_result(next, 0.0);
-    add_reported_usage(&mut next["usage"], &previous["usage"]);
     next["num_turns"] = json!(next["num_turns"]
         .as_u64()
         .unwrap_or(0)
@@ -2549,13 +2494,19 @@ impl Session {
                 ));
             }
         };
-        let _mcp_turn = self.mcp_gate.lock().await;
-        self.ensure_mcp().await?;
+        {
+            let _mcp_init = self.mcp_gate.lock().await;
+            self.ensure_mcp().await?;
+        }
         let mut turn = match &completion.queued {
             Some(item) => self.store.db.start_desktop_input(&self.id,turn_lease.clone().context("Missing queue execution lease")?,item)?,
             None=>self.store.db.start_turn_timer(&self.id)?,
         };
         let compaction_gate = Default::default();
+        let sdk_usage_format = self
+            .binding
+            .resolve(None)
+            .map(|provider| provider.sdk_usage_format());
         let mut recovery_requests = Vec::new();
         let mut result = async {
             let first = self.run_timed_turn(cli, prompt, input, origin, publish, &mut turn, completion, turn_lease.clone(), &compaction_gate).await;
@@ -2646,6 +2597,10 @@ impl Session {
             .map(|cost| cost["known_subtotal_usd"].as_f64().unwrap_or(0.0))
             .unwrap_or(0.0);
             let mut payload = complete_sdk_result(completion.sdk_result.take(), cost);
+            payload["usage"] = self
+                .selected_session()?
+                .repository()
+                .turn_usage(&record.turn_id, sdk_usage_format)?;
             payload["session_id"] = json!(self.id);
             payload["subtype"] = json!(crate::sdk_messages::result_subtype(error.as_deref()));
             payload["is_error"] = json!(result.is_err());
@@ -2940,13 +2895,7 @@ impl Session {
             interactive_display,
             self.permission_mode(),
             &self.paths.layout().config_file("keybindings.json"),
-            self.store
-                .history(&self.id)?
-                .iter()
-                .filter(|row| row["role"] == "user")
-                .filter_map(|row| row["content"].as_str().map(str::to_owned))
-                .filter(|text| !crate::background_commands::is_notification(text))
-                .collect(),
+            crate::repl::prompt_history(self)?,
             Some(&self.paths.data_dir),
             initial_model_label,
             Some(prompt.to_owned()),
@@ -2966,6 +2915,12 @@ impl Session {
         let mut side_request: Option<
             std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>,
         > = None;
+        let mut mcp_task: Option<
+            std::pin::Pin<
+                Box<dyn std::future::Future<Output = crate::mcp_menu::LiveMcpOutcome> + Send + '_>,
+            >,
+        > = None;
+        let mut pending_mcp = std::collections::VecDeque::<crate::mcp_menu::LiveMcpAction>::new();
         // Messages typed during this turn that the model has not read yet.
         let mut pending_inputs = Vec::<String>::new();
         let mut refresh = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -3070,7 +3025,14 @@ impl Session {
                             if let Some(reader) = input.as_mut() { reader.queue_prompt(prompt); }
                         },
                         crate::terminal::live::Action::Submit(prompt) => {
-                            if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? {
+                            if crate::mcp_menu::is_live_mcp_command(&prompt) {
+                                let action = crate::mcp_menu::LiveMcpAction::Command(prompt);
+                                if mcp_task.is_none() {
+                                    mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                                } else {
+                                    pending_mcp.push_back(action);
+                                }
+                            } else if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? {
                                 progress.notice(&message);
                                 progress.set_model_label(&crate::session_commands::model_label(self).await);
                             } else if let Some(message) = crate::session_commands::live_inspection(self, &prompt).await {
@@ -3111,6 +3073,14 @@ impl Session {
                                 }));
                             }
                         },
+                        crate::terminal::live::Action::McpMenu(req) => {
+                            let action = crate::mcp_menu::LiveMcpAction::Menu(req);
+                            if mcp_task.is_none() {
+                                mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                            } else {
+                                pending_mcp.push_back(action);
+                            }
+                        },
                     }
                 },
                 answer = async {
@@ -3125,6 +3095,18 @@ impl Session {
                         Err(error) => progress.notice(&format!("Side question failed: {error:#}")),
                     }
                 },
+                outcome = async {
+                    match mcp_task.as_mut() {
+                        Some(task) => task.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    mcp_task = None;
+                    crate::mcp_menu::apply_live_outcome(&mut progress, outcome);
+                    if let Some(next) = pending_mcp.pop_front() {
+                        mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, next)));
+                    }
+                },
             }
         };
         let mut text = String::new();
@@ -3132,7 +3114,6 @@ impl Session {
         let mut separate_text = false;
         let mut separate_thinking = false;
         let mut thinking_text = String::new();
-        let mut request_usage = RequestUsage::default();
         let mut error = None;
         let mut completed = false;
         let mut stop = None::<String>;
@@ -3211,7 +3192,14 @@ impl Session {
                                 if let Some(reader) = input.as_mut() { reader.queue_prompt(prompt); }
                             },
                             crate::terminal::live::Action::Submit(prompt) => {
-                                if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? { progress.notice(&message); progress.set_model_label(&crate::session_commands::model_label(self).await); }
+                                if crate::mcp_menu::is_live_mcp_command(&prompt) {
+                                    let action = crate::mcp_menu::LiveMcpAction::Command(prompt);
+                                    if mcp_task.is_none() {
+                                        mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                                    } else {
+                                        pending_mcp.push_back(action);
+                                    }
+                                } else if let Some(message) = crate::session_commands::live_goal_command(self, &prompt)? { progress.notice(&message); progress.set_model_label(&crate::session_commands::model_label(self).await); }
                                 // Answered here so status never waits for a long tool call.
                                 else if let Some(message) = crate::session_commands::live_inspection(self, &prompt).await { if !matches!(prompt.trim(), "/effort +" | "/effort -") || !message.starts_with("Reasoning effort:") { progress.inspection(&prompt, &message); } progress.set_model_label(&crate::session_commands::model_label(self).await); }
                                 else if queues_mid_turn(&prompt) {
@@ -3241,12 +3229,28 @@ impl Session {
                                 if side_request.is_some() { progress.notice("A side question is already running; wait for its answer before sending another."); }
                                 else { side_request=Some(Box::pin(async move { crate::background_commands::side_question(self,&question).await })); }
                             },
+                            crate::terminal::live::Action::McpMenu(req) => {
+                                let action = crate::mcp_menu::LiveMcpAction::Menu(req);
+                                if mcp_task.is_none() {
+                                    mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, action)));
+                                } else {
+                                    pending_mcp.push_back(action);
+                                }
+                            },
                         }
                         continue;
                     },
                     answer = async { match side_request.as_mut() {Some(request)=>request.await,None=>std::future::pending().await} } => {
                         side_request=None;
                         match answer { Ok(answer)=>progress.notice(&format!("Side answer:\n{answer}")),Err(error)=>progress.notice(&format!("Side question failed: {error:#}")) }
+                        continue;
+                    },
+                    outcome = async { match mcp_task.as_mut() {Some(task)=>task.await,None=>std::future::pending().await} } => {
+                        mcp_task=None;
+                        crate::mcp_menu::apply_live_outcome(&mut progress, outcome);
+                        if let Some(next) = pending_mcp.pop_front() {
+                            mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(self, next)));
+                        }
                         continue;
                     },
                 };
@@ -3336,6 +3340,35 @@ impl Session {
                                 progress.notice(&notice);
                             }
                         }
+                    },
+                    EngineEvent::SegmentRollover { session_id, assistant_id: reserved } if session_id == self.id => {
+                        transcript.save_segment(&assistant_id, SegmentUpdate {
+                            text: Some(&text),
+                            thinking: (!thinking_text.is_empty()).then_some(thinking_text.as_str()),
+                            tools: &tools,
+                            origins: Some(&live_transcript.origins),
+                            request_links: Some(&live_transcript.request_links),
+                            durations: Some(&tool_durations),
+                            inputs: Some(&queued_inputs_by_tool),
+                            notes: Some(&approval_notes),
+                            snapshots: Some(&json!(snapshots)),
+                            ..Default::default()
+                        })?;
+                        assistant_id = turn.resume_reset_segment(reserved)?;
+                        text.clear();
+                        thinking_text.clear();
+                        tools.clear();
+                        snapshots.clear();
+                        tool_durations.clear();
+                        approval_notes.clear();
+                        queued_inputs_by_tool.clear();
+                        live_transcript = BackgroundTranscript::default();
+                        separate_text = false;
+                        separate_thinking = false;
+                        best_effort_live_write(
+                            "request",
+                            crate::session_commands::save_live_requests(self, &[]),
+                        );
                     },
                     EngineEvent::AgentProgress { session_id, address, agent_type, status, tool_name } => progress.agent_progress(address, &session_id, &agent_type, &status, tool_name.as_deref()),
                     EngineEvent::Usage(value) => { progress.reported_usage(&value); },
@@ -3659,7 +3692,6 @@ impl Session {
                         if let Some(position) = position { tools[position] = row; } else { tools.push(row); }
                     },
                     EngineEvent::RequestSnapshot(snapshot) => {
-                        request_usage.observe(&snapshot);
                         goal_requests.observe(&snapshot);
                         if let Some(old) = snapshots.iter_mut().find(|s| s["id"] == snapshot["id"]) { *old = snapshot; } else { snapshots.push(snapshot); }
                         best_effort_live_write("request", crate::session_commands::save_live_requests(self, &snapshots));
@@ -3749,8 +3781,35 @@ impl Session {
                             observed_plan_boundary = Some(boundary_id);
                         }
                     }
+                    EngineEvent::SegmentRollover {
+                        session_id,
+                        assistant_id: reserved,
+                    } if session_id == self.id => {
+                        transcript.save_segment(&assistant_id, SegmentUpdate {
+                            text: Some(&text),
+                            thinking: (!thinking_text.is_empty()).then_some(thinking_text.as_str()),
+                            tools: &tools,
+                            origins: Some(&live_transcript.origins),
+                            request_links: Some(&live_transcript.request_links),
+                            durations: Some(&tool_durations),
+                            inputs: Some(&queued_inputs_by_tool),
+                            notes: Some(&approval_notes),
+                            snapshots: Some(&json!(snapshots)),
+                            ..Default::default()
+                        })?;
+                        assistant_id = turn.resume_reset_segment(reserved)?;
+                        text.clear();
+                        thinking_text.clear();
+                        tools.clear();
+                        snapshots.clear();
+                        tool_durations.clear();
+                        approval_notes.clear();
+                        queued_inputs_by_tool.clear();
+                        live_transcript = BackgroundTranscript::default();
+                        separate_text = false;
+                        separate_thinking = false;
+                    }
                     EngineEvent::RequestSnapshot(snapshot) => {
-                        request_usage.observe(&snapshot);
                         goal_requests.observe(&snapshot);
                         if let Some(old) = snapshots.iter_mut().find(|s| s["id"] == snapshot["id"])
                         {
@@ -3872,7 +3931,6 @@ impl Session {
                     error.is_some() || !completed,
                 )
             };
-        let usage = request_usage.total();
         completion.requests = snapshots.clone();
         completion.status = Some(terminal_status);
         // An abandoned attempt is kept for diagnostics and usage, but the
@@ -3908,7 +3966,7 @@ impl Session {
                     .map(|cost| cost["known_subtotal_usd"].as_f64().unwrap_or(0.0))
                     .unwrap_or(0.0);
                     completion.sdk_result = Some(
-                        json!({"type":"result","subtype":crate::sdk_messages::result_subtype(error.as_deref()),"session_id":self.id,"result":text,"is_error":error.is_some(),"error":error,"usage":usage,
+                        json!({"type":"result","subtype":crate::sdk_messages::result_subtype(error.as_deref()),"session_id":self.id,"result":text,"is_error":error.is_some(),"error":error,"usage":{},
                             "num_turns":sdk_messages.as_ref().map_or(model_rounds, |t| t.turns),"total_cost_usd":cost,
                             "stop_reason":stop,"permission_denials":sdk_messages.as_ref().map_or_else(|| denials.clone(), |t| t.denials.clone()),"uuid":uuid::Uuid::new_v4().to_string(),
                             "structured_output":if error.is_none() && structured_output {serde_json::from_str::<Value>(&text).ok()} else {None}}),
@@ -3969,6 +4027,7 @@ impl Session {
                     crate::terminal::live::Action::Cancel
                     | crate::terminal::live::Action::Detach
                     | crate::terminal::live::Action::GoalDecision { .. }
+                    | crate::terminal::live::Action::McpMenu(_)
                     | crate::terminal::live::Action::EditQueued
                     | crate::terminal::live::Action::BackgroundShell
                     | crate::terminal::live::Action::SendNow => {}
@@ -4140,7 +4199,7 @@ async fn wait_answer(
                     Some(crate::terminal::live::Action::Cancel)|None=>bail!("Interrupted"),
                     Some(crate::terminal::live::Action::Detach)=>progress.notice("Answer the pending question before detaching."),
                     Some(crate::terminal::live::Action::GoalDecision { .. })=>progress.notice("Answer the pending question first."),
-                    Some(crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
+                    Some(crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
                     Some(crate::terminal::live::Action::Submit(prompt) | crate::terminal::live::Action::Queue(prompt))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(prompt);},
                     Some(crate::terminal::live::Action::SideQuestion(question))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(format!("/btw {question}"));},
                     Some(crate::terminal::live::Action::Draft(draft))=>if let Some(reader)=input.as_ref(){reader.restore_draft(draft);},
@@ -4631,7 +4690,11 @@ pub(crate) fn event_json(event: &EngineEvent) -> Option<Value> {
 
 /// SDK `agentProgressSummaries` adds a concise human-readable summary.
 pub(crate) fn event_json_with(event: &EngineEvent, summaries: bool) -> Option<Value> {
+    if matches!(event, EngineEvent::SegmentRollover { .. }) {
+        return None;
+    }
     Some(match event {
+        EngineEvent::SegmentRollover { .. } => unreachable!(),
         EngineEvent::ContextReset {
             session_id,
             boundary_id,
@@ -6817,14 +6880,12 @@ mod recovery_result_tests {
             Some(merge_attempt_results(Some(previous.clone()), Some(next))),
             7.0,
         );
-        assert_eq!(payload["usage"]["input_tokens"], 28);
-        assert_eq!(payload["usage"]["output_tokens"], 3);
-        assert_eq!(payload["usage"]["details"]["cached_tokens"], 4);
         assert_eq!(payload["num_turns"], 3);
         assert_eq!(payload["permission_denials"].as_array().unwrap().len(), 2);
         assert_eq!(payload["total_cost_usd"], 7.0);
         let failed = complete_sdk_result(Some(previous), 5.0);
-        assert_eq!(failed["usage"]["input_tokens"], 17);
+        assert_eq!(failed["usage"], json!({}));
+        assert_eq!(payload["usage"], json!({}));
         for key in [
             "usage",
             "num_turns",
@@ -6843,70 +6904,6 @@ mod recovery_result_tests {
 #[cfg(test)]
 mod request_usage_tests {
     use super::*;
-    #[test]
-    fn latest_report_per_request_and_unknown_fields_survive_duplicate_updates() {
-        let mut usage = RequestUsage::default();
-        usage.observe(
-            &json!({"id":"anthropic","usage":{"input_tokens":11,"output_tokens":0,
-            "cache_read_input_tokens":4,"cache_creation":{"ephemeral_5m_input_tokens":2}}}),
-        );
-        let update = json!({"id":"anthropic","usage":{"input_tokens":null,"output_tokens":2,
-            "cache_creation":{"ephemeral_1h_input_tokens":3}}});
-        usage.observe(&update);
-        usage.observe(&update);
-        usage.observe(&json!({"id":"anthropic","usage":null}));
-        usage.observe(&json!({"id":"unknown"}));
-        usage.observe(&json!({"usage":{"input_tokens":999}}));
-        assert_eq!(
-            usage.total(),
-            json!({"input_tokens":11,"output_tokens":2,"cache_read_input_tokens":4,
-            "cache_creation":{"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}})
-        );
-        let mut unknown = RequestUsage::default();
-        unknown.observe(&json!({"id":"a","usage":{"prompt_tokens":null}}));
-        assert_eq!(unknown.total(), json!({}));
-        unknown.observe(&json!({"id":"a","usage":{"prompt_tokens":0}}));
-        assert_eq!(unknown.total(), json!({"prompt_tokens":0}));
-    }
-    #[test]
-    fn openai_final_usage_replaces_partial_and_null_updates_preserve_cache_counts() {
-        let mut usage = RequestUsage::default();
-        usage.observe(&json!({"id":"openai","usage":{"prompt_tokens":17,"completion_tokens":1,"total_tokens":18,
-            "prompt_tokens_details":{"cached_tokens":3}}}));
-        let final_report = json!({"id":"openai","usage":{"prompt_tokens":17,"completion_tokens":3,"total_tokens":20,
-            "prompt_tokens_details":{"cached_tokens":4}}});
-        usage.observe(&final_report);
-        usage.observe(&final_report);
-        usage.observe(&json!({"id":"openai","usage":{"prompt_tokens":null,"prompt_tokens_details":{"cached_tokens":null}}}));
-        assert_eq!(usage.total(), final_report["usage"]);
-    }
-
-    #[test]
-    fn distinct_requests_survive_segment_reset_and_merge_across_recovery() {
-        let mut usage = RequestUsage::default();
-        let mut segment = vec![
-            json!({"id":"first","usage":{"prompt_tokens":11,"completion_tokens":2,"total_tokens":13}}),
-        ];
-        usage.observe(&segment[0]);
-        segment.clear(); // ContextReset only discards the transcript segment.
-        segment.push(json!({"id":"second","usage":{"prompt_tokens":17,"completion_tokens":3,"total_tokens":20}}));
-        usage.observe(&segment[0]);
-        usage.observe(&segment[0]);
-        let result = merge_attempt_results(
-            Some(json!({"usage":usage.total()})),
-            Some(json!({"usage":{"prompt_tokens":23,"completion_tokens":5,"total_tokens":28}})),
-        );
-        assert_eq!(
-            result["usage"],
-            json!({"prompt_tokens":51,"completion_tokens":10,"total_tokens":61})
-        );
-        assert_eq!(
-            RequestUsage::default().total(),
-            json!({}),
-            "a new user turn starts empty"
-        );
-    }
-
     #[tokio::test]
     async fn read_only_shutdown_leaves_jobs_worker_and_shared_hooks_untouched() {
         use clap::Parser;
@@ -6983,7 +6980,7 @@ mod request_usage_tests {
         // A shared asynchronous hook owned by the other process.
         let digest = ring::digest::digest(&ring::digest::SHA256, id.as_bytes());
         let key: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-        let hook_task = paths.data_dir.join("hook-async").join(key).join("task");
+        let hook_task = deepseek_code_core::data_layout::DataLayout::from_root(&paths.data_dir).state_dir("hook-async").join(key).join("task");
         std::fs::create_dir_all(&hook_task).unwrap();
         std::fs::write(hook_task.join("owner"), "").unwrap();
 

@@ -136,13 +136,26 @@ impl SegmentUpdate<'_> {
 impl ExecutorHistory {
     /// Reserve the next assistant before the model can persist an MCP result for it.
     pub(crate) fn rollover_segment(&self, previous: &str, boundary: &str) -> Result<String> {
+        self.rollover_segment_inner(previous, Some(boundary))
+    }
+
+    /// Reserve a new assistant segment after durable mid-turn user/peer input
+    /// was appended to `messages`, so subsequent tools and the final answer
+    /// stay chronologically after that input.
+    pub(crate) fn rollover_segment_after_input(&self, previous: &str) -> Result<String> {
+        self.rollover_segment_inner(previous, None)
+    }
+
+    fn rollover_segment_inner(&self, previous: &str, boundary: Option<&str>) -> Result<String> {
         use crate::db::turn_repo;
         let next = self.new_message_id();
         let insert = |c: &Connection, id: &str| -> Result<()> {
             ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'")?
                 .exists([previous, id])?, "Previous assistant segment is missing");
-            ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1")?
-                .exists([boundary, id])?, "Planning boundary is missing");
+            if let Some(boundary) = boundary {
+                ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1")?
+                    .exists([boundary, id])?, "Planning boundary is missing");
+            }
             c.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order)
                 VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?2))",
                 params![next, id, chrono::Utc::now().to_rfc3339()])?;
@@ -155,13 +168,18 @@ impl ExecutorHistory {
             }
             Ok(())
         };
+        let label = if boundary.is_some() {
+            "advance planning segment"
+        } else {
+            "advance input segment"
+        };
         match self {
-            Self::Session(s) => s.write_named("advance planning segment", |w| {
+            Self::Session(s) => s.write_named(label, |w| {
                 insert(w.0, s.id())?;
                 w.2.set(true);
                 Ok(())
             })?,
-            Self::Shared(db,id) => db.with_conn(|c| crate::db::write_tx(c,"advance planning segment",super::WRITE_DEADLINE,|tx|{
+            Self::Shared(db,id) => db.with_conn(|c| crate::db::write_tx(c,label,super::WRITE_DEADLINE,|tx|{
                 insert(tx, id)?;
                 tx.execute("UPDATE conversations SET message_count=(SELECT COUNT(*) FROM messages WHERE conversation_id=?1) WHERE id=?1", [id])?;
                 Ok(())
@@ -309,6 +327,34 @@ mod reset_tests {
                 r.mcp(&format!("{next}:call"), &display)?.unwrap().1["structuredContent"]["result"],
                 2
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn rollover_after_input_places_assistant_segment_after_steer_and_links_turn() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let shard = Stores::open(root.path())?.create("steered-turn", Default::default())?;
+        shard.admit_prompt("initial prompt", None, "typed")?;
+        let mut turn = TurnTimer::in_session(shard.clone())?;
+        let first = turn.ensure_segment()?;
+        shard.admit_prompt("mid-turn steer", None, "typed")?;
+        let second = turn.history().rollover_segment_after_input(&first)?;
+        assert_eq!(turn.resume_reset_segment(Some(second.clone()))?, second);
+        shard.read(|r| {
+            assert_eq!(
+                r.segments(&turn.record().turn_id)?,
+                [first.clone(), second.clone()]
+            );
+            let rows = r.messages()?;
+            let ids: Vec<&str> = rows.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(ids.len(), 4);
+            assert_eq!(rows[0].role, "user");
+            assert_eq!(rows[1].id, first);
+            assert_eq!(rows[2].role, "user");
+            assert_eq!(rows[2].content, "mid-turn steer");
+            assert_eq!(rows[3].id, second);
+            assert_eq!(rows[3].role, "assistant");
             Ok(())
         })
     }

@@ -182,14 +182,14 @@ python3 "$SKILL_DIR/scripts/inspect_dcl.py" stream run.jsonl --tail 15
 | 表名 | 关键字段与用途 |
 | --- | --- |
 | `messages` | `role`、`content`、`created_at`：核对用户指令、最终交付与后台 `<task-notification>`。 |
-| `model_requests` | `request_number`、`model`、`effort`、`total_duration_ms`、`ttft_ms`、`generation_ms`、`throughput_tokens_per_second`、`input_tokens`、`cache_read_tokens`、`output_tokens`、`reasoning_tokens`、`finish_reason`、`response_blocks_json`。 |
+| `model_requests` | `request_number`、`model`、`effort`、`total_duration_ms`、`ttft_ms`、`generation_ms`、`throughput_tokens_per_second`、`normalized_usage`、`origin_session`、`reasoning_tokens`、`finish_reason`、`response_blocks_json`。 |
 | `tool_calls` + `tool_call_timings` | `name`、`input`、`output`、`is_error`、`duration_ms`：统计各类工具次数、耗时排行、错误率与命令内容。 |
 | `execution_turns` | 回合起止时间与终态（`completed` / `cancelled` / `interrupted` / `failed`）。 |
 
 定位耗时和偏离时检查以下三项：
 
 1. **拆解总耗时**：对比 `SUM(model_requests.total_duration_ms)`（含 `ttft_ms` 与 `generation_ms`）与 `SUM(tool_call_timings.duration_ms)`，区分瓶颈在模型、网络还是本地命令。
-2. **检查 Prompt Cache 命中率**：`SUM(cache_read_tokens) / SUM(input_tokens)`；重点筛查 `input_tokens > 10000` 且命中率 `< 50%` 的请求，定位是系统提示/工具列表抖动还是上游缓存失效。
+2. **检查 Prompt Cache 命中率**：只统计 `origin_session IS NULL` 的本会话请求。从 `normalized_usage` 读取 `input_uncached`、`cache_read`、`cache_write`，三者相加即为含缓存输入量。用缓存读取总量除以含缓存输入总量；重点筛查含缓存输入量超过 10000 且命中率 `< 50%` 的请求，定位是系统提示/工具列表抖动还是上游缓存失效。
 3. **检查工具批处理与 Shell 反模式**：
    - 统计每轮 `model_requests` 中仅包含 1 次工具调用的占比（单工具串行轮次过高会放大 TTFT 延迟）；
    - 检查 `Bash` 中是否存在**冗余 `cd`**、**前台 `sleep` 轮询后台任务**、或大量用 `sed`/`grep`/`cat` 替代内置 `Read`/`Grep`/`Glob`；

@@ -20,7 +20,7 @@ export default function ResponseFooter({ message, index, conversationId, disable
   const toggle = useMessageFeedbackStore(state => state.toggle);
   const [branching, setBranching] = useState(false);
   const [error, setError] = useState('');
-  const usage = aggregateUsage([message]);
+  const usage = aggregateUsage([message], 'message');
   const time = message.created_at || (message.processEndedAt ? new Date(message.processEndedAt).toISOString() : null);
   const buttonClass = 'inline-flex items-center justify-center rounded-lg p-2 text-deepseek-textSecondary hover:bg-deepseek-hover hover:text-deepseek-text focus-visible:ring-2 focus-visible:ring-blue-400 disabled:opacity-40 disabled:cursor-not-allowed';
 
@@ -45,7 +45,7 @@ export default function ResponseFooter({ message, index, conversationId, disable
         {branching ? <Loader2 size={17} className="animate-spin" /> : <GitBranch size={17} />}
       </button>
       </>}
-      <UsagePopover label="Turn usage" trigger={<><Database size={17} /><span>Usage {usage.available ? `${formatTokens(usage.total)} tok` : 'unavailable'}</span></>}>
+      <UsagePopover label="Turn usage" trigger={<><Database size={17} /><span>Usage {usage.total != null ? `${formatTokens(usage.total)} tok` : 'unavailable'}</span></>}>
         <TokenUsageDetails usage={usage} showModels />
       </UsagePopover>
       {time && <time className="ml-2" dateTime={time} title={new Date(time).toLocaleString()}>{formatMessageTime(time)}</time>}

@@ -686,7 +686,7 @@ Windows ConPTY 使用独立数据目录重跑第 1、2、3、5、8 条。当前�
 
 数据目录技能的名称沿用 round 01 之前的斜杠命令规则：取 frontmatter `name`（缺省时为技能所在目录名）转小写、空白折叠为 `-`，其他标点保留。因此 `My Skill` 仍是 `/my-skill`，`R&D (team)'s check` 仍是 `/r&d-(team)'s-check`；多层集合也只使用技能自身名称，不加集合前缀。两个数据目录技能归一化后同名时，两者都改用按 `SKILL.md` 路径计算的稳定 `skill_<hash>`（只有哈希碰撞时才按排序后的路径追加 `-2`、`-3`），不会按文件系统顺序只保留其中一个。`~/.claude`、项目与插件技能的名称规则不变。
 
-1. 自动化：`cargo test --locked -p deepseek-code-core --lib discovery::tests`、`cargo test --locked -p deepseek-code-core --lib data_dir_skill`、`cargo test --locked -p deepseek-code-core --lib runtime_discovery_keeps_pre_round_01_slash_names_for_mixed_case_and_spaces`、`cargo test --locked -p deepseek-code-core --lib runtime_discovery_keeps_punctuation_that_skill_creation_allows`、`cargo test --locked -p deepseek-code-core --lib runtime_discovery_reads_agents_skills_and_prefers_them_over_claude`、`cargo test --locked -p deepseek-code-cli --bin dcl slash_list`、`cargo test --locked -p deepseek-code-cli --test skills`。真实进程用例确认首个请求的 `Available skills` 含数据目录技能（名称已小写化），第二请求的工具结果给出真实技能目录。`discovery::tests` 中的 `installed_placeholder_and_legacy_builtins_are_visible_to_both_views` 还确认 `ensure_installed` 不再写出 `skill-creator` 占位，内置 `skill-creator` 只在模型列表和斜杠列表中各出现一次，五个 legacy builtins 仍按原样可见。
+1. 自动化：`cargo test --locked -p deepseek-code-core --lib discovery::tests`、`cargo test --locked -p deepseek-code-core --lib data_dir_skill`、`cargo test --locked -p deepseek-code-core --lib runtime_discovery_keeps_pre_round_01_slash_names_for_mixed_case_and_spaces`、`cargo test --locked -p deepseek-code-core --lib runtime_discovery_keeps_punctuation_that_skill_creation_allows`、`cargo test --locked -p deepseek-code-core --lib runtime_discovery_reads_agents_skills_and_prefers_them_over_claude`、`cargo test --locked -p deepseek-code-cli --bin dcl slash_list`、`cargo test --locked -p deepseek-code-cli --test skills`。真实进程用例确认首个请求的 `Available skills` 含数据目录技能（名称已小写化），第二请求的工具结果给出真实技能目录。`discovery::tests::fresh_bundle_lists_one_skill_creator_and_the_current_builtins` 确认新发布的技能在模型列表和斜杠列表中各出现一次。
 2. 真实终端：用独立数据目录，把 `skills/<名称>/SKILL.md` 只放在数据目录，运行 `dcl --data-dir <目录> --print "/<名称> 参数"`。确认斜杠命令展开、`dcl skills list` 显示该技能；再让模型自行调用 `Skill`，确认工具名与斜杠名称一致，返回的说明包含实际数据目录路径，`references/...` 等相对路径可解析。
 3. 同名覆盖：在数据目录、工作区 `.claude/skills` 和 `.agents/skills` 放同名技能，确认列表只有一项并按 `.agents` > `.claude` > 数据目录选择；移除高层副本后依次落到下一层。
 4. 开关：`enabled: false` 不出现在列表和工具中；`disable-model-invocation: true` 不在模型列表、`Skill` 工具也不能调用，但斜杠命令仍可用；`user-invocable: false` 仍只供模型调用。
@@ -711,7 +711,7 @@ cargo test --locked -p deepseek-code-cli --test session_worker running_session_r
 
 ### O. 内置 skill-creator
 
-1. `dcl skills list` 在全新数据目录和已有旧占位的数据目录中只列出一个 skill-creator。旧占位必须是 `SKILL.md` 加 `agents/analyzer.md`、`agents/grader.md` 且内容未被改动才会被删除；改动过的副本、额外文件和不相关兄弟技能保持原样。
+1. 首次运行 `dcl skills list` 只列出一个内置 skill-creator。过期的 `skills/bundled` 整树替换；另存于 `skills/<名称>` 的用户技能和状态文件应保留。
 2. 模型通过 `Skill` 工具调用 skill-creator：返回的说明含 `Base directory for this skill:` 和本次物化的临时目录；目录内有 `SKILL.md`、`scripts/init_skill.py`、`scripts/quick_validate.py`、`license.txt`、`NOTICE.md`、`references/frontmatter.md`，内容与内置字节一致。断网、未预先安装时同样可用。
 3. 在真实终端执行 `/skill-creator 创建一个处理 CSV 的技能`：走同一执行路径，命令表只出现一次 `/skill-creator`。
 4. 用没有 PyYAML 的 `python3` 运行物化后的 `scripts/init_skill.py demo --path <临时目录>`，再运行 `scripts/quick_validate.py <临时目录>/demo` 必须通过；缺少 name/description、name 含空格或 frontmatter 未闭合时必须返回非零。
@@ -721,7 +721,7 @@ cargo test --locked -p deepseek-code-cli --test session_worker running_session_r
    cargo test --locked -p deepseek-code-core --lib skills::bundled_resources::tests
    cargo test --locked -p deepseek-code-core --lib skills::bundled::tests
    ```
-   覆盖发现恰好一次、模型和用户都可调用、迁移只删除原生占位、物化字节和完整性检查、Python 脚本在 `-S`（无 site-packages）下创建并通过验证。单元测试不能代替第 2、3 条的真实进程调用。
+   覆盖发现恰好一次、模型和用户都可调用、物化字节和完整性检查、Python 脚本在 `-S`（无 site-packages）下创建并通过验证。单元测试不能代替第 2、3 条的真实进程调用。
 
 ### O2. 内置 task-template
 
@@ -734,8 +734,9 @@ cargo test --locked -p deepseek-code-cli --test session_worker running_session_r
 ### O3. 内置技能默认状态与安装速度
 
 1. 全新数据目录中只有 `skill-creator` 默认启用；`codegraph` 仅当 `PATH` 上能找到可执行的 `codegraph`（Windows 也接受 `codegraph.cmd` / `codegraph.exe`）时默认启用；其余内置技能在 `dcl skills list` 中以 `state: "off"` 出现，但不在模型的 `Available skills` 中，模型调用被拒绝。用户可通过 `dcl skills state <NAME> user|off`、`/plugins` 面板或 Desktop 面板启用。
-2. 用户的显式选择写入 `<数据目录>/skill-states.json`，升级或重新安装 `<数据目录>/skills/bundled` 后保持不变；删除内置文件后再次运行任何列出/开始会话命令会重新安装它们，但不会重置状态。
-3. 安装器先用临时文件加 rename 写完全部文件，再对每个发生变化的目录 fsync 一次，最后原子写安装记录（记录文件与目录单独 fsync）。`cargo test --locked -p deepseek-code-core --lib skills::bundled_install` 覆盖首次安装、同版本空操作、升级保留用户编辑、删除未改动文件和二进制资源；自动测试不能代替真实磁盘上的耗时测量。
+2. 用户的显式选择写入 `<数据目录>/skill-states.json`，升级或重新安装 `<数据目录>/skills/bundled` 后保持不变；删除整个 bundled 目录后会重新安装；版本记录匹配时跳过单个文件的修复。
+3. 安装器在同级隐藏目录准备整棵技能树及安装记录，刷盘后原子发布。Linux/Android 在发布前用一次 syncfs，发布后 fsync 父目录。版本或整树摘要匹配时跳过安装。运行 `cargo test --locked -p deepseek-code-core --lib skills::bundled_install` 检查首次安装、升级、整树替换、保留独立用户目录和二进制资源，以及改名前后中断再启动时只出现完整版本。真实磁盘上的耗时另外测量。
+4. 同一组测试在记录暂存目录名后、创建空目录后分别中断，重试应清除暂存目录。在 Linux 上还检查被替换的根目录和嵌套目录的模式与命名访问 ACL、默认 ACL。需要核查刷盘顺序时，对空数据目录的 `dcl skills list` 跟踪 `openat,close,syncfs`，确认首个暂存文件创建前打开的目录描述符一直保留到 `syncfs`。
 
 ### 不经模型的 /doctor 子命令
 
@@ -974,7 +975,7 @@ SDK 用例通过真实 CLI、本地 OpenAI mock、ToolLoad 与私有 worker 验�
 - `tools/python.rs`、`services/python_settings.rs`、`prompt/` 的 Python 环境行、`native_engine/model_tool_output.rs` 的 Python 渲染：P（Python 工具），以及 H（工具加载、权限与自定义）
 - `tools/context_search.rs`、`db/context_search_repo.rs`、`db/context_search_index.rs` 与 ContextSearch 的工具注册：H、L 和下文“压缩后检索当前会话（ContextSearch）”。
 - `crates/core/src/skills/discovery.rs`、`crates/core/src/native_engine/engine_core.rs` 的技能列表、`crates/core/src/native_engine/skill_tool.rs`：N
-- `crates/core/src/skills/mod.rs` 的 bundled 安装、`bundled.rs`、`bundled_resources.rs`、`bundled_manifest.rs`、`skill_creator.rs`、`skills/bundled/`：O（安装与 `ensure_installed` 的旧占位迁移见 N、O 两节）
+- `crates/core/src/skills/mod.rs` 的 bundled 安装、`bundled.rs`、`bundled_resources.rs`、`bundled_manifest.rs`、`skill_creator.rs`、`skills/bundled/`：O（发现与整树发布见 N、O、O3）
 - `crates/core/src/skills/bundled.rs` 的 task-template 注册或 `skills/bundled/task-template.md`：O2
 - `tools/cron_jobs.rs`、`tools/wakeup.rs`、`main.rs` 的空闲循环：I
 - `terminal/picker.rs`：F，以及 `/resume`、`/rewind`、`/mcp` 等使用选择列表的命令
@@ -1181,6 +1182,8 @@ cargo test --locked -p deepseek-code-cli --test taskget_background cli_base64_mo
 2. 用本地 OpenAI、Anthropic 服务分别生成会话，运行 `dcl sessions export <id>`。标准输出逐行解析 UTF-8 JSON，首行为 `deepseek-code.session` 的版本 1 头。核对归档标志、两种修订号、多模态内容、父子调用 ID、请求及按摘要去重的请求体。运行中的回合先保存 MCP 返回值、再保存工具调用时，第一次导出的 `mcp_output` 应保留 `tool_use_id` 和结果，并带有 `occurrence_pending: true`。调用落盘后再次导出，同一 ID 应能关联到 `tool_call`，标记消失。分支导出保留来源回合 ID，回退后只含保留下来的历史。
 3. 保持回合运行，通过管道读到导出头后追加消息。该次导出只含快照内已提交的内容，运行中回合的状态为 `running`。按 owner、字段和索引连接大字段的 Base64 字节，核对长度和 SHA-256 后再解码文本。逐类统计末行之前的记录，并对其原始字节（含每行 LF）计算 SHA-256，与 `end` 核对。截断或校验失败的文件应判作不完整。
 4. 运行 `dcl sessions export <id> --output <file>`，核对成功后目标可读、标准输出为空。已有目标时应失败，错误写入标准错误，原文件保持原样。外部附件保留路径引用，导出内容包含原始用户输入与工具结果。
+
+5. 运行 `cargo test --locked -p deepseek-code-core --test session_db_lifecycle -- memory_preferences_commit recover_every_create_boundary killing_writer_releases_lock`。在创建 intent 提交前中断时，两个文件记忆设置都不能落库；封存前中断不发布会话，封存后中断则在重新打开时恢复一份完整首条消息。用 `durability_and_busy_policy_follow_the_transaction_role` 核对 WAL 的 FULL/NORMAL 边界。
 
 ### 会话创建与消息追加的 SQLite 写者竞争
 
@@ -1919,4 +1922,35 @@ cargo test --locked -p deepseek-code-core --test compaction
 cargo test --locked -p deepseek-code-core --test cross_model_native_compaction
 cargo check --locked -p deepseek-code-cli --all-targets
 cargo check --locked -p deepseek-code-desktop --all-targets
+```
+
+### I47. 回合进行中 `steer` / 通知消息滚动分段与恢复顺序
+
+改动范围：`crates/core/src/db/session_store/segment.rs`、`crates/core/src/db/turn_repo.rs`、`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/native_engine/child_transcript.rs`、`crates/core/src/runtime.rs`、`crates/cli/src/session.rs`、`src-tauri/src/bridge/routes/chat.rs`、`crates/cli/tests/sdk/steering.rs`、`crates/cli/src/repl.rs`。
+
+1. 回合运行期间在工具边界或回合末尾交付 `QueueMode::Steer`、后台通知或跨会话 peer 消息时，引擎先刷新已完成部分并发送 `EngineEvent::SegmentRollover`，在 `session.db` 追加位于新 `user` 行之后的新 `assistant` 段（链接到同一 `execution_turns`）；最终总结与后续工具写入新段，不再回写到插话前的 `assistant` 行。
+2. `dcl --resume` 与 `SessionStore::model_history` 按真实时间顺序呈现 `初始请求 -> 工具调用 -> 中途 steer -> 最终回复`，且保留最终回复末尾的 `✻ Worked for ... · done` 完成行；以工具调用结束的旧段在 `replay_rows` 中不重复输出工具前的提示文字。
+3. 公开 `stream-json` 输出不泄露内部 `SegmentRollover` 事件。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib db::session_store::segment
+cargo test --locked -p deepseek-code-core --lib runtime::
+cargo test --locked -p deepseek-code-core --test session_db_delivery --test mid_turn_auto_compact
+cargo test --locked -p deepseek-code-cli --bin dcl -- repl::
+cargo test --locked -p deepseek-code-cli --test sdk steering
+```
+
+### I48. 跨会话切换（`/resume`、`/clear`、`/branch`）不串读上箭头输入历史
+
+改动范围：`crates/core/src/db/session_store/history.rs`、`crates/cli/src/repl.rs`、`crates/cli/src/terminal/editor.rs`、`crates/cli/src/terminal/input.rs`、`crates/cli/src/main.rs`、`crates/cli/src/session.rs`、`crates/cli/src/worker_frontend.rs`。
+
+1. 启动恢复会话（`--resume` / `-c`）或 REPL 中切换会话（`/resume`、`/clear`、`/branch`、`/rewind`）时，`PromptEditor` 的上箭头历史替换为新会话自身的 `repl::prompt_history`，清空旧会话残留的 `history` 与 `terminal::stash()`。
+2. `repl::prompt_history` 仅包含当前会话用户本人输入（排除压缩边界/摘要、`<task-notification>`、peer 消息和系统生成提示词），不在不同会话间串线。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-cli --bin dcl -- repl:: prompt_history set_history_replaces_prior_session_prompts_on_switch
 ```

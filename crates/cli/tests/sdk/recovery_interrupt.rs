@@ -12,22 +12,33 @@ struct Recovery {
     summaries: Arc<AtomicUsize>,
 }
 
-async fn respond(State(state): State<Recovery>, Json(body): Json<Value>) -> Response {
-    if body["stream"] != true {
+async fn respond(
+    State(state): State<Recovery>,
+    headers: axum::http::HeaderMap,
+    Json(_): Json<Value>,
+) -> Response {
+    let compact = headers
+        .get("x-dcl-request-kind")
+        .is_some_and(|kind| kind == "compaction");
+    let index = if compact {
         state.summaries.fetch_add(1, Ordering::SeqCst);
-        return Json(if state.anthropic {
-            json!({"id":"summary","type":"message","role":"assistant","model":"fixture-model","content":[{"type":"text","text":"valid summary"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":2}})
-        } else {
-            json!({"id":"summary","object":"chat.completion","created":0,"model":"fixture-model","choices":[{"index":0,"message":{"role":"assistant","content":"valid summary"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}})
-        }).into_response();
-    }
-    let index = state.main.fetch_add(1, Ordering::SeqCst);
+        2
+    } else {
+        state.main.fetch_add(1, Ordering::SeqCst)
+    };
+    let (input, output) = if compact {
+        (4, 2)
+    } else if index == 0 {
+        (11, 2)
+    } else {
+        (7, 1)
+    };
     if index == 1 {
         return (StatusCode::BAD_REQUEST, Json(json!({"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"prompt is too long"}}))).into_response();
     }
     let mut frames = Vec::new();
     if state.anthropic {
-        frames.push(json!({"type":"message_start","message":{"id":"response","model":"fixture-model","role":"assistant","content":[],"usage":{"input_tokens":if index==0 {11} else {7},"output_tokens":0}}}));
+        frames.push(json!({"type":"message_start","message":{"id":"response","model":"fixture-model","role":"assistant","content":[],"usage":{"input_tokens":input,"output_tokens":0}}}));
         if index == 0 {
             frames.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"denied","name":"Bash","input":{}}}));
             frames.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"echo fixture\"}"}}));
@@ -35,7 +46,7 @@ async fn respond(State(state): State<Recovery>, Json(body): Json<Value>) -> Resp
             frames.push(json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"next reply"}}));
         }
         frames.push(json!({"type":"content_block_stop","index":0}));
-        frames.push(json!({"type":"message_delta","delta":{"stop_reason":if index==0 {"tool_use"} else {"end_turn"}},"usage":{"output_tokens":if index==0 {2} else {1}}}));
+        frames.push(json!({"type":"message_delta","delta":{"stop_reason":if index==0 {"tool_use"} else {"end_turn"}},"usage":{"output_tokens":output}}));
         frames.push(json!({"type":"message_stop"}));
     } else {
         let delta = if index == 0 {
@@ -44,7 +55,7 @@ async fn respond(State(state): State<Recovery>, Json(body): Json<Value>) -> Resp
             json!({"content":"next reply"})
         };
         frames.push(json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]}));
-        frames.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":if index==0 {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":if index==0 {11} else {7},"completion_tokens":if index==0 {2} else {1}}}));
+        frames.push(json!({"choices":[{"index":0,"delta":{},"finish_reason":if index==0 {"tool_calls"} else {"stop"}}],"usage":{"prompt_tokens":input,"completion_tokens":output}}));
     }
     let stream: String = frames
         .into_iter()
@@ -138,8 +149,21 @@ async fn sdk_interrupt_during_recovery_preserves_usage_and_committed_summary() {
             } else {
                 ("prompt_tokens", "completion_tokens")
             };
-            assert_eq!(result["usage"][input], 11, "{result}");
-            assert_eq!(result["usage"][output], 2, "{result}");
+            assert_eq!(
+                result["usage"][input],
+                if committed { 15 } else { 11 },
+                "{result}"
+            );
+            assert_eq!(
+                result["usage"][output],
+                if committed { 4 } else { 2 },
+                "{result}"
+            );
+            assert_eq!(
+                result["usage"]["input_including_cache"],
+                if committed { 15 } else { 11 }
+            );
+            assert_eq!(result["usage"]["output"], if committed { 4 } else { 2 });
             assert_eq!(result["permission_denials"].as_array().unwrap().len(), 1);
             assert_eq!(
                 state.main.load(Ordering::SeqCst),

@@ -835,11 +835,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                             );
                             let mut value = serde_json::to_value(skill)?;
                             value["state"] = serde_json::Value::String(state.label().into());
-                            // `enabled` follows the effective state, so a built-in
-                            // that is off by default never reads as enabled.
-                            value["enabled"] = serde_json::Value::Bool(
-                                state != deepseek_code_core::skills::states::SkillState::Off,
-                            );
+                            value["enabled"] = serde_json::Value::Bool(state.enables(skill.enabled));
                             Ok(value)
                         })
                         .collect::<Result<Vec<_>>>()?;
@@ -1336,6 +1332,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         if single { return Ok(()); }
         let mut skills = skill_commands::load_for_workspace(&paths, &session.workspace).await?;
         input.as_mut().unwrap().set_commands(skill_commands::catalog(&skills));
+        input.as_ref().unwrap().set_history(repl::prompt_history(&session)?);
         let mut composer = terminal::prompt::Composer::default();
         let mut background_refresh = tokio::time::interval(std::time::Duration::from_secs(1));
         // /loop prompts: interval, prompt and when each runs next.
@@ -1401,7 +1398,13 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     .unwrap_or_else(|error| error.into_inner())
                     .take()
                     .is_some();
-                if had_draft || had_queued || restored {
+                let stashed = {
+                    let mut stash = terminal::stash();
+                    let had = stash.0.take().is_some();
+                    stash.1 = false;
+                    had
+                };
+                if had_draft || had_queued || restored || stashed {
                     command_eprintln!("Draft or queued prompts from the previous session were discarded.");
                 }
                 execution_observer = observe::Observer::default();
@@ -1410,6 +1413,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 }
                 if let Some(reader) = input.as_ref() {
                     reader.reset_observation();
+                    reader.set_history(repl::prompt_history(&session)?);
                 }
                 last_observation_status = None;
                 observe_announced = false;

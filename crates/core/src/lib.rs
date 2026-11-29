@@ -58,3 +58,5 @@ pub mod super_agent;
 pub mod learning;
 pub mod performance;
 pub mod structured_output;
+
+pub mod request_usage;

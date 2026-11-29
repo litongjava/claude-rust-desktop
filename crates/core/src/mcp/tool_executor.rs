@@ -96,6 +96,28 @@ impl McpToolRegistry {
         self
     }
 
+    pub fn generation(&self) -> u64 {
+        self.manager.generation()
+    }
+
+    pub async fn is_server_active(&self, server_id: &str) -> bool {
+        if server_id == "ide" {
+            return self.ide.is_some();
+        }
+        if self.sdk.as_ref().is_some_and(|sdk| {
+            sdk.names()
+                .iter()
+                .any(|name| name == server_id || normalize_name(name) == server_id)
+        }) {
+            return true;
+        }
+        self.manager
+            .list_servers()
+            .await
+            .into_iter()
+            .any(|s| (s.id == server_id || normalize_name(&s.id) == server_id) && s.enabled && s.running)
+    }
+
     pub async fn get_all_tools(&self) -> Result<Vec<McpToolDefinition>> {
         let manager = &self.manager;
         let servers = manager.list_servers_full().await;
@@ -125,8 +147,10 @@ impl McpToolRegistry {
             }
 
             if let Some(connector_arc) = &server.connector {
-                let connector = connector_arc.lock().await;
-                let tools = connector.list_tools().await.unwrap_or_default();
+                let tools = match connector_arc.try_lock() {
+                    Ok(connector) => connector.list_tools().await.unwrap_or_default(),
+                    Err(_) => server.cached_tools.clone(),
+                };
 
                 for tool in tools {
                     all_tools.push(McpToolDefinition {

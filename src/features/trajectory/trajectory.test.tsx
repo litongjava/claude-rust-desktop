@@ -343,7 +343,7 @@ describe('work details and inspect', () => {
   });
   it('shows an entire assistant response and request metrics after reloading server history', () => {
     const request = { id: 'r27', number: 27, startedAt: 1000, endedAt: 3070, firstTokenAt: 1976, model: 'test', providerId: 'provider',
-      systemPrompt: 'Actual prompt', systemMessages: [], tools: [], status: 'completed', outputTokens: 305, reasoningTokens: 44,
+      systemPrompt: 'Actual prompt', systemMessages: [], tools: [], status: 'completed', normalizedUsage: { input_uncached: 100, cache_read: null, cache_write: null, output: 305 }, reasoningTokens: 44,
       contentTokens: 261, inputTokens: 100, totalTokens: 405, totalDurationMs: 2070, ttftMs: 976, generationMs: 1090, throughputTokensPerSecond: 278.5,
       responseBlocks: [{ type: 'thinking', text: 'Need to verify' }, { type: 'text', text: '修复完成' }, { type: 'tool_call', id: 'provider-call', name: 'Bash', input: { command: 'pwd' } }] };
     const message = { role: 'assistant', content: '修复完成', requestSnapshots: [request], toolCalls: [{ id: 'sqlite-row', name: 'Bash', input: { command: 'pwd' }, result: 'directory', status: 'done' }] };

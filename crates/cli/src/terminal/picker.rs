@@ -49,6 +49,119 @@ pub enum Picked {
     Cancel,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PickerState {
+    pub selected: usize,
+    pub query: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerStep {
+    Continue,
+    Chosen(usize),
+    Cancel,
+}
+
+impl PickerState {
+    pub(crate) fn reset(&mut self, selected: usize) {
+        self.selected = selected;
+        self.query.clear();
+    }
+
+    pub(crate) fn handle_key(
+        &mut self,
+        picker: &Picker<'_>,
+        key: crossterm::event::KeyEvent,
+    ) -> PickerStep {
+        let shown = picker.matching(&self.query);
+        self.selected = self.selected.min(shown.len().saturating_sub(1));
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => PickerStep::Cancel,
+            KeyCode::Char('c') if control => PickerStep::Cancel,
+            KeyCode::Enter => match shown.get(self.selected) {
+                Some(index) => PickerStep::Chosen(*index),
+                None => PickerStep::Continue,
+            },
+            KeyCode::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                PickerStep::Continue
+            }
+            KeyCode::Down => {
+                self.selected = (self.selected + 1).min(shown.len().saturating_sub(1));
+                PickerStep::Continue
+            }
+            KeyCode::Char('k') if !picker.search && !control => {
+                self.selected = self.selected.saturating_sub(1);
+                PickerStep::Continue
+            }
+            KeyCode::Char('j') if !picker.search && !control => {
+                self.selected = (self.selected + 1).min(shown.len().saturating_sub(1));
+                PickerStep::Continue
+            }
+            KeyCode::Char(ch) if !picker.search && !control && ch.is_ascii_digit() => {
+                if let Some(index) = shown
+                    .iter()
+                    .find(|index| picker.entries[**index].title.starts_with(&format!("{ch}. ")))
+                {
+                    PickerStep::Chosen(*index)
+                } else {
+                    PickerStep::Continue
+                }
+            }
+            KeyCode::Backspace if picker.search => {
+                self.query.pop();
+                self.selected = 0;
+                PickerStep::Continue
+            }
+            KeyCode::Char(ch) if picker.search && !control => {
+                self.query.push(ch);
+                self.selected = 0;
+                PickerStep::Continue
+            }
+            _ => PickerStep::Continue,
+        }
+    }
+}
+
+pub(crate) fn render_display_line((text, style): &DisplayLine, color: bool) -> String {
+    if !color {
+        return text.clone();
+    }
+    use crossterm::style::{Attribute, ResetColor, SetAttribute, SetForegroundColor};
+    match style {
+        TextStyle::Colored(fg) => format!("{}{text}{}", SetForegroundColor(*fg), ResetColor),
+        TextStyle::Accent => format!(
+            "{}{}{text}{}{}",
+            SetAttribute(Attribute::Bold),
+            SetForegroundColor(crate::terminal::style::accent()),
+            SetAttribute(Attribute::Reset),
+            ResetColor
+        ),
+        TextStyle::Success => format!(
+            "{}{text}{}",
+            SetForegroundColor(crate::terminal::style::success()),
+            ResetColor
+        ),
+        TextStyle::Border => format!(
+            "{}{text}{}",
+            SetForegroundColor(crate::terminal::style::border()),
+            ResetColor
+        ),
+        TextStyle::Plain => text.clone(),
+        TextStyle::Muted => format!(
+            "{}{text}{}",
+            SetForegroundColor(crate::terminal::style::muted()),
+            ResetColor
+        ),
+        TextStyle::Selected => format!(
+            "{}{text}{}",
+            SetForegroundColor(crate::terminal::style::selected()),
+            ResetColor
+        ),
+    }
+}
+
 fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<T>) -> io::Result<T> {
     crate::terminal::release_handoff();
     let raw = terminal::is_raw_mode_enabled()?;
@@ -206,6 +319,20 @@ impl Picker<'_> {
                 query.is_empty() || entry.title.to_lowercase().contains(&query) || entry.detail.to_lowercase().contains(&query)
             })
             .collect()
+    }
+
+    /// The frame and the row of the selected entry for inline embedding.
+    pub(crate) fn render_lines(
+        &self,
+        selected: usize,
+        query: &str,
+        width: usize,
+        height: usize,
+        fill: bool,
+    ) -> (Vec<DisplayLine>, usize) {
+        let shown = self.matching(query);
+        let selected = selected.min(shown.len().saturating_sub(1));
+        self.lines(&shown, selected, query, width, height, fill)
     }
 
     /// The frame and the row of the selected entry.

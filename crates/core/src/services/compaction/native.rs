@@ -235,7 +235,7 @@ pub(crate) async fn generate_messages_with_options(
         session.unwrap_or_default(),
     );
     if let Some(metrics) = metrics {
-        metrics.finish(&result["usage"], "compact", "completed")?;
+        metrics.finish("compact", "completed")?;
     }
     Ok(GeneratedSummary {
         text: "Native Responses compaction completed. The encrypted context is saved and will be restored for this provider/model. Earlier messages remain in session history.".into(),

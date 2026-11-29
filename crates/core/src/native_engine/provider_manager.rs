@@ -90,6 +90,17 @@ pub struct ResolvedProvider {
 }
 
 impl ResolvedProvider {
+    pub fn sdk_usage_format(&self) -> crate::request_usage::SdkUsageFormat {
+        use crate::request_usage::SdkUsageFormat;
+        match self.provider.api_format {
+            ApiFormat::Anthropic => SdkUsageFormat::Anthropic,
+            ApiFormat::OpenAI if super::provider_runtime::responses_api(self) => {
+                SdkUsageFormat::Responses
+            }
+            ApiFormat::OpenAI => SdkUsageFormat::Chat,
+        }
+    }
+
     /// A native adapter can choose the endpoint, protocol or signing region
     /// from the model (including Bedrock ARNs). Keep that selector with the
     /// transport when deciding whether an earlier runtime can keep sending.

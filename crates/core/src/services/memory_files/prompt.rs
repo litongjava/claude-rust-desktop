@@ -310,15 +310,24 @@ impl Admission {
         owner: &str,
         session_id: &str,
         session_dir: PathBuf,
+        creation_config: Option<crate::memory::MemoryConfig>,
     ) -> Result<Self> {
         let context = Self::context(stores.clone())?;
-        let config = super::config(&context)?;
         let scope = if super::private_roots(roots) {
             super::MemoryScope::private(owner)?
         } else {
             super::MemoryScope::project(roots, true)?
         };
-        let memory = FileMemory::new(&context, scope, None)?;
+        let (config, memory) = match creation_config {
+            Some(config) => (
+                config,
+                FileMemory::from_active_scope(&context, scope, None)?,
+            ),
+            None => (
+                super::config(&context)?,
+                FileMemory::new(&context, scope, None)?,
+            ),
+        };
         Ok(Self {
             memory,
             stage: None,

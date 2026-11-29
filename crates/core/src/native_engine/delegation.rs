@@ -152,7 +152,7 @@ struct ChildState {
     value: Value,
     event_tx: tokio::sync::mpsc::Sender<EngineEvent>,
     request_id: String,
-    request_base: u64,
+    request_base: crate::request_usage::UsageTotals,
     streamed_bytes: u64,
 }
 
@@ -177,39 +177,40 @@ impl Drop for TeamTaskGuard {
 }
 impl ChildState {
     fn snapshot(&mut self, snapshot: &Value, assistant: &str) -> Result<()> {
-        let total=self.history.child_request(assistant,snapshot)?;
+        self.request_base = self.history.child_request(assistant, snapshot)?;
         let id = snapshot["id"].as_str().unwrap_or_default();
+        let output = snapshot["normalizedUsage"]["output"].as_u64();
         if self.request_id != id {
             self.request_id = id.to_owned();
-            self.request_base = total;
             self.streamed_bytes = 0;
         }
-        if snapshot["outputTokens"].is_number() {
-            self.value["output_tokens"] = json!(total);
-            self.value["output_tokens_estimated"] = json!(false);
+        if let Some(output) = output {
+            self.show_output(output, false);
         }
         self.history.save_child_state(&self.value)
     }
 
     fn usage(&mut self, usage: &Value) {
-        if let Some(tokens) = usage["output_tokens"]
-            .as_u64()
-            .or_else(|| usage["completion_tokens"].as_u64())
-            .filter(|tokens| *tokens > 0)
-        {
-            self.value["output_tokens"] = json!(self.request_base.saturating_add(tokens));
-            self.value["output_tokens_estimated"] = json!(false);
+        if let Some(tokens) = usage["output"].as_u64().filter(|tokens| *tokens > 0) {
+            self.show_output(tokens, false);
         }
     }
 
     fn streamed(&mut self, text: &str) {
         self.streamed_bytes = self.streamed_bytes.saturating_add(text.len() as u64);
         if self.streamed_bytes > 0 {
-            self.value["output_tokens"] = json!(self
-                .request_base
-                .saturating_add(self.streamed_bytes.div_ceil(3)));
-            self.value["output_tokens_estimated"] = json!(true);
+            self.show_output(self.streamed_bytes.div_ceil(3), true);
         }
+    }
+
+    fn show_output(&mut self, output: u64, estimated: bool) {
+        let mut totals = self.request_base.clone();
+        totals.add(crate::request_usage::RequestTokens {
+            output: Some(output),
+            ..Default::default()
+        });
+        self.value["output_tokens"] = json!(totals.tokens().output);
+        self.value["output_tokens_estimated"] = json!(estimated);
     }
 
     fn progress(&self, status: &str, tool_name: Option<String>) -> EngineEvent {
@@ -1616,7 +1617,7 @@ impl ToolLoopExecutor {
                 event_tx: self.event_tx.clone(),
                 value: json!({"session_id":id,"parent_session_id":self.conv_id,"agent_type":agent_type,"status":"running","started_at":chrono::Utc::now().to_rfc3339()}),
                 request_id: String::new(),
-                request_base: 0,
+                request_base: Default::default(),
                 streamed_bytes: 0,
             };
             state.history.save_child_state(&state.value)?;
@@ -1999,14 +2000,14 @@ fn child_usage_accumulates_requests_without_counting_repeated_snapshots_or_paren
         value: json!({"session_id":id,"status":"completed"}),
         event_tx,
         request_id: String::new(),
-        request_base: 0,
+        request_base: Default::default(),
         streamed_bytes: 0,
     };
-    let request = |id: &str, tokens: Value| json!({"id":id,"number":1,"status":"running","outputTokens":tokens});
+    let request = |id: &str, tokens: Value| json!({"id":id,"number":1,"status":"running","normalizedUsage":{"output":tokens}});
     state
         .snapshot(&request("r1", Value::Null), "assistant")
         .unwrap();
-    state.usage(&json!({"output_tokens":0}));
+    state.usage(&json!({"output":0}));
     state.streamed("streaming answer");
     assert!(state.value["output_tokens"].as_u64().unwrap() > 0);
     assert_eq!(state.value["output_tokens_estimated"], true);
@@ -2017,15 +2018,27 @@ fn child_usage_accumulates_requests_without_counting_repeated_snapshots_or_paren
         .snapshot(&request("r1", json!(100)), "assistant")
         .unwrap();
     state
-        .snapshot(&request("r2", Value::Null), "assistant")
+        .snapshot(&request("r2", json!(15)), "assistant")
         .unwrap();
-    state.usage(&json!({"completion_tokens":30}));
+    state.usage(&json!({"output":30}));
     assert_eq!(state.value["output_tokens"], 130);
     state
         .snapshot(&request("r2", json!(30)), "assistant")
         .unwrap();
     assert_eq!(state.value["output_tokens"], 130);
     assert_eq!(state.value["output_tokens_estimated"], false);
+    let child = context.db.open_session(&id).unwrap();
+    assert_eq!(child.read(|read| read.output_tokens()).unwrap(), 130);
+    let live = serde_json::from_value(json!([
+        {"id":"r1","normalizedUsage":{"output":null}},
+        {"id":"r2","normalizedUsage":{"output":40}},
+        {"id":"parent-request","originSession":"parent","normalizedUsage":{"output":999}}
+    ]))
+    .unwrap();
+    child
+        .write(|write| write.set_setting(crate::db::session_store::settings::LIVE_REQUESTS, &live))
+        .unwrap();
+    assert_eq!(child.read(|read| read.output_tokens()).unwrap(), 140);
     let count = context
         .db
         .fixture_shard(&id, |conn| {

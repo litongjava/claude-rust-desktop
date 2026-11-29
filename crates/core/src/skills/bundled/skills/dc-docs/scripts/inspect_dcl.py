@@ -161,7 +161,9 @@ def cmd_session(args):
 
         reqs, tcs, msgs = [], [], []
         if "model_requests" in tables:
-            reqs = [dict(r) for r in conn.execute("SELECT * FROM model_requests ORDER BY rowid")]
+            reqs = [dict(r) for r in conn.execute(
+                "SELECT * FROM model_requests WHERE origin_session IS NULL ORDER BY rowid"
+            )]
         if "tool_calls" in tables:
             sql = "SELECT * FROM tool_calls ORDER BY rowid"
             if "tool_call_timings" in tables:
@@ -170,7 +172,7 @@ def cmd_session(args):
             tcs = [dict(r) for r in conn.execute(sql)]
         if "messages" in tables:
             msgs = list(conn.execute(
-                "SELECT rowid, role, created_at, length(content) AS len, "
+                "SELECT rowid, id, role, created_at, length(content) AS len, "
                 "substr(content, 1, 100) AS preview FROM messages ORDER BY rowid"
             ))
     finally:
@@ -187,22 +189,30 @@ def cmd_session(args):
     if reqs and reqs[0].get("started_at_ms") and reqs[-1].get("ended_at_ms"):
         wall_s = (reqs[-1]["ended_at_ms"] - reqs[0]["started_at_ms"]) / 1000.0
 
-    tot_in = sum((r.get("input_tokens") or 0) for r in reqs)
-    tot_cache = sum((r.get("cache_read_tokens") or 0) for r in reqs)
-    tot_out = sum((r.get("output_tokens") or 0) for r in reqs)
+    for request in reqs:
+        usage = json.loads(request["normalized_usage"])
+        request["input_including_cache"] = sum(
+            usage.get(key) or 0 for key in ("input_uncached", "cache_read", "cache_write")
+        )
+        request["cache_read"] = usage.get("cache_read")
+        request["output"] = usage.get("output")
+
+    tot_in = sum(r["input_including_cache"] for r in reqs)
+    tot_cache = sum(r["cache_read"] or 0 for r in reqs)
+    tot_out = sum(r["output"] or 0 for r in reqs)
     tot_reason = sum((r.get("reasoning_tokens") or 0) for r in reqs)
 
     cache_misses = [
         {
             "request_number": r.get("request_number"),
-            "input_tokens": r.get("input_tokens"),
-            "cache_read_tokens": r.get("cache_read_tokens"),
+            "input_tokens": r["input_including_cache"],
+            "cache_read_tokens": r["cache_read"],
             "ttft_ms": r.get("ttft_ms"),
             "total_duration_ms": r.get("total_duration_ms"),
         }
         for r in reqs
-        if (r.get("input_tokens") or 0) > 10000
-        and (r.get("cache_read_tokens") or 0) < (r.get("input_tokens") or 0) * 0.5
+        if r["input_including_cache"] > 10000
+        and (r["cache_read"] or 0) < r["input_including_cache"] * 0.5
     ]
 
     # Per-request tool call counts
@@ -363,7 +373,7 @@ def cmd_session(args):
         start = max(0, len(bash_rows) - n)
         for idx, (cmd, dur_ms, is_err, is_bg, has_cwd) in enumerate(bash_rows[start:], start=start):
             flags = ("BG " if is_bg else "FG ") + ("ERR" if is_err else "OK ")
-            preview = cmd.replace("\n", " \\n ")[:140]
+            preview = cmd.replace(chr(10), ' \\n ')[:140]
             print(f"  [{idx:3d}] {dur_ms/1000:5.1f}s {flags} | {preview}")
 
     return 0
@@ -467,9 +477,9 @@ def cmd_stream(args):
     if result_event:
         status = result_event.get("subtype") or ("error" if result_event.get("is_error") else "completed")
         usage = result_event.get("usage") or {}
-        prompt_tok = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-        cached_tok = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or usage.get("cache_read_input_tokens") or 0
-        comp_tok = usage.get("completion_tokens") or usage.get("output_tokens") or 0
+        prompt_tok = usage.get("input_including_cache") or 0
+        cached_tok = usage.get("cache_read") or 0
+        comp_tok = usage.get("output") or 0
         reason_tok = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0
         summary_result = {
             "duration_s": round((result_event.get("duration_ms") or 0) / 1000.0, 1),
@@ -557,7 +567,7 @@ def cmd_stream(args):
         print(f"\n--- All Bash Commands ({len(bash_rows)}) ---")
         for idx, (cmd, _, is_err, is_bg, _) in enumerate(bash_rows):
             flags = ("BG " if is_bg else "FG ") + ("ERR" if is_err else "OK ")
-            preview = cmd.replace("\n", " \\n ")[:140]
+            preview = cmd.replace(chr(10), ' \\n ')[:140]
             print(f"  [{idx:2d}] {flags} | {preview}")
 
     return 0
