@@ -131,7 +131,7 @@ impl ToolLoopExecutor {
         self.replay_snapshots.push(snapshot.clone());
     }
 
-    fn flush_replay_segment(
+    pub(super) fn flush_replay_segment(
         &mut self,
         shard: &crate::db::session_store::SessionDb,
         text: Option<&str>,

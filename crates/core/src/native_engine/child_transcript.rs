@@ -119,6 +119,17 @@ impl ChildTranscript {
                 self.arguments.clear();
                 self.persist()?;
             }
+            EngineEvent::SegmentRollover { assistant_id, .. } => {
+                self.persist()?;
+                self.assistant_id = assistant_id.unwrap_or_else(|| self.state.history.new_message_id());
+                self.text.clear();
+                self.thinking.clear();
+                self.separate_thinking = false;
+                self.tools.clear();
+                self.request_links.clear();
+                self.arguments.clear();
+                self.persist()?;
+            }
             EngineEvent::MessageStart { .. } => {
                 self.separate_thinking = true;
             }

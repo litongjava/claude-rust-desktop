@@ -157,6 +157,12 @@ pub enum EngineEvent {
         assistant_id: Option<String>,
         reason: ContextResetReason,
     },
+    /// Durable mid-turn user/peer input was appended to `messages`; hosts must
+    /// seal the prior assistant segment and continue writing to `assistant_id`.
+    SegmentRollover {
+        session_id: String,
+        assistant_id: Option<String>,
+    },
     /// Progress or status notice emitted during automatic context compaction.
     CompactionNotice(String),
     /// A host resource warning drained by the active turn. Idle hosts never
@@ -4279,6 +4285,39 @@ impl ToolLoopExecutor {
         Ok(())
     }
 
+    pub(super) async fn publish_input_segment_rollover(
+        &mut self,
+        full_text: &mut String,
+    ) -> Result<()> {
+        let (Some(history), Some(previous)) = (
+            self.session_search_storage(),
+            self.parent_message_id.clone(),
+        ) else {
+            return Ok(());
+        };
+        if let Some(ExecutorHistory::Session(shard)) = self.executor_history.clone() {
+            self.flush_replay_segment(
+                &shard,
+                (!full_text.is_empty()).then_some(full_text.as_str()),
+            )?;
+        }
+        let sender = self.event_tx.clone();
+        let event = sender
+            .reserve()
+            .await
+            .map_err(|_| anyhow!("Segment rollover event receiver closed"))?;
+        let next = history.rollover_segment_after_input(&previous)?;
+        self.parent_message_id = Some(next.clone());
+        self.replay_snapshots.clear();
+        self.tool_order = 0;
+        full_text.clear();
+        event.send(EngineEvent::SegmentRollover {
+            session_id: self.conv_id.clone().unwrap_or_default(),
+            assistant_id: Some(next),
+        });
+        Ok(())
+    }
+
     fn record_request_usage(&mut self, snapshot: &Value) {
         let reported =
             crate::request_usage::RequestTokens::from_snapshot(snapshot).input_including_cache();
@@ -6216,6 +6255,9 @@ impl ToolLoopExecutor {
                 .deliver_queued_inputs(std::mem::take(&mut after_tool_results))
                 .await?;
             let peers = self.drain_peer_messages()?;
+            if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
+                self.publish_input_segment_rollover(&mut full_text).await?;
+            }
             let memory_changed =
                 if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
                     crate::services::memory_files::prompt::Admission::refresh(shard)?
@@ -6944,6 +6986,7 @@ impl ToolLoopExecutor {
                 let queued = self.finish_deferred_steers(can_continue).await?;
                 let peers = can_continue && !self.drain_peer_messages()?.is_empty();
                 if queued || peers {
+                    self.publish_input_segment_rollover(&mut full_text).await?;
                     self.reload_session_history()?;
                     conversation_messages = self.build_anthropic_messages()?;
                     continue;
@@ -7074,6 +7117,9 @@ impl ToolLoopExecutor {
                 .deliver_queued_inputs(std::mem::take(&mut after_tool_results))
                 .await?;
             let peers = self.drain_peer_messages()?;
+            if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
+                self.publish_input_segment_rollover(&mut full_text).await?;
+            }
             let memory_changed =
                 if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
                     crate::services::memory_files::prompt::Admission::refresh(shard)?
@@ -7991,6 +8037,7 @@ impl ToolLoopExecutor {
                 let queued = self.finish_deferred_steers(can_continue).await?;
                 let peers = can_continue && !self.drain_peer_messages()?.is_empty();
                 if queued || peers {
+                    self.publish_input_segment_rollover(&mut full_text).await?;
                     self.reload_session_history()?;
                     conversation_messages = self.build_openai_messages()?;
                     continue;

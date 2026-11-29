@@ -2895,13 +2895,7 @@ impl Session {
             interactive_display,
             self.permission_mode(),
             &self.paths.layout().config_file("keybindings.json"),
-            self.store
-                .history(&self.id)?
-                .iter()
-                .filter(|row| row["role"] == "user")
-                .filter_map(|row| row["content"].as_str().map(str::to_owned))
-                .filter(|text| !crate::background_commands::is_notification(text))
-                .collect(),
+            crate::repl::prompt_history(self)?,
             Some(&self.paths.data_dir),
             initial_model_label,
             Some(prompt.to_owned()),
@@ -3347,6 +3341,35 @@ impl Session {
                             }
                         }
                     },
+                    EngineEvent::SegmentRollover { session_id, assistant_id: reserved } if session_id == self.id => {
+                        transcript.save_segment(&assistant_id, SegmentUpdate {
+                            text: Some(&text),
+                            thinking: (!thinking_text.is_empty()).then_some(thinking_text.as_str()),
+                            tools: &tools,
+                            origins: Some(&live_transcript.origins),
+                            request_links: Some(&live_transcript.request_links),
+                            durations: Some(&tool_durations),
+                            inputs: Some(&queued_inputs_by_tool),
+                            notes: Some(&approval_notes),
+                            snapshots: Some(&json!(snapshots)),
+                            ..Default::default()
+                        })?;
+                        assistant_id = turn.resume_reset_segment(reserved)?;
+                        text.clear();
+                        thinking_text.clear();
+                        tools.clear();
+                        snapshots.clear();
+                        tool_durations.clear();
+                        approval_notes.clear();
+                        queued_inputs_by_tool.clear();
+                        live_transcript = BackgroundTranscript::default();
+                        separate_text = false;
+                        separate_thinking = false;
+                        best_effort_live_write(
+                            "request",
+                            crate::session_commands::save_live_requests(self, &[]),
+                        );
+                    },
                     EngineEvent::AgentProgress { session_id, address, agent_type, status, tool_name } => progress.agent_progress(address, &session_id, &agent_type, &status, tool_name.as_deref()),
                     EngineEvent::Usage(value) => { progress.reported_usage(&value); },
                     EngineEvent::Error(message) => { progress.clear(); error = Some(message); },
@@ -3757,6 +3780,34 @@ impl Session {
                         ) {
                             observed_plan_boundary = Some(boundary_id);
                         }
+                    }
+                    EngineEvent::SegmentRollover {
+                        session_id,
+                        assistant_id: reserved,
+                    } if session_id == self.id => {
+                        transcript.save_segment(&assistant_id, SegmentUpdate {
+                            text: Some(&text),
+                            thinking: (!thinking_text.is_empty()).then_some(thinking_text.as_str()),
+                            tools: &tools,
+                            origins: Some(&live_transcript.origins),
+                            request_links: Some(&live_transcript.request_links),
+                            durations: Some(&tool_durations),
+                            inputs: Some(&queued_inputs_by_tool),
+                            notes: Some(&approval_notes),
+                            snapshots: Some(&json!(snapshots)),
+                            ..Default::default()
+                        })?;
+                        assistant_id = turn.resume_reset_segment(reserved)?;
+                        text.clear();
+                        thinking_text.clear();
+                        tools.clear();
+                        snapshots.clear();
+                        tool_durations.clear();
+                        approval_notes.clear();
+                        queued_inputs_by_tool.clear();
+                        live_transcript = BackgroundTranscript::default();
+                        separate_text = false;
+                        separate_thinking = false;
                     }
                     EngineEvent::RequestSnapshot(snapshot) => {
                         goal_requests.observe(&snapshot);
@@ -4639,7 +4690,11 @@ pub(crate) fn event_json(event: &EngineEvent) -> Option<Value> {
 
 /// SDK `agentProgressSummaries` adds a concise human-readable summary.
 pub(crate) fn event_json_with(event: &EngineEvent, summaries: bool) -> Option<Value> {
+    if matches!(event, EngineEvent::SegmentRollover { .. }) {
+        return None;
+    }
     Some(match event {
+        EngineEvent::SegmentRollover { .. } => unreachable!(),
         EngineEvent::ContextReset {
             session_id,
             boundary_id,

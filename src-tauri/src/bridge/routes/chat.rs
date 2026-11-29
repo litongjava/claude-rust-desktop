@@ -381,6 +381,31 @@ pub(super) async fn start_authorized_chat(
                     };
                     Some(serde_json::json!({"type":"context_reset","boundary_id":boundary_id,"content":content,"assistant_id":assistant_id,"turn":turn.record(),"reason":kind}))
                 }
+                crate::native_engine::tool_loop::EngineEvent::SegmentRollover { session_id, assistant_id: reserved } => {
+                    if session_id == conv_id {
+                        if let Err(error) = history.save_segment(&assistant_id, SegmentUpdate {
+                            text: Some(&full_text),
+                            tools: &tools,
+                            origins: Some(&origins),
+                            request_links: Some(&request_links),
+                            snapshots: Some(&serde_json::json!(request_snapshots)),
+                            ..Default::default()
+                        }) {
+                            tracing::error!("Could not persist rolled-over segment: {error:#}");
+                        }
+                        assistant_id = match turn.resume_reset_segment(reserved) {
+                            Ok(id) => id,
+                            Err(error) => {
+                                terminal_event = Some(serde_json::json!({"type":"error","error":format!("Cannot create assistant segment: {error:#}")}));
+                                break;
+                            }
+                        };
+                        full_text.clear(); tools.clear(); origins.clear(); request_links.clear(); arguments.clear(); request_snapshots.clear();
+                        run.reset_progress();
+                        run.set_turn(turn.record(), &assistant_id);
+                    }
+                    None
+                }
                 crate::native_engine::tool_loop::EngineEvent::RequestSnapshot(mut snapshot) => {
                     if let Some(existing) = request_snapshots.iter_mut().find(|entry| entry["id"] == snapshot["id"]) {
                         snapshot["number"] = existing["number"].clone();

@@ -339,6 +339,9 @@ impl SessionRead<'_> {
         let m = messages::get_message(self.0, message)?.context("Message unavailable")?;
         messages::user_content_for_display(self.0, &m)
     }
+    pub fn message_origin(&self, message: &str) -> Result<Option<String>> {
+        super::message_origin(self.0, message)
+    }
 }
 
 pub(super) fn mark_input_pending(tx: &Connection, id: &str) -> Result<()> {

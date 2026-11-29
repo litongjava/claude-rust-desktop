@@ -300,15 +300,7 @@ async fn single_turn(
     let provider = session.launch_provider().await?;
     let executable = std::env::current_exe()?;
     // Validate interactive configuration before launching a request that must survive us.
-    let history = session
-        .store
-        .history(&session.id)?
-        .iter()
-        .filter(|row| row["role"] == "user")
-        .filter_map(|row| row["content"].as_str().map(str::to_owned))
-        // Task notifications are not prompts to recall.
-        .filter(|text| !crate::background_commands::is_notification(text))
-        .collect();
+    let history = crate::repl::prompt_history(session)?;
     let model_label = crate::session_commands::model_label(session).await;
     let mut display = TurnDisplay::new_with_initial(
         !crate::display_commands::load(session)?.focus,
@@ -424,7 +416,7 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
         !crate::display_commands::load(session)?.focus,
         session.permission_mode(),
         &session.paths.layout().config_file("keybindings.json"),
-        Vec::new(),
+        crate::repl::prompt_history(session)?,
         Some(&session.paths.data_dir),
         Some(model_label),
         None,

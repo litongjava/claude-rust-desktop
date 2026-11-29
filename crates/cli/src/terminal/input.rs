@@ -143,6 +143,7 @@ enum Message {
     Details(Vec<(String, String)>),
     Transcript(Vec<super::change_view::Line>),
     Panel(Vec<(String, String)>, bool),
+    History(Vec<String>),
     Draft(String),
     Keybindings(crate::keybindings::Keybindings),
     Workspace(std::path::PathBuf),
@@ -229,6 +230,10 @@ impl TerminalInput {
                     }
                     Message::Draft(draft) => {
                         editor.set_draft(draft);
+                        continue;
+                    }
+                    Message::History(history) => {
+                        editor.set_history(history);
                         continue;
                     }
                     Message::Panel(details, expanded) => {
@@ -467,6 +472,10 @@ impl TerminalInput {
     /// The last turn's tool calls, printed into scrollback on Ctrl+O.
     pub fn set_transcript(&self, lines: Vec<super::change_view::Line>) {
         let _ = self.requests.send(Message::Transcript(lines));
+    }
+
+    pub fn set_history(&self, history: Vec<String>) {
+        let _ = self.requests.send(Message::History(history));
     }
 
     pub fn queue_permission_cycle(&mut self) {
