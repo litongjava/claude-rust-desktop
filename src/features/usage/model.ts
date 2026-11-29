@@ -28,8 +28,8 @@ export function requestUsage(request: RequestSnapshot) {
   const output = usage?.output ?? 0;
   const totalInput = uncachedInput + cachedInput + cacheWrite;
   return { uncachedInput, cachedInput, cacheWrite, output, totalInput,
-    total: usage?.input_uncached != null && usage.output != null ? totalInput + output : number(request.totalTokens) ?? totalInput + output,
-    available: Object.values(usage ?? {}).some(n => n != null) || number(request.totalTokens) != null,
+    total: totalInput + output,
+    available: Object.values(usage ?? {}).some(n => n != null),
     cacheReported: usage?.cache_read != null };
 }
 
@@ -49,7 +49,7 @@ export function sessionStatistics(messages: any[]) {
   const requests = sessionRequests(messages);
   const durations = requests.map(r => number(r.totalDurationMs) ?? (r.endedAt != null ? number(r.endedAt - r.startedAt) : null)).filter((v): v is number => v != null);
   const ttfts = requests.map(r => number(r.ttftMs)).filter((v): v is number => v != null);
-  const generated = requests.filter(r => number(r.outputTokens) != null && (number(r.generationMs) ?? 0) > 0);
+  const generated = requests.filter(r => number(r.normalizedUsage?.output) != null && (number(r.generationMs) ?? 0) > 0);
   const generationMs = generated.reduce((sum, r) => sum + r.generationMs!, 0);
   // Merge overlapping tool intervals so parallel tools do not inflate wall time.
   const intervals: [number, number][] = messages.flatMap(m => (m.toolCalls || []).flatMap((tool: any) =>
@@ -61,7 +61,7 @@ export function sessionStatistics(messages: any[]) {
     llmMs: durations.length ? durations.reduce((a, b) => a + b, 0) : null,
     toolMs: intervals.length ? toolMs : messages.some(m => m.toolCalls?.length) ? null : 0,
     ttftMs: ttfts.length ? ttfts.reduce((a, b) => a + b, 0) / ttfts.length : null,
-    tps: generationMs ? generated.reduce((sum, r) => sum + r.outputTokens!, 0) * 1000 / generationMs : null };
+    tps: generationMs ? generated.reduce((sum, r) => sum + (r.normalizedUsage?.output ?? 0), 0) * 1000 / generationMs : null };
 }
 
 /** Character-based estimates are explicitly labeled; never claim tokenizer precision. */
