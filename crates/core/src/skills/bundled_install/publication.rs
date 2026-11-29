@@ -41,23 +41,28 @@ pub(super) fn lock(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-pub(super) fn begin(parent: &Path, lock: &mut File) -> Result<PathBuf> {
+pub(super) fn record_stage(parent: &Path, lock: &mut File) -> Result<PathBuf> {
     use std::io::Seek;
     let id = Uuid::new_v4();
     let stage = parent.join(format!(".bundled-stage-{id}"));
+    match fs::symlink_metadata(&stage) {
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Ok(_) => anyhow::bail!("Bundled stage already exists"),
+        Err(e) => return Err(e.into()),
+    }
+    lock.rewind()?;
+    lock.write_all(id.as_bytes())?;
+    Ok(stage)
+}
+
+pub(super) fn create_stage(stage: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(&stage)?;
-    lock.rewind()?;
-    if let Err(error) = lock.write_all(id.as_bytes()) {
-        fs::remove_dir(&stage)?;
-        return Err(error.into());
-    }
-    Ok(stage)
+    Ok(builder.create(stage)?)
 }
 
 pub(super) fn recover(parent: &Path, lock: &mut File) -> Result<()> {
@@ -66,7 +71,7 @@ pub(super) fn recover(parent: &Path, lock: &mut File) -> Result<()> {
     if lock.metadata()?.len() == 0 {
         return Ok(());
     }
-    // A short intent can only describe an empty, unpublished scratch directory.
+    // A partial intent precedes stage creation.
     if lock.metadata()?.len() < 16 {
         lock.set_len(0)?;
         return Ok(());

@@ -58,6 +58,8 @@ pub(super) fn lock_edits(parent: &Path) -> Result<std::fs::File> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    Recorded,
+    Created,
     Staged,
     Published,
 }
@@ -101,7 +103,10 @@ fn install_with(live: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()> {
     if existing && current(live)? {
         return Ok(());
     }
-    let stage = publication::begin(parent, &mut lock)?;
+    let stage = publication::record_stage(parent, &mut lock)?;
+    step(Phase::Recorded)?;
+    publication::create_stage(&stage)?;
+    step(Phase::Created)?;
     for &(skill, relative, bytes) in FILES {
         // The build-time manifest supplies relative paths in a new private tree.
         let file = stage.join(skill).join(relative);
@@ -129,6 +134,33 @@ fn install_with(live: &Path, step: impl Fn(Phase) -> Result<()>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_retires_an_interrupted_empty_stage() -> Result<()> {
+        for stop in [Phase::Recorded, Phase::Created] {
+            let tmp = tempfile::tempdir()?;
+            let live = tmp.path().join("bundled");
+            install_with(&live, |phase| {
+                if phase == stop {
+                    anyhow::bail!("interrupted");
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            let intent = fs::read(tmp.path().join(".bundled-install.lock"))?;
+            let id = uuid::Uuid::from_slice(&intent)?;
+            let stage = tmp.path().join(format!(".bundled-stage-{id}"));
+            assert_eq!(stage.exists(), stop == Phase::Created);
+            if stage.exists() {
+                assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            }
+            assert!(!live.exists());
+            install(&live)?;
+            assert_generation(&live)?;
+            assert!(!stage.exists());
+        }
+        Ok(())
+    }
 
     #[test]
     fn readers_skip_the_unpublished_stage() -> Result<()> {
