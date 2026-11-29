@@ -23,6 +23,17 @@ pub(crate) fn operation(action: &McpCommands) -> Result<McpOp> {
             server: server.clone(),
             state: state.clone(),
         },
+        McpCommands::Enable { name } => McpOp::Enable {
+            server: name.clone(),
+        },
+        McpCommands::Disable { name } => McpOp::State {
+            server: Some(name.clone()),
+            state: Some("off".into()),
+        },
+        McpCommands::Reconnect { name } => McpOp::Reconnect {
+            server: name.clone(),
+            respect_turn_admission: false,
+        },
         McpCommands::Remove { name } => McpOp::Remove {
             server: name.clone(),
         },
@@ -173,7 +184,33 @@ pub(crate) async fn execute(
             }
             return Ok(McpResult::State { text, failure });
         }
-        McpOp::Reconnect { server } => {
+        McpOp::Enable { server } => {
+            let servers = manager.list_servers().await;
+            let found = crate::mcp_states::find(&servers, &server)
+                .ok_or_else(|| anyhow::anyhow!("Unknown MCP server {server}"))?
+                .clone();
+            let stored = deepseek_code_core::mcp::states::load(&paths.data_dir);
+            let target = crate::mcp_menu::enable_target_state(&stored, &found.id);
+            let label = target.label().to_owned();
+            let text = crate::mcp_states::state_command(
+                paths,
+                manager,
+                Some(&found.id),
+                Some(&label),
+            )
+            .await?;
+            let failure = if interactive {
+                manager
+                    .start_server(&found.id)
+                    .await
+                    .err()
+                    .map(|e| format!("{e:#}"))
+            } else {
+                None
+            };
+            return Ok(McpResult::State { text, failure });
+        }
+        McpOp::Reconnect { server, .. } => {
             manager.restart_server(&server).await?;
             return Ok(McpResult::Message {
                 text: format!("Reconnected to {server}."),

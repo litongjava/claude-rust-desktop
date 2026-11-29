@@ -567,20 +567,33 @@ pub fn goal_notice(message: &str) {
 /// contributes execution usage, but only the primary loop consumes --max-turns.
 /// Owned children do not forward their request snapshots to this collector.
 #[derive(Default)]
-pub struct GoalRequests(std::collections::HashMap<String, (Option<u64>, bool)>);
+pub struct GoalRequests(
+    std::collections::HashMap<String, (deepseek_code_core::request_usage::RequestTokens, bool)>,
+);
 
 impl GoalRequests {
     pub fn observe(&mut self, snapshot: &serde_json::Value) {
         if let Some(id) = snapshot["id"].as_str() {
-            self.0.insert(id.to_owned(), (snapshot["totalTokens"].as_u64(), snapshot["source"] == "native_engine"));
+            self.0.insert(
+                id.to_owned(),
+                (
+                    deepseek_code_core::request_usage::RequestTokens::from_snapshot(snapshot),
+                    snapshot["source"] == "native_engine",
+                ),
+            );
         }
     }
 
     pub fn usage(&self) -> (u64, u64, u64) {
-        let tokens = self.0.values().filter_map(|(tokens, _)| *tokens).sum();
+        let sum: deepseek_code_core::request_usage::UsageTotals =
+            self.0.values().map(|(record, _)| *record).collect();
         let requests = self.0.values().filter(|(_, primary)| *primary).count() as u64;
-        let unreported = self.0.values().filter(|(tokens, _)| tokens.is_none()).count() as u64;
-        (tokens, requests, unreported)
+        let unreported = self
+            .0
+            .values()
+            .filter(|(tokens, _)| tokens.total().is_none())
+            .count() as u64;
+        (sum.tokens().total().unwrap_or(0), requests, unreported)
     }
 }
 
@@ -797,7 +810,7 @@ pub async fn reactive_compact(
         }
         return Err(error);
     }
-    shard.write(|w| w.discard_failed_segments(&turn.record().turn_id))?;
+    shard.write(|w| w.discard_failed_segments(&turn.record().turn_id, &input))?;
     turn.clear_segment();
     Ok(Some(input))
 }
@@ -1030,8 +1043,8 @@ mod tests {
     fn auxiliary_model_requests_contribute_usage_without_spending_primary_turn_budget() {
         let snapshots = vec![
             serde_json::json!({"id":"main-1","source":"native_engine","status":"running"}),
-            serde_json::json!({"id":"main-1","source":"native_engine","totalTokens":15}),
-            serde_json::json!({"id":"search","source":"web_search","totalTokens":50}),
+            serde_json::json!({"id":"main-1","source":"native_engine","normalizedUsage":{"input_uncached":12,"output":3}}),
+            serde_json::json!({"id":"search","source":"web_search","normalizedUsage":{"cache_read":50}}),
             serde_json::json!({"id":"main-2","source":"native_engine","totalTokens":null}),
         ];
         let mut requests = GoalRequests::default();

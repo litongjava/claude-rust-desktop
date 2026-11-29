@@ -138,19 +138,17 @@ pub fn has_prompt_definition(text: &str) -> bool {
     .is_match(text)
 }
 
-/// Normalize cached token accounting: OpenAI prompt_tokens already includes cache hits.
+/// Keep the statusline hook’s Anthropic-compatible fields alongside explicit inclusive input.
 pub fn current_usage(
     conn: &rusqlite::Connection,
     session: &str,
 ) -> Result<Option<serde_json::Value>> {
+    use crate::db::request_repo::tokens;
     use rusqlite::OptionalExtension;
-    use serde_json::{json, Value};
-    let row = conn.query_row("SELECT input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,usage_json FROM model_requests WHERE conversation_id=?1 ORDER BY started_at_ms DESC, rowid DESC LIMIT 1", [session], |row| Ok((row.get::<_, Option<u64>>(0)?, row.get::<_, Option<u64>>(1)?, row.get::<_, Option<u64>>(2)?, row.get::<_, Option<u64>>(3)?, row.get::<_,Option<String>>(4)?))).optional()?;
-    Ok(row.map(|(input,output,cache_read,cache_write,raw)| {
-        let raw:Value = raw.and_then(|text|serde_json::from_str(&text).ok()).unwrap_or(Value::Null);
-        let input = if raw.get("prompt_tokens").is_some() && raw.get("input_tokens").is_none() { input.map(|value|value.saturating_sub(cache_read.unwrap_or(0)).saturating_sub(cache_write.unwrap_or(0))) } else { input };
-        json!({"input_tokens":input,"output_tokens":output,"cache_read_input_tokens":cache_read,"cache_creation_input_tokens":cache_write})
-    }))
+    let row = conn.query_row("SELECT normalized_usage FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL ORDER BY started_at_ms DESC, rowid DESC LIMIT 1",
+        [session], |row| tokens(row,0)).optional()?;
+    Ok(row.map(|u| serde_json::json!({"input_including_cache":u.input_including_cache(),"input_tokens":u.input_uncached,"output_tokens":u.output,
+        "cache_read_input_tokens":u.cache_read,"cache_creation_input_tokens":u.cache_write})))
 }
 
 #[cfg(test)]
@@ -159,20 +157,19 @@ mod tests {
     #[test]
     fn statusline_context_usage_does_not_double_count_openai_cache() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE model_requests (conversation_id TEXT,input_tokens INTEGER,output_tokens INTEGER,cache_read_tokens INTEGER,cache_write_tokens INTEGER,usage_json TEXT,started_at_ms INTEGER);").unwrap();
+        conn.execute_batch("CREATE TABLE model_requests (conversation_id TEXT, normalized_usage TEXT, started_at_ms INTEGER, origin_session TEXT)") .unwrap();
         assert!(current_usage(&conn, "session").unwrap().is_none());
         conn.execute(
-            "INSERT INTO model_requests VALUES ('session',100,20,30,0,?1,1)",
-            [r#"{"prompt_tokens":100}"#],
+            "INSERT INTO model_requests VALUES ('session',?1,1,NULL)",
+            [r#"{"input_uncached":70,"output":20,"cache_read":30,"cache_write":0}"#],
         )
         .unwrap();
-        assert_eq!(
-            current_usage(&conn, "session").unwrap().unwrap()["input_tokens"],
-            70
-        );
+        let usage = current_usage(&conn, "session").unwrap().unwrap();
+        assert_eq!(usage["input_tokens"], 70);
+        assert_eq!(usage["input_including_cache"], 100);
         conn.execute(
-            "INSERT INTO model_requests VALUES ('session',100,20,30,10,?1,2)",
-            [r#"{"input_tokens":100}"#],
+            "INSERT INTO model_requests VALUES ('session',?1,2,NULL)",
+            [r#"{"input_uncached":100,"output":20,"cache_read":30,"cache_write":10}"#],
         )
         .unwrap();
         let usage = current_usage(&conn, "session").unwrap().unwrap();

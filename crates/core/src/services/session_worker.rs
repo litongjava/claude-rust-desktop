@@ -77,6 +77,11 @@ pub enum McpOp {
     },
     Reconnect {
         server: String,
+        #[serde(default)]
+        respect_turn_admission: bool,
+    },
+    Enable {
+        server: String,
     },
     Add {
         config: crate::mcp::McpServerConfig,
@@ -102,6 +107,23 @@ pub enum McpOp {
         name: String,
         arguments: serde_json::Value,
     },
+}
+
+impl McpOp {
+    /// Whether this operation may run on the worker while a foreground turn is
+    /// active. Configuration-mutating operations (`Add`, `Remove`,
+    /// `ImportLegacy`, `ReloadPlugins`, `SetPluginEnabled`) and host-advertised
+    /// `Restart` / guarded `Reconnect` still obey turn admission.
+    pub fn allows_during_turn(&self) -> bool {
+        match self {
+            Self::ListServers | Self::List | Self::State { .. } | Self::Enable { .. } => true,
+            Self::Reconnect {
+                respect_turn_admission,
+                ..
+            } => !*respect_turn_admission,
+            _ => false,
+        }
+    }
 }
 
 /// Serializable outcome of one [`McpOp`], carried back in [`Reply::mcp`].

@@ -6,6 +6,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use deepseek_code_core::db::session_store::{CorpusUsage, DailyUsage};
+use deepseek_code_core::request_usage::UsageTotals;
 
 pub fn load(session: &Session) -> Result<CorpusUsage> {
     session.store.db.usage(|| false)
@@ -174,26 +175,30 @@ pub fn rows(usage: &CorpusUsage, range: usize, today: NaiveDate) -> Vec<String> 
         rows.push("No usage recorded in this range yet.".into());
         return rows;
     }
-    let total = |request: &DailyUsage| request.tokens.iter().sum::<i128>();
-    let mut per_model: BTreeMap<&str, i128> = BTreeMap::new();
+    let mut per_model: BTreeMap<&str, UsageTotals> = BTreeMap::new();
     let mut per_session: HashMap<&str, (i64, i64)> = HashMap::new();
-    let mut per_day: BTreeMap<NaiveDate, i128> = BTreeMap::new();
-    let mut sums = [0i128; 4];
+    let mut per_day: BTreeMap<NaiveDate, UsageTotals> = BTreeMap::new();
+    let mut totals = UsageTotals::default();
     for request in &chosen {
-        *per_model.entry(request.model.as_str()).or_default() += total(request);
+        per_model
+            .entry(request.model.as_str())
+            .or_default()
+            .merge(&request.tokens);
         let span = per_session
             .entry(request.session.as_str())
             .or_insert((request.started_ms, request.ended_ms));
         span.0 = span.0.min(request.started_ms);
         span.1 = span.1.max(request.ended_ms);
-        *per_day.entry(request.day).or_default() += total(request);
-        for (sum, value) in sums.iter_mut().zip(request.tokens) {
-            *sum += value;
-        }
+        per_day
+            .entry(request.day)
+            .or_default()
+            .merge(&request.tokens);
+        totals.merge(&request.tokens);
     }
+    let sums = totals.stats_buckets();
     let favorite = per_model
         .iter()
-        .max_by_key(|(_, tokens)| **tokens)
+        .max_by_key(|(_, tokens)| tokens.total().unwrap_or(0))
         .map(|(model, _)| model.to_string())
         .unwrap_or_default();
     let longest = per_session
@@ -208,7 +213,7 @@ pub fn rows(usage: &CorpusUsage, range: usize, today: NaiveDate) -> Vec<String> 
     let (longest_streak, current_streak) = streaks(&days, today);
     let busiest = per_day
         .iter()
-        .max_by_key(|(_, tokens)| **tokens)
+        .max_by_key(|(_, tokens)| tokens.total().unwrap_or(0))
         .map(|(day, _)| day.format("%b %-d").to_string())
         .unwrap_or_default();
     let plural = |count: i64| if count == 1 { "" } else { "s" };
@@ -220,7 +225,7 @@ pub fn rows(usage: &CorpusUsage, range: usize, today: NaiveDate) -> Vec<String> 
     };
     rows.push(pair(
         format!("Favorite model: {favorite}"),
-        format!("Total tokens: {}", short(sums.iter().sum())),
+        format!("Total tokens: {}", short(totals.total().unwrap_or(0))),
     ));
     rows.push(pair(
         format!("Sessions: {}", per_session.len()),
@@ -252,8 +257,11 @@ pub fn rows(usage: &CorpusUsage, range: usize, today: NaiveDate) -> Vec<String> 
     }
     rows.push(String::new());
     rows.push("Models".into());
-    let all: i128 = per_model.values().sum::<i128>().max(1);
-    let mut models: Vec<_> = per_model.into_iter().collect();
+    let all: i128 = totals.total().unwrap_or(0).max(1);
+    let mut models: Vec<_> = per_model
+        .into_iter()
+        .map(|(model, total)| (model, total.total().unwrap_or(0)))
+        .collect();
     models.sort_by_key(|(_, tokens)| -tokens);
     for (model, tokens) in models {
         rows.push(format!(
@@ -278,7 +286,11 @@ mod tests {
             heat: (tokens + tokens / 10).max(1),
             started_ms: 0,
             ended_ms: 90_000,
-            tokens: [tokens, tokens / 10, 0, 0],
+            tokens: UsageTotals::from(deepseek_code_core::request_usage::RequestTokens {
+                input_uncached: Some(tokens as u64),
+                output: Some((tokens / 10) as u64),
+                ..Default::default()
+            }),
         }
     }
 

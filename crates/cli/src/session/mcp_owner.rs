@@ -210,7 +210,7 @@ impl WorkerMcp {
         let target = self.clone();
         let receipts = receipts.clone();
         tokio::spawn(async move {
-            let result = if busy {
+            let result = if busy && !op.allows_during_turn() {
                 Ok(McpResult::Busy)
             } else {
                 match admission {

@@ -602,6 +602,8 @@ export function mapHistoryMessage(m: any, index = 0, cachedMessages: any[] = [])
   return restoreProcessMetadata({
     attachments: m.attachments,
     turn: m.turn,
+    usageTotals: m.usageTotals,
+    recordedUsage: m.recordedUsage,
     requestSnapshots: m.requestSnapshots,
     id: m.id,
     role: m.role || 'assistant',

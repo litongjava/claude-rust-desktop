@@ -241,11 +241,16 @@ async fn user_frame_during_a_tool_run_reaches_the_next_model_request() {
             .iter()
             .position(|message| message.to_string().contains("answer STEERED now"))
             .expect("durable steering message");
-        // The assistant row aggregates the turn's text, so the steering row is
-        // after it; what matters is that it follows the tool result and is the
-        // last saved message of the turn.
+        // A durable mid-turn steer rolls over to a new assistant segment, so
+        // the steer follows the pre-steer tool result and precedes the final
+        // assistant reply at the tail of the turn.
         assert!(steer > tool, "transcript order: {transcript}");
-        assert_eq!(steer, history.len() - 1, "transcript tail: {transcript}");
+        assert!(steer < history.len() - 1, "steer must precede final reply: {transcript}");
+        assert_eq!(history.last().unwrap()["role"], "assistant", "{transcript}");
+        assert!(
+            history.last().unwrap().to_string().contains("reply-2"),
+            "{transcript}"
+        );
         let queue = deepseek_code_core::services::input_queue::list(&store.db, session_id).unwrap();
         assert_eq!(queue.len(), 1, "{queue:?}");
         assert_eq!(queue[0].mode, QueueMode::Steer);

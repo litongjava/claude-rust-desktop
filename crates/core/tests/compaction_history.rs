@@ -94,7 +94,7 @@ impl Fixture {
                         .into_iter().flat_map(|(kind, payload)| bedrock::frame(kind, payload)).collect();
                     ([("content-type","application/vnd.amazon.eventstream")],frames).into_response()
                 } else if anthropic {
-                    let frames = [json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":100}}}),
+                    let frames = [json!({"type":"message_start","message":{"id":"m","usage":if cache_write {json!({"input_tokens":20,"cache_read_input_tokens":75,"cache_creation_input_tokens":5})} else {json!({"input_tokens":100})}}}),
                         json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
                         json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
                         json!({"type":"content_block_stop","index":0}),
@@ -103,7 +103,7 @@ impl Fixture {
                     ([("content-type","text/event-stream")],frames).into_response()
                 } else if responses {
                     let delta = json!({"type":"response.output_text.delta","delta":text});
-                    let done = json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"input_tokens":100,"output_tokens":3}}});
+                    let done = json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]}],"usage":{"input_tokens":100,"output_tokens":3,"input_tokens_details":{"cached_tokens":75,"cache_write_tokens":5}}}});
                     ([("content-type","text/event-stream")],format!("data: {delta}\n\ndata: {done}\n\n")).into_response()
                 } else if stream {
                     let delta = json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":"stop"}],"usage":usage});
@@ -152,7 +152,7 @@ impl Fixture {
             .await;
     }
 
-    async fn send_selected(&self, selector: &str, schema: Option<Value>) {
+    async fn send_selected(&self, selector: &str, schema: Option<Value>) -> Value {
         let request: ChatRequest = serde_json::from_value(json!({"conversation_id":self.id,
             "messages":self.store.model_history(&self.id,&self.provider.api_format).unwrap(),
             "response_schema":schema,"system_prompt":"Custom session instructions","model":selector,"effort":self.provider.models[0].effort,"provider_id":"fixture","workspace_path":self.root.path()})).unwrap();
@@ -161,6 +161,7 @@ impl Fixture {
             .send_message_with_history(request, false)
             .await
             .unwrap();
+        let mut completed = Value::Null;
         while let Some(event) = stream.recv().await {
             assert!(
                 !matches!(
@@ -169,7 +170,16 @@ impl Fixture {
                 ),
                 "{event:?}"
             );
+            if let deepseek_code_core::native_engine::tool_loop::EngineEvent::RequestSnapshot(
+                snapshot,
+            ) = event
+            {
+                if snapshot["status"] == "completed" {
+                    completed = snapshot;
+                }
+            }
         }
+        completed
     }
 
     async fn main_turn(&self, schema: Option<Value>) {
@@ -498,7 +508,7 @@ async fn daily_stats_count_cached_compaction_input_once() {
         let stats = f.store.db.usage(|| false).unwrap();
         assert!(stats.failures.is_empty());
         assert_eq!(stats.days.len(), 1);
-        assert_eq!(stats.days[0].tokens, [20, 3, 80, 0]);
+        assert_eq!(stats.days[0].tokens.stats_buckets(), [20, 3, 80, 0]);
         assert_eq!(stats.days[0].heat, 103);
         assert_eq!(stats.days[0].requests, 1);
     }
@@ -524,7 +534,10 @@ async fn fork_and_grandchild_share_one_physical_compaction_charge() {
             .unwrap()
             .expect("physical request ID in each fork");
         assert_eq!(metadata["kind"], "compaction");
-        assert_eq!(shard.repository().usage_totals(&[]).unwrap().1, 100);
+        assert_eq!(
+            shard.repository().usage_totals(&[]).unwrap().1,
+            if *session == f.id { 100 } else { 0 }
+        );
     }
     let usage = f.store.db.usage(|| false).unwrap();
     assert!(usage.failures.is_empty());
@@ -552,10 +565,12 @@ async fn bedrock_compaction_persists_inclusive_input_and_disjoint_cache_counts()
         .usage_totals(&[])
         .unwrap();
     assert_eq!((input, output), (100, 3));
-    assert_eq!(usage["cache_read_tokens"], 75);
-    assert_eq!(usage["cache_write_tokens"], 5);
+    assert_eq!(usage["cache_read"], 75);
+    assert_eq!(usage["cache_write"], 5);
     assert_eq!(
-        f.store.db.usage(|| false).unwrap().days[0].tokens,
+        f.store.db.usage(|| false).unwrap().days[0]
+            .tokens
+            .stats_buckets(),
         [20, 3, 75, 5]
     );
     f.finish().await;
@@ -571,7 +586,7 @@ async fn compaction_records_chat_cache_writes_in_their_own_bucket() {
     let usage = f.store.db.usage(|| false).unwrap();
     assert!(usage.failures.is_empty());
     assert_eq!(usage.days.len(), 1);
-    assert_eq!(usage.days[0].tokens, [20, 3, 75, 5]);
+    assert_eq!(usage.days[0].tokens.stats_buckets(), [20, 3, 75, 5]);
     let (details, input, _) = f
         .store
         .db
@@ -580,30 +595,144 @@ async fn compaction_records_chat_cache_writes_in_their_own_bucket() {
         .repository()
         .usage_totals(&[])
         .unwrap();
-    assert_eq!(input, 100);
-    assert_eq!(details["cache_write_tokens"], 5);
+    assert_eq!(input, 0);
+    assert_eq!(details["cache_write"], 0);
     f.finish().await;
 }
 
+
 #[tokio::test]
-async fn historical_bedrock_daily_buckets_survive_a_compaction_fork() -> anyhow::Result<()> {
-    let f = Fixture::new(128_000).await;
-    let shard = f.store.db.open_session(&f.id)?;
-    shard.write(|w| {
-        let message = w.append("assistant", "Historical request")?;
-        w.normalized_request(&message, &json!({"id":"old-bedrock","model":"model","apiFormat":"bedrock-converse-stream","startedAt":1,"inputTokens":20,"outputTokens":3,"cacheReadTokens":75,"cacheWriteTokens":5,"totalTokens":103,"usage":{"prompt_tokens":20,"completion_tokens":3,"total_tokens":103,"prompt_tokens_details":{"cached_tokens":75},"cache_creation_input_tokens":5}}))?;
-        w.set_request_metadata("old-bedrock", &json!({"kind":"compaction"}))
-    })?;
-    f.store.fork(&f.id)?;
-    let usage = f.store.db.usage(|| false)?;
-    assert!(usage.failures.is_empty());
-    assert_eq!(usage.days.len(), 1);
-    let day = &usage.days[0];
-    assert_eq!(
-        (day.requests, day.heat, day.tokens),
-        (1, 103, [20, 3, 75, 5])
-    );
-    f.finish().await;
+async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> anyhow::Result<()> {
+    for (format, builtin, api, wire_usage) in [
+        (
+            "openai",
+            None,
+            None,
+            json!({"prompt_tokens":100,"completion_tokens":3,"total_tokens":103,
+            "prompt_tokens_details":{"cached_tokens":75,"cache_write_tokens":5}}),
+        ),
+        (
+            "anthropic",
+            None,
+            None,
+            json!({"input_tokens":20,"output_tokens":3,
+            "cache_read_input_tokens":75,"cache_creation_input_tokens":5}),
+        ),
+        (
+            "openai",
+            Some("openai"),
+            Some("openai-responses"),
+            json!({"input_tokens":100,"output_tokens":3,
+            "input_tokens_details":{"cached_tokens":75,"cache_write_tokens":5}}),
+        ),
+        (
+            "openai",
+            Some("amazon-bedrock"),
+            Some("bedrock-converse-stream"),
+            json!({"inputTokens":20,"cacheReadInputTokens":75,"cacheWriteInputTokens":5,"outputTokens":3,"totalTokens":103}),
+        ),
+    ] {
+        let mut f = Fixture::new(128000).await;
+        f.provider.api_format = serde_json::from_value(json!(format))?;
+        f.provider.builtin_id = builtin.map(String::from);
+        f.provider.models[0].api = api.map(String::from);
+        f.append("user", "cache write fixture");
+        let snapshot = f.send_selected("model", None).await;
+        let fields = json!({"input_uncached":20,"cache_read":75,"cache_write":5,"output":3,"reasoning":null,"content":null});
+        assert_eq!(snapshot["normalizedUsage"], fields, "{format} {api:?}");
+        let parent = f.store.db.open_session(&f.id)?;
+        let message = parent.write(|w| {
+            let msg = w.append("assistant", "measured reply")?;
+            w.snapshots(&msg, &json!([snapshot]))?;
+            Ok(msg)
+        })?;
+        let session_path = f
+            .paths
+            .data_dir
+            .join("data/sessions")
+            .join(&f.id)
+            .join("session.db");
+        let conn = rusqlite::Connection::open_with_flags(
+            session_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let (raw, normalized): (String, String) = conn.query_row(
+            "SELECT usage_json,normalized_usage FROM model_requests WHERE message_id=?1",
+            [&message],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(serde_json::from_str::<Value>(&raw)?, wire_usage);
+        assert_eq!(serde_json::from_str::<Value>(&normalized)?, fields);
+        let (usage, input, output) = parent.repository().usage_totals(&[])?;
+        assert_eq!((input, output), (100, 3));
+        assert_eq!(usage["input_including_cache"], 100);
+        for alias in [
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        ] {
+            assert!(usage.get(alias).is_none());
+        }
+        for (key, value) in fields.as_object().unwrap() {
+            assert_eq!(usage[key], *value);
+        }
+        let mut export = Vec::new();
+        deepseek_code_core::db::session_store::Stores::export_session(
+            &f.paths.data_dir,
+            &f.id,
+            &mut export,
+        )?;
+        let footer: Value =
+            serde_json::from_str(std::str::from_utf8(&export)?.lines().last().unwrap())?;
+        let mut accounting = usage.clone();
+        accounting.as_object_mut().unwrap().remove("session_id");
+        accounting.as_object_mut().unwrap().remove("duration_ms");
+        assert_eq!(footer["usage"], accounting);
+        let history = parent.read(|r| r.enriched_messages())?;
+        let totals = &history.last().unwrap()["usageTotals"];
+        for scope in ["session", "message"] {
+            assert_eq!(totals[scope]["input_including_cache"], 100);
+            assert_eq!(totals[scope]["total"], 103);
+        }
+        assert_eq!(
+            parent.repository().cost(&Default::default())?["usage"]["total"],
+            103
+        );
+        let child = f.store.fork(&f.id)?;
+        let grandchild = f.store.fork(&child)?;
+        for id in [&child, &grandchild] {
+            let fork = f.store.db.open_session(id)?;
+            let (usage, input, output) = fork.repository().usage_totals(&[])?;
+            assert_eq!((input, output), (0, 0));
+            assert_eq!(usage["requests"], 0);
+            assert_eq!(usage["input_including_cache"], 0);
+            assert_eq!(usage["output"], 0);
+            assert_eq!(
+                fork.repository().cost(&Default::default())?["models"],
+                json!({})
+            );
+        }
+        let corpus = f.store.db.usage(|| false)?;
+        assert!(corpus.failures.is_empty());
+        assert_eq!(corpus.days.len(), 1);
+        assert_eq!(corpus.days[0].tokens.stats_buckets(), [20, 3, 75, 5]);
+        assert_eq!(corpus.days[0].requests, 1);
+        // A real subsequent child request is charged to that child alone.
+        f.id = child;
+        f.append("user", "cache write fixture continued");
+        let own = f.send_selected("model", None).await;
+        let child = f.store.db.open_session(&f.id)?;
+        child.write(|w| {
+            let m = w.append("assistant", "child reply")?;
+            w.snapshots(&m, &json!([own]))
+        })?;
+        assert_eq!(child.repository().usage_totals(&[])?.0["requests"], 1);
+        assert_eq!(child.repository().usage_totals(&[])?.1, 100);
+        assert_eq!(parent.repository().usage_totals(&[])?.1, 100);
+        assert_eq!(f.routes.lock().unwrap().len(), 2);
+        f.finish().await;
+    }
     Ok(())
 }
 

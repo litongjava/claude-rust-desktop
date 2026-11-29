@@ -271,6 +271,7 @@ impl SessionDb {
 }
 
 struct Copier<'a> {
+    source_session: &'a str,
     messages: crate::db::transcript::MessageIds,
     src: &'a Connection,
     dst: &'a Connection,
@@ -417,6 +418,10 @@ impl Copier<'_> {
                 values[i] = Value::Text(serde_json::to_string(&inputs)?);
             }
             if table == "model_requests" {
+                let origin = idx("origin_session")?;
+                if values[origin] == Value::Null {
+                    values[origin] = Value::Text(self.source_session.to_owned());
+                }
                 let i = idx("response_blocks_json")?;
                 let mut blocks: Json = serde_json::from_str(&row.get::<_, String>(i)?)?;
                 self.remap_blocks(&row.get::<_, String>(idx("message_id")?)?, &mut blocks)?;
@@ -637,6 +642,9 @@ impl Copier<'_> {
             for request in items {
                 if let Some(id) = request["id"].as_str() {
                     request["id"] = Json::String(self.assign("request", id)?);
+                    if request["originSession"].is_null() {
+                        request["originSession"] = Json::String(self.source_session.to_owned());
+                    }
                 }
                 for (field, kind) in [
                     ("contextBoundary", "message"),
@@ -717,6 +725,7 @@ pub(super) fn copy_snapshot(
     } else { boundary };
     source.stores.step(Phase::ForkSnapshot)?;
     Copier {
+        source_session: source.id(),
         messages: crate::db::transcript::MessageIds::for_shard(dst)?,
         src: &tx,
         dst,

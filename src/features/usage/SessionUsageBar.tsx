@@ -40,7 +40,7 @@ export default function SessionUsageBar({ messages, contextLimit }: { messages: 
       <UsageRow label="Avg time to first token (TTFT)">{formatDuration(stats.ttftMs)}</UsageRow><UsageRow label="Tokens per second (TPS)">{stats.tps == null ? 'Unavailable' : `${Math.round(stats.tps)} tok/s`}</UsageRow>
       <p className="mt-2 text-xs text-deepseek-textSecondary">Each step is one model request. TPS uses output tokens over measured generation time; parallel tool intervals count once.</p>
     </UsagePopover>
-    <UsagePopover label="Token usage" trigger={<><Database size={16} /><span>{usage.available ? `${formatTokens(usage.total)} tok` : 'Usage —'}{usage.cacheHit != null && ` · Cache hit ${+usage.cacheHit.toFixed(1)}%`}</span></>}><TokenUsageDetails usage={usage} /></UsagePopover>
+    <UsagePopover label="Token usage" trigger={<><Database size={16} /><span>{usage.total != null ? `${formatTokens(usage.total)} tok` : 'Usage —'}{usage.cacheHit != null && ` · Cache hit ${+usage.cacheHit.toFixed(1)}%`}</span></>}><TokenUsageDetails usage={usage} /></UsagePopover>
     <UsagePopover label="Context window" trigger={<><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" /><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray={`${pct * .47124} 47.124`} transform="rotate(-90 10 10)" strokeLinecap="round" /></svg><span>{context.percent == null ? 'Context —' : `${Math.round(context.percent)}%`}</span></>}><ContextDetails context={context} /></UsagePopover>
   </div>;
 }

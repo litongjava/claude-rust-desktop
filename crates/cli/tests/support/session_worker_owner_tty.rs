@@ -761,6 +761,7 @@ async fn slow_remove_and_lost_reconnect_reply_apply_once() {
         id,
         operation: worker::McpOp::Reconnect {
             server: "keep".into(),
+            respect_turn_admission: false,
         },
     };
     let mut stream = tokio::net::UnixStream::connect(&host.endpoint)

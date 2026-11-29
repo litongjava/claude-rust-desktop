@@ -96,8 +96,9 @@ pub fn last_reported_request(
 ) -> Result<Option<LastRequest>> {
     matching_request(db, session, |snapshot| {
         snapshot["model"] == model
-            && (snapshot["usage"]["prompt_tokens"].is_u64()
-                || snapshot["usage"]["input_tokens"].is_u64())
+            && crate::request_usage::RequestTokens::from_snapshot(snapshot)
+                .input_including_cache()
+                .is_some()
     })
 }
 
@@ -113,19 +114,8 @@ fn matching_request(
     let usage = serde_json::from_value::<ContextUsage>(snapshot["contextUsage"].clone())
         .ok()
         .filter(|u| u.version == 1);
-    // Anthropic input excludes cached input; normalized OpenAI input includes it.
-    let raw_usage = &snapshot["usage"];
-    let reported_input_tokens = raw_usage["prompt_tokens"].as_u64().or_else(|| {
-        raw_usage["input_tokens"].as_u64().map(|input| {
-            input
-                .saturating_add(raw_usage["cache_read_input_tokens"].as_u64().unwrap_or(0))
-                .saturating_add(
-                    raw_usage["cache_creation_input_tokens"]
-                        .as_u64()
-                        .unwrap_or(0),
-                )
-        })
-    });
+    let reported_input_tokens =
+        crate::request_usage::RequestTokens::from_snapshot(&snapshot).input_including_cache();
     Ok(Some(LastRequest {
         model: snapshot["model"]
             .as_str()
@@ -308,7 +298,7 @@ mod tests {
             ),
         ] {
             let message = store.append(session, "assistant", "private body").unwrap();
-            store.db.fixture_shard(session, |conn| message_repo::save_request_snapshots(conn, &message, &json!([{"id":id,"source":"native_engine","model":model,"usage":usage,"status":"completed"}]))).unwrap().unwrap();
+            store.db.fixture_shard(session, |conn| message_repo::save_request_snapshots(conn, &message, &json!([{"id":id,"source":"native_engine","model":model,"normalizedUsage":crate::request_usage::RequestTokens::reported("", &usage),"usage":usage,"status":"completed"}]))).unwrap().unwrap();
         }
         let result = last_request(&store.db, &parent).unwrap().unwrap();
         assert_eq!(result.model, "model");
@@ -427,7 +417,7 @@ mod tests {
         let estimate = |tokens: u64| json!({"serialized_utf8_bytes":tokens * 3,"estimated_tokens":tokens,"unknown_parts":0});
         let usage = json!({"version":1,"history":estimate(1),"instructions":estimate(500),"tools":estimate(700),"output_schema":estimate(0),
             "configured_context_window":null,"requested_output_budget":0,"sent_output_reserve":null,"estimated_input_tokens":null});
-        store.db.fixture_shard(&session, |conn| message_repo::save_request_snapshots(conn, &answer, &json!([{"id":"before","source":"native_engine","providerId":"fixture","model":"fixture-model","startedAt":1000,"status":"completed","inputTokens":90000,"usage":{"input_tokens":90000},"contextUsage":usage}]))).unwrap().unwrap();
+        store.db.fixture_shard(&session, |conn| message_repo::save_request_snapshots(conn, &answer, &json!([{"id":"before","source":"native_engine","providerId":"fixture","model":"fixture-model","startedAt":1000,"status":"completed","normalizedUsage":{"input_uncached":90000},"usage":{"input_tokens":90000},"contextUsage":usage}]))).unwrap().unwrap();
         assert_eq!(
             last_request(&store.db, &session)
                 .unwrap()
@@ -455,7 +445,7 @@ mod tests {
         assert!(estimate.tokens < 90000, "{estimate:?}");
         // A request that recorded the new boundary restores measured usage.
         let message = store.append(&session, "assistant", "after").unwrap();
-        store.db.fixture_shard(&session, |conn| message_repo::save_request_snapshots(conn, &message, &json!([{"id":"after","source":"native_engine","providerId":"fixture","contextBoundary":boundary.id,"model":"fixture-model","startedAt":boundary.created_at_ms.map(|ms|ms+1),"status":"completed","inputTokens":48000,"usage":{"input_tokens":48000}}]))).unwrap().unwrap();
+        store.db.fixture_shard(&session, |conn| message_repo::save_request_snapshots(conn, &message, &json!([{"id":"after","source":"native_engine","providerId":"fixture","contextBoundary":boundary.id,"model":"fixture-model","startedAt":boundary.created_at_ms.map(|ms|ms+1),"status":"completed","normalizedUsage":{"input_uncached":48000},"usage":{"input_tokens":48000}}]))).unwrap().unwrap();
         let after = last_request_since(&store.db, &session, &boundary.id)
             .unwrap()
             .unwrap();

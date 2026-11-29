@@ -818,7 +818,7 @@ async fn native_protocol_matrix_uses_correct_endpoints_headers_and_payloads() {
             matches!(&response.choices[0].message.content,OpenAIContent::Text(s) if s=="native reply"),
             "{api}"
         );
-        assert_eq!(response.usage.unwrap().total_tokens, 5, "{api}");
+        assert_eq!(response.usage.unwrap()["total_tokens"], 5, "{api}");
         let captured = requests.lock().unwrap();
         assert_eq!(captured[0].0, path, "{api}");
         let headers = &captured[0].1;
@@ -960,7 +960,7 @@ async fn opencode_connection_test_accepts_optional_usage_and_rejects_invalid_usa
         } else {
             let response = result.unwrap_or_else(|error| panic!("{name}: {error:#}"));
             assert_eq!(
-                response.usage.map(|u| u.total_tokens),
+                response.usage.and_then(|u| u["total_tokens"].as_u64()),
                 expected_total,
                 "{name}"
             );
@@ -2317,5 +2317,95 @@ fn native_compaction_resolves_the_main_catalog_endpoint_and_excludes_aliases() {
     for alias in ["openai-codex-responses", "azure-openai-responses"] {
         p.model.api = Some(alias.into());
         assert!(!crate::services::compaction::native::supports(&p));
+    }
+}
+
+mod direct_usage {
+    use axum::{extract::Json, routing::post, Router};
+    use crate::native_engine::{
+        anthropic_client::AnthropicClient, openai_client::OpenAIClient,
+        provider_manager::ResolvedProvider,
+    };
+    use crate::request_usage::RequestTokens;
+    use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn direct_nonstream_clients_retain_cache_and_reasoning_fields() -> anyhow::Result<()> {
+        crate::config::OrchestrationConfig::init_global()?;
+        for api in ["openai", "anthropic"] {
+            let raw = if api == "openai" {
+                json!({"prompt_tokens":100,"completion_tokens":10,"total_tokens":110,"prompt_tokens_details":{"cached_tokens":75,"cache_write_tokens":5},"completion_tokens_details":{"reasoning_tokens":7,"audio_tokens":1}})
+            } else {
+                json!({"input_tokens":20,"output_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":75,"cache_creation":{"ephemeral_5m_input_tokens":5}})
+            };
+            let wire = if api == "openai" {
+                json!({"id":"result","object":"chat.completion","created":0,"model":"fixture","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}],"usage":raw})
+            } else {
+                json!({"id":"result","type":"message","role":"assistant","model":"fixture","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":raw})
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("http://{}", listener.local_addr()?);
+            let app = Router::new().fallback(post(move |Json(body): Json<Value>| async move {
+                assert_ne!(body["stream"], true);
+                Json(wire)
+            }));
+            let server = tokio::spawn(async move { axum::serve(listener, app).await });
+            let provider = ResolvedProvider {
+                provider: serde_json::from_value(
+                    json!({"id":"review","name":"Fixture","base_url":url,"api_key":"fixture-only","api_format":api,"enabled":true,"models":[]}),
+                )?,
+                model: serde_json::from_value(
+                    json!({"id":"fixture","name":"Fixture","max_tokens":256,"enabled":true,"supports_web_search":false,"supports_vision":false}),
+                )?,
+            };
+            let message = json!({"role":"user","content":"hello"});
+            let typed = if api == "openai" {
+                json!(
+                    OpenAIClient::new()
+                        .send_message(
+                            &provider,
+                            vec![serde_json::from_value(message)?],
+                            None,
+                            vec![],
+                            128
+                        )
+                        .await?
+                        .usage
+                )
+            } else {
+                json!(
+                    AnthropicClient::new()
+                        .send_message(
+                            &provider,
+                            vec![serde_json::from_value(message)?],
+                            None,
+                            vec![],
+                            128
+                        )
+                        .await?
+                        .usage
+                )
+            };
+            server.abort();
+            let _ = server.await;
+            assert_eq!(typed, raw);
+            let usage = RequestTokens::reported(api, &typed);
+            assert_eq!(
+                (
+                    usage.input_uncached,
+                    usage.cache_read,
+                    usage.cache_write,
+                    usage.output
+                ),
+                (Some(20), Some(75), Some(5), Some(10))
+            );
+            if api == "openai" {
+                assert_eq!((usage.reasoning, usage.content), (Some(7), Some(3)));
+            } else {
+                assert_eq!(usage.cache_write_5m, Some(5));
+            }
+            assert_eq!(usage.input_including_cache(), Some(100));
+        }
+        Ok(())
     }
 }

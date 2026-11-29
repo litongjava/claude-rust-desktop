@@ -54,7 +54,7 @@ fn model_response_metrics_are_independent_sql_columns_and_survive_reopen() -> an
             .is_none());
         snapshot.as_object_mut().unwrap().extend(json!({"status":"completed", "endedAt":3070, "firstTokenAt":1976,
                 "totalDurationMs":2070,"ttftMs":976,"generationMs":1094,"throughputTokensPerSecond":278.5,
-                "inputTokens":100,"outputTokens":305,"reasoningTokens":44,"contentTokens":261,"totalTokens":405,
+                "normalizedUsage":{"input_uncached":100,"output":305,"reasoning":44,"content":261},
                 "responseBlocks":[{"type":"thinking","text":"Think"},{"type":"text","text":"Answer"},{"type":"tool_call","id":"call","name":"Read","input":{"path":"file"}}],
                 "usage":{"prompt_tokens":100,"completion_tokens":305}}).as_object().unwrap().clone());
         shard.write(|w| w.snapshots(&id, &json!([snapshot])))?;

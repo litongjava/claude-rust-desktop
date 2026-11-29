@@ -143,7 +143,9 @@ CREATE TABLE IF NOT EXISTS model_requests (
     timing_source TEXT,
     error TEXT,
     response_blocks_json TEXT NOT NULL DEFAULT '[]',
-    usage_json TEXT
+    usage_json TEXT,
+    normalized_usage TEXT NOT NULL DEFAULT '{}',
+    origin_session TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_model_requests_conversation ON model_requests(conversation_id, request_number);
 CREATE INDEX IF NOT EXISTS idx_model_requests_provider_model ON model_requests(provider_id, model, started_at_ms);

@@ -1923,3 +1923,34 @@ cargo test --locked -p deepseek-code-core --test cross_model_native_compaction
 cargo check --locked -p deepseek-code-cli --all-targets
 cargo check --locked -p deepseek-code-desktop --all-targets
 ```
+
+### I47. 回合进行中 `steer` / 通知消息滚动分段与恢复顺序
+
+改动范围：`crates/core/src/db/session_store/segment.rs`、`crates/core/src/db/turn_repo.rs`、`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/native_engine/child_transcript.rs`、`crates/core/src/runtime.rs`、`crates/cli/src/session.rs`、`src-tauri/src/bridge/routes/chat.rs`、`crates/cli/tests/sdk/steering.rs`、`crates/cli/src/repl.rs`。
+
+1. 回合运行期间在工具边界或回合末尾交付 `QueueMode::Steer`、后台通知或跨会话 peer 消息时，引擎先刷新已完成部分并发送 `EngineEvent::SegmentRollover`，在 `session.db` 追加位于新 `user` 行之后的新 `assistant` 段（链接到同一 `execution_turns`）；最终总结与后续工具写入新段，不再回写到插话前的 `assistant` 行。
+2. `dcl --resume` 与 `SessionStore::model_history` 按真实时间顺序呈现 `初始请求 -> 工具调用 -> 中途 steer -> 最终回复`，且保留最终回复末尾的 `✻ Worked for ... · done` 完成行；以工具调用结束的旧段在 `replay_rows` 中不重复输出工具前的提示文字。
+3. 公开 `stream-json` 输出不泄露内部 `SegmentRollover` 事件。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib db::session_store::segment
+cargo test --locked -p deepseek-code-core --lib runtime::
+cargo test --locked -p deepseek-code-core --test session_db_delivery --test mid_turn_auto_compact
+cargo test --locked -p deepseek-code-cli --bin dcl -- repl::
+cargo test --locked -p deepseek-code-cli --test sdk steering
+```
+
+### I48. 跨会话切换（`/resume`、`/clear`、`/branch`）不串读上箭头输入历史
+
+改动范围：`crates/core/src/db/session_store/history.rs`、`crates/cli/src/repl.rs`、`crates/cli/src/terminal/editor.rs`、`crates/cli/src/terminal/input.rs`、`crates/cli/src/main.rs`、`crates/cli/src/session.rs`、`crates/cli/src/worker_frontend.rs`。
+
+1. 启动恢复会话（`--resume` / `-c`）或 REPL 中切换会话（`/resume`、`/clear`、`/branch`、`/rewind`）时，`PromptEditor` 的上箭头历史替换为新会话自身的 `repl::prompt_history`，清空旧会话残留的 `history` 与 `terminal::stash()`。
+2. `repl::prompt_history` 仅包含当前会话用户本人输入（排除压缩边界/摘要、`<task-notification>`、peer 消息和系统生成提示词），不在不同会话间串线。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-cli --bin dcl -- repl:: prompt_history set_history_replaces_prior_session_prompts_on_switch
+```

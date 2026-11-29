@@ -67,31 +67,24 @@ pub(super) fn flush_summary(c: &Connection) -> Result<()> {
         )?;
     }
     let mut stmt = c.prepare(
-        "SELECT direction,coalesce(input,0),coalesce(output,0),total FROM request_metric_deltas",
+        "SELECT direction,normalized_usage FROM request_metric_deltas",
     )?;
     let mut rows = stmt.query([])?;
-    let mut delta = [0i128; 4];
+    let mut usage_delta = crate::request_usage::UsageTotals::default();
     let mut changed = false;
     while let Some(r) = rows.next()? {
-        let sign = i128::from(r.get::<_, i64>(0)?);
-        let input = i128::from(r.get::<_, i64>(1)?);
-        let output = i128::from(r.get::<_, i64>(2)?);
-        let total = r
-            .get::<_, Option<i64>>(3)?
-            .map(i128::from)
-            .unwrap_or(input + output);
-        for (sum, value) in delta.iter_mut().zip([1, input, output, total]) {
-            *sum += sign * value;
-        }
+        let direction: i64 = r.get(0)?;
+        usage_delta.apply(crate::db::request_repo::tokens(r, 1)?, direction);
         changed = true;
     }
     if changed {
         let stored: [String; 3] = c.query_row("SELECT input_tokens,output_tokens,total_tokens FROM projection_state WHERE singleton=1", [], |r|Ok([r.get(0)?,r.get(1)?,r.get(2)?]))?;
-        for (sum, prior) in delta[1..].iter_mut().zip(stored) {
+        let mut delta = usage_delta.projection();
+        for (sum, prior) in delta.iter_mut().zip(stored) {
             *sum += prior.parse::<i128>()?;
         }
         c.execute("UPDATE projection_state SET request_count=request_count+?1,input_tokens=?2,output_tokens=?3,total_tokens=?4 WHERE singleton=1",
-            params![i64::try_from(delta[0])?,delta[1].to_string(),delta[2].to_string(),delta[3].to_string()])?;
+            params![usage_delta.requests(),delta[0].to_string(),delta[1].to_string(),delta[2].to_string()])?;
         c.execute("DELETE FROM request_metric_deltas", [])?;
     }
     Ok(())
@@ -345,6 +338,9 @@ impl SessionRead<'_> {
     pub fn user_content(&self, message: &str) -> Result<Value> {
         let m = messages::get_message(self.0, message)?.context("Message unavailable")?;
         messages::user_content_for_display(self.0, &m)
+    }
+    pub fn message_origin(&self, message: &str) -> Result<Option<String>> {
+        super::message_origin(self.0, message)
     }
 }
 
@@ -842,9 +838,26 @@ impl SessionWrite<'_> {
 
     /// Only assistant segments belong to an attempt. A segment carrying delivered
     /// input must stay replayable with its tool results and receipt.
-    pub fn discard_failed_segments(&self, turn: &str) -> Result<()> {
+    pub fn discard_failed_segments(&self, turn: &str, retained_input: &str) -> Result<()> {
         ensure!(self.0.prepare("SELECT 1 FROM execution_turns WHERE id=?1 AND conversation_id=?2 AND status='running'")?.exists([turn,self.1])?,
             "Compaction retry lost the active turn");
+        // Keep every physical request when its failed assistant segment is replaced.
+        ensure!(
+            self.0
+                .prepare_cached(
+                    "SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='user'"
+                )?
+                .exists([retained_input, self.1])?,
+            "Compaction retry lost its admitted input"
+        );
+        self.0.execute(
+            "UPDATE model_requests AS r SET message_id=?2 WHERE r.conversation_id=?3
+             AND r.message_id IN (SELECT m.id FROM messages m JOIN message_turns t
+                 ON t.message_id=m.id WHERE t.turn_id=?1 AND m.role='assistant'
+                 AND NOT EXISTS (SELECT 1 FROM tool_calls tc JOIN tool_queued_inputs q
+                     ON q.tool_call_id=tc.id WHERE tc.message_id=m.id))",
+            params![turn, retained_input, self.1],
+        )?;
         self.0.execute(
             "DELETE FROM messages WHERE role='assistant'
              AND id IN (SELECT message_id FROM message_turns WHERE turn_id=?1)
@@ -1037,20 +1050,36 @@ impl SessionRead<'_> {
 
     pub fn output_tokens(&self) -> Result<i64> {
         let mut query = self.0.prepare(
-            "SELECT id,output_tokens FROM model_requests WHERE output_tokens IS NOT NULL",
+            "SELECT id,normalized_usage FROM model_requests WHERE origin_session IS NULL",
         )?;
-        let mut counts = query
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
+        let mut counts = std::collections::HashMap::new();
+        let mut totals = crate::request_usage::UsageTotals::default();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let record = crate::db::request_repo::tokens(row, 1)?;
+            if let Some(id) = row.get::<_, Option<String>>(0)? {
+                counts.insert(id, record);
+            } else {
+                totals.add(record);
+            }
+        }
         for live in self
             .setting(super::settings::LIVE_REQUESTS)?
             .unwrap_or_default()
         {
-            if let (Some(id), Some(tokens)) = (live.id, live.output_tokens) {
-                counts.insert(id, i64::try_from(tokens).unwrap_or(i64::MAX));
+            if live.origin_session.is_none() {
+                if let (Some(id), Some(record)) = (
+                    live.id,
+                    live.normalized_usage.filter(|r| r.output.is_some()),
+                ) {
+                    counts.insert(id, record);
+                }
             }
         }
-        Ok(counts.into_values().fold(0i64, i64::saturating_add))
+        for record in counts.into_values() {
+            totals.add(record);
+        }
+        Ok(i64::try_from(totals.tokens().output.unwrap_or(0)).unwrap_or(i64::MAX))
     }
 
     pub fn transcript_tail(&self) -> Result<Vec<TranscriptExcerpt>> {

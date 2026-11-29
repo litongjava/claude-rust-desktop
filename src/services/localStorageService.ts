@@ -39,6 +39,10 @@ export interface LocalMessage {
   processStartedAt?: number;
   processEndedAt?: number;
   toolTextEndOffset?: number;
+  usageTotals?: {
+    session: Record<string, number | null>;
+    message: Record<string, number | null>;
+  };
   requestSnapshots?: import('../features/trajectory/model').RequestSnapshot[];
 }
 

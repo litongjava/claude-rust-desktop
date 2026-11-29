@@ -10,6 +10,7 @@ pub(super) struct State {
     arguments: BTreeMap<usize, String>,
     items: Vec<Value>,
     usage: Value,
+    raw_usage: Value,
     id: Value,
     model: Value,
     finish: Option<String>,
@@ -40,6 +41,10 @@ impl State {
         );
         self.tool_index += 1;
         value
+    }
+    fn report(&mut self, api: &str, update: &Value) {
+        crate::request_usage::merge_report(&mut self.raw_usage, update);
+        self.usage = crate::request_usage::RequestTokens::chat_event(api, &self.raw_usage);
     }
     fn end(&self, api: &str, items: Value) -> Value {
         let mut value = chunk(json!({}));
@@ -103,7 +108,7 @@ impl State {
             "message_start" => {
                 self.id = event["message"]["id"].clone();
                 self.model = event["message"]["model"].clone();
-                self.usage = event["message"]["usage"].clone();
+                self.report(api, &event["message"]["usage"]);
                 out.push(chunk(json!({"role":"assistant"})));
             }
             "content_block_start" => {
@@ -167,10 +172,8 @@ impl State {
                 }
             }
             "message_delta" => {
-                if let Some(u) = event["usage"].as_object() {
-                    for (key, value) in u {
-                        self.usage[key] = value.clone();
-                    }
+                if let Some(u) = event.get("usage") {
+                    self.report(api, u);
                 }
                 self.finish = event["delta"]["stop_reason"].as_str().map(|r| {
                     match r {
@@ -186,15 +189,6 @@ impl State {
                 if !self.arguments.is_empty() {
                     bail!("Anthropic stream ended with incomplete tool arguments");
                 }
-                let input = self.usage["input_tokens"].as_u64().unwrap_or_default();
-                let read = self.usage["cache_read_input_tokens"]
-                    .as_u64()
-                    .unwrap_or_default();
-                let write = self.usage["cache_creation_input_tokens"]
-                    .as_u64()
-                    .unwrap_or_default();
-                let output = self.usage["output_tokens"].as_u64().unwrap_or_default();
-                self.usage = json!({"prompt_tokens":input+read+write,"completion_tokens":output,"total_tokens":input+read+write+output,"prompt_tokens_details":{"cached_tokens":read},"cache_creation_input_tokens":write});
                 self.finished = true;
                 out.push(self.end(api, json!(self.blocks.values().collect::<Vec<_>>())));
             }
@@ -267,7 +261,7 @@ impl State {
                 self.id = response["id"].clone();
                 self.model = response["model"].clone();
                 let u = &response["usage"];
-                self.usage = json!({"prompt_tokens":u["input_tokens"].as_u64().unwrap_or_default(),"completion_tokens":u["output_tokens"].as_u64().unwrap_or_default(),"total_tokens":u["total_tokens"].as_u64().unwrap_or_default(),"prompt_tokens_details":u["input_tokens_details"],"completion_tokens_details":u["output_tokens_details"]});
+                self.report("openai-responses", u);
                 if event["type"] == "response.incomplete" {
                     self.finish = Some(
                         if response["incomplete_details"]["reason"] == "max_output_tokens" {
@@ -335,7 +329,12 @@ impl State {
             }
         }
         if let Some(u) = event.get("usageMetadata") {
-            self.usage = json!({"prompt_tokens":u["promptTokenCount"].as_u64().unwrap_or_default(),"completion_tokens":u["candidatesTokenCount"].as_u64().unwrap_or_default()+u["thoughtsTokenCount"].as_u64().unwrap_or_default(),"total_tokens":u["totalTokenCount"].as_u64().unwrap_or_default(),"prompt_tokens_details":{"cached_tokens":u["cachedContentTokenCount"].as_u64().unwrap_or_default()},"completion_tokens_details":{"reasoning_tokens":u["thoughtsTokenCount"].as_u64().unwrap_or_default()}});
+            self.report("google-generative-ai", u);
+            self.usage["completion_tokens_details"] =
+                json!({"reasoning_tokens": u["thoughtsTokenCount"]});
+            if let Some(total) = u.get("totalTokenCount") {
+                self.usage["total_tokens"] = total.clone();
+            }
         }
         if self.finished {
             self.id = event["responseId"].clone();
@@ -429,16 +428,7 @@ impl State {
             }
             "metadata" => {
                 let usage = &payload["usage"];
-                let read = usage["cacheReadInputTokens"].as_u64().unwrap_or_default();
-                let write = usage["cacheWriteInputTokens"].as_u64().unwrap_or_default();
-                let input = usage["inputTokens"]
-                    .as_u64()
-                    .map(|n| n.saturating_add(read).saturating_add(write));
-                let output = usage["outputTokens"].as_u64();
-                let total = usage["totalTokens"]
-                    .as_u64()
-                    .or_else(|| input.zip(output).map(|(i, o)| i.saturating_add(o)));
-                self.usage = json!({"prompt_tokens":input,"completion_tokens":output,"total_tokens":total,"prompt_tokens_details":{"cached_tokens":read},"cache_creation_input_tokens":write});
+                self.report("bedrock-converse-stream", usage);
             }
             kind if kind.ends_with("Exception") => {
                 bail!("Bedrock stream exception {kind}: {}", payload["message"])

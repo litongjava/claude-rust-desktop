@@ -286,6 +286,7 @@ impl McpServerManager {
                         config,
                         status,
                         connector: None,
+                        cached_tools: Vec::new(),
                         plugin_start_failed: false,
                     },
                 );

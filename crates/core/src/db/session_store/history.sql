@@ -80,7 +80,9 @@ CREATE TABLE model_requests (
     timing_source TEXT,
     error TEXT,
     response_blocks_json TEXT NOT NULL DEFAULT '[]',
-    usage_json TEXT
+    usage_json TEXT,
+    normalized_usage TEXT NOT NULL DEFAULT '{}',
+    origin_session TEXT
 );
 
 CREATE INDEX idx_model_requests_conversation ON model_requests(conversation_id, request_number);

@@ -1769,6 +1769,9 @@ impl PromptEditor {
         self.transcript = lines;
         self.transcript_printed = false;
     }
+    pub fn set_history(&mut self, history: Vec<String>) {
+        self.history = history;
+    }
     pub fn readline(&mut self, prompt: &str) -> io::Result<Option<super::PromptEvent>> {
         self.readline_until(prompt, &std::sync::atomic::AtomicBool::new(false))
     }
@@ -4954,6 +4957,19 @@ mod tests {
         assert!(panel.contains("background A"), "{panel}");
         assert!(panel.contains("foreground B"), "{panel}");
         crate::terminal::title::background(false);
+    }
+
+    #[test]
+    fn set_history_replaces_prior_session_prompts_on_switch() {
+        let mut editor = PromptEditor::default();
+        editor.set_history(vec!["session-a-1".into(), "session-a-2".into()]);
+        assert_eq!(editor.history, vec!["session-a-1", "session-a-2"]);
+
+        editor.set_history(Vec::new());
+        assert!(editor.history.is_empty());
+
+        editor.set_history(vec!["session-b-1".into()]);
+        assert_eq!(editor.history, vec!["session-b-1"]);
     }
 }
 
