@@ -189,6 +189,14 @@ async fn recovery_results_keep_the_sdk_contract_and_logging_is_nonfatal() {
         }
         if succeeds {
             assert_eq!(
+                result["usage"]["prompt_tokens"],
+                result["usage"]["input_including_cache"]
+            );
+            assert_eq!(
+                result["usage"]["completion_tokens"],
+                result["usage"]["output"]
+            );
+            assert_eq!(
                 result["usage"]["input_including_cache"],
                 23 + 10 * state.summaries.load(Ordering::SeqCst)
             );

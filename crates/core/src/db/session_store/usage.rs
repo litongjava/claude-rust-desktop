@@ -276,15 +276,15 @@ impl super::SessionRepository<'_> {
     })
     }
     /// Compaction has no assistant snapshot in the SDK event stream.
-    pub fn compaction_usage_for_turn(&self, turn: &str) -> Result<RequestTokens> {
-        self.read(|c,id| {
-            let mut q = c.prepare_cached(&format!("SELECT {USAGE_COLUMNS} FROM model_requests r
+    pub fn compaction_usage_for_turn(&self, turn: &str) -> Result<Vec<(String, RequestTokens)>> {
+        self.read(|conn, session| {
+            let mut query = conn.prepare_cached(&format!("SELECT {USAGE_COLUMNS} FROM model_requests r
                 JOIN request_metadata m ON m.request_id=r.id WHERE r.conversation_id=?1 AND r.origin_session IS NULL
                 AND json_extract(m.value,'$.kind')='compaction' AND json_extract(m.value,'$.turnId')=?2"))?;
-            let mut rows=q.query([id,turn])?;
-            let mut sum=RequestTokens::default();
-            while let Some(row)=rows.next()? { sum.accumulate(tokens(row,0)?); }
-            Ok(sum)
+            let rows = query.query_map([session, turn], |row| {
+                Ok((row.get::<_,Option<String>>(4)?.unwrap_or_default(), tokens(row, 0)?))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

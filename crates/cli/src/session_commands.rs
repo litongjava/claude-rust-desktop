@@ -797,7 +797,7 @@ pub async fn reactive_compact(
         }
         return Err(error);
     }
-    shard.write(|w| w.discard_failed_segments(&turn.record().turn_id))?;
+    shard.write(|w| w.discard_failed_segments(&turn.record().turn_id, &input))?;
     turn.clear_segment();
     Ok(Some(input))
 }

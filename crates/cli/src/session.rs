@@ -2659,9 +2659,21 @@ impl Session {
                     tracing::warn!(%error, "Could not read compaction usage for SDK result");
                     Default::default()
                 });
-            if compaction != deepseek_code_core::request_usage::RequestTokens::default() {
-                let mut counters = json!(compaction);
-                counters["input_including_cache"] = json!(compaction.input_including_cache());
+            for (api, tokens) in compaction {
+                if tokens == Default::default() {
+                    continue;
+                }
+                let input = tokens.input_including_cache();
+                let aliases = if api.contains("anthropic") {
+                    json!({"input_tokens": tokens.input_uncached, "output_tokens": tokens.output,
+                        "cache_read_input_tokens": tokens.cache_read, "cache_creation_input_tokens": tokens.cache_write})
+                } else {
+                    json!({"prompt_tokens": input, "completion_tokens": tokens.output, "total_tokens": tokens.total(),
+                        "prompt_tokens_details": {"cached_tokens": tokens.cache_read}, "cache_creation_input_tokens": tokens.cache_write})
+                };
+                let mut counters = json!(tokens);
+                counters["input_including_cache"] = json!(input);
+                replace_reported_usage(&mut counters, &aliases);
                 add_reported_usage(&mut payload["usage"], &counters);
             }
             payload["session_id"] = json!(self.id);

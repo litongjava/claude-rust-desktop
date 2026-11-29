@@ -149,8 +149,16 @@ async fn sdk_interrupt_during_recovery_preserves_usage_and_committed_summary() {
             } else {
                 ("prompt_tokens", "completion_tokens")
             };
-            assert_eq!(result["usage"][input], 11, "{result}");
-            assert_eq!(result["usage"][output], 2, "{result}");
+            assert_eq!(
+                result["usage"][input],
+                if committed { 15 } else { 11 },
+                "{result}"
+            );
+            assert_eq!(
+                result["usage"][output],
+                if committed { 4 } else { 2 },
+                "{result}"
+            );
             assert_eq!(
                 result["usage"]["input_including_cache"],
                 if committed { 15 } else { 11 }

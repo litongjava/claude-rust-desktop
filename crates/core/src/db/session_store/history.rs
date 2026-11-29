@@ -844,9 +844,27 @@ impl SessionWrite<'_> {
 
     /// Only assistant segments belong to an attempt. A segment carrying delivered
     /// input must stay replayable with its tool results and receipt.
-    pub fn discard_failed_segments(&self, turn: &str) -> Result<()> {
+    pub fn discard_failed_segments(&self, turn: &str, retained_input: &str) -> Result<()> {
         ensure!(self.0.prepare("SELECT 1 FROM execution_turns WHERE id=?1 AND conversation_id=?2 AND status='running'")?.exists([turn,self.1])?,
             "Compaction retry lost the active turn");
+        // The retry replaces its failed assistant segments. A summary request
+        // attached to one of those segments is still billable to this turn.
+        ensure!(
+            self.0
+                .prepare_cached(
+                    "SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='user'"
+                )?
+                .exists([retained_input, self.1])?,
+            "Compaction retry lost its admitted input"
+        );
+        self.0.execute(
+            "UPDATE model_requests AS r SET message_id=?2 WHERE r.conversation_id=?3
+             AND r.message_id IN (SELECT m.id FROM messages m JOIN message_turns t
+                 ON t.message_id=m.id WHERE t.turn_id=?1 AND m.role='assistant')
+             AND r.id IN (SELECT request_id FROM request_metadata
+                 WHERE json_extract(value,'$.kind')='compaction' AND json_extract(value,'$.turnId')=?1)",
+            params![turn, retained_input, self.1],
+        )?;
         self.0.execute(
             "DELETE FROM messages WHERE role='assistant'
              AND id IN (SELECT message_id FROM message_turns WHERE turn_id=?1)
