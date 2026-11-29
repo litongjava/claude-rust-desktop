@@ -108,7 +108,7 @@ Get-FileHash -Algorithm SHA256 -Path $ARTIFACT, $DCL
 
 ### 用 steer_run.py 管理双向流
 
-Linux、macOS 等支持 POSIX FIFO 的环境可用 `$SKILL_DIR/scripts/steer_run.py`。它设置上述格式，用第一条 user 帧发送简报，并创建 `PREFIX.in`。在原生 Windows 上使用上述双向协议，或用 §10 的 ConPTY 操作交互终端。
+`$SKILL_DIR/scripts/steer_run.py` 设置上述格式，用第一条 user 帧发送简报。Linux、macOS 使用 FIFO `PREFIX.in`，Windows 使用由输出前缀定位的原生命名管道。各平台均用 `send PREFIX` 发送引导。
 
 ```bash
 python3 "$SKILL_DIR/scripts/steer_run.py" run --prompt-file round-05-task.md --out /records/round-05 -- \
@@ -129,6 +129,22 @@ python3 "$SKILL_DIR/scripts/steer_run.py" send /records/round-05 "只运行 sess
 ## 5. 监督委派的编码回合
 
 只有用户授权委派时才启动模型任务、团队或代理；加载技能和查询帮助、配置本身不构成授权。用户要求宿主只指挥时，由 dcl 改产品，宿主负责分支、工作树、简报、审查、测试和证据。遵循项目记录与提交约定，保留用户的原始脏工作树。
+
+用 `launch_round.py` 启动需监督的回合。它调用同目录的 `steer_run.py run`；需要纠偏时按 §4 对同一个输出前缀执行 `send`。按 §1 选好构建后，例如当前最高候选为 9：
+
+```bash
+DCL="$HOME/bin/dcl9"   # Linux / macOS
+python3 "$SKILL_DIR/scripts/launch_round.py" --dcl "$DCL" --worktree "$PROJECT" --prompt-file task.md --out records/round-05
+```
+
+```powershell
+$DCL = "D:\bin\dcl9.exe"
+python "$SKILL_DIR/scripts/launch_round.py" --dcl "$DCL" --worktree "$PROJECT" --prompt-file task.md --out records/round-05
+```
+
+默认等待 dcl 退出并返回其退出码；`--detach` 在 dcl 启动后返回，最终 PID 和退出码见 `<out>-launcher.log` 的 JSON 行。启动后的前 60 秒内发现数据库锁失败时，等该进程结束，将本次三份日志移存到输出目录的 `locked-attempts/`，默认等 20 秒，最多额外重试 8 次（`--retry-delay`、`--retries`）。空或没有文字的简报会被拒绝。
+
+工作树不存在时可用 `--new-branch NAME --repo PATH` 从 `origin/main` 创建。按本轮授权指定 `--model`、`--effort`（默认 max）、`--permission-mode`（默认 accept-edits），每个额外目录或工具分别传一次 `--add-dir` 或 `--allowed-tools`。`--env-file` 的 UTF-8 `KEY=VALUE` 仅用于子进程环境；Unix 的 `--pre-source` 可先加载 Bash 环境脚本。仅显式传 `--data-dir` 才为子进程设置 `DEEPSEEK_CODE_DATA_DIR`。
 
 1. **发简报。** 拆成能单独验收的小回合，写明问题、相关位置、预期行为、可改范围、禁止的绕过方法、验证场景和交付物。沿用 §2 选择的平台、模型与 effort；压缩慢、重试和失败都不改变用户选择。
 2. **留记录。** 每回合记录 session ID、工作树、分支、实际命令、模型和 effort、PID、起止时间及退出码。按 §2 分流日志，存入项目指定的证据目录；失败后另开文件，命令与日志均不含密钥。
