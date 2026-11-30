@@ -19,8 +19,10 @@ uses the native UTF-16 API, but pdfium only accepts its own file-access struct.
 
 Declare `FPDF_FILEACCESS { m_FileLen: c_ulong, m_GetBlock, m_Param }` with a
 `#[repr(C)]` struct and pass the address of a `FileAccess { file: &File, length }` as
-`m_Param`. The `GetBlock` callback reads with `FileExt::seek_read` (Windows) or
-`read_at` (Unix), returning 1 only when the whole requested block is in range. Keep the
+`m_Param`. The `GetBlock` callback fills each requested block through an exact-read
+loop over `FileExt::seek_read` (Windows) or `read_at` (Unix): it advances the offset
+across short reads, retries `ErrorKind::Interrupted`, treats an unexpected `Ok(0)` as
+an error, and returns 1 only when the whole block is filled. Keep the
 `File` alive for the whole document, call `FPDF_ClosePage` after each render and
 `FPDF_CloseDocument` before returning. `m_FileLen` must fit `c_ulong` (32-bit on
 Windows). Load the library with `libloading` and initialize `FPDF_InitLibrary` exactly
@@ -29,7 +31,9 @@ once in the single-threaded worker; call `FPDF_DestroyLibrary` in `Drop`.
 ## Verification
 
 `cargo test -p deepseek-code-ocr-worker` covers the block callback (including the
-past-end refusal) and the missing-library message. The end-to-end real-worker test
+past-end refusal), the exact-read loop (short reads resume at the right offset,
+`Interrupted` is retried, a premature EOF is an error) and the missing-library
+message. The end-to-end real-worker test
 `a_missing_pdfium_is_reported_without_breaking_image_ocr` covers discovery failure. No
 real `pdfium.dll` was available, so actual rendering of a `/Rotate 270` Chinese-path PDF
 remains unverified.

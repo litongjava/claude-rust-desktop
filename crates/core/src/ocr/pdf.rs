@@ -47,18 +47,11 @@ pub fn classify_page(extracted_text: &str, has_image_xobject: bool) -> PageKind 
     PageKind::TextLayer
 }
 
-/// Whether each page (in page order) references an image XObject. `None`
-/// when the file cannot be parsed by lopdf; the caller then classifies by
-/// text alone.
+/// Whether each page (in page order) references an image XObject, directly or
+/// inside a nested Form XObject. `None` when the file cannot be parsed by
+/// lopdf; the caller then classifies by text alone.
 pub fn pages_with_images(bytes: &[u8]) -> Option<Vec<bool>> {
-    let document = lopdf::Document::load_mem(bytes).ok()?;
-    let pages = document.get_pages();
-    Some(
-        pages
-            .values()
-            .map(|page_id| page_has_image(&document, *page_id))
-            .collect(),
-    )
+    analyze_structure(bytes).map(|(_, images)| images)
 }
 
 /// Page count from the document structure, used when text extraction returns
@@ -67,6 +60,24 @@ pub fn page_count(bytes: &[u8]) -> Option<usize> {
     let document = lopdf::Document::load_mem(bytes).ok()?;
     Some(document.get_pages().len())
 }
+
+/// Parses the document structure once: the page count together with the
+/// per-page image flags. Both answers come from the same `lopdf` parse, so a
+/// large scan is not re-parsed for each one.
+fn analyze_structure(bytes: &[u8]) -> Option<(usize, Vec<bool>)> {
+    let document = lopdf::Document::load_mem(bytes).ok()?;
+    let pages = document.get_pages();
+    let images = pages
+        .values()
+        .map(|page_id| page_has_image(&document, *page_id))
+        .collect();
+    Some((pages.len(), images))
+}
+
+/// Deepest Form XObject nesting followed before giving up. Scanners and
+/// Ghostscript wrap a scan in one or two forms; the limit only bounds broken
+/// or hostile files.
+const MAX_FORM_DEPTH: usize = 4;
 
 fn page_has_image(document: &lopdf::Document, page_id: lopdf::ObjectId) -> bool {
     let Ok((direct, inherited)) = document.get_page_resources(page_id) else {
@@ -77,35 +88,66 @@ fn page_has_image(document: &lopdf::Document, page_id: lopdf::ObjectId) -> bool 
             .iter()
             .filter_map(|id| document.get_dictionary(*id).ok()),
     );
-    for resources in resources {
-        let xobjects = match resources.get(b"XObject") {
-            Ok(lopdf::Object::Reference(id)) => document.get_dictionary(*id).ok(),
-            Ok(lopdf::Object::Dictionary(dictionary)) => Some(dictionary),
-            _ => None,
-        };
-        let Some(xobjects) = xobjects else {
-            continue;
-        };
-        for value in xobjects.iter().map(|(_, value)| value) {
-            let stream = match value {
-                lopdf::Object::Reference(id) => document
+    let mut visited = HashSet::new();
+    resources
+        .into_iter()
+        .any(|resources| resources_have_image(document, resources, &mut visited, MAX_FORM_DEPTH))
+}
+
+/// Whether a resource dictionary holds an image, following `/Subtype /Form`
+/// XObjects. Office scanners and Ghostscript commonly put the scan inside a
+/// Form XObject's own `Resources`, so only looking at the page's top-level
+/// XObjects would miss it and let a page with a page-number text layer pass as
+/// a text page.
+fn resources_have_image(
+    document: &lopdf::Document,
+    resources: &lopdf::Dictionary,
+    visited: &mut HashSet<lopdf::ObjectId>,
+    depth: usize,
+) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    let xobjects = match resources.get(b"XObject") {
+        Ok(lopdf::Object::Reference(id)) => match document.get_dictionary(*id) {
+            Ok(dictionary) => dictionary,
+            Err(_) => return false,
+        },
+        Ok(lopdf::Object::Dictionary(dictionary)) => dictionary,
+        _ => return false,
+    };
+    for value in xobjects.iter().map(|(_, value)| value) {
+        let stream = match value {
+            lopdf::Object::Reference(id) => {
+                if !visited.insert(*id) {
+                    continue;
+                }
+                document
                     .get_object(*id)
                     .ok()
-                    .and_then(|object| object.as_stream().ok()),
-                lopdf::Object::Stream(stream) => Some(stream),
-                _ => None,
-            };
-            let Some(stream) = stream else {
-                continue;
-            };
-            if stream
-                .dict
-                .get(b"Subtype")
-                .and_then(lopdf::Object::as_name)
-                .is_ok_and(|name| name == b"Image")
-            {
-                return true;
+                    .and_then(|object| object.as_stream().ok())
             }
+            lopdf::Object::Stream(stream) => Some(stream),
+            _ => None,
+        };
+        let Some(stream) = stream else {
+            continue;
+        };
+        match stream.dict.get(b"Subtype").and_then(lopdf::Object::as_name) {
+            Ok(name) if name == b"Image" => return true,
+            Ok(name) if name == b"Form" => {
+                let nested = match stream.dict.get(b"Resources") {
+                    Ok(lopdf::Object::Reference(id)) => document.get_dictionary(*id).ok(),
+                    Ok(lopdf::Object::Dictionary(dictionary)) => Some(dictionary),
+                    _ => None,
+                };
+                if let Some(nested) = nested {
+                    if resources_have_image(document, nested, visited, depth - 1) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
         }
     }
     false
@@ -230,20 +272,25 @@ pub struct PdfReadRequest<'a> {
 /// falls back to empty pages when the page structure itself is readable, so a
 /// scanned page can still be rendered.
 fn analyze_pdf(bytes: &[u8]) -> Result<(Vec<String>, Vec<bool>, String)> {
+    // One `lopdf` parse answers both "how many pages" and "which pages have
+    // images"; re-parsing a large scan takes hundreds of milliseconds.
+    let structure = analyze_structure(bytes);
     let texts = match pdf_extract::extract_text_from_mem_by_pages(bytes) {
         Ok(texts) => texts,
-        Err(error) => match page_count(bytes) {
-            Some(count) if count > 0 => vec![String::new(); count],
+        Err(error) => match structure.as_ref() {
+            Some((count, _)) if *count > 0 => vec![String::new(); *count],
             _ => return Err(anyhow!("Cannot extract PDF text: {error}")),
         },
     };
-    let total = texts.len().max(page_count(bytes).unwrap_or(0));
+    let total = texts
+        .len()
+        .max(structure.as_ref().map_or(0, |(count, _)| *count));
     if total == 0 {
         bail!("The PDF has no pages");
     }
     let mut texts = texts;
     texts.resize(total, String::new());
-    let images = pages_with_images(bytes).unwrap_or_default();
+    let images = structure.map(|(_, images)| images).unwrap_or_default();
     Ok((texts, images, sha256_hex(bytes)))
 }
 
@@ -283,7 +330,26 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
         .collect();
     let settings = PdfSettings::from_service(request.service);
     let cache_sha = settings.cache_dir.as_ref().map(|_| pdf_sha);
-    let mut progress = PageProgress::new(&request.sender, scanned.len());
+    // Read every cached scanned page once, up front: the same entries do the
+    // real work and set the progress total, so the bar can reach N/N instead
+    // of jumping from cached+1 to done.
+    let mut cached_pages: BTreeMap<u32, CachedPage> = BTreeMap::new();
+    if let (Some(directory), Some(sha)) = (settings.cache_dir.as_deref(), cache_sha.as_deref()) {
+        for page in &scanned {
+            if let Some(cached) = read_cached_page(directory, sha, *page, settings.dpi) {
+                cached_pages.insert(*page, cached);
+            }
+        }
+    }
+    // Uncached scanned pages beyond the batch budget are only deferred; they
+    // must not inflate the total the progress bar promises.
+    let planned_pages = planned_page_count(
+        scanned.len(),
+        cached_pages.len(),
+        settings.batch_pages,
+        request.service.is_some(),
+    );
+    let mut progress = PageProgress::new(&request.sender, planned_pages);
 
     let mut blocks: BTreeMap<u32, String> = BTreeMap::new();
     let mut deferred: Vec<u32> = Vec::new();
@@ -308,21 +374,19 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
             continue;
         }
         // A cached page is free: it neither counts against the batch budget
-        // nor starts a worker.
-        if let (Some(directory), Some(sha)) = (&settings.cache_dir, &cache_sha) {
-            if let Some(cached) = read_cached_page(directory, sha, page, settings.dpi) {
-                progress.start(page);
-                progress.page(
-                    page,
-                    "cached",
-                    "using a cached OCR result",
-                    cached.backend.clone(),
-                );
-                blocks.insert(page, ocr_block(page, &cached.text));
-                ocr_pages += 1;
-                progress.page_done();
-                continue;
-            }
+        // nor starts a worker. The entry was read before the loop started.
+        if let Some(cached) = cached_pages.remove(&page) {
+            progress.start(page);
+            progress.page(
+                page,
+                "cached",
+                "using a cached OCR result",
+                cached.backend.clone(),
+            );
+            blocks.insert(page, ocr_block(page, &cached.text));
+            ocr_pages += 1;
+            progress.page_done();
+            continue;
         }
         if !ocr_available || ocr_error.is_some() {
             let message = ocr_error
@@ -476,10 +540,27 @@ fn failed_block(page: u32, message: &str) -> String {
 }
 
 fn deferred_block(page: u32, end: u32, batch_pages: usize) -> String {
+    // A one-page budget defers exactly this page; "6-6" would read as a range.
+    let range = if page == end {
+        page.to_string()
+    } else {
+        format!("{page}-{end}")
+    };
     format!(
         "--- Page {page} (OCR deferred) ---\n[Page {page}: scanned page deferred by batch limit \
-({batch_pages} pages/call); call Read with pages=\"{page}-{end}\" to continue]"
+({batch_pages} pages/call); call Read with pages=\"{range}\" to continue]"
     )
+}
+
+/// Scanned pages this call will actually process: the cached ones plus as
+/// many uncached pages as the batch budget allows. Without an OCR service only
+/// cached pages run, so deferred pages must not inflate the total.
+fn planned_page_count(scanned: usize, cached: usize, batch_pages: usize, ocr: bool) -> usize {
+    if ocr {
+        cached + scanned.saturating_sub(cached).min(batch_pages)
+    } else {
+        cached
+    }
 }
 
 fn parse_pages(range: &str, total: usize) -> Result<(usize, usize)> {
@@ -608,26 +689,10 @@ mod tests {
         assert_eq!(classify_page(&"a".repeat(20), false), PageKind::TextLayer);
     }
 
-    fn sample_pdf(with_image: bool) -> Vec<u8> {
+    fn single_page_pdf(build_resources: impl FnOnce(&mut Document) -> Object) -> Vec<u8> {
         let mut document = Document::with_version("1.5");
         let pages_id = document.new_object_id();
-        let mut resources = dictionary! {};
-        if with_image {
-            let image = Stream::new(
-                dictionary! {
-                    "Type" => "XObject",
-                    "Subtype" => "Image",
-                    "Width" => 1,
-                    "Height" => 1,
-                    "ColorSpace" => "DeviceGray",
-                    "BitsPerComponent" => 8,
-                    "Filter" => "FlateDecode",
-                },
-                vec![0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01],
-            );
-            let image_id = document.add_object(image);
-            resources.set("XObject", dictionary! { "Im0" => image_id });
-        }
+        let resources = build_resources(&mut document);
         let resources_id = document.add_object(resources);
         let content_id = document.add_object(Stream::new(
             dictionary! {},
@@ -656,6 +721,92 @@ mod tests {
         bytes
     }
 
+    fn sample_pdf(with_image: bool) -> Vec<u8> {
+        single_page_pdf(|document| {
+            let mut resources = dictionary! {};
+            if with_image {
+                let image = Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Image",
+                        "Width" => 1,
+                        "Height" => 1,
+                        "ColorSpace" => "DeviceGray",
+                        "BitsPerComponent" => 8,
+                        "Filter" => "FlateDecode",
+                    },
+                    vec![0x78, 0x9c, 0x63, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01],
+                );
+                let image_id = document.add_object(image);
+                resources.set("XObject", dictionary! { "Im0" => image_id });
+            }
+            resources.into()
+        })
+    }
+
+    /// A scan wrapped in a Form XObject, like Ghostscript and office scanners
+    /// produce: `Resources -> XObject -> Fm0 (/Form) -> Resources -> Im0`.
+    fn sample_pdf_with_form_image() -> Vec<u8> {
+        single_page_pdf(|document| {
+            let image_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 1,
+                    "Height" => 1,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![0],
+            ));
+            let form_resources = document.add_object(dictionary! {
+                "XObject" => dictionary! { "Im0" => image_id },
+            });
+            let form_id = document.add_object(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                    "Resources" => form_resources,
+                },
+                b"q 595 0 0 842 0 0 cm /Im0 Do Q".to_vec(),
+            ));
+            dictionary! { "XObject" => dictionary! { "Fm0" => form_id } }.into()
+        })
+    }
+
+    /// Two Form XObjects whose resources refer to each other.
+    fn sample_pdf_with_form_cycle() -> Vec<u8> {
+        single_page_pdf(|document| {
+            let form_a = document.new_object_id();
+            let form_b = document.new_object_id();
+            let resources_a = document.add_object(dictionary! {
+                "XObject" => dictionary! { "FmB" => form_b },
+            });
+            let resources_b = document.add_object(dictionary! {
+                "XObject" => dictionary! { "FmA" => form_a },
+            });
+            let form = |resources| {
+                Stream::new(
+                    dictionary! {
+                        "Type" => "XObject",
+                        "Subtype" => "Form",
+                        "BBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+                        "Resources" => resources,
+                    },
+                    Vec::new(),
+                )
+            };
+            document
+                .objects
+                .insert(form_a, Object::Stream(form(resources_a)));
+            document
+                .objects
+                .insert(form_b, Object::Stream(form(resources_b)));
+            dictionary! { "XObject" => dictionary! { "Fm0" => form_a } }.into()
+        })
+    }
+
     #[test]
     fn image_xobjects_are_detected_per_page() {
         let scanned = sample_pdf(true);
@@ -664,6 +815,38 @@ mod tests {
         let text = sample_pdf(false);
         assert_eq!(pages_with_images(&text), Some(vec![false]));
         assert_eq!(pages_with_images(b"not a pdf"), None);
+    }
+
+    #[test]
+    fn images_wrapped_in_form_xobjects_are_detected_without_following_cycles() {
+        assert_eq!(
+            pages_with_images(&sample_pdf_with_form_image()),
+            Some(vec![true])
+        );
+        // Two forms referring to each other must terminate, not recurse.
+        assert_eq!(
+            pages_with_images(&sample_pdf_with_form_cycle()),
+            Some(vec![false])
+        );
+    }
+
+    #[test]
+    fn progress_total_excludes_pages_deferred_by_the_batch_limit() {
+        assert_eq!(planned_page_count(20, 0, 5, true), 5);
+        assert_eq!(planned_page_count(20, 3, 5, true), 8);
+        // Everything cached: the batch limit is irrelevant.
+        assert_eq!(planned_page_count(20, 20, 5, true), 20);
+        // Without an OCR service only cached pages can be served.
+        assert_eq!(planned_page_count(20, 3, 5, false), 3);
+        assert_eq!(planned_page_count(20, 0, 5, false), 0);
+        assert_eq!(planned_page_count(0, 0, 5, true), 0);
+    }
+
+    #[test]
+    fn a_deferred_single_page_is_named_once() {
+        assert!(deferred_block(6, 6, 1).contains("pages=\"6\""));
+        assert!(!deferred_block(6, 6, 1).contains("pages=\"6-6\""));
+        assert!(deferred_block(6, 10, 5).contains("pages=\"6-10\""));
     }
 
     #[test]

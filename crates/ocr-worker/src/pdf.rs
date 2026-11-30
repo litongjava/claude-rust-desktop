@@ -191,6 +191,38 @@ fn read_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
     }
 }
 
+/// Fills `buffer` from `offset` across as many reads as the platform needs.
+/// `seek_read`/`read_at` may return a short count, and a signal
+/// (`Interrupted`) may abort a call, so pdfium's one-shot block read must loop
+/// instead of treating any short result as a corrupt file.
+fn read_exact_at_with(
+    offset: u64,
+    buffer: &mut [u8],
+    mut read: impl FnMut(u64, &mut [u8]) -> io::Result<usize>,
+) -> io::Result<()> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match read(offset + filled as u64, &mut buffer[filled..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the PDF ended before the requested block",
+                ))
+            }
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+    read_exact_at_with(offset, buffer, |offset, buffer| {
+        read_at(file, offset, buffer)
+    })
+}
+
 unsafe extern "C" fn get_block(
     param: *mut c_void,
     position: c_ulong,
@@ -209,9 +241,9 @@ unsafe extern "C" fn get_block(
         return 0;
     }
     let buffer = unsafe { std::slice::from_raw_parts_mut(buffer, size) };
-    match read_at(access.file, position, buffer) {
-        Ok(read) if read == size => 1,
-        _ => 0,
+    match read_exact_at(access.file, position, buffer) {
+        Ok(()) => 1,
+        Err(_) => 0,
     }
 }
 
@@ -603,6 +635,56 @@ mod tests {
         // A null parameter is a programming error, not a crash.
         let read = unsafe { get_block(std::ptr::null_mut(), 0, buffer.as_mut_ptr(), 1) };
         assert_eq!(read, 0);
+    }
+
+    #[test]
+    fn short_reads_and_interrupts_are_completed_block_by_block() {
+        let data = b"0123456789";
+        let mut buffer = [0u8; 8];
+        let mut offsets = Vec::new();
+        read_exact_at_with(1, &mut buffer, |offset, chunk| {
+            offsets.push(offset);
+            let start = offset as usize;
+            let count = (data.len() - start).min(chunk.len()).min(3);
+            chunk[..count].copy_from_slice(&data[start..start + count]);
+            Ok(count)
+        })
+        .unwrap();
+        assert_eq!(&buffer, b"12345678");
+        // Every call resumes where the previous short read stopped.
+        assert_eq!(offsets, vec![1, 4, 7]);
+
+        // An interrupted system call is retried, not reported as a failure.
+        let mut buffer = [0u8; 4];
+        let mut calls = 0;
+        read_exact_at_with(0, &mut buffer, |_, chunk| {
+            calls += 1;
+            if calls == 1 {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "signal"));
+            }
+            chunk.fill(b'x');
+            Ok(chunk.len())
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(buffer, [b'x'; 4]);
+    }
+
+    #[test]
+    fn a_premature_end_of_file_is_an_error_not_a_short_block() {
+        let data = b"01";
+        let mut buffer = [0u8; 4];
+        let error = read_exact_at_with(0, &mut buffer, |offset, chunk| {
+            let start = offset as usize;
+            if start >= data.len() {
+                return Ok(0);
+            }
+            let count = (data.len() - start).min(chunk.len());
+            chunk[..count].copy_from_slice(&data[start..start + count]);
+            Ok(count)
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
     #[test]

@@ -99,13 +99,24 @@ pub(crate) async fn execute_bound_async_with(
     if !is_pdf(&path) {
         return execute_bound(input, cwd, session);
     }
-    // Read once, before any await: the tracked read records the file stamp
-    // for a later Edit, and the bytes feed both text extraction and OCR.
+    // Read the file on a blocking thread with the tool's path scope carried
+    // over: a 50-100 MiB PDF must not stall a Tokio worker, and the read still
+    // has to run under the same workspace permissions. The tracked read records
+    // the file stamp for a later Edit, and the bytes feed text and OCR alike.
     let bytes = match session {
         Some(session) => {
-            session.render_tracked_file(&path, |bytes| Ok::<Vec<u8>, anyhow::Error>(bytes))?
+            let session = session.clone();
+            let path = path.clone();
+            tokio::task::spawn_blocking(super::path_scope::carry(move || {
+                session.render_tracked_file(&path, |bytes| Ok::<Vec<u8>, anyhow::Error>(bytes))
+            }))
+            .await??
         }
-        None => std::fs::read(&path)?,
+        None => {
+            let path = path.clone();
+            tokio::task::spawn_blocking(super::path_scope::carry(move || std::fs::read(&path)))
+                .await??
+        }
     };
     let pages = optional_pages(&input)?;
     crate::ocr::pdf::read_pdf(crate::ocr::pdf::PdfReadRequest {
@@ -727,6 +738,51 @@ mod tests {
             .unwrap()
             .contains("OCR package"));
         assert!(drain_progress(&mut receiver).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_progress_total_counts_only_pages_this_call_processes() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(
+            directory.path().join("scan.pdf"),
+            build_pdf(&[("", true), ("", true), ("", true)]),
+        )
+        .unwrap();
+        // One page per call: the first scanned page is attempted, the rest are
+        // deferred, so the bar must end at 1/1 instead of promising 3.
+        let service = test_service(crashing_worker(), directory.path().join("ocr-cache"), 1);
+        let (sender, mut receiver) = mpsc::channel(32);
+        let out = execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": "1-3"}),
+            cwd,
+            None,
+            sender,
+            Some(&service),
+        )
+        .await
+        .unwrap();
+        let events = drain_progress(&mut receiver).await;
+        let starting = events.first().unwrap();
+        assert_eq!(starting.stage, "starting");
+        assert_eq!((starting.current, starting.total), (1, 1));
+        assert!(
+            starting.message.contains("1 scanned PDF page"),
+            "{}",
+            starting.message
+        );
+        let done = events.last().unwrap();
+        assert!(done.done);
+        assert_eq!((done.current, done.total), (1, 1));
+        let content = out["content"].as_str().unwrap();
+        assert!(
+            content.contains("--- Page 2 (OCR deferred) ---"),
+            "{content}"
+        );
+        // A one-page deferral names a single page, not a "2-2" range.
+        assert!(content.contains("pages=\"2\""), "{content}");
+        assert!(!content.contains("pages=\"2-2\""), "{content}");
+        assert_eq!(out["deferred_ocr_pages"], json!([2, 3]));
     }
 
     #[tokio::test]
