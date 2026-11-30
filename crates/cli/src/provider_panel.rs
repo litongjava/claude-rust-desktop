@@ -288,6 +288,16 @@ const CONNECTION_PRESETS: &[ConnectionPreset] = &[
         key_prompt: "Get an API key at https://platform.openai.com/api-keys",
     },
     ConnectionPreset {
+        id: "moark",
+        name: "MoArk",
+        protocols_display: "OpenAI",
+        host: "moark.com",
+        default_protocol: Protocol::OpenAI,
+        default_url: "https://moark.com/v1",
+        key_env: "MOARK_API_KEY",
+        key_prompt: "Get an API key at https://moark.com/",
+    },
+    ConnectionPreset {
         id: "moonshotai-cn",
         name: "Moonshot Kimi",
         protocols_display: "OpenAI",
@@ -2950,6 +2960,17 @@ mod tests {
         p.api_key = Some("sk-test".into());
         apply_protocol_to_provider(&mut p, protocol);
         p
+    }
+
+    #[test]
+    fn moark_connection_preset_uses_openai_completions() {
+        let preset = CONNECTION_PRESETS
+            .iter()
+            .find(|preset| preset.id == "moark")
+            .expect("MoArk connection preset");
+        assert_eq!(preset.default_protocol, Protocol::OpenAI);
+        assert_eq!(preset.default_url, "https://moark.com/v1");
+        assert_eq!(preset.key_env, "MOARK_API_KEY");
     }
 
     #[test]

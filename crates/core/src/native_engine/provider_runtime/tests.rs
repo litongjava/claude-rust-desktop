@@ -958,6 +958,24 @@ async fn native_protocol_matrix_uses_correct_endpoints_headers_and_payloads() {
 }
 
 #[test]
+fn moark_chat_model_resolves_to_openai_completions() {
+    let entry = catalog_entry("moark").expect("the MoArk catalog entry");
+    assert_eq!(entry["name"], "MoArk");
+    let model = entry["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "GLM-5.3")
+        .expect("GLM-5.3 in the MoArk catalog");
+    assert_eq!(model["api"], "openai-completions");
+    assert_eq!(model["reasoning"], true);
+    assert_eq!(
+        format!("{}/chat/completions", resolved_base("", entry, model)),
+        "https://moark.com/v1/chat/completions"
+    );
+}
+
+#[test]
 fn opencode_go_models_take_their_base_url_and_protocol_from_the_catalog() {
     let entry = catalog_entry("opencode-go").expect("the opencode-go catalog entry");
     assert_eq!(entry["baseUrl"], "");

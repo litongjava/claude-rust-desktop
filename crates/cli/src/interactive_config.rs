@@ -1089,6 +1089,13 @@ const PRESETS: &[Preset] = &[
         key_url: "https://platform.openai.com/api-keys",
     },
     Preset {
+        id: "moark",
+        name: "MoArk",
+        builtin: Some("moark"),
+        models: &["GLM-5.3"],
+        key_url: "https://moark.com/",
+    },
+    Preset {
         id: "moonshotai-cn",
         name: "Moonshot Kimi (China)",
         builtin: Some("moonshotai-cn"),
@@ -2297,6 +2304,12 @@ mod tests {
             anthropic.models[0].api.as_deref(),
             Some("anthropic-messages")
         );
+        let moark = preset_provider(preset_by_id("moark").unwrap(), None).unwrap();
+        assert_eq!(moark.base_url, "https://moark.com/v1");
+        assert_eq!(moark.settings["builtinId"], "moark");
+        assert_eq!(moark.models[0].id, "GLM-5.3");
+        assert_eq!(moark.models[0].api.as_deref(), Some("openai-completions"));
+        assert_eq!(preset_key_env(preset_by_id("moark").unwrap()), "MOARK_API_KEY");
     }
 
     #[test]

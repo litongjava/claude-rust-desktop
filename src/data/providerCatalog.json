@@ -9459,6 +9459,31 @@
       ]
     },
     {
+      "id": "moark",
+      "name": "MoArk",
+      "baseUrl": "https://moark.com/v1",
+      "models": [
+        {
+          "id": "GLM-5.3",
+          "name": "GLM-5.3",
+          "enabled": true,
+          "contextWindow": 1000000,
+          "maxTokens": 131072,
+          "inputTypes": [
+            "text"
+          ],
+          "api": "openai-completions",
+          "reasoning": true,
+          "baseUrl": "https://moark.com/v1",
+          "compat": {
+            "supportsStore": false,
+            "supportsDeveloperRole": false,
+            "maxTokensField": "max_tokens"
+          }
+        }
+      ]
+    },
+    {
       "id": "moonshotai",
       "name": "Moonshot AI",
       "baseUrl": "https://api.moonshot.ai/v1",
