@@ -2267,6 +2267,7 @@ async fn workflow_execute(
             supports_vision: m.supports_vision,
                         context_window: m.context_window, supports_text: m.supports_text, api: m.api.clone(), effort: None, fast: false,
             supports_web_search: false,
+            reasoning_replay: m.reasoning_replay,
         }).collect(),
         enabled: provider_config.enabled,
         web_search_strategy: provider_config.web_search_strategy.clone(),
@@ -2280,6 +2281,7 @@ async fn workflow_execute(
         supports_vision: model_config.supports_vision,
         context_window: model_config.context_window, supports_text: model_config.supports_text, api: model_config.api.clone(), effort: None, fast: false,
         supports_web_search: false,
+        reasoning_replay: model_config.reasoning_replay,
     };
 
     let resolved_provider = crate::native_engine::provider_manager::ResolvedProvider {
@@ -2356,6 +2358,7 @@ async fn workflow_execute_stream(
             supports_vision: m.supports_vision,
                         context_window: m.context_window, supports_text: m.supports_text, api: m.api.clone(), effort: None, fast: false,
             supports_web_search: false,
+            reasoning_replay: m.reasoning_replay,
         }).collect(),
         enabled: provider_config.enabled,
         web_search_strategy: provider_config.web_search_strategy.clone(),
@@ -2369,6 +2372,7 @@ async fn workflow_execute_stream(
         supports_vision: model_config.supports_vision,
         context_window: model_config.context_window, supports_text: model_config.supports_text, api: model_config.api.clone(), effort: None, fast: false,
         supports_web_search: false,
+        reasoning_replay: model_config.reasoning_replay,
     };
 
     let resolved_provider = crate::native_engine::provider_manager::ResolvedProvider {

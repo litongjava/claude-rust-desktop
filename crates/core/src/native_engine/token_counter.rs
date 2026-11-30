@@ -75,6 +75,11 @@ impl TokenCounter {
                 return limit;
             }
         }
+
+        // Stored OpenCode values cover models the transport does not know.
+        if let Some(limit) = super::opencode_catalog::context_window(model_id) {
+            return limit as usize;
+        }
         
         default_limit
     }
@@ -122,6 +127,10 @@ mod tests {
         assert_eq!(
             TokenCounter::get_model_context_limit("unknown-model"),
             80_000
+        );
+        assert_eq!(
+            TokenCounter::get_model_context_limit("kimi-k3.1-pro"),
+            1_048_576
         );
     }
 }

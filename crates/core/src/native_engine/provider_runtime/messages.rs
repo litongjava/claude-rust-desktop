@@ -61,7 +61,13 @@ pub(in crate::native_engine) fn request(
         .into_iter()
         .filter(|m| m.role != "system")
         .collect::<Vec<_>>();
-    let mut input = conversation_input(api, messages, &provider.provider.id, &provider.model.id)?;
+    let mut input = conversation_input(
+        api,
+        messages,
+        &provider.provider.id,
+        &provider.model.id,
+        provider.model.reasoning_replay(),
+    )?;
     let effort = provider.model.effort.as_deref();
     if api == "bedrock-converse-stream" {
         return bedrock(provider, input, &system, tools, max_tokens);
@@ -205,6 +211,7 @@ pub(in crate::native_engine) fn conversation_input(
     messages: Vec<OpenAIMessage>,
     provider_id: &str,
     model_id: &str,
+    reasoning_replay: crate::config::ReasoningReplay,
 ) -> Result<Vec<Value>> {
     if api == "bedrock-converse-stream" {
         return bedrock_input(messages);
@@ -243,34 +250,21 @@ pub(in crate::native_engine) fn conversation_input(
                             && native["model"].as_str() == Some(model_id);
                         if api == "openai-responses" {
                             if native["reasoning_only"] == true {
-                                if issued_here {
-                                    input.extend(
-                                        items
-                                            .iter()
-                                            .filter(|item| {
-                                                item["type"] == "reasoning"
-                                                    && has_replayable_responses_reasoning(item)
-                                            })
-                                            .cloned(),
-                                    );
-                                }
+                                input.extend(items.iter().filter_map(|item| {
+                                    replay_reasoning_item(item, issued_here, reasoning_replay)
+                                }));
                             } else {
                                 // Compact windows are replayed verbatim. Other stateless requests
-                                // replay same-issuer native reasoning carrying opaque encrypted state
-                                // or non-empty plaintext summary/content, while dropping empty shells
-                                // and foreign reasoning items.
+                                // replay same-issuer reasoning verbatim, and foreign reasoning as
+                                // plaintext when the target accepts it.
                                 let window = native["compaction"] == true;
-                                input.extend(
-                                    items
-                                        .iter()
-                                        .filter(|item| {
-                                            window
-                                                || item["type"] != "reasoning"
-                                                || (issued_here
-                                                    && has_replayable_responses_reasoning(item))
-                                        })
-                                        .cloned(),
-                                );
+                                input.extend(items.iter().filter_map(|item| {
+                                    if window || item["type"] != "reasoning" {
+                                        Some(item.clone())
+                                    } else {
+                                        replay_reasoning_item(item, issued_here, reasoning_replay)
+                                    }
+                                }));
                                 if window {
                                     compact_prefix = input.len();
                                 }
@@ -385,20 +379,27 @@ fn foreign_items(api: &str, items: &[Value]) -> Vec<Value> {
     kept
 }
 
-fn has_replayable_responses_reasoning(item: &Value) -> bool {
-    if item["encrypted_content"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        return true;
+/// Same-issuer reasoning keeps its opaque state. A foreign model receives the
+/// plaintext parts only, and only when it is configured to accept them.
+fn replay_reasoning_item(
+    item: &Value,
+    issued_here: bool,
+    capability: crate::config::ReasoningReplay,
+) -> Option<Value> {
+    use crate::config::ReasoningReplay;
+    if item["type"] != "reasoning" {
+        return None;
     }
-    ["summary", "content"].into_iter().any(|field| {
-        item[field].as_array().is_some_and(|parts| {
-            parts
-                .iter()
-                .any(|part| part["text"].as_str().is_some_and(|s| !s.trim().is_empty()))
-        })
-    })
+    if !issued_here {
+        return capability
+            .allows_foreign_plaintext()
+            .then(|| super::super::reasoning::plaintext_only(item))
+            .flatten();
+    }
+    match capability {
+        ReasoningReplay::None => None,
+        _ => super::super::reasoning::replayable(item).then(|| item.clone()),
+    }
 }
 
 fn bedrock_input(messages: Vec<OpenAIMessage>) -> Result<Vec<Value>> {

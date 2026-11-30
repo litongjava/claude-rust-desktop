@@ -87,7 +87,7 @@ npm run tauri -- dev
 1. 启动、新建会话、发送消息、流式显示回答。
 2. 工具审批、中断、恢复会话。审批时只出现一个对话框；在浏览器和手机上点击“允许”后工具照常执行。
 3. 项目和工作区切换、文件面板。
-4. 模型设置和供应商设置保存。
+4. 模型设置和供应商设置保存。配置里没有写 `supports_vision`/`context_window` 时，供应商页的 Input types 与上下文按内置目录（`src/data/providerCatalog.json`、`src/data/opencodeModels.json`）显示；在页面取消 Image 并保存后，配置写入显式的 `supports_vision:false`，之后不再回退目录值。
 5. Skills、MCP、插件页面可以打开和切换。
 6. 让模型连续执行 3 条命令、写一句话、再执行 2 条命令：显示 `Ran commands · 3`、正文、`Ran commands · 2`，完成后都收起；执行中的分组展开并实时更新；展开后按顺序列出每次调用，点击行可看输出；深色主题同样清晰。
 7. 排队后续消息：回合进行中排队一条消息，回合结束后该消息自动开始执行，队列未进入暂停状态（不出现 409 或“Queued turn failed admission”）。

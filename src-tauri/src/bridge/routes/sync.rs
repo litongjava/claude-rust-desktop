@@ -93,7 +93,7 @@ async fn sync_push(
                                 .get("maxTokens")
                                 .and_then(|v| v.as_u64())
                                 .map(|v| v as u32),
-                            supports_vision: true,
+                            supports_vision: None,
                             supports_text: true,
                             api: None,
                             supports_tools: true,
@@ -101,6 +101,7 @@ async fn sync_push(
                             context_window: None,
                             cost_per_1k_input: None,
                             cost_per_1k_output: None,
+                            reasoning_replay: None,
                         })
                         .collect();
 

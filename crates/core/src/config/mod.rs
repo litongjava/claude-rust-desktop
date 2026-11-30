@@ -225,14 +225,57 @@ impl OrchestrationConfig {
     pub fn bridge_port() -> u16 { Self::get().bridge.port }
 }
 
+/// What a model can accept when prior Responses reasoning is replayed.
+///
+/// The value is inferred from the model name unless the saved provider
+/// configuration sets `reasoning_replay` explicitly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningReplay {
+    /// Never replay reasoning.
+    None,
+    /// Replay only items issued by the same provider and model, verbatim.
+    Encrypted,
+    /// Same-issuer items verbatim; foreign items as plaintext only.
+    #[default]
+    Plaintext,
+    /// Emits encrypted and plaintext items; also accepts foreign plaintext.
+    Both,
+}
+
+impl ReasoningReplay {
+    /// OpenAI's closed models return encrypted reasoning plus a plaintext
+    /// summary; most other Responses endpoints return plaintext only.
+    pub fn infer(model_id: &str) -> Self {
+        let name = model_id.rsplit("::").next().unwrap_or(model_id);
+        let name = name
+            .split('[')
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase();
+        const BOTH_PREFIXES: &[&str] = &[
+            "gpt-4.1", "gpt-4o", "gpt-5", "gpt-6", "o1", "o3", "o4", "codex", "chatgpt",
+        ];
+        if BOTH_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+            Self::Both
+        } else {
+            Self::Plaintext
+        }
+    }
+
+    pub fn allows_foreign_plaintext(self) -> bool {
+        matches!(self, Self::Plaintext | Self::Both)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelConfig {
     pub id: String,
     pub name: String,
     pub enabled: bool,
     pub max_tokens: Option<u32>,
-    #[serde(default = "default_true")]
-    pub supports_vision: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
     #[serde(default = "default_true")]
     pub supports_text: bool,
     #[serde(default)]
@@ -242,6 +285,16 @@ pub struct ModelConfig {
     pub context_window: Option<u32>,
     pub cost_per_1k_input: Option<f64>,
     pub cost_per_1k_output: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_replay: Option<ReasoningReplay>,
+}
+
+impl ModelConfig {
+    /// Explicit configuration wins; otherwise the model family decides.
+    pub fn reasoning_replay(&self) -> ReasoningReplay {
+        self.reasoning_replay
+            .unwrap_or_else(|| ReasoningReplay::infer(&self.id))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -575,5 +628,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn reasoning_replay_is_inferred_from_the_model_name() {
+        for (model, expected) in [
+            ("gpt-6.2-astra", ReasoningReplay::Both),
+            ("gpt-5.1", ReasoningReplay::Both),
+            ("o3-mini", ReasoningReplay::Both),
+            ("deepseek-v4.1-flash", ReasoningReplay::Plaintext),
+            ("deepseek-v4.1-flash[1m]", ReasoningReplay::Plaintext),
+            ("kimi-k3.1-pro", ReasoningReplay::Plaintext),
+            ("opencode::qwen3-coder", ReasoningReplay::Plaintext),
+        ] {
+            assert_eq!(ReasoningReplay::infer(model), expected, "{model}");
+        }
+    }
+
+    #[test]
+    fn explicit_reasoning_replay_wins_over_the_model_name() {
+        let mut model: ModelConfig = serde_json::from_value(serde_json::json!({
+            "id": "gpt-6.2-astra",
+            "name": "Astra",
+            "enabled": true,
+            "supports_tools": true,
+            "supports_streaming": true
+        }))
+        .unwrap();
+        assert_eq!(model.reasoning_replay(), ReasoningReplay::Both);
+        model.reasoning_replay = Some(ReasoningReplay::Encrypted);
+        assert_eq!(model.reasoning_replay(), ReasoningReplay::Encrypted);
+        let saved = serde_json::to_value(&model).unwrap();
+        assert_eq!(saved["reasoning_replay"], "encrypted");
     }
 }

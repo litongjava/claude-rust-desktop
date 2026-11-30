@@ -24,7 +24,8 @@ pub struct RequestTrace {
     openai_provider_error: bool,
     /// Recovery-only: content on a choice the first-choice assembly may skip.
     openai_recovery_content: bool,
-    /// Cross-turn opaque Responses reasoning items with `encrypted_content`.
+    /// Cross-turn Responses reasoning items, kept when they carry opaque
+    /// `encrypted_content` or a non-empty plaintext summary/content.
     provider_reasoning: Option<Value>,
 }
 
@@ -68,17 +69,12 @@ impl RequestTrace {
         let Some(items) = native["items"].as_array() else {
             return;
         };
-        let encrypted: Vec<Value> = items
+        let replayable: Vec<Value> = items
             .iter()
-            .filter(|item| {
-                item["type"] == "reasoning"
-                    && item["encrypted_content"]
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty())
-            })
+            .filter(|item| super::reasoning::replayable(item))
             .cloned()
             .collect();
-        if encrypted.is_empty() {
+        if replayable.is_empty() {
             return;
         }
         self.provider_reasoning = Some(json!({
@@ -86,7 +82,7 @@ impl RequestTrace {
             "provider": provider,
             "model": model,
             "reasoning_only": true,
-            "items": encrypted,
+            "items": replayable,
         }));
     }
 
@@ -732,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_responses_encrypted_reasoning_is_saved_on_completed_snapshot_only() {
+    fn openai_responses_reasoning_is_saved_on_completed_snapshot_only() {
         let mut trace = RequestTrace::new(json!({"id": "req-1", "startedAt": 1000}));
         trace.mark_completed();
         trace.set_provider_reasoning(&json!({
@@ -755,6 +751,7 @@ mod tests {
                 "model": "gpt-6.2-astra",
                 "reasoning_only": true,
                 "items": [
+                    {"type": "reasoning", "id": "rs_sum", "summary": [{"type": "summary_text", "text": "plain"}]},
                     {"type": "reasoning", "id": "rs_enc", "summary": [], "encrypted_content": "opaque-enc"}
                 ]
             })
@@ -780,7 +777,10 @@ mod tests {
             "items": [{"type": "reasoning", "id": "rs_ds", "summary": [{"type": "summary_text", "text": "only summary"}]}]
         }));
         let summary_done = summary_only.finish("completed", None);
-        assert!(summary_done.get("providerReasoning").is_none());
+        assert_eq!(
+            summary_done["providerReasoning"]["items"][0]["id"],
+            "rs_ds"
+        );
 
         let mut other_api = RequestTrace::new(json!({"id": "req-4", "startedAt": 1000}));
         other_api.mark_completed();

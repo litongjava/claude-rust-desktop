@@ -114,13 +114,14 @@ pub(crate) fn display_snapshot(
         name: id.to_owned(),
         enabled: true,
         max_tokens: None,
-        supports_vision: false,
+        supports_vision: Some(false),
         supports_web_search: false,
         context_window: None,
         supports_text: true,
         api: None,
         effort: None,
         fast: false,
+        reasoning_replay: None,
     };
     match providers.iter_mut().find(|entry| entry.id == provider_id) {
         Some(provider) => {

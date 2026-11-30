@@ -185,6 +185,9 @@ pub(crate) fn default_context_window(model: &str) -> Option<u32> {
     {
         return Some(limit);
     }
+    if let Some(limit) = deepseek_code_core::native_engine::opencode_catalog::context_window(model) {
+        return Some(limit);
+    }
     let model = model.to_ascii_lowercase();
     if model.starts_with("deepseek-flash") || model.starts_with("deepseek-v4") {
         Some(1_048_576)
@@ -195,17 +198,11 @@ pub(crate) fn default_context_window(model: &str) -> Option<u32> {
     }
 }
 
-/// Send images by default; the selected endpoint reports unsupported input.
-pub(crate) fn default_supports_vision(_model: &str) -> bool {
-    true
-}
-
 pub(crate) fn provider_template(model: &str) -> ProviderConfig {
     let model = ApiConfig::resolve_model_alias(model);
     let metadata = ApiConfig::get_provider_metadata(&model);
     let anthropic = model.starts_with("claude");
     let max_tokens = default_max_tokens(&model);
-    let supports_vision = default_supports_vision(&model);
     let context_window = default_context_window(&model);
     ProviderConfig {
         id: "cli".into(),
@@ -225,7 +222,7 @@ pub(crate) fn provider_template(model: &str) -> ProviderConfig {
             name: model,
             enabled: true,
             max_tokens: Some(max_tokens),
-            supports_vision,
+            supports_vision: None,
             supports_tools: true,
             supports_streaming: true,
             context_window,
@@ -233,6 +230,7 @@ pub(crate) fn provider_template(model: &str) -> ProviderConfig {
             api: None,
             cost_per_1k_input: None,
             cost_per_1k_output: None,
+            reasoning_replay: None,
         }],
         enabled: true,
         is_default: false,
@@ -756,14 +754,8 @@ mod budget_tests {
         assert_eq!(default_max_tokens("gpt-4o"), 8192);
         assert_eq!(default_context_window("deepseek-flash"), Some(1_048_576));
         assert_eq!(default_context_window("gpt-4o"), None);
-        for model in [
-            "deepseek-flash",
-            "deepseek-v4-pro",
-            "gpt-6-astra",
-            "custom-model",
-        ] {
-            assert!(default_supports_vision(model));
-        }
+        assert_eq!(default_context_window("kimi-k3.1-pro"), Some(1_048_576));
+        assert_eq!(provider_template("kimi-k3.1-pro").models[0].supports_vision, None);
     }
 }
 

@@ -995,7 +995,7 @@ async fn memory_live_replay_bytes_after_clear_compression_and_steering() -> Resu
     ) -> Result<(ToolLoopExecutor, mpsc::Receiver<EngineEvent>)> {
         let mut provider = provider(base, "openai");
         provider.model.context_window = Some(6800);
-        provider.model.supports_vision = true;
+        provider.model.supports_vision = Some(true);
         let (messages, boundary) = shard.read(|r| r.model_history(&ApiFormat::OpenAI))?;
         let (index, entries) = turn_context::replay(shard, boundary.as_deref(), &messages)?;
         let skills = turn_context::invoked_skills_reminder(&entries, &messages);

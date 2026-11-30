@@ -1248,8 +1248,7 @@ fn preset_provider(
                                 .iter()
                                 .filter_map(Value::as_str)
                                 .any(|item| item.eq_ignore_ascii_case("image"))
-                        })
-                        .unwrap_or(true);
+                        });
                     config
                 })
                 .collect();

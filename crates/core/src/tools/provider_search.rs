@@ -460,13 +460,14 @@ mod tests {
                 name: "Test".into(),
                 enabled: true,
                 max_tokens: None,
-                supports_vision: false,
+                supports_vision: Some(false),
                 supports_web_search: false,
                 context_window: None,
                 supports_text: true,
                 api: None,
                 effort: None,
                 fast: false,
+                reasoning_replay: None,
             },
         }
     }

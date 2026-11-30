@@ -533,6 +533,8 @@ OpenCode Go 用四种协议提供模型，模型地址和协议都来自内置�
 
 自动回归：`cargo test --locked -p deepseek-code-cli opencode`、`cargo test --locked -p deepseek-code-cli presets_use_catalog_models`、`cargo test --locked -p deepseek-code-cli wizard_keeps_a_provider_saved_when_the_connection_test_fails`、`cargo test --locked -p deepseek-code-core model_listing`、`cargo test --locked -p deepseek-code-core request_identity`、`cargo test --locked -p deepseek-code-core provider_runtime`、`cargo test --locked -p deepseek-code-core --lib performance::tests::region_and_session`、`npm run test:run -- modelCapabilities`。单元测试覆盖 URL 纠正、预设字段、目录 baseUrl 推导、网页错误、只发 OpenCode 的会话头与会话外回退、非 OpenCode 不发送会话头，以及地区拒绝时只输出固定词表（不回显上游正文）；真实终端步骤仍要按第 2 到第 7 条执行。
 
+10. 模型缺省值：`src/data/opencodeModels.json` 保存全量目录（`https://opencode.ai/inference/v1/models` 110 个）与 Go 端点独有模型（36 个，合并 124 个）的上下文窗口、输出上限、价格、输入类型（text/image/video/audio/pdf）和能力标记。配置里 `context_window`、`max_tokens` 为 `null`，或模型未写 `supports_vision` 时，解析使用该表；显式配置优先。`supports_vision` 未配置时回退表内 `image` 输入，`/provider add` 新建的模型也按此预填。请求校验：目录收录该模型且 `inputTypes` 不含 `video`/`audio`/`pdf` 时，用户消息里的对应内容块（含 `input_audio`、`video`、`document`/`input_file`/`file`，以及 Gemini 式 `inlineData`/`file_data` 按 `media_type` 判断）在发送前被拒绝并提示 `Selected model does not accept <Kind> input`；目录没有该模型时不拦截，交给端点判断。图片保持原有行为，不因 `supports_vision` 被本地拒绝。自动用例：`cargo test --locked -p deepseek-code-core --lib opencode_catalog`、`cargo test --locked -p deepseek-code-core --lib provider_manager`、`cargo test --locked -p deepseek-code-core --lib token_counter`、`cargo test --locked -p deepseek-code-core --lib provider_input_tests`。刷新目录用 `OPENCODE_API_KEY=... node scripts/sync-opencode-models.mjs` 重新生成该文件，密钥不落盘；重新运行后先确认模型数和 Go 端点数量符合预期再提交。
+
 ### N. 模型列表刷新
 
 `/model refresh` 刷新当前提供商的模型列表，`/provider refresh [ID]` 刷新指定提供商（省略 ID 时刷新当前提供商）。刷新以上游返回的模型 ID 为准：新增上游新出现的模型，移除上游不再返回的模型（包括手工添加的）。同一 ID 保留本地名称、启用状态、上下文窗口和协议等设置；新模型使用现有模板并默认启用。
@@ -1058,6 +1060,9 @@ SDK 用例通过真实 CLI、本地 OpenAI mock、ToolLoad 与私有 worker 验�
 - `terminal/editor.rs`、`terminal/input.rs` 的命令补全：`refresh_subcommands`（`/model r`、`/provider r`、`/provider refresh `）
 - `native_engine/request_identity.rs`：M 的会话头
 - `native_engine/provider_runtime.rs`：M 的目录 baseUrl 推导和四种协议真实对话
+- `native_engine/opencode_catalog.rs`、`src/data/opencodeModels.json`、`scripts/sync-opencode-models.mjs`、`provider_manager.rs`、`token_counter.rs` 的模型缺省值：M 第 10 条，跑 `cargo test --locked -p deepseek-code-core --lib opencode_catalog`、`--lib provider_manager`、`--lib token_counter`
+- `native_engine/engine_core.rs` 的 `validate_model_input`：M 第 10 条的请求校验，跑 `cargo test --locked -p deepseek-code-core --lib provider_input_tests`
+- `config/mod.rs` 的 `ReasoningReplay`、`provider_manager.rs` 的 `reasoning_replay()`、`native_engine/reasoning.rs`、`request_trace.rs`、`runtime.rs`、`provider_runtime/messages.rs`：I44、I45 的明文 reasoning 保存与回放矩阵，跑 `cargo test --locked -p deepseek-code-core --lib native_engine::reasoning::tests`、`--lib native_engine::provider_runtime::tests`、`--lib native_engine::request_trace::tests`、`--lib runtime::model_history_step_replay_tests`、`--test compaction responses_cross_turn_reasoning::`
 - `native_engine/stream_retry.rs`、`native_engine/utf8_stream.rs`、`native_engine/model_http.rs`、`native_engine/request_options.rs`、`native_engine/request_trace.rs`、`performance/`：K（含空闲超时与缓冲总超时的区别），以及 E1
 - `project_instructions.rs`、`services/lifecycle_events.rs`：`cargo test --locked -p deepseek-code-core --lib project_instructions`，并确认用户级说明只来自数据目录、项目说明只取用户主目录以下的上级目录
 - `native_engine/tool_loop.rs` 的错误与请求快照路径：K、H
@@ -1877,7 +1882,7 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 改动范围：`crates/core/src/native_engine/provider_runtime/messages.rs`、`crates/core/src/native_engine/provider_runtime/tests.rs`、`.agents/experience/responses-stateless-reasoning-replay.md`。
 
 1. 同源（`provider` 与 `model` 一致）的 `openai-responses` `provider_content` 中，若原生 `reasoning` item 携带非空 `encrypted_content` 或非空明文 `summary` / `content`（例如通过透传代理的 `deepseek-v4.1-flash`），工具循环中的后续请求必须原样回放该 item。
-2. 空壳 `reasoning` item（`summary: []` 或空白文本且无 `encrypted_content`）、异源/切换模型后的明文 `summary` `reasoning` item、以及没有原生 `provider_content` 的纯文本 `reasoning_content` 仍必须省略，不能伪造本地 `reasoning` ID。
+2. 空壳 `reasoning` item（`summary: []` 或空白文本且无 `encrypted_content`）、以及没有原生 `provider_content` 的纯文本 `reasoning_content` 仍必须省略，不能伪造本地 `reasoning` ID。异源/切换模型的明文 `reasoning` 由目标模型的 `reasoning_replay` 能力决定：`encrypted` / `none` 丢弃，`plaintext` / `both` 只发送剥掉 `encrypted_content` 和 `id` 的明文部分（未签发的 ID 会让 Codex 类上游报 `Item with id ... not found`）；异源且只有密文的 item 始终丢弃。
 
 自动回归：
 
@@ -1890,18 +1895,20 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 
 ### I45. `openai-responses` `encrypted_content` 跨用户轮次持久化与回放
 
-改动范围：`crates/core/src/native_engine/request_trace.rs`、`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/native_engine/history_replay.rs`、`crates/core/src/runtime.rs`、`crates/core/src/db/session_store/compaction.rs`、`crates/core/src/services/compaction.rs`、`crates/core/src/native_engine/provider_runtime/messages.rs`、`crates/core/src/native_engine/provider_runtime/tests.rs`、`crates/core/tests/compaction/responses_cross_turn_reasoning.rs`。
+改动范围：`crates/core/src/config/mod.rs`、`crates/core/src/native_engine/provider_manager.rs`、`crates/core/src/native_engine/reasoning.rs`、`crates/core/src/native_engine/request_trace.rs`、`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/native_engine/history_replay.rs`、`crates/core/src/runtime.rs`、`crates/core/src/db/session_store/compaction.rs`、`crates/core/src/services/compaction.rs`、`crates/core/src/native_engine/provider_runtime/messages.rs`、`crates/core/src/native_engine/provider_runtime/tests.rs`、`crates/core/tests/compaction/responses_cross_turn_reasoning.rs`。
 
-1. `openai-responses` 请求完成（`status == "completed"`）时，将携带非空 `encrypted_content` 的同源 `reasoning` item 记录到快照 `providerReasoning`（`reasoning_only: true`），经 `message_trajectory.requests_json` 持久化；错误响应与无 `encrypted_content` 的明文 `summary` 不写入。
-2. 跨用户轮次重建历史（`replay_rows` / `SessionStore::model_history`）以及会话 fork 后，工具调用步、最终回复步和 0 工具调用回合均按各自步骤恢复 `provider_content`，`apply_persisted_boundary` 保留当前会话库已验证的 `reasoning_only` 并继续剥离伪造状态，同源（`provider` 与 `model` 一致）请求原样回放 `encrypted_content` 且不产生空 `output_text` assistant 包装；切换模型/提供商时安全省略。
+1. `openai-responses` 请求完成（`status == "completed"`）时，将同源 `reasoning` item 记录到快照 `providerReasoning`（`reasoning_only: true`），条件是 `encrypted_content` 非空或明文 `summary` / `content` 含非空文本，经 `message_trajectory.requests_json` 持久化；错误响应与空壳 item 不写入。
+2. 跨用户轮次重建历史（`replay_rows` / `SessionStore::model_history`）以及会话 fork 后，工具调用步、最终回复步和 0 工具调用回合均按各自步骤恢复 `provider_content`，`apply_persisted_boundary` 保留当前会话库已验证的 `reasoning_only` 并继续剥离伪造状态；同源（`provider` 与 `model` 一致）请求原样回放该 item（密文或明文）。切换模型/提供商时按目标 `reasoning_replay` 处理：`plaintext` / `both` 发送剥掉 `encrypted_content` 和 `id` 的明文部分，`encrypted` / `none` 省略，异源且只有密文时始终省略；不产生空 `output_text` assistant 包装。异源保留 ID 会让 Codex 类上游以 `Item with id ... not found` 返回 404。
 3. 引擎在 `flush_replay_segment`（例如轮内中途 steer / 排队消息、peer 消息或自动压缩触发 `reload_session_history`）前，统一将当轮已完成请求快照（合并宿主已写入快照，不覆盖）同步刷新进 `session.db`，使 CLI/Desktop/Subagent/SDK 均不丢失当轮已完成步的 `encrypted_content` 与前缀缓存。
+4. 目标能力 `reasoning_replay` 未配置时按模型名推断：OpenAI 家族（`gpt-4.1` / `gpt-4o` / `gpt-5` / `gpt-6` / `o1` / `o3` / `o4` / `codex` / `chatgpt`）为 `both`，其余（`deepseek`、`kimi`、`qwen`、`glm`、`llama`、`mistral` 及未知模型）为 `plaintext`；provider 配置中的显式值优先，`none` 可完全关闭回放。
 
 自动回归：
 
 ```bash
+cargo test --locked -p deepseek-code-core --lib native_engine::reasoning::tests
 cargo test --locked -p deepseek-code-core --lib native_engine::request_trace::tests
 cargo test --locked -p deepseek-code-core --lib native_engine::provider_runtime::tests
-cargo test --locked -p deepseek-code-core --lib runtime::
+cargo test --locked -p deepseek-code-core --lib runtime::model_history_step_replay_tests
 cargo test --locked -p deepseek-code-core --test compaction responses_cross_turn_reasoning::
 cargo test --locked -p deepseek-code-core --test session_db -- session_db_delivery::round2_partial_and_full_forks_preserve_snapshot_shapes
 cargo check --locked -p deepseek-code-cli --all-targets

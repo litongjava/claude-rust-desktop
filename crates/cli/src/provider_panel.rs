@@ -921,7 +921,7 @@ fn saved_model_meta(model: &ModelConfig) -> String {
     }
     parts.push(format!(
         "sees images {}",
-        if model.supports_vision { "yes" } else { "no" }
+        if model.supports_vision.unwrap_or(true) { "yes" } else { "no" }
     ));
     parts.join(" \u{b7} ")
 }
@@ -1773,7 +1773,7 @@ fn build_model_config(
         model.max_tokens = Some(max);
     }
     if let Some(vision) = supports_vision {
-        model.supports_vision = vision;
+        model.supports_vision = Some(vision);
     }
     model
 }
@@ -3103,7 +3103,7 @@ mod tests {
         assert_eq!(provider.models[0].api.as_deref(), Some("openai-responses"));
         assert_eq!(provider.models[0].context_window, Some(1_000_000));
         assert_eq!(provider.models[0].max_tokens, Some(384_000));
-        assert!(!provider.models[0].supports_vision);
+        assert_eq!(provider.models[0].supports_vision, Some(false));
     }
 
     #[test]

@@ -144,6 +144,7 @@ pub fn provider_from_config(p: &ProviderConfig) -> Provider {
                 effort: None,
                 fast: false,
                 supports_web_search: false,
+                reasoning_replay: m.reasoning_replay,
             })
             .collect(),
     }
@@ -310,12 +311,10 @@ pub(crate) fn valid_trajectory_provider_reasoning(value: &Value) -> Option<Value
     let items = value["items"]
         .as_array()
         .filter(|items| !items.is_empty())?;
-    if !items.iter().all(|item| {
-        item["type"] == "reasoning"
-            && item["encrypted_content"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
-    }) {
+    if !items
+        .iter()
+        .all(crate::native_engine::reasoning::replayable)
+    {
         return None;
     }
     Some(value.clone())
@@ -1827,6 +1826,89 @@ mod model_history_step_replay_tests {
         // Forked session retains all three encrypted reasoning items and valid tool call pairing.
         let forked = store.fork(&id).unwrap();
         verify_wire(&forked);
+    }
+
+    #[test]
+    fn openai_replays_persisted_plaintext_reasoning_across_turns_and_model_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store
+            .create(root.path(), "deepseek-v4.1-flash", "java-llm-proxy")
+            .unwrap();
+
+        store.append(&id, "user", "Turn 1").unwrap();
+        let assistant = store.append(&id, "assistant", "Turn 1 answer").unwrap();
+        let conn = open_session_db(&store, &id);
+        let snapshots = json!([{
+            "id": "req-plain-1",
+            "number": 1,
+            "startedAt": 1000,
+            "responseBlocks": [{"type": "text", "text": "Turn 1 answer"}],
+            "providerReasoning": {
+                "api": "openai-responses",
+                "provider": "java-llm-proxy",
+                "model": "deepseek-v4.1-flash",
+                "reasoning_only": true,
+                "items": [
+                    {"type": "reasoning", "id": "rs_plain", "summary": [{"type": "summary_text", "text": "checked config"}]}
+                ]
+            }
+        }]);
+        message_repo::save_request_snapshots(&conn, &assistant, &snapshots).unwrap();
+        drop(conn);
+
+        let p: Provider = serde_json::from_value(json!({
+            "id": "java-llm-proxy",
+            "name": "java-llm-proxy",
+            "base_url": "http://127.0.0.1:8318/tools/codex/v1",
+            "api_key": "fixture",
+            "api_format": "openai",
+            "enabled": true,
+            "models": [
+                {"id": "deepseek-v4.1-flash", "name": "deepseek-v4.1-flash", "api": "openai-responses", "enabled": true, "supports_vision": false, "supports_web_search": false},
+                {"id": "gpt-6.2-astra", "name": "gpt-6.2-astra", "api": "openai-responses", "enabled": true, "supports_vision": false, "supports_web_search": false}
+            ]
+        }))
+        .unwrap();
+        let resolved = |model_id: &str| crate::native_engine::provider_manager::ResolvedProvider {
+            model: p.models.iter().find(|m| m.id == model_id).unwrap().clone(),
+            provider: p.clone(),
+        };
+        let reasoning_items = |model: &crate::native_engine::provider_manager::ResolvedProvider| {
+            let history = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+            let msgs: Vec<_> = history
+                .iter()
+                .map(|m| serde_json::from_value(m.clone()).unwrap())
+                .collect();
+            let wire =
+                crate::native_engine::provider_runtime::compaction_request(model, msgs, "sys", None)
+                    .unwrap();
+            wire["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "reasoning")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let same = reasoning_items(&resolved("deepseek-v4.1-flash"));
+        assert_eq!(same.len(), 1);
+        assert_eq!(same[0]["summary"][0]["text"], "checked config");
+
+        // The target accepts portable plaintext, so the switch keeps it without
+        // the issuer's opaque blob or its server-side item ID.
+        let switched = reasoning_items(&resolved("gpt-6.2-astra"));
+        assert_eq!(switched.len(), 1);
+        assert_eq!(switched[0]["summary"][0]["text"], "checked config");
+        assert!(switched[0].get("encrypted_content").is_none());
+        assert!(switched[0].get("id").is_none());
+
+        // A target that only replays its own encrypted state drops it.
+        let mut strict = resolved("gpt-6.2-astra");
+        strict.model.reasoning_replay = Some(crate::config::ReasoningReplay::Encrypted);
+        assert!(reasoning_items(&strict).is_empty());
     }
 
     #[test]

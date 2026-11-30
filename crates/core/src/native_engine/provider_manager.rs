@@ -20,7 +20,7 @@ pub fn one_million_context_base(id: &str) -> Option<&str> {
 pub fn resolve_model_selection(models:&[ModelConfig],id:&str)->Option<ModelConfig>{
     if let Some(model)=models.iter().find(|m|m.enabled&&m.id==id){return Some(model.clone().with_context_default());}
     let base=one_million_context_base(id)?;
-    let mut model=models.iter().find(|m|m.enabled&&m.id==base)?.clone();
+    let mut model=models.iter().find(|m|m.enabled&&m.id==base)?.clone().with_context_default();
     model.context_window=Some(1_000_000);
     Some(model)
 }
@@ -59,8 +59,8 @@ pub struct ModelConfig {
     pub name: String,
     pub enabled: bool,
     pub max_tokens: Option<u32>,
-    #[serde(default = "default_true")]
-    pub supports_vision: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_vision: Option<bool>,
     pub supports_web_search: bool,
     #[serde(default)]
     pub context_window: Option<u32>,
@@ -72,14 +72,69 @@ pub struct ModelConfig {
     pub effort: Option<String>,
     #[serde(default)]
     pub fast: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_replay: Option<crate::config::ReasoningReplay>,
+}
+
+/// Non-text input kinds that a request can carry. Images keep their own
+/// `supports_vision` handling in the request validator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    Video,
+    Audio,
+    Pdf,
+}
+
+impl InputKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Pdf => "PDF",
+        }
+    }
 }
 
 impl ModelConfig {
+    /// Presets already cap a catalogue output limit at 32k. Keep the runtime
+    /// fallback consistent so the context budget still leaves room for input.
+    const MAX_STORED_OUTPUT: u32 = 32_000;
+
+    /// Explicit provider configuration wins; otherwise the model family decides
+    /// whether plaintext reasoning can be replayed across models.
+    pub fn reasoning_replay(&self) -> crate::config::ReasoningReplay {
+        self.reasoning_replay
+            .unwrap_or_else(|| crate::config::ReasoningReplay::infer(&self.id))
+    }
+
     fn with_context_default(mut self) -> Self {
         self.context_window = self
             .context_window
-            .or_else(|| super::token_counter::TokenCounter::default_context_window(&self.id));
+            .or_else(|| super::token_counter::TokenCounter::default_context_window(&self.id))
+            .or_else(|| super::opencode_catalog::context_window(&self.id));
+        if self.max_tokens.is_none() {
+            self.max_tokens = super::opencode_catalog::max_tokens(&self.id)
+                .map(|tokens| tokens.min(Self::MAX_STORED_OUTPUT));
+        }
+        if self.supports_vision.is_none() {
+            self.supports_vision = super::opencode_catalog::supports_vision(&self.id);
+        }
         self
+    }
+
+    /// `Some(false)` only when the stored catalogue declares the model and
+    /// omits this input kind. An unknown model leaves the decision to the
+    /// endpoint instead of rejecting a request it may accept.
+    pub fn accepts_input(&self, kind: InputKind) -> Option<bool> {
+        super::opencode_catalog::accepts(&self.id, kind.key())
     }
 }
 
@@ -586,6 +641,48 @@ mod provider_selection_tests {
                 Some(1_000_000)
             );
         }
+    }
+
+    #[test]
+    fn missing_model_limits_use_the_stored_opencode_catalogue() {
+        for (configured, max_tokens, expected_max) in [
+            (None, None, Some(32_000)),
+            (Some(256_000), Some(4096), Some(4096)),
+        ] {
+            let provider: Provider = serde_json::from_value(serde_json::json!({
+                "id":"p","name":"p","base_url":"http://localhost","api_key":"",
+                "api_format":"openai","enabled":true,
+                "models":[{"id":"kimi-k3.1-pro","name":"Kimi","enabled":true,
+                    "max_tokens":max_tokens,"supports_web_search":false,
+                    "context_window":configured}]
+            }))
+            .unwrap();
+            let manager = ProviderManager::in_memory(
+                vec![provider],
+                std::env::temp_dir().join(format!("stored-limits-{}.json", uuid::Uuid::new_v4())),
+            );
+            let model = manager.resolve_selected("p", "kimi-k3.1-pro").unwrap().model;
+            assert_eq!(model.context_window, configured.or(Some(1_048_576)));
+            assert_eq!(model.max_tokens, expected_max);
+            assert_eq!(model.supports_vision, Some(true));
+        }
+    }
+
+    #[test]
+    fn explicit_vision_setting_wins_over_the_stored_catalogue() {
+        let provider: Provider = serde_json::from_value(serde_json::json!({
+            "id":"p","name":"p","base_url":"http://localhost","api_key":"",
+            "api_format":"openai","enabled":true,
+            "models":[{"id":"kimi-k3.1-pro","name":"Kimi","enabled":true,
+                "supports_vision":false,"supports_web_search":false}]
+        }))
+        .unwrap();
+        let manager = ProviderManager::in_memory(
+            vec![provider],
+            std::env::temp_dir().join(format!("explicit-vision-{}.json", uuid::Uuid::new_v4())),
+        );
+        let model = manager.resolve_selected("p", "kimi-k3.1-pro").unwrap().model;
+        assert_eq!(model.supports_vision, Some(false));
     }
 
     #[test]

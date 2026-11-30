@@ -3,7 +3,7 @@ use crate::cost_tracker::{BudgetCheckResult, CostTracker};
 use crate::db::session_store::GlobalSetting;
 use crate::db::session_store::Stores;
 use crate::mcp::McpToolRegistry;
-use crate::native_engine::provider_manager::ProviderManager;
+use crate::native_engine::provider_manager::{InputKind, ProviderManager};
 use crate::native_engine::tool_loop::{EngineEvent, ToolLoopExecutor};
 use crate::permissions::{
     audit::{AuditAction, AuditEntry},
@@ -2921,6 +2921,55 @@ pub(super) fn skill_listing_line(
     line
 }
 
+/// Non-text media carried by a content part. Images are deliberately not
+/// classified: their capability metadata may be stale, so the endpoint decides.
+fn part_input_kind(part: &Value) -> Option<InputKind> {
+    match part["type"].as_str().unwrap_or("") {
+        "input_audio" | "audio" => return Some(InputKind::Audio),
+        "video" => return Some(InputKind::Video),
+        _ => {}
+    }
+    if part.get("input_audio").is_some() {
+        return Some(InputKind::Audio);
+    }
+    if part.get("video").is_some() {
+        return Some(InputKind::Video);
+    }
+    if part.get("image").is_some() || part.get("image_url").is_some() {
+        return None;
+    }
+    let declared = part["type"].as_str().unwrap_or("");
+    let carries_file = matches!(declared, "document" | "input_file" | "file")
+        || ["document", "file", "inlineData", "inline_data", "fileData", "file_data"]
+            .iter()
+            .any(|key| part.get(*key).is_some());
+    if !carries_file {
+        return None;
+    }
+    match media_type(part)? {
+        mime if mime.eq_ignore_ascii_case("application/pdf") => Some(InputKind::Pdf),
+        mime if mime.starts_with("video/") => Some(InputKind::Video),
+        mime if mime.starts_with("audio/") => Some(InputKind::Audio),
+        _ => None,
+    }
+}
+
+/// Media type under any wire spelling a provider block may use.
+fn media_type(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => {
+            for key in ["media_type", "mediaType", "mime_type", "mimeType"] {
+                if let Some(mime) = map.get(key).and_then(Value::as_str) {
+                    return Some(mime);
+                }
+            }
+            map.values().find_map(media_type)
+        }
+        Value::Array(items) => items.iter().find_map(media_type),
+        _ => None,
+    }
+}
+
 fn validate_model_input(
     model: &crate::native_engine::provider_manager::ModelConfig,
     messages: &[Value],
@@ -2937,6 +2986,16 @@ fn validate_model_input(
                         anyhow::bail!("Selected model does not accept Text input")
                     }
                     _ => {}
+                }
+                // Only a catalogue entry that omits the kind rejects locally;
+                // unknown models stay with the endpoint.
+                if let Some(kind) = part_input_kind(part) {
+                    if model.accepts_input(kind) == Some(false) {
+                        anyhow::bail!(
+                            "Selected model does not accept {} input",
+                            kind.label()
+                        );
+                    }
                 }
             }
         }
@@ -3001,6 +3060,34 @@ mod provider_input_tests {
             &[serde_json::json!({"role":"user","content":"hello"})]
         )
         .is_err());
+    }
+
+    #[test]
+    fn declared_non_text_input_kinds_are_enforced() {
+        let model: crate::native_engine::provider_manager::ModelConfig = serde_json::from_value(
+            serde_json::json!({"id":"kimi-k3.1-pro","name":"Kimi","enabled":true,"supports_web_search":false}),
+        )
+        .unwrap();
+        let audio = serde_json::json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]});
+        assert!(validate_model_input(&model, &[audio.clone()]).is_err());
+        let video = serde_json::json!({"role":"user","content":[{"type":"video","source":{"media_type":"video/mp4","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[video]).is_ok());
+        let document = serde_json::json!({"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[document]).is_err());
+        // Gemini-style inline blocks are classified by their media type.
+        let inline_pdf = serde_json::json!({"role":"user","content":[{"inlineData":{"mimeType":"application/pdf","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[inline_pdf]).is_err());
+        let inline_video = serde_json::json!({"role":"user","content":[{"inline_data":{"mime_type":"video/webm","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[inline_video]).is_ok());
+        // Extracted text attachments are not gated by a media kind.
+        let text_file = serde_json::json!({"role":"user","content":[{"type":"document","source":{"media_type":"text/plain","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[text_file]).is_ok());
+        // A model outside the stored catalogue leaves every kind to the endpoint.
+        let unknown: crate::native_engine::provider_manager::ModelConfig = serde_json::from_value(
+            serde_json::json!({"id":"uncatalogued","name":"M","enabled":true,"supports_web_search":false}),
+        )
+        .unwrap();
+        assert!(validate_model_input(&unknown, &[audio]).is_ok());
     }
 }
 

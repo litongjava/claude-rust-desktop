@@ -10,7 +10,10 @@ fn io_error(e: impl ToString) -> (StatusCode, Json<Value>) { fail(StatusCode::IN
 fn model_json(m: &ModelConfig) -> Value {
     let mut input = Vec::new();
     if m.supports_text { input.push("text"); }
-    if m.supports_vision { input.push("image"); }
+    let sees_images = m.supports_vision
+        .or_else(|| crate::native_engine::opencode_catalog::supports_vision(&m.id))
+        .unwrap_or(true);
+    if sees_images { input.push("image"); }
     json!({"id":m.id,"name":m.name,"enabled":m.enabled,"contextWindow":m.context_window,"maxTokens":m.max_tokens,"inputTypes":input,"api":m.api})
 }
 fn provider_json(p: &ProviderConfig) -> Value {
@@ -41,10 +44,11 @@ fn parse_models(value: &Value, old: &[ModelConfig]) -> Result<Vec<ModelConfig>, 
         Ok(ModelConfig { id: id.clone(), name:v["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(&id).to_string(),
             enabled:v["enabled"].as_bool().unwrap_or(true), max_tokens, context_window,
             supports_text:input.map(|a| a.iter().any(|t| t == "text")).unwrap_or_else(|| previous.map_or(true, |m| m.supports_text)),
-            supports_vision:input.map(|a| a.iter().any(|t| t == "image")).unwrap_or_else(|| previous.map_or(true, |m| m.supports_vision)),
+            supports_vision:input.map(|a| a.iter().any(|t| t == "image")).or_else(|| previous.and_then(|m| m.supports_vision)),
             api:v["api"].as_str().map(String::from).or_else(|| previous.and_then(|m| m.api.clone())),
             supports_tools:previous.map_or(true, |m| m.supports_tools), supports_streaming:true,
-            cost_per_1k_input:previous.and_then(|m| m.cost_per_1k_input), cost_per_1k_output:previous.and_then(|m| m.cost_per_1k_output) })
+            cost_per_1k_input:previous.and_then(|m| m.cost_per_1k_input), cost_per_1k_output:previous.and_then(|m| m.cost_per_1k_output),
+            reasoning_replay: previous.and_then(|m| m.reasoning_replay) })
     }).collect()
 }
 fn parse_provider(v: Value, old: Option<&ProviderConfig>) -> Result<ProviderConfig, String> {
@@ -265,10 +269,10 @@ mod provider_configuration_tests {
         let mut provider = parse_provider(input.clone(), None).unwrap();
         provider = parse_provider(json!({"webSearchStrategy":"deepseek_native"}), Some(&provider)).unwrap();
         assert_eq!(provider.models[0].context_window, Some(1000000));
-        assert!(provider.models[0].supports_vision);
+        assert_eq!(provider.models[0].supports_vision, Some(true));
         let patch = parse_provider(json!({"models":[{"id":"same-model","name":"Renamed"}]}), Some(&provider)).unwrap();
         assert_eq!(patch.models[0].max_tokens, Some(32000));
-        assert!(patch.models[0].supports_vision);
+        assert_eq!(patch.models[0].supports_vision, Some(true));
         for invalid in [json!({"inputTypes":[]}),json!({"inputTypes":"text"}),json!({"maxTokens":0}),json!({"contextWindow":100,"maxTokens":101})] {
             let mut value = input.clone();
             value["models"][0].as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());

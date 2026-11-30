@@ -76,7 +76,7 @@ fn requests_preserve_protocol_and_reasoning_replay() {
 }
 
 #[test]
-fn foreign_reasoning_drops_the_entire_item() {
+fn foreign_plaintext_reasoning_keeps_only_the_plaintext_part() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
@@ -99,12 +99,16 @@ fn foreign_reasoning_drops_the_entire_item() {
     )
     .unwrap();
     let input = body["input"].as_array().unwrap();
-    assert_eq!(input.len(), 2);
-    assert_eq!(input[1]["content"][0]["text"], "answer");
+    assert_eq!(input.len(), 3);
+    assert_eq!(
+        input[1],
+        json!({"type":"reasoning","summary":[{"type":"summary_text","text":"kept"}]})
+    );
+    assert_eq!(input[2]["content"][0]["text"], "answer");
 }
 
 #[test]
-fn legacy_reasoning_without_an_issuer_is_treated_as_foreign() {
+fn legacy_reasoning_without_an_issuer_keeps_plaintext_only() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
@@ -125,12 +129,17 @@ fn legacy_reasoning_without_an_issuer_is_treated_as_foreign() {
         100,
     )
     .unwrap();
-    assert_eq!(body["input"].as_array().unwrap().len(), 1);
-    assert_eq!(body["input"][0]["content"][0]["text"], "answer");
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"old"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ])
+    );
 }
 
 #[test]
-fn a_different_model_on_the_same_provider_is_foreign_too() {
+fn a_different_model_on_the_same_provider_keeps_plaintext_only() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
@@ -151,8 +160,13 @@ fn a_different_model_on_the_same_provider_is_foreign_too() {
         100,
     )
     .unwrap();
-    assert_eq!(body["input"].as_array().unwrap().len(), 1);
-    assert_eq!(body["input"][0]["content"][0]["text"], "answer");
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"kept"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ])
+    );
 }
 
 #[test]
@@ -254,7 +268,7 @@ fn responses_replays_same_issuer_plaintext_summary_and_content_reasoning_verbati
 }
 
 #[test]
-fn responses_drops_foreign_plaintext_summary_reasoning_on_model_switch() {
+fn responses_replays_foreign_plaintext_summary_reasoning_on_model_switch() {
     let mut p = provider("openai", "openai-responses", "http://localhost/v1");
     p.model.id = "gpt-6.2-astra".into();
     let mut assistant = user();
@@ -263,6 +277,96 @@ fn responses_drops_foreign_plaintext_summary_reasoning_on_model_switch() {
         "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
         "items":[
             {"type":"reasoning","id":"rs_ds","summary":[{"type":"summary_text","text":"prior deepseek plan"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ]
+    }));
+    let body = messages::request(
+        "openai-responses",
+        &p,
+        &Value::Null,
+        vec![assistant],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"prior deepseek plan"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ])
+    );
+}
+
+#[test]
+fn responses_drops_foreign_reasoning_when_the_target_requires_encrypted_state() {
+    let mut p = provider("openai", "openai-responses", "http://localhost/v1");
+    p.model.reasoning_replay = Some(crate::config::ReasoningReplay::Encrypted);
+    let mut assistant = user();
+    assistant.role = "assistant".into();
+    assistant.provider_content = Some(json!({
+        "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
+        "items":[
+            {"type":"reasoning","id":"rs_ds","summary":[{"type":"summary_text","text":"prior plan"}],"encrypted_content":"opaque"},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ]
+    }));
+    let body = messages::request(
+        "openai-responses",
+        &p,
+        &Value::Null,
+        vec![assistant],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        body["input"],
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}])
+    );
+}
+
+#[test]
+fn responses_drops_encrypted_only_foreign_reasoning() {
+    let mut p = provider("openai", "openai-responses", "http://localhost/v1");
+    p.model.id = "gpt-6.2-astra".into();
+    let mut assistant = user();
+    assistant.role = "assistant".into();
+    assistant.provider_content = Some(json!({
+        "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
+        "items":[
+            {"type":"reasoning","id":"rs_ds","summary":[],"encrypted_content":"opaque"},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ]
+    }));
+    let body = messages::request(
+        "openai-responses",
+        &p,
+        &Value::Null,
+        vec![assistant],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        body["input"],
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}])
+    );
+}
+
+#[test]
+fn responses_drops_all_reasoning_when_replay_is_disabled() {
+    let mut p = provider("openai", "openai-responses", "http://localhost/v1");
+    p.model.reasoning_replay = Some(crate::config::ReasoningReplay::None);
+    let mut assistant = user();
+    assistant.role = "assistant".into();
+    assistant.provider_content = Some(json!({
+        "api":"openai-responses","provider":"test","model":"fixture-model",
+        "items":[
+            {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}],"encrypted_content":"opaque"},
             {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
         ]
     }));
