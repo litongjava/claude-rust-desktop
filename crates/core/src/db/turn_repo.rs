@@ -298,7 +298,7 @@ impl TurnTimer {
     pub fn resume_reset_segment(&mut self, reserved: Option<String>) -> Result<String> {
         let Some(message) = reserved else { return self.new_segment() };
         anyhow::ensure!(self.history().segment_belongs_to_turn(&message, &self.record.turn_id)?,
-            "Planning segment belongs to another turn");
+            "Assistant segment belongs to another turn");
         self.message_id = Some(message.clone());
         Ok(message)
     }

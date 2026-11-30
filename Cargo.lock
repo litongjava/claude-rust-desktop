@@ -1225,15 +1225,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
-name = "convert_case"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
-dependencies = [
- "unicode-segmentation",
-]
-
-[[package]]
 name = "cookie"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1689,6 +1680,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "deepseek-code-computer-use"
+version = "3.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "enigo",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "deepseek-code-core"
 version = "3.1.0"
 dependencies = [
@@ -1700,11 +1707,13 @@ dependencies = [
  "bytes",
  "chrono",
  "cron",
+ "deepseek-code-computer-use",
+ "deepseek-code-foundation",
  "deepseek-code-ocr-protocol",
+ "deepseek-code-toolscript",
  "diffy",
  "dirs 5.0.1",
  "dunce",
- "enigo",
  "flate2",
  "futures",
  "glob",
@@ -1720,13 +1729,11 @@ dependencies = [
  "open",
  "pdf-extract",
  "portable-pty",
- "prometheus",
  "r2d2",
  "r2d2_sqlite",
  "regex",
  "reqwest 0.12.28",
  "ring",
- "rquickjs",
  "rusqlite",
  "rustix 1.1.4",
  "scraper",
@@ -1742,9 +1749,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-tungstenite",
- "tokio-util",
  "toml 0.8.2",
- "tower-http",
  "tracing",
  "unicode-normalization",
  "unsafe-libyaml",
@@ -1782,7 +1787,6 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
- "prometheus",
  "r2d2",
  "r2d2_sqlite",
  "regex",
@@ -1826,6 +1830,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "deepseek-code-foundation"
+version = "3.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "diffy",
+ "dirs 5.0.1",
+ "glob",
+ "jsonschema",
+ "regex",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "walkdir",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "deepseek-code-ocr-protocol"
 version = "3.1.0"
 dependencies = [
@@ -1846,6 +1872,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "deepseek-code-toolscript"
+version = "3.1.0"
+dependencies = [
+ "async-trait",
+ "rquickjs",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
 ]
 
 [[package]]
@@ -5380,21 +5417,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus"
-version = "0.13.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d33c28a30771f7f96db69893f78b857f7450d7e0237e9c8fc6427a81bae7ed1"
-dependencies = [
- "cfg-if",
- "fnv",
- "lazy_static",
- "memchr",
- "parking_lot",
- "protobuf",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "prost"
 version = "0.12.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5416,12 +5438,6 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
-
-[[package]]
-name = "protobuf"
-version = "2.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "106dd99e98437432fed6519dedecfade6a06a73bb7b2a1e019fdd2bee5778d94"
 
 [[package]]
 name = "psl-types"
@@ -5914,7 +5930,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a0a22bf72f515cc4189dd7c63d016f6de92a11eee98ddf7dd64794198f6eb34e"
 dependencies = [
  "rquickjs-core",
- "rquickjs-macro",
 ]
 
 [[package]]
@@ -5927,21 +5942,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "relative-path",
  "rquickjs-sys",
-]
-
-[[package]]
-name = "rquickjs-macro"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0a2ea9adb03b669c933482ff740b683cd36be7cef23891657a8ccb850401d286"
-dependencies = [
- "convert_case",
- "indexmap 2.14.0",
- "proc-macro-crate 3.5.0",
- "proc-macro2",
- "quote",
- "rquickjs-core",
- "syn 3.0.9",
 ]
 
 [[package]]

@@ -25,15 +25,37 @@ pub struct FileMemory {
     private_owner: Option<String>,
 }
 
-/// The directory database owns file-mode preferences. Import existing archive
-/// preferences read-only when upgrading a data directory from the old layout.
+const FILE_CONFIG: GlobalSetting<'static> = GlobalSetting::MachinePreference("memory.files.config");
+const FILE_ACTIVE: GlobalSetting<'static> = GlobalSetting::MachinePreference("memory.files.active");
+
+/// Read or initialize current machine preferences in the create-intent transaction.
+pub(crate) fn activate_for_creation(
+    tx: &rusqlite::Connection,
+) -> Result<crate::memory::MemoryConfig> {
+    let config = match FILE_CONFIG.read(tx)? {
+        Some(config) => config,
+        None => {
+            let config = crate::memory::MemoryConfig::default();
+            FILE_CONFIG.write_raw(tx, &serde_json::to_string(&config)?)?;
+            config
+        }
+    };
+    if !FILE_ACTIVE.read::<bool>(tx)?.unwrap_or(false) {
+        FILE_ACTIVE.write_raw(tx, "true")?;
+    }
+    Ok(config)
+}
+
+/// The directory database owns file-mode preferences.
 pub fn config(context: &ServiceContext) -> Result<crate::memory::MemoryConfig> {
-    let key = GlobalSetting::MachinePreference("memory.files.config");
+    let key = FILE_CONFIG;
     if let Some(config) = context.global_setting(key)? {
         return Ok(config);
     }
-    let imported = archive_config(&context.paths.data_dir)?.unwrap_or_default();
-    context.db.global().initialize_setting(key, &imported)
+    context
+        .db
+        .global()
+        .initialize_setting(key, &crate::memory::MemoryConfig::default())
 }
 
 pub fn initialize_global_index(context: &ServiceContext) -> Result<()> {
@@ -65,21 +87,6 @@ pub fn initialize_startup_indexes(context: &ServiceContext, shard: &SessionDb) -
         crate::memory::files::ensure_empty_index(&root, &shard.memory_directory())?;
     }
     Ok(())
-}
-
-fn archive_config(data_dir: &Path) -> Result<Option<crate::memory::MemoryConfig>> {
-    let archive = data_dir.join("data/memory.sqlite3");
-    if archive.is_file() {
-        use rusqlite::{Connection, OpenFlags, OptionalExtension};
-        let conn = Connection::open_with_flags(archive, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        if conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_settings')", [], |row| row.get::<_, bool>(0))? {
-            let raw: Option<String> = conn.query_row("SELECT config FROM memory_settings WHERE id=1", [], |r| r.get(0)).optional()?;
-            if let Some(raw) = raw {
-                return Ok(Some(serde_json::from_str(&raw)?));
-            }
-        }
-    }
-    Ok(None)
 }
 
 pub fn save_config(context: &ServiceContext, config: &crate::memory::MemoryConfig) -> Result<()> {
@@ -232,21 +239,27 @@ impl FileMemory {
         scope: MemoryScope,
         session: Option<SessionDb>,
     ) -> Result<Self> {
+        let memory = Self::from_active_scope(context, scope, session)?;
+        // This changes service state only; old data and dream configuration stay.
+        if !context
+            .global_setting::<bool>(FILE_ACTIVE)?
+            .unwrap_or(false)
+        {
+            context.save_global_setting(FILE_ACTIVE, &true)?;
+        }
+        Ok(memory)
+    }
+
+    fn from_active_scope(
+        context: &ServiceContext,
+        scope: MemoryScope,
+        session: Option<SessionDb>,
+    ) -> Result<Self> {
         let root = context.paths.data_dir.canonicalize()?;
         let directory = root
             .join("data/memory/projects")
             .join(scope.key())
             .join("memory");
-        // This changes service state only; old data and dream configuration stay.
-        if !context
-            .global_setting::<bool>(GlobalSetting::MachinePreference("memory.files.active"))?
-            .unwrap_or(false)
-        {
-            context.save_global_setting(
-                GlobalSetting::MachinePreference("memory.files.active"),
-                &true,
-            )?;
-        }
         Ok(Self {
             context: context.clone(),
             scope,
@@ -745,28 +758,25 @@ mod tests {
         format!("---\nname: 中文 preferences\ndescription: Rust testing 中文测试 preferences\nmetadata:\n  type: user\n---\n{body}\n")
     }
     #[test]
-    fn file_memory_imports_legacy_configuration_only_once() {
+    fn file_memory_uses_current_preferences_and_leaves_the_archive_untouched() {
         let root = tempfile::tempdir().unwrap();
         let paths = crate::runtime::RuntimePaths::new(root.path().join("data")).unwrap();
         let context =
             ServiceContext::open(paths, Arc::new(super::super::EnvironmentCredentials)).unwrap();
         let archive = context.paths.data_dir.join("data/memory.sqlite3");
-        let conn = rusqlite::Connection::open(&archive).unwrap();
-        conn.execute_batch(
-            r#"CREATE TABLE memory_settings(id INTEGER, config TEXT);
-            INSERT INTO memory_settings VALUES(1,'{"enabled":false,"search_top_k":3}')"#,
-        )
-        .unwrap();
-        let imported = config(&context).unwrap();
-        assert!(!imported.enabled);
-        assert!(imported.global_enabled && imported.project_enabled && imported.session_enabled);
-        assert!(!imported.team_enabled);
-        drop(conn);
-        std::fs::remove_file(&archive).unwrap();
+        std::fs::write(&archive, "archived data").unwrap();
+        let default = config(&context).unwrap();
+        assert_eq!(
+            default.search_top_k,
+            crate::memory::MemoryConfig::default().search_top_k
+        );
+        let updated = crate::memory::MemoryConfig {
+            search_top_k: 3,
+            ..default
+        };
+        save_config(&context, &updated).unwrap();
         assert_eq!(config(&context).unwrap().search_top_k, 3);
-        save_config(&context, &Default::default()).unwrap();
-        assert!(config(&context).unwrap().enabled);
-        assert!(!archive.exists());
+        assert_eq!(std::fs::read(&archive).unwrap(), b"archived data");
     }
 
     #[test]
@@ -1134,10 +1144,13 @@ mod tests {
         for (team, lead) in [("alpha", session), ("beta", "other-session")] {
             let path = super::super::teams::team_path(data, team);
             std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(path, serde_json::to_vec(&json!({
-                "name": team, "createdAt": 1, "leadAgentId": format!("team-lead@{team}"),
-                "leadSessionId": lead, "members": []
-            }))?)?;
+            std::fs::write(
+                path,
+                serde_json::to_vec(&json!({
+                    "name": team, "createdAt": 1, "leadAgentId": format!("team-lead@{team}"),
+                    "leadSessionId": lead, "members": []
+                }))?,
+            )?;
         }
         assert!(target("alpha")?.is_some());
         assert!(target("beta").is_err());

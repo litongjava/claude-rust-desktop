@@ -27,27 +27,38 @@ impl<'a> GlobalSetting<'a> {
             Self::TeamConfiguration(k) => ["team", k],
         }
     }
+    fn raw(self, c: &Connection) -> Result<Option<String>> {
+        Ok(c.query_row(
+            "SELECT value FROM global_settings WHERE domain=?1 AND name=?2",
+            self.parts(),
+            |r| r.get(0),
+        )
+        .optional()?)
+    }
+
+    pub(crate) fn read<T: DeserializeOwned>(self, c: &Connection) -> Result<Option<T>> {
+        self.raw(c)?
+            .map(|s| Ok(serde_json::from_str(&s)?))
+            .transpose()
+    }
+
+    pub(crate) fn write_raw(self, c: &Connection, raw: &str) -> Result<()> {
+        let [domain, name] = self.parts();
+        c.execute("INSERT INTO global_settings VALUES(?1,?2,?3) ON CONFLICT(domain,name) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
+            [domain, name, raw])?;
+        Ok(())
+    }
 }
 impl GlobalDb {
     pub fn setting<T: DeserializeOwned>(&self, key: GlobalSetting<'_>) -> Result<Option<T>> {
-        layout::allow_entry()?;
-        let raw: Option<String> = self.read(|c| {
-            Ok(c.query_row(
-                "SELECT value FROM global_settings WHERE domain=?1 AND name=?2",
-                key.parts(),
-                |r| r.get(0),
-            )
-            .optional()?)
-        })?;
+        let raw = self.read(|c| key.raw(c))?;
         raw.map(|s| Ok(serde_json::from_str(&s)?)).transpose()
     }
     pub fn set_setting<T: Serialize>(&self, key: GlobalSetting<'_>, value: &T) -> Result<()> {
         layout::allow_entry()?;
-        let [domain, name] = key.parts();
         let raw = serde_json::to_string(value)?;
-        self.write("save global setting",name,false,|c|{
-            c.execute("INSERT INTO global_settings VALUES(?1,?2,?3) ON CONFLICT(domain,name) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",[domain,name,&raw])?;
-            Ok(())
+        self.write("save global setting", key.parts()[1], false, |c| {
+            key.write_raw(c, &raw)
         })
     }
     /// Import a preference once without replacing a concurrent explicit edit.

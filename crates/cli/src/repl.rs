@@ -510,6 +510,47 @@ fn conversation(
     })
 }
 
+/// User-typed prompts for this session only, in chronological order, for
+/// up-arrow history recall and search. Excludes compaction summaries, task
+/// notifications, peer messages, and generated prompts.
+pub fn prompt_history(session: &Session) -> Result<Vec<String>> {
+    session.selected_session()?.read(|history| {
+        let mut prompts = Vec::new();
+        let push = |prompts: &mut Vec<String>, text: String| {
+            if !text.trim().is_empty()
+                && !crate::background_commands::is_notification(&text)
+                && prompts.last() != Some(&text)
+            {
+                prompts.push(text);
+            }
+        };
+        for message in history.messages()? {
+            if message.is_compact_boundary {
+                continue;
+            }
+            if message.role == "user" {
+                let origin = history.message_origin(&message.id)?;
+                if matches!(
+                    origin.as_deref(),
+                    Some("compaction" | "task_notification" | "peer" | "summary" | "generated")
+                ) {
+                    continue;
+                }
+                push(&mut prompts, message.content);
+            } else if message.role == "assistant" {
+                for tool in history.tools(&message.id)? {
+                    for input in history.delivered_inputs(&tool.id)? {
+                        if input.origin == "user" {
+                            push(&mut prompts, input.text);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(prompts)
+    })
+}
+
 #[cfg(test)]
 fn rendered_answer(content: &str, width: usize, color: bool) -> Vec<String> {
     let mut markdown = crate::terminal::markdown::MarkdownStream::new(color);
@@ -1160,6 +1201,119 @@ mod tests {
             Some("新的会话")
         );
         assert_eq!(reopened.history(&id).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn prompt_history_is_isolated_per_session_and_excludes_non_user_origins() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+        let make_selection = || crate::config::Selection {
+            providers: vec![serde_json::from_value(serde_json::json!({"id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1","api_key":"fixture-only","api_format":"openai","enabled":true,"models":[{"id":"fixture","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]})).unwrap()],
+            provider_id: "fixture".into(),
+            model: "fixture".into(),
+        };
+        let cli = crate::args::Cli::parse_from(["dcl", "--print"]);
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let s1 = store.create(dir.path(), "fixture", "fixture").unwrap();
+        let s2 = store.create(dir.path(), "fixture", "fixture").unwrap();
+
+        let session1 = Session::open(&cli, &paths, make_selection(), Some(&s1))
+            .await
+            .unwrap();
+        let shard1 = session1.selected_session().unwrap();
+        shard1.admit_prompt("session-1-first", None, "typed").unwrap();
+        shard1
+            .admit_prompt("[Conversation summary]", None, "compaction")
+            .unwrap();
+        shard1
+            .admit_prompt("<task-notification>\n<task-id>1</task-id>\n</task-notification>", None, "task_notification")
+            .unwrap();
+        shard1
+            .admit_prompt("Peer message received", None, "peer")
+            .unwrap();
+        shard1
+            .admit_prompt("session-1-second", None, "typed")
+            .unwrap();
+
+        let session2 = Session::open(&cli, &paths, make_selection(), Some(&s2))
+            .await
+            .unwrap();
+        let shard2 = session2.selected_session().unwrap();
+        shard2.admit_prompt("session-2-only", None, "typed").unwrap();
+        assert_eq!(
+            prompt_history(&session1).unwrap(),
+            vec!["session-1-first", "session-1-second"]
+        );
+        assert_eq!(
+            prompt_history(&session2).unwrap(),
+            vec!["session-2-only"]
+        );
+    }
+
+    #[tokio::test]
+    async fn conversation_renders_steered_turn_in_chronological_order_with_completion() {
+        use clap::Parser;
+        use deepseek_code_core::db::{message_repo, turn_repo};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+        let provider = serde_json::from_value(serde_json::json!({"id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1","api_key":"fixture-only","api_format":"openai","enabled":true,"models":[{"id":"fixture","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]})).unwrap();
+        let selection = crate::config::Selection {
+            providers: vec![provider],
+            provider_id: "fixture".into(),
+            model: "fixture".into(),
+        };
+        let cli = crate::args::Cli::parse_from(["dcl", "--print"]);
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store.create(dir.path(), "fixture", "fixture").unwrap();
+        let session = Session::open(&cli, &paths, selection, Some(&id))
+            .await
+            .unwrap();
+        let shard = session.selected_session().unwrap();
+
+        shard.admit_prompt("start task", None, "typed").unwrap();
+        let mut turn = turn_repo::TurnTimer::in_session(shard.clone()).unwrap();
+        let a1 = turn.ensure_segment().unwrap();
+        shard
+            .write(|w| {
+                w.tool(
+                    &message_repo::ToolCallRow {
+                        id: format!("{a1}:t1"),
+                        message_id: a1.clone(),
+                        name: "Read".into(),
+                        input: Some(r#"{"file_path":"a.txt"}"#.into()),
+                        output: Some("ok".into()),
+                        is_error: false,
+                        sort_order: 0,
+                    },
+                    None,
+                )
+            })
+            .unwrap();
+        shard.admit_prompt("follow-up steer", None, "typed").unwrap();
+        let a2 = turn.new_segment().unwrap();
+        turn.history()
+            .save_segment(
+                &a2,
+                deepseek_code_core::db::session_store::SegmentUpdate {
+                    text: Some("final answer"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        turn.finish(turn_repo::TurnStatus::Completed).unwrap();
+
+        let rendered =
+            crate::terminal::change_view::plain(&conversation(&session, &id, false, None, false, None, None).unwrap());
+        let start_idx = rendered.find("start task").unwrap();
+        let tool_idx = rendered.find("#1 Read").unwrap();
+        let steer_idx = rendered.find("follow-up steer").unwrap();
+        let answer_idx = rendered.find("final answer").unwrap();
+        let done_idx = rendered.find("✻ Worked for").unwrap();
+        assert!(
+            start_idx < tool_idx && tool_idx < steer_idx && steer_idx < answer_idx && answer_idx < done_idx,
+            "{rendered}"
+        );
     }
 }
 

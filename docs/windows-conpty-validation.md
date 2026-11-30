@@ -6,7 +6,7 @@
 
 [平台工作流](../.github/workflows/platform-tests.yml) 在 `ci/**` 分支 push 或手动 `workflow_dispatch` 时执行；普通 main 推送不会触发它。Windows 自动运行 core 的 `tools::pty_bash`、`tools::conpty`、`tools::shell_input` 和 CLI 的 `conpty_worker`。检查对应提交的 Windows 日志及 `runtime-tests-windows-latest` artifact；配置了测试不代表某次运行已通过，必须记录实际测试名、数量和退出码，0 项不算通过。
 
-[conpty_worker.rs](../crates/cli/tests/conpty_worker.rs) 的 Windows 自动覆盖包含以下 8 项（完整测试名带 `windows_tests::` 前缀）：
+[conpty_worker.rs](../crates/cli/tests/worker_sessions/conpty_worker.rs) 的 Windows 自动覆盖包含以下 8 项（完整测试名带 `windows_tests::` 前缀）：
 
 - `model_conpty_console_write_resize_resume_timeout_stop_tree_and_records`：真实控制台、回显、resize、同一持久 worker 跨轮/resume、TaskGet 等待超时不停止任务、外 session/同 session 外进程输入拒绝、plan 输入拒绝、TaskStop 子孙清理、SQLite 独立调用 ID。
 - `model_conpty_eof_and_invalid_input_have_no_effect_then_normal_exit`：EOF 与非法参数无副作用，正常退出和清理。
@@ -35,7 +35,7 @@ $env:RUST_MIN_STACK = '16777216'
 cargo test --locked -j 2 -p deepseek-code-core --lib tools::pty_bash -- --nocapture
 cargo test --locked -j 2 -p deepseek-code-core --lib tools::conpty -- --nocapture
 cargo test --locked -j 2 -p deepseek-code-core --lib tools::shell_input -- --nocapture
-cargo test --locked -j 2 -p deepseek-code-cli --test conpty_worker -- --nocapture
+cargo test --locked -j 2 -p deepseek-code-cli --test worker_sessions conpty_worker:: -- --nocapture
 cargo build --locked -j 2 -p deepseek-code-cli
 Get-FileHash .\target\debug\dcl.exe -Algorithm SHA256 | ForEach-Object { $_ | ConvertTo-Json -Compress }
 ```

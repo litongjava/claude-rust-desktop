@@ -1,3 +1,4 @@
+import { aggregateUsage } from '../usage/model';
 import { useGeneralSettingsStore } from '../../stores/useGeneralSettingsStore';
 import { useChatStore } from '../../stores/useChatStore';
 import { useStreamingStore } from '../../stores/useStreamingStore';
@@ -60,14 +61,15 @@ const cmdModel: SlashCommand = (_activeId, args) => {
 };
 
 const cmdCost: SlashCommand = () => {
-  const { tokenUsage } = useProjectStore.getState();
-  if (tokenUsage) {
-    const total = tokenUsage.input_tokens! + tokenUsage.output_tokens!;
+  const usage = aggregateUsage(useChatStore.getState().messages);
+  if (usage.available) {
+    const input = usage.totalInput;
+    const total = usage.total;
     sysMsg(
       `**Token Usage (this session):**\n\n` +
-        `Input: ${tokenUsage.input_tokens!.toLocaleString()} tokens\n` +
-        `Output: ${tokenUsage.output_tokens!.toLocaleString()} tokens\n` +
-        `Total: ${total.toLocaleString()} tokens`,
+        `Input (including cache): ${input?.toLocaleString() ?? 'Unavailable'} tokens\n` +
+        `Output: ${usage.output?.toLocaleString() ?? 'Unavailable'} tokens\n` +
+        `Total: ${total?.toLocaleString() ?? 'Unavailable'} tokens`,
     );
   } else {
     sysMsg('No token usage data available for this session yet.');
@@ -162,17 +164,18 @@ const cmdStats: SlashCommand = () => {
 };
 
 const cmdUsage: SlashCommand = () => {
-  const { tokenUsage } = useProjectStore.getState();
   const { messages, currentModel } = useChatStore.getState();
-  if (tokenUsage) {
-    const total = tokenUsage.input_tokens! + tokenUsage.output_tokens!;
-    const ratio = tokenUsage.output_tokens! / Math.max(1, tokenUsage.input_tokens!);
+  const usage = aggregateUsage(messages);
+  if (usage.available) {
+    const input = usage.totalInput;
+    const total = usage.total;
+    const ratio = usage.output != null && input != null && input > 0 ? usage.output / input : null;
     sysMsg(
       `**Detailed Token Usage:**\n\n` +
-        `Input Tokens: ${tokenUsage.input_tokens!.toLocaleString()}\n` +
-        `Output Tokens: ${tokenUsage.output_tokens!.toLocaleString()}\n` +
-        `Total Tokens: ${total.toLocaleString()}\n` +
-        `Output/Input Ratio: ${ratio.toFixed(2)}\n` +
+        `Input Tokens (including cache): ${input?.toLocaleString() ?? 'Unavailable'}\n` +
+        `Output Tokens: ${usage.output?.toLocaleString() ?? 'Unavailable'}\n` +
+        `Total Tokens: ${total?.toLocaleString() ?? 'Unavailable'}\n` +
+        `Output/Input Ratio: ${ratio?.toFixed(2) ?? 'Unavailable'}\n` +
         `Messages Sent: ${messages.filter((m) => m.role === 'user').length}\n` +
         `Model: ${currentModel || 'default'}`,
     );

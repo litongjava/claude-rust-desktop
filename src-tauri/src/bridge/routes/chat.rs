@@ -394,6 +394,31 @@ pub(super) async fn start_authorized_chat(
                     };
                     Some(serde_json::json!({"type":"context_reset","boundary_id":boundary_id,"content":content,"assistant_id":assistant_id,"turn":turn.record(),"reason":kind}))
                 }
+                crate::native_engine::tool_loop::EngineEvent::SegmentRollover { session_id, assistant_id: reserved } => {
+                    if session_id == conv_id {
+                        if let Err(error) = history.save_segment(&assistant_id, SegmentUpdate {
+                            text: Some(&full_text),
+                            tools: &tools,
+                            origins: Some(&origins),
+                            request_links: Some(&request_links),
+                            snapshots: Some(&serde_json::json!(request_snapshots)),
+                            ..Default::default()
+                        }) {
+                            tracing::error!("Could not persist rolled-over segment: {error:#}");
+                        }
+                        assistant_id = match turn.resume_reset_segment(reserved) {
+                            Ok(id) => id,
+                            Err(error) => {
+                                terminal_event = Some(serde_json::json!({"type":"error","error":format!("Cannot create assistant segment: {error:#}")}));
+                                break;
+                            }
+                        };
+                        full_text.clear(); tools.clear(); origins.clear(); request_links.clear(); arguments.clear(); request_snapshots.clear();
+                        run.reset_progress();
+                        run.set_turn(turn.record(), &assistant_id);
+                    }
+                    None
+                }
                 crate::native_engine::tool_loop::EngineEvent::RequestSnapshot(mut snapshot) => {
                     if let Some(existing) = request_snapshots.iter_mut().find(|entry| entry["id"] == snapshot["id"]) {
                         snapshot["number"] = existing["number"].clone();
@@ -406,12 +431,14 @@ pub(super) async fn start_authorized_chat(
                     let writer = history.clone();
                     let message_id = assistant_id.clone();
                     let snapshots = serde_json::json!(request_snapshots);
-                    let saved = tokio::task::spawn_blocking(move || writer.save_segment(&message_id, SegmentUpdate {
-                        snapshots: Some(&snapshots), ..Default::default()
-                    })).await;
-                    let persisted = matches!(saved, Ok(Ok(())));
+                    let saved = tokio::task::spawn_blocking(move || {
+                        writer.save_segment(&message_id, SegmentUpdate { snapshots: Some(&snapshots), ..Default::default() })?;
+                        Ok::<_, anyhow::Error>(writer.display_usage(&message_id))
+                    }).await;
+                    let persisted = matches!(saved, Ok(Ok(_)));
                     if !persisted { tracing::error!("Could not persist trajectory request: {:?}", saved); }
-                    Some(serde_json::json!({"type": "request_snapshot", "snapshot": snapshot, "persisted": persisted}))
+                    let totals = saved.ok().and_then(Result::ok).and_then(Result::ok);
+                    Some(serde_json::json!({"type":"request_snapshot","snapshot":snapshot,"persisted":persisted,"usageTotals":totals}))
                 }
                 crate::native_engine::tool_loop::EngineEvent::MessageStart { model } => {
                     Some(serde_json::json!({

@@ -504,7 +504,7 @@ impl Stores {
         sync_dir(backup.parent().unwrap())?;
         sync_dir(&self.root.path)?;
         result.backup = Some(manifest);
-        let members = self
+        let (members, config) = self
             .global()
             .write("prepare import batch", &batch, true, |tx| {
                 let mut members = Vec::new();
@@ -515,11 +515,12 @@ impl Stores {
                     tx.execute("INSERT INTO import_members(storage_key,batch,operation,digest) VALUES(?1,?2,?3,?4)", params![op.key, batch, op.operation, digest])?;
                     members.push((op, meta));
                 }
-                Ok(members)
+                let config = crate::services::memory_files::activate_for_creation(tx)?;
+                Ok((members, config))
             })?;
         self.step(Phase::CreateIntent)?;
         for ((op, meta), (s, _, _)) in members.iter().zip(selected) {
-            self.build(op, meta, None, Seed::Import(s))?;
+            self.build(op, meta, None, Seed::Import(s), config.clone())?;
         }
         self.finish_batch(&batch)?;
         result.project_id = self.global().read(|c| {

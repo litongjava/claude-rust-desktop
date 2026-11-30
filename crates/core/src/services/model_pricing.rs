@@ -1,8 +1,8 @@
 //! Built-in list prices for models whose provider publishes a fixed per-token
 //! rate. Used only when the provider reports no cost and the user configured
 //! no price for the model.
+use crate::request_usage::RequestTokens;
 use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
-use serde_json::Value;
 
 /// USD per million tokens at peak time.
 struct Rates {
@@ -44,24 +44,14 @@ fn is_peak(time: DateTime<Utc>) -> bool {
 pub fn list_price(
     model: &str,
     started_at_ms: Option<i64>,
-    input: Option<u64>,
-    output: Option<u64>,
-    cache_read: Option<u64>,
-    cache_write: Option<u64>,
-    usage: &Value,
+    usage: RequestTokens,
 ) -> Option<f64> {
     let rates = rates(model)?;
-    let (input, output) = (input?, output?);
-    let cache_read = cache_read.unwrap_or(0);
-    // Anthropic-format input_tokens excludes cached input; OpenAI-format
-    // prompt_tokens includes it.
-    let miss = if let Some(miss) = usage["prompt_cache_miss_tokens"].as_u64() {
-        miss
-    } else if usage.get("input_tokens").is_some() {
-        input + cache_write.unwrap_or(0)
-    } else {
-        input.saturating_sub(cache_read)
-    };
+    let output = usage.output?;
+    let cache_read = usage.cache_read.unwrap_or(0);
+    let miss = usage
+        .input_uncached?
+        .saturating_add(usage.cache_write.unwrap_or(0));
     let factor = match started_at_ms.and_then(DateTime::<Utc>::from_timestamp_millis) {
         Some(time) if !is_peak(time) => 0.5,
         _ => 1.0,
@@ -77,39 +67,58 @@ pub fn list_price(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn at(text: &str) -> Option<i64> {
         Some(DateTime::parse_from_rfc3339(text).unwrap().timestamp_millis())
     }
 
+    fn counts(input_uncached: u64, cache_read: u64, output: u64) -> RequestTokens {
+        RequestTokens {
+            input_uncached: Some(input_uncached),
+            cache_read: Some(cache_read),
+            cache_write: None,
+            output: Some(output),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn deepseek_prices_split_cache_hits_and_peak_hours() {
-        let anthropic = json!({"input_tokens":1_000_000,"cache_read_input_tokens":1_000_000});
-        // Friday 02:00 UTC is peak.
-        let peak = list_price("deepseek-flash", at("2026-10-23T02:00:00Z"), Some(1_000_000), Some(1_000_000), Some(1_000_000), Some(0), &anthropic).unwrap();
+        let usage = counts(1_000_000, 1_000_000, 1_000_000);
+        let peak = list_price("deepseek-flash", at("2026-10-23T02:00:00Z"), usage).unwrap();
         assert!((peak - (0.006 + 0.30 + 1.20)).abs() < 1e-9);
-        // Saturday is off-peak at half price.
-        let weekend = list_price("deepseek-flash", at("2026-10-24T02:00:00Z"), Some(1_000_000), Some(1_000_000), Some(1_000_000), Some(0), &anthropic).unwrap();
+        let weekend = list_price("deepseek-flash", at("2026-10-24T02:00:00Z"), usage).unwrap();
         assert!((weekend - peak / 2.0).abs() < 1e-9);
-        // Friday 04:00 UTC falls between the peak windows.
-        let gap = list_price("deepseek-v4-flash", at("2026-10-23T04:00:00Z"), Some(1_000_000), Some(0), Some(0), Some(0), &anthropic).unwrap();
+        let gap = list_price(
+            "deepseek-v4-flash",
+            at("2026-10-23T04:00:00Z"),
+            counts(1_000_000, 0, 0),
+        )
+        .unwrap();
         assert!((gap - 0.15).abs() < 1e-9);
     }
 
     #[test]
-    fn openai_prompt_tokens_include_cached_input() {
-        let openai = json!({"prompt_tokens":1_000_000,"completion_tokens":0,"prompt_cache_hit_tokens":400_000});
-        let cost = list_price("deepseek-v4-pro", at("2026-10-23T07:00:00Z"), Some(1_000_000), Some(0), Some(400_000), None, &openai).unwrap();
+    fn cached_prompt_tokens_use_the_hit_price_once() {
+        let cost = list_price(
+            "deepseek-v4-pro",
+            at("2026-10-23T07:00:00Z"),
+            counts(600_000, 400_000, 0),
+        )
+        .unwrap();
         assert!((cost - (0.4 * 0.044 + 0.6 * 1.32)).abs() < 1e-9);
-        let explicit = json!({"prompt_tokens":1_000_000,"prompt_cache_miss_tokens":100_000});
-        let cost = list_price("cli::deepseek-v4-pro", at("2026-10-23T07:00:00Z"), Some(1_000_000), Some(0), Some(900_000), None, &explicit).unwrap();
+        let cost = list_price(
+            "cli::deepseek-v4-pro",
+            at("2026-10-23T07:00:00Z"),
+            counts(100_000, 900_000, 0),
+        )
+        .unwrap();
         assert!((cost - (0.9 * 0.044 + 0.1 * 1.32)).abs() < 1e-9);
     }
 
     #[test]
     fn unknown_models_and_missing_counters_stay_unpriced() {
-        assert!(list_price("gpt-x", None, Some(1), Some(1), None, None, &json!({})).is_none());
-        assert!(list_price("deepseek-flash", None, None, Some(1), None, None, &json!({})).is_none());
+        assert!(list_price("gpt-x", None, counts(1, 0, 1)).is_none());
+        assert!(list_price("deepseek-flash", None, RequestTokens::default()).is_none());
     }
 }

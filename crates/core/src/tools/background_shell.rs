@@ -729,7 +729,7 @@ pub(crate) fn start(
         };
         completion.finish(status, output);
     });
-    let mut result = json!({"task_id":id,"subject":description,"status":"running","stdout_file":stdout,"stderr_file":stderr,"message":format!("Background command \"{description}\" started. Continue other work or end your turn (call no more tools) — you will be automatically notified when it finishes. Do NOT call TaskGet to wait or poll; only load/call TaskGet (non-blocking) if you need intermediate output or suspect it is stalled, and use TaskStop to cancel it.")});
+    let mut result = json!({"task_id":id,"subject":description,"status":"running","stdout_file":stdout,"stderr_file":stderr,"message":format!("Background command \"{description}\" started. Continue other work or end your turn (call no more tools) — you will be automatically notified with its task ID and `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep`, `Start-Sleep`, `timeout /t` or a sleep loop to wait; the completion notification wakes you. Then read `<output-file>` with Read, Grep or a pipeline. Use the Monitor tool for live line-by-line filtering, and TaskStop to cancel this task.")});
     if interaction == Interaction::StdinPipe {
         result["interaction"] = json!("pipe");
         result["stdin_available"] = json!(true);
@@ -1002,11 +1002,11 @@ pub(super) async fn run_foreground(
             "timeout_ms":millis,
             "stdout":stdout,
             "stderr":stderr,
-            "message":format!("The command was still running after {millis} ms, so it moved to the background and keeps running. Its output so far is in stdout/stderr. Continue other work or end your turn (call no more tools) — you will be automatically notified when it finishes. Do NOT call TaskGet(block: true) to wait; only load/call TaskGet (non-blocking) if you need intermediate output or suspect it is stalled, and use TaskStop to cancel it.")
+            "message":format!("The command was still running after {millis} ms, so it moved to the background and keeps running. Its output so far is in stdout/stderr. Continue other work or end your turn (call no more tools) — you will be automatically notified with `<output-file>` when it finishes. Do NOT call TaskGet(block: true) to wait, and never run a foreground `sleep`, `Start-Sleep`, `timeout /t` or a sleep loop to wait; read `<output-file>` after the notification, or use Monitor for live filtering. TaskStop cancels it.")
         }));
     }
     Ok(
-        json!({"task_id":id,"status":"running","backgrounded":true,"message":"The user moved this command to the background; it keeps running. Continue other work or end your turn (call no more tools) — you will be automatically notified when it finishes. Do NOT call TaskGet to wait or poll; only load/call TaskGet (non-blocking) if you need intermediate output or suspect it is stalled, and use TaskStop to cancel it."}),
+        json!({"task_id":id,"status":"running","backgrounded":true,"message":"The user moved this command to the background; it keeps running. Continue other work or end your turn (call no more tools) — you will be automatically notified with `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep` or sleep loop to wait. Read `<output-file>` after the notification, or use Monitor for live filtering. TaskStop cancels it."}),
     )
 }
 
@@ -1460,10 +1460,11 @@ pub(super) fn control(
     // next one. Ownership was already enforced by `read_for_session` above.
     let page = crate::tools::output_page::PageRequest::parse(input)?;
     if matches!(&page, crate::tools::output_page::PageRequest::Page { .. }) {
-        let mut value = page_task_get(task, &id, status, &directory, &page)?;
+        let mut value = page_task_get(task, &id, status.clone(), &directory, &page)?;
         if let Some(facts) = &owner_loss {
             value["owner_loss"] = facts.clone();
         }
+        claim_finished(root, &session.to_string(), &id, &status);
         return Ok(Some(value));
     }
     let read = |name| {
@@ -1513,7 +1514,17 @@ pub(super) fn control(
     if let Some(facts) = owner_loss {
         snapshot["owner_loss"] = facts;
     }
+    claim_finished(root, &session.to_string(), &id, &status);
     Ok(Some(snapshot))
+}
+
+/// A final snapshot returned by TaskGet is the completion report itself. Mark
+/// the task so its queued notice does not wake another turn; a running task is
+/// left alone because a later completion still matters.
+fn claim_finished(root: &Path, session: &str, id: &str, status: &Value) {
+    if terminal(status) {
+        let _ = notifications::claim(root, session, id);
+    }
 }
 
 /// The stored outcome is still structured before TaskGet replaces it with

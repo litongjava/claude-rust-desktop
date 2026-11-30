@@ -30,13 +30,13 @@ jobs:
         include:
           - os: windows-latest
             core-filters: '["tools::pty_bash", "tools::conpty", "tools::shell_input"]'
-            cli-tests: '["conpty_worker"]'
+            cli-tests: '["worker_sessions conpty_worker::"]'
           - os: ubuntu-22.04
             core-filters: '["tools::pty", "tools::background_shell", "tools::shell_input", "tools::tasks", "permissions::manager::session_rule_tests"]'
-            cli-tests: '["pty_worker", "task_input", "task_input_worker", "task_input_owner_death", "taskget_backends", "taskget_background"]'
+            cli-tests: '["terminal_pty pty_worker:: task_input:: task_input_worker:: task_input_owner_death:: taskget_backends:: taskget_background::"]'
           - os: macos-15
             core-filters: '["tools::pty_bash", "tools::shell_input"]'
-            cli-tests: '["conpty_worker"]'
+            cli-tests: '["worker_sessions conpty_worker::"]'
     steps:
       - uses: actions/checkout@v4
 
@@ -74,8 +74,18 @@ jobs:
           import json, os, pathlib, re, subprocess, sys
           logs = pathlib.Path('platform-test-logs')
           logs.mkdir()
-          commands = [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-core', '--lib', name, '--', '--nocapture'], 'core-' + name.replace(':', '_')) for name in json.loads(os.environ['CORE_FILTERS'])]
-          commands += [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-cli', '--test', name, '--', '--nocapture'], 'cli-' + name) for name in json.loads(os.environ['CLI_TESTS'])]
+          commands = [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-foundation', '-p', 'deepseek-code-toolscript', '-p', 'deepseek-code-computer-use', '--lib', '--', '--nocapture'], 'shared-crates-unit')]
+          commands += [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-core', '--lib', name, '--', '--nocapture'], 'core-' + name.replace(':', '_')) for name in json.loads(os.environ['CORE_FILTERS'])]
+          # Each CLI entry is "<test target> [<module filter>...]"; the target is
+          # one consolidated binary and the filters select its former file.
+          for entry in json.loads(os.environ['CLI_TESTS']):
+              target, *filters = entry.split()
+              command = ['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-cli', '--test', target]
+              if filters:
+                  command += ['--', *filters]
+              command += ['--nocapture']
+              name = '-'.join([target, *[f.replace(':', '_').rstrip('_') for f in filters]])
+              commands.append((command, 'cli-' + name))
           failed = False
           for command, name in commands:
               with (logs / (name + '.log')).open('w', encoding='utf-8') as log:

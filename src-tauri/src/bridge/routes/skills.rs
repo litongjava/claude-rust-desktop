@@ -481,6 +481,7 @@ async fn superpowers_install(State(state): State<AppState>) -> Json<serde_json::
         Ok(result) => Json(serde_json::json!({
             "success": true,
             "installed_count": result.installed_count,
+            "already_installed_count": result.already_installed_count,
             "failed_count": result.failed_count,
             "errors": result.errors
         })),

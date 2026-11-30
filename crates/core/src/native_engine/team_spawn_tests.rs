@@ -511,6 +511,30 @@ async fn context_search_scopes_parent_agent_teammate_and_owned_resume() {
 }
 
 #[tokio::test]
+async fn foreground_child_leads_with_the_subagent_guidance_before_its_role() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = uuid::Uuid::new_v4().to_string();
+    let (executor, _context) = executor(temp.path(), &parent, "http://127.0.0.1:1".into()).await;
+    let prepared = executor
+        .prepare_delegated_child(
+            &json!({"prompt":"inspect","agent_type":"explore"}),
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let system = prepared.child.system_prompt.as_deref().unwrap();
+    let guidance = crate::prompt::subagent_guidance();
+    assert!(system.starts_with(guidance), "{system}");
+    let role = "You are a read-only code search agent.";
+    let role_at = system.find(role).expect("bound role");
+    assert!(system.find(guidance).unwrap() < role_at, "{system}");
+    assert_eq!(system.matches(guidance).count(), 1, "{system}");
+    assert_eq!(system.matches(role).count(), 1, "{system}");
+}
+
+#[tokio::test]
 async fn foreground_agent_uses_child_memory_after_parent_index_changes() {
     use crate::services::memory_files::FileMemory;
     let temp = tempfile::tempdir().unwrap();

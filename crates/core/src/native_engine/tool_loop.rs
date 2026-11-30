@@ -157,6 +157,12 @@ pub enum EngineEvent {
         assistant_id: Option<String>,
         reason: ContextResetReason,
     },
+    /// Durable mid-turn user/peer input was appended to `messages`; hosts must
+    /// seal the prior assistant segment and continue writing to `assistant_id`.
+    SegmentRollover {
+        session_id: String,
+        assistant_id: Option<String>,
+    },
     /// Progress or status notice emitted during automatic context compaction.
     CompactionNotice(String),
     /// Live local-OCR progress. A phase that emitted `starting` always ends
@@ -369,6 +375,11 @@ impl LoadedTools {
             self.insert(name);
         }
     }
+
+    fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.order.retain(|name| keep(name));
+        self.names.retain(|name| keep(name));
+    }
 }
 
 // The membership set is what the loading policy consults; order never widens it.
@@ -385,6 +396,14 @@ struct InFlightWindow {
     shard_users: std::collections::HashSet<String>,
     /// Installed summary and host attachments, before the retained live suffix.
     boundary_len: usize,
+}
+
+type MessageAdditions = (Vec<String>, Vec<String>);
+type WireRowEncoder<M> = fn(&ToolLoopExecutor, &[Value], &[MessageAdditions]) -> Result<Vec<M>>;
+
+struct RenderedHistory<M> {
+    normalized: Vec<Value>,
+    wire_rows: Vec<M>,
 }
 
 pub struct ToolLoopExecutor {
@@ -450,6 +469,7 @@ pub struct ToolLoopExecutor {
     mcp_read_only_tools: std::collections::HashSet<String>,
     /// Per-server MCP states, read again at the start of every turn.
     mcp_states: std::collections::BTreeMap<String, McpState>,
+    mcp_generation: u64,
     streaming_tool_args: HashMap<String, StreamingToolCall>,
     conv_id: Option<String>,
     /// The assistant message that owns this turn's tool rows, when the host
@@ -2089,6 +2109,7 @@ impl ToolLoopExecutor {
             mcp_tools: Vec::new(),
             mcp_read_only_tools: std::collections::HashSet::new(),
             mcp_states: Default::default(),
+            mcp_generation: 0,
             streaming_tool_args: HashMap::new(),
             conv_id: None,
             parent_message_id: None,
@@ -3912,16 +3933,16 @@ impl ToolLoopExecutor {
     /// Text blocks to place before and after each message's own content: the
     /// context reminders open the first user message, and recorded turn
     /// context follows the message it was recorded for.
-    fn message_additions(&self) -> Vec<(Vec<String>, Vec<String>)> {
+    fn message_additions(&self, messages: &[Value]) -> Vec<MessageAdditions> {
         let target = (!self.context_reminders.is_empty())
             .then(|| {
-                self.messages
+                messages
                     .iter()
                     .position(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
             })
             .flatten();
         let mut additions: Vec<_> =
-            crate::services::turn_context::resolve(&self.turn_context, &self.messages)
+            crate::services::turn_context::resolve(&self.turn_context, messages)
                 .into_iter()
                 .enumerate()
                 .map(|(index, after)| {
@@ -3932,7 +3953,7 @@ impl ToolLoopExecutor {
                             } else {
                                 Vec::new()
                             };
-                            if let Some(id) = self.messages[index]["id"].as_str() {
+                            if let Some(id) = messages[index]["id"].as_str() {
                                 let key = format!("before-message:{id}");
                                 for entry in self.turn_context.iter().filter(|e| e.key == key) {
                                     before.extend(entry.blocks.iter().cloned());
@@ -3945,7 +3966,7 @@ impl ToolLoopExecutor {
                 })
                 .collect();
         if self.mid_turn_continuation_cue {
-            if let Some(first) = self.messages.first() {
+            if let Some(first) = messages.first() {
                 let is_native = first
                     .get("provider_content")
                     .is_some_and(|v| v["compaction"] == true);
@@ -4362,22 +4383,42 @@ impl ToolLoopExecutor {
         Ok(())
     }
 
-    fn record_request_usage(&mut self, snapshot: &Value) {
-        let input = snapshot["inputTokens"].as_u64();
-        let cache_read = snapshot["cacheReadTokens"].as_u64().unwrap_or(0);
-        let cache_write = snapshot["cacheWriteTokens"].as_u64().unwrap_or(0);
-        // Anthropic `input_tokens` excludes cached input; OpenAI `prompt_tokens` includes it.
-        let reported = input.map(|tokens| {
-            if self.provider.provider.api_format == ApiFormat::Anthropic
-                && snapshot["usage"].get("input_tokens").is_some()
-            {
-                tokens
-                    .saturating_add(cache_read)
-                    .saturating_add(cache_write)
-            } else {
-                tokens
-            }
+    pub(super) async fn publish_input_segment_rollover(
+        &mut self,
+        full_text: &mut String,
+    ) -> Result<()> {
+        let (Some(history), Some(previous)) = (
+            self.session_search_storage(),
+            self.parent_message_id.clone(),
+        ) else {
+            return Ok(());
+        };
+        if let Some(ExecutorHistory::Session(shard)) = self.executor_history.clone() {
+            self.flush_replay_segment(
+                &shard,
+                (!full_text.is_empty()).then_some(full_text.as_str()),
+            )?;
+        }
+        let sender = self.event_tx.clone();
+        let event = sender
+            .reserve()
+            .await
+            .map_err(|_| anyhow!("Segment rollover event receiver closed"))?;
+        let next = history.rollover_segment_after_input(&previous)?;
+        self.parent_message_id = Some(next.clone());
+        self.replay_snapshots.clear();
+        self.tool_order = 0;
+        full_text.clear();
+        event.send(EngineEvent::SegmentRollover {
+            session_id: self.conv_id.clone().unwrap_or_default(),
+            assistant_id: Some(next),
         });
+        Ok(())
+    }
+
+    fn record_request_usage(&mut self, snapshot: &Value) {
+        let reported =
+            crate::request_usage::RequestTokens::from_snapshot(snapshot).input_including_cache();
         if let Some(cu) = snapshot.get("contextUsage").filter(|v| v.is_object()) {
             let overhead = cu["instructions"]["estimated_tokens"]
                 .as_u64()
@@ -4885,6 +4926,12 @@ impl ToolLoopExecutor {
     }
 
     async fn refresh_mcp_tools(&mut self) -> Result<()> {
+        // Capture generation before reading states and tools so a concurrent
+        // toggle during discovery is picked up on the next iteration.
+        self.mcp_generation = self
+            .mcp_registry
+            .as_ref()
+            .map_or(0, |registry| registry.generation());
         // Read once per turn next to the discovery, so a saved change applies
         // to this request without another lookup per tool.
         self.mcp_states = self
@@ -4901,6 +4948,85 @@ impl ToolLoopExecutor {
             self.mcp_read_only_tools = read_only;
         }
         Ok(())
+    }
+
+    fn active_mcp_tool_states(&self) -> std::collections::BTreeMap<String, McpState> {
+        let customization = self.customization().unwrap_or_default();
+        let mut active = std::collections::BTreeMap::new();
+        for tool in &self.mcp_tools {
+            if customization.is_disabled(&tool.name) || !self.tool_is_allowed(&tool.name) {
+                continue;
+            }
+            let Some(server) = crate::mcp::states::server_of(&tool.name) else {
+                continue;
+            };
+            let state = crate::mcp::states::effective(&self.mcp_states, server);
+            if matches!(state, McpState::User | McpState::OnDemand) {
+                active.insert(tool.name.clone(), state);
+            }
+        }
+        active
+    }
+
+    /// Refresh MCP tools mid-turn if `McpServerManager` changed since the last sync,
+    /// pruning disabled tools from `loaded_tools` and returning an optional
+    /// `<system-reminder>` describing newly available or removed tools.
+    async fn sync_mcp_tools_if_changed(&mut self) -> Result<Option<String>> {
+        let Some(registry) = &self.mcp_registry else {
+            return Ok(None);
+        };
+        if registry.generation() == self.mcp_generation {
+            return Ok(None);
+        }
+        let before = self.active_mcp_tool_states();
+        self.refresh_mcp_tools().await?;
+        let mcp_names: std::collections::HashSet<&str> =
+            self.mcp_tools.iter().map(|tool| tool.name.as_str()).collect();
+        self.loaded_tools.retain(|name| {
+            let Some(server) = crate::mcp::states::server_of(name) else {
+                return true;
+            };
+            mcp_names.contains(name)
+                && matches!(
+                    crate::mcp::states::effective(&self.mcp_states, server),
+                    McpState::User | McpState::OnDemand
+                )
+        });
+        let after = self.active_mcp_tool_states();
+        let added: Vec<String> = after
+            .iter()
+            .filter(|(name, _)| !before.contains_key(*name))
+            .map(|(name, state)| {
+                if *state == McpState::OnDemand {
+                    format!("{name} (via ToolLoad)")
+                } else {
+                    name.clone()
+                }
+            })
+            .collect();
+        let removed: Vec<String> = before
+            .keys()
+            .filter(|name| !after.contains_key(*name))
+            .cloned()
+            .collect();
+        if added.is_empty() && removed.is_empty() {
+            return Ok(None);
+        }
+        let mut lines = vec![
+            "<system-reminder>".to_owned(),
+            "MCP tools changed mid-turn:".to_owned(),
+        ];
+        if !added.is_empty() {
+            lines.push(format!("Now available: {}", added.join(", ")));
+        }
+        if !removed.is_empty() {
+            lines.push(format!(
+                "No longer available (disabled or stopped): {}",
+                removed.join(", ")
+            ));
+        }
+        lines.push("</system-reminder>".to_owned());
+        Ok(Some(lines.join("\n")))
     }
 
     fn refresh_provider(&mut self) -> Result<()> {
@@ -4996,69 +5122,12 @@ impl ToolLoopExecutor {
         }
     }
 
-    fn apply_reasoning_prompt(&mut self) {
+    pub(super) fn apply_reasoning_prompt(&mut self) {
         if matches!(self.reasoning_mode, ReasoningMode::Deep) {
             if let Some(ref sp) = self.system_prompt {
                 self.system_prompt = Some(format!("{}\n\nYou are in deep reasoning mode. For any destructive operations, you MUST ask for user confirmation before proceeding.", sp));
             } else {
                 self.system_prompt = Some("You are in deep reasoning mode. For any destructive operations, you MUST ask for user confirmation before proceeding.".to_string());
-            }
-        }
-    }
-
-    pub(super) async fn replay_request(&mut self) -> Result<super::followup::WireRequest> {
-        if self.executor_history.is_none() {
-            self.compress_history();
-        }
-        match self.provider.provider.api_format {
-            ApiFormat::Anthropic => {
-                let mut messages = self.build_anthropic_messages()?;
-                self.apply_reasoning_prompt();
-                let _ = self
-                    .replay_window(
-                        &self.compaction_gate.clone(),
-                        &mut messages,
-                        None,
-                        false,
-                        Self::render_anthropic_messages,
-                    )
-                    .await?;
-                let prepared = self.prepare_request()?;
-                let body = self.anthropic_client.request_body(
-                    &self.provider,
-                    messages,
-                    prepared.system_prompt.as_deref(),
-                    prepared.tools,
-                    self.max_tokens,
-                    matches!(self.reasoning_mode, ReasoningMode::Deep),
-                )?;
-                Ok(super::followup::WireRequest {
-                    api: "anthropic-messages".into(),
-                    body,
-                    builtin_vision: None,
-                })
-            }
-            ApiFormat::OpenAI => {
-                let mut messages = self.build_openai_messages()?;
-                self.apply_reasoning_prompt();
-                let _ = self
-                    .replay_window(
-                        &self.compaction_gate.clone(),
-                        &mut messages,
-                        None,
-                        false,
-                        Self::render_openai_messages,
-                    )
-                    .await?;
-                let prepared = self.prepare_request()?;
-                self.openai_client.request_body(
-                    &self.provider,
-                    messages,
-                    prepared.system_prompt.as_deref(),
-                    prepared.tools,
-                    self.max_tokens,
-                    self.conv_id.as_deref(),
-                )
             }
         }
     }
@@ -5868,6 +5937,24 @@ impl ToolLoopExecutor {
         }
 
         if let Some(ref registry) = self.mcp_registry {
+            if let Some(server) = crate::mcp::states::server_of(tool_name) {
+                let live_states = self
+                    .search_config_path
+                    .as_deref()
+                    .and_then(crate::data_layout::data_root_of)
+                    .map(crate::mcp::states::load)
+                    .unwrap_or_else(|| self.mcp_states.clone());
+                let state = crate::mcp::states::effective(&live_states, server);
+                if matches!(state, McpState::Off | McpState::UserOnly)
+                    || !registry.is_server_active(server).await
+                {
+                    return CallStep::Finished((
+                        tool_input.clone(),
+                        format!("MCP server '{server}' was disabled; tool '{tool_name}' is unavailable."),
+                        true,
+                    ));
+                }
+            }
             if registry.is_mcp_tool(tool_name).await {
                 let output_str;
                 let mut is_error;
@@ -6266,6 +6353,9 @@ impl ToolLoopExecutor {
                 .deliver_queued_inputs(std::mem::take(&mut after_tool_results))
                 .await?;
             let peers = self.drain_peer_messages()?;
+            if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
+                self.publish_input_segment_rollover(&mut full_text).await?;
+            }
             let memory_changed =
                 if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
                     crate::services::memory_files::prompt::Admission::refresh(shard)?
@@ -6302,6 +6392,12 @@ impl ToolLoopExecutor {
                     content,
                 });
             }
+            if let Some(reminder) = self.sync_mcp_tools_if_changed().await? {
+                conversation_messages.push(AnthropicMessage {
+                    role: "user".into(),
+                    content: AnthropicContent::Text(reminder),
+                });
+            }
 
             self.auto_history = conversation_messages
                 .iter()
@@ -6330,7 +6426,7 @@ impl ToolLoopExecutor {
                     &full_text,
                     &mut request_messages,
                     active_durable_len,
-                    Self::render_anthropic_messages,
+                    Self::render_anthropic_rows,
                 ))
                 .await?
                 {
@@ -6359,7 +6455,7 @@ impl ToolLoopExecutor {
                 &mut request_messages,
                 Some(active_durable_len),
                 mid_turn_managed,
-                Self::render_anthropic_messages,
+                Self::render_anthropic_rows,
             ))
             .await?
             {
@@ -6549,18 +6645,8 @@ impl ToolLoopExecutor {
                         "message_start" => {
                             if let Some(message) = event.get("message") {
                                 if let Some(usage) = message.get("usage") {
-                                    if let Some(input_tokens) =
-                                        usage.get("input_tokens").and_then(|v| v.as_f64())
-                                    {
-                                        crate::metrics::TOKENS_CONSUMED.inc_by(input_tokens);
-                                    }
-                                    if let Some(output_tokens) =
-                                        usage.get("output_tokens").and_then(|v| v.as_f64())
-                                    {
-                                        crate::metrics::TOKENS_CONSUMED.inc_by(output_tokens);
-                                    }
                                     let _ =
-                                        self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
+                                        self.event_tx.send(EngineEvent::Usage(request_trace.usage_event(usage))).await;
                                 }
                             }
                         }
@@ -6747,12 +6833,10 @@ impl ToolLoopExecutor {
                                     .await;
                             }
                             if let Some(usage) = event.get("usage") {
-                                if let Some(output_tokens) =
-                                    usage.get("output_tokens").and_then(|v| v.as_f64())
-                                {
-                                    crate::metrics::TOKENS_CONSUMED.inc_by(output_tokens);
-                                }
-                                let _ = self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
+                                let _ = self
+                                    .event_tx
+                                    .send(EngineEvent::Usage(request_trace.usage_event(usage)))
+                                    .await;
                             }
                         }
                         "message_stop" => {}
@@ -7011,6 +7095,7 @@ impl ToolLoopExecutor {
                 let queued = self.finish_deferred_steers(can_continue).await?;
                 let peers = can_continue && !self.drain_peer_messages()?.is_empty();
                 if queued || peers {
+                    self.publish_input_segment_rollover(&mut full_text).await?;
                     self.reload_session_history()?;
                     conversation_messages = self.build_anthropic_messages()?;
                     continue;
@@ -7141,6 +7226,9 @@ impl ToolLoopExecutor {
                 .deliver_queued_inputs(std::mem::take(&mut after_tool_results))
                 .await?;
             let peers = self.drain_peer_messages()?;
+            if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
+                self.publish_input_segment_rollover(&mut full_text).await?;
+            }
             let memory_changed =
                 if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
                     crate::services::memory_files::prompt::Admission::refresh(shard)?
@@ -7189,6 +7277,16 @@ impl ToolLoopExecutor {
                     provider_content: None,
                 });
             }
+            if let Some(reminder) = self.sync_mcp_tools_if_changed().await? {
+                conversation_messages.push(OpenAIMessage {
+                    role: "user".into(),
+                    content: OpenAIContent::Text(reminder),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    reasoning_content: None,
+                    provider_content: None,
+                });
+            }
 
             self.auto_history = conversation_messages
                 .iter()
@@ -7217,7 +7315,7 @@ impl ToolLoopExecutor {
                     &full_text,
                     &mut request_messages,
                     active_durable_len,
-                    Self::render_openai_messages,
+                    Self::render_openai_rows,
                 ))
                 .await?
                 {
@@ -7246,7 +7344,7 @@ impl ToolLoopExecutor {
                 &mut request_messages,
                 Some(active_durable_len),
                 mid_turn_managed,
-                Self::render_openai_messages,
+                Self::render_openai_rows,
             ))
             .await?
             {
@@ -7595,17 +7693,10 @@ impl ToolLoopExecutor {
                                 .event_tx
                                 .send(EngineEvent::RequestSnapshot(request_trace.started()))
                                 .await;
-                            if let Some(tokens) =
-                                usage.get("prompt_tokens").and_then(|v| v.as_f64())
-                            {
-                                crate::metrics::TOKENS_CONSUMED.inc_by(tokens);
-                            }
-                            if let Some(tokens) =
-                                usage.get("completion_tokens").and_then(|v| v.as_f64())
-                            {
-                                crate::metrics::TOKENS_CONSUMED.inc_by(tokens);
-                            }
-                            let _ = self.event_tx.send(EngineEvent::Usage(usage.clone())).await;
+                            let _ = self
+                                .event_tx
+                                .send(EngineEvent::Usage(request_trace.usage_event(usage)))
+                                .await;
                         }
                         let choices = match event.get("choices").and_then(|c| c.as_array()) {
                             Some(c) => c,
@@ -8066,6 +8157,7 @@ impl ToolLoopExecutor {
                 let queued = self.finish_deferred_steers(can_continue).await?;
                 let peers = can_continue && !self.drain_peer_messages()?.is_empty();
                 if queued || peers {
+                    self.publish_input_segment_rollover(&mut full_text).await?;
                     self.reload_session_history()?;
                     conversation_messages = self.build_openai_messages()?;
                     continue;
@@ -8123,10 +8215,20 @@ impl ToolLoopExecutor {
         Ok((full_text, stop_reason))
     }
 
-    pub(super) fn prepare_main_history(&self) -> Result<Vec<Value>> {
-        let mut messages = multimodal::normalize_messages(&self.messages)?;
-        self.render_history(&mut messages)?;
-        Ok(messages)
+    fn render_canonical_history<M>(
+        &self,
+        canonical: &[Value],
+        encode: WireRowEncoder<M>,
+    ) -> Result<RenderedHistory<M>> {
+        // Saved turn context is keyed by the original content and its occurrence.
+        let additions = self.message_additions(canonical);
+        let mut normalized = multimodal::normalize_messages(canonical)?;
+        self.render_history(&mut normalized)?;
+        let wire_rows = encode(self, &normalized, &additions)?;
+        Ok(RenderedHistory {
+            normalized,
+            wire_rows,
+        })
     }
 
     fn build_anthropic_messages(&self) -> Result<Vec<AnthropicMessage>> {
@@ -8138,14 +8240,16 @@ impl ToolLoopExecutor {
                 .map(serde_json::from_value)
                 .collect::<serde_json::Result<_>>()?);
         }
-        self.render_anthropic_messages(&self.message_additions())
+        Ok(self
+            .render_canonical_history(&self.messages, Self::render_anthropic_rows)?
+            .wire_rows)
     }
 
-    fn render_anthropic_messages(
+    fn render_anthropic_rows(
         &self,
-        additions: &[(Vec<String>, Vec<String>)],
+        messages: &[Value],
+        additions: &[MessageAdditions],
     ) -> Result<Vec<AnthropicMessage>> {
-        let messages = self.prepare_main_history()?;
         Ok(messages
             .iter()
             .enumerate()
@@ -8252,18 +8356,21 @@ impl ToolLoopExecutor {
                 .map(serde_json::from_value)
                 .collect::<serde_json::Result<_>>()?);
         }
-        self.render_openai_messages(&self.message_additions())
+        Ok(self
+            .render_canonical_history(&self.messages, Self::render_openai_rows)?
+            .wire_rows)
     }
 
-    fn render_openai_messages(
+    fn render_openai_rows(
         &self,
-        additions: &[(Vec<String>, Vec<String>)],
+        messages: &[Value],
+        additions: &[MessageAdditions],
     ) -> Result<Vec<OpenAIMessage>> {
         // Responses accepts content arrays for user messages, so the stable
         // instruction blocks stay separate for caching. Chat Completions keeps
         // one string because several compatible servers reject arrays there.
         let separate_parts = super::provider_runtime::responses_api(&self.provider);
-        let messages = self.prepare_main_history()?;
+
         let mut built: Vec<_> = messages
             .iter()
             .enumerate()
@@ -11325,5 +11432,126 @@ mod web_fetch_with_prompt_tests {
         ] {
             assert!(is_effort_rejection(&anyhow!(text.to_owned())), "{text}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mcp_live_tests {
+    use super::*;
+    use crate::mcp::{McpServerConfig, McpServerManager, McpToolRegistry};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
+    fn dummy_provider() -> ResolvedProvider {
+        ResolvedProvider {
+            provider: serde_json::from_value(json!({
+                "id": "fixture",
+                "name": "Fixture",
+                "base_url": "http://127.0.0.1:9",
+                "api_key": "fixture-only",
+                "api_format": "anthropic",
+                "models": [],
+                "enabled": true
+            }))
+            .unwrap(),
+            model: serde_json::from_value(json!({
+                "id": "test-model",
+                "name": "test-model",
+                "enabled": true,
+                "supports_web_search": false
+            }))
+            .unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn mid_turn_sync_refreshes_tools_prunes_loaded_and_blocks_disabled_calls() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let mcp_path = data_dir.join("mcp-servers.json");
+        std::fs::write(&mcp_path, r#"{"mcpServers":{}}"#).unwrap();
+        let search_config = data_dir.join("config.json");
+        std::fs::write(&search_config, "{}").unwrap();
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/live-mcp.cjs");
+
+        let manager = Arc::new(McpServerManager::new(mcp_path));
+        manager.initialize().await.unwrap();
+        manager
+            .add_server(McpServerConfig {
+                id: "live".into(),
+                name: "live".into(),
+                command: "node".into(),
+                args: vec![fixture.to_string_lossy().into()],
+                env: HashMap::from([("REVISION".into(), "1".into())]),
+                enabled: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        manager.start_server("live").await.unwrap();
+        manager
+            .set_server_state("live", McpState::OnDemand)
+            .await
+            .unwrap();
+
+        let registry = Arc::new(McpToolRegistry::new(manager.clone()));
+        let (tx, _rx) = mpsc::channel(8);
+        let mut executor = ToolLoopExecutor::new(
+            dummy_provider(),
+            vec![],
+            None,
+            1024,
+            tx,
+            root.path().to_string_lossy().into_owned(),
+            ReasoningMode::Standard,
+        )
+        .with_mcp_registry(registry)
+        .with_search_config_path(search_config);
+
+        executor.refresh_mcp_tools().await.unwrap();
+        executor.loaded_tools.insert("mcp__live__probe".into());
+        assert!(executor
+            .mcp_tools
+            .iter()
+            .any(|tool| tool.name == "mcp__live__probe"));
+        assert!(executor.sync_mcp_tools_if_changed().await.unwrap().is_none());
+
+        // Disable mid-turn: next sync prunes loaded_tools and emits a reminder.
+        manager.set_server_enabled("live", false).await.unwrap();
+        let reminder = executor
+            .sync_mcp_tools_if_changed()
+            .await
+            .unwrap()
+            .expect("mid-turn disable must emit a reminder");
+        assert!(reminder.contains("No longer available"), "{reminder}");
+        assert!(reminder.contains("mcp__live__probe"), "{reminder}");
+        assert!(!executor.loaded_tools.contains("mcp__live__probe"));
+
+        // Re-enable mid-turn: next sync discovers it again and notifies the model.
+        manager
+            .set_server_state("live", McpState::User)
+            .await
+            .unwrap();
+        manager.start_server("live").await.unwrap();
+        let reminder = executor
+            .sync_mcp_tools_if_changed()
+            .await
+            .unwrap()
+            .expect("mid-turn enable must emit a reminder");
+        assert!(reminder.contains("Now available"), "{reminder}");
+        assert!(reminder.contains("mcp__live__probe"), "{reminder}");
+
+        // Pre-dispatch check rejects calls if disabled after request preparation.
+        executor.exposed_tools = Some(std::collections::HashSet::from(["mcp__live__probe".into()]));
+        manager.set_server_enabled("live", false).await.unwrap();
+        let (_, output, is_error) = executor
+            .execute_tool_call("mcp__live__probe", &serde_json::json!({}), "call-1")
+            .await;
+        assert!(is_error);
+        assert!(output.contains("disabled"), "{output}");
+
+        manager.shutdown_all().await.unwrap();
     }
 }

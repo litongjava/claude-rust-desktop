@@ -13,4 +13,4 @@ Writing `Fetch fixture\r` as one input chunk did not produce a separate submit a
 Write the draft, wait for the editor row to display it, then send `\r` separately, as in the prompt submission stability tests.
 
 ## Verification
-`cargo test --locked -p deepseek-code-cli --test prompt_submit_stability -- web_fetch_http_prompt` passed all three tests on Windows, including six interactive ConPTY selections.
+`cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_stability::web_fetch_http_prompt` passed all three tests on Windows, including six interactive ConPTY selections.

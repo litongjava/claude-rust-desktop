@@ -120,11 +120,11 @@ fn usage_rows(session: &Session, paths: &RuntimePaths) -> Result<Vec<String>> {
         format!("Total duration (wall): {}", seconds(wall)),
         format!("Total code changes:    {added} lines added, {removed} lines removed"),
         format!(
-            "Usage:                 {} input, {} output, {} cache read, {} cache write",
-            count("input_tokens"),
-            count("output_tokens"),
-            count("cache_read_tokens"),
-            count("cache_write_tokens")
+            "Usage:                 {} uncached input, {} output, {} cache read, {} cache write",
+            count("input_uncached"),
+            count("output"),
+            count("cache_read"),
+            count("cache_write")
         ),
     ])
 }

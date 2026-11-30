@@ -13,4 +13,4 @@ Bulk cancellation drained the pending requests without remembering their IDs. Th
 Remember bulk-cancelled IDs in the same bounded queue used for single-request cancellation. Ignore a reply to a cancelled ID without applying its decision; continue rejecting unknown IDs.
 
 ## Verification
-`cargo test --locked -p deepseek-code-cli --test sdk http_scopes::interrupt_then_late_answer` is covered by the verified `http_scopes::` integration run. After an interrupt, a late user-scope allow does not fetch or grant access; the next request prompts with a fresh ID.
+`cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::http_scopes::interrupt_then_late_answer` is covered by the verified `http_scopes::` integration run. After an interrupt, a late user-scope allow does not fetch or grant access; the next request prompts with a fresh ID.

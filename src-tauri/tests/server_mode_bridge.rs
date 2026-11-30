@@ -26,6 +26,7 @@ async fn server_mode_serves_the_ui_and_protects_the_api() {
     options.access_token = Some(TOKEN.into());
     options.static_dir = Some(web);
     options.allowed_origins = vec!["tauri://localhost".into()];
+    options.enable_metrics = false;
     let server = tokio::spawn(async move { bridge.serve(options).await });
 
     let base = format!("http://127.0.0.1:{port}");
@@ -52,6 +53,12 @@ async fn server_mode_serves_the_ui_and_protects_the_api() {
     }
     let bearer = client.get(format!("{base}/api/conversations")).bearer_auth(TOKEN).send().await.unwrap();
     assert_eq!(bearer.status(), 200);
+
+    // Metrics are opt-in: even an authenticated read is 404, and the SPA shell
+    // must not answer instead.
+    let metrics = client.get(format!("{base}/metrics")).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(metrics.status(), 404);
+    assert!(!metrics.text().await.unwrap().contains("<title>shell</title>"));
 
     // Login exchanges the token for an HttpOnly cookie; a wrong token is refused.
     let wrong = client.post(format!("{base}/api/auth/login")).json(&json!({"token": "wrong"})).send().await.unwrap();
@@ -96,6 +103,57 @@ async fn server_mode_serves_the_ui_and_protects_the_api() {
     assert!(callback.text().await.unwrap().contains("Unknown or expired OAuth state"));
     let repos = client.get(format!("{base}/api/github/repos")).bearer_auth(TOKEN).send().await.unwrap();
     assert_eq!(repos.status(), 401);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn metrics_endpoint_is_opt_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let web = dir.path().join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join("index.html"), "<!doctype html><title>shell</title>").unwrap();
+
+    let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+    let db = paths.open_database().unwrap();
+    let bridge = BridgeServer::new(dir.path().join("data"), db);
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+    let mut options = ServeOptions::local(port);
+    options.try_next_ports = false;
+    options.access_token = Some(TOKEN.into());
+    options.static_dir = Some(web);
+    options.enable_metrics = true;
+    let server = tokio::spawn(async move { bridge.serve(options).await });
+
+    let base = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+    let mut ready = false;
+    for _ in 0..100 {
+        if client.get(format!("{base}/health")).send().await.is_ok_and(|r| r.status().is_success()) {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(ready, "server did not start");
+
+    // An opt-in endpoint still needs the token on a server.
+    assert_eq!(client.get(format!("{base}/metrics")).send().await.unwrap().status(), 401);
+
+    let response = client.get(format!("{base}/metrics")).bearer_auth(TOKEN).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(
+        response.headers()["content-type"].to_str().unwrap().starts_with("text/plain"),
+        "{:?}",
+        response.headers()["content-type"]
+    );
+    let body = response.text().await.unwrap();
+    assert!(body.contains("# HELP http_requests_total Total HTTP requests"), "{body}");
+    assert!(body.contains("# TYPE http_requests_total counter"), "{body}");
+    assert!(body.contains("# TYPE active_sse_connections gauge"), "{body}");
+    assert!(body.contains("# TYPE http_request_duration_seconds histogram"), "{body}");
+    assert!(body.contains("http_request_duration_seconds_bucket{le=\"+Inf\"}"), "{body}");
+    assert!(body.contains("http_request_duration_seconds_count"), "{body}");
 
     server.abort();
 }

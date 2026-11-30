@@ -439,23 +439,17 @@ pub(crate) async fn prepare_child_session(
         "--output-format".into(),
         "stream-json".into(),
     ]);
-    let mut system = definition
-        .as_ref()
-        .map(|definition| definition.system_prompt.clone())
-        .unwrap_or_default();
-    if let Some(extra) = spawn
-        .system_prompt_append
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-    {
-        if !system.trim().is_empty() {
-            system.push_str("\n\n");
-        }
-        system.push_str(extra);
-    }
-    if !system.trim().is_empty() {
-        arguments.extend(["--append-system-prompt".into(), system]);
-    }
+    // The general subagent discipline leads the appended prompt, then the bound
+    // role, then this dispatch's own instructions. A fork has no bound role but
+    // is still a delegated child. The child's own base prompt is untouched, so
+    // its cached prefix stays the same.
+    let system = crate::prompt::subagent_appendix(
+        definition
+            .as_ref()
+            .map(|definition| definition.system_prompt.as_str()),
+        spawn.system_prompt_append.as_deref(),
+    );
+    arguments.extend(["--append-system-prompt".into(), system]);
     if let Some(effort) = spawn.effort.as_deref() {
         arguments.extend(["--effort".into(), effort.to_owned()]);
     }
@@ -986,6 +980,71 @@ mod tests {
         assert!(
             arguments.ends_with(&background_sessions::PromptOrigin::Generated.arguments("inspect"))
         );
+    }
+
+    #[tokio::test]
+    async fn launch_appends_the_subagent_guidance_before_the_role_and_dispatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = service_context(temp.path());
+        let parent = SessionStore::new(context.db.clone())
+            .create(temp.path(), "fixture", "fixture")
+            .unwrap();
+        let mut request = spawn(temp.path(), &parent, "inspect");
+        request.system_prompt_append = Some("DISPATCH_SENTINEL".into());
+        request.executable_override = Some(quiet_executable());
+        let handle = spawn_child_session(
+            ChildLaunchConfig {
+                provider: provider(),
+                permission_mode: "bypass".into(),
+            },
+            request,
+        )
+        .await
+        .unwrap();
+        let arguments = launch_arguments(temp.path(), &handle.job_id);
+        let at = arguments
+            .iter()
+            .position(|argument| argument == "--append-system-prompt")
+            .expect("the child launch appends a system prompt");
+        let system = &arguments[at + 1];
+        let guidance = crate::prompt::subagent_guidance();
+        let role = "Complete the requested task using the shared tools";
+        let role_at = system.find(role).expect("bound role");
+        let dispatch_at = system.find("DISPATCH_SENTINEL").expect("dispatch append");
+        assert!(system.starts_with(guidance), "{system}");
+        assert!(role_at < dispatch_at, "{system}");
+        for marker in [guidance, role, "DISPATCH_SENTINEL"] {
+            assert_eq!(system.matches(marker).count(), 1, "{system}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fork_launch_gets_the_subagent_guidance_without_a_role() {
+        let temp = tempfile::tempdir().unwrap();
+        let context = service_context(temp.path());
+        let parent = SessionStore::new(context.db.clone())
+            .create(temp.path(), "fixture", "fixture")
+            .unwrap();
+        let mut request = spawn(temp.path(), &parent, "inspect");
+        request.fork = true;
+        request.executable_override = Some(quiet_executable());
+        let handle = spawn_child_session(
+            ChildLaunchConfig {
+                provider: provider(),
+                permission_mode: "bypass".into(),
+            },
+            request,
+        )
+        .await
+        .unwrap();
+        assert_eq!(handle.agent_type, "fork");
+        let arguments = launch_arguments(temp.path(), &handle.job_id);
+        let at = arguments
+            .iter()
+            .position(|argument| argument == "--append-system-prompt")
+            .expect("the fork launch appends a system prompt");
+        assert_eq!(&arguments[at + 1], crate::prompt::subagent_guidance());
+        assert!(arguments.iter().any(|argument| argument.contains(FORK_DIRECTIVE)));
     }
 
     #[tokio::test]

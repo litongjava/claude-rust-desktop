@@ -40,6 +40,123 @@ pub(super) fn queued_turn_input(c: &Connection) -> Result<Option<String>> {
 }
 
 impl SessionRead<'_> {
+    pub(crate) fn has_running_turn(&self) -> Result<bool> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT 1 FROM execution_turns WHERE status='running' LIMIT 1")?
+            .exists([])?)
+    }
+
+    pub(crate) fn notification_sequences(&self, id: &str) -> Result<(Option<i64>, Option<i64>)> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT (SELECT rowid FROM delivery_receipts WHERE delivery_id=?1),
+                    (SELECT rowid FROM messages WHERE id=?1)",
+            )?
+            .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?)
+    }
+
+    pub(crate) fn compaction_turn_start(&self, id: &str, origin: Option<&str>) -> Result<bool> {
+        // A next-turn delivery starts its own exchange even for a notification.
+        if self
+            .0
+            .prepare_cached("SELECT 1 FROM delivery_generations WHERE delivery_id=?1")?
+            .exists([id])?
+        {
+            return Ok(true);
+        }
+        if !matches!(
+            origin,
+            None | Some(
+                "typed"
+                    | "generated"
+                    | "scheduled"
+                    | "delegation"
+                    | "mcp_prompt"
+                    | "continuation"
+                    | "goal_continuation"
+                    | "error_resume"
+                    | "legacy_queue"
+            )
+        ) {
+            return Ok(false);
+        }
+        Ok(self.0.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND role='user'
+            AND NOT is_compact_boundary AND NOT EXISTS (SELECT 1 FROM delivery_receipts WHERE delivery_id=?1)")?.exists([id])?)
+    }
+
+    /// Read the physical call selected by a consolidated result row. The wire
+    /// projection can omit its error flag, arguments and original diagnostic.
+    pub(crate) fn compaction_result(
+        &self,
+        id: &str,
+    ) -> Result<crate::db::message_repo::ToolCallRow> {
+        Ok(self.0.prepare_cached(
+            "SELECT id,message_id,name,input,output,is_error,sort_order FROM tool_calls WHERE id=?1",
+        )?.query_row([id], crate::db::message_repo::read_tool_call)?)
+    }
+
+    pub(crate) fn local_summary_state(
+        &self,
+        id: &str,
+    ) -> Result<Option<compaction::window_summary::Summary>> {
+        let state: Option<String> = self
+            .0
+            .prepare_cached(
+                "SELECT json_extract(meta.value,'$.localSummaryV1') FROM message_metadata meta
+             JOIN messages m ON m.id=meta.message_id WHERE m.id=?1 AND m.is_compact_boundary",
+            )?
+            .query_row([id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        state
+            .map(|json| serde_json::from_str(&json).map_err(Into::into))
+            .transpose()
+    }
+
+    pub(crate) fn successful_compaction_result(
+        &self,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>, String)>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT t.name,t.input,t.output,s.materialized FROM tool_calls t
+             JOIN context_search_sources s ON s.kind='tool' AND s.id=t.id
+             WHERE t.id=?1 AND t.is_error=0 AND typeof(t.output)='text' AND s.size>=0
+             AND t.name!='ContextSearch' AND t.model_recovery IS NULL AND s.materialized!=1
+             AND NOT EXISTS (SELECT 1 FROM tool_call_origins WHERE tool_call_id=t.id)",
+        )?;
+        let Some((name, input, output, materialized)) = query
+            .query_row([id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        if crate::tools::tasks::is_task(crate::permissions::patterns::canonical_tool_name(&name)) {
+            return Ok(None);
+        }
+        // Unclassified older sessions can have a recovery projection computed
+        // by ContextSearch on read. Keep its references in the snapshot.
+        if materialized == 0 && crate::native_engine::tool_loop::eligible(&name) {
+            let session: String = self
+                .0
+                .query_row("SELECT id FROM manifest", [], |row| row.get(0))?;
+            if crate::db::model_results::legacy_search(self.0, &session, &name, id, false)?
+                .is_some()
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some((name, input, output)))
+    }
+
     pub fn queued_turn_input(&self) -> Result<Option<String>> {
         queued_turn_input(self.0)
     }
@@ -82,9 +199,13 @@ impl SessionWrite<'_> {
         ).optional()?;
         if let Some(message) = &message {
             self.finish_compaction_metrics(message, snapshot)?;
+            let mut metadata = metadata.clone();
+            if let Some(turn) = crate::db::turn_repo::running_turn(self.0, self.1)? {
+                metadata["turnId"] = serde_json::json!(turn.turn_id);
+            }
             self.set_request_metadata(
                 snapshot["id"].as_str().context("Missing request ID")?,
-                metadata,
+                &metadata,
             )?;
         }
         Ok(message)
@@ -291,6 +412,24 @@ impl SessionDb {
         cut: &CompactionWindow,
         summary: &compaction::GeneratedSummary,
     ) -> Result<String> {
+        self.commit_window(cut, summary, None)
+    }
+
+    pub(crate) fn commit_local_window(
+        &self,
+        cut: &CompactionWindow,
+        text: &str,
+        state: &compaction::window_summary::Summary,
+    ) -> Result<String> {
+        self.commit_window(cut, &text.into(), Some(serde_json::to_string(state)?))
+    }
+
+    fn commit_window(
+        &self,
+        cut: &CompactionWindow,
+        summary: &compaction::GeneratedSummary,
+        local_state: Option<String>,
+    ) -> Result<String> {
         let git = self.compaction_git();
         let _guard = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
@@ -299,7 +438,14 @@ impl SessionDb {
                 compaction::fingerprint(w.0, w.1)?.0 == cut.fingerprint,
                 "Session changed during compaction"
             );
-            w.commit_summary(summary, &memory, git.as_deref(), cut.before.as_deref())
+            let id = w.commit_summary(summary, &memory, git.as_deref(), cut.before.as_deref())?;
+            if let Some(state) = &local_state {
+                ensure!(w.0.execute(
+                    "UPDATE message_metadata SET value=json_set(value,'$.localSummaryV1',json(?2)) WHERE message_id=?1",
+                    params![id, state],
+                )? == 1, "Missing metadata for local summary");
+            }
+            Ok(id)
         })
     }
 

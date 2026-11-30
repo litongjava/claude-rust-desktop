@@ -337,6 +337,7 @@ impl Stores {
         Ok((lease, sealed))
     }
 
+    #[cfg(feature = "desktop")]
     pub fn feishu_conversation(&self,chat:&str,title:Option<String>)->Result<super::im::FeishuChatMapping> {
         if let Some(row)=self.feishu_mapping(chat)? {return Ok(row);}
         let id=uuid::Uuid::new_v4().to_string();
@@ -490,14 +491,16 @@ impl Stores {
         source: Option<copy::Source>,
     ) -> Result<SessionDb> {
         self.check_destination(id)?;
-        let (op, meta) = self.global().write("create intent", id, true, |tx| {
+        use crate::services::memory_files;
+        let (op, meta, config) = self.global().write("create intent", id, true, |tx| {
             let (op, meta) = self.prepare(tx, id, &options, &seed, source.clone())?;
             op.insert(tx, Some(&serde_json::to_string(&meta)?))?;
+            let config = memory_files::activate_for_creation(tx)?;
             self.step(Phase::BeforeCreateIntentCommit)?;
-            Ok((op, meta))
+            Ok((op, meta, config))
         })?;
         self.step(Phase::CreateIntent)?;
-        self.build(&op, &meta, options.first_message.as_ref(), seed)?;
+        self.build(&op, &meta, options.first_message.as_ref(), seed, config)?;
         self.publish(&op, &meta, &op.stage(self))?;
         Ok(SessionDb {
             stores: self.clone(),
@@ -513,6 +516,7 @@ impl Stores {
         meta: &Metadata,
         first: Option<&FirstMessage>,
         seed: Seed<'_>,
+        config: crate::memory::MemoryConfig,
     ) -> Result<()> {
         let id = &op.id;
         let created = &meta.created;
@@ -546,7 +550,8 @@ impl Stores {
             &roots,
             &op.incarnation,
             id,
-            session_dir.clone(),
+            session_dir,
+            Some(config),
         )?
         .staged_session(stage.join("memory"));
         sync_dir(stage.parent().unwrap())?;

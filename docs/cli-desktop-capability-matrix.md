@@ -40,6 +40,6 @@
 
 P0 已交付共享服务上下文（RuntimePaths/数据库/凭据）、结构化状态、增量数据库迁移、跨进程租约和完整 team-sync 运行/停止链路。模型、工具、权限、会话继续复用原 NativeEngine。P1 团队记忆是明确分享的独立范围，个人 MemEx 数据不会自动上传；团队记忆现可显式按项目授权进入模型上下文，绑定团队/端点且不包含凭据。
 
-自动化证据：`crates/core/tests/peripheral_services.rs`、`crates/cli/tests/peripheral.rs`、`src/components/{VoiceInput,ServicesSettings}.test.tsx`。Windows 原生设备证据：显式运行 `native_microphone_capture_releases_the_device -- --ignored`；这不是识别准确率或 WebView2 权限验收。
+自动化证据：`crates/core/tests/services_remote/peripheral_services.rs`、`crates/cli/tests/tools_cli/peripheral.rs`、`src/components/{VoiceInput,ServicesSettings}.test.tsx`。Windows 原生设备证据：显式运行 `native_microphone_capture_releases_the_device -- --ignored`；这不是识别准确率或 WebView2 权限验收。
 
 P2/P3 详细命令、截图与边界见 `D:/code/project/project-harven/claude-code-cli-doc/p2-p3-migration-20261015.md`；最新验证记录见交接文档第 11 节。扩展能力审计表仍保留未完成状态，不以相似模块替代等价验收。

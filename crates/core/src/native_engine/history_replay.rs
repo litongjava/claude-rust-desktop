@@ -6,7 +6,31 @@ const MID_TURN_CONTINUATION_FOCUS: &str = "This automatic compaction runs mid-tu
 const NATIVE_MID_TURN_CONTINUATION_PROMPT: &str = "Context was automatically compacted mid-turn. Continue executing the current task immediately from where you left off without waiting for a new user prompt.";
 
 /// A selection from the executor's canonical model history, before wire rendering.
-pub(in crate::native_engine) struct CompactionHistory(Vec<Value>);
+#[derive(Default)]
+pub(in crate::native_engine) struct CompactionHistory {
+    rows: Vec<Value>,
+    protected_input: Option<usize>,
+}
+
+impl CompactionHistory {
+    fn with_consolidated_rows<T>(
+        mut self,
+        shard: &crate::db::session_store::SessionDb,
+        active: bool,
+        consume: impl FnOnce(Vec<Value>, &crate::db::session_store::SessionRead<'_>) -> Result<T>,
+    ) -> Result<T> {
+        shard.read(|session| {
+            crate::services::compaction::microcompact::consolidate(
+                &mut self.rows,
+                session,
+                active,
+                self.protected_input,
+            )?;
+            self.rows.retain(|row| row["origin"] != "memory_change");
+            consume(self.rows, session)
+        })
+    }
+}
 
 // Host-provided history can be absent from the shard. Keep any later live
 // messages outside that snapshot and reattach them after in-flight compaction.
@@ -107,7 +131,7 @@ impl ToolLoopExecutor {
         self.replay_snapshots.push(snapshot.clone());
     }
 
-    fn flush_replay_segment(
+    pub(super) fn flush_replay_segment(
         &mut self,
         shard: &crate::db::session_store::SessionDb,
         text: Option<&str>,
@@ -178,13 +202,14 @@ impl ToolLoopExecutor {
         &mut self,
         shard: &crate::db::session_store::SessionDb,
     ) -> Result<()> {
-        self.reload_with_cut(shard, false).map(drop)
+        self.reload_with_cut(shard, false, None).map(drop)
     }
 
     fn reload_with_cut(
         &mut self,
         shard: &crate::db::session_store::SessionDb,
         capture_cut: bool,
+        snapshot: Option<&mut CompactionHistory>,
     ) -> Result<(
         Option<crate::db::session_store::CompactionWindow>,
         bool,
@@ -244,17 +269,23 @@ impl ToolLoopExecutor {
         } else {
             None
         };
-        let microcompact_changed =
-            if self.standalone_frontend && self.in_flight_window.is_none() {
-                crate::services::compaction::microcompact(
-                    shard,
-                    boundary.as_deref(),
-                    &mut messages,
-                    self.provider.model.context_window,
-                )?
-            } else {
-                false
-            };
+        // Freeze the physical selection before rendering the standalone live
+        // window. Its durable message/result cursors can split a single turn.
+        if let Some(snapshot) = snapshot {
+            let end = cut.as_ref().map_or(messages.len(), |cut| cut.prefix_len);
+            snapshot.rows.extend_from_slice(&messages[..end]);
+            snapshot.protected_input = protected.map(|index| index.min(end));
+        }
+        let microcompact_changed = if self.standalone_frontend && self.in_flight_window.is_none() {
+            crate::services::compaction::microcompact(
+                shard,
+                boundary.as_deref(),
+                &mut messages,
+                self.provider.model.context_window,
+            )?
+        } else {
+            false
+        };
         self.protected_input = protected;
         self.pending_inputs = pending;
         if boundary.is_some() {
@@ -268,7 +299,10 @@ impl ToolLoopExecutor {
         self.turn_context = entries;
         let previous = std::mem::replace(&mut self.messages, messages);
         let explicit = explicit_len.map(|rendered_len| ExplicitHistory {
-            source: CompactionHistory(previous),
+            source: CompactionHistory {
+                rows: previous,
+                protected_input: None,
+            },
             rendered_len,
         });
         self.applied_compaction = boundary.is_some();
@@ -444,7 +478,7 @@ impl ToolLoopExecutor {
         current_text: &str,
         window: &mut Vec<M>,
         durable_len: usize,
-        render: fn(&Self, &[(Vec<String>, Vec<String>)]) -> Result<Vec<M>>,
+        encode: WireRowEncoder<M>,
     ) -> Result<MidTurnCompact> {
         // Pressure on a host window is handled by replay_window, which can
         // compact in memory without committing a boundary over unrelated rows.
@@ -493,8 +527,12 @@ impl ToolLoopExecutor {
         // both microcompact and full summarization see the latest progress.
         self.flush_replay_segment(&shard, Some(current_text))?;
         let additions = window.split_off(durable_len.min(window.len()));
-        let (_, microcompact_changed, _) = self.reload_with_cut(&shard, false)?;
-        *window = render(self, &self.message_additions())?;
+        let mut snapshot = CompactionHistory::default();
+        let (_, microcompact_changed, _) =
+            self.reload_with_cut(&shard, false, Some(&mut snapshot))?;
+        *window = self
+            .render_canonical_history(&self.messages, encode)?
+            .wire_rows;
         window.extend(additions.clone());
 
         if microcompact_changed {
@@ -572,8 +610,7 @@ impl ToolLoopExecutor {
             .as_deref()
             .and_then(crate::data_layout::data_root_of);
         let generation = async {
-            let input = self.compaction_history(..);
-            self.generate_auto_compaction(gate, &shard, input, window, &focus)
+            self.generate_auto_compaction(gate, &shard, snapshot, &focus)
                 .await
         };
 
@@ -685,7 +722,9 @@ impl ToolLoopExecutor {
 
         self.reload_history(&shard)?;
         self.mid_turn_continuation_cue = true;
-        *window = render(self, &self.message_additions())?;
+        *window = self
+            .render_canonical_history(&self.messages, encode)?
+            .wire_rows;
         self.mid_turn_continuation_cue = false;
         let is_native_boundary = self
             .messages
@@ -720,7 +759,20 @@ impl ToolLoopExecutor {
         &self,
         cut: impl std::slice::SliceIndex<[Value], Output = [Value]>,
     ) -> CompactionHistory {
-        CompactionHistory(self.messages[cut].to_vec())
+        CompactionHistory {
+            rows: self.messages[cut].to_vec(),
+            protected_input: None,
+        }
+    }
+
+    fn text_summary_input<M: serde::Serialize>(
+        &self,
+        canonical: &[Value],
+        encode: WireRowEncoder<M>,
+    ) -> Result<(Vec<Value>, super::super::followup::WireRequest)> {
+        let rendered = self.render_canonical_history(canonical, encode)?;
+        let wire = self.build_mid_turn_summary_wire(&rendered.wire_rows)?;
+        Ok((rendered.normalized, wire))
     }
 
     /// The native endpoint and its fallback serialize the same frozen rows.
@@ -729,61 +781,71 @@ impl ToolLoopExecutor {
         &self,
         shard: &crate::db::session_store::SessionDb,
         history: CompactionHistory,
-        summary_only_wire: Option<super::super::followup::WireRequest>,
+        native_transport: bool,
         system: &str,
         focus: &str,
         has_main_turn: bool,
         mut options: super::super::request_options::RequestOptions,
     ) -> Result<crate::services::compaction::GeneratedSummary> {
-        use crate::services::compaction::{checkpoint::Checkpoint, native};
-        let mut rows = multimodal::normalize_messages(&history.0)?;
-        rows.retain(|row| row["origin"] != "memory_change");
+        use crate::services::compaction::{checkpoint::Checkpoint, native, STATE_INSTRUCTIONS};
+        let system = format!("{system}\n\n{STATE_INSTRUCTIONS}");
+        let canonical = history.with_consolidated_rows(
+            shard,
+            self.parent_message_id.is_some(),
+            |rows, _| Ok(rows),
+        )?;
         let selected = shard.scoped_stores();
         options.compaction_metrics = Some(super::super::compaction_metrics::MetricsStore(
             shard.clone(),
         ));
-        let (mut wire, native_result) = match summary_only_wire {
-            Some(wire) => (wire, None),
-            None => {
-                // Durable rows lack the user-role host prefix used on main requests.
-                // In-flight rows are already rendered, including this prefix.
-                if self.in_flight_window.is_none() {
-                    if let Some(first) = rows.iter().position(|row| row["role"] == "user") {
-                        if let Some((offset, reminders)) =
-                            project_memory_context::boundary_reminders(
-                                &self.context_reminders,
-                                &rows[first]["provider_content"],
-                            )
-                        {
-                            rows.insert(first + offset, serde_json::to_value(reminders)?);
-                        }
+        let (mut rows, mut wire, native_result) = if !native_transport {
+            let (rows, wire) = match self.provider.provider.api_format {
+                ApiFormat::Anthropic => {
+                    self.text_summary_input(&canonical, Self::render_anthropic_rows)?
+                }
+                ApiFormat::OpenAI => {
+                    self.text_summary_input(&canonical, Self::render_openai_rows)?
+                }
+            };
+            (rows, wire, None)
+        } else {
+            let mut rows = multimodal::normalize_messages(&canonical)?;
+            // Durable rows lack the user-role host prefix used on main requests.
+            // In-flight rows are already rendered, including this prefix.
+            if self.in_flight_window.is_none() {
+                if let Some(first) = rows.iter().position(|row| row["role"] == "user") {
+                    if let Some((offset, reminders)) = project_memory_context::boundary_reminders(
+                        &self.context_reminders,
+                        &rows[first]["provider_content"],
+                    ) {
+                        rows.insert(first + offset, serde_json::to_value(reminders)?);
                     }
                 }
-                self.remove_compaction_indexes(&mut rows);
-                let wire = self.build_mid_turn_summary_wire(&rows)?;
-                let result = native::generate(
-                    &rows,
-                    shard.id(),
-                    &self.provider,
-                    focus,
-                    Some(selected.data_dir()),
-                    options.clone(),
-                )
-                .await;
-                (wire, Some(result))
             }
+            self.remove_compaction_indexes(&mut rows);
+            let wire = self.build_mid_turn_summary_wire(&rows)?;
+            let result = native::generate(
+                &rows,
+                shard.id(),
+                &self.provider,
+                &format!("{focus}\n\n{STATE_INSTRUCTIONS}"),
+                Some(selected.data_dir()),
+                options.clone(),
+            )
+            .await;
+            (rows, wire, Some(result))
         };
         let summary = async {
             wire.allow_text_summary();
-            let opaque = self.opaque_responses_window(&rows, system, shard.id())?;
+            let opaque = self.opaque_responses_window(&rows, &system, shard.id())?;
             if opaque.is_some() {
                 rows.remove(0);
             }
-            let mut checkpoint = Checkpoint::open(&selected, shard.id(), &self.provider, system)?;
+            let mut checkpoint = Checkpoint::open(&selected, shard.id(), &self.provider, &system)?;
             checkpoint.options = options;
             super::super::generation::replay::summarize_replay(
                 self.provider.clone(),
-                system,
+                &system,
                 rows,
                 focus,
                 has_main_turn,
@@ -800,12 +862,11 @@ impl ToolLoopExecutor {
         }
     }
 
-    async fn generate_auto_compaction<M: serde::Serialize>(
+    async fn generate_auto_compaction(
         &self,
         gate: &AutoCompactionGate,
         shard: &crate::db::session_store::SessionDb,
         input: CompactionHistory,
-        window: &[M],
         focus: &str,
     ) -> Result<(
         crate::services::compaction::GeneratedSummary,
@@ -821,19 +882,13 @@ impl ToolLoopExecutor {
             let record = super::super::request_recording::CompactionRecord::start(
                 &mut options,
                 "auto",
-                &serde_json::to_string(&input.0)?,
+                &serde_json::to_string(&input.rows)?,
             );
-            let summary_only_wire = if crate::services::compaction::native::supports(&self.provider)
-            {
-                None
-            } else {
-                Some(self.build_mid_turn_summary_wire(window)?)
-            };
             let generated = self
                 .generate_compaction_snapshot(
                     shard,
                     input,
-                    summary_only_wire,
+                    crate::services::compaction::native::supports(&self.provider),
                     crate::services::compaction::PROMPT,
                     focus,
                     true,
@@ -858,7 +913,7 @@ impl ToolLoopExecutor {
         window: &mut Vec<M>,
         durable_len: Option<usize>,
         mid_turn_managed: bool,
-        render: fn(&Self, &[(Vec<String>, Vec<String>)]) -> Result<Vec<M>>,
+        encode: WireRowEncoder<M>,
     ) -> Result<bool> {
         if let Some(cause) = gate.blocking_failure() {
             self.check_uncompressed_request(&cause, window).await?;
@@ -922,10 +977,12 @@ impl ToolLoopExecutor {
         {
             return Ok(false);
         }
+        let mut snapshot = CompactionHistory::default();
         let mut physical_cut = None;
         let mut microcompact_changed = false;
         let mut persisted_len = window.len();
         let mut explicit_history = None;
+        let mut refreshed_prefix = None;
         if let Some(end) = host_cut {
             explicit_history = Some(ExplicitHistory {
                 source: self.compaction_history(..end),
@@ -934,30 +991,34 @@ impl ToolLoopExecutor {
         } else if let (Some(durable_len), Some(ExecutorHistory::Session(shard))) =
             (durable_len, self.executor_history.clone())
         {
-            let additions = window.split_off(durable_len);
-            let (cut, changed, explicit) = self.reload_with_cut(&shard, true)?;
+            let (cut, changed, explicit) =
+                self.reload_with_cut(&shard, true, Some(&mut snapshot))?;
             physical_cut = cut;
             microcompact_changed = changed;
-            *window = render(self, &self.message_additions())?;
-            persisted_len = window.len();
+            let prefix = self
+                .render_canonical_history(&self.messages, encode)?
+                .wire_rows;
+            persisted_len = prefix.len();
+            let refreshed_rows = values(&prefix)?;
             // An explicit request can carry a window that the durable shard does
             // not contain (for example a replayed conversation). Compact that
             // in-flight window instead of rewriting the stored history.
             if let Some(history) = explicit {
-                if rows[..durable_len] != values(window)? {
+                if rows[..durable_len] != refreshed_rows {
                     explicit_history = Some(history);
                 }
             }
-            window.extend(additions);
             if explicit_history.is_none() {
-                rows = values(window)?;
+                let additions = rows.split_off(durable_len);
+                rows = refreshed_rows;
+                rows.extend(additions);
             }
+            // Plan against the shard snapshot, but keep the exact incoming wire
+            // messages until the local formatter has accepted the cut.
+            refreshed_prefix = Some((durable_len, prefix));
         }
         let compressor = ContextCompressor::new(None).with_overrides(&self.projected_results);
         let estimated = TokenCounter::estimate(&rows);
-        if (autocompact_off || mid_turn_managed) && estimated <= capacity {
-            return Ok(microcompact_changed);
-        }
         let level = compressor.determine_compression_level(&ContextWindow {
             model_id: self.provider.model.id.clone(),
             total_tokens: estimated as u64,
@@ -965,10 +1026,91 @@ impl ToolLoopExecutor {
             context_window: limit as u64,
         });
         let tiered = !native && estimated > threshold;
-        if level == CompressionLevel::None && !tiered && estimated <= capacity {
-            return Ok(microcompact_changed);
+        let skip = ((autocompact_off || mid_turn_managed)
+            || (level == CompressionLevel::None && !tiered))
+            && estimated <= capacity;
+        // A generated text summary is a durable boundary, just like a native
+        // Responses window. Assign the cut to an actual transcript row before
+        // committing so a retained tool call and its results remain together.
+        if let (Some(original), Some((durable_len, _)), Some(ExecutorHistory::Session(shard))) = (
+            physical_cut
+                .as_ref()
+                .filter(|_| !skip && !native && explicit_history.is_none()),
+            &refreshed_prefix,
+            self.executor_history.clone(),
+        ) {
+            let end = self.protected_input.unwrap_or_else(|| {
+                self.messages
+                    .iter()
+                    .rposition(|m| m["role"] == "user" && m["origin"] != "compaction_git")
+                    .unwrap_or(self.messages.len())
+            });
+            if let Some(mut at) = compressor.retained_input(&self.messages, end, &level) {
+                if TokenCounter::estimate(&rows[at..]) > capacity {
+                    at = end;
+                }
+                let cut = shard.read(|r| {
+                    r.compaction_window(
+                        &self.messages,
+                        (at < self.messages.len()).then_some(at),
+                        self.parent_message_id.as_deref(),
+                        &self.provider.provider.api_format,
+                    )
+                })?;
+                anyhow::ensure!(
+                    cut.fingerprint == original.fingerprint,
+                    "Session changed during compaction"
+                );
+                if cut.prefix_len > 0 {
+                    snapshot.rows.truncate(cut.prefix_len);
+                    let label = match level {
+                        CompressionLevel::Critical => "[CRITICAL: Context Compressed]",
+                        CompressionLevel::Heavy => "[Compressed Context]",
+                        _ => "[Conversation Summary]",
+                    };
+                    let summary = snapshot.with_consolidated_rows(
+                        &shard,
+                        self.parent_message_id.is_some(),
+                        |rows, session| {
+                            crate::services::compaction::window_summary::summarize(
+                                &rows, session, label,
+                            )
+                        },
+                    )?;
+                    let Some((text, state)) = summary else {
+                        self.check_uncompressed_request(gate.defer_local_summary(), window)
+                            .await?;
+                        return Ok(false);
+                    };
+                    shard.commit_local_window(&cut, &text, &state)?;
+                    gate.committed();
+                    let tail = window.split_off(*durable_len);
+                    self.reload_history(&shard)?;
+                    *window = self
+                        .render_canonical_history(&self.messages, encode)?
+                        .wire_rows;
+                    window.extend(tail);
+                    let mut rebuilt = values(window)?;
+                    if TokenCounter::estimate(&rebuilt) > capacity {
+                        crate::services::compaction::clear_tool_results(&mut rebuilt);
+                        anyhow::ensure!(TokenCounter::estimate(&rebuilt) <= capacity,"Context overflow: the admitted inputs and required context exceed the model window");
+                        *window = rebuilt
+                            .into_iter()
+                            .map(serde_json::from_value)
+                            .collect::<serde_json::Result<_>>()?;
+                    }
+                    return Ok(true);
+                }
+            }
         }
 
+        if let Some((durable_len, mut prefix)) = refreshed_prefix {
+            prefix.extend(window.drain(durable_len..));
+            *window = prefix;
+        }
+        if skip {
+            return Ok(microcompact_changed);
+        }
         if native || explicit_history.is_some() {
             if durable_len.is_none() {
                 return Ok(false);
@@ -982,8 +1124,6 @@ impl ToolLoopExecutor {
                         gate,
                         &shard,
                         explicit.source,
-                        rows.get(..explicit.rendered_len)
-                            .context("Explicit compaction prefix exceeds the live conversation")?,
                         MID_TURN_CONTINUATION_FOCUS,
                     )
                     .await;
@@ -1071,8 +1211,7 @@ impl ToolLoopExecutor {
                     .generate_auto_compaction(
                         gate,
                         &shard,
-                        self.compaction_history(..cut.prefix_len),
-                        &window[..end],
+                        snapshot,
                         self.system_prompt.as_deref().unwrap_or(""),
                     )
                     .await;
@@ -1092,7 +1231,9 @@ impl ToolLoopExecutor {
                 }
                 let additions = window.split_off(persisted_len);
                 self.reload_history(&shard)?;
-                *window = render(self, &self.message_additions())?;
+                *window = self
+                    .render_canonical_history(&self.messages, encode)?
+                    .wire_rows;
                 window.extend(additions);
                 committed = true;
             }
@@ -1107,58 +1248,6 @@ impl ToolLoopExecutor {
                     .collect::<serde_json::Result<_>>()?;
             }
             return Ok(committed || microcompact_changed);
-        }
-
-        // A generated text summary is a durable boundary, just like a native
-        // Responses window. Assign the cut to an actual transcript row before
-        // committing so a retained tool call and its results remain together.
-        if let (Some(original), Some(ExecutorHistory::Session(shard))) =
-            (physical_cut, self.executor_history.clone())
-        {
-            let end = self.protected_input.unwrap_or_else(|| {
-                self.messages
-                    .iter()
-                    .rposition(|m| m["role"] == "user" && m["origin"] != "compaction_git")
-                    .unwrap_or(self.messages.len())
-            });
-            if let Some(mut at) = compressor.retained_input(&self.messages, end, &level) {
-                if TokenCounter::estimate(&rows[at..]) > capacity {
-                    at = end;
-                }
-                let cut = shard.read(|r| {
-                    r.compaction_window(
-                        &self.messages,
-                        (at < self.messages.len()).then_some(at),
-                        self.parent_message_id.as_deref(),
-                        &self.provider.provider.api_format,
-                    )
-                })?;
-                anyhow::ensure!(
-                    cut.fingerprint == original.fingerprint,
-                    "Session changed during compaction"
-                );
-                if cut.prefix_len > 0 {
-                    let mut prefix = self.messages[..cut.prefix_len].to_vec();
-                    prefix.retain(|m| m["origin"] != "memory_change");
-                    let text = compressor.window_summary(&prefix, &level).await;
-                    shard.commit_compaction_window(&cut, &text.as_str().into())?;
-                    gate.committed();
-                    let tail = window.split_off(persisted_len);
-                    self.reload_history(&shard)?;
-                    *window = render(self, &self.message_additions())?;
-                    window.extend(tail);
-                    let mut rebuilt = values(window)?;
-                    if TokenCounter::estimate(&rebuilt) > capacity {
-                        crate::services::compaction::clear_tool_results(&mut rebuilt);
-                        anyhow::ensure!(TokenCounter::estimate(&rebuilt) <= capacity,"Context overflow: the admitted inputs and required context exceed the model window");
-                        *window = rebuilt
-                            .into_iter()
-                            .map(serde_json::from_value)
-                            .collect::<serde_json::Result<_>>()?;
-                    }
-                    return Ok(true);
-                }
-            }
         }
 
         // Compress only the history preceding the current typed exchange. Its

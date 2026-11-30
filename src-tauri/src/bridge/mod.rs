@@ -373,8 +373,11 @@ impl BridgeServer {
     }
 
     /// Serves the Bridge with explicit network options (see `server_mode`).
-    pub async fn serve(&self, options: server_mode::ServeOptions) -> Result<()> {
+    pub async fn serve(&self, mut options: server_mode::ServeOptions) -> Result<()> {
         options.validate()?;
+        // `ServeOptions` starts with metrics off; the environment can opt in for
+        // Desktop and `dcd-server` alike without a code change.
+        options.enable_metrics |= server_mode::metrics_enabled_from_env();
         if let Err(e) = self.mcp_server_manager.initialize().await {
             tracing::error!(module = "Bridge", "Failed to initialize MCP server manager: {}", e);
         }
@@ -499,6 +502,9 @@ impl BridgeServer {
         }
         let mut app = app
             .layer(auth_middleware)
+            .layer(axum::extract::Extension(MetricsEndpoint {
+                enabled: options.enable_metrics,
+            }))
             .layer(cors)
             .with_state(state);
         if options.is_server_mode() {
@@ -610,13 +616,28 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
     (http_status, Json(body))
 }
 
-async fn metrics_handler() -> impl IntoResponse {
+/// Whether this Bridge serves `GET /metrics`. The route stays registered so a
+/// disabled endpoint answers 404 itself instead of falling through to the SPA
+/// shell, which would answer 200 with index.html.
+#[derive(Clone, Copy, Debug)]
+pub struct MetricsEndpoint {
+    pub enabled: bool,
+}
+
+async fn metrics_handler(
+    endpoint: Option<axum::extract::Extension<MetricsEndpoint>>,
+) -> axum::response::Response {
+    let enabled = endpoint.is_some_and(|endpoint| endpoint.0.enabled);
+    if !enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let metrics = crate::metrics::gather_metrics();
     (
         StatusCode::OK,
         [("Content-Type", "text/plain; version=0.0.4; charset=utf-8")],
         metrics,
     )
+        .into_response()
 }
 
 #[derive(Serialize)]

@@ -32,7 +32,7 @@ const RECORDS: &[(&str, &str, &str, &str)] = &[
     ("diff", "code_diffs", "id", "id conversation_id message_id file_path original_content modified_content diff_text status applied_at created_at"),
     ("approval", "permission_approvals", "id", "id conversation_id message_id tool_name action risk_level status user_decision decision_reason created_at decided_at"),
     ("request_snapshot", "message_trajectory", "message_id", "message_id requests_json"),
-    ("model_request", "model_requests", "id", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json"),
+    ("model_request", "model_requests", "id", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json normalized_usage origin_session"),
     ("request_blob", "request_blobs", "hash", "hash body"),
     ("agent", "session_agents", "conversation_id", "conversation_id definition"),
     ("approved_plan_boundary", "approved_plan_boundaries", "message_id", "message_id"),
@@ -86,6 +86,7 @@ impl Stores {
             output,
             check,
             counts: BTreeMap::new(),
+            usage: Default::default(),
             digest: Sha256::new(),
         };
         const ATTEMPTS: usize = 8;
@@ -190,6 +191,7 @@ struct Stream<'a, W> {
     check: &'a dyn Fn() -> Result<()>,
     output: W,
     counts: BTreeMap<&'static str, u64>,
+    usage: crate::request_usage::UsageTotals,
     digest: Sha256,
 }
 
@@ -210,7 +212,7 @@ impl<W: Write> Stream<'_, W> {
         let hash = format!("{:x}", std::mem::take(&mut self.digest).finalize());
         serde_json::to_writer(
             &mut self.output,
-            &json!({"type":"end","counts":self.counts,"sha256":hash}),
+            &json!({"type":"end","counts":self.counts,"usage":self.usage.report(),"sha256":hash}),
         )?;
         self.output.write_all(b"\n")?;
         self.output.flush()?;
@@ -270,6 +272,12 @@ impl<W: Write> Stream<'_, W> {
                 &mut pending,
                 self.check,
             )?;
+        }
+        if kind == "model_request" && record["origin_session"].is_null() {
+            let measurement = record["normalized_usage"]
+                .as_str()
+                .context("Invalid request measurement")?;
+            self.usage.add(serde_json::from_str(measurement)?);
         }
         if kind == "message" {
             let (turn,typed): (Option<i64>,Option<i64>) = db.query_row(

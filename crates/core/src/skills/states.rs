@@ -28,6 +28,10 @@ pub enum SkillState {
 }
 
 impl SkillState {
+    pub fn enables(self, frontmatter_enabled: bool) -> bool {
+        frontmatter_enabled && self != Self::Off
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SkillState::Off => "off",
@@ -226,36 +230,21 @@ pub fn apply_in(
     states: &BTreeMap<String, SkillState>,
     bundled_root: Option<&Path>,
 ) {
-    let names: Vec<String> = commands.keys().cloned().collect();
-    for name in names {
-        let bundled = bundled_root.is_some_and(|root| {
-            commands
-                .get(&name)
-                .is_some_and(|command| command.path.starts_with(root))
-        });
-        match effective_in(states, &name, bundled) {
-            SkillState::Off => {
-                commands.remove(&name);
-            }
-            SkillState::User => {}
-            SkillState::NameOnly => {
-                if let Some(command) = commands.get_mut(&name) {
-                    command.listing_name_only = true;
-                }
-            }
+    commands.retain(|name, command| {
+        let bundled = bundled_root.is_some_and(|root| command.path.starts_with(root));
+        let state = effective_in(states, name, bundled);
+        match state {
+            SkillState::User | SkillState::Off => {}
+            SkillState::NameOnly => command.listing_name_only = true,
             SkillState::UserOnly => {
-                if let Some(command) = commands.get_mut(&name) {
-                    command.disable_model_invocation = true;
-                    command.user_invocable = true;
-                }
+                command.disable_model_invocation = true;
+                command.user_invocable = true;
             }
-            SkillState::Always => {
-                if let Some(command) = commands.get_mut(&name) {
-                    command.always_inline = true;
-                }
-            }
+            SkillState::Always => command.always_inline = true,
         }
-    }
+        // Discovery has already excluded definitions disabled in frontmatter.
+        state.enables(true)
+    });
 }
 
 #[cfg(test)]

@@ -94,7 +94,7 @@ npm run tauri -- dev
 
 ### D2. 请求失败诊断（共享 core 路径）
 
-使用本机故障服务配一个独立数据目录，不使用真实密钥。原 `api-failure-audit-20261107/desktop/fixture.py` 已在 2026-11-10 的开发支持目录清理中删除，执行本节前需参考 `crates/cli/tests/api_failure_diagnostics.rs` 与 `crates/core/tests/api_failure_*_probe.rs` 中的同类本地 HTTP 场景重建服务。
+使用本机故障服务配一个独立数据目录，不使用真实密钥。原 `api-failure-audit-20261107/desktop/fixture.py` 已在 2026-11-10 的开发支持目录清理中删除，执行本节前需参考 `crates/cli/tests/diagnostics/api_failure_diagnostics.rs` 与 `crates/core/tests/engine_failure/api_failure_*_probe.rs` 中的同类本地 HTTP 场景重建服务。
 
 1. 连接在发送阶段被断开：错误卡片显示失败阶段、类别与实际尝试次数，服务端收到的请求数与之相同；URL 只保留协议、主机和端口。
 2. 服务端返回 401 并在正文中回显 `Bearer`、多项 `Cookie`、`Basic` 凭据：卡片只显示认证失败与状态码，页面全文不含这些值，且只发出 1 次请求。
@@ -126,11 +126,13 @@ Desktop 的模型技能列表和 `Skill` 工具与 CLI 共用 `crates/core` 的�
 4. `enabled: false` 与 `disable-model-invocation` 的显示和调用行为与 CLI 一致。
 5. `<数据目录>/skills/bundled`、`mcp` 中的同名副本不覆盖内置工作流。
 
+运行 `cargo test --locked -p deepseek-code-desktop --test skills_bridge -- --exact superpowers_survive_publication` 验证安装与编辑。离线包安装到空的个人技能目录后，首次发布内置技能应保留原文件。通过 Bridge 安装、编辑并停用该技能，再把内置版本标记改为过期；重新读取时应返回个人技能的修改内容和停用状态。
+
 ### D5. 会话分库与 CLI 导出
 
 1. 用独立数据目录启动 Desktop，创建两个会话，各发送不同的消息。核对侧边栏标题、项目和归档状态与 `global.db` 的已发布目录一致，分别打开会话时，历史来自对应的 `sessions/<storage_key>/session.db`。
 2. 对同一数据目录运行 `dcl --data-dir <目录> sessions export <id> --output <file>`。逐行解析 JSONL，核对头部会话 ID、incarnation、消息顺序、审批、附件路径和轨迹中的请求。归档后重复导出。流式回答期间导出时，核对已提交片段和运行状态；随后收到的片段应出现在下一次导出。
-3. 运行 `cargo test --locked -p deepseek-code-desktop --test conversation_generation_bridge --test input_queue_bridge --test trajectory_persistence` 覆盖 Bridge 的生成、排队和轨迹。运行 `cargo test --locked -p deepseek-code-cli --test session_export` 校验导出末行计数、SHA-256、文件名冲突和旧库三个文件的哨兵。
+3. 运行 `cargo test --locked -p deepseek-code-desktop --test conversation_generation_bridge --test input_queue_bridge --test trajectory_persistence` 覆盖 Bridge 的生成、排队和轨迹。运行 `cargo test --locked -p deepseek-code-cli --test sessions_misc session_export::` 校验导出末行计数、SHA-256、文件名冲突和旧库三个文件的哨兵。
 
 ### D5a. 内置资源监控（resource_alert）
 
@@ -169,6 +171,7 @@ Desktop 与 CLI 共用 `crates/core` 的监控服务。Bridge 在 `src-tauri/src
 11. 请求数量（弱网）：在页面中用 `performance.getEntriesByType('resource')` 统计。首页加载后空闲 60 秒内没有新请求；会话页空闲 60 秒内 `queue` 和 `pending-questions` 各不超过 3 次，会话详情只请求 1 次；页面切到后台后停止轮询。`curl -H 'Accept-Encoding: gzip'` 请求 `/assets/` 下的 JS，返回 `Content-Encoding: gzip` 和 `Cache-Control: public, max-age=31536000, immutable`；首页返回 `no-cache`。没有对 `fonts.googleapis.com` 的请求。
 12. 断网提示：dsb `set_offline` 断网后发送消息，底部提示“无法连接服务器……”（警告图标），输入框保留原文，上一轮回答不变；恢复网络后点发送，正常回答。运行中断网时，回答区显示同样的提示，不出现 `Failed to fetch` 或 `network error`。
 13. 带 `?snapshot_parts=1` 请求会话详情，响应含 `snapshotParts`，快照中的 `systemPrompt`、`tools` 换成 `systemPromptRef`、`toolsRef`；页面的轨迹视图与不带参数时一致。
+14. 指标端点默认关闭：`curl -i http://127.0.0.1:30185/metrics` 返回 404（带令牌也只返回 404），且响应体不是 SPA 的 `index.html`；不加令牌仍返回 401。加 `--enable-metrics`（或 `DEEPSEEK_CODE_ENABLE_METRICS=1`）重启后，带令牌请求返回 200、`Content-Type: text/plain; version=0.0.4`，正文含 `# HELP http_requests_total`、`# TYPE http_requests_total counter` 与 `http_request_duration_seconds_bucket{le="+Inf"}`。Desktop 本地回环同样默认 404；`DEEPSEEK_CODE_ENABLE_METRICS=1 npm run tauri -- dev` 后返回 200。
 
 ## Shell 配置与终端
 
@@ -201,6 +204,7 @@ Desktop 与 CLI 共用 `crates/core` 的监控服务。Bridge 在 `src-tauri/src
 - `CustomizePage`：B、D5
 - 内置资源监控（`services/resource_monitor.rs`、`bridge/routes/chat.rs`、`api.ts`/`api/chat.ts`/`api/conversations.ts`、`features/streaming/`、`MainContent`）：I43、D5a
 - `services/bridgeConnection.ts`、`features/server/`、`platform/native.ts`、`bridge/server_mode.rs`、`bin/dcd-server.rs`、`lib.rs` 的移动端入口、`gen/android/`：E、D1
+- 指标端点（`bridge/routes/system.rs` 的 `/metrics`、`api/routes/health.rs`、`crates/core/src/metrics/`）：E14，以及 `cargo test -p deepseek-code-desktop --lib bridge::server_mode` 与 `--test server_mode_bridge`
 - `features/project/FolderPicker.tsx`、`FolderFields.tsx`、`routes/filesystem.rs`、core 的 `fs/directories.rs`、`components/ui/Modal.tsx`：E3、D3
 - 轮询与请求合并（`QueueDock`、`PlanApprovalController`、`useVisiblePolling`、`utils/inflight.ts`）、压缩与缓存（`bridge/mod.rs` 的静态文件）、`routes/conversations.rs` 的快照共享：E11、E13、D1、D2
 - `utils/networkError.ts`、`utils/chatErrors.ts`、`MainContent` 的发送失败处理：E12、D1

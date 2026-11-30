@@ -637,6 +637,7 @@ pub(crate) fn replay_rows(
         calls.retain(|tool| !nested.contains(&tool.id));
         let mut thinking_replayed = false;
         let mut any_step_matched = false;
+        let mut ended_on_tool_step = false;
         let mut final_step_thinking: Option<String> = None;
         let mut final_step_provider_reasoning: Option<Value> = None;
         if message.role == "assistant" {
@@ -703,6 +704,7 @@ pub(crate) fn replay_rows(
                     }
                     if !step_calls.is_empty() {
                         any_step_matched = true;
+                        ended_on_tool_step = true;
                         final_step_thinking = None;
                         final_step_provider_reasoning = None;
                         if emit_tool_step(
@@ -718,11 +720,15 @@ pub(crate) fn replay_rows(
                             thinking_replayed = true;
                         }
                     } else {
+                        ended_on_tool_step = false;
                         final_step_thinking = step.thinking;
                         final_step_provider_reasoning = step.provider_reasoning;
                     }
                 }
                 if !remaining.is_empty() {
+                    if any_step_matched {
+                        ended_on_tool_step = true;
+                    }
                     let fallback_thinking = if !any_step_matched {
                         final_step_thinking = None;
                         final_step_provider_reasoning = None;
@@ -749,6 +755,9 @@ pub(crate) fn replay_rows(
                 final_step_provider_reasoning =
                     steps.into_iter().rev().find_map(|s| s.provider_reasoning);
             }
+        }
+        if message.role == "assistant" && ended_on_tool_step {
+            continue;
         }
         use rusqlite::OptionalExtension;
         let structured: Option<String> = conn
@@ -1865,5 +1874,102 @@ mod model_history_step_replay_tests {
         // Forked session retains all three encrypted reasoning items and valid tool call pairing.
         let forked = store.fork(&id).unwrap();
         verify_wire(&forked);
+    }
+
+    #[test]
+    fn replay_rows_preserves_order_without_duplicating_pre_steer_narration() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store.create(root.path(), "model", "provider").unwrap();
+
+        store.append(&id, "user", "initial task").unwrap();
+        let a1 = store.append(&id, "assistant", "running probe").unwrap();
+        let conn = open_session_db(&store, &id);
+        let inv1 = format!("{a1}:call_1");
+        message_repo::insert_tool_call(
+            &conn,
+            &inv1,
+            &a1,
+            "Read",
+            Some(r#"{"file_path":"a.rs"}"#),
+            Some("ok"),
+            false,
+            0,
+        )
+        .unwrap();
+        let req1 = json!([
+            {"type": "text", "text": "running probe"},
+            {"type": "tool_call", "id": "call_1", "name": "Read", "arguments": "{}"}
+        ])
+        .to_string();
+        conn.execute(
+            "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+             VALUES ('req-1', ?1, ?2, 1, 'p', 'm', 'openai', 'completed', 1000, ?3)",
+            rusqlite::params![a1, id, req1],
+        )
+        .unwrap();
+        message_repo::set_tool_call_request_link(&conn, &inv1, Some("req-1"), Some("call_1"))
+            .unwrap();
+        drop(conn);
+
+        store.append(&id, "user", "mid-turn steer").unwrap();
+        store.append(&id, "assistant", "final steered answer").unwrap();
+
+        for format in [ApiFormat::OpenAI, ApiFormat::Anthropic] {
+            let history = store.model_history(&id, &format).unwrap();
+            let serialized = serde_json::to_string(&history).unwrap();
+            assert_eq!(
+                serialized.matches("running probe").count(),
+                1,
+                "pre-steer narration must not be duplicated after tool result ({format:?}): {serialized}"
+            );
+            let probe = history
+                .iter()
+                .position(|m| m.to_string().contains("running probe"))
+                .unwrap();
+            let steer = history
+                .iter()
+                .position(|m| m.to_string().contains("mid-turn steer"))
+                .unwrap();
+            let final_ans = history
+                .iter()
+                .position(|m| m.to_string().contains("final steered answer"))
+                .unwrap();
+            assert!(probe < steer && steer < final_ans, "{serialized}");
+        }
+    }
+
+    #[test]
+    fn replay_rows_keeps_text_only_segment_before_end_of_turn_steer() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store.create(root.path(), "model", "provider").unwrap();
+
+        store.append(&id, "user", "first ask").unwrap();
+        let a1 = store.append(&id, "assistant", "first reply").unwrap();
+        let conn = open_session_db(&store, &id);
+        let req1 = json!([{"type": "text", "text": "first reply"}]).to_string();
+        conn.execute(
+            "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+             VALUES ('req-1', ?1, ?2, 1, 'p', 'm', 'openai', 'completed', 1000, ?3)",
+            rusqlite::params![a1, id, req1],
+        )
+        .unwrap();
+        drop(conn);
+
+        store.append(&id, "user", "deferred steer").unwrap();
+        store.append(&id, "assistant", "second reply").unwrap();
+
+        let history = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+        let contents: Vec<_> = history
+            .iter()
+            .filter_map(|m| m["content"].as_str())
+            .collect();
+        assert_eq!(
+            contents,
+            vec!["first ask", "first reply", "deferred steer", "second reply"]
+        );
     }
 }

@@ -302,6 +302,7 @@ impl Stores {
                 &owner,
                 shard.id(),
                 shard.memory_directory(),
+                None,
             )?)
         } else {
             None

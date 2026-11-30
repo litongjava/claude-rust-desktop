@@ -179,7 +179,7 @@ type ReconnectContext = Pick<StreamContext,
 
 export function createReconnectSystemCallback({
   convId, setCompactStatus, showResourceAlert, setMessagesFor, setPlanMode,
-  setAskUserDialog, setToolPermissionDialog, setPermissionApproval, setTokenUsage, setActiveTasks,
+  setAskUserDialog, setToolPermissionDialog, setPermissionApproval, setActiveTasks,
 }: ReconnectContext) {
   return (event: string, message: string, data: any) => {
     if (handleCompactionNotice(event, message, setCompactStatus)) return;
@@ -204,18 +204,6 @@ export function createReconnectSystemCallback({
     if (event === 'tool_permission' && data) {
       setToolPermissionDialog({ request_id: data.request_id, tool_use_id: data.tool_use_id, tool_name: data.tool_name, input: data.input, session_id: data.session_id || convId, allow_session: data.allow_session, toolscript: data.toolscript });
     }
-    if (event === 'message_start' && data?.usage) {
-      setTokenUsage((prev: any) => {
-        const u = data.usage;
-        return { input_tokens: (prev?.input_tokens || 0) + (u.input_tokens || 0), output_tokens: (prev?.output_tokens || 0) + (u.output_tokens || 0) };
-      });
-    }
-    if (event === 'message_delta' && data?.usage) {
-      setTokenUsage((prev: any) => {
-        const u = data.usage;
-        return { input_tokens: prev?.input_tokens || 0, output_tokens: (prev?.output_tokens || 0) + (u.output_tokens || 0) };
-      });
-    }
     if (event === 'task_event' && data) {
       setActiveTasks(prev => {
         const next = new Map(prev);
@@ -233,7 +221,7 @@ export function createStreamCallbacks(ctx: StreamContext) {
     conversationId, streamRequestId, isStreamSessionActive,
     setMessagesFor, setMessages, removeStreaming, clearStreamSession,
     messagesBufferRef, activeRequestCountRef, viewingIdRef, abortControllerRef,
-    isCreatingRef, setLoading, setCompactStatus, setContextInfo, setTokenUsage,
+    isCreatingRef, setLoading, setCompactStatus, setContextInfo,
     setActiveTasks, setAskUserDialog, setToolPermissionDialog, setPermissionApproval,
     setPlanMode, setConversationTitle, loadConversation, activeId, pollTitle,
     onResourceAlert,
@@ -373,8 +361,17 @@ export function createStreamCallbacks(ctx: StreamContext) {
     });
   };
 
+  const accounted = new Set<string>();
   const onRequestSnapshot = (data: any) => {
     if (!data?.snapshot?.id) return;
+    const request = data.snapshot;
+    const usage = request.normalizedUsage;
+    if (usage && request.status !== 'running' && !request.originSession && !accounted.has(request.id)) {
+      accounted.add(request.id);
+      const input = request.inputTokens ?? 0;
+      const output = usage.output ?? 0;
+      if (input || output) trackTokensUsed(input, output, request.model);
+    }
     setMessagesFor(conversationId, prev => {
       const next = [...prev];
       const last = trailingAssistant(next);
@@ -392,6 +389,7 @@ export function createStreamCallbacks(ctx: StreamContext) {
         snapshots.push({ ...data.snapshot, persisted: data.persisted });
       }
       last.requestSnapshots = snapshots;
+      if (data.usageTotals) last.usageTotals = data.usageTotals;
       return next;
     });
   };
@@ -492,16 +490,6 @@ export function createStreamCallbacks(ctx: StreamContext) {
     }
     if (event === 'tool_permission' && data) {
       setToolPermissionDialog({ request_id: data.request_id, tool_use_id: data.tool_use_id, tool_name: data.tool_name, input: data.input, session_id: data.session_id || conversationId, allow_session: data.allow_session, toolscript: data.toolscript });
-    }
-    if (event === 'message_start' && data?.usage) {
-      const u = data.usage;
-      trackTokensUsed(u.input_tokens || 0, u.output_tokens || 0, data.message?.model);
-      setTokenUsage((prev: any) => ({ input_tokens: (prev?.input_tokens || 0) + (u.input_tokens || 0), output_tokens: (prev?.output_tokens || 0) + (u.output_tokens || 0) }));
-    }
-    if (event === 'message_delta' && data?.usage) {
-      const u = data.usage;
-      trackTokensUsed(0, u.output_tokens || 0);
-      setTokenUsage((prev: any) => ({ input_tokens: prev?.input_tokens || 0, output_tokens: (prev?.output_tokens || 0) + (u.output_tokens || 0) }));
     }
     if (event === 'task_event' && data) {
       if (data.subtype === 'task_started') {

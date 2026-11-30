@@ -119,6 +119,17 @@ impl ChildTranscript {
                 self.arguments.clear();
                 self.persist()?;
             }
+            EngineEvent::SegmentRollover { assistant_id, .. } => {
+                self.persist()?;
+                self.assistant_id = assistant_id.unwrap_or_else(|| self.state.history.new_message_id());
+                self.text.clear();
+                self.thinking.clear();
+                self.separate_thinking = false;
+                self.tools.clear();
+                self.request_links.clear();
+                self.arguments.clear();
+                self.persist()?;
+            }
             EngineEvent::MessageStart { .. } => {
                 self.separate_thinking = true;
             }
@@ -302,7 +313,7 @@ mod tests {
             value: json!({"session_id":id,"status":"running"}),
             event_tx,
             request_id: String::new(),
-            request_base: 0,
+            request_base: Default::default(),
             streamed_bytes: 0,
         };
         let (tx, rx) = tokio::sync::mpsc::channel(64);

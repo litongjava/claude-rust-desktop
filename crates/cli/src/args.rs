@@ -926,6 +926,18 @@ pub enum McpCommands {
         server: Option<String>,
         state: Option<String>,
     },
+    /// Enable an MCP server (restoring its stored state or defaulting to user).
+    Enable {
+        name: String,
+    },
+    /// Disable an MCP server (`off`).
+    Disable {
+        name: String,
+    },
+    /// Reconnect (restart) an MCP server.
+    Reconnect {
+        name: String,
+    },
     /// Add a server: `NAME COMMAND [ARGS...]` for stdio, or
     /// `--transport http|sse|ws NAME URL` for a remote server.
     Add {

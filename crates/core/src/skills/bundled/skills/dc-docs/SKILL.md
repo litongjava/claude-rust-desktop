@@ -1,125 +1,173 @@
 ---
 name: dc-docs
-description: "DeepSeek Code（dc，包括 CLI dcl 与 Desktop dcd）的使用与排障指南：调用 dcl 执行任务、运行中发消息引导、审查执行步骤、DEEPSEEK_CODE_DATA_DIR 布局、大模型请求分析、测试分层、REPL 面板及 MCP 服务器配置。"
-whenToUse: "当需要使用 dc（deepseek-code，含 CLI dcl 与 Desktop dcd）执行任务、在运行中向 dcl 发送消息或审查其执行过程、定位 DEEPSEEK_CODE_DATA_DIR 数据目录、分析 dc 发往大模型的 HTTP 请求、驱动 REPL 面板、验证 CLI/core 改动，或配置排障 MCP 服务器时使用。"
+description: "DeepSeek Code（dc，包括 CLI dcl 与 Desktop dcd）的使用与排障指南：选择本机 dcl 入口、执行和监督委派的编码回合、运行中引导、续接或分叉会话、审查执行步骤、DEEPSEEK_CODE_DATA_DIR 布局、大模型请求分析、测试分层、REPL 面板，以及 CLI 配置、技能与 MCP 排障。"
+whenToUse: "当需要使用 dc（deepseek-code，含 CLI dcl 与 Desktop dcd）执行任务、在运行中向 dcl 发送消息或审查其执行过程、定位 DEEPSEEK_CODE_DATA_DIR 数据目录、分析 dc 发往大模型的 HTTP 请求、驱动 REPL 面板、验证 CLI/core 改动，或配置排障 MCP 服务器时使用。用户询问 dcl 命令用法、指定本机 dcl 或 dclN、要求监督编码回合、恢复会话或排查 CLI 配置与技能时也使用。仅编辑源码且不涉及上述操作时无需加载。"
 user-invocable: true
 disable-model-invocation: false
 ---
 
 # DeepSeek Code（dc）使用与诊断指南
 
-`dc` 指 DeepSeek Code，包含命令行版本 **CLI（`dcl`）** 与桌面端 **Desktop（`dcd`）**。两者共用同一个 Rust 引擎、数据目录（`DEEPSEEK_CODE_DATA_DIR`）、权限规则、MCP 配置和工具实现。
+DeepSeek Code 的命令行端（dcl）与桌面端（dcd）共用 Rust 引擎、数据目录、权限规则、MCP 配置和工具。dcl 可独立运行，无需启动 Desktop 或端口 30085 的 Bridge。
 
-本 skill 自带以下资源。Bash 示例中的 `SKILL_DIR` 指本次加载的 `SKILL.md` 所在目录；在同一 shell 先设置它。例如 dcl 默认安装可用 `SKILL_DIR="$HOME/.deepseek-code/skills/bundled/dc-docs"`；在 OpenCode、Antigravity 或源码树中请填实际目录。
+## 1. 选择并安装 dcl 构建
 
-- `scripts/inspect_dcl.py`：零外部依赖的审计脚本，支持 `session`（分析 `session.db` 耗时/缓存/工具/Shell 反模式）、`stream`（实时或事后解析 `stream-json` 运行流）与 `requests`（检查 `request-records` 工具列表及相邻请求前缀 diff）。
-- `scripts/probe_mcp.py`：stdio MCP 握手、`tools/list` 与可选 `tools/call` 探针。
-- `scripts/drive_dcl.py`：通过 ConPTY 驱动 `dcl` 并用 `pyte` 渲染屏幕。
-- `references/pty-harness.md`：PTY/ConPTY 细节与临时数据目录初始化。
+| 平台 | 临时／开发安装 | 正式安装 |
+| --- | --- | --- |
+| Linux、macOS | `~/bin/dclN` | `/usr/local/bin/dcl` |
+| Windows | `D:\bin\dclN.exe` | `D:\bin\dcl.exe` |
 
----
+安装候选时，将构建产物复制到下一个编号：从 1 开始，取该目录内已有最大**数字**编号加一，保留正在运行的旧构建。选择入口时，用户点名的构建优先；否则，验证候选用已安装的最大编号，日常使用正式版。始终用绝对路径调用。
 
-## 1. 调用 dcl 执行任务
-
-### 1.1 非交互执行（推荐用于脚本、CI、代理编排）
-
-`-p` / `--print` 会运行完整工具循环后退出。常用启动模板：
+以下示例假设待验收的最高编号为 9，从仓库根目录核对 release 产物。若验证 debug 构建，请相应替换 `ARTIFACT`。SHA-256 应与安装来源一致；不同构建可能返回相同的 `--version`。具体参数查所选入口的 `--help`。
 
 ```bash
-dcl -C /path/to/repo \
-  --provider opencode-go \
-  --model deepseek-v4.1-flash \
-  --effort max \
-  --permission-mode bypass \
-  --print --output-format stream-json --verbose \
-  --record-requests \
+# Linux / macOS；日常使用时设 DCL=/usr/local/bin/dcl
+DCL="$HOME/bin/dcl9"
+PROJECT="$(pwd -P)"
+ARTIFACT="$PROJECT/target/release/dcl"
+case "$(uname -s)" in
+  Linux)  sha256sum "$ARTIFACT" "$DCL" ;;
+  Darwin) shasum -a 256 "$ARTIFACT" "$DCL" ;;
+esac
+"$DCL" --help
+```
+
+```powershell
+# Windows；日常使用时设 $DCL = "D:\bin\dcl.exe"
+$DCL = "D:\bin\dcl9.exe"
+$PROJECT = (Get-Location).Path
+$ARTIFACT = Join-Path $PROJECT 'target\release\dcl.exe'
+Get-FileHash -Algorithm SHA256 -Path $ARTIFACT, $DCL
+& $DCL --help
+```
+
+下文的 Bash 示例沿用 `"$DCL"`，PowerShell 用 `& $DCL`。将 `PROJECT` 设为用户任务的工作树，遵守该项目的 AGENTS.md。`SKILL_DIR` 是本次加载的 SKILL.md 所在目录。dcl 默认可设 `SKILL_DIR="$HOME/.deepseek-code/skills/bundled/dc-docs"`；PowerShell 用 `$SKILL_DIR = Join-Path $HOME '.deepseek-code/skills/bundled/dc-docs'`。自定义数据目录、Claude Code、Codex、OpenCode、Antigravity 或源码树均填实际技能目录。
+
+## 2. 运行 dcl
+
+脚本、CI 和代理编排用非交互模式。顶层 `-p` 是 `--print`，执行一轮完整工具循环后退出；`query -p` 是 `query --prompt`。分配了终端、需要持续对话或审批时用 REPL。
+
+```bash
+"$DCL" -C "$PROJECT" --print --no-interactive '用户指定的任务' < /dev/null
+"$DCL" -C "$PROJECT" query --prompt '用户指定的任务' --print --no-interactive < /dev/null
+"$DCL" -C "$PROJECT" repl
+```
+
+长提示词用文件重定向。非交互模式把 stdin 追加到提示词；从文件读取可避开命令行长度限制和 shell 对反引号、`$()` 的展开。Bash 下没有 stdin 内容时用 `< /dev/null`，父进程保持空管道打开会多等约 3 秒。以下示例记录事件；要核对实际 HTTP 请求，可另加 `--record-requests`（§8）。
+
+```bash
+"$DCL" -C "$PROJECT" --model 'provider::model' --effort max \
+  --print --no-interactive --output-format stream-json --verbose \
   < task.md > run.jsonl 2> run.err
 ```
 
-常用参数与实战要点：
-
-| 参数 | 说明 |
+| 参数 | 用法 |
 | --- | --- |
-| `-C, --path <dir>` | 指定目标项目/worktree 目录（默认当前目录），避免模型开局频繁 `cd`。 |
-| `--provider` / `-m, --model` | 指定提供商与模型 ID（也支持 `provider::model`）。 |
-| `--effort <level>` | 思考强度：`off`、`low`、`medium`、`high`、`xhigh`、`max`。 |
-| `-p, --print` | 非交互执行单轮完整任务后退出。 |
-| `--output-format` | `text`、`json` 或 `stream-json`；编排与审计优先用 `stream-json --verbose`。 |
-| `--permission-mode` | 非交互模式无人点审批，`ask` 下写操作会被拒；按场景用 `--allowed-tools`、`--permission-mode bypass` 或 `--dangerously-skip-permissions`（显式 deny 仍生效）。 |
-| `--max-turns <n>` | 限制单轮最大模型迭代次数，防止失控循环。 |
-| `--resume <ID>` / `-c` | 恢复指定会话或最近会话继续执行。 |
-| `--data-dir <dir>` | 隔离测试/实验状态，避免污染真实会话与凭据。 |
-| `--record-requests` | 记录完整原始 HTTP 请求与响应（见第 5 节）。 |
+| `-C, --path` | 指定工作树，省略时用当前目录，避免每条工具命令重复切目录。 |
+| `--provider`、`-m, --model`、`--effort` | 按用户选择设置平台、模型和强度。可分别指定（如已配置的 `--provider opencode-go --model deepseek-v4.1-flash`），也可用 `provider::model`。effort 可选 `off/low/medium/high/xhigh/max`；委派回合未指定时推荐 `max`。 |
+| `--output-format` | 纯文本用 `text`，机器读取结果用 `json`，观察过程用 `stream-json --verbose`。按实际结构解析；stdout 是结果或 NDJSON，stderr 是引擎的 INFO/WARN/ERROR。 |
+| `--permission-mode`、`--allowed-tools` | 非交互模式无人审批，`ask` 下需要审批的写操作会被拒。按已有授权精确放行工具（匹配格式查帮助），或使用交互终端。不要为消除提示自行开启 `--permission-mode bypass`、`--full-access`、`--yolo` 或 `--dangerously-skip-permissions`；显式 deny 仍生效。 |
+| `--max-turns N` | 每条用户消息的模型／工具迭代上限，默认无限制。一般编码省略，只在用户要求或有界测试中设置。达到上限仍要核对任务结果。 |
+| `--data-dir` | 隔离实验状态；目录选择见 §7，测试配置见 §9。 |
 
-**实用经验**：
+## 3. 定位、续接与分叉会话
 
-- **无 stdin 输入时务必加 `< /dev/null`**：否则父进程保持管道打开时，`dcl` 会额外等待 3 秒才开始。
-- **长任务提示词走文件重定向 `< task.md`**：比命令行参数更安全，避免 shell 引号转义和长度限制。
-- **日志分流**：`stdout` 承载结果/NDJSON 事件流，`stderr` 承载引擎诊断日志（`INFO`/`WARN`/`ERROR`），建议分别重定向到 `run.jsonl` 和 `run.err`。
-- **源码验证用构建产物**：验证本地改动时直接运行 `./target/debug/dcl`（Windows 为 `dcl.exe`）或 `./target/release/dcl`，不要误跑 PATH 中已安装的旧版本。
-
----
-
-## 2. 在执行过程中向 dcl 发送消息与控制
-
-不要在另一个进程直接 `--resume <正在运行的ID>` 去提交新 prompt（同一会话受单执行者保护，会进入只读观察或拒绝提交）。运行中引导或介入应按场景选下面三种方式：
-
-### 2.1 SDK 双向 `stream-json`（最适合程序/上游代理实时引导）
-
-启动时同时开启双向 JSON 流并保持 stdin 打开：
+用 `"$DCL" sessions list --help` 定位会话，按 `sessions show --help` 查看内容。`--continue`（`-c`）继续该项目最近更新的会话，`--resume` 打开指定 ID，另加 `--fork-session` 可在副本中工作。`--session-id` 只用于给新会话指定 UUID。
 
 ```bash
-dcl -C /path/to/repo \
-  --input-format stream-json --output-format stream-json \
-  --permission-mode bypass
+"$DCL" -C "$PROJECT" --continue --print --no-interactive '后续任务'
+"$DCL" -C "$PROJECT" --resume "$SESSION_ID" --print --no-interactive '后续任务'
+"$DCL" -C "$PROJECT" --resume "$SESSION_ID" --fork-session --print --no-interactive '后续任务'
 ```
 
-1. **回合进行中追加引导消息**：向 stdin 写入一行 NDJSON：
+交互恢复后显示 “waiting for input” 表示仍在等输入；发新任务、使用 `/continue`，或像上面一样随命令传入提示词。同一会话只有一个执行者。对正在运行的 ID 再次 resume 只会进入观察或被拒绝提交；观察方法见 §6，纠偏用 §4，勿重复投递原任务。
 
-   ```json
-   {"type":"user","message":{"role":"user","content":"不要跑全量 core 测试，先只跑定向单测。"}}
-   ```
+## 4. 引导正在运行的回合
 
-   `dcl` 不会粗暴打断正在执行的工具，而是将消息写入持久队列，在**下一个安全工具边界**（当前工具批次执行完毕、下一次模型请求前）自动交付给模型，并在 stdout 输出 `{"type":"queued_input",...}`。若当前回合已准备结束，消息会作为下一轮输入继续执行，不会丢失。
+程序通过 SDK 双向 `stream-json` 引导；启动时同时指定输入和输出格式，并保持 stdin 打开。纯文本重定向启动的回合无法从这个入口追加指示。该能力从提交 `3916975` 开始提供；早期本机验证中旧的未编号构建不支持，编号 2 的候选开始支持。编号只表安装顺序，换构建后用短任务复验。
 
-2. **回合进行中发送控制指令**：向 stdin 写入 `control_request`：
-   - 中断当前回合：`{"type":"control_request","request_id":"r1","request":{"subtype":"interrupt"}}`
-   - 取消未交付的排队消息：`{"type":"control_request","request_id":"r2","request":{"subtype":"cancel_async_message","message_uuid":"..."}}`
-   - 实时改权限模式：`{"type":"control_request","request_id":"r3","request":{"subtype":"set_permission_mode","mode":"plan"}}`
-   - 查询上下文占用：`{"type":"control_request","request_id":"r4","request":{"subtype":"get_context_usage"}}`
+```bash
+"$DCL" -C "$PROJECT" --print --input-format stream-json --output-format stream-json
+```
 
-### 2.2 跨会话 `SendMessage`（同项目、同数据目录）
+每条消息写一行 NDJSON。例如工具运行中可发送：
 
-当目标 `dcl` 已独立运行、没有挂载 stdin 管道时，可从另一个同数据目录会话调用 `SendMessage` 工具（`send`，`to` 填目标 `session_id`）：
+```json
+{"type":"user","message":{"role":"user","content":"只跑本回合指定的单测。"}}
+```
 
-- 目标正在执行回合 → `delivery: "next_safe_model_boundary"`（下一工具边界注入上下文）；
-- 目标在线但空闲 → `delivery: "next_recipient_turn"`；
-- 目标已关闭 → `delivery: "next_resume"`。
+消息进入持久队列，当前工具批次继续执行。在下一次模型请求前，模型收到本轮用户指示，stdout 输出 `{"type":"queued_input","text":…,"origin":"queue-input-<id>"}`。若回合先结束，已入队但未交付的消息作为下一轮执行一次。以 `/`、`!` 或 `# ` 开头的文本及纯图片消息均按下一轮处理。
 
-注意：跨会话消息会被标记为“任务数据”，不能借此绕过权限审批或覆盖系统指令。
+同一 stdin 也接受控制帧：
 
-### 2.3 交互终端控制（远程直连 / PTY）
+- 中断当前回合：`{"type":"control_request","request_id":"r1","request":{"subtype":"interrupt"}}`
+- 取消未交付的排队消息：`{"type":"control_request","request_id":"r2","request":{"subtype":"cancel_async_message","message_uuid":"..."}}`
+- 实时改权限模式：`{"type":"control_request","request_id":"r3","request":{"subtype":"set_permission_mode","mode":"plan"}}`
+- 查询上下文占用：`{"type":"control_request","request_id":"r4","request":{"subtype":"get_context_usage"}}`
 
-- **dcl 直连**：宿主开启 `/remote-control listen`（或 `dcl --rc listen --host 127.0.0.1 --port 0`），另一端用 `dcl rc connect <host:port> --token <token>` 共享同一输入框与审批界面。
-- **终端自动化**：macOS/Linux 可用 `tmux send-keys`；Windows ConPTY 使用 `scripts/drive_dcl.py`（见 `references/pty-harness.md`）。
+### 用 steer_run.py 管理双向流
 
----
+`$SKILL_DIR/scripts/steer_run.py` 设置上述格式，用第一条 user 帧发送简报。Linux、macOS 使用 FIFO `PREFIX.in`，Windows 使用由输出前缀定位的原生命名管道。各平台均用 `send PREFIX` 发送引导。
 
-## 3. 审查 dcl 的执行步骤
+```bash
+python3 "$SKILL_DIR/scripts/steer_run.py" run --prompt-file round-05-task.md --out /records/round-05 -- \
+  "$DCL" -C "$PROJECT" --model 'provider::model' --effort max --print \
+  --permission-mode accept-edits --allowed-tools Bash
+# 在另一终端或下一次监督检查时发送
+python3 "$SKILL_DIR/scripts/steer_run.py" send /records/round-05 "只运行 session_worker 这一个测试。"
+```
 
-### 3.1 实时观察
+`send` 成功表示写入管道，是否在本轮送达看 `queued_input`。分别查看 `PREFIX-stdout.jsonl` 和 `PREFIX-stderr.log`。助手收到第一个 `result` 后关闭 stdin，等 dcl 处理已排队的输入并退出。宿主负责回答 `can_use_tool`；助手会拒绝超出授权的请求并说明原因，所需权限应在启动时配好。
+
+### 没有 stdin 管道时
+
+同项目、同数据目录的另一个会话可调用 `SendMessage` 的 `send`，`to` 填目标 session ID。目标执行中返回 `next_safe_model_boundary`（下一个安全边界），在线空闲返回 `next_recipient_turn`，已关闭返回 `next_resume`。这些 `delivery` 值描述任务数据的投递时机；消息不能覆盖系统指令或权限审批。
+
+要共享输入框与审批界面，宿主用 `/remote-control listen` 或 `"$DCL" --rc listen --host 127.0.0.1 --port 0`，另一端用其所选入口执行 `"$DCL" rc connect "$ADDRESS" --token "$TOKEN"`。直接操作终端时，Linux、macOS 可用 `tmux send-keys`，Windows 见 §10。
+
+## 5. 监督委派的编码回合
+
+只有用户授权委派时才启动模型任务、团队或代理；加载技能和查询帮助、配置本身不构成授权。用户要求宿主只指挥时，由 dcl 改产品，宿主负责分支、工作树、简报、审查、测试和证据。遵循项目记录与提交约定，保留用户的原始脏工作树。
+
+用 `launch_round.py` 启动需监督的回合。它调用同目录的 `steer_run.py run`；需要纠偏时按 §4 对同一个输出前缀执行 `send`。按 §1 选好构建后，例如当前最高候选为 9：
+
+```bash
+DCL="$HOME/bin/dcl9"   # Linux / macOS
+python3 "$SKILL_DIR/scripts/launch_round.py" --dcl "$DCL" --worktree "$PROJECT" --prompt-file task.md --out records/round-05
+```
+
+```powershell
+$DCL = "D:\bin\dcl9.exe"
+python "$SKILL_DIR/scripts/launch_round.py" --dcl "$DCL" --worktree "$PROJECT" --prompt-file task.md --out records/round-05
+```
+
+默认等待 dcl 退出并返回其退出码；`--detach` 在 dcl 启动后返回，最终 PID 和退出码见 `<out>-launcher.log` 的 JSON 行。启动后的前 60 秒内发现数据库锁失败时，等该进程结束，将本次三份日志移存到输出目录的 `locked-attempts/`，默认等 20 秒，最多额外重试 8 次（`--retry-delay`、`--retries`）。空或没有文字的简报会被拒绝。
+
+工作树不存在时可用 `--new-branch NAME --repo PATH` 从 `origin/main` 创建。按本轮授权指定 `--model`、`--effort`（默认 max）、`--permission-mode`（默认 accept-edits），每个额外目录或工具分别传一次 `--add-dir` 或 `--allowed-tools`。`--env-file` 的 UTF-8 `KEY=VALUE` 仅用于子进程环境；Unix 的 `--pre-source` 可先加载 Bash 环境脚本。仅显式传 `--data-dir` 才为子进程设置 `DEEPSEEK_CODE_DATA_DIR`。
+
+1. **发简报。** 拆成能单独验收的小回合，写明问题、相关位置、预期行为、可改范围、禁止的绕过方法、验证场景和交付物。沿用 §2 选择的平台、模型与 effort；压缩慢、重试和失败都不改变用户选择。
+2. **留记录。** 每回合记录 session ID、工作树、分支、实际命令、模型和 effort、PID、起止时间及退出码。按 §2 分流日志，存入项目指定的证据目录；失败后另开文件，命令与日志均不含密钥。
+3. **看进展。** 定期（例如每 10 分钟）检查最近工具动作与结果、最后输出时间、构建队列和退出状态，分清回合前压缩、执行、等待构建、等待输入和结束。PID 存活或刚恢复会话都不足以判断进度。只读需要的日志尾部、工具结果和最终报告。卡住或偏离时按 §4 指出具体偏差与下一步，避免重发整份简报。没有运行的后续检查机制时，单独启动后台进程无法持续监督。
+4. **续接。** 回合结束按 §12 核对 diff 和测试。有缺口就把未满足的条件和新增失败场景写入下一份简报，用原 session ID 续接。提交、合并、安装分别依用户授权与验收条件进行。
+
+**压缩与取消。** 回合前压缩太久且没有工具调用，先看日志与缓存进展；内部摘要恢复次数不能当作平台额度或网络重试数，压缩失败也不算编码完成。若旧历史持续阻塞，保留会话、缓存和证据，正常取消旧回合，确认停止后再让新会话写同一工作树。精简交接应记录新旧 ID、基准代码、未完成项与验证状态。`--fork-session` 会复制历史，仍可能触发压缩。
+
+取消持久任务先看 `"$DCL" sessions stop-task --help`，定位确切会话和任务。用目标版本支持的取消路径，核对自有子进程确已退出。SIGINT、SIGTERM、SIGHUP 的清理行为要分别验证；曾有候选在 SIGTERM 后留下外部 Codex 进程树。按准确 PID 清理，保留用户授权的独立后台任务；`pkill -f` 路径片段可能匹配宿主 shell 自身。
+
+多工作树共用已有构建队列，队列安静时不要重复启动。自行用 `flock` 时，由父进程持锁，以 `flock --close` 避免常驻测试子进程继承锁描述符。
+
+## 6. 审查执行过程
 
 - **解析 `run.jsonl`（`--output-format stream-json --verbose`）**：
   - `system`（`subtype: init`）：确认 `session_id`、`cwd`、`model`、`tools`（当前常驻工具列表）。
-  - `assistant` / `tool_start` / `tool_result`：实时查看每轮思考、工具调用参数、是否报错及工具返回。
+  - `assistant` / `tool_start` / `tool_result`：检查每轮思考、工具参数、错误及返回；双向流中的调用位于 assistant 消息的 `tool_use` 块，解析时也兼容 `tool_start`。
   - `request_attempt`：发现网络重试（`retry_wait`）、内容后超时恢复（`post_content_retry`）与单次连接耗时（`elapsedMs`）。
   - `result` / `turn_timing`：查看 `num_turns`、`duration_ms`、`usage`、`total_cost_usd`、`permission_denials`、`stop_reason`。
 - **查看引擎日志 `run.err`**：定位 HTTP 异常、MCP 启动失败、数据目录告警与配置加载问题。
-- **只读观察运行中的会话**：在另一终端执行 `dcl --resume <ID>` 进入只读观察（查看已发布的文本和工具行，不抢占执行租约）；或用 `dcl sessions show <ID>` / `dcl sessions export <ID> --output session.jsonl` 导出当前已提交快照。
+- **只读观察运行中的会话**：在另一终端执行 `"$DCL" --resume "$SESSION_ID"` 进入只读观察（查看已发布的文本和工具行，不抢占执行租约）；或用 `"$DCL" sessions show "$SESSION_ID"` / `"$DCL" sessions export "$SESSION_ID" --output session.jsonl` 导出当前已提交快照。
 
-### 3.2 事后深度审计 `session.db`
-
-每个会话的完整轨迹保存在 `<DATA_DIR>/data/sessions/<session_id>/session.db`（SQLite）。可直接运行本 skill 自带的 `scripts/inspect_dcl.py`（仅依赖 Python 标准库，内部自动复制到临时快照以只读打开，不会与运行中的 `dcl` 争锁）：
+每个会话的完整轨迹保存在 `<DATA_DIR>/data/sessions/<session_id>/session.db`（SQLite）。可直接运行本 skill 自带的 `scripts/inspect_dcl.py`（仅依赖 Python 标准库，内部自动复制到临时快照以只读打开，不与运行中的 dcl 争用数据库写锁；缺少可选表时会提示）：
 
 ```bash
 # 审计已完成或运行中的会话（耗时拆解、缓存命中、单工具轮次、cd/sleep 反模式、最慢工具）
@@ -134,25 +182,22 @@ python3 "$SKILL_DIR/scripts/inspect_dcl.py" stream run.jsonl --tail 15
 | 表名 | 关键字段与用途 |
 | --- | --- |
 | `messages` | `role`、`content`、`created_at`：核对用户指令、最终交付与后台 `<task-notification>`。 |
-| `model_requests` | `request_number`、`model`、`effort`、`total_duration_ms`、`ttft_ms`、`generation_ms`、`throughput_tokens_per_second`、`input_tokens`、`cache_read_tokens`、`output_tokens`、`reasoning_tokens`、`finish_reason`、`response_blocks_json`。 |
+| `model_requests` | `request_number`、`model`、`effort`、`total_duration_ms`、`ttft_ms`、`generation_ms`、`throughput_tokens_per_second`、`normalized_usage`、`origin_session`、`reasoning_tokens`、`finish_reason`、`response_blocks_json`。 |
 | `tool_calls` + `tool_call_timings` | `name`、`input`、`output`、`is_error`、`duration_ms`：统计各类工具次数、耗时排行、错误率与命令内容。 |
 | `execution_turns` | 回合起止时间与终态（`completed` / `cancelled` / `interrupted` / `failed`）。 |
 
-**常用审计清单（定位“为什么慢 / 为什么跑偏”）**：
+定位耗时和偏离时检查以下三项：
 
 1. **拆解总耗时**：对比 `SUM(model_requests.total_duration_ms)`（含 `ttft_ms` 与 `generation_ms`）与 `SUM(tool_call_timings.duration_ms)`，区分瓶颈在模型、网络还是本地命令。
-2. **检查 Prompt Cache 命中率**：`SUM(cache_read_tokens) / SUM(input_tokens)`；重点筛查 `input_tokens > 10000` 且命中率 `< 50%` 的请求，定位是系统提示/工具列表抖动还是上游缓存失效。
+2. **检查 Prompt Cache 命中率**：只统计 `origin_session IS NULL` 的本会话请求。从 `normalized_usage` 读取 `input_uncached`、`cache_read`、`cache_write`，三者相加即为含缓存输入量。用缓存读取总量除以含缓存输入总量；重点筛查含缓存输入量超过 10000 且命中率 `< 50%` 的请求，定位是系统提示/工具列表抖动还是上游缓存失效。
 3. **检查工具批处理与 Shell 反模式**：
    - 统计每轮 `model_requests` 中仅包含 1 次工具调用的占比（单工具串行轮次过高会放大 TTFT 延迟）；
    - 检查 `Bash` 中是否存在**冗余 `cd`**、**前台 `sleep` 轮询后台任务**、或大量用 `sed`/`grep`/`cat` 替代内置 `Read`/`Grep`/`Glob`；
    - 检查 `Edit` 是否对同一文件拆成了过多串行小改（未合并或未使用 `MultiEdit`）。
-4. **核对实际产出**：回到目标 worktree 检查 `git status`、`git log --stat`、`git diff` 与测试命令原始输出，避免仅凭模型口头汇报判断完成度。
 
----
+## 7. `DEEPSEEK_CODE_DATA_DIR` 默认路径与目录布局（v2）
 
-## 4. `DEEPSEEK_CODE_DATA_DIR` 默认路径与目录布局（v2）
-
-### 4.1 路径解析优先级
+### 路径解析优先级
 
 按顺序命中即生效（`dcl` 与 Desktop 共用）：
 
@@ -164,9 +209,9 @@ python3 "$SKILL_DIR/scripts/inspect_dcl.py" stream run.jsonl --tail 15
 
 交互模式中可用 `/status` 查看 `Data directory` 确认当前实际路径。
 
-### 4.2 v2 目录布局
+### v2 目录布局
 
-根目录仅允许固定锚点与 7 个按需创建的分类目录（见 `crates/core/src/data_layout.rs`）：
+根目录仅允许固定锚点与 7 个按需创建的分类目录（见 `crates/foundation/src/data_layout.rs`）：
 
 | 路径 | 职责与关键子项 |
 | --- | --- |
@@ -183,26 +228,24 @@ python3 "$SKILL_DIR/scripts/inspect_dcl.py" stream run.jsonl --tail 15
 | `diagnostics/` | 诊断与抓包：`request-records/<session_id>/`（原始大模型 HTTP 请求与响应）、`logs/request-attempts/<session_id>.jsonl`（重试与耗时日志）、`debug/`、`hook-transcripts/`、`design-conversions/`。 |
 | `resources/` | 托管安装的外部资源：`lsp/`（`/lsp install` 语言服务器）、`linux/rootfs/`。 |
 
----
+## 8. 分析发往模型的请求
 
-## 5. 分析 `dc`（dcl / dcd）向大模型发送的请求
-
-### 5.1 开启请求记录
+### 开启请求记录
 
 默认关闭，生效优先级从高到低：
 
-1. CLI 参数：`dcl --record-requests ...`（最高优先级，强制开启）；
+1. CLI 参数：`--record-requests`（最高优先级，强制开启）；
 2. 环境变量：`DEEPSEEK_CODE_RECORD_REQUESTS=1`（或 `true`；`0`/`false` 强制关闭；变更后需重启进程/Worker）；
 3. 配置文件：`<DATA_DIR>/config/settings.json` 中设置 `{"requestRecording": {"enabled": true}}`（只读数据目录配置，不读项目级配置；`dcl` 与 `dcd` 共用）；
 4. 以上均未指定时：`--full-access` / `--yolo` 会自动开启，普通启动关闭。
 
 > **隐私提示**：请求体与响应正文**不脱敏**（包含对话、文件内容、工具输出等），仅移除认证头（`Authorization`、`Cookie`、API Key 等）。分享前必须检查内容。目录连续 14 天无修改时会自动清理。
 
-### 5.2 快速查看与磁盘文件说明
+### 快速查看与磁盘文件说明
 
 ```bash
-dcl sessions list           # 获取完整会话 ID
-dcl requests "$SESSION_ID"   # 列出全部请求序号、purpose、model、HTTP 状态、完成标志及文件路径
+"$DCL" sessions list           # 获取完整会话 ID
+"$DCL" requests "$SESSION_ID"   # 列出全部请求序号、purpose、model、HTTP 状态、完成标志及文件路径
 ```
 
 所有文件位于 `<DATA_DIR>/diagnostics/request-records/<session_id>/`，同一次 HTTP 尝试共用前缀 `NNNN-<request_id>-aK`（`NNNN` 为会话内递增序号，`K` 为尝试次数，重试依次为 `a2`、`a3`）：
@@ -218,98 +261,100 @@ dcl requests "$SESSION_ID"   # 列出全部请求序号、purpose、model、HTTP
 
 配套文件 `<DATA_DIR>/diagnostics/logs/request-attempts/<session_id>.jsonl` 按时间线记录每次请求的 `elapsedMs`、`retries`、`waitMs`、`outcome` 与 `failure`。
 
-### 5.3 典型排查手法
+### 从主对话定位问题
 
-可直接用本 skill 自带的 `scripts/inspect_dcl.py requests` 辅助排查：
+先用 session ID 列出请求，对照 `.meta.json` 的 `purpose`、本轮用户原文和工具列表确认主对话。`0001` 可能是标题，最后一条也可能是建议、重试或压缩。`MAIN_SEQ`、`NEXT_MAIN_SEQ` 取相邻主对话的实际序号。
 
 ```bash
-# 列出该会话所有 HTTP 请求尝试、状态、耗时、字节数与压缩文件
 python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID"
-
-# MAIN_SEQ 填上一步确认的主对话序号；SESSION_ID 为本次运行的实际会话 ID
 python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --show-tools "$MAIN_SEQ"
-
-# 对比相邻两次请求的 system / tools / messages 前缀差异，定位 prompt cache 失效点
 python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --prefix-diff "$MAIN_SEQ" "$NEXT_MAIN_SEQ"
+python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --reasoning
+python3 "$SKILL_DIR/scripts/inspect_dcl.py" requests "$SESSION_ID" --reasoning "$MAIN_SEQ" --json
 ```
 
-1. **验证 System Prompt、Reminder 与工具 Schema**：先按 session ID 列请求，再结合 `.meta.json` 的 `purpose`、输入中的本轮用户原文和 `tools` 确认主对话；`0001` 可能只是生成会话标题，最后一条也可能是重试或压缩。按协议读 `.request.json`：Responses 看 `instructions` 和 `input`；Chat Completions 按 `messages[].role` 分开读系统与用户消息；Anthropic 看顶层 `system` 和 `messages`，注意内容可能是块数组。定位 reminder 时记录所属角色、消息位置和块的相对顺序，不写死块总数。
-2. **定位 Prompt Cache 失效**：用 `--prefix-diff A B` 对比相邻两次 `.request.json` 的 `tools`、`system` 与 `messages` 前缀，找出导致前缀变化的字段。前缀相同不等于缓存命中；命中量看 provider 返回的 usage。
-3. **排查 4xx/5xx、截断与重试**：先跑 `dcl requests "$SESSION_ID"` 或 `inspect_dcl.py requests "$SESSION_ID"` 找异常序号，再对照 `.meta.json`（确认 `stream_completed` 与 `recording_error`，HTTP 200 不等于流完整）、`.response.json`/`.sse.txt` 以及 `request-attempts/<session_id>.jsonl`。
-4. **排查上下文压缩问题**：打开 `compaction-NNNN.json`，沿 `request_sequences` 核对分段摘要与合并请求。
+请求列表给出每次尝试的状态、耗时、字节数与压缩文件。`--reasoning [SEQ]` 默认取最后一条 `main`，按请求体识别协议，依次列出角色、内容块及字符数；`--json` 供程序读取。
 
----
+| 协议 | 系统指令与历史 | 推理如何重放 |
+| --- | --- | --- |
+| Responses | `instructions`、`input` | 独立 `reasoning` 项在该响应的函数调用前，可含摘要、原文或密文。相连的函数调用与 assistant 消息合计一次，新的 reasoning 项另起一组。 |
+| Chat Completions | `messages[].role` 区分系统、用户等角色 | `reasoning_content` 在对应的 assistant 消息上，可与 `tool_calls` 同时出现。 |
+| Anthropic | 顶层 `system` 和 `messages`，内容可为块数组 | assistant 消息中的 `thinking` / `redacted_thinking` 块可携带签名；查看块及签名长度。 |
 
-## 6. 开发构建、测试分层与 REPL 面板
+- 检查提示词、reminder 与工具 schema 时，记录所属角色、消息位置与块的相对顺序，不写死块总数。推理统计以最后一条实际用户输入为界；工具结果和单独的系统提醒不算新输入。
+- 调查缓存时用 `--prefix-diff` 比较相邻请求的系统指令、完整工具定义和消息前缀，定位第一个变化。实际命中量看提供商返回的 usage。
+- 对于 4xx/5xx、截断和重试，先在请求列表找异常序号，再对照 `stream_completed`、`recording_error`、响应正文或 SSE 与请求尝试日志；HTTP 200 也可能流未完整结束。
+- 调查压缩时，从 `compaction-NNNN.json` 的 `request_sequences` 追到分段摘要与合并请求。
 
-### 6.1 构建、安装与测试分层
+## 9. 开发构建与测试分层
+
+在工作树根目录按需构建 debug 或 release：
 
 ```bash
 cargo build --locked -p deepseek-code-cli --bin dcl
-./target/debug/dcl --version   # Windows: ./target/debug/dcl.exe --version
-
-# Release 构建
 cargo build --release --locked -p deepseek-code-cli --bin dcl
 ```
 
-**验收安装副本**：用安装文件的绝对路径运行 `--version`，并比较它与构建产物的 SHA-256（PowerShell：`Get-FileHash`）。版本号相同不代表文件相同。验证新版首轮提示词时，不带 `--resume` 或 `-c`，记录新 session ID；验证恢复行为则单独恢复旧 ID，两者不要混作一次验收。四个记忆开关的实际请求验收见 `references/pty-harness.md`。
-
-**安装路径约定**：
-
-- **临时编译安装（开发/灰度验证）**：复制到 `~/bin/dcl{N}`，`N` 从 `1` 开始取当前已有最大编号 + 1 递增（例如已有 `~/bin/dcl7` 时安装为 `~/bin/dcl8`），不覆盖正在运行的旧版本。
-- **正式安装**：安装到 `/usr/local/bin/dcl`。
+直接验证源码改动时，将 `DCL` 设为本工作树 `target/debug` 或 `target/release` 下产物的**绝对路径**（Linux/macOS 文件名为 `dcl`，Windows 为 `dcl.exe`）。验收安装副本时按 §1 对照 SHA-256。验证新版首轮提示词要建新会话、记录新 ID；验证恢复则单独续接旧 ID。
 
 | 要证明的结论 | 运行 |
 | --- | --- |
 | 核心解析、状态、发现 | `cargo test --locked -p deepseek-code-core --lib <filter>` |
 | CLI 格式化、状态文件、斜杠派发 | `cargo test --locked -p deepseek-code-cli --bin dcl <filter>` |
-| 真实进程、HTTP 形状、会话 DB | `cargo test --locked -p deepseek-code-cli --test <file> <filter>` |
+| 真实进程、HTTP 形状、会话 DB | `cargo test --locked -p deepseek-code-cli --test <group> <module>::<filter>` |
 | REPL 提示、面板渲染、按键处理 | PTY harness（`scripts/drive_dcl.py` / `references/pty-harness.md`） |
 
 修改 `crates/cli` 或 `crates/core` 前先读 `docs/cli-regression-tests.md`；修改 `src/` 或 `src-tauri/` 前先读 `docs/desktop-regression-tests.md`。测试隔离统一使用 `--data-dir <temp>` + 本地 mock 端点，不碰真实会话与凭据。
 
-### 6.2 REPL 面板与等价非终端命令
+新数据目录没有用户的模型配置，会依次出现提供商 onboarding 与文件夹信任提示。自动化前预置 `<data>/config/config.json`（仅 mock）与 `<data>/config/startup-prompts.json`。Windows 路径断言／哈希或 macOS 并发 SQLite 锁（`SQLITE_BUSY`）失败时，精确重跑该 filter 或在干净基线复现后再归因。
 
-`/skills`、`/plugins`、`/tools` 打开整页面板：
+## 10. 操作 REPL 面板
 
-- `←/→` 切标签，`Space` 切换启用状态，`Tab` 切换 on-demand（仅 Tools → Built-in），`Enter` 打开详情或状态选择，`Esc` 关闭。
-- 非终端等价命令：`dcl skills list`、`dcl config show`、`dcl plugin list`、`dcl mcp list`（`dcl skills list` 输出完整正文，用 Python 或 `jq` 汇总）。
-- 管道 stdin 不能启动 REPL（会报 `repl requires interactive stdin`），需使用 `scripts/drive_dcl.py` 或 `tmux`。
+`/skills`、`/plugins`、`/tools` 打开整页面板。`←/→` 切标签，`Space` 切启用状态，`Tab` 切换按需加载（仅 Tools → Built-in），`Enter` 打开详情或状态选择，`Esc` 关闭。
 
-### 6.3 容易误判的测试失败与汇报规范
+非终端可用 `"$DCL" skills list`、`"$DCL" config show`、`"$DCL" plugin list`、`"$DCL" mcp list`；技能列表含完整正文，可用 Python 或 jq 汇总。管道 stdin 启动 REPL 会报 `repl requires interactive stdin`。Linux、macOS 可分配 PTY 或使用 tmux；Windows 用已有 `$DCL` 驱动 ConPTY，例如：
 
-- **新数据目录未就绪**：会先弹提供商 onboarding 和文件夹信任提示；需预置 `<data>/config/config.json` 与 `<data>/config/startup-prompts.json`（见 `references/pty-harness.md`）。
-- **基线环境失败**：Windows 路径断言/哈希或 macOS 并发 SQLite 锁（`SQLITE_BUSY`）可能是环境/基线问题；先单独重跑精确 filter，或在干净基线复现后再归因。
-- **TUI 输出走 `stderr`**：PTY 测试需同时捕获 stdout/stderr，并用 `pyte` 渲染后断言屏幕内容。
-- **汇报要求**：给出精确命令、filter、测试数量与结果，保持 unit / binary / integration / PTY 分层清晰，不以 unit 通过替代 PTY 或真实请求验证。
-
----
-
-## 7. MCP 服务器
-
-### 7.1 基本原则
-
-- 全局配置文件：`$DEEPSEEK_CODE_DATA_DIR/mcp-servers.json`（默认 `~/.deepseek-code/mcp-servers.json`），`dcl` 与 Desktop 共用。
-- 优先使用 `dcl mcp ...` 修改；仅在需要自定义 `cwd`、`env`、`headers` 或批量编辑时手写 JSON。
-- `dcl mcp add` 只写配置不启动进程；运行中的会话不会热加载配置，修改后需新开会话。
-- 工具名格式为 `mcp__<server>__<tool>`（`[A-Za-z0-9_-]` 以外字符替换为 `_`）。
-- `dcl doctor` 不是 CLI 子命令；`/doctor` 仅在 REPL 内可用。
-
-### 7.2 安装与配置
-
-```bash
-# stdio 服务器（Windows 路径用正斜杠或转义反斜杠）
-dcl mcp add <name> <command> [args...]
-dcl mcp add aoci D:/bin/aoci.exe mcp
-
-# 远程服务器（支持 http / streamable-http / sse / ws / websocket，-H 仅用于远程）
-dcl mcp add --transport http <name> <url>
-dcl mcp add --transport sse  <name> <url>
-dcl mcp add --transport ws   <name> <url>
-dcl mcp add --transport http -H "Authorization: Bearer $TOKEN" <name> <url>
+```powershell
+python "$SKILL_DIR/scripts/drive_dcl.py" --bin "$DCL" --cwd "$PROJECT" --data-dir "$TEST_DATA" --config "$MOCK_CONFIG" --outdir "$SHOTS" --steps '/skills' '@Esc'
 ```
 
-手动编辑 `mcp-servers.json` 示例（可选 `"env"`、`"cwd"`、`"type"`、`"url"`、`"headers"`，`"enabled"` 缺省为 `true`）：
+`TEST_DATA`、`SHOTS` 是临时目录，`MOCK_CONFIG` 指向本地模拟端点配置。Windows 驱动需要 pywinpty 和 pyte；TUI 绘制在 stderr，采集两路输出并对渲染后的屏幕做断言。临时目录预置、Win32 按键、滚屏及 `/config` 四个记忆开关的面板、持久化与实际请求验收见 [PTY 驱动说明](references/pty-harness.md)。
+
+## 11. 排查配置、技能与 MCP
+
+### 检查 CLI 有效配置
+
+先使用所需的最小诊断命令，避免无关数据采集：
+
+```bash
+"$DCL" --version
+"$DCL" --help
+"$DCL" config show
+"$DCL" mcp --help
+"$DCL" skills --help
+```
+
+`config show` 输出脱敏后的有效配置。需要临时指定模型或端点时可使用 `--model 'provider::model'`、`--provider`、`--base-url`、`--api-format anthropic|openai`；先确认实际模型 ID，不猜测供应商配置。用 `--api-key-env ENV_VAR_NAME` 引用已有环境变量，不把密钥写入命令参数、技能文件或日志。临时 `--base-url` 不会自动保存。
+
+仅在用户要求修改持久配置时使用 `config set`，先查看其 `--help`。`config reset` 会移除 CLI 管理的 provider 和偏好设置，不作为常规排查步骤。
+
+- dcl 自身的技能：通过 `skills --help` 发现 `list`、`search`、`help`、`execute`。这是 dcl 的技能系统，与宿主 Codex／Claude Code 的技能目录不同；不要混淆三者。
+- 其他功能（如 `auth`、`lsp`、`plugin`、`remote-control`、`update`）按需查看相应 `--help`，不要照搬其他 CLI 的参数。`update` 的顶层帮助说明它只检查更新清单，不安装或执行下载。
+- 需要诊断日志时，顶层支持 `--debug`（如 `api,mcp,permissions,cli`）和 `--debug-file PATH`；选取相关类别，分享前检查日志内容。
+- 宿主的工具名不能直接当作 dcl 的工具名。以目标版本实际提供的 CLI 帮助、注册表或工具定义为准；不要把尚在开发的工具能力写成已安装版本的能力。
+
+### 配置 MCP 服务
+
+全局配置位于 §7 数据目录根的 `mcp-servers.json`，CLI 与 Desktop 共用。用 `"$DCL" mcp --help` 查 `hosts/list/add/remove/restart` 及相应子命令帮助。优先用 CLI 修改；`mcp add` 只写配置。修改后在下一轮检查加载情况，不支持热加载的构建需重开会话。`/doctor` 仅在 REPL 内可用。
+
+```bash
+# stdio：NAME 为服务名，SERVER 为该服务的绝对路径，其后是服务参数
+"$DCL" mcp add "$NAME" "$SERVER" mcp
+# 远程服务：支持 http、streamable-http、sse、ws、websocket；-H 仅用于远程
+"$DCL" mcp add --transport http -H "Authorization: Bearer $TOKEN" "$NAME" "$URL"
+```
+
+需要指定 `cwd`、`env`、`headers` 或批量编辑时可手写 JSON。另可设置 `type`、`url`；`enabled` 默认为 true。以下 Windows stdio 示例中 `command` 指向 MCP 服务器。路径可用正斜杠或转义反斜杠。
 
 ```json
 {
@@ -323,13 +368,13 @@ dcl mcp add --transport http -H "Authorization: Bearer $TOKEN" <name> <url>
 }
 ```
 
-### 7.3 工具状态与验证
+### 工具状态与验证
 
 ```bash
-dcl mcp state                  # 列出所有服务器状态（写入 config/mcp-states.json）
-dcl mcp state aoci on-demand   # 设置状态：user | on-demand | user-only | off
-dcl mcp list                   # 查看配置（独立进程中 running 通常为 false，属正常现象）
-dcl mcp hosts                  # 查看存活 host 及正在运行的服务器 ID
+"$DCL" mcp state                  # 列出所有服务器状态（写入 config/mcp-states.json）
+"$DCL" mcp state aoci on-demand   # 设置状态：user | on-demand | user-only | off
+"$DCL" mcp list                   # 查看配置（独立进程中 running 通常为 false，属正常现象）
+"$DCL" mcp hosts                  # 查看存活 host 及正在运行的服务器 ID
 ```
 
 | 状态 | 行为 |
@@ -339,18 +384,18 @@ dcl mcp hosts                  # 查看存活 host 及正在运行的服务器 I
 | `user-only` | 对模型隐藏，模型调用被拒绝。 |
 | `off` | 禁用并停止服务器；重新启用时恢复原状态。 |
 
-新开会话后执行 `/mcp` 确认连接状态（如 `aoci  connected · 9 tools`）。需要直接验证 stdio 握手时使用本 skill 的探针脚本（仅依赖 Python 标准库）：
+注册的工具名为 `mcp__<server>__<tool>`，字符集 `[A-Za-z0-9_-]` 以外的字符替换为下划线。进入会话后用 `/mcp` 检查连接和工具数，例如 `aoci  connected · 9 tools`。直接检验 stdio 时，用标准库探针做握手、列工具或发起一次调用。Windows PowerShell 示例：
 
-```bash
-python "$SKILL_DIR/scripts/probe_mcp.py" \
-  --command D:/bin/aoci.exe --arg mcp
-
-python "$SKILL_DIR/scripts/probe_mcp.py" \
-  --command D:/bin/aoci.exe --arg mcp --call aoci_header
+```powershell
+$SERVER = "D:\bin\aoci.exe"
+python "$SKILL_DIR/scripts/probe_mcp.py" --command "$SERVER" --arg mcp
+python "$SKILL_DIR/scripts/probe_mcp.py" --command "$SERVER" --arg mcp --call aoci_header
 ```
 
-### 7.4 `aoci` 示例与常见排障
+aoci 默认按 cwd 定位仓库；切换 `-C` 或工作树时，dcl 会设置 stdio 子进程的 cwd。只有固定到单仓库时才配置 `--repo` 或 `cwd`。遇到 `not_initialized`，在目标仓库根执行 `aoci init` 或核查 cwd。新服务仍不可见时重开会话；若 `/mcp` 显示 failed，核对 command、args、cwd 和权限，再用探针复现。env 和 headers 可能含密钥，不要提交个人 mcp-servers.json。
 
-- **不要在全局配置里写死 `--repo`**：`aoci` 默认按 cwd 定位仓库，`dcl` 用 `-C` 与 worktree 切换会自动更新 stdio 子进程 cwd；只有确实要固定单仓库时才传 `--repo` 或 `"cwd"`。
-- 返回 `not_initialized` 时，在目标仓库根目录执行 `aoci init` 或检查当前 cwd。
-- 运行中看不到新服务器 → 重启会话；`/mcp` 显示 failed → 检查 `command`/`args`/`cwd`/权限并用 `probe_mcp.py` 复现；`env`/`headers` 含敏感信息，切勿将 `mcp-servers.json` 提交到仓库。
+## 12. 验证完成情况并报告证据
+
+- 核对退出码和实际结果。编码任务还要在目标工作树核对 `git status`、`git log --stat`、`git diff` 与测试原始输出，覆盖新增失败场景。缺凭据、权限被拒、网络失败或回合耗尽时，写明阻塞与已完成部分，避免自行切换端点、放宽权限或重复有副作用的操作。
+- 按结论列证据：帮助输出验证接口；单测、CLI binary、integration、PTY 分层记录。真实模型请求、工具执行、持久化及 Windows／Desktop 运行行为各自需要实测。外部 CLI 接本地 mock 仅验证该链路，编译成功仅验证构建。
+- 写明精确命令、filter、实际匹配的测试名称、数量、忽略与失败项；零匹配不能报通过，多个过滤器命中的同一测试只计一次。未执行项标明未验证。独立复验出现反例时，撤回相关结论，保留原候选、断言、快照和失败证据，修复后用新候选验收。

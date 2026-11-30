@@ -189,7 +189,7 @@ Acceptance evidence: development record `acceptance-20261102.md` and `ux-2026110
 - [x] 端到端一致性：真实 CLI 进程对本地故障服务，核对最终输出、服务端实际请求数与 SQLite 请求快照中的次数三者一致。
 - [x] 取消验证：等待响应期间取消与退避期间取消，取消后超过下一次重试时刻仍没有新请求；真实 ConPTY 中按 `Esc` 同样成立。
 - [x] 真实 ConPTY 中确认最终文案（阶段、次数、认证含义）与脱敏结果。
-- [x] 后台任务链路：真实 supervisor 启动真实 Worker，核对服务端请求数、任务输出（`/tasks show` 内容）与会话快照三者一致；同一链路覆盖认证错误与取消。测试目标 `--test background_failure_diagnostics`。
+- [x] 后台任务链路：真实 supervisor 启动真实 Worker，核对服务端请求数、任务输出（`/tasks show` 内容）与会话快照三者一致；同一链路覆盖认证错误与取消。测试目标 `--test diagnostics background_failure_diagnostics::`。
 - [x] Desktop 共享路径：在真实 Tauri WebView2 窗口中确认发送阶段失败与 401 的显示（阶段、类别、次数、脱敏 URL），页面无密钥，Desktop 自身快照与界面一致。
 - 记录与截图见相邻开发支持目录的 `api-failure-audit-20261107/`。
 
@@ -254,14 +254,14 @@ Acceptance evidence: development record `acceptance-20261102.md` and `ux-2026110
 - [x] 检查点指纹版本升到 2，旧分段策略留下的中间结果不再被复用；请求键仍区分实际提示词与输出预算。
 - [x] 进度与日志补充分段/合并层/复用计数，以及每次请求的输入估算、输出预算、结束原因与用量。
 - [x] 测试：`compaction_truncation` 19 项（含约 85 万 tokens 合成历史、单段失败隔离、分层合并、合并池余额报告）；`compaction_overflow` 5 项（1 项按设计忽略）；`generation` 单测 9 项；`services::compaction` 单测 10 项。
-- [x] 已知既有失败（与本次无关，工作区其它未提交改动导致）：`crates/core/tests/native_compaction.rs` 的 3 项与 `crates/cli/tests/standalone.rs` 的 11 项均报 `Background control channel does not own this session`；已用 `git stash` 排除本次改动后复现。
+- [x] 已知既有失败（与本次无关，工作区其它未提交改动导致）：`crates/core/tests/compaction/native_compaction.rs` 的 3 项与 `crates/cli/tests/tools_cli/standalone.rs` 的 11 项均报 `Background control channel does not own this session`；已用 `git stash` 排除本次改动后复现。
 
 ## 2026-11-08 审计复核：恢复合并 64K、worker 环境隔离与验收证据
 
 审计报告位于相邻开发支持目录的 `session-audit-901f0e85-20261108/`。本轮处理了其中五个任务。
 
 - [x] 恢复合并也受 64K 单次输入上限约束：`text_fits` 同时检查窗口安全线与 `MAX_INPUT_TOKENS`；超限的合并请求不发送，只让该分段失败。缓存命中也先过同一检查，旧策略写入的检查点无法把超限请求带回来。回归 `a_recovery_merge_above_the_single_request_ceiling_is_never_sent`（两协议，约 79k 合并输入，1M 窗口）在修复前失败、修复后通过。
-- [x] 普通子进程不再继承 worker 控制变量：`background_sessions::strip_internal_env` 在 Bash shell（前台、后台、分离、沙箱、WSL）、hook 命令和 MCP stdio 启动处移除 `DEEPSEEK_CODE_BACKGROUND_JOB`/`_CONTROL`；受管 worker 仍由 supervisor 显式注入自己的控制目录。新增 `crates/core/tests/worker_environment.rs`：测试自身设置这两个变量后，Bash 子进程读到空值而普通用户变量仍在；设置 `DCL_ACCEPTANCE_COMMAND` 时还会把被测命令（如 `native_compaction`、`standalone` 测试二进制）跑过同一 shell，验证真实链路。
+- [x] 普通子进程不再继承 worker 控制变量：`background_sessions::strip_internal_env` 在 Bash shell（前台、后台、分离、沙箱、WSL）、hook 命令和 MCP stdio 启动处移除 `DEEPSEEK_CODE_BACKGROUND_JOB`/`_CONTROL`；受管 worker 仍由 supervisor 显式注入自己的控制目录。新增 `crates/core/tests/environment/worker_environment.rs`：测试自身设置这两个变量后，Bash 子进程读到空值而普通用户变量仍在；设置 `DCL_ACCEPTANCE_COMMAND` 时还会把被测命令（如 `native_compaction`、`standalone` 测试二进制）跑过同一 shell，验证真实链路。
 - [x] 纠正归因：此前把 `native_compaction` 3 项、`standalone` 11 项失败归为“其他未提交改动”，实际是宿主的 `DEEPSEEK_CODE_BACKGROUND_CONTROL` 被 Bash 子进程继承。A/B 证据：去掉 strip 时验收命令失败，加回后通过；`standalone` 干净环境 12/12 通过。
 - [x] `standalone` 两项权限断言失败的原因是文案回归：受限 agent 调用未授权工具时，`loading_violation` 走“该工具会在下一次请求可用”的分支，而不是说明它不属于该 agent。修复为在检查额度/加载策略前先判断 `allowed_tools`，返回 `{name} is not allowed for this agent.`；工具仍然没有执行（测试断言 `created.txt` 不存在），不是权限绕过。
 - [x] 旧/新策略同规模实测（同一 mock、同一约 85 万 tokens 历史、1M 窗口、16,384 输出上限）：旧策略 6 次请求、最大输入 880,271 tokens、累计输入 3,081,146、重复发送 3 次、约 2.8 秒后因深度上限失败；新策略 18 次请求、最大输入 64,000、累计输入 885,925、无重复发送、约 2.2 秒成功并提交边界。日志见 `compaction-budget-20261108/`。

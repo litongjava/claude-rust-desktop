@@ -13,7 +13,7 @@ const BASH_DESCRIPTION: &str = "Run a command and read its output. Each call spa
 
 Use `Read`, `Grep`, and `Glob` instead of `cat`/`sed`/`head`/`tail`/`grep`/`find` so read and search calls run in parallel. Combine dependent steps with `&&` and independent checks or test runs with `;` or `&&` in one compound command; fix all errors before re-running.
 
-Background tasks (`run_in_background: true`) and timed-out managed foreground commands notify and wake you automatically on completion. Never poll with foreground `sleep` loops or repeated TaskGet calls: continue other work or finish your turn, and call TaskGet only for intermediate output or `block: true`, or TaskStop to stop it. Without a managed session, a foreground timeout stops the process tree.
+Background tasks (`run_in_background: true`) and timed-out managed foreground commands notify and wake you on completion. Never poll with foreground `sleep` loops or repeated TaskGet calls: continue other work or end your turn. `<task-notification>` names the task and `<output-file>`; read it with `Read`, `Grep` or a pipeline. While this session has managed background work, a foreground `sleep` wait is refused. Without a managed session, a foreground timeout stops the process tree.
 
 When a call ends, every process it started is stopped, including background children and auto-spawned helper daemons. To start a long-running service that must survive across calls—such as a frontend dev server (`vite`, `pnpm dev`), a backend/API server, or a local browser/database daemon—always set `detach: true` (returns PID and log paths; stop it explicitly when done). Use `run_in_background: true` only for finite tasks you expect to complete and notify you, not for persistent services.
 
@@ -609,5 +609,6 @@ mod tests {
         assert!(BASH_DESCRIPTION.contains("Combine dependent steps with `&&`"));
         assert!(BASH_DESCRIPTION.contains("fix all errors before re-running"));
         assert!(BASH_DESCRIPTION.contains("Never poll with foreground `sleep` loops"));
+        assert!(BASH_DESCRIPTION.contains("foreground `sleep` wait is refused"));
     }
 }

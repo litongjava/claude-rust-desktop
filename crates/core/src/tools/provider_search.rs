@@ -283,12 +283,6 @@ fn parse_openai(response: &Value) -> Result<Vec<Value>> {
 
 fn normalized_usage(response: &Value, strategy: Strategy) -> Value {
     let usage = &response["usage"];
-    let count = |name: &str| usage[name].as_u64();
-    let cached = if strategy == Strategy::OpenAI {
-        usage["input_tokens_details"]["cached_tokens"].as_u64()
-    } else {
-        count("cache_read_input_tokens")
-    };
     let searches = if strategy == Strategy::OpenAI {
         response["output"]
             .as_array()
@@ -296,18 +290,16 @@ fn normalized_usage(response: &Value, strategy: Strategy) -> Value {
     } else {
         usage["server_tool_use"]["web_search_requests"].as_u64()
     };
-    if strategy == Strategy::OpenAI {
-        // Responses input_tokens already includes cached tokens. Use the chat
-        // usage vocabulary understood by RequestTrace to avoid counting twice.
-        json!({"prompt_tokens":usage["input_tokens"], "completion_tokens":usage["output_tokens"],
-            "total_tokens":usage["total_tokens"], "prompt_tokens_details":{"cached_tokens":cached,
-                "cache_write_tokens":usage["input_tokens_details"]["cache_write_tokens"].as_u64()},
-            "completion_tokens_details":usage["output_tokens_details"], "web_search_requests":searches})
+    let mut reported = if strategy == Strategy::OpenAI {
+        crate::request_usage::RequestTokens::chat_event("openai-responses", usage)
     } else {
-        json!({"input_tokens":usage["input_tokens"], "output_tokens":usage["output_tokens"],
-            "cache_read_input_tokens":cached, "cache_creation_input_tokens":count("cache_creation_input_tokens"),
-            "web_search_requests":searches})
+        usage.clone()
+    };
+    reported["web_search_requests"] = json!(searches);
+    if usage.is_object() {
+        reported["providerUsage"] = usage.clone();
     }
+    reported
 }
 
 /// An auxiliary model request can incur tokens even when its native search

@@ -31,6 +31,15 @@ export interface RequestSnapshot {
   ttftMs?: number | null;
   generationMs?: number | null;
   throughputTokensPerSecond?: number | null;
+  originSession?: string;
+  normalizedUsage?: {
+    reasoning?: number | null;
+    content?: number | null;
+    input_uncached: number | null;
+    cache_read: number | null;
+    cache_write: number | null;
+    output: number | null;
+  };
   inputTokens?: number | null;
   outputTokens?: number | null;
   reasoningTokens?: number | null;
@@ -393,7 +402,7 @@ export function buildTrace(messages: any[], loading = false): TraceRecord[] {
 }
 
 export function processMetadata(message: any) {
-  return { turn: message.turn, processSteps: message.processSteps, processStartedAt: message.processStartedAt,
+  return { turn: message.turn, usageTotals: message.usageTotals, processSteps: message.processSteps, processStartedAt: message.processStartedAt,
     processEndedAt: message.processEndedAt, toolTextEndOffset: message.toolTextEndOffset, requestSnapshots: message.requestSnapshots, requestError: message.requestError };
 }
 function canonical(value: any): string {
@@ -409,7 +418,7 @@ export function restoreProcessMetadata(message: any, index: number, cached: any[
   const localTools = local.toolCalls || [];
   const compatible = !serverTools.length || serverTools.length === localTools.length && serverTools.every((t: any, i: number) => t.name === localTools[i].name && canonical(toolInput(t)) === canonical(toolInput(localTools[i])));
   if (!compatible) return message;
-  return { ...message, ...processMetadata(local), turn: message.turn, requestSnapshots: message.requestSnapshots ?? local.requestSnapshots,
+  return { ...message, ...processMetadata(local), turn: message.turn, usageTotals: message.usageTotals, requestSnapshots: message.requestSnapshots ?? local.requestSnapshots,
     toolCalls: localTools.length ? localTools.map((t: any, i: number) => ({ ...serverTools[i], ...t })) : serverTools };
 }
 

@@ -134,7 +134,10 @@ async fn tick_once(
         let result = if servers.contains(&server) {
             if let Some(endpoint) = &manager.worker_endpoint {
                 use crate::services::session_worker::{mcp_operations, McpOp, McpResult};
-                let operation = McpOp::Reconnect { server };
+                let operation = McpOp::Reconnect {
+                    server,
+                    respect_turn_admission: true,
+                };
                 let reply =
                     mcp_operations::tracked(endpoint, uuid::Uuid::parse_str(&request)?, &operation)
                         .await;

@@ -97,6 +97,9 @@ impl McpServerManager {
             return Err(error);
         }
         *self.applied.lock().unwrap() = bytes;
+        if !notices.is_empty() {
+            self.bump_generation();
+        }
         Ok(notices)
     }
 }

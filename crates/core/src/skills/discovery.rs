@@ -342,7 +342,7 @@ fn scan_config_impl(
         if !root.exists() {
             continue;
         }
-        for path in collect_paths(&root, skill_format, invalid.as_deref_mut())? {
+        for path in collect_paths(&root, skill_format, invalid.as_deref_mut(), |_| true)? {
             let invalid_path = path.clone();
             match parse_definition(&root, &path, skill_format, false) {
                 Ok(Some(command)) => {
@@ -441,7 +441,12 @@ fn scan_data_dir(
         return Ok(());
     }
     let mut entries = Vec::new();
-    for path in collect_paths(root, true, invalid.as_deref_mut())? {
+    for path in collect_paths(
+        root,
+        true,
+        invalid.as_deref_mut(),
+        super::bundled_install::visible_entry,
+    )? {
         let invalid_path = path.clone();
         let first = path
             .strip_prefix(root)
@@ -522,12 +527,15 @@ fn collect_paths(
     root: &Path,
     skill_format: bool,
     invalid: Option<&mut Vec<PathBuf>>,
+    visible: impl FnMut(&walkdir::DirEntry) -> bool,
 ) -> Result<Vec<PathBuf>> {
     let mut invalid = invalid;
     let mut paths = Vec::new();
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
         .max_depth(16)
+        .into_iter()
+        .filter_entry(visible)
     {
         let entry = match entry {
             Ok(entry) => entry,
@@ -1256,37 +1264,14 @@ mod tests {
     }
 
     #[test]
-    fn installed_placeholder_is_migrated_and_no_legacy_builtins_are_listed() {
+    fn fresh_bundle_lists_one_skill_creator_and_the_current_builtins() {
         let temp = tempfile::tempdir().unwrap();
         let workspace = temp.path().join("project");
         std::fs::create_dir_all(&workspace).unwrap();
         let data = temp.path().join("data");
-        // An earlier release wrote this placeholder; installing must migrate it
-        // before the resolver reads the data directory.
-        let stub = data.join("skills/bundled/skill-creator");
-        std::fs::create_dir_all(stub.join("agents")).unwrap();
-        std::fs::write(
-            stub.join("SKILL.md"),
-            crate::skills::skill_creator::STUB_SKILL_MD,
-        )
-        .unwrap();
-        std::fs::write(
-            stub.join("agents/analyzer.md"),
-            crate::skills::skill_creator::STUB_ANALYZER,
-        )
-        .unwrap();
-        std::fs::write(
-            stub.join("agents/grader.md"),
-            crate::skills::skill_creator::STUB_GRADER,
-        )
-        .unwrap();
         crate::skills::SkillsManager::with_path(data.join("skills"))
             .ensure_installed()
             .unwrap();
-        // Installation removes the placeholder files and writes the embedded
-        // tree instead; the legacy agent stubs are gone.
-        assert!(stub.join("SKILL.md").exists());
-        assert!(!stub.join("agents").exists());
         let (found, invalid) = discover_runtime_from(&data, &workspace);
         assert!(invalid.is_empty(), "{invalid:?}");
         // The installed skill-creator reaches the model listing and the slash

@@ -8,7 +8,7 @@ pub mod invocation;
 pub mod import;
 mod editing;
 pub mod open_design;
-mod legacy_builtin;
+#[cfg(test)]
 mod skill_creator;
 
 use anyhow::{anyhow, Result};
@@ -112,8 +112,7 @@ impl SkillsManager {
     pub async fn load_skills(&self) -> Result<Vec<Skill>> {
         let mut skills = Vec::new();
 
-        // Migrate and clean up before scanning so a removed placeholder or a
-        // pristine legacy built-in cannot be reported as a user skill.
+        // Publish the embedded generation before either scan.
         self.ensure_installed()?;
 
         let user_skills_path = self.get_skills_path(&SkillSource::User);
@@ -135,15 +134,9 @@ impl SkillsManager {
         Ok(skills)
     }
 
-    /// Install first-run bundled files and remove pristine legacy built-in
-    /// files without scanning. Listing stays on the read-only discovery path.
-    /// The pristine `skill-creator` placeholder migration runs here too, because
-    /// every listing path calls this method before reading the data directory.
+    /// Ensure the current embedded generation is available to listings.
     pub fn ensure_installed(&self) -> Result<()> {
-        let bundled = self.get_skills_path(&SkillSource::Bundled);
-        self.install_bundled_skills()?;
-        legacy_builtin::cleanup(&self.get_skills_path(&SkillSource::User))?;
-        legacy_builtin::cleanup(&bundled)
+        self.install_bundled_skills()
     }
 
     fn scan_skills_subdirs(&self, base_path: &Path) -> Result<Vec<Skill>> {
@@ -169,9 +162,6 @@ impl SkillsManager {
 
     pub fn install_bundled_skills(&self) -> Result<()> {
         let bundled_path = self.get_skills_path(&SkillSource::Bundled);
-        // Migrate the pristine legacy placeholder first so the embedded tree is
-        // written into the same directory during this pass.
-        skill_creator::install_and_migrate(&bundled_path)?;
         bundled_install::install(&bundled_path)
     }
 
@@ -185,6 +175,8 @@ impl SkillsManager {
         for entry in WalkDir::new(base_path)
             .max_depth(3)
             .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| base_path != self.skills_dir || bundled_install::visible_entry(e))
         {
             let entry = match entry {
                 Ok(e) => e,
@@ -436,11 +428,13 @@ impl SkillsManager {
 
     pub fn create_skill(&self, name: &str, description: &str, content: &str) -> Result<Skill> {
         editing::valid_name(name)?;
+        anyhow::ensure!(!name.eq_ignore_ascii_case("bundled"), "Reserved embedded skill directory");
         let skill_md = editing::document(name, description, content)?;
         let frontmatter = self.parse_frontmatter(&skill_md);
         anyhow::ensure!(skill_md.len() <= 2_000_000, "Skill exceeds 2 MB");
         std::fs::create_dir_all(&self.skills_dir)?;
         editing::safe_existing(&self.skills_dir, &self.skills_dir)?;
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
         let skill_dir = self.skills_dir.join(name);
         let staging = tempfile::tempdir_in(&self.skills_dir)?;
         std::fs::write(staging.path().join("SKILL.md"), &skill_md)?;
@@ -471,7 +465,8 @@ impl SkillsManager {
     }
 
     pub fn update_skill(&self, skill_id: &str, updates: HashMap<String, serde_json::Value>) -> Result<()> {
-        let skill_path = self.find_skill_path(skill_id)?;
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
+        let skill_path = self.editable_skill_path(skill_id)?;
         let skill_md_path = skill_path.join("SKILL.md");
 
         if !skill_md_path.exists() {
@@ -481,10 +476,18 @@ impl SkillsManager {
         editing::edit(&skill_md_path, &updates)
     }
 
+    fn editable_skill_path(&self, id: &str) -> Result<PathBuf> {
+        let path = self.find_skill_path(id)?;
+        anyhow::ensure!(!path.starts_with(self.get_skills_path(&SkillSource::Bundled)), "Embedded skills are read-only");
+        Ok(path)
+    }
+
     fn find_skill_path(&self, skill_id: &str) -> Result<PathBuf> {
         for entry in WalkDir::new(&self.skills_dir)
             .max_depth(4)
             .follow_links(false)
+            .into_iter()
+            .filter_entry(bundled_install::visible_entry)
         {
             if let Ok(entry) = entry {
                 if entry.path().file_name().map(|n| n == "SKILL.md").unwrap_or(false) {
@@ -502,7 +505,8 @@ impl SkillsManager {
     }
 
     pub fn delete_skill(&self, skill_id: &str) -> Result<()> {
-        let skill_path = self.find_skill_path(skill_id)?;
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
+        let skill_path = self.editable_skill_path(skill_id)?;
         std::fs::remove_dir_all(skill_path)?;
         Ok(())
     }
@@ -555,7 +559,7 @@ impl SkillsManager {
             .ok_or_else(|| anyhow::anyhow!("Skill not found"))?;
 
         let new_state = !skill.enabled;
-        let skill_path = self.find_skill_path(skill_id)?;
+        let skill_path = self.editable_skill_path(skill_id)?;
         let skill_md_path = skill_path.join("SKILL.md");
 
         if skill_md_path.exists() {
@@ -573,98 +577,123 @@ impl SkillsManager {
     }
 
     pub async fn install_superpowers_skills(&self) -> Result<SuperpowersInstallResult> {
-        let temp_dir = std::env::temp_dir().join("superpowers_install");
-        std::fs::create_dir_all(&temp_dir)?;
-
-        let npm_path = self.find_npm_path();
-
-        let output = tokio::process::Command::new(npm_path)
-            .args(&["pack", "@complexthings/superpowers-agent", "--pack-destination", temp_dir.to_str().unwrap_or(".")])
+        let scratch = tempfile::tempdir()?;
+        let output = tokio::process::Command::new(self.find_npm_path())
+            .args([
+                "pack",
+                "@complexthings/superpowers-agent",
+                "--pack-destination",
+            ])
+            .arg(scratch.path())
             .output()
             .await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "npm pack failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(anyhow::anyhow!("npm pack failed: {}", stderr));
-        }
-
-        let package_dir = temp_dir.join("package");
-        std::fs::create_dir_all(&package_dir)?;
-
-        let tarball = std::fs::read_dir(&temp_dir)?
-            .filter_map(|e| e.ok())
-            .find(|e| {
-                e.path().file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("complexthings-superpowers-agent"))
-                    .unwrap_or(false)
+        let archive = std::fs::read_dir(scratch.path())?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name().is_some_and(|name| {
+                    name.to_string_lossy()
+                        .starts_with("complexthings-superpowers-agent")
+                })
             })
-            .map(|e| e.path());
-
-        if let Some(tarball) = tarball {
-            let tar_path = self.find_tar_path();
-            let _ = tokio::process::Command::new(tar_path)
-                .args(&["-xzf", tarball.to_str().unwrap_or(""), "-C", package_dir.to_str().unwrap_or(".")])
-                .output()
-                .await;
-        }
+            .ok_or_else(|| anyhow!("Missing Superpowers package archive"))?;
+        let output = tokio::process::Command::new(self.find_tar_path())
+            .arg("-xzf")
+            .arg(archive)
+            .arg("-C")
+            .arg(scratch.path())
+            .output()
+            .await?;
+        anyhow::ensure!(
+            output.status.success(),
+            "Unpacking Superpowers failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
         let mut result = SuperpowersInstallResult {
             installed_count: 0,
+            already_installed_count: 0,
             failed_count: 0,
             errors: Vec::new(),
         };
-
-        let skills_path = package_dir.join("skills");
-        if skills_path.exists() {
-            if let Ok(entries) = std::fs::read_dir(&skills_path) {
-                for entry in entries.filter_map(|e| e.ok()) {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let category = path.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("unknown")
-                            .to_string();
-
-                        if let Ok(sub_entries) = std::fs::read_dir(&path) {
-                            for sub_entry in sub_entries.filter_map(|e| e.ok()) {
-                                let sub_path = sub_entry.path();
-                                if sub_path.is_dir() {
-                                    let skill_md_path = sub_path.join("SKILL.md");
-                                    if skill_md_path.exists() {
-                                        if let Ok(content) = std::fs::read_to_string(&skill_md_path) {
-                                            let skill_name = Self::extract_skill_name_from_content(&content)
-                                                .unwrap_or_else(|| category.clone());
-                                            let skill_id = format!("superpowers-{}-{}", category, skill_name.to_lowercase().replace(' ', "-"));
-
-                                            let dest_dir = self.skills_dir.join("bundled").join(&skill_id);
-                                            match std::fs::create_dir_all(&dest_dir) {
-                                                Ok(_) => {
-                                                    if std::fs::write(dest_dir.join("SKILL.md"), &content).is_ok() {
-                                                        result.installed_count += 1;
-                                                    } else {
-                                                        result.failed_count += 1;
-                                                        result.errors.push(format!("Failed to write skill: {}", skill_id));
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    result.failed_count += 1;
-                                                    result.errors.push(format!("Failed to create directory for {}: {}", skill_id, e));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+        let _guard = bundled_install::lock_edits(&self.skills_dir)?;
+        let packaged = scratch.path().join("package/skills");
+        let skills = if packaged.is_dir() {
+            packaged
+        } else {
+            scratch.path().join("skills")
+        };
+        for category in std::fs::read_dir(skills)? {
+            let category = category?;
+            if !category.file_type()?.is_dir() {
+                continue;
+            }
+            for entry in std::fs::read_dir(category.path())? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                let file = entry.path().join("SKILL.md");
+                if !file.is_file() {
+                    continue;
+                }
+                match self
+                    .install_personal_superpower(&category.file_name().to_string_lossy(), &file)
+                {
+                    Ok(PersonalInstall::Installed) => result.installed_count += 1,
+                    Ok(PersonalInstall::AlreadyInstalled) => result.already_installed_count += 1,
+                    Err(error) => {
+                        result.failed_count += 1;
+                        result.errors.push(error.to_string());
                     }
                 }
             }
         }
-
-        let _ = std::fs::remove_dir_all(&temp_dir);
-
         Ok(result)
+    }
+
+    fn install_personal_superpower(&self, category: &str, file: &Path) -> Result<PersonalInstall> {
+        use std::io::Write;
+        let content = std::fs::read_to_string(file)?;
+        let name =
+            Self::extract_skill_name_from_content(&content).unwrap_or_else(|| category.to_owned());
+        let directory = format!(
+            "superpowers-{category}-{}",
+            name.to_lowercase().replace(' ', "-")
+        );
+        editing::valid_name(&directory)?;
+        let user = self.get_skills_path(&SkillSource::User);
+        let dest = user.join(directory);
+        match std::fs::create_dir(&dest) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            result => result?,
+        }
+        editing::safe_existing(&user, &dest)?;
+        let target = dest.join("SKILL.md");
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) => {
+                anyhow::ensure!(
+                    meta.is_file()
+                        && meta.len() == content.len() as u64
+                        && std::fs::read(&target)? == content.as_bytes(),
+                    "Skill conflict: {} already contains a different personal skill",
+                    target.display()
+                );
+                return Ok(PersonalInstall::AlreadyInstalled);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&dest)?;
+        tmp.write_all(content.as_bytes())?;
+        tmp.persist_noclobber(&target).map_err(|e| e.error)?;
+        Ok(PersonalInstall::Installed)
     }
 
     fn extract_skill_name_from_content(content: &str) -> Option<String> {
@@ -776,9 +805,16 @@ impl SkillsManager {
     }
 }
 
+enum PersonalInstall {
+    Installed,
+    AlreadyInstalled,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SuperpowersInstallResult {
     pub installed_count: usize,
+    #[serde(default)]
+    pub already_installed_count: usize,
     pub failed_count: usize,
     pub errors: Vec<String>,
 }
