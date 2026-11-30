@@ -247,6 +247,23 @@ unsafe extern "C" fn get_block(
     }
 }
 
+/// Opens a render snapshot for reading. On Windows the handle shares delete
+/// so the host can unlink the snapshot on cancellation without waiting for
+/// this worker to exit.
+fn open_snapshot(path: &Path) -> io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+        const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    options.open(path)
+}
+
 type InitLibrary = unsafe extern "C" fn();
 type DestroyLibrary = unsafe extern "C" fn();
 type LoadCustomDocument = unsafe extern "C" fn(*mut FpdfFileAccess, *const c_char) -> *mut c_void;
@@ -361,7 +378,7 @@ impl Pdfium {
         if page == 0 {
             return Err(PdfError::unsupported("page must be 1 or greater"));
         }
-        let file = File::open(path).map_err(|error| {
+        let file = open_snapshot(path).map_err(|error| {
             PdfError::unsupported(format!("cannot open PDF {}: {error}", path.display()))
         })?;
         let length = file
@@ -685,6 +702,22 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn a_render_snapshot_can_be_deleted_while_open() {
+        use std::io::Read;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("snapshot.pdf");
+        std::fs::write(&path, b"%PDF-1.7\n0123456789").unwrap();
+        let mut file = open_snapshot(&path).unwrap();
+        // The host owns the temporary path and may unlink it as soon as the
+        // request is cancelled; an open handle must not block that.
+        std::fs::remove_file(&path).unwrap();
+        assert!(!path.exists());
+        let mut buffer = [0u8; 4];
+        file.read_exact(&mut buffer).unwrap();
+        assert_eq!(&buffer, b"%PDF");
     }
 
     #[test]

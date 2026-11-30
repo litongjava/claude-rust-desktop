@@ -390,10 +390,7 @@ impl Worker {
         options: OcrOptions,
         on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, OcrError> {
-        let mut header = request_header(request_id, "ocr_pdf_page", pdf_sha256, options);
-        header["pdf_path"] = serde_json::Value::String(pdf_path.to_owned());
-        header["page"] = serde_json::json!(page);
-        header["dpi"] = serde_json::json!(dpi);
+        let header = pdf_request_header(request_id, pdf_path, pdf_sha256, page, dpi, options);
         self.exchange_header(request_id, header, &[], on_progress)
             .await
     }
@@ -405,13 +402,7 @@ impl Worker {
         payload: &[u8],
         mut on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, OcrError> {
-        let header = serde_json::to_vec(&header)
-            .map_err(|error| OcrError::new(ErrorCode::Internal, error.to_string()))?;
-        let mut frame = Vec::with_capacity(8 + header.len() + payload.len());
-        frame.extend_from_slice(&(header.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&header);
-        frame.extend_from_slice(payload);
+        let frame = request_frame(&header, payload)?;
         self.stdin.write_all(&frame).await.map_err(|error| {
             OcrError::new(
                 ErrorCode::WorkerCrashed,
@@ -518,7 +509,7 @@ enum RequestBody<'a> {
 }
 
 /// Shared fields of both request operations. `pdf_path`, `page` and `dpi` are
-/// added by [`Worker::exchange_pdf`] and stay absent for image requests.
+/// added by [`pdf_request_header`] and stay absent for image requests.
 fn request_header(
     request_id: u64,
     op: &str,
@@ -538,6 +529,35 @@ fn request_header(
         "use_unwarp": options.use_unwarp,
         "rotate": options.rotate,
     })
+}
+
+fn pdf_request_header(
+    request_id: u64,
+    pdf_path: &str,
+    pdf_sha256: &str,
+    page: u32,
+    dpi: u16,
+    options: OcrOptions,
+) -> serde_json::Value {
+    let mut header = request_header(request_id, "ocr_pdf_page", pdf_sha256, options);
+    header["pdf_path"] = serde_json::Value::String(pdf_path.to_owned());
+    header["page"] = serde_json::json!(page);
+    header["dpi"] = serde_json::json!(dpi);
+    header
+}
+
+/// One frame: two little-endian lengths followed by the JSON header and the
+/// optional binary payload. A PDF request passes an empty payload so the file
+/// never travels through the pipe.
+fn request_frame(header: &serde_json::Value, payload: &[u8]) -> Result<Vec<u8>, OcrError> {
+    let header = serde_json::to_vec(header)
+        .map_err(|error| OcrError::new(ErrorCode::Internal, error.to_string()))?;
+    let mut frame = Vec::with_capacity(8 + header.len() + payload.len());
+    frame.extend_from_slice(&(header.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(payload);
+    Ok(frame)
 }
 
 /// Keeps the last `max_bytes` bytes of diagnostic stderr without splitting a
@@ -1408,6 +1428,28 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         assert!(cache_original_in(dir.path(), b"not an image").is_none());
+    }
+
+    #[test]
+    fn a_pdf_request_frame_carries_an_empty_payload() {
+        let header = pdf_request_header(
+            7,
+            r"C:\Users\测试\扫描.pdf",
+            "digest",
+            3,
+            150,
+            OcrOptions::default(),
+        );
+        let frame = request_frame(&header, &[]).unwrap();
+        let header_len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
+        let payload_len = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+        assert_eq!(payload_len, 0);
+        assert_eq!(frame.len(), 8 + header_len);
+        let decoded: serde_json::Value = serde_json::from_slice(&frame[8..]).unwrap();
+        assert_eq!(decoded["op"], "ocr_pdf_page");
+        assert_eq!(decoded["pdf_path"], r"C:\Users\测试\扫描.pdf");
+        assert_eq!(decoded["page"], 3);
+        assert_eq!(decoded["dpi"], 150);
     }
 
     #[test]

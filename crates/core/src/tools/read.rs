@@ -4,14 +4,13 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+use crate::db::session_store::{FileReadStamp, SessionDb};
 use crate::native_engine::tool_loop::EngineEvent;
 use tokio::sync::mpsc;
 
 /// Text over this size needs offset/limit or allow_large.
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-const MAX_PDF_PAGES: usize = 20;
-const PDF_PAGES_REQUIRED_OVER: usize = 10;
 
 pub fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
@@ -38,156 +37,260 @@ pub fn execute(input: Value, cwd: &str) -> Result<Value> {
     execute_bound(input, cwd, None)
 }
 
-/// Whether this Read call targets an existing `.pdf` file. Kept cheap: the
-/// tool loop only uses it to choose the asynchronous PDF path, and every other
-/// file keeps the original blocking reader.
-pub(crate) fn is_pdf_request(input: &Value, cwd: &str) -> bool {
-    resolved_file(input, cwd)
-        .ok()
-        .flatten()
-        .is_some_and(|path| is_pdf(&path))
+/// One authorized target, resolved once for both entry points.
+enum ResolvedTarget {
+    Bundled(Vec<u8>),
+    File(PathBuf),
 }
 
-fn is_pdf(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
-}
-
-/// Resolves the input path the same way [`execute_bound`] does, without
-/// reading the file. `None` when the path is a bundled skill resource.
-fn resolved_file(input: &Value, cwd: &str) -> Result<Option<PathBuf>> {
+fn resolve_read_target(input: &Value, cwd: &str) -> Result<ResolvedTarget> {
     let file_path = input["file_path"]
         .as_str()
         .ok_or_else(|| anyhow!("file_path required"))?;
-    if crate::skills::bundled_resources::read(Path::new(file_path)).is_some() {
-        return Ok(None);
+    if let Some(bytes) = crate::skills::bundled_resources::read(Path::new(file_path)) {
+        return Ok(ResolvedTarget::Bundled(bytes));
     }
     let path = if super::screenshot_file::readable(Path::new(file_path)) {
         Path::new(file_path).canonicalize()?
     } else {
         PathBuf::from(super::resolve_read_path(file_path, cwd)?)
     };
-    Ok(Some(path))
+    Ok(ResolvedTarget::File(path))
 }
 
-/// Asynchronous Read entry point. Only PDFs take the mixed text/OCR path;
-/// everything else is delegated to the original synchronous reader.
+fn target_problem(path: &Path) -> Option<Value> {
+    if !path.exists() {
+        return Some(
+            json!({"content": format!("File not found: {}", path.display()), "is_error": true}),
+        );
+    }
+    if path.is_dir() {
+        return Some(json!({
+            "content": format!("{} is a directory, not a file. Use Bash `ls` or Glob to list it.", path.display()),
+            "is_error": true,
+        }));
+    }
+    None
+}
+
+fn extension_of(path: &Path) -> String {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+/// The blocking preparation: either a finished ordinary result or the bytes
+/// and captured stamp of a PDF that still needs analysis and OCR.
+enum PreparedRead {
+    Done(Value),
+    Pdf(PreparedPdf),
+}
+
+struct PreparedPdf {
+    display_path: PathBuf,
+    bytes: Vec<u8>,
+    pages: Option<String>,
+    stamp: Option<FileReadStamp>,
+}
+
+/// Resolves, authorizes and (for ordinary files) renders a Read exactly once.
+fn prepare_read(input: Value, cwd: &str, session: Option<&SessionDb>) -> Result<PreparedRead> {
+    let path = match resolve_read_target(&input, cwd)? {
+        ResolvedTarget::Bundled(bytes) => {
+            return Ok(PreparedRead::Done(text(
+                std::str::from_utf8(&bytes)?,
+                &input,
+            )?))
+        }
+        ResolvedTarget::File(path) => path,
+    };
+    pause_resolution_for_test(&path);
+    if let Some(problem) = target_problem(&path) {
+        return Ok(PreparedRead::Done(problem));
+    }
+    let extension = extension_of(&path);
+    if extension == "pdf" {
+        // Validate the optional argument before the expensive read.
+        let pages = optional_pages(&input)?.map(str::to_owned);
+        let (bytes, stamp) = match session {
+            Some(session) => {
+                let (bytes, stamp) = session.capture_tracked_file(&path)?;
+                (bytes, Some(stamp))
+            }
+            None => (std::fs::read(&path)?, None),
+        };
+        return Ok(PreparedRead::Pdf(PreparedPdf {
+            display_path: path,
+            bytes,
+            pages,
+            stamp,
+        }));
+    }
+    let render = |bytes: Vec<u8>| render_ordinary(&path, &extension, &input, bytes);
+    let value = match session {
+        Some(session) => session.render_tracked_file(&path, render)?,
+        None => render(std::fs::read(&path)?)?,
+    };
+    Ok(PreparedRead::Done(value))
+}
+
+async fn prepare_read_async(
+    input: Value,
+    cwd: &str,
+    session: Option<&SessionDb>,
+) -> Result<PreparedRead> {
+    let session = session.cloned();
+    let cwd = cwd.to_owned();
+    // The path scope is captured before crossing to the blocking thread.
+    tokio::task::spawn_blocking(crate::tools::path_scope::carry(move || {
+        prepare_read(input, &cwd, session.as_ref())
+    }))
+    .await
+    .map_err(|error| anyhow!("Read preparation was cancelled: {error}"))?
+}
+
+/// Asynchronous Read entry point. Every engine Read uses this path so the
+/// resolver, metadata checks and ordinary rendering stay off the executor.
 pub(crate) async fn execute_bound_async(
     input: Value,
     cwd: &str,
-    session: Option<&crate::db::session_store::SessionDb>,
+    session: Option<&SessionDb>,
     events: mpsc::Sender<EngineEvent>,
 ) -> Result<Value> {
-    let service = crate::ocr::service().map(|service| service.as_ref());
-    execute_bound_async_with(input, cwd, session, events, service).await
+    let prepared = prepare_read_async(input, cwd, session).await?;
+    match prepared {
+        PreparedRead::Done(value) => Ok(value),
+        PreparedRead::Pdf(prepared) => {
+            // OCR discovery runs only after an authorized PDF target exists.
+            #[cfg(test)]
+            PDF_SERVICE_RESOLUTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let service = crate::ocr::service().map(|service| service.as_ref());
+            finish_pdf(prepared, session, service, events).await
+        }
+    }
 }
 
 /// Testable variant with an explicit OCR service.
 pub(crate) async fn execute_bound_async_with(
     input: Value,
     cwd: &str,
-    session: Option<&crate::db::session_store::SessionDb>,
+    session: Option<&SessionDb>,
     events: mpsc::Sender<EngineEvent>,
     service: Option<&crate::ocr::OcrService>,
 ) -> Result<Value> {
-    let Some(path) = resolved_file(&input, cwd)? else {
-        return execute_bound(input, cwd, session);
-    };
-    if !is_pdf(&path) {
-        return execute_bound(input, cwd, session);
+    let prepared = prepare_read_async(input, cwd, session).await?;
+    match prepared {
+        PreparedRead::Done(value) => Ok(value),
+        PreparedRead::Pdf(prepared) => finish_pdf(prepared, session, service, events).await,
     }
-    // Read the file on a blocking thread with the tool's path scope carried
-    // over: a 50-100 MiB PDF must not stall a Tokio worker, and the read still
-    // has to run under the same workspace permissions. The tracked read records
-    // the file stamp for a later Edit, and the bytes feed text and OCR alike.
-    let bytes = match session {
-        Some(session) => {
-            let session = session.clone();
-            let path = path.clone();
-            tokio::task::spawn_blocking(super::path_scope::carry(move || {
-                session.render_tracked_file(&path, |bytes| Ok::<Vec<u8>, anyhow::Error>(bytes))
-            }))
-            .await??
-        }
-        None => {
-            let path = path.clone();
-            tokio::task::spawn_blocking(super::path_scope::carry(move || std::fs::read(&path)))
-                .await??
-        }
-    };
-    let pages = optional_pages(&input)?;
-    crate::ocr::pdf::read_pdf(crate::ocr::pdf::PdfReadRequest {
-        path,
-        bytes,
-        pages,
-        service,
-        sender: events,
-    })
-    .await
 }
 
-pub(crate) fn execute_bound(
+/// Test-only variant with a synchronized page exchange.
+#[cfg(test)]
+pub(crate) async fn execute_bound_async_with_exchange(
     input: Value,
     cwd: &str,
-    session: Option<&crate::db::session_store::SessionDb>,
+    session: Option<&SessionDb>,
+    events: mpsc::Sender<EngineEvent>,
+    service: Option<&crate::ocr::OcrService>,
+    exchange: &mut dyn crate::ocr::pdf::PageExchange,
 ) -> Result<Value> {
-    let file_path = input["file_path"]
-        .as_str()
-        .ok_or_else(|| anyhow!("file_path required"))?;
-    if let Some(bytes) = crate::skills::bundled_resources::read(Path::new(file_path)) {
-        return text(std::str::from_utf8(&bytes)?, &input);
+    let prepared = prepare_read_async(input, cwd, session).await?;
+    match prepared {
+        PreparedRead::Done(value) => Ok(value),
+        PreparedRead::Pdf(prepared) => {
+            let value = crate::ocr::pdf::read_pdf(crate::ocr::pdf::PdfReadRequest {
+                display_path: prepared.display_path,
+                bytes: prepared.bytes,
+                pages: prepared.pages.as_deref(),
+                service,
+                sender: events,
+                digest: prepared.stamp.as_ref().map(FileReadStamp::sha256_hex),
+                exchange: Some(exchange),
+                admission: None,
+            })
+            .await?;
+            commit_read(session, prepared.stamp).await?;
+            Ok(value)
+        }
     }
-    let path = if super::screenshot_file::readable(Path::new(file_path)) {
-        Path::new(file_path)
-            .canonicalize()?
-            .to_string_lossy()
-            .into_owned()
-    } else {
-        super::resolve_read_path(file_path, cwd)?
+}
+
+/// A successful `read_pdf` result commits the captured stamp, including a
+/// `partial: true` result that still contains the requested page text. An
+/// `Err` (invalid range, unreadable structure) or a cancelled future never
+/// reaches the commit.
+async fn finish_pdf(
+    prepared: PreparedPdf,
+    session: Option<&SessionDb>,
+    service: Option<&crate::ocr::OcrService>,
+    events: mpsc::Sender<EngineEvent>,
+) -> Result<Value> {
+    let value = crate::ocr::pdf::read_pdf(crate::ocr::pdf::PdfReadRequest {
+        display_path: prepared.display_path,
+        bytes: prepared.bytes,
+        pages: prepared.pages.as_deref(),
+        service,
+        sender: events,
+        digest: prepared.stamp.as_ref().map(FileReadStamp::sha256_hex),
+        #[cfg(test)]
+        exchange: None,
+        #[cfg(test)]
+        admission: None,
+    })
+    .await?;
+    commit_read(session, prepared.stamp).await?;
+    Ok(value)
+}
+
+async fn commit_read(session: Option<&SessionDb>, stamp: Option<FileReadStamp>) -> Result<()> {
+    let (Some(session), Some(stamp)) = (session, stamp) else {
+        return Ok(());
     };
-    let path = Path::new(&path);
-    if !path.exists() {
-        return Ok(
-            json!({"content": format!("File not found: {}", path.display()), "is_error": true}),
-        );
-    }
-    if path.is_dir() {
-        return Ok(
-            json!({"content": format!("{} is a directory, not a file. Use Bash `ls` or Glob to list it.", path.display()), "is_error": true}),
-        );
-    }
-    let extension = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let render = |bytes: Vec<u8>| {
-        if image_media_type(&extension).is_some() {
-            return image(path, &extension, &bytes);
-        }
-        let pages = optional_pages(&input)?;
-        if extension == "pdf" {
-            return pdf(path, pages, &bytes);
-        }
-        anyhow::ensure!(pages.is_none(),"pages applies only to PDF files; omit pages for text files and use offset/limit for line ranges");
-        let content = std::str::from_utf8(&bytes)
-            .map_err(|error| anyhow!("Cannot read {} as UTF-8 text: {error}", path.display()))?;
-        if extension == "ipynb" {
-            if let Ok(notebook) = serde_json::from_str::<Value>(content) {
-                return Ok(
-                    json!({"content":notebook_cells(&notebook),"cells":notebook["cells"].as_array().map_or(0,Vec::len)}),
-                );
+    let session = session.clone();
+    tokio::task::spawn_blocking(crate::tools::path_scope::carry(move || {
+        session.commit_file_read(&stamp)
+    }))
+    .await
+    .map_err(|error| anyhow!("Recording the read was cancelled: {error}"))??;
+    Ok(())
+}
+
+pub(crate) fn execute_bound(input: Value, cwd: &str, session: Option<&SessionDb>) -> Result<Value> {
+    match prepare_read(input, cwd, session)? {
+        PreparedRead::Done(value) => Ok(value),
+        PreparedRead::Pdf(prepared) => {
+            // Sync callers never launch OCR; render the text layer only.
+            let value = pdf(
+                &prepared.display_path,
+                prepared.pages.as_deref(),
+                &prepared.bytes,
+            )?;
+            if let (Some(session), Some(stamp)) = (session, prepared.stamp.as_ref()) {
+                session.commit_file_read(stamp)?;
             }
+            Ok(value)
         }
-        text(content, &input)
-    };
-    match session {
-        Some(session) => session.render_tracked_file(path, render),
-        None => render(std::fs::read(path)?),
     }
+}
+
+fn render_ordinary(path: &Path, extension: &str, input: &Value, bytes: Vec<u8>) -> Result<Value> {
+    if image_media_type(extension).is_some() {
+        return image(path, extension, &bytes);
+    }
+    let pages = optional_pages(input)?;
+    anyhow::ensure!(pages.is_none(),"pages applies only to PDF files; omit pages for text files and use offset/limit for line ranges");
+    let content = std::str::from_utf8(&bytes)
+        .map_err(|error| anyhow!("Cannot read {} as UTF-8 text: {error}", path.display()))?;
+    if extension == "ipynb" {
+        if let Ok(notebook) = serde_json::from_str::<Value>(content) {
+            return Ok(
+                json!({"content":notebook_cells(&notebook),"cells":notebook["cells"].as_array().map_or(0,Vec::len)}),
+            );
+        }
+    }
+    text(content, input)
 }
 
 // Empty optional strings from model adapters are placeholders, not page ranges.
@@ -293,45 +396,42 @@ fn image(path: &Path, extension: &str, bytes: &[u8]) -> Result<Value> {
     }))
 }
 
+/// Synchronous text-only PDF reading. It shares the numbered extraction and
+/// range rules with the mixed reader, never launches OCR, and names a page
+/// whose text layer failed instead of returning a shorter document.
 fn pdf(path: &Path, pages: Option<&str>, bytes: &[u8]) -> Result<Value> {
-    let texts = pdf_extract::extract_text_from_mem_by_pages(&bytes)
-        .map_err(|error| anyhow!("Cannot extract PDF text from {}: {error}", path.display()))?;
-    let total = texts.len();
-    let (first, last) = match pages {
-        Some(range) => parse_pages(range, total)?,
-        None => {
-            anyhow::ensure!(total <= PDF_PAGES_REQUIRED_OVER, "This PDF has {total} pages; pass pages (for example \"1-5\", at most {MAX_PDF_PAGES} pages per request).");
-            (1, total.max(1))
-        }
-    };
-    let content = (first..=last.min(total))
-        .map(|page| format!("--- Page {page} ---\n{}", texts[page - 1].trim_end()))
+    let structure = crate::ocr::pdf::load_structure(bytes).ok_or_else(|| {
+        anyhow!(
+            "Cannot read {}: the PDF structure cannot be parsed",
+            path.display()
+        )
+    })?;
+    let total = structure.document.get_pages().len();
+    if total == 0 {
+        bail!("The PDF has no pages");
+    }
+    let (first, last) = crate::ocr::pdf::selected_pages(pages, total)?;
+    let content = (first..=last)
+        .map(|page| {
+            let extracted = if structure.decrypted {
+                crate::ocr::pdf::extract_page(&structure.document, page as u32)
+            } else {
+                crate::ocr::pdf::ExtractedPage {
+                    text: String::new(),
+                    failed: true,
+                }
+            };
+            if extracted.failed {
+                format!(
+                    "--- Page {page} (text layer unreadable) ---\n[Page {page}: the PDF text layer could not be extracted]"
+                )
+            } else {
+                format!("--- Page {page} ---\n{}", extracted.text.trim_end())
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n\n");
     Ok(json!({"content": content, "pages": total}))
-}
-
-fn parse_pages(range: &str, total: usize) -> Result<(usize, usize)> {
-    let parse = |value: &str| {
-        value
-            .trim()
-            .parse::<usize>()
-            .map_err(|_| anyhow!("Invalid pages value: {range}"))
-    };
-    let (first, last) = match range.split_once('-') {
-        Some((first, last)) => (parse(first)?, parse(last)?),
-        None => {
-            let page = parse(range)?;
-            (page, page)
-        }
-    };
-    anyhow::ensure!(first >= 1 && first <= last, "Invalid pages range: {range}");
-    anyhow::ensure!(
-        last - first < MAX_PDF_PAGES,
-        "At most {MAX_PDF_PAGES} pages per request"
-    );
-    anyhow::ensure!(first <= total, "The PDF has {total} pages");
-    Ok((first, last))
 }
 
 fn source(value: &Value) -> String {
@@ -380,8 +480,59 @@ fn notebook_cells(notebook: &Value) -> String {
 }
 
 #[cfg(test)]
+static PDF_SERVICE_RESOLUTIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Test seam: pauses the blocking resolver so a test can prove the runtime is
+/// free while metadata and receipt verification run.
+#[cfg(test)]
+mod test_hooks {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    pub(crate) struct ResolverGate {
+        pub(crate) entered: tokio::sync::oneshot::Sender<()>,
+        pub(crate) release: std::sync::mpsc::Receiver<()>,
+    }
+
+    static GATE: Mutex<Option<(PathBuf, ResolverGate)>> = Mutex::new(None);
+
+    pub(crate) fn install(path: PathBuf, gate: ResolverGate) {
+        *GATE.lock().unwrap() = Some((path, gate));
+    }
+
+    pub(crate) fn pause(path: &Path) {
+        let gate = {
+            let mut guard = GATE.lock().unwrap();
+            match guard.as_ref() {
+                Some((expected, _)) if expected == path => guard.take().map(|(_, gate)| gate),
+                _ => None,
+            }
+        };
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv();
+        }
+    }
+}
+
+#[cfg(test)]
+fn pause_resolution_for_test(path: &Path) {
+    test_hooks::pause(path);
+}
+
+#[cfg(not(test))]
+fn pause_resolution_for_test(_path: &Path) {}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ocr::{OcrError, OcrText};
+    use deepseek_code_ocr_protocol::WorkerProgress;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use tokio::sync::oneshot;
 
     #[test]
     fn reads_ranges_notebooks_images_and_reports_limits() {
@@ -434,12 +585,18 @@ mod tests {
         std::fs::write(dir.path().join("webp.png"), b"RIFF\x00\x00\x00\x00WEBP").unwrap();
         let image = execute(json!({"file_path":"webp.png"}), cwd).unwrap();
         assert_eq!(image["image"]["media_type"], "image/webp");
-        assert!(image["content"].as_str().unwrap().contains("does not match"));
+        assert!(image["content"]
+            .as_str()
+            .unwrap()
+            .contains("does not match"));
 
         std::fs::write(dir.path().join("fake.png"), b"plain text").unwrap();
         let error = execute(json!({"file_path":"fake.png"}), cwd).unwrap();
         assert_eq!(error["is_error"], true);
-        assert!(error["content"].as_str().unwrap().contains("not a supported"));
+        assert!(error["content"]
+            .as_str()
+            .unwrap()
+            .contains("not a supported"));
 
         assert!(execute(json!({"file_path":"a.txt","pages":"1"}), cwd).is_err());
     }
@@ -515,15 +672,6 @@ mod tests {
         assert!(optional_pages(&json!({"pages":3})).is_err());
     }
 
-    #[test]
-    fn page_ranges_are_bounded() {
-        assert_eq!(parse_pages("3", 5).unwrap(), (3, 3));
-        assert_eq!(parse_pages("2-4", 5).unwrap(), (2, 4));
-        assert!(parse_pages("1-21", 30).is_err());
-        assert!(parse_pages("6", 5).is_err());
-        assert!(parse_pages("4-2", 5).is_err());
-    }
-
     /// Builds a small valid PDF with one content stream per page and an image
     /// XObject on pages marked `true`.
     fn build_pdf(pages: &[(&str, bool)]) -> Vec<u8> {
@@ -588,7 +736,7 @@ mod tests {
         worker: PathBuf,
         cache_dir: PathBuf,
         batch_pages: usize,
-    ) -> std::sync::Arc<crate::ocr::OcrService> {
+    ) -> Arc<crate::ocr::OcrService> {
         crate::ocr::OcrService::new(crate::ocr::OcrConfig {
             worker,
             model_dir: PathBuf::new(),
@@ -620,6 +768,45 @@ mod tests {
             }
         }
         events
+    }
+
+    struct PausingExchange {
+        entered: Option<oneshot::Sender<()>>,
+        release: Option<oneshot::Receiver<()>>,
+    }
+
+    impl crate::ocr::pdf::PageExchange for PausingExchange {
+        fn exchange<'a>(
+            &'a mut self,
+            _path: &'a Path,
+            _sha256: &'a str,
+            _page: u32,
+            _dpi: u16,
+            _progress: &'a mut dyn FnMut(WorkerProgress),
+        ) -> Pin<Box<dyn Future<Output = std::result::Result<OcrText, OcrError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                if let Some(release) = self.release.take() {
+                    let _ = release.await;
+                }
+                Ok(OcrText {
+                    text: "exchanged page".into(),
+                    truncated: false,
+                    dropped_low_confidence: 0,
+                    width: 0,
+                    height: 0,
+                    lines: Vec::new(),
+                    region: None,
+                    scale: None,
+                    backend: Some("test".into()),
+                    applied_rotation: None,
+                    pipeline_stages: Vec::new(),
+                })
+            })
+        }
     }
 
     #[tokio::test]
@@ -741,51 +928,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_progress_total_counts_only_pages_this_call_processes() {
-        let directory = tempfile::tempdir().unwrap();
-        let cwd = directory.path().to_str().unwrap();
-        std::fs::write(
-            directory.path().join("scan.pdf"),
-            build_pdf(&[("", true), ("", true), ("", true)]),
-        )
-        .unwrap();
-        // One page per call: the first scanned page is attempted, the rest are
-        // deferred, so the bar must end at 1/1 instead of promising 3.
-        let service = test_service(crashing_worker(), directory.path().join("ocr-cache"), 1);
-        let (sender, mut receiver) = mpsc::channel(32);
-        let out = execute_bound_async_with(
-            json!({"file_path": "scan.pdf", "pages": "1-3"}),
-            cwd,
-            None,
-            sender,
-            Some(&service),
-        )
-        .await
-        .unwrap();
-        let events = drain_progress(&mut receiver).await;
-        let starting = events.first().unwrap();
-        assert_eq!(starting.stage, "starting");
-        assert_eq!((starting.current, starting.total), (1, 1));
-        assert!(
-            starting.message.contains("1 scanned PDF page"),
-            "{}",
-            starting.message
-        );
-        let done = events.last().unwrap();
-        assert!(done.done);
-        assert_eq!((done.current, done.total), (1, 1));
-        let content = out["content"].as_str().unwrap();
-        assert!(
-            content.contains("--- Page 2 (OCR deferred) ---"),
-            "{content}"
-        );
-        // A one-page deferral names a single page, not a "2-2" range.
-        assert!(content.contains("pages=\"2\""), "{content}");
-        assert!(!content.contains("pages=\"2-2\""), "{content}");
-        assert_eq!(out["deferred_ocr_pages"], json!([2, 3]));
-    }
-
-    #[tokio::test]
     async fn scanned_pages_beyond_the_batch_limit_are_deferred() {
         let directory = tempfile::tempdir().unwrap();
         let cwd = directory.path().to_str().unwrap();
@@ -834,5 +976,436 @@ mod tests {
         assert_eq!(stages.first(), Some(&"starting"), "{stages:?}");
         assert_eq!(stages.last(), Some(&"done"), "{stages:?}");
         assert!(events.last().unwrap().done);
+    }
+
+    #[tokio::test]
+    async fn the_progress_total_counts_only_pages_this_call_processes() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(
+            directory.path().join("scan.pdf"),
+            build_pdf(&[("", true), ("", true), ("", true)]),
+        )
+        .unwrap();
+        // One page per call: the first scanned page is attempted, the rest are
+        // deferred, so the bar must end at 1/1 instead of promising 3.
+        let service = test_service(crashing_worker(), directory.path().join("ocr-cache"), 1);
+        let (sender, mut receiver) = mpsc::channel(32);
+        let out = execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": "1-3"}),
+            cwd,
+            None,
+            sender,
+            Some(&service),
+        )
+        .await
+        .unwrap();
+        let events = drain_progress(&mut receiver).await;
+        let starting = events.first().unwrap();
+        assert_eq!(starting.stage, "starting");
+        assert_eq!((starting.current, starting.total), (1, 1));
+        assert!(
+            starting.message.contains("1 scanned PDF page"),
+            "{}",
+            starting.message
+        );
+        let done = events.last().unwrap();
+        assert!(done.done);
+        assert_eq!((done.current, done.total), (1, 1));
+        let content = out["content"].as_str().unwrap();
+        assert!(
+            content.contains("--- Page 2 (OCR deferred) ---"),
+            "{content}"
+        );
+        // A one-page deferral names a single page, not a "2-2" range.
+        assert!(content.contains("pages=\"2\""), "{content}");
+        assert!(!content.contains("pages=\"2-2\""), "{content}");
+        assert_eq!(out["deferred_ocr_pages"], json!([2, 3]));
+    }
+
+    #[tokio::test]
+    async fn page_ranges_are_validated_by_both_reader_entry_points() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(
+            directory.path().join("short.pdf"),
+            build_pdf(&[("", true), ("", true), ("", true)]),
+        )
+        .unwrap();
+        // Twenty requested pages are allowed and clamped to the real total.
+        let (sender, _receiver) = mpsc::channel(8);
+        let asynchronous = execute_bound_async_with(
+            json!({"file_path": "short.pdf", "pages": "1-20"}),
+            cwd,
+            None,
+            sender,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(asynchronous["pages"], 3);
+        let synchronous = execute(json!({"file_path": "short.pdf", "pages": "1-20"}), cwd).unwrap();
+        assert_eq!(synchronous["pages"], 3);
+        for pages in ["1-21", "4-2", "0", "6"] {
+            let (sender, _receiver) = mpsc::channel(8);
+            assert!(
+                execute_bound_async_with(
+                    json!({"file_path": "short.pdf", "pages": pages}),
+                    cwd,
+                    None,
+                    sender,
+                    None,
+                )
+                .await
+                .is_err(),
+                "{pages}"
+            );
+            assert!(
+                execute(json!({"file_path": "short.pdf", "pages": pages}), cwd).is_err(),
+                "{pages}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_reads_keep_text_image_and_notebook_behavior() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(directory.path().join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(directory.path().join("p.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(
+            directory.path().join("n.ipynb"),
+            r#"{"cells":[{"id":"c1","cell_type":"code","source":["print(1)\n"],"outputs":[]}]}"#,
+        )
+        .unwrap();
+        for input in [
+            json!({"file_path":"a.txt"}),
+            json!({"file_path":"p.png"}),
+            json!({"file_path":"n.ipynb"}),
+        ] {
+            let (sender, _receiver) = mpsc::channel(8);
+            let asynchronous = execute_bound_async(input.clone(), cwd, None, sender)
+                .await
+                .unwrap();
+            let synchronous = execute(input, cwd).unwrap();
+            assert_eq!(asynchronous, synchronous);
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_reads_do_not_discover_ocr() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        std::fs::write(directory.path().join("a.txt"), "hello").unwrap();
+        PDF_SERVICE_RESOLUTIONS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let (sender, _receiver) = mpsc::channel(8);
+        let out = execute_bound_async(json!({"file_path":"a.txt"}), cwd, None, sender)
+            .await
+            .unwrap();
+        assert_eq!(out["content"], "     1\thello");
+        assert_eq!(
+            PDF_SERVICE_RESOLUTIONS.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn a_generated_screenshot_is_verified_once_and_a_tampered_copy_is_rejected() {
+        use base64::Engine;
+        let directory = tempfile::tempdir().unwrap();
+        let screenshots = tempfile::tempdir().unwrap();
+        crate::tools::screenshot_file::test_hooks::set_screenshots_directory(Some(
+            screenshots.path().to_path_buf(),
+        ));
+        crate::tools::screenshot_file::test_hooks::reset_verifications();
+        let (path, _) = crate::tools::screenshot_file::save(
+            screenshots.path(),
+            &base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xffimage"),
+        )
+        .unwrap();
+        let canonical = Path::new(&path).canonicalize().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        let (sender, _receiver) = mpsc::channel(8);
+        let out = execute_bound_async(json!({"file_path": path}), cwd, None, sender)
+            .await
+            .unwrap();
+        assert_eq!(out["image"]["media_type"], "image/jpeg");
+        assert_eq!(
+            crate::tools::screenshot_file::test_hooks::verification_count(&canonical),
+            1
+        );
+        // A tampered file loses the receipt exception; it is outside the
+        // workspace, so normal authorization rejects it.
+        std::fs::write(&canonical, b"replacement").unwrap();
+        let (sender, _receiver) = mpsc::channel(8);
+        let error = execute_bound_async(json!({"file_path": path}), cwd, None, sender)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("outside allowed directories"),
+            "{error}"
+        );
+        crate::tools::screenshot_file::test_hooks::set_screenshots_directory(None);
+    }
+
+    #[test]
+    fn a_blocking_resolver_leaves_the_current_thread_runtime_free() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap().to_owned();
+        std::fs::write(directory.path().join("a.txt"), "hello").unwrap();
+        let resolved = PathBuf::from(&cwd).join("a.txt");
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        test_hooks::install(
+            resolved,
+            test_hooks::ResolverGate {
+                entered: entered_tx,
+                release: release_rx,
+            },
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let cwd_for_task = cwd.clone();
+            let (sender, _receiver) = mpsc::channel(8);
+            let task = tokio::spawn(async move {
+                execute_bound_async(json!({"file_path":"a.txt"}), &cwd_for_task, None, sender).await
+            });
+            entered_rx.await.unwrap();
+            // On a current-thread runtime this task can only advance while the
+            // resolver runs on a blocking thread.
+            let advanced = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = Arc::clone(&advanced);
+            tokio::spawn(async move {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            tokio::task::yield_now().await;
+            assert!(advanced.load(std::sync::atomic::Ordering::SeqCst));
+            release_tx.send(()).unwrap();
+            let out = task.await.unwrap().unwrap();
+            assert_eq!(out["content"], "     1\thello");
+        });
+    }
+
+    fn test_session(root: &Path) -> SessionDb {
+        let stores = crate::db::session_store::Stores::open(root).unwrap();
+        stores
+            .create("10000000-1234-4234-9234-123456789abc", Default::default())
+            .unwrap()
+    }
+
+    fn not_read(session: &SessionDb, path: &Path) -> bool {
+        session
+            .check_file_write(path)
+            .unwrap_err()
+            .to_string()
+            .contains("not been read yet")
+    }
+
+    #[tokio::test]
+    async fn failed_pdf_reads_never_record_the_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap().to_owned();
+        let session = test_session(directory.path());
+        let path = directory.path().join("scan.pdf");
+        std::fs::write(&path, build_pdf(&[("", true)])).unwrap();
+
+        // Wrong optional-argument type: rejected before the expensive read.
+        let (sender, _receiver) = mpsc::channel(8);
+        let error = execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": 3}),
+            &cwd,
+            Some(&session),
+            sender,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("pages"), "{error}");
+        assert!(not_read(&session, &path));
+
+        // An out-of-range page.
+        let (sender, _receiver) = mpsc::channel(8);
+        let error = execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": "2"}),
+            &cwd,
+            Some(&session),
+            sender,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("The PDF has 1 pages"), "{error}");
+        assert!(not_read(&session, &path));
+
+        // A structurally invalid PDF.
+        std::fs::write(&path, b"not a pdf").unwrap();
+        let (sender, _receiver) = mpsc::channel(8);
+        let error = execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": "1"}),
+            &cwd,
+            Some(&session),
+            sender,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("Cannot read"), "{error}");
+        assert!(not_read(&session, &path));
+
+        // Cancellation while a page exchange is rendering.
+        std::fs::write(&path, build_pdf(&[("", true)])).unwrap();
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let exchange = PausingExchange {
+            entered: Some(entered_tx),
+            release: Some(release_rx),
+        };
+        let service = test_service(crashing_worker(), directory.path().join("cache"), 5);
+        let (sender, _receiver) = mpsc::channel(8);
+        let session_for_task = session.clone();
+        let cwd_for_task = cwd.clone();
+        let handle = tokio::spawn(async move {
+            let mut exchange = exchange;
+            execute_bound_async_with_exchange(
+                json!({"file_path": "scan.pdf", "pages": "1"}),
+                &cwd_for_task,
+                Some(&session_for_task),
+                sender,
+                Some(service.as_ref()),
+                &mut exchange,
+            )
+            .await
+        });
+        entered_rx.await.unwrap();
+        handle.abort();
+        let _ = handle.await;
+        assert!(not_read(&session, &path));
+        let _ = release_tx.send(());
+    }
+
+    #[tokio::test]
+    async fn successful_regular_and_partial_reads_allow_an_unchanged_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        let session = test_session(directory.path());
+        let text_path = directory.path().join("a.txt");
+        std::fs::write(&text_path, "hello").unwrap();
+        let (sender, _receiver) = mpsc::channel(8);
+        let out = execute_bound_async_with(
+            json!({"file_path": "a.txt"}),
+            cwd,
+            Some(&session),
+            sender,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["content"], "     1\thello");
+        session.check_file_write(&text_path).unwrap();
+
+        // A partial PDF Read that still contains the requested page results is
+        // a successful Read and records the captured stamp.
+        let pdf_path = directory.path().join("mixed.pdf");
+        std::fs::write(
+            &pdf_path,
+            build_pdf(&[
+                (
+                    "This page has a real text layer with more than twenty characters.",
+                    false,
+                ),
+                ("", true),
+            ]),
+        )
+        .unwrap();
+        let (sender, _receiver) = mpsc::channel(8);
+        let out = execute_bound_async_with(
+            json!({"file_path": "mixed.pdf"}),
+            cwd,
+            Some(&session),
+            sender,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["partial"], true);
+        assert!(out["content"].as_str().unwrap().contains("--- Page 1 ---"));
+        session.check_file_write(&pdf_path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_replacement_during_analysis_is_rejected_after_a_successful_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap().to_owned();
+        let session = test_session(directory.path());
+        let path = directory.path().join("scan.pdf");
+        let a = build_pdf(&[("", true)]);
+        let b = build_pdf(&[("Different page text", true)]);
+        assert_ne!(a, b);
+        std::fs::write(&path, &a).unwrap();
+        let (entered_tx, entered_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let exchange = PausingExchange {
+            entered: Some(entered_tx),
+            release: Some(release_rx),
+        };
+        let service = test_service(crashing_worker(), directory.path().join("cache"), 5);
+        let (sender, _receiver) = mpsc::channel(8);
+        let session_for_task = session.clone();
+        let path_for_task = path.clone();
+        let handle = tokio::spawn(async move {
+            let mut exchange = exchange;
+            execute_bound_async_with_exchange(
+                json!({"file_path": "scan.pdf", "pages": "1"}),
+                &cwd,
+                Some(&session_for_task),
+                sender,
+                Some(service.as_ref()),
+                &mut exchange,
+            )
+            .await
+        });
+        entered_rx.await.unwrap();
+        // Replace the authorized file while the page is rendering.
+        std::fs::write(&path_for_task, &b).unwrap();
+        release_tx.send(()).unwrap();
+        let out = handle.await.unwrap().unwrap();
+        assert_eq!(out["ocr_pages"], 1);
+        let error = session.check_file_write(&path).unwrap_err().to_string();
+        assert!(error.contains("modified since read"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_later_failure_keeps_an_earlier_stamp() {
+        let directory = tempfile::tempdir().unwrap();
+        let cwd = directory.path().to_str().unwrap();
+        let session = test_session(directory.path());
+        let path = directory.path().join("scan.pdf");
+        std::fs::write(&path, build_pdf(&[("", true)])).unwrap();
+        let (sender, _receiver) = mpsc::channel(8);
+        execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": "1"}),
+            cwd,
+            Some(&session),
+            sender,
+            None,
+        )
+        .await
+        .unwrap();
+        session.check_file_write(&path).unwrap();
+        // A later failing Read must not remove the earlier successful stamp.
+        let (sender, _receiver) = mpsc::channel(8);
+        assert!(execute_bound_async_with(
+            json!({"file_path": "scan.pdf", "pages": "2"}),
+            cwd,
+            Some(&session),
+            sender,
+            None,
+        )
+        .await
+        .is_err());
+        session.check_file_write(&path).unwrap();
     }
 }
