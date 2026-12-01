@@ -24,6 +24,9 @@ struct MockModel {
     fail_after_background: bool,
     /// Gates a Monitor-using child's final response until its processes are pinned.
     monitor_finish: Option<Arc<tokio::sync::Notify>>,
+    /// Keeps the child's foreground step running so the owner can be aborted
+    /// before the child finishes.
+    hold_child: bool,
 }
 
 fn provider(endpoint: &str) -> ResolvedProvider {
@@ -81,6 +84,10 @@ async fn reply(
         )
             .into_response();
     }
+    if mock.hold_child && index > 0 {
+        // The child stays in a model request until its owner is aborted.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    }
     let body = match index {
         // The background call the test examines.
         0 => tool_call_frame("Bash", "background-call", mock.background.clone()),
@@ -105,6 +112,7 @@ async fn fixture(background: Value, fail_after_background: bool) -> Fixture {
         background,
         fail_after_background,
         monitor_finish: None,
+        hold_child: false,
     })
     .await
 }
@@ -416,14 +424,17 @@ async fn aborting_the_owner_stops_a_task_created_late() {
     let temp = tempfile::tempdir().unwrap();
     let pid_file = temp.path().join("aborted-subagent-shell.pid");
     let command = format!("echo $$ > {}; exec sleep 30", pid_file.display());
-    let fixture = fixture(
-        json!({
+    let fixture = fixture_with_model(MockModel {
+        index: Arc::new(AtomicUsize::new(0)),
+        background: json!({
             "command": command,
             "run_in_background": true,
             "description": "left by an aborted child"
         }),
-        false,
-    )
+        fail_after_background: false,
+        monitor_finish: None,
+        hold_child: true,
+    })
     .await;
     let executor = fixture.executor();
     let owner = tokio::spawn(async move {
@@ -472,6 +483,7 @@ async fn verify_delegated_monitor_cleanup(owner_exit: MonitorOwnerExit) {
         }),
         fail_after_background: false,
         monitor_finish: Some(finish.clone()),
+        hold_child: false,
     })
     .await;
     let executor = fixture.executor();
