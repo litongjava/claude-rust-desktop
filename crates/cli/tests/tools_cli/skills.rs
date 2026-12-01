@@ -259,6 +259,9 @@ async fn slash_skills_expand_once_fork_without_parent_history_and_reject_private
                 // The parent gains at most the fork's completion notice.
                 let parent_rows = store.history(&parent).unwrap();
                 let task = result["task_id"].as_str().unwrap();
+                let original = parent_rows.first().expect("missing original parent prompt");
+                assert_eq!(original["role"], "user");
+                assert_eq!(original["content"], "PARENT_HISTORY_MUST_STAY_PRIVATE");
                 assert!(parent_rows.len() <= 2, "{parent_rows:?}");
                 assert!(parent_rows.iter().skip(1).all(|row| {
                     row["content"].as_str().is_some_and(|text| {

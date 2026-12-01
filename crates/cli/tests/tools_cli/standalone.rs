@@ -457,9 +457,17 @@ async fn piped_input_stream_json_and_legacy_import_are_scriptable() {
         .and_then(|m| m["content"].as_str())
         .unwrap();
     assert!(first_user.ends_with("piped 中文"));
-    assert!(requests[0]
-        .to_string()
-        .contains("Launched using the dcl command and running directly in a terminal"));
+    let rule = "Launched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
+    assert!(requests[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| {
+            message["role"] == "system"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(rule))
+        }));
     task.abort();
     let old = temp.path().join("settings.json");
     let original = json!({"model":"deepseek-chat","api":{"base_url":"https://api.deepseek.com","api_key":"legacy-only-secret","max_tokens":4096}}).to_string();
