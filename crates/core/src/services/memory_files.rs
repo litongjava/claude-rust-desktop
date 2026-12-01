@@ -469,18 +469,23 @@ impl FileMemory {
                     c => normalized.push(c.as_os_str()),
                 }
             }
-            // Resolve the nearest existing ancestor as well: a new filename
-            // under an outside symlink alias must not bypass managed I/O.
-            let resolved = normalized
-                .ancestors()
-                .find_map(|ancestor| {
-                    ancestor
-                        .canonicalize()
-                        .ok()
-                        .map(|real| real.join(normalized.strip_prefix(ancestor).unwrap()))
-                })
-                .unwrap_or_else(|| normalized.clone());
-            if !protected(&normalized) && !protected(&resolved) {
+            // Resolve before folding "..": a symlink changes which directory it
+            // climbs out of. Check the parent separately because an existing
+            // leaf symlink can point back outside a managed directory.
+            let resolves_into_memory = |path: &Path| {
+                path.ancestors()
+                    .find_map(|ancestor| {
+                        ancestor
+                            .canonicalize()
+                            .ok()
+                            .map(|real| real.join(path.strip_prefix(ancestor).unwrap()))
+                    })
+                    .is_some_and(|resolved| protected(&resolved))
+            };
+            if !protected(&normalized)
+                && !resolves_into_memory(&absolute)
+                && !absolute.parent().is_some_and(resolves_into_memory)
+            {
                 continue;
             }
             ensure!(
