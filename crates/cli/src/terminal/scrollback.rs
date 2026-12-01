@@ -163,6 +163,9 @@ impl Scrollback {
     pub(super) fn has_welcome(&self) -> bool {
         self.welcome.is_some()
     }
+    pub(super) fn is_empty(&self) -> bool {
+        self.logged.is_empty() && self.welcome.is_none()
+    }
     pub(super) fn update_welcome(&mut self, bottom: usize) {
         if self.has_welcome() && self.logged.iter().map(|line| line.rows).sum::<usize>() >= bottom {
             self.welcome = None;

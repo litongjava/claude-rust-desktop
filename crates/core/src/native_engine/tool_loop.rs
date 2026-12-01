@@ -1631,7 +1631,7 @@ pub(crate) fn builtin_catalog_for_session(
         tools.retain(|tool| tool.name != "ProposeGoal");
     }
     if !compaction_requests {
-        tools.retain(|tool| tool.name != "CompactContext");
+        tools.retain(|tool| tool.name != "CompactContext" && tool.name != "Restart");
     }
     if delegation {
         tools.extend(delegation::definitions());
@@ -1757,12 +1757,26 @@ async fn execute_builtin_tool(
     let web_fetch_proxy = (name == "WebFetch")
         .then(|| configured_web_fetch_proxy(search_config_path))
         .flatten();
-    if name == "DeepSeekCode" {
-        return crate::tools::external_agents::execute_bound(
+    if crate::tools::external_agents::is_external_agent(name) {
+        let tx = event_tx.clone();
+        let agent_type = name.to_owned();
+        let progress: crate::tools::external_agents::ProgressCallback = std::sync::Arc::new(
+            move |session_id: &str, status: &str, tool_name: Option<&str>| {
+                let _ = tx.try_send(EngineEvent::AgentProgress {
+                    address: None,
+                    session_id: session_id.to_owned(),
+                    agent_type: agent_type.clone(),
+                    status: status.to_owned(),
+                    tool_name: tool_name.map(str::to_owned),
+                });
+            },
+        );
+        return crate::tools::external_agents::execute_bound_with_progress(
             name,
             input,
             cwd,
             provider.binding_snapshot().as_deref(),
+            Some(progress),
         )
         .await;
     }
@@ -2498,6 +2512,9 @@ impl ToolLoopExecutor {
             // An HTTP call may prompt after its HTTPS upgrade attempt.
             "WebFetch" => !is_http_fetch_input(input),
             "Read" | "Glob" | "Grep" | "ListDir" | "WebSearch" | "ToolLoad" => true,
+            "Codex" | "ClaudeCode" | "DeepSeekCode" => {
+                input["mode"].as_str().is_none_or(|mode| mode == "read-only")
+            }
             "Bash" => {
                 !self.skill_shell_active
                     && input["run_in_background"] != true
@@ -3967,7 +3984,7 @@ impl ToolLoopExecutor {
             tools.retain(|tool| tool.name != "ProposeGoal");
         }
         if !self.compaction_requests_available() {
-            tools.retain(|tool| tool.name != "CompactContext");
+            tools.retain(|tool| tool.name != "CompactContext" && tool.name != "Restart");
         }
         if self.search_config_path.is_some() && self.delegation_depth < 2 {
             let mut definitions = delegation::definitions();
@@ -5607,6 +5624,28 @@ impl ToolLoopExecutor {
                     keep,
                     used,
                     window,
+                )
+            })();
+            let failed = result.is_err();
+            return CallStep::Finished((
+                tool_input.clone(),
+                result.unwrap_or_else(|error| format!("{error:#}")),
+                failed,
+            ));
+        }
+        if tool_name == "Restart" {
+            let result = (|| -> Result<String> {
+                anyhow::ensure!(
+                    self.compaction_requests_available(),
+                    "Restart is only available in an interactive terminal session"
+                );
+                let reason = tool_input["reason"].as_str();
+                crate::services::restart_requests::request(
+                    &self
+                        .session_search_storage()
+                        .context("Restart storage unavailable")?,
+                    self.conv_id.as_deref().unwrap(),
+                    reason,
                 )
             })();
             let failed = result.is_err();

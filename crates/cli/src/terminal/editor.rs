@@ -145,11 +145,56 @@ fn keeps_overlay_in_place(
     }
 }
 
+fn repaint_main_viewport_to(
+    out: &mut impl Write,
+    above: &crate::terminal::scrollback::Scrollback,
+    screen: &mut Screen,
+    composer_lines: usize,
+    cols: u16,
+    rows: u16,
+) -> io::Result<bool> {
+    if crate::terminal::scrollback::compact() || above.is_empty() {
+        return Ok(false);
+    }
+    let origin = screen
+        .top
+        .unwrap_or_else(|| rows.saturating_sub(composer_lines.min(rows as usize) as u16));
+    let limit = screen
+        .transcript_end
+        .unwrap_or(origin as usize)
+        .min(rows as usize) as u16;
+    let bottom = above.repaint_bottom(limit, cols);
+    if bottom == 0 {
+        return Ok(false);
+    }
+    let frame = above.repaint(bottom, rows, cols);
+    out.write_all(b"\x1b[?2026h\x1b[?25l")?;
+    out.write_all(frame.as_bytes())?;
+    out.write_all(b"\x1b[?25h\x1b[?2026l")?;
+    out.flush()?;
+    screen.invalidated = true;
+    Ok(true)
+}
+
+fn repaint_main_viewport(
+    above: &crate::terminal::scrollback::Scrollback,
+    screen: &mut Screen,
+    composer_lines: usize,
+    cols: u16,
+    rows: u16,
+) -> io::Result<()> {
+    let mut out = crate::terminal_output::stderr_locked();
+    let _ = repaint_main_viewport_to(&mut out, above, screen, composer_lines, cols, rows)?;
+    Ok(())
+}
+
 pub struct PromptEditor {
     notices: Option<std::sync::mpsc::Receiver<String>>,
     observations: Option<std::sync::mpsc::Receiver<super::ObservationMessage>>,
     /// Persistent read-only line shown directly above the composer.
     observation_status: Option<String>,
+    /// Ctrl+T in the observer applies only to this stretch of read-only input.
+    observation_todos_collapsed: bool,
     /// One Markdown stream per observed assistant segment, in arrival order.
     observed_text: Vec<ObservedMarkdown>,
     history: Vec<String>,
@@ -203,6 +248,7 @@ impl Default for PromptEditor {
             notices: None,
             observations: None,
             observation_status: None,
+            observation_todos_collapsed: false,
             observed_text: Vec::new(),
             history: Vec::new(),
             pending_draft: String::new(),
@@ -1501,6 +1547,36 @@ fn observations_write_scrollback(messages: &[super::ObservationMessage]) -> bool
     })
 }
 
+/// A tool's historical input isn't necessarily the current list. Re-read the
+/// session store once per batch that may have changed it, not on every frame.
+fn observations_refresh_todos(messages: &[super::ObservationMessage]) -> bool {
+    messages.iter().any(|message| {
+        matches!(message, super::ObservationMessage::Updates(updates) if updates.iter().any(|update| {
+            matches!(update, crate::observe::Update::Tool(tool) if tool.name == "TodoWrite" && !tool.is_error)
+        }))
+    })
+}
+
+fn observed_todo_rows(todos: &[(String, String)], width: usize, budget: usize) -> Vec<DisplayLine> {
+    if todos.is_empty() || budget == 0 {
+        return Vec::new();
+    }
+    let completed = todos.iter().filter(|(_, s)| s == "completed").count();
+    let current = todos.iter().filter(|(_, s)| s == "in_progress").count();
+    let pending = todos.len() - completed - current;
+    let title = format!("Todos ({completed} completed, {current} in progress, {pending} to do)");
+    let mut rows = vec![(clipped(&title, width), TextStyle::Accent)];
+    for (index, (text, status)) in todos.iter().take((budget - 1).min(12)).enumerate() {
+        let (mark, style) = match status.as_str() {
+            "completed" => ("[x]", TextStyle::Muted),
+            "in_progress" => ("[~]", TextStyle::Selected),
+            _ => ("[ ]", TextStyle::Plain),
+        };
+        rows.push((clipped(&format!("{mark}  #{}  {text}", index + 1), width), style));
+    }
+    rows
+}
+
 impl PromptEditor {
     pub fn set_permission_mode(&mut self, mode: String) {
         self.permission_mode = mode;
@@ -1571,7 +1647,13 @@ impl PromptEditor {
         use crate::observe::Update;
         let mut out = out;
         match message {
-            super::ObservationMessage::Status(status) => self.observation_status = status,
+            super::ObservationMessage::Status(status) => {
+                if self.observation_status.is_none() {
+                    // Entering a new observation, not just changing its activity label.
+                    self.observation_todos_collapsed = false;
+                }
+                self.observation_status = status;
+            }
             super::ObservationMessage::Reset => {
                 self.observed_text.clear();
                 self.observation_status = None;
@@ -1745,6 +1827,9 @@ impl PromptEditor {
     pub fn set_todos(&mut self, todos: Box<dyn Fn() -> Vec<(String, String)> + Send>) {
         self.todos = Some(todos);
     }
+    fn read_todos(&self) -> Vec<(String, String)> {
+        self.todos.as_ref().map(|read| read()).unwrap_or_default()
+    }
     pub fn set_suggestions(
         &mut self,
         suggestions: std::sync::mpsc::Receiver<Option<crate::prompt_suggestion::Ghost>>,
@@ -1823,8 +1908,7 @@ impl PromptEditor {
         let mut selection_copy_at: Option<std::time::Instant> = None;
         let mut badge = crate::terminal::corner_badge::CornerBadge::default();
         let mut clear_esc: Option<std::time::Instant> = None;
-        // Read once per prompt; ctrl+t toggles whether they show.
-        let todo_list = self.todos.as_ref().map(|todos| todos()).unwrap_or_default();
+        let mut todo_list = self.read_todos();
         let mut keybinding_pending = crate::keybindings::Pending::default();
         // A finished turn left its input box on the bottom rows; the first
         // frame below redraws it in place.
@@ -1941,6 +2025,9 @@ impl PromptEditor {
                 })
                 .unwrap_or_default();
             if !observations.is_empty() {
+                if observations_refresh_todos(&observations) {
+                    todo_list = self.read_todos();
+                }
                 let width = crate::terminal::size().0.saturating_sub(1).max(4) as usize;
                 // Only new conversation rows require tearing down the pinned
                 // frame. A status or Ctrl+O refresh must leave the menu, the
@@ -2146,7 +2233,9 @@ impl PromptEditor {
                 ));
             }
             let command_menu: Vec<DisplayLine> = lines.drain(panel_height..).collect();
-            if crate::terminal::TODOS_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.observation_status.is_none()
+                && crate::terminal::TODOS_VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 for (row, done, current) in crate::terminal::todo_rows(&todo_list, width) {
                     lines.push((
                         row,
@@ -2187,6 +2276,7 @@ impl PromptEditor {
             }
             // The read-only owner stays directly above the box, so scrolling
             // output cannot hide the fact that prompts are disabled.
+            let observation_row = lines.len();
             if let Some(status) = &self.observation_status {
                 lines.push((clipped(status, width), TextStyle::Accent));
             }
@@ -2344,7 +2434,15 @@ impl PromptEditor {
             } else {
                 lines.extend(footer_lines);
             }
-            let input_row = panel_height + menu_height + cursor_row - first + 1;
+            let mut input_row = panel_height + menu_height + cursor_row - first + 1;
+            if self.observation_status.is_some() && !self.observation_todos_collapsed {
+                // Reserve the actual composer, footer and menu before sizing the
+                // list. Even in a short terminal the read-only status stays visible.
+                let budget = (rows as usize).saturating_sub(lines.len() + command_menu.len().max(1));
+                let todos = observed_todo_rows(&todo_list, width, budget);
+                input_row += todos.len();
+                lines.splice(observation_row..observation_row, todos);
+            }
             history_view.set_pinned(&pinned.text, width);
             if crate::terminal::scrollback::compact() && !history_view.active() {
                 command_overlay.clear_to(&mut crate::terminal_output::stderr_locked())?;
@@ -2907,6 +3005,7 @@ impl PromptEditor {
                     if crate::terminal::scrollback::compact_key(key) {
                         crate::terminal::scrollback::toggle_compact();
                         history_view.close()?;
+                        repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
                         continue;
                     }
                     let panel_scroll = self.details.expanded
@@ -2914,6 +3013,9 @@ impl PromptEditor {
                     if !panel_scroll
                         && crate::terminal::transcript_pager::HistoryView::is_navigation(key)
                     {
+                        let was_active = history_view.active();
+                        let ctrl_end = key.modifiers.contains(KeyModifiers::CONTROL)
+                            && key.code == KeyCode::End;
                         history_view.refresh(
                             &[],
                             &above.presentation(),
@@ -2921,10 +3023,14 @@ impl PromptEditor {
                             (rows as usize).saturating_sub(lines.len()),
                         );
                         history_view.navigate(key, (rows as usize).saturating_sub(lines.len()))?;
+                        if !history_view.active() && (was_active || ctrl_end) {
+                            repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
+                        }
                         continue;
                     }
                     if history_view.active() && !crate::terminal::scrollback::compact() {
                         history_view.close()?;
+                        repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
                         if key.code == KeyCode::Esc {
                             continue;
                         }
@@ -2936,6 +3042,7 @@ impl PromptEditor {
                     }
                     let control = key.modifiers.contains(KeyModifiers::CONTROL);
                     if control && key.code == KeyCode::Char('l') {
+                        repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
                         screen.invalidated = true;
                         continue;
                     }
@@ -2981,9 +3088,12 @@ impl PromptEditor {
                         return Ok(Some(super::PromptEvent::Line(model)));
                     }
                     if control && key.code == KeyCode::Char('t') {
-                        // As in the reference CLI, ctrl+t shows or hides the tasks.
-                        crate::terminal::TODOS_VISIBLE
-                            .fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                        if self.observation_status.is_some() {
+                            self.observation_todos_collapsed = !self.observation_todos_collapsed;
+                        } else {
+                            crate::terminal::TODOS_VISIBLE
+                                .fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         continue;
                     }
                     if control && key.code == KeyCode::Char('y') {
@@ -3432,6 +3542,40 @@ mod mention_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repaint_main_viewport_restores_upper_rows_and_invalidates_screen() {
+        let mut above = crate::terminal::scrollback::Scrollback::default();
+        for i in 0..20 {
+            above.push(format!("HISTORY_LINE_{i:02}"), None);
+        }
+        let mut screen = Screen::pinned();
+        screen.top = Some(15);
+        screen.transcript_end = Some(15);
+        screen.invalidated = false;
+
+        let mut out = Vec::new();
+        let repainted = repaint_main_viewport_to(&mut out, &above, &mut screen, 5, 80, 20).unwrap();
+        assert!(repainted);
+        assert!(screen.invalidated);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("HISTORY_LINE_05"), "upper viewport row missing: {text:?}");
+        assert!(text.contains("HISTORY_LINE_19"), "lower viewport row missing: {text:?}");
+    }
+
+    #[test]
+    fn repaint_main_viewport_is_noop_when_scrollback_is_empty() {
+        let above = crate::terminal::scrollback::Scrollback::default();
+        let mut screen = Screen::pinned();
+        screen.top = Some(15);
+        screen.invalidated = false;
+
+        let mut out = Vec::new();
+        let repainted = repaint_main_viewport_to(&mut out, &above, &mut screen, 5, 80, 20).unwrap();
+        assert!(!repainted);
+        assert!(out.is_empty());
+        assert!(!screen.invalidated);
+    }
+
     #[test]
     #[ignore = "requires an interactive terminal"]
     fn history_submission_terminal_fixture() {
@@ -3968,6 +4112,40 @@ mod tests {
             rows[body].starts_with("  "),
             "later rows hang under the answer: {rows:?}"
         );
+    }
+
+    #[test]
+    fn observed_todos_count_all_items_but_only_draw_rows_that_fit() {
+        let mut todos = vec![("修改文档\n".into(), "in_progress".into())];
+        todos.extend((2..=13).map(|n| (format!("item {n}"), "pending".into())));
+        todos.push(("done".into(), "completed".into()));
+        let rows = observed_todo_rows(&todos, 80, 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "Todos (1 completed, 1 in progress, 12 to do)");
+        assert_eq!(rows[1], ("[~]  #1  修改文档".into(), TextStyle::Selected));
+        assert_eq!(rows[2], ("[ ]  #2  item 2".into(), TextStyle::Plain));
+        assert_eq!(observed_todo_rows(&todos[13..], 80, 2)[1].0, "[x]  #1  done");
+        assert_eq!(observed_todo_rows(&todos, 80, 24).len(), 13);
+        assert_eq!(observed_todo_rows(&todos, 12, 2)[1].0, "[~]  #1  修");
+        assert!(observed_todo_rows(&todos, 80, 0).is_empty());
+        assert!(observed_todo_rows(&[], 80, 8).is_empty());
+    }
+
+    #[test]
+    fn observed_todos_refresh_on_writes_not_on_failed_calls_or_activity_labels() {
+        use super::super::ObservationMessage;
+        use crate::observe::{ToolUpdate, Update};
+        let tool = |name: &str, is_error| Update::Tool(ToolUpdate {
+            segment: "segment".into(), number: 1, name: name.into(), input: None,
+            output: String::new(), is_error, elapsed: None,
+        });
+        assert!(!observations_refresh_todos(&[
+            ObservationMessage::Status(Some("Running TodoWrite".into())),
+            ObservationMessage::Updates(vec![tool("TodoWrite", true), tool("TodoRead", false)]),
+        ]));
+        assert!(observations_refresh_todos(&[ObservationMessage::Updates(vec![
+            tool("Read", false), tool("TodoWrite", false),
+        ])]));
     }
 
     #[test]

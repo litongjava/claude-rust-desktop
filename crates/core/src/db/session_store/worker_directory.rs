@@ -66,7 +66,7 @@ impl WorkerPair {
             store == stores.global().store_uuid(),
             "Worker data root changed"
         );
-        let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations p, conversations c
+        let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations p, deepseek_code_conversations c
             WHERE p.id=?1 AND c.id=?2 AND p.incarnation=?3 AND c.incarnation=?4 AND p.archived=0 AND c.archived=0)",
             params![self.parent,self.child,parent,child], |r| r.get(0))?;
         ensure!(
@@ -80,7 +80,7 @@ impl WorkerPair {
 impl WorkerDirectory for Stores {
     fn worker_pair(&self, parent: &str, child: &str) -> Result<WorkerPair> {
         let (p,c): (String,String) = self.global().read(|conn| Ok(conn.query_row("SELECT p.incarnation,c.incarnation
-            FROM deepseek_code_conversations p,conversations c WHERE p.id=?1 AND c.id=?2 AND p.archived=0 AND c.archived=0",
+            FROM deepseek_code_conversations p, deepseek_code_conversations c WHERE p.id=?1 AND c.id=?2 AND p.archived=0 AND c.archived=0",
             [parent,child], |r| Ok((r.get(0)?,r.get(1)?)))?))?;
         self.check_selected(parent, &p)?;
         self.check_selected(child, &c)?;
@@ -437,5 +437,43 @@ impl DbManager {
             .background_agents(Some(job), None)?
             .pop()
             .map(|(_, r)| r))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::RuntimePaths;
+
+    #[test]
+    fn worker_pair_and_save_child_owner_use_prefixed_conversations_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+        let stores = paths.open_database().unwrap();
+        let session_store = SessionStore::new(stores.clone());
+        let parent = session_store.create(&workspace, "test-model", "test-provider").unwrap();
+        let child = session_store.create(&workspace, "test-model", "test-provider").unwrap();
+
+        let pair = stores.worker_pair(&parent, &child).unwrap();
+        let _guard = pair.hold(&stores).unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let ownership = ChildOwnership {
+            parent_session_id: parent.clone(),
+            agent_type: "explore".into(),
+            description: "check todos".into(),
+            mode: "background".into(),
+            status: "starting".into(),
+            job_id: None,
+            created_at: now.clone(),
+            updated_at: now,
+            last_error: None,
+        };
+        stores.save_child_owner(&pair, &ownership).unwrap();
+
+        let loaded = stores.child_owner(&child).unwrap().expect("child owner saved");
+        assert_eq!(loaded.parent_session_id, parent);
+        assert_eq!(loaded.agent_type, "explore");
     }
 }
