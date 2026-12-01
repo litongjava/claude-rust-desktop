@@ -17,7 +17,8 @@ async fn idle_status_settings_and_thinking_controls_report_real_state() {
     for anthropic in [false, true] {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("data")).unwrap();
-        std::fs::write(root.path().join("data/settings.json"), json!({"theme":"dark","permissions":{"allow":["Read"]}}).to_string()).unwrap();
+        std::fs::create_dir_all(root.path().join("data/config")).unwrap();
+        std::fs::write(root.path().join("data/config/settings.json"), json!({"theme":"dark","permissions":{"allow":["Read"]}}).to_string()).unwrap();
         let server = Server::start(anthropic, Mode::Text).await;
         let mut client = Client::start(root.path(), &server, &[]);
         let status = answer(&mut client, "mcp", json!({"subtype":"mcp_status"})).await;

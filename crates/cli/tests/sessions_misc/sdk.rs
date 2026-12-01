@@ -46,7 +46,8 @@ fn permission_hook_settings(root: &Path, case: &str) {
         format!("$v=[Console]::In.ReadToEnd() | ConvertFrom-Json; if (-not $v.tool_use_id.ToString().StartsWith('inv-') -or $v.tool_name -ne 'Write') {{exit 7}}; [IO.File]::WriteAllText('hook-started','yes'); Start-Sleep -Seconds {seconds}; [IO.File]::WriteAllText('hook-finished','yes'); [Console]::Out.Write('{}')", response.to_string().replace('\'', "''"))
     } else { format!("read input; printf yes > hook-started; sleep {seconds}; printf yes > hook-finished; printf '%s' '{}'", response.to_string().replace('\'', "'\\''")) };
     std::fs::create_dir_all(root.join("data")).unwrap();
-    std::fs::write(root.join("data/settings.json"), json!({"hooks":{"PermissionRequest":[{"matcher":"Write","hooks":[{"type":"command","shell":if cfg!(windows) {"powershell"} else {"sh"},"command":command}]}]}}).to_string()).unwrap();
+    std::fs::create_dir_all(root.join("data/config")).unwrap();
+    std::fs::write(root.join("data/config/settings.json"), json!({"hooks":{"PermissionRequest":[{"matcher":"Write","hooks":[{"type":"command","shell":if cfg!(windows) {"powershell"} else {"sh"},"command":command}]}]}}).to_string()).unwrap();
 }
 
 #[tokio::test]
@@ -887,9 +888,9 @@ impl Client {
 // Delegation fixtures call Agent directly to test SDK agent semantics. Make
 // that tool resident explicitly; discovery is covered by provider-loop tests.
 fn enable_fixture_agent(root: &Path) {
-    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::fs::create_dir_all(root.join("data/config")).unwrap();
     std::fs::write(
-        root.join("data/customization.json"),
+        root.join("data/config/customization.json"),
         json!({"tool_loading":{"Agent":{"enabled":true,"on_demand":false}}}).to_string(),
     )
     .unwrap();
@@ -1200,7 +1201,8 @@ async fn controls_replay_and_live_permission_decisions_use_actual_engine() {
         if !allow {
             std::fs::create_dir_all(root.path().join("data")).unwrap();
             std::fs::write(root.path().join("startup.cjs"), "const fs=require('fs');fs.writeFileSync('startup-entered','1');const timer=setInterval(()=>{if(fs.existsSync('startup-release')){clearInterval(timer);console.log('{}')}},10);").unwrap();
-            std::fs::write(root.path().join("data/settings.json"), json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node startup.cjs"}]}]}}).to_string()).unwrap();
+            std::fs::create_dir_all(root.path().join("data/config")).unwrap();
+            std::fs::write(root.path().join("data/config/settings.json"), json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node startup.cjs"}]}]}}).to_string()).unwrap();
         }
         let mut client = Client::start(
             root.path(),
@@ -1785,7 +1787,8 @@ async fn auto_extension_uses_explicit_classifier_and_requests_host_on_failure() 
         });
         let context =
             deepseek_code_core::services::session_messages::context(&root.path().join("data")).unwrap();
-        std::fs::write(root.path().join("data/providers.json"), json!([{"id":"classifier-only","name":"Fixture","base_url":endpoint,"api_key":"isolated-classifier-fixture","api_format":"openai","enabled":true,"models":[{"id":"explicit-classifier","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]}]).to_string()).unwrap();
+        std::fs::create_dir_all(root.path().join("data/config")).unwrap();
+        std::fs::write(root.path().join("data/config/providers.json"), json!([{"id":"classifier-only","name":"Fixture","base_url":endpoint,"api_key":"isolated-classifier-fixture","api_format":"openai","enabled":true,"models":[{"id":"explicit-classifier","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]}]).to_string()).unwrap();
         deepseek_code_core::permissions::auto_config::save(
             &context,
             &deepseek_code_core::permissions::auto_config::AutoConfig {

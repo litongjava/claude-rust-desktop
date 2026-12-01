@@ -434,8 +434,9 @@ impl Project {
     }
 
     fn configure(&self, base: &str, api_format: &str) {
+        std::fs::create_dir_all(self.data().join("config")).unwrap();
         std::fs::write(
-            self.data().join("providers.json"),
+            self.data().join("config/providers.json"),
             provider_config(base, api_format).to_string(),
         )
         .unwrap();
@@ -485,7 +486,8 @@ impl Project {
             }],
             "default_provider_id": id
         });
-        std::fs::write(self.data().join("config.json"), config.to_string()).unwrap();
+        std::fs::create_dir_all(self.data().join("config")).unwrap();
+        std::fs::write(self.data().join("config/config.json"), config.to_string()).unwrap();
     }
 
     /// A small positive idle deadline and a bounded retry budget, in the cwd
