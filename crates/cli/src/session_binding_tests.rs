@@ -142,9 +142,9 @@ async fn rejected_clear_rolls_back_the_conversation_and_binding() {
         );
         assert_eq!(session.id, original);
         for table in [
-            "conversations",
-            "cli_binding_generations",
-            "cli_binding_revisions",
+            "deepseek_code_conversations",
+            "deepseek_code_cli_binding_generations",
+            "deepseek_code_cli_binding_revisions",
         ] {
             let count: u64 = session
                 .store

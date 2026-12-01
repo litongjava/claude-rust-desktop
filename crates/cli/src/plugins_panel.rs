@@ -888,6 +888,7 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "PluginRun",
             "ProposeGoal",
             "ReportFindings",
+            "Restart",
             "ScheduleWakeup",
             "ToolScript",
             "Workflow",
