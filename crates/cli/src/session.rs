@@ -187,6 +187,9 @@ pub struct Session {
     /// handoff message id, replayed when the engine delivers them.
     pub(crate) sdk_steered_replays: Arc<std::sync::Mutex<std::collections::HashMap<String, Value>>>,
     pub(crate) initial_hook_message: Option<String>,
+    /// One-shot user prompt to auto-submit on the next REPL iteration for the
+    /// matching session id (e.g. launching an AI database search session).
+    pending_initial_prompt: Option<(String, String)>,
     pub(crate) sdk_overrides: crate::sdk_initialization::Overrides,
     pub(crate) sdk_hooks: Option<crate::sdk_hooks::Runtime>,
     pub(crate) sdk_mcp: Arc<deepseek_code_core::mcp::sdk::Runtime>,
@@ -1240,6 +1243,7 @@ impl Session {
             idle_launch: None,
             pending_suggestion: Default::default(),
             initial_hook_message: None,
+            pending_initial_prompt: None,
             permissions,
             ide,
             paths: paths.clone(),
@@ -1409,6 +1413,32 @@ impl Session {
             db: self.store.db.clone(),
             credentials: Arc::new(deepseek_code_core::services::EnvironmentCredentials),
         }
+    }
+
+    pub(crate) fn set_session_system_prompt(&mut self, prompt: String) -> Result<()> {
+        self.selected_session()?
+            .repository()
+            .set_preference(
+                deepseek_code_core::db::session_store::settings::EXTRA_SYSTEM_PROMPT,
+                Some(&prompt),
+            )
+    }
+
+    pub(crate) fn session_system_prompt(&self) -> Result<Option<String>> {
+        self.selected_session()?.repository().preference(
+            deepseek_code_core::db::session_store::settings::EXTRA_SYSTEM_PROMPT,
+        )
+    }
+
+    pub(crate) fn set_pending_initial_prompt(&mut self, prompt: String) {
+        self.pending_initial_prompt = Some((self.id.clone(), prompt));
+    }
+
+    pub(crate) fn take_pending_initial_prompt(&mut self) -> Option<String> {
+        self.pending_initial_prompt
+            .take()
+            .filter(|(id, _)| id == &self.id)
+            .map(|(_, prompt)| prompt)
     }
 
     pub async fn clear(&mut self) -> Result<String> {
@@ -2818,6 +2848,9 @@ impl Session {
         system.push_str(&crate::ide_commands::selection_prompt(self).await?);
         if let Some(goal) = crate::session_commands::goal_prompt(self)? {
             system.push_str(&goal);
+        }
+        if let Some(extra) = self.session_system_prompt()? {
+            system.push_str(&extra);
         }
         let cwd = &self.workspace;
         let mut checkpoint = if hook_wake || completion.queued.is_some() {

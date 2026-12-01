@@ -246,6 +246,7 @@ pub const PERMISSIONS: Setting<HashMap<String, PermissionAction>> = Setting::new
 pub const DISPLAY: Setting<Display> = Setting::new("cli.display");
 pub const EDITOR: Setting<Editor> = Setting::new("cli.ide");
 pub const LIVE_REQUESTS: Setting<Vec<LiveRequest>> = Setting::new("cli.live-requests");
+pub const EXTRA_SYSTEM_PROMPT: Setting<String> = Setting::new("cli.extra-system-prompt");
 pub const MICROCOMPACT: Setting<Microcompact> = Setting::new("microcompact");
 pub const SESSION_START_CONTEXT: Setting<String> = Setting::new("session-start-context");
 pub const SEEN_INSTRUCTIONS: Setting<Vec<(PathBuf, String)>> =

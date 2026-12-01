@@ -17,7 +17,9 @@ mod conversations;
 mod conversation_edit;
 pub use conversations::Rewind;
 pub use compaction::{CheckpointKey, CompactionClaim};
-pub use directory::{DirectoryEntry, DirectoryFilter, ResumeEntry};
+pub use directory::{
+    session_database_search_prompt, ContentMatch, DirectoryEntry, DirectoryFilter, ResumeEntry,
+};
 mod delivery;
 mod desktop_queue;
 mod executor;

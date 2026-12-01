@@ -49,6 +49,53 @@ pub enum Picked {
     Cancel,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum SearchPicked {
+    Entry(usize),
+    Key(Key, Option<usize>),
+    EmptyAction(String),
+    Cancel,
+}
+
+/// Optional fallback prompt rendered when a search query matches no entries.
+#[derive(Clone, Copy, Debug)]
+pub struct SearchFallback<'a> {
+    /// When set and equal to the current trimmed query, render the secondary
+    /// notice/action instead of the default one.
+    pub secondary_query: Option<&'a str>,
+    pub secondary_notice: &'a str,
+    pub secondary_action_prefix: &'a str,
+    pub default_notice: &'a str,
+    pub default_action_prefix: &'a str,
+    pub action_suffix: &'a str,
+}
+
+impl<'a> SearchFallback<'a> {
+    fn resolve(&self, query: &str) -> (&'a str, String) {
+        let trimmed = query.trim();
+        let is_secondary = self
+            .secondary_query
+            .is_some_and(|target| target == trimmed);
+        if is_secondary {
+            (
+                self.secondary_notice,
+                format!(
+                    "{}\"{trimmed}\"{}",
+                    self.secondary_action_prefix, self.action_suffix
+                ),
+            )
+        } else {
+            (
+                self.default_notice,
+                format!(
+                    "{}\"{trimmed}\"{}",
+                    self.default_action_prefix, self.action_suffix
+                ),
+            )
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PickerState {
     pub selected: usize,
@@ -218,6 +265,20 @@ impl Picker<'_> {
         with_raw(|next| self.drive_keys_with(keys, false, screen, next, false))
     }
 
+    /// Like `run_keys`, with an initial search query and an optional action
+    /// offered when the query matches no entries.
+    pub fn run_keys_with_search(
+        &self,
+        keys: &[Key],
+        initial_query: &str,
+        fallback: Option<SearchFallback<'_>>,
+    ) -> io::Result<SearchPicked> {
+        with_raw(|next| {
+            let mut screen = Screen::default();
+            self.drive_keys_with_search(keys, false, &mut screen, next, false, initial_query, fallback)
+        })
+    }
+
     fn drive(&self, next_event: &mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<Option<usize>> {
         Ok(match self.drive_keys(&[], false, next_event)? {
             Picked::Entry(index) => Some(index),
@@ -242,16 +303,55 @@ impl Picker<'_> {
         next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
         keep_frame_on_key: bool,
     ) -> io::Result<Picked> {
-        let mut query = String::new();
+        Ok(
+            match self.drive_keys_with_search(keys, fill, screen, next_event, keep_frame_on_key, "", None)? {
+                SearchPicked::Entry(index) => Picked::Entry(index),
+                SearchPicked::Key(key, index) => Picked::Key(key, index),
+                SearchPicked::EmptyAction(_) | SearchPicked::Cancel => Picked::Cancel,
+            },
+        )
+    }
+
+    fn drive_keys_with_search(
+        &self,
+        keys: &[Key],
+        fill: bool,
+        screen: &mut Screen,
+        next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
+        keep_frame_on_key: bool,
+        initial_query: &str,
+        fallback: Option<SearchFallback<'_>>,
+    ) -> io::Result<SearchPicked> {
+        let mut query = initial_query.to_owned();
         let mut selected = self.selected;
         loop {
             let shown = self.matching(&query);
             selected = selected.min(shown.len().saturating_sub(1));
             let (cols, rows) = crate::terminal::size();
-            let (lines, cursor) = self.lines(&shown, selected, &query, cols as usize, rows as usize, fill);
-            screen.draw(&lines, cursor, 3)?;
-            let Some(Event::Key(key)) = next_event()? else {
-                continue;
+            let (lines, cursor_row, cursor_col) = self.lines_with_cursor(
+                &shown,
+                selected,
+                &query,
+                cols as usize,
+                rows as usize,
+                fill,
+                fallback,
+            );
+            screen.draw(&lines, cursor_row, cursor_col)?;
+            let key = match next_event()? {
+                Some(Event::Key(key)) => key,
+                Some(Event::Paste(text)) if self.search => {
+                    let clean: String = text
+                        .chars()
+                        .filter(|ch| !matches!(ch, '\r' | '\n'))
+                        .collect();
+                    if !clean.is_empty() {
+                        query.push_str(&clean);
+                        selected = 0;
+                    }
+                    continue;
+                }
+                _ => continue,
             };
             if query.is_empty() && super::shortcuts::requested(&Event::Key(key)) {
                 screen.shortcut_popup(super::shortcuts::Context::Picker, next_event)?;
@@ -274,7 +374,7 @@ impl Picker<'_> {
                 if !keep_frame_on_key {
                     screen.suspend()?;
                 }
-                return Ok(Picked::Key(extra, shown.get(selected).copied()));
+                return Ok(SearchPicked::Key(extra, shown.get(selected).copied()));
             }
             match key.code {
                 KeyCode::Esc => break,
@@ -282,7 +382,10 @@ impl Picker<'_> {
                 KeyCode::Enter => {
                     if let Some(index) = shown.get(selected) {
                         screen.suspend()?;
-                        return Ok(Picked::Entry(*index));
+                        return Ok(SearchPicked::Entry(*index));
+                    } else if self.search && fallback.is_some() && !query.trim().is_empty() {
+                        screen.suspend()?;
+                        return Ok(SearchPicked::EmptyAction(query.trim().to_owned()));
                     }
                 }
                 KeyCode::Up => selected = selected.saturating_sub(1),
@@ -293,8 +396,12 @@ impl Picker<'_> {
                 KeyCode::Char(ch) if !self.search && !control && ch.is_ascii_digit() => {
                     if let Some(index) = shown.iter().find(|index| self.entries[**index].title.starts_with(&format!("{ch}. "))) {
                         screen.suspend()?;
-                        return Ok(Picked::Entry(*index));
+                        return Ok(SearchPicked::Entry(*index));
                     }
+                }
+                KeyCode::Char('u') if self.search && control => {
+                    query.clear();
+                    selected = 0;
                 }
                 KeyCode::Backspace if self.search => {
                     query.pop();
@@ -308,7 +415,7 @@ impl Picker<'_> {
             }
         }
         screen.suspend()?;
-        Ok(Picked::Cancel)
+        Ok(SearchPicked::Cancel)
     }
 
     fn matching(&self, query: &str) -> Vec<usize> {
@@ -337,6 +444,22 @@ impl Picker<'_> {
 
     /// The frame and the row of the selected entry.
     fn lines(&self, shown: &[usize], selected: usize, query: &str, width: usize, height: usize, fill: bool) -> (Vec<DisplayLine>, usize) {
+        let (lines, cursor_row, _) = self.lines_with_cursor(shown, selected, query, width, height, fill, None);
+        (lines, cursor_row)
+    }
+
+    /// The frame, cursor row, and cursor column. When `self.search` is true,
+    /// the terminal cursor is placed inside the search box to show input focus.
+    fn lines_with_cursor(
+        &self,
+        shown: &[usize],
+        selected: usize,
+        query: &str,
+        width: usize,
+        height: usize,
+        fill: bool,
+        fallback: Option<SearchFallback<'_>>,
+    ) -> (Vec<DisplayLine>, usize, usize) {
         let width = width.saturating_sub(1).max(20);
         let mut lines = vec![(clipped(&format!(" {}", self.heading), width), TextStyle::Accent)];
         if let Some(subtitle) = self.subtitle {
@@ -347,11 +470,46 @@ impl Picker<'_> {
                 }
             }
         }
-        if self.search {
-            let text = if query.is_empty() { "\u{2315} Search\u{2026}".to_owned() } else { format!("\u{2315} {query}") };
-            lines.push((clipped(&format!(" {text}"), width), if query.is_empty() { TextStyle::Muted } else { TextStyle::Plain }));
-        }
         let spaced = self.heading == "Resume session";
+        let mut search_cursor: Option<(usize, usize)> = None;
+        if self.search {
+            let active = !query.is_empty();
+            let border_style = if active { TextStyle::Selected } else { TextStyle::Border };
+            // 2-space indent + `╭` + inner + `╮` fits within `width`.
+            let inner_width = width.saturating_sub(4).max(16);
+            let rule = "─".repeat(inner_width);
+            lines.push((format!("  ╭{rule}╮"), border_style));
+            let content_row = lines.len();
+            let content_max = inner_width.saturating_sub(2);
+            let raw_text = if active {
+                format!("\u{2315} {query}\u{258f}")
+            } else {
+                "\u{2315} Search\u{2026}".to_owned()
+            };
+            let display_text = clipped(&raw_text, content_max);
+            let text_width = unicode_width::UnicodeWidthStr::width(display_text.as_str());
+            let pad = content_max.saturating_sub(text_width);
+            let input_line = format!("  │ {display_text}{} │", " ".repeat(pad));
+            lines.push((
+                input_line,
+                if active { TextStyle::Plain } else { TextStyle::Muted },
+            ));
+            let cursor_col = if active {
+                // `  │ ` (4 cols) + width of `⌕ {query}`
+                let prefix_width = unicode_width::UnicodeWidthStr::width(
+                    clipped(&format!("\u{2315} {query}"), content_max).as_str(),
+                );
+                (4 + prefix_width).min(4 + content_max)
+            } else {
+                // `  │ ⌕ ` (6 cols) right before `Search…`
+                6.min(4 + content_max)
+            };
+            search_cursor = Some((content_row, cursor_col));
+            lines.push((format!("  ╰{rule}╯"), border_style));
+            if spaced {
+                lines.push((String::new(), TextStyle::Plain));
+            }
+        }
         // An entry takes its title row, a detail row when it has one, and a blank
         // row between entries in the spaced Resume list.
         let per_entry = 1 + usize::from(shown.iter().any(|index| !self.entries[*index].detail.is_empty())) + usize::from(spaced);
@@ -359,16 +517,25 @@ impl Picker<'_> {
         // Other menus keep their short page; the Installed tab fills the screen.
         let page = if fill { page.max(1) } else { page.clamp(1, 8) };
         let start = selected.saturating_sub(page - 1).min(shown.len().saturating_sub(page));
-        let mut cursor = lines.len();
+        let mut list_cursor = lines.len();
         if shown.is_empty() {
-            lines.push((clipped("   No matches", width), TextStyle::Muted));
+            if let Some((notice, action)) = fallback
+                .filter(|_| self.search && !query.trim().is_empty())
+                .map(|fb| fb.resolve(query))
+            {
+                lines.push((clipped(&format!("   {notice}"), width), TextStyle::Muted));
+                list_cursor = lines.len();
+                lines.push((clipped(&format!(" \u{276f} {action}"), width), TextStyle::Selected));
+            } else {
+                lines.push((clipped("   No matches", width), TextStyle::Muted));
+            }
         }
         for (position, index) in shown.iter().enumerate().skip(start).take(page) {
             if spaced && position > start { lines.push((String::new(), TextStyle::Plain)); }
             let entry = &self.entries[*index];
             let current = position == selected;
             if current {
-                cursor = lines.len();
+                list_cursor = lines.len();
             }
             let marker = if current { " \u{276f} " } else { "   " };
             lines.push((clipped(&format!("{marker}{}", entry.title), width), if current { TextStyle::Selected } else { TextStyle::Plain }));
@@ -379,7 +546,8 @@ impl Picker<'_> {
         for row in wrap_hint(self.hint, width) {
             lines.push((row, TextStyle::Muted));
         }
-        (lines, cursor)
+        let (cursor_row, cursor_col) = search_cursor.unwrap_or((list_cursor, 3));
+        (lines, cursor_row, cursor_col)
     }
 }
 
@@ -699,9 +867,89 @@ mod tests {
             .collect();
         keys.reverse();
         assert_eq!(picker.drive(&mut || Ok(keys.pop())).unwrap(), Some(2));
-        let (lines, cursor) = picker.lines(&picker.matching("parser"), 1, "parser", 80, 24, false);
-        assert_eq!(lines[1].0, " \u{2315} parser");
-        assert!(lines[cursor].0.starts_with(" \u{276f} refactor parser"));
+        let (lines, cursor_row, cursor_col) =
+            picker.lines_with_cursor(&picker.matching("parser"), 1, "parser", 80, 24, false, None);
+        assert!(lines[1].0.starts_with("  ╭") && lines[1].0.ends_with('╮'));
+        assert_eq!(lines[1].1, TextStyle::Selected);
+        assert!(lines[2].0.contains("\u{2315} parser\u{258f}"));
+        assert_eq!(lines[2].1, TextStyle::Plain);
+        assert!(lines[3].0.starts_with("  ╰") && lines[3].0.ends_with('╯'));
+        assert_eq!(cursor_row, 2);
+        assert_eq!(cursor_col, 12);
+        assert!(lines.iter().any(|(text, _)| text.starts_with(" \u{276f} refactor parser")));
+    }
+
+    #[test]
+    fn search_box_shows_idle_and_active_input_states_and_fallbacks() {
+        let entries = entries();
+        let picker = Picker {
+            heading: "Resume session",
+            subtitle: Some("[cwd]  all   /tmp/demo"),
+            entries: &entries,
+            search: true,
+            hint: "Esc: cancel",
+            selected: 0,
+        };
+        // Idle search box: muted placeholder, border style, cursor inside box.
+        let (idle_lines, idle_row, idle_col) =
+            picker.lines_with_cursor(&[0, 1, 2], 0, "", 60, 24, false, None);
+        assert!(idle_lines[2].0.starts_with("  ╭") && idle_lines[2].0.ends_with('╮'));
+        assert_eq!(idle_lines[2].1, TextStyle::Border);
+        assert!(idle_lines[3].0.contains("\u{2315} Search\u{2026}"));
+        assert_eq!(idle_lines[3].1, TextStyle::Muted);
+        assert!(idle_lines[4].0.starts_with("  ╰") && idle_lines[4].0.ends_with('╯'));
+        assert_eq!(idle_lines[5].0, "");
+        assert_eq!(idle_row, 3);
+        assert_eq!(idle_col, 6);
+
+        // Stage 1 fallback: no title match -> offers content search on Enter.
+        let fallback = SearchFallback {
+            secondary_query: None,
+            secondary_notice: "No matches in titles or conversation contents",
+            secondary_action_prefix: "Start AI database search session for ",
+            default_notice: "No title matches",
+            default_action_prefix: "Search conversation contents for ",
+            action_suffix: " (Enter to confirm)",
+        };
+        let (stage1_lines, _, _) =
+            picker.lines_with_cursor(&[], 0, "needle", 80, 24, false, Some(fallback));
+        assert!(stage1_lines.iter().any(|(t, _)| t.contains("No title matches")));
+        assert!(stage1_lines
+            .iter()
+            .any(|(t, s)| t.contains("Search conversation contents for \"needle\" (Enter to confirm)") && *s == TextStyle::Selected));
+
+        // Pressing Enter on empty match returns EmptyAction(query).
+        let mut keys = vec![Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))];
+        let picked = picker
+            .drive_keys_with_search(
+                &[Key::Tab],
+                false,
+                &mut Screen::default(),
+                &mut || Ok(keys.pop()),
+                false,
+                "needle",
+                Some(fallback),
+            )
+            .unwrap();
+        assert_eq!(picked, SearchPicked::EmptyAction("needle".into()));
+
+        // Stage 2 fallback: same query after content miss offers AI DB search;
+        // editing the query resets back to Stage 1 content search.
+        let stage2_fallback = SearchFallback {
+            secondary_query: Some("needle"),
+            ..fallback
+        };
+        let (stage2_lines, _, _) =
+            picker.lines_with_cursor(&[], 0, "needle", 80, 24, false, Some(stage2_fallback));
+        assert!(stage2_lines
+            .iter()
+            .any(|(t, _)| t.contains("Start AI database search session for \"needle\" (Enter to confirm)")));
+
+        let (edited_lines, _, _) =
+            picker.lines_with_cursor(&[], 0, "other", 80, 24, false, Some(stage2_fallback));
+        assert!(edited_lines
+            .iter()
+            .any(|(t, _)| t.contains("Search conversation contents for \"other\" (Enter to confirm)")));
     }
 
     #[test]

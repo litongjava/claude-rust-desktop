@@ -1435,6 +1435,20 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 observe_announced = false;
                 observe_state = observe::State::Idle;
             }
+            if let Some(auto_prompt) = session.take_pending_initial_prompt() {
+                if let Err(error) = prompt_turn(
+                    cli,
+                    &mut session,
+                    &auto_prompt,
+                    &mut input,
+                    TurnOrigin::User(&auto_prompt),
+                )
+                .await
+                {
+                    report_error(error)?;
+                }
+                continue 'repl;
+            }
             let read_only_missing = session.is_missing_workspace();
             let occupancy = if read_only_missing {
                 None
