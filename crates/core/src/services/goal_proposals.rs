@@ -74,6 +74,7 @@ pub(crate) fn save_state(conn: &Connection, session: &str, state: &ProposalState
 // Keep the cross-process lease at five seconds; renew every two seconds to
 // halve idle writes while leaving three seconds for bounded contention retries.
 const HEARTBEAT_INTERVAL_MS: i64 = 2_000;
+const LEASE_WRITE_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
 
 fn live(frontend: &Presence) -> bool {
     now().saturating_sub(frontend.touched_ms) < 5_000
@@ -151,7 +152,7 @@ impl Frontend {
             );
         }
         let proposal = self.db.select_session(&self.session)?.edit_proposal(
-            std::time::Duration::from_millis(25),
+            LEASE_WRITE_BUDGET,
             |conn, state| {
                 // Expired consent must not be revived by a recovered heartbeat.
                 prune(conn, &self.session, state)?;
@@ -244,7 +245,12 @@ impl Frontend {
 }
 impl Drop for Frontend {
     fn drop(&mut self) {
-        let _ = update(&self.db, &self.session, |_, state| {
+        // A contended lease expires on its own. Releasing a terminal view must
+        // leave time for the foreground cancellation that follows.
+        let Ok(owner) = self.db.select_session(&self.session) else {
+            return;
+        };
+        let _ = owner.edit_proposal(LEASE_WRITE_BUDGET, |_, state| {
             if state.frontend.as_ref().is_some_and(|f| f.id == self.id) {
                 state.frontend = None;
                 if state
@@ -599,10 +605,27 @@ fn activate_at_boundary(
 /// A Stop hook may forbid every form of automatic continuation, including a
 /// proposal approved during the turn but not yet activated.
 pub fn discard(db: &impl SessionAccess, session: &str) -> Result<()> {
-    update(db, session, |_, state| {
-        state.pending = None;
-        Ok(())
-    })
+    discard_before(
+        db,
+        session,
+        std::time::Instant::now() + crate::db::STARTUP_WRITE_DEADLINE,
+    )
+}
+
+/// Limit SQLite writer acquisition to the time left for the caller's cancellation.
+pub fn discard_before(
+    db: &impl SessionAccess,
+    session: &str,
+    deadline: std::time::Instant,
+) -> Result<()> {
+    let owner = db.select_session(session)?;
+    owner.edit_proposal(
+        deadline.saturating_duration_since(std::time::Instant::now()),
+        |_, state| {
+            state.pending = None;
+            Ok(())
+        },
+    )
 }
 pub fn definition() -> crate::tools::ToolDefinition {
     crate::tools::ToolDefinition {

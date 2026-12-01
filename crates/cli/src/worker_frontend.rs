@@ -507,14 +507,29 @@ pub(crate) fn cancel_job(session: &Session, id: &str) -> Result<()> {
         &jobs::get(&session.paths.data_dir, id)?,
         &session.selected_session()?,
     )?;
+    cancel_attached_job(
+        session,
+        id,
+        std::time::Instant::now() + deepseek_code_core::db::STARTUP_WRITE_DEADLINE,
+    )
+}
+
+fn cancel_attached_job(session: &Session, id: &str, deadline: std::time::Instant) -> Result<()> {
     let job = jobs::cancel(&session.paths.data_dir, id)?;
     let execution_session = deepseek_code_core::services::session_worker::job_execution_session(
         &session.paths.data_dir,
         &job,
     )?;
-    deepseek_code_core::services::async_hooks::signal_cancel(&session.paths.data_dir, &execution_session);
-    if is_main_execution(&session.paths.data_dir, &job, &session.id)? {
-        deepseek_code_core::services::goal_proposals::discard(&session.store.db, &session.id)?;
+    deepseek_code_core::services::async_hooks::signal_cancel(
+        &session.paths.data_dir,
+        &execution_session,
+    );
+    if job.session_id == session.id && execution_session == session.id {
+        deepseek_code_core::services::goal_proposals::discard_before(
+            &session.selected_session()?,
+            &session.id,
+            deadline,
+        )?;
     }
     Ok(())
 }
@@ -545,7 +560,8 @@ async fn present(
                 ))
             };
             if running()? {
-                cancel_job(session, &job.id).context("Could not cancel worker on termination")?;
+                cancel_attached_job(session, &job.id, deadline.into_std())
+                    .context("Could not cancel worker on termination")?;
                 while running()? {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
