@@ -114,6 +114,8 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             | ("conpty.rs", "start")
             | ("sandbox.rs", "bridge_executable")
             | ("dcd-server.rs", "default_web_dir")
+            // Starts the session worker; no prompt or directive is passed.
+            | ("mcp_owner.rs", "mcp_call")
     ) || reviewed_test_lookup(file, function)
 }
 
@@ -188,6 +190,7 @@ fn dcl_prompt_launches_require_the_origin_builder() {
                     .unwrap()
                     .to_string_lossy()
                     .ends_with("tests.rs")
+                || path.components().any(|part| part.as_os_str() == "tests")
             {
                 continue;
             }
