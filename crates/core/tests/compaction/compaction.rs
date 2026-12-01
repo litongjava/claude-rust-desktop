@@ -30,6 +30,13 @@ fn summary_preserves_transcript_and_projects_after_reopen_and_fork() {
     )
     .unwrap();
     assert_eq!(result.summarized_messages, 2);
+    assert!(result.context_tokens_before.is_some_and(|tokens| tokens > 0));
+    assert!(result.context_tokens_after.is_some_and(|tokens| tokens > 0));
+    assert!(result.summary_tokens.is_some_and(|tokens| tokens > 0));
+    assert!(result
+        .summary
+        .as_deref()
+        .is_some_and(|text| text.contains("run remaining tests")));
     assert_eq!(store.history(&id).unwrap().len(), 3);
     store.append(&id, "user", "Continue").unwrap();
     let reopened = SessionStore::new(

@@ -243,7 +243,9 @@ fn conversation(
             }
             let message_start = lines.len();
             if message.is_compact_boundary {
-                lines.push(change_view::muted("\u{273b} Conversation compacted"));
+                lines.push(change_view::body(&crate::compaction::rule_line(
+                    width.max(1),
+                )));
                 lines.extend(
                     message
                         .content
@@ -941,20 +943,7 @@ async fn wait_for_cancel(watch: Option<&mut crate::terminal::input::CancelWatch>
 }
 
 /// `12s` under a minute, `<1s` below a second, `1m 23s` or `1h 2m 3s` above.
-pub(crate) fn format_duration(ms: u64) -> String {
-    if ms < 1_000 {
-        return "<1s".into();
-    }
-    let seconds = ms / 1_000;
-    let (hours, minutes, seconds) = (seconds / 3_600, (seconds % 3_600) / 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}h {minutes}m {seconds}s")
-    } else if minutes > 0 {
-        format!("{minutes}m {seconds}s")
-    } else {
-        format!("{seconds}s")
-    }
-}
+pub(crate) use deepseek_code_core::services::compaction::format_duration;
 
 pub(crate) fn context_text(session: &Session) -> Result<String> {
     let rows = session.selected_session()?.read(|r| r.messages())?;
@@ -1018,14 +1007,10 @@ pub async fn handle(
             };
             let compacted = compact(paths, session, argument, watch).await?;
             let report = &compacted.report;
-            // As in the reference CLI; the summary is in the Ctrl+O transcript.
             command_eprintln!(
-                "  \u{23bf}  Compacted in {} (ctrl+o to see full summary)",
-                format_duration(report.duration_ms)
+                "{}",
+                crate::compaction::compact_output(report, crate::compaction::rule_width())
             );
-            for line in crate::compaction::completion_details(report) {
-                command_eprintln!("     {line}");
-            }
             if compacted.cancelled_after_commit {
                 command_eprintln!(
                     "     Stopped the remaining post-compaction steps by request; the summary above was already saved."

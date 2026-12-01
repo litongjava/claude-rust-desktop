@@ -612,7 +612,8 @@ async fn openai_mid_turn_tool_loop_triggers_auto_compact_and_continues() {
     });
     let (boundary_id, next_assistant, notice) = reset.expect("expected AutoCompact ContextReset");
     assert!(next_assistant.is_some());
-    assert!(notice.contains("Compacted in"), "{notice}");
+    assert!(notice.starts_with("The original transcript remains in /history."), "{notice}");
+    assert!(notice.contains("context ") && notice.contains("→ ~"), "{notice}");
     assert!(notice.contains("Summary saved to:"), "{notice}");
 
     // Exported summary file exists in cache/compactions/<session>/.

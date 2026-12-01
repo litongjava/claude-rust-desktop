@@ -52,17 +52,6 @@ pub(super) enum MidTurnCompact {
     Cancelled,
 }
 
-fn format_compact_duration(ms: u64) -> String {
-    let secs = ms / 1000;
-    if secs >= 60 {
-        format!("{}m {}s", secs / 60, secs % 60)
-    } else if secs > 0 {
-        format!("{secs}s")
-    } else {
-        "<1s".into()
-    }
-}
-
 impl ToolLoopExecutor {
     pub(super) fn acknowledge_model_inputs(&mut self) -> Result<()> {
         if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
@@ -721,17 +710,31 @@ impl ToolLoopExecutor {
                 .send(EngineEvent::CompactionNotice(format!("Hook: {warning}")))
                 .await;
         }
-        let duration = format_compact_duration(started.elapsed().as_millis() as u64);
-        let mut lines = vec![format!(
-            "Compacted in {duration}: {summarized_count} messages summarized; the original transcript remains in /history."
+        let summary_tokens = generated
+            .native
+            .as_ref()
+            .and_then(|native| native["usage"]["output_tokens"].as_u64())
+            .unwrap_or_else(|| crate::services::compaction::summary_text_tokens(&generated.text));
+        let mut kept = vec![crate::services::compaction::summary_message(
+            &generated.text,
         )];
-        if let Some(path) = summary_path {
-            lines.push("Summary saved to:".into());
-            lines.push(path);
+        if let Some(native) = &generated.native {
+            kept[0]["provider_content"] = native.clone();
         }
-        if let Some(error) = export_error {
-            lines.push(format!("Summary export failed: {error}"));
-        }
+        // Unsaved inputs stay beside the boundary and are part of the context
+        // the model continues with.
+        kept.extend(values(&additions)?);
+        let after = (TokenCounter::estimate(&kept) as u64)
+            .saturating_add(self.last_request_overhead_tokens);
+        let lines = crate::services::compaction::completion_notice(
+            summarized_count,
+            Some(estimated),
+            Some(after),
+            Some(summary_tokens),
+            started.elapsed().as_millis() as u64,
+            summary_path.as_deref(),
+            export_error.as_deref(),
+        );
         let notice = lines.join("\n");
 
         self.publish_context_reset(boundary_id, ContextResetReason::AutoCompact { notice })

@@ -524,7 +524,7 @@ async fn manual_native_compaction(sdk: bool, outcome: ProviderOutcome) {
                     .unwrap();
             assert_eq!(boundaries.len(), 1);
             assert_eq!(boundaries[0]["boundary_id"], saved.id);
-            assert!(result["result"].as_str().unwrap().contains("Compacted in"));
+            assert!(result["result"].as_str().unwrap().contains("The original transcript remains in /history."));
         }
     }
     if persistent {

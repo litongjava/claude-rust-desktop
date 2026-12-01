@@ -3,7 +3,7 @@
 use crate::db::DbManager;
 use crate::{
     db::{conversation_repo, message_repo},
-    native_engine::NativeEngine,
+    native_engine::{token_counter::TokenCounter, NativeEngine},
 };
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
@@ -344,6 +344,10 @@ pub struct CommittedCompaction {
     pub summarized_messages: usize,
     pub summary_path: Option<String>,
     pub export_error: Option<String>,
+    pub context_tokens_before: Option<u64>,
+    pub context_tokens_after: Option<u64>,
+    pub summary_tokens: Option<u64>,
+    pub summary: Option<String>,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
 }
@@ -446,6 +450,20 @@ pub struct CompactionResult {
     /// A committed compaction whose file export failed; the compaction stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_error: Option<String>,
+    /// Estimated tokens of the conversation context sent to the summarizer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_before: Option<u64>,
+    /// Estimated tokens of the context the boundary installs: the summary plus
+    /// anything kept beside it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
+    /// Estimated tokens of the generated summary text (the opaque native window
+    /// size for a Responses compaction).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_tokens: Option<u64>,
+    /// The generated summary text, for the caller's full-summary display.
+    #[serde(skip)]
+    pub summary: Option<String>,
     /// Wall time of this compaction, from planning through the last step the
     /// user waits for (generation, retries, commit, export and post hooks).
     pub duration_ms: u64,
@@ -459,9 +477,122 @@ impl From<CommittedCompaction> for CompactionResult {
             warnings: committed.warnings,
             summary_path: committed.summary_path,
             export_error: committed.export_error,
+            context_tokens_before: committed.context_tokens_before,
+            context_tokens_after: committed.context_tokens_after,
+            summary_tokens: committed.summary_tokens,
+            summary: committed.summary,
             duration_ms: committed.elapsed_ms,
         }
     }
+}
+
+/// Estimated tokens of the transcript sent to the summarizer.
+fn transcript_tokens(transcript: &str) -> Option<u64> {
+    let rows: Vec<Value> = serde_json::from_str(transcript).ok()?;
+    Some(TokenCounter::estimate(&rows) as u64)
+}
+
+/// The boundary message a text compaction keeps in the model context.
+pub(crate) fn summary_message(summary: &str) -> Value {
+    json!({
+        "role": "user",
+        "content": format!(
+            "[Conversation summary — earlier transcript retained in session history]\n{}",
+            summary.trim()
+        ),
+    })
+}
+
+/// Estimated tokens of the summary text alone.
+pub(crate) fn summary_text_tokens(summary: &str) -> u64 {
+    TokenCounter::estimate(&[json!({"role": "user", "content": summary})]) as u64
+}
+
+/// (before, after, summary) estimates for a committed compaction. `after` is
+/// the boundary message (including an opaque native window) that replaces the
+/// summarized transcript.
+pub(crate) fn context_token_counts(
+    prepared: &PreparedCompaction,
+    generated: &GeneratedSummary,
+) -> (Option<u64>, Option<u64>, Option<u64>) {
+    let before = transcript_tokens(&prepared.transcript);
+    let native_tokens = generated
+        .native
+        .as_ref()
+        .and_then(|native| native["usage"]["output_tokens"].as_u64());
+    let summary_tokens = native_tokens.unwrap_or_else(|| summary_text_tokens(&generated.text));
+    let mut kept = summary_message(&generated.text);
+    if let Some(native) = &generated.native {
+        kept["provider_content"] = native.clone();
+    }
+    let after = TokenCounter::estimate(&[kept]) as u64;
+    (before, Some(after), Some(summary_tokens))
+}
+
+/// `12s` under a minute, `<1s` below a second, `1m 23s` or `1h 2m 3s` above.
+pub fn format_duration(ms: u64) -> String {
+    if ms < 1_000 {
+        return "<1s".into();
+    }
+    let seconds = ms / 1_000;
+    let (hours, minutes, seconds) = (seconds / 3_600, (seconds % 3_600) / 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes}m {seconds}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// Compact token counts: exact below 1000, one decimal with `k` up to a
+/// million, then one decimal with `M`.
+pub fn format_tokens(tokens: u64) -> String {
+    if tokens < 1_000 {
+        tokens.to_string()
+    } else if tokens < 1_000_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    }
+}
+
+/// Completion notice shared by manual, automatic, overflow-retry, headless and
+/// replay entries. Unknown token counts are omitted rather than shown as zero.
+pub fn completion_notice(
+    summarized: usize,
+    before: Option<u64>,
+    after: Option<u64>,
+    summary: Option<u64>,
+    duration_ms: u64,
+    summary_path: Option<&str>,
+    export_error: Option<&str>,
+) -> Vec<String> {
+    let mut details = format!("{summarized} messages summarized;  ");
+    if let (Some(before), Some(after)) = (before, after) {
+        details.push_str(&format!(
+            "context {} → ~{}",
+            format_tokens(before),
+            format_tokens(after)
+        ));
+        if let Some(summary) = summary {
+            details.push_str(&format!(" ({} summary)", format_tokens(summary)));
+        }
+        details.push_str(" · ");
+    }
+    details.push_str(&format!("took {}", format_duration(duration_ms)));
+    let mut lines = vec![
+        "The original transcript remains in /history.".to_owned(),
+        details,
+    ];
+    if let Some(path) = summary_path {
+        lines.push("Summary saved to:".into());
+        lines.push(path.to_owned());
+    }
+    if let Some(error) = export_error {
+        lines.push(format!("Summary export failed: {error}"));
+    }
+    lines
 }
 
 // Include tools and attachment metadata in conflict detection, not just message count.
@@ -665,12 +796,17 @@ pub(crate) fn commit_locked(
             [super::session_hooks::key(id), serde_json::to_string(context)?],
         )?;
     }
+    let (before, after, summary_tokens) = context_token_counts(prepared, generated);
     Ok(CompactionResult {
         message_id,
         summarized_messages: prepared.count,
         warnings: Vec::new(),
         summary_path: None,
         export_error: None,
+        context_tokens_before: before,
+        context_tokens_after: after,
+        summary_tokens,
+        summary: Some(generated.text.clone()),
         duration_ms: 0,
     })
 }
@@ -1006,6 +1142,19 @@ where
     let summary = summarize(focus, prepared.before.clone(), options)
         .await
         .map_err(GenerationFailure)?;
+    // The displayed estimate is the whole request context: history plus the
+    // instructions and tool definitions measured on this configuration.
+    let usage = || {
+        crate::services::context_usage::estimated_tokens(
+            &crate::runtime::SessionStore::new(context.db.clone()),
+            id,
+            model,
+            None,
+        )
+        .ok()
+        .flatten()
+    };
+    let before_usage = usage();
     let (fresh_context, start_warnings) =
         match super::session_hooks::collect(context, workspace, id, "compact", model).await {
             Ok(result) => result,
@@ -1016,6 +1165,12 @@ where
         };
     warnings.extend(start_warnings);
     let mut result = commit_with_context(&context.db, prepared, &summary, Some(&fresh_context))?;
+    if before_usage.is_some() {
+        result.context_tokens_before = before_usage;
+    }
+    if let Some(after_usage) = usage() {
+        result.context_tokens_after = Some(after_usage);
+    }
     if let Some(record) = &mut record {
         record.finish(&summary, &result.message_id);
     }
@@ -1038,6 +1193,10 @@ where
             summarized_messages: result.summarized_messages,
             summary_path: result.summary_path.clone(),
             export_error: result.export_error.clone(),
+            context_tokens_before: result.context_tokens_before,
+            context_tokens_after: result.context_tokens_after,
+            summary_tokens: result.summary_tokens,
+            summary: result.summary.clone(),
             warnings: warnings.clone(),
             elapsed_ms: started.elapsed().as_millis() as u64,
         });
@@ -1848,6 +2007,85 @@ mod count_tests {
         assert_eq!(after.proven(), 1);
         assert!(after.to_string().contains("legacy history"));
         assert_eq!(count(&store.db, &id).unwrap(), CompactionCount::Exact(1));
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn token_counts_use_integers_k_and_m() {
+        for (tokens, expected) in [
+            (999, "999"),
+            (1_000, "1.0k"),
+            (2_100, "2.1k"),
+            (15_900, "15.9k"),
+            (298_400, "298.4k"),
+            (1_234_567, "1.2M"),
+        ] {
+            assert_eq!(format_tokens(tokens), expected, "{tokens}");
+        }
+    }
+
+    #[test]
+    fn durations_use_seconds_minutes_and_hours() {
+        assert_eq!(format_duration(0), "<1s");
+        assert_eq!(format_duration(999), "<1s");
+        assert_eq!(format_duration(1_000), "1s");
+        assert_eq!(format_duration(59_999), "59s");
+        assert_eq!(format_duration(60_000), "1m 0s");
+        assert_eq!(format_duration(83_000), "1m 23s");
+        assert_eq!(format_duration(3_723_000), "1h 2m 3s");
+    }
+
+    #[test]
+    fn completion_notice_omits_unknown_parts_instead_of_zero() {
+        let complete = completion_notice(
+            24,
+            Some(298_400),
+            Some(15_900),
+            Some(2_100),
+            31_000,
+            None,
+            None,
+        );
+        assert_eq!(
+            complete,
+            [
+                "The original transcript remains in /history.",
+                "24 messages summarized;  context 298.4k → ~15.9k (2.1k summary) · took 31s",
+            ]
+        );
+        let no_before = completion_notice(24, None, Some(15_900), Some(2_100), 31_000, None, None);
+        assert_eq!(no_before[1], "24 messages summarized;  took 31s");
+        let no_after = completion_notice(24, Some(298_400), None, Some(2_100), 31_000, None, None);
+        assert_eq!(no_after[1], "24 messages summarized;  took 31s");
+        let no_summary =
+            completion_notice(24, Some(298_400), Some(15_900), None, 31_000, None, None);
+        assert_eq!(
+            no_summary[1],
+            "24 messages summarized;  context 298.4k → ~15.9k · took 31s"
+        );
+        let saved = completion_notice(
+            2,
+            Some(1_000),
+            Some(500),
+            Some(200),
+            65_000,
+            Some("/tmp/a b/2026.md"),
+            Some("read-only"),
+        );
+        assert_eq!(
+            saved,
+            [
+                "The original transcript remains in /history.",
+                "2 messages summarized;  context 1.0k → ~500 (200 summary) · took 1m 5s",
+                "Summary saved to:",
+                "/tmp/a b/2026.md",
+                "Summary export failed: read-only",
+            ]
+        );
     }
 }
 

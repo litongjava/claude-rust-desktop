@@ -740,12 +740,18 @@ impl SessionRepository<'_> {
                             &serde_json::to_string(context)?,
                         )?;
                     }
+                    let (before, after, summary_tokens) =
+                        compaction::context_token_counts(prepared, generated);
                     Ok(compaction::CompactionResult {
                         message_id,
                         summarized_messages: prepared.count,
                         warnings: Vec::new(),
                         summary_path: None,
                         export_error: None,
+                        context_tokens_before: before,
+                        context_tokens_after: after,
+                        summary_tokens,
+                        summary: Some(generated.text.clone()),
                         duration_ms: 0,
                     })
                 })
