@@ -4,12 +4,23 @@ mod session_sql;
 use axum::{http::HeaderMap, response::IntoResponse, routing::post, Json, Router};
 use deepseek_code_core::{
     cache::FileCache,
+    db::{
+        message_repo::ToolCallRow,
+        session_store::{
+            settings::{Preferences, PREFERENCES},
+            ExecutorHistory, SegmentUpdate,
+        },
+        turn_repo::TurnStatus,
+    },
+    mcp::{McpServerManager, McpToolRegistry},
     native_engine::{
         engine_core::ChatRequest,
         provider_manager::{Provider, ProviderManager},
+        tool_loop::EngineEvent,
     },
+    permissions::PermissionMode,
     runtime::{self, RuntimePaths, SessionStore},
-    services::compaction,
+    services::{compaction, customization},
 };
 use serde_json::{json, Value};
 use session_sql::FixtureSql;
@@ -221,4 +232,378 @@ async fn non_gpt_responses_uses_the_main_input_and_discards_calls() {
 #[tokio::test]
 async fn truncated_prefix_splits_at_the_same_cap_and_records_each_recovery() {
     scenario("openai", true).await;
+}
+
+const READ_ID: &str = "call_read";
+const PREAMBLE: &str = "I will inspect the note.";
+const ANSWER: &str = "The note was verified.";
+
+fn response_message(text: &str) -> Value {
+    json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]})
+}
+
+fn final_items() -> Vec<Value> {
+    vec![
+        json!({"type":"reasoning","id":"rs_final","summary":[{"type":"summary_text","text":"The file confirms it."}]}),
+        response_message(ANSWER),
+    ]
+}
+
+fn loop_response(api: &str, step: usize, compact: bool, automatic: bool) -> String {
+    use super::mid_turn_auto_compact::{
+        anthropic_text_sse, anthropic_tool_sse, openai_sse, responses_sse,
+    };
+    // The second tool request crosses the automatic threshold and loads a new
+    // schema after the request has already gone out.
+    let tool = match (compact, step) {
+        (false, 1) => Some((READ_ID, "Read", json!({"file_path":"note.txt"}))),
+        (false, 2) if automatic => Some(("call_load", "ToolLoad", json!({"names":["ListDir"]}))),
+        _ => None,
+    };
+    let tokens = if automatic && step == 2 && !compact {
+        75_000
+    } else {
+        100
+    };
+    let text = if compact {
+        "Verified summary."
+    } else if step == 1 {
+        PREAMBLE
+    } else {
+        ANSWER
+    };
+    match api {
+        "openai-responses" => {
+            let mut items = if step == 2 && !compact {
+                final_items()
+            } else {
+                vec![response_message(text)]
+            };
+            if let Some((id, name, args)) = tool {
+                items.push(json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()}));
+            }
+            responses_sse(json!(items), Some(text), tokens)
+        }
+        "anthropic" => match tool {
+            Some((id, name, args)) => anthropic_tool_sse(id, name, &args, tokens),
+            None => anthropic_text_sse(text, tokens),
+        },
+        "openai" => match tool {
+            Some((id, name, args)) => openai_sse(
+                json!({"role":"assistant","content":text,"tool_calls":[{
+                    "index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}
+                }]}),
+                "tool_calls",
+                tokens,
+            ),
+            None => openai_sse(json!({"role":"assistant","content":text}), "stop", tokens),
+        },
+        _ => unreachable!(),
+    }
+}
+
+// Extract the provider's first call/result pair directly from the HTTP body.
+fn call_ids<'a>(api: &str, body: &'a Value) -> (&'a Value, &'a Value) {
+    let messages = |key: &str| body[key].as_array().unwrap().iter();
+    match api {
+        "openai-responses" => (
+            &messages("input")
+                .find(|v| v["type"] == "function_call")
+                .unwrap()["call_id"],
+            &messages("input")
+                .find(|v| v["type"] == "function_call_output")
+                .unwrap()["call_id"],
+        ),
+        "openai" => (
+            &messages("messages")
+                .find(|v| v["tool_calls"].is_array())
+                .unwrap()["tool_calls"][0]["id"],
+            &messages("messages").find(|v| v["role"] == "tool").unwrap()["tool_call_id"],
+        ),
+        "anthropic" => {
+            let blocks = || {
+                messages("messages")
+                    .filter_map(|m| m["content"].as_array())
+                    .flatten()
+            };
+            (
+                &blocks().find(|b| b["type"] == "tool_use").unwrap()["id"],
+                &blocks().find(|b| b["type"] == "tool_result").unwrap()["tool_use_id"],
+            )
+        }
+        _ => unreachable!(),
+    }
+}
+
+async fn tool_loop_prefix(api: &'static str, automatic: bool) {
+    deepseek_code_core::config::OrchestrationConfig::init_global().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("note.txt"), "fixture on disk").unwrap();
+    let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+    let store = SessionStore::new(paths.open_database().unwrap());
+    let id = store.create(root.path(), "model", "fixture").unwrap();
+    let shard = store.db.open_session(&id).unwrap();
+    shard
+        .write(|w| {
+            w.set_setting(
+                PREFERENCES,
+                &Preferences {
+                    autocompact_percent: Some(50.try_into().unwrap()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    store.append(&id, "user", "Inspect note.txt").unwrap();
+    let mut turn = store.db.start_turn_timer(&id).unwrap();
+    let segment = turn.ensure_segment().unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let data_dir = paths.data_dir.clone();
+    let app = Router::new().fallback(post(move |headers: HeaderMap, Json(body): Json<Value>| {
+        let compact = headers["x-dcl-request-kind"] == "compaction";
+        let mut log = seen.lock().unwrap();
+        log.push((compact, body));
+        let step = log.iter().filter(|(summary, _)| !summary).count();
+        if !compact && step == 1 {
+            // The next main request sees a different catalog. Replaying the
+            // first successful snapshot would therefore also fail this test.
+            let mut settings = customization::Customization::default();
+            settings.tool_loading.insert(
+                "NotebookEdit".into(),
+                customization::ToolLoading {
+                    enabled: true,
+                    on_demand: false,
+                },
+            );
+            customization::save(&data_dir, &settings, &[]).unwrap();
+        }
+        async move {
+            (
+                [("content-type", "text/event-stream")],
+                loop_response(api, step, compact, automatic),
+            )
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let responses = api == "openai-responses";
+    let provider: Provider = serde_json::from_value(json!({"id":"fixture","name":"Fixture","base_url":format!("http://{address}"),
+        "api_key":"fixture","api_format":if responses {"openai"} else {api},"builtin_id":responses.then_some("openai"),
+        "enabled":true,"models":[{"id":"model","name":"model","enabled":true,"api":responses.then_some(api),
+        "max_tokens":4096,"context_window":128000,"supports_web_search":false}]})).unwrap();
+    let engine = || {
+        let permissions = runtime::default_permissions();
+        permissions.set_mode(PermissionMode::BypassPermissions);
+        runtime::create_engine(
+            &paths,
+            store.db.clone(),
+            Arc::new(tokio::sync::Mutex::new(ProviderManager::in_memory(
+                vec![provider.clone()],
+                paths.data_dir.join("config/providers.json"),
+            ))),
+            permissions,
+            Arc::new(FileCache::new()),
+        )
+    };
+    let main = engine().with_mcp_registry(Arc::new(McpToolRegistry::new(Arc::new(
+        McpServerManager::new(paths.data_dir.join("mcp.json")),
+    ))));
+    let request = serde_json::from_value(json!({"conversation_id":id, "assistant_message_id":segment,
+        "messages":store.model_history(&id,&provider.api_format).unwrap(), "standalone_frontend":true,
+        "model":"model","provider_id":"fixture","workspace_path":root.path()})).unwrap();
+    let mut events = main
+        .send_message_with_history(request, false)
+        .await
+        .unwrap();
+    let mut snapshots = Vec::new();
+    let mut tools = Vec::new();
+    let mut links = std::collections::BTreeMap::new();
+    let mut text = String::new();
+    let mut errors = Vec::new();
+    while let Some(event) = events.recv().await {
+        match event {
+            EngineEvent::Error(error) => {
+                errors.push(error);
+                break;
+            }
+            EngineEvent::RequestSnapshot(s) if s["status"] == "completed" => snapshots.push(s),
+            EngineEvent::ToolUseDone {
+                tool_use_id,
+                tool_name,
+                tool_input,
+                output,
+                is_error,
+            } => {
+                assert!(!is_error, "{tool_name}: {output}");
+                if tool_name == "Read" {
+                    assert!(output.contains("fixture on disk"), "{output}");
+                }
+                tools.push(ToolCallRow {
+                    id: tool_use_id,
+                    message_id: segment.clone(),
+                    name: tool_name,
+                    input: Some(tool_input.to_string()),
+                    output: Some(output),
+                    is_error,
+                    sort_order: tools.len() as i64,
+                });
+            }
+            EngineEvent::ToolCallRequestLink {
+                tool_use_id,
+                request_id,
+                provider_call_id,
+            } => {
+                links.insert(tool_use_id, (request_id, Some(provider_call_id)));
+            }
+            EngineEvent::MessageStop { full_text, .. } => text = full_text,
+            _ => {}
+        }
+    }
+    assert_eq!(tools.len(), if automatic { 2 } else { 1 });
+    assert_eq!(links.len(), tools.len());
+    if !automatic {
+        // Save the same segment payload a CLI host collects. The new engine
+        // can only recover definitions and provider IDs from the session DB.
+        ExecutorHistory::Session(shard.clone())
+            .save_segment(
+                &segment,
+                SegmentUpdate {
+                    text: Some(&text),
+                    tools: &tools,
+                    request_links: Some(&links),
+                    snapshots: Some(&Value::Array(snapshots)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    turn.finish(TurnStatus::Completed).unwrap();
+    drop(main);
+    if !automatic {
+        compaction::compact(
+            &engine(),
+            &store.db,
+            &id,
+            "fixture",
+            "model",
+            "Keep the note",
+        )
+        .await
+        .unwrap();
+    }
+    server.abort();
+    let calls = calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(summary, _)| *summary)
+            .collect::<Vec<_>>(),
+        if automatic {
+            vec![false, false, true, false]
+        } else {
+            vec![false, false, true]
+        }
+    );
+    let main = &calls[1].1;
+    let summary = &calls[2].1;
+    let names = |body: &Value| {
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                t.get("name")
+                    .unwrap_or(&t["function"]["name"])
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let main_names = names(main);
+    let compact_names = names(summary);
+    assert!(
+        main_names.iter().any(|n| n == "ListMcpResources")
+            && main_names.iter().any(|n| n == "ReadMcpResource")
+    );
+    let main_ids = call_ids(api, main);
+    let compact_ids = call_ids(api, summary);
+    assert_eq!(main_ids, (&json!(READ_ID), &json!(READ_ID)));
+    let assistant_type = |body: &Value| {
+        body["input"]
+            .as_array()
+            .and_then(|items| items.iter().find(|i| i["role"] == "assistant"))
+            .map(|item| item["type"].clone())
+    };
+    if responses {
+        assert_eq!(assistant_type(main), Some(json!("message")));
+        let suffix =
+            &summary["input"].as_array().unwrap()[main["input"].as_array().unwrap().len()..];
+        eprintln!(
+            "Responses automatic={automatic}, assistant suffix: {:?}",
+            suffix
+                .iter()
+                .filter(|item| item["role"] == "assistant" || item["type"] == "reasoning")
+                .collect::<Vec<_>>()
+        );
+    }
+    assert!(main["tools"] == summary["tools"] && main_ids == compact_ids && assistant_type(main) == assistant_type(summary),
+        "{api} automatic={automatic}: tools {} -> {}, removed {:?}, added {:?}; assistant type {:?} -> {:?}; call/result IDs {:?} -> {:?}; engine errors {errors:?}",
+        main_names.len(),compact_names.len(),main_names.iter().filter(|n| !compact_names.contains(n)).collect::<Vec<_>>(),
+        compact_names.iter().filter(|n| !main_names.contains(n)).collect::<Vec<_>>(),assistant_type(main),assistant_type(summary),main_ids,compact_ids);
+    assert!(
+        calls[0].1["tools"] != main["tools"],
+        "The second main request must see the updated catalog"
+    );
+    if responses {
+        let items = summary["input"].as_array().unwrap();
+        let instruction = items.last().unwrap();
+        let prompt = instruction["content"][0]["text"].as_str().unwrap();
+        assert!(prompt.starts_with("Summarize the supplied conversation"));
+        assert!(prompt.contains(if automatic {
+            "This automatic compaction runs mid-turn"
+        } else {
+            "Keep the note"
+        }));
+        let mut expected = main["input"].as_array().unwrap().clone();
+        expected.extend(final_items());
+        if automatic {
+            expected.push(
+                json!({"type":"function_call","call_id":"call_load","name":"ToolLoad",
+                "arguments":json!({"names":["ListDir"]}).to_string()}),
+            );
+            expected.push(json!({"type":"function_call_output","call_id":"call_load","output":tools[1].output}));
+        }
+        expected.push(json!({"role":"user","content":[{"type":"input_text","text":prompt}]}));
+        assert_eq!(items, &expected);
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(text.ends_with(ANSWER), "{text}");
+}
+
+#[tokio::test]
+async fn responses_tool_loop_prefix_after_restart() {
+    tool_loop_prefix("openai-responses", false).await;
+}
+#[tokio::test]
+async fn responses_tool_loop_prefix_mid_turn() {
+    tool_loop_prefix("openai-responses", true).await;
+}
+#[tokio::test]
+async fn chat_tool_loop_prefix_after_restart() {
+    tool_loop_prefix("openai", false).await;
+}
+#[tokio::test]
+async fn chat_tool_loop_prefix_mid_turn() {
+    tool_loop_prefix("openai", true).await;
+}
+#[tokio::test]
+async fn anthropic_tool_loop_prefix_after_restart() {
+    tool_loop_prefix("anthropic", false).await;
+}
+#[tokio::test]
+async fn anthropic_tool_loop_prefix_mid_turn() {
+    tool_loop_prefix("anthropic", true).await;
 }
