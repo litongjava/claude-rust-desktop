@@ -1982,13 +1982,32 @@ mod failure_tests {
 
     #[tokio::test]
     async fn termination_bounds_a_worker_that_never_settles() {
+        check_worker_termination("termination_bounds_a_worker_that_never_settles", false).await;
+    }
+
+    #[tokio::test]
+    async fn termination_bounds_cancellation_with_a_held_sqlite_writer() {
+        check_worker_termination(
+            "termination_bounds_cancellation_with_a_held_sqlite_writer",
+            true,
+        )
+        .await;
+    }
+
+    async fn check_worker_termination(test: &str, hold_writer: bool) {
+        use std::time::Duration;
+
         // Termination is process-wide and sticky. Give this observer its own process.
         const CHILD: &str = "DCL_TEST_STUCK_WORKER";
         if std::env::var_os(CHILD).is_none() {
             let status = tokio::time::timeout(
-                std::time::Duration::from_secs(20),
+                Duration::from_secs(20),
                 tokio::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "worker_frontend::failure_tests::termination_bounds_a_worker_that_never_settles", "--nocapture"])
+                    .args([
+                        "--exact",
+                        &format!("worker_frontend::failure_tests::{test}"),
+                        "--nocapture",
+                    ])
                     .env(CHILD, "1")
                     .kill_on_drop(true)
                     .status(),
@@ -1999,29 +2018,61 @@ mod failure_tests {
             assert!(status.success());
             return;
         }
-        let (_temp, cli, session, job) = running_job_fixture().await;
+        let (temp, cli, session, job) = running_job_fixture().await;
         let directory = session
             .paths
             .data_dir
             .join("tasks/background")
             .join(&job.id);
         crate::signals::install().unwrap();
-        tokio::spawn(async {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
             crate::signals::notify_terminal_loss();
+            if hold_writer {
+                // Model time spent finishing an observer tick after the signal.
+                std::thread::sleep(Duration::from_millis(1200));
+            }
         });
-        let error = attach(&cli, &session, &job.id, &mut None)
+        let writer;
+        let error = if hold_writer {
+            let frontend = acquire_proposal_frontend(&session).await.unwrap();
+            writer =
+                crate::fixture_sql::shard_connection(&session.paths.data_dir, &session.id).unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let mut display =
+                TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();
+            present(
+                &session,
+                &job,
+                &mut None,
+                &mut display,
+                false,
+                Some(frontend),
+            )
             .await
-            .unwrap_err();
+            .unwrap_err()
+        } else {
+            attach(&cli, &session, &job.id, &mut None)
+                .await
+                .unwrap_err()
+        };
         let elapsed = crate::signals::termination_started().unwrap().elapsed();
-        assert!(elapsed >= std::time::Duration::from_secs(5));
-        assert!(elapsed < std::time::Duration::from_secs(8), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
         assert!(directory.join("cancel").is_file(), "{error:#}");
         let log = std::fs::read_to_string(directory.join("stderr.log")).unwrap();
-        assert!(
-            log.contains("Timed out waiting for worker cancellation"),
-            "{log}"
-        );
+        if hold_writer {
+            assert!(
+                log.contains("Could not cancel worker on termination"),
+                "{log}"
+            );
+            assert!(log.contains("database stayed locked"), "{log}");
+        } else {
+            assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+            assert!(
+                log.contains("Timed out waiting for worker cancellation"),
+                "{log}"
+            );
+        }
         assert_eq!(
             jobs::get(&session.paths.data_dir, &job.id).unwrap().status,
             "running"
