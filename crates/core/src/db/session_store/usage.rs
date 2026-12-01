@@ -29,7 +29,7 @@ impl SessionRead<'_> {
     pub fn cost(&self, config: &crate::config::AppConfig) -> Result<serde_json::Value> {
         let id: String =
             self.0
-                .query_row("SELECT id FROM manifest WHERE singleton=1", [], |r| {
+                .query_row("SELECT id FROM deepseek_code_manifest WHERE singleton=1", [], |r| {
                     r.get(0)
                 })?;
         crate::services::usage::cost_snapshot(self.0, &id, config)
@@ -67,10 +67,10 @@ fn usage_days(
     let (physical_id, tables) = if sharded {
         (
             "CASE WHEN json_extract(m.value,'$.kind')='compaction' THEN r.id END",
-            "model_requests r LEFT JOIN request_metadata m ON m.request_id=r.id",
+            "deepseek_code_model_requests r LEFT JOIN deepseek_code_request_metadata m ON m.request_id=r.id",
         )
     } else {
-        ("NULL", "model_requests")
+        ("NULL", "deepseek_code_model_requests")
     };
     let mut q = conn.prepare(&format!(
         "SELECT started_at_ms, coalesce(ended_at_ms,started_at_ms), coalesce(model,''), conversation_id,
@@ -221,7 +221,7 @@ impl super::SessionRepository<'_> {
         use rusqlite::OptionalExtension;
         let row: Option<(String, String)> = conn
             .query_row(
-                "SELECT id, created_at FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC, rowid DESC LIMIT 1",
+                "SELECT id, created_at FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC, rowid DESC LIMIT 1",
                 [session],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -239,32 +239,45 @@ impl super::SessionRepository<'_> {
         &self,
         accept: impl Fn(&Value) -> bool,
     ) -> Result<Option<Value>> {
-        self.read(|conn,session| {
-        let mut statement = conn.prepare(
-            "SELECT t.requests_json FROM message_trajectory t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1 ORDER BY m.sort_order DESC, m.created_at DESC, m.rowid DESC",
-        )?;
-        let mut rows = statement.query([session])?;
-        while let Some(row) = rows.next()? {
-            let raw: String = row.get(0)?;
-            let Ok(snapshots) = serde_json::from_str::<Value>(&raw) else {
-                // A corrupt row may hide a newer request. Do not report stale data.
-                return Ok(None);
-            };
-            let Some(items) = snapshots.as_array() else { return Ok(None); };
-            if let Some(snapshot) = items.iter().rev().find(|s| (s["source"] == "native_engine" || s.get("source").is_none()) && accept(s)) {
-                // Preserve unknown metadata on this request; never replace it
-                // with an older request merely because the old one has counts.
-                // Only the selected snapshot is expanded: restoring every row
-                // would multiply the status query's work.
-                let mut snapshot = snapshot.clone();
-                message_repo::load_trajectory_blobs(conn, &mut snapshot)?;
-                return Ok(Some(snapshot));
+        self.read(|conn, session| {
+            let mut statement = conn.prepare(
+                "SELECT t.extra_json, t.system_prompt_ref, t.tools_ref, t.system_messages_ref,
+                        t.provider_reasoning_json, t.has_response_blocks, t.response_blocks_json,
+                        r.response_blocks_json
+                 FROM deepseek_code_message_trajectory_requests t
+                 JOIN deepseek_code_messages m ON m.id = t.message_id
+                 LEFT JOIN deepseek_code_model_requests r ON r.id = t.request_id
+                 WHERE m.conversation_id = ?1
+                   AND coalesce(t.source, 'native_engine') = 'native_engine'
+                 ORDER BY m.sort_order DESC, m.created_at DESC, m.rowid DESC, t.seq DESC",
+            )?;
+            let mut rows = statement.query([session])?;
+            while let Some(row) = rows.next()? {
+                let extra: String = row.get(0)?;
+                let sp: Option<String> = row.get(1)?;
+                let tl: Option<String> = row.get(2)?;
+                let sm: Option<String> = row.get(3)?;
+                let pr: Option<String> = row.get(4)?;
+                let has_rb: i64 = row.get(5)?;
+                let rb: Option<String> = row.get(6)?;
+                let mrb: Option<String> = row.get(7)?;
+                let Ok(mut snapshot) = message_repo::hydrate_trajectory_row(
+                    conn, &extra, sp, tl, sm, pr, has_rb, rb, mrb, false,
+                ) else {
+                    // A corrupt row may hide a newer request. Do not report stale data.
+                    return Ok(None);
+                };
+                if accept(&snapshot) {
+                    // Preserve unknown metadata on this request; never replace it
+                    // with an older request merely because the old one has counts.
+                    // Only the selected snapshot is expanded: restoring every row
+                    // would multiply the status query's work.
+                    message_repo::load_trajectory_blobs(conn, &mut snapshot)?;
+                    return Ok(Some(snapshot));
+                }
             }
-            // Local workflows and failed pre-request turns can persist [].
-            // A row containing only side-query snapshots is not a parent request.
-        }
-        Ok(None)
-    })
+            Ok(None)
+        })
     }
     /// Every physical request belongs to one turn. Compactions can attach to a
     /// history message from an earlier turn, so their explicit turn ID wins.
@@ -275,9 +288,9 @@ impl super::SessionRepository<'_> {
     ) -> Result<Value> {
         self.read(|conn, session| {
             let mut query = conn.prepare_cached(
-                "SELECT r.normalized_usage,r.api_format,r.usage_json FROM model_requests r
-                LEFT JOIN message_turns t ON t.message_id=r.message_id
-                LEFT JOIN request_metadata m ON m.request_id=r.id
+                "SELECT r.normalized_usage,r.api_format,r.usage_json FROM deepseek_code_model_requests r
+                LEFT JOIN deepseek_code_message_turns t ON t.message_id=r.message_id
+                LEFT JOIN deepseek_code_request_metadata m ON m.request_id=r.id
                 WHERE r.conversation_id=?1 AND r.origin_session IS NULL
                 AND CASE WHEN json_extract(m.value,'$.kind')='compaction'
                     THEN json_extract(m.value,'$.turnId') ELSE t.turn_id END=?2 ORDER BY r.started_at_ms,r.rowid",
@@ -311,7 +324,7 @@ impl super::SessionRepository<'_> {
             let tx=if c.is_autocommit() {Some(c.unchecked_transaction()?)} else {None};
             let c=tx.as_deref().unwrap_or(c);
             let mut stmt=c.prepare_cached("SELECT total_duration_ms,normalized_usage
-                FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
+                FROM deepseek_code_model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
             let mut rows=stmt.query([id])?;
             let mut sum = UsageTotals::default();
             let mut ms = None::<u64>;
@@ -321,7 +334,7 @@ impl super::SessionRepository<'_> {
                     ms = Some(ms.unwrap_or(0).saturating_add(elapsed));
                 }
             }
-            let mut saved=c.prepare_cached("SELECT 1 FROM model_requests WHERE id=?1 AND conversation_id=?2")?;
+            let mut saved=c.prepare_cached("SELECT 1 FROM deepseek_code_model_requests WHERE id=?1 AND conversation_id=?2")?;
             let mut seen = std::collections::HashSet::new();
             for snapshot in live.iter().rev() {
                 let Some(request) = snapshot["id"].as_str() else { continue };

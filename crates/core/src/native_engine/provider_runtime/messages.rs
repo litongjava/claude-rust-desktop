@@ -277,6 +277,16 @@ pub(in crate::native_engine) fn conversation_input(
                                 foreign_items(api, items)
                             };
                             if api == "google-generative-ai" {
+                                // A native-only turn has no generic tool_calls: pair its
+                                // later functionResponse with the replayed functionCall.
+                                for item in &items {
+                                    let call = &item["functionCall"];
+                                    if let (Some(id), Some(name)) =
+                                        (call["id"].as_str(), call["name"].as_str())
+                                    {
+                                        names.insert(id.to_owned(), name.to_owned());
+                                    }
+                                }
                                 input.push(json!({"role":"model","parts":items}));
                             } else {
                                 input.push(json!({"role":"assistant","content":items}));

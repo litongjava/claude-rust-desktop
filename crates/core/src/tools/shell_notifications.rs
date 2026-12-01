@@ -63,11 +63,13 @@ pub fn claim(root: &Path, session: &str, task_id: &str) -> Result<()> {
     }
     let connection = rusqlite::Connection::open(path)?;
     connection.busy_timeout(std::time::Duration::from_millis(250))?;
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS shell_notification_claims(task_id TEXT PRIMARY KEY)",
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &connection,
+        crate::db::peripheral_schemas::SHELL_NOTIFICATION_CLAIMS_LEGACY_TABLES,
+        crate::db::peripheral_schemas::SHELL_NOTIFICATION_CLAIMS_SCHEMA_SQL,
     )?;
     connection.execute(
-        "INSERT OR IGNORE INTO shell_notification_claims(task_id) VALUES(?1)",
+        "INSERT OR IGNORE INTO deepseek_code_shell_notification_claims(task_id) VALUES(?1)",
         [task_id],
     )?;
     Ok(())
@@ -99,11 +101,13 @@ pub fn collect_finished(root: &Path, session: &str) -> Result<Vec<Finished>> {
         }
         Err(error) => return Err(error.into()),
     };
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS shell_notification_claims(task_id TEXT PRIMARY KEY)",
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &tx,
+        crate::db::peripheral_schemas::SHELL_NOTIFICATION_CLAIMS_LEGACY_TABLES,
+        crate::db::peripheral_schemas::SHELL_NOTIFICATION_CLAIMS_SCHEMA_SQL,
     )?;
     let tasks = {
-        let mut statement = tx.prepare("SELECT tasks.id, json_extract(body,'$.subject'), json_extract(body,'$.status'), json_extract(body,'$.output'), json_extract(body,'$.metadata.log_dir') FROM tasks WHERE NOT EXISTS (SELECT 1 FROM shell_notification_claims c WHERE c.task_id=tasks.id) AND json_extract(body,'$.metadata.managed_shell')=1 AND json_extract(body,'$.status') IN ('completed','failed','cancelled') ORDER BY tasks.rowid")?;
+        let mut statement = tx.prepare("SELECT deepseek_code_tasks.id, json_extract(body,'$.subject'), json_extract(body,'$.status'), json_extract(body,'$.output'), json_extract(body,'$.metadata.log_dir') FROM deepseek_code_tasks WHERE NOT EXISTS (SELECT 1 FROM deepseek_code_shell_notification_claims c WHERE c.task_id=deepseek_code_tasks.id) AND json_extract(body,'$.metadata.managed_shell')=1 AND json_extract(body,'$.status') IN ('completed','failed','cancelled') ORDER BY deepseek_code_tasks.rowid")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -123,7 +127,7 @@ pub fn collect_finished(root: &Path, session: &str) -> Result<Vec<Finished>> {
             continue;
         }
         if tx.execute(
-            "INSERT OR IGNORE INTO shell_notification_claims(task_id) VALUES(?1)",
+            "INSERT OR IGNORE INTO deepseek_code_shell_notification_claims(task_id) VALUES(?1)",
             [&id],
         )? == 0
         {

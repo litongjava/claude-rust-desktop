@@ -88,7 +88,7 @@ impl Fake {
     }
 
     fn write(&self, script: String) {
-        std::fs::write(&self.program, script).unwrap();
+        crate::test_executable::write(&self.program, script).unwrap();
         let mut permissions = std::fs::metadata(&self.program).unwrap().permissions();
         permissions.set_mode(0o755);
         std::fs::set_permissions(&self.program, permissions).unwrap();

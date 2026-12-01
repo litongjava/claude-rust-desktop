@@ -696,7 +696,7 @@ async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
         .shard_sql(&id, |conn| -> Result<()> {
             message_repo::update_message_content(conn, &message, "published answer\nnew line\n")?;
             conn.execute(
-                "UPDATE tool_calls SET output='later result' WHERE id='running'",
+                "UPDATE deepseek_code_tool_calls SET output='later result' WHERE id='running'",
                 [],
             )?;
             Ok(())
@@ -775,7 +775,7 @@ async fn all_tools_keep_numbers_in_resume_and_detailed_transcript() {
                     index as i64,
                 )?;
             }
-            conn.execute("UPDATE manifest SET message_count=(SELECT count(*) FROM messages),content_revision=content_revision+1",[])?;
+            conn.execute("UPDATE deepseek_code_manifest SET message_count=(SELECT count(*) FROM deepseek_code_messages),content_revision=content_revision+1",[])?;
                 Ok(())
         })
         .unwrap()

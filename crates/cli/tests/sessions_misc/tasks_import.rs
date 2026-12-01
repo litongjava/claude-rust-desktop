@@ -53,9 +53,9 @@ fn legacy_db(workspace: &Path) -> Connection {
     std::fs::create_dir_all(&claude).unwrap();
     let db = Connection::open(claude.join("coordination.sqlite3")).unwrap();
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, \
+        "CREATE TABLE IF NOT EXISTS deepseek_code_records(kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, \
            PRIMARY KEY(kind,id)); \
-         CREATE TABLE IF NOT EXISTS current_plan(singleton INTEGER PRIMARY KEY CHECK(singleton=1), \
+         CREATE TABLE IF NOT EXISTS deepseek_code_current_plan(singleton INTEGER PRIMARY KEY CHECK(singleton=1), \
            id TEXT NOT NULL);",
     )
     .unwrap();
@@ -94,7 +94,7 @@ fn create_plan(workspace: &Path, steps: Value) -> String {
     });
     legacy_db(workspace)
         .execute(
-            "INSERT INTO records(kind,id,body) VALUES('plan',?1,?2)",
+            "INSERT INTO deepseek_code_records(kind,id,body) VALUES('plan',?1,?2)",
             params![plan_id, body.to_string()],
         )
         .unwrap();
@@ -106,7 +106,7 @@ fn enter(workspace: &Path, plan_id: &str) {
     let db = legacy_db(workspace);
     let body: String = db
         .query_row(
-            "SELECT body FROM records WHERE kind='plan' AND id=?1",
+            "SELECT body FROM deepseek_code_records WHERE kind='plan' AND id=?1",
             [plan_id],
             |row| row.get(0),
         )
@@ -114,12 +114,12 @@ fn enter(workspace: &Path, plan_id: &str) {
     let mut plan: Value = serde_json::from_str(&body).unwrap();
     plan["status"] = json!("active");
     db.execute(
-        "UPDATE records SET body=?2 WHERE kind='plan' AND id=?1",
+        "UPDATE deepseek_code_records SET body=?2 WHERE kind='plan' AND id=?1",
         params![plan_id, plan.to_string()],
     )
     .unwrap();
     db.execute(
-        "INSERT INTO current_plan(singleton,id) VALUES(1,?1) \
+        "INSERT INTO deepseek_code_current_plan(singleton,id) VALUES(1,?1) \
          ON CONFLICT(singleton) DO UPDATE SET id=excluded.id",
         [plan_id],
     )
@@ -129,7 +129,7 @@ fn enter(workspace: &Path, plan_id: &str) {
 /// Legacy `exit`: only the current-plan row is removed; the record body stays.
 fn exit(workspace: &Path) {
     legacy_db(workspace)
-        .execute("DELETE FROM current_plan", [])
+        .execute("DELETE FROM deepseek_code_current_plan", [])
         .unwrap();
 }
 

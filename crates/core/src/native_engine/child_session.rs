@@ -1069,7 +1069,7 @@ mod tests {
         let children: Vec<String> = context
             .db
             .fixture_directory(|conn| -> Result<Vec<String>> {
-                let mut statement = conn.prepare("SELECT id FROM conversations WHERE id <> ?1")?;
+                let mut statement = conn.prepare("SELECT id FROM deepseek_code_conversations WHERE id <> ?1")?;
                 let ids = statement
                     .query_map([&parent], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1149,7 +1149,7 @@ mod tests {
         context
             .db
             .fixture_directory(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM conversations", [], |row| row.get(0))
+                conn.query_row("SELECT COUNT(*) FROM deepseek_code_conversations", [], |row| row.get(0))
             })
             .unwrap()
             .unwrap()
@@ -1177,7 +1177,7 @@ mod tests {
         context
             .db
             .fixture_directory(|conn| {
-                conn.execute("UPDATE conversations SET archived=1 WHERE id=?1", [&parent])
+                conn.execute("UPDATE deepseek_code_conversations SET archived=1 WHERE id=?1", [&parent])
             })
             .unwrap()
             .unwrap();

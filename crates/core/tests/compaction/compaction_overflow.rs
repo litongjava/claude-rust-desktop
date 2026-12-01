@@ -258,7 +258,7 @@ async fn a_fallback_budget_too_large_for_the_window_sends_no_request_and_keeps_s
                 .shard_sql(&id, |conn| {
                     Ok::<Option<String>, anyhow::Error>(conn
                         .query_row(
-                            "SELECT group_concat(summary) FROM compaction_checkpoint HAVING count(*)>0",
+                            "SELECT group_concat(summary) FROM deepseek_code_compaction_checkpoint HAVING count(*)>0",
                             [],
                             |row| row.get::<_, String>(0),
                         )
@@ -350,7 +350,7 @@ async fn oversized_rewind_summary_keeps_original_and_creates_a_resumable_branch(
         .db
         .shard_sql(&id, |c| {
             c.query_row(
-                "SELECT id FROM messages WHERE conversation_id=?1 ORDER BY sort_order DESC LIMIT 1",
+                "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order DESC LIMIT 1",
                 [&id],
                 |r| r.get::<_, String>(0),
             )
@@ -381,7 +381,7 @@ async fn real_session_compaction_replay_uses_copied_database() {
     for format in ["openai", "anthropic"] {
         let (dir, store, id, engine, requests, server) = fixture(format, 0, true).await;
         let before = store.history(&id).unwrap();
-        let before_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM tool_calls WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
+        let before_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM deepseek_code_tool_calls WHERE message_id IN (SELECT id FROM deepseek_code_messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
         let report = compaction::compact(
             &engine,
             &store.db,
@@ -412,7 +412,7 @@ async fn real_session_compaction_replay_uses_copied_database() {
             )
             .unwrap();
         assert_eq!(active.len(), 1);
-        let after_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM tool_calls WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
+        let after_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM deepseek_code_tool_calls WHERE message_id IN (SELECT id FROM deepseek_code_messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
         assert_eq!(before_tools, after_tools);
         println!("{format}: {} original messages and {before_tools} tools preserved; {calls} bounded local summary requests; resumed history {} message", before.len(), active.len());
         server.abort();

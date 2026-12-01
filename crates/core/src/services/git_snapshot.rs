@@ -100,11 +100,11 @@ pub(crate) fn capture_boundary(cwd: &Path) -> Option<String> {
 /// Both full and partial summaries carry the reminder in their own metadata.
 pub(crate) fn read_boundary(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<Option<String>> {
     use rusqlite::OptionalExtension;
-    let shard = conn.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='message_metadata'")?.exists([])?;
+    let shard = conn.prepare_cached("SELECT 1 FROM sqlite_schema WHERE name='deepseek_code_message_metadata'")?.exists([])?;
     let sql = if shard {
-        "SELECT json_extract(value,'$.git_status') FROM message_metadata WHERE message_id=?1"
+        "SELECT json_extract(value,'$.git_status') FROM deepseek_code_message_metadata WHERE message_id=?1"
     } else {
-        "SELECT json_extract(value,'$.git_status') FROM peripheral_settings WHERE key='message-origin:'||?1"
+        "SELECT json_extract(value,'$.git_status') FROM deepseek_code_peripheral_settings WHERE key='message-origin:'||?1"
     };
     Ok(conn.prepare_cached(sql)?.query_row([id], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
 }

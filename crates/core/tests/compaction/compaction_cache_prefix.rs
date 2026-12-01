@@ -177,7 +177,7 @@ async fn scenario(api: &str, truncate: bool) {
         .ends_with("Verified summary."));
     assert!(!root.path().join("should-never-exist").exists());
     let measured: (i64,i64,i64) = store.db.shard_sql(&id,|c| c.query_row(
-        "SELECT input_tokens,cache_read_tokens,(SELECT count(*) FROM tool_calls) FROM model_requests WHERE id=?1",
+        "SELECT input_tokens,cache_read_tokens,(SELECT count(*) FROM deepseek_code_tool_calls) FROM deepseek_code_model_requests WHERE id=?1",
         [calls[1].0["x-request-id"].to_str().unwrap()],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))).unwrap().unwrap();
     assert_eq!(measured, (100, 80, 0));
     let input_after = shard.repository().usage_totals(&[]).unwrap().1;
@@ -192,7 +192,7 @@ async fn scenario(api: &str, truncate: bool) {
             .db
             .shard_sql(&id, |c| {
                 c.query_row(
-                    "SELECT input_tokens,cache_read_tokens FROM model_requests WHERE id=?1",
+                    "SELECT input_tokens,cache_read_tokens FROM deepseek_code_model_requests WHERE id=?1",
                     [headers["x-request-id"].to_str().unwrap()],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )

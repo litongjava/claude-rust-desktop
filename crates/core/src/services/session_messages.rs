@@ -31,7 +31,11 @@ pub struct Message {
     pub blocked_reason: Option<String>,
 }
 pub(crate) fn schema(conn: &Connection) -> Result<()> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS session_inbox(id TEXT PRIMARY KEY,sender TEXT NOT NULL,recipient TEXT NOT NULL,project_source TEXT NOT NULL,content TEXT NOT NULL,created_at TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'queued',read INTEGER NOT NULL DEFAULT 0,notified INTEGER NOT NULL DEFAULT 0,blocked_reason TEXT,consumer_generation TEXT,committed_at TEXT); CREATE INDEX IF NOT EXISTS session_inbox_recipient ON session_inbox(recipient,state); CREATE TABLE IF NOT EXISTS session_inbox_consumers(session_id TEXT PRIMARY KEY,generation TEXT NOT NULL,pid INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS session_inbox_operations(operation_id TEXT PRIMARY KEY,message_id TEXT NOT NULL,sender TEXT NOT NULL,recipient TEXT NOT NULL,content_hash TEXT NOT NULL,created_at TEXT NOT NULL);")?;
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        conn,
+        crate::db::peripheral_schemas::SESSION_MESSAGES_LEGACY_TABLES,
+        crate::db::peripheral_schemas::SESSION_MESSAGES_SCHEMA_SQL,
+    )?;
     Ok(())
 }
 pub fn context(root: &Path) -> Result<ServiceContext> {
@@ -65,10 +69,10 @@ pub(crate) fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
     })
 }
 const SELECT: &str =
-    "SELECT id,sender,recipient,content,created_at,state,read,blocked_reason FROM session_inbox";
+    "SELECT id,sender,recipient,content,created_at,state,read,blocked_reason FROM deepseek_code_session_inbox";
 fn super_agent_pair(conn: &Connection, first: &str, second: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sa_tasks WHERE (router_session_id=?1 AND (coder_session_id=?2 OR reviewer_session_id=?2)) OR (router_session_id=?2 AND (coder_session_id=?1 OR reviewer_session_id=?1)) OR (coder_session_id=?1 AND reviewer_session_id=?2) OR (coder_session_id=?2 AND reviewer_session_id=?1))",
+        "SELECT EXISTS(SELECT 1 FROM deepseek_code_sa_tasks WHERE (router_session_id=?1 AND (coder_session_id=?2 OR reviewer_session_id=?2)) OR (router_session_id=?2 AND (coder_session_id=?1 OR reviewer_session_id=?1)) OR (coder_session_id=?1 AND reviewer_session_id=?2) OR (coder_session_id=?2 AND reviewer_session_id=?1))",
         params![first, second],
         |row| row.get(0),
     )
@@ -204,7 +208,7 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
         if let Some(operation_id) = operation_id {
             if let Some((message_id, stored_sender, stored_recipient, stored_digest)) = tx
                 .query_row(
-                    "SELECT message_id,sender,recipient,content_hash FROM session_inbox_operations WHERE operation_id=?1",
+                    "SELECT message_id,sender,recipient,content_hash FROM deepseek_code_session_inbox_operations WHERE operation_id=?1",
                     [operation_id],
                     |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)),
                 )
@@ -228,13 +232,13 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
         // isolated workspaces. The durable task record is the authorization for
         // exactly those pairs; arbitrary cross-project messages stay rejected.
         ensure!(source==recipient_source||super_agent_pair(&tx,sender,recipient)?,"Recipient belongs to another project");
-        let (count,bytes):(i64,i64)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM session_inbox WHERE recipient=?1 AND state='queued'",[recipient],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let (count,bytes):(i64,i64)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(length(CAST(content AS BLOB))),0) FROM deepseek_code_session_inbox WHERE recipient=?1 AND state='queued'",[recipient],|r|Ok((r.get(0)?,r.get(1)?)))?;
         ensure!(count<MAX_PENDING && bytes+content.len() as i64<=MAX_PENDING_BYTES,"Recipient inbox is full; inspect pending messages before sending more");
         let message=Message{id:uuid::Uuid::new_v4().to_string(),sender:sender.into(),recipient:recipient.into(),content:content.into(),created_at:chrono::Utc::now().to_rfc3339(),state:"queued".into(),read:false,blocked_reason:None};
-        tx.execute("INSERT INTO session_inbox(id,sender,recipient,project_source,content,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![message.id,sender,recipient,source,content,message.created_at])?;
+        tx.execute("INSERT INTO deepseek_code_session_inbox(id,sender,recipient,project_source,content,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![message.id,sender,recipient,source,content,message.created_at])?;
         if let Some(operation_id) = operation_id {
             tx.execute(
-                "INSERT INTO session_inbox_operations(operation_id,message_id,sender,recipient,content_hash,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO deepseek_code_session_inbox_operations(operation_id,message_id,sender,recipient,content_hash,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
                 params![operation_id, message.id, sender, recipient, digest, message.created_at],
             )?;
         }
@@ -263,7 +267,7 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
         self.db.with_conn(|conn| -> Result<_> {
             schema(conn)?;
             Ok(conn.query_row(
-                "SELECT COUNT(*) FROM session_inbox WHERE recipient=?1 AND state='queued'",
+                "SELECT COUNT(*) FROM deepseek_code_session_inbox WHERE recipient=?1 AND state='queued'",
                 [recipient],
                 |row| row.get(0),
             )?)
@@ -289,7 +293,7 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
             schema(conn)?;
             ensure!(
                 conn.execute(
-                    "UPDATE session_inbox SET read=1 WHERE id=?1 AND recipient=?2",
+                    "UPDATE deepseek_code_session_inbox SET read=1 WHERE id=?1 AND recipient=?2",
                     params![id, recipient]
                 )? == 1,
                 "Message not found in recipient inbox"
@@ -304,7 +308,7 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
             schema(conn)?;
             // Empty polls stay read-only and never compete for the writer lock.
             let pending: bool = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_inbox WHERE recipient=?1 AND notified=0)",
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_session_inbox WHERE recipient=?1 AND notified=0)",
                 [recipient],
                 |row| row.get(0),
             )?;
@@ -327,7 +331,7 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
             let mut result = Vec::new();
             for message in rows {
                 tx.execute(
-                    "UPDATE session_inbox SET notified=1 WHERE id=?1",
+                    "UPDATE deepseek_code_session_inbox SET notified=1 WHERE id=?1",
                     [&message.id],
                 )?;
                 let sender =
@@ -683,7 +687,7 @@ fn family_peers(&self,session:&str)->Result<Vec<serde_json::Value>>{
     self.with_conn(|conn| -> Result<_> {
         let source = project(conn, session)?;
         let mut links = Vec::new();
-        let mut query = conn.prepare("SELECT key,value FROM peripheral_settings WHERE key LIKE 'delegation.%' OR key LIKE 'background-agent.%'")?;
+        let mut query = conn.prepare("SELECT key,value FROM deepseek_code_peripheral_settings WHERE key LIKE 'delegation.%' OR key LIKE 'background-agent.%'")?;
         for row in query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
             let (key, value) = row?;
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&value) else { continue; };
@@ -1250,7 +1254,7 @@ mod tests {
             .unwrap();
         assert!(receiver_active(&context.paths.data_dir, &recipient).unwrap());
         assert!(Consumer::attach(&context.paths.data_dir, &recipient).is_err());
-        context.db.fixture_shard(&recipient, |conn|conn.execute_batch("CREATE TRIGGER reject_inbox_context BEFORE INSERT ON messages WHEN NEW.role='user' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).unwrap().unwrap();
+        context.db.fixture_shard(&recipient, |conn|conn.execute_batch("CREATE TRIGGER reject_inbox_context BEFORE INSERT ON deepseek_code_messages WHEN NEW.role='user' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).unwrap().unwrap();
         let error = drain_pending(&owner.target).unwrap_err();
         assert_eq!(crate::db::sqlite_extended_code(&error), Some(1811));
         assert_eq!(
@@ -1353,7 +1357,7 @@ mod tests {
                 .db
                 .fixture_directory(|conn| {
                     Ok::<_, anyhow::Error>(conn.query_row(
-                        "SELECT state,generation,committed_at FROM session_inbox WHERE recipient=?1",
+                        "SELECT state,generation,committed_at FROM deepseek_code_session_inbox WHERE recipient=?1",
                         [&recipient],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )?)
@@ -1399,7 +1403,7 @@ mod tests {
         let owner = Consumer::attach(&context.paths.data_dir, &recipient)
             .unwrap()
             .unwrap();
-        context.db.fixture_shard(&recipient, |conn|conn.execute_batch("CREATE TRIGGER reject_inbox_context BEFORE INSERT ON messages WHEN NEW.role='user' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).unwrap().unwrap();
+        context.db.fixture_shard(&recipient, |conn|conn.execute_batch("CREATE TRIGGER reject_inbox_context BEFORE INSERT ON deepseek_code_messages WHEN NEW.role='user' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).unwrap().unwrap();
         let error = drain_pending(&owner.target).unwrap_err();
         let text = format!("{error:#}");
         assert!(
@@ -1449,7 +1453,7 @@ mod tests {
                 .db
                 .fixture_directory(|conn| {
                     Ok::<_, anyhow::Error>(conn.query_row(
-                        "SELECT message_count FROM conversations WHERE id=?1",
+                        "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
                         [&recipient],
                         |row| row.get(0),
                     )?)
@@ -1464,7 +1468,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute_batch(
-                    "CREATE TRIGGER reject_inbox_ack BEFORE UPDATE OF state ON session_inbox \
+                    "CREATE TRIGGER reject_inbox_ack BEFORE UPDATE OF state ON deepseek_code_session_inbox \
                      WHEN NEW.state='context_committed' \
                      BEGIN SELECT RAISE(ABORT,'fixture ack failure'); END;",
                 )
@@ -1487,7 +1491,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 Ok::<_, anyhow::Error>(conn.query_row(
-                    "SELECT state,generation,committed_at FROM session_inbox WHERE recipient=?1",
+                    "SELECT state,generation,committed_at FROM deepseek_code_session_inbox WHERE recipient=?1",
                     [&recipient],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )?)
@@ -1527,7 +1531,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 Ok::<_, anyhow::Error>(conn.query_row(
-                    "SELECT project_id FROM conversations WHERE id=?1",
+                    "SELECT project_id FROM deepseek_code_conversations WHERE id=?1",
                     [&recipient],
                     |row| row.get(0),
                 )?)
@@ -1545,33 +1549,33 @@ mod tests {
         };
 
         update(
-            "UPDATE conversations SET archived=?1 WHERE id=?2",
+            "UPDATE deepseek_code_conversations SET archived=?1 WHERE id=?2",
             "1",
             &recipient,
         );
         let error = owner.target.drain(8).unwrap_err();
         assert!(format!("{error:#}").contains("archived"), "{error:#}");
         update(
-            "UPDATE conversations SET archived=?1 WHERE id=?2",
+            "UPDATE deepseek_code_conversations SET archived=?1 WHERE id=?2",
             "0",
             &recipient,
         );
 
         update(
-            "UPDATE conversations SET workspace_mode=?1 WHERE id=?2",
+            "UPDATE deepseek_code_conversations SET workspace_mode=?1 WHERE id=?2",
             "chat",
             &recipient,
         );
         let error = owner.target.drain(8).unwrap_err();
         assert!(format!("{error:#}").contains("Code session"), "{error:#}");
         update(
-            "UPDATE conversations SET workspace_mode=?1 WHERE id=?2",
+            "UPDATE deepseek_code_conversations SET workspace_mode=?1 WHERE id=?2",
             "code",
             &recipient,
         );
 
         update(
-            "UPDATE project_folders SET trusted=?1 WHERE project_id=?2",
+            "UPDATE deepseek_code_project_folders SET trusted=?1 WHERE project_id=?2",
             "0",
             &project_id,
         );
@@ -1581,7 +1585,7 @@ mod tests {
             "{error:#}"
         );
         update(
-            "UPDATE project_folders SET trusted=?1 WHERE project_id=?2",
+            "UPDATE deepseek_code_project_folders SET trusted=?1 WHERE project_id=?2",
             "1",
             &project_id,
         );
@@ -1676,9 +1680,9 @@ mod tests {
         let (_temp, context, _store, sender, recipient) = fixture();
         let old = send(&context, &sender, &recipient, "old").unwrap();
         context.db.fixture_directory(|conn| -> Result<()> {
-            conn.execute("UPDATE session_inbox SET state='context_committed' WHERE id=?1", [&old.id])?;
+            conn.execute("UPDATE deepseek_code_session_inbox SET state='context_committed' WHERE id=?1", [&old.id])?;
             for index in 0..1001 {
-                conn.execute("INSERT INTO session_inbox(id,sender,sender_incarnation,recipient,project_source,payload,size,created_at,state) SELECT ?1,sender,sender_incarnation,recipient,project_source,payload,size,created_at,state FROM session_inbox WHERE id=?2", params![format!("fixture-{index}"),old.id])?;
+                conn.execute("INSERT INTO deepseek_code_session_inbox(id,sender,sender_incarnation,recipient,project_source,payload,size,created_at,state) SELECT ?1,sender,sender_incarnation,recipient,project_source,payload,size,created_at,state FROM deepseek_code_session_inbox WHERE id=?2", params![format!("fixture-{index}"),old.id])?;
             }
             Ok(())
         }).unwrap().unwrap();
@@ -1692,7 +1696,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE conversations SET workspace_mode='chat' WHERE id=?1",
+                    "UPDATE deepseek_code_conversations SET workspace_mode='chat' WHERE id=?1",
                     [&recipient],
                 )
             })
@@ -1720,7 +1724,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE project_folders SET trusted=0 WHERE project_id=?1",
+                    "UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=?1",
                     [sender_project.id],
                 )
             })
@@ -1883,7 +1887,7 @@ mod tests {
             std::thread::spawn(move || {
                 db.fixture_directory(|conn| {
                     conn.execute(
-                        "UPDATE conversation_worktrees SET repo_path=path WHERE conversation_id=?1",
+                        "UPDATE deepseek_code_conversation_worktrees SET repo_path=path WHERE conversation_id=?1",
                         [session],
                     )
                 })
@@ -1938,7 +1942,7 @@ mod tests {
                 .db
                 .fixture_directory(|conn| {
                     conn.query_row(
-                        "SELECT state,generation FROM session_inbox WHERE id=?1",
+                        "SELECT state,generation FROM deepseek_code_session_inbox WHERE id=?1",
                         [&message.id],
                         |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
                     )

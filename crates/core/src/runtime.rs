@@ -324,16 +324,13 @@ fn load_trajectory_provider_reasoning(
     conn: &rusqlite::Connection,
     message_id: &str,
 ) -> Result<(HashMap<String, Value>, HashMap<i64, Value>)> {
-    use rusqlite::OptionalExtension;
-    let raw: Option<String> = match conn
-        .query_row(
-            "SELECT requests_json FROM message_trajectory WHERE message_id = ?1",
-            [message_id],
-            |row| row.get(0),
-        )
-        .optional()
-    {
-        Ok(raw) => raw,
+    let mut stmt = match conn.prepare(
+        "SELECT request_id, request_number, provider_reasoning_json
+         FROM deepseek_code_message_trajectory_requests
+         WHERE message_id = ?1 AND provider_reasoning_json IS NOT NULL
+         ORDER BY seq ASC",
+    ) {
+        Ok(stmt) => stmt,
         Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
             return Ok((HashMap::new(), HashMap::new()));
         }
@@ -341,23 +338,25 @@ fn load_trajectory_provider_reasoning(
     };
     let mut by_id = HashMap::new();
     let mut by_number = HashMap::new();
-    let Some(raw) = raw else {
-        return Ok((by_id, by_number));
-    };
-    let Ok(Value::Array(snapshots)) = serde_json::from_str::<Value>(&raw) else {
-        return Ok((by_id, by_number));
-    };
-    for snapshot in snapshots {
-        let Some(reasoning) = snapshot
-            .get("providerReasoning")
-            .and_then(valid_trajectory_provider_reasoning)
-        else {
+    let rows = stmt.query_map([message_id], |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (request_id, request_number, raw) = row?;
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if let Some(id) = snapshot["id"].as_str().filter(|id| !id.is_empty()) {
-            by_id.insert(id.to_owned(), reasoning.clone());
+        let Some(reasoning) = valid_trajectory_provider_reasoning(&value) else {
+            continue;
+        };
+        if let Some(id) = request_id.filter(|id| !id.is_empty()) {
+            by_id.insert(id, reasoning.clone());
         }
-        if let Some(number) = snapshot["number"].as_i64() {
+        if let Some(number) = request_number {
             by_number.insert(number, reasoning);
         }
     }
@@ -369,7 +368,7 @@ fn load_model_request_steps(
     message_id: &str,
 ) -> Result<Vec<ModelRequestStep>> {
     let mut stmt = match conn.prepare(
-        "SELECT id, request_number, response_blocks_json FROM model_requests \
+        "SELECT id, request_number, response_blocks_json FROM deepseek_code_model_requests \
          WHERE message_id = ?1 \
          ORDER BY request_number ASC, started_at_ms ASC, rowid ASC",
     ) {
@@ -746,7 +745,7 @@ pub(crate) fn replay_rows(
         use rusqlite::OptionalExtension;
         let structured: Option<String> = conn
             .query_row(
-                "SELECT content_json FROM message_user_content WHERE message_id=?1",
+                "SELECT content_json FROM deepseek_code_message_user_content WHERE message_id=?1",
                 [&message.id],
                 |r| r.get(0),
             )
@@ -847,7 +846,7 @@ impl SessionStore<DbManager> {
             crate::db::write_tx(conn, "session create", SESSION_WRITE_DEADLINE, |tx| {
                 ensure!(
                     !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
+                        "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1)",
                         [&id],
                         |row| row.get::<_, bool>(0)
                     )?,
@@ -1035,19 +1034,19 @@ impl SessionStore<DbManager> {
             )?;
             conversation_repo::set_workspace_mode(&tx, &new_id, &source.workspace_mode)?;
             tx.execute(
-                "INSERT INTO session_agents (conversation_id, definition) SELECT ?1, definition FROM session_agents WHERE conversation_id = ?2",
+                "INSERT INTO deepseek_code_session_agents (conversation_id, definition) SELECT ?1, definition FROM deepseek_code_session_agents WHERE conversation_id = ?2",
                 rusqlite::params![new_id, id],
             )?;
             tx.execute(
-                "INSERT INTO conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) SELECT ?1, project_id, source_path, repo_path, path, branch FROM conversation_worktrees WHERE conversation_id = ?2",
+                "INSERT INTO deepseek_code_conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) SELECT ?1, project_id, source_path, repo_path, path, branch FROM deepseek_code_conversation_worktrees WHERE conversation_id = ?2",
                 rusqlite::params![new_id, id],
             )?;
             tx.execute(
-                "INSERT INTO conversation_worktree_backends (conversation_id, backend, metadata) SELECT ?1, backend, metadata FROM conversation_worktree_backends WHERE conversation_id=?2",
+                "INSERT INTO deepseek_code_conversation_worktree_backends (conversation_id, backend, metadata) SELECT ?1, backend, metadata FROM deepseek_code_conversation_worktree_backends WHERE conversation_id=?2",
                 rusqlite::params![new_id, id],
             )?;
             if owned.is_some() && source.project_id.as_deref().is_none_or(str::is_empty) {
-                tx.execute("INSERT INTO conversation_private_workspace_bindings(child_id,parent_id) VALUES(?1,?2)", rusqlite::params![new_id,id])?;
+                tx.execute("INSERT INTO deepseek_code_conversation_private_workspace_bindings(child_id,parent_id) VALUES(?1,?2)", rusqlite::params![new_id,id])?;
             }
             if let Some((root, expected)) = owned {
                 let actual = crate::native_engine::workspace::resolve_workspace(&tx, root, &new_id, None)?.0;
@@ -1122,7 +1121,7 @@ impl SessionStore<DbManager> {
             // busy window does not drop the message or half of its counters.
             crate::db::write_tx(conn, "session append", SESSION_WRITE_DEADLINE, |tx| {
                 let order: i64 = tx.query_row(
-                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM messages WHERE conversation_id = ?1",
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM deepseek_code_messages WHERE conversation_id = ?1",
                     [id],
                     |row| row.get(0),
                 )?;
@@ -1145,7 +1144,7 @@ impl SessionStore<DbManager> {
                         metadata["hookEvent"] = json!("SessionStart");
                     }
                     tx.execute(
-                        "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+                        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
                         rusqlite::params![
                             format!("message-origin:{message_id}"),
                             metadata.to_string()
@@ -1155,7 +1154,7 @@ impl SessionStore<DbManager> {
                 conversation_repo::increment_message_count(tx, id)?;
                 if let Some(content) = content {
                     tx.execute(
-                        "INSERT INTO message_user_content (message_id,content_json) VALUES (?1,?2)",
+                        "INSERT INTO deepseek_code_message_user_content (message_id,content_json) VALUES (?1,?2)",
                         rusqlite::params![message_id, serde_json::to_string(content)?],
                     )?;
                 }
@@ -1268,7 +1267,7 @@ mod model_history_step_replay_tests {
         let global = rusqlite::Connection::open(store.db.data_dir().join("global.db")).unwrap();
         let key: String = global
             .query_row(
-                "SELECT storage_key FROM conversations WHERE id = ?1",
+                "SELECT storage_key FROM deepseek_code_conversations WHERE id = ?1",
                 [id],
                 |r| r.get(0),
             )
@@ -1296,7 +1295,7 @@ mod model_history_step_replay_tests {
 
         let conn = open_session_db(&store, &id);
         conn.execute(
-            "UPDATE messages SET thinking = ?1 WHERE id = ?2",
+            "UPDATE deepseek_code_messages SET thinking = ?1 WHERE id = ?2",
             rusqlite::params!["thinking1\n\nthinking2\n\nthinking3", assistant_id],
         )
         .unwrap();
@@ -1411,7 +1410,7 @@ mod model_history_step_replay_tests {
 
         let conn = open_session_db(&store, &id);
         conn.execute(
-            "UPDATE messages SET thinking = ?1 WHERE id = ?2",
+            "UPDATE deepseek_code_messages SET thinking = ?1 WHERE id = ?2",
             rusqlite::params!["merged legacy thinking", assistant_id],
         )
         .unwrap();
@@ -1473,7 +1472,7 @@ mod model_history_step_replay_tests {
 
         let conn = open_session_db(&store, &id);
         conn.execute(
-            "UPDATE messages SET thinking = ?1 WHERE id = ?2",
+            "UPDATE deepseek_code_messages SET thinking = ?1 WHERE id = ?2",
             rusqlite::params!["step1step2step3", assistant_id],
         )
         .unwrap();
@@ -1533,7 +1532,7 @@ mod model_history_step_replay_tests {
         .to_string();
         for (idx, blocks) in [(1, req1), (2, req2), (3, req3)] {
             conn.execute(
-                "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+                "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
                  VALUES (?1, ?2, ?3, ?4, 'p', 'm', 'openai', 'completed', ?5, ?6)",
                 rusqlite::params![format!("req-{idx}"), assistant_id, id, idx, idx * 1000, blocks],
             )
@@ -1617,7 +1616,7 @@ mod model_history_step_replay_tests {
         .to_string();
         for (idx, blocks) in [(1, req1), (2, req2), (3, req3)] {
             conn.execute(
-                "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+                "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
                  VALUES (?1, ?2, ?3, ?4, 'p', 'm', 'openai', 'completed', ?5, ?6)",
                 rusqlite::params![format!("req-{idx}"), assistant_id, id, idx, idx * 1000, blocks],
             )
@@ -1939,7 +1938,7 @@ mod model_history_step_replay_tests {
         ])
         .to_string();
         conn.execute(
-            "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+            "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
              VALUES ('req-1', ?1, ?2, 1, 'p', 'm', 'openai', 'completed', 1000, ?3)",
             rusqlite::params![a1, id, req1],
         )
@@ -1987,7 +1986,7 @@ mod model_history_step_replay_tests {
         let conn = open_session_db(&store, &id);
         let req1 = json!([{"type": "text", "text": "first reply"}]).to_string();
         conn.execute(
-            "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+            "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
              VALUES ('req-1', ?1, ?2, 1, 'p', 'm', 'openai', 'completed', 1000, ?3)",
             rusqlite::params![a1, id, req1],
         )

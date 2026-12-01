@@ -99,6 +99,18 @@ cargo test --locked --no-fail-fast -p deepseek-code-cli --test super_agent teams
 
 若出现 `Pass its exact name in the ToolLoad names array`，先确认场景是否需要显式加载工具或增加模型加载步骤；不要把未执行工具导致的后续空结果误判为 Worker 或消息传递失效。
 
+## 测试中要执行的脚本与复制的二进制
+
+测试进程是多线程的：一个线程用 `std::fs::write`/`std::fs::copy` 写可执行文件时，另一个线程恰好 fork 出的子进程会继承这个写句柄，随后 exec 该文件报 `Text file busy`（ETXTBSY），关闭或改名都无效。凡是测试里写出后会被直接执行的脚本或复制后启动的 `dcl`，都改用 `crates/core/tests/support/executable.rs` 的 `write`/`copy`：由一个专用的短命子进程写目标文件，等它退出也就等到写句柄关闭（非 Unix 仍用标准库）。只作为 `/bin/sh` 输入读取的普通数据文件不需要。core 单测用 `crate::test_executable`，CLI 的 `--bin dcl` 与 `worker_sessions`、`terminal_pty`、`tools_cli` 分组在各自根模块声明同一文件。
+
+修改这个辅助函数或新增此类夹具后，执行：
+
+```bash
+cargo test --locked -p deepseek-code-core --test environment executable_fixtures::
+```
+
+它用 32 个线程并发写、复制并立即执行脚本，并覆盖大文件内容不经 shell 展开、目标或源路径错误时明确失败。
+
 ## Worker 生命周期：旧代重建、锁释放与下一轮准入
 
 修改 `crates/core/src/services/session_worker.rs`、`crates/core/src/services/session_worker/recovery.rs`、`crates/cli/src/persistent_worker.rs` 或 `crates/cli/src/persistent_child.rs` 后，执行：
@@ -299,7 +311,7 @@ python3 dev-support/deepseek-code/super-agent-20261110/harness-fix/h1_pty_accept
 2. **直接执行占用**：显示 `A turn is still running in another process since …`，继续以富文本显示已发布文本和工具行，并常驻 `● Read-only · occupied by another worker (partial features: …)`；不得出现原始的 `lock acquisition failed`。观察端 `/exit`、`Ctrl+C`、EOF 或信号退出只关闭本地资源，不打断 owner。
 3. **自动入口**：占用期间 task notification、`/loop`、cron、hook wake、remote deferred prompt 都不得创建新 turn；通知留在队列中，占用结束后也不自动提交，直到用户显式输入或 `/continue`。`dispatch_input` 自身也必须再次检查，不能消费队列项。
 4. **恢复输入**：owner 结束后显示 `The other turn finished; input is enabled`，常驻只读状态和 banner 都不再出现；之后输入的消息可以提交。
-5. **goal proposal 失主**：另一个 frontend 接管 goal proposal 时，任务 view 不退出、不 detach；日志记录一次，重新 acquire 一次，失败则提示 `Goal proposal status unavailable; task output continues.`，文本和工具行继续。
+5. **goal proposal 失主**：另一个 frontend 接管 goal proposal 时，任务 view 不退出、不 detach；日志记录一次，重新 acquire 一次，失败则提示 `Goal proposal status unavailable; task output continues.`，文本和工具行继续。心跳每 2 秒续租一次（租约仍为 5 秒），两次续租之间的空闲轮询只读；数据库短暂竞争只记 debug，不写任务日志；持续 5 秒以上才在任务日志记一次 `still deferred after 5000 ms`（附错误），恢复时再记一次 `recovered after N ms`。
 6. **切换会话清理**：`/resume`、`/branch`、`/clear` 后，Remote Control 断开并提示，旧 `/loop`、草稿、`NEXT_DRAFT` 和排队提示被丢弃；新会话不会收到旧 remote 注册的消息或权限。
 7. **`/resume` 运行标识**：另一个进程执行期间，在第三个终端打开 `/resume`，运行中的会话标题以 `[running] ` 开头，详情第一项是完整 session ID（`{id} · {ago} · {branch} · {size}[ · {path}]`）。在 Picker 搜索框输入 `running` 或 session ID 前缀都能命中该行。非 TTY 的 JSON 列表为每个会话保留原有字段并增加 `"running": bool`。
 
@@ -310,6 +322,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl notifications_and_direct_inpu
 cargo test --locked -p deepseek-code-cli --bin dcl reset_for_session_change
 cargo test --locked -p deepseek-code-cli --bin dcl a_second_top_level_turn_is_rejected
 cargo test --locked -p deepseek-code-cli --bin dcl losing_the_goal_proposal_frontend
+cargo test --locked -p deepseek-code-cli --bin dcl worker_frontend::transient_proposal_conflicts
+cargo test --locked -p deepseek-code-core --lib services::goal_proposals
 cargo test --locked -p deepseek-code-cli --bin dcl a_caller_banner_suppresses
 cargo test --locked -p deepseek-code-cli --bin dcl turn_command_tests
 cargo test --locked -p deepseek-code-cli --bin dcl extended_commands::resume_tests
@@ -438,6 +452,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 20. 工具目录：每次真实请求的系统提示词（OpenAI 的 system 消息、Anthropic 的 `system`、Responses 的 `instructions`）包含当前可加载的内置工具名和一句话用途，并说明 `ToolLoad` 只能加载这里列出的内置工具。目录与本次请求的工具 schema 来自同一份设置和目录快照，描述覆盖一致。内置目录省略常驻、已加载、两个开关都关、代理未允许及自定义工具。MCP 按需目录使用相同的加载资格判断，省略已加载、旧禁用列表中的工具及代理未获授权的工具。两部分都要求本次请求携带 `ToolLoad`。成功加载后，定义从下一次请求起可调用，本次响应中的调用会被拒绝。是否声称可加载取决于本次请求是否真的有可调用的 `ToolLoad`：两个开关都关或按需但尚未加载时，目录说明它不可用且不列出可加载名称；有 `ToolLoad` 但没有可加载工具时如实说明；受限代理没有 `ToolLoad` 时仍只直接暴露已授权的按需工具。已删除的 Git 工具和 `smart_project_scan` 不在目录中，直接调用返回 `Unknown tool`；Git 命令仍可通过 `Bash` 在临时仓库中执行。目录每行按 `tool_summaries`、`tool_descriptions`、工具自身 `summary`、完整 `description` 的顺序取文本；只折叠空白，不截断也不加省略号。内置工具各自带一条 `summary`（缺少时 `tools::summary_tests::every_advertised_tool_carries_a_listing_summary` 失败），MCP 与自定义工具没有 summary，显示完整说明。自动回归：`cargo test --locked -p deepseek-code-core --lib tool_loading_tests::every_transport_sends_a_dynamic_directory_of_loadable_builtins`、`tool_loading_tests::a_request_without_callable_tool_load_does_not_promise_loading`、`tool_loading_tests::an_empty_directory_is_reported_truthfully`、`tool_loading_tests::removed_git_tools_cannot_be_restored_configured_or_called`、`tool_loading_tests::the_loadable_reminder_shows_custom_text_uncut_and_the_whole_description_otherwise`、`tools::summary_tests::every_advertised_tool_carries_a_listing_summary` 与 `tools::directory_edit_regressions::git_commands_run_through_bash_after_the_native_tools_are_removed`。
 
 21. 显示：SDK `system/init` 和模型工具列表使用 `ToolLoad`。CLI 普通模式、进度行、紧凑分组以及恢复后的滚动记录显示 `ToolLoad(Read, Grep)`。长列表截断且保留右括号。64 列的紧凑模式保留 `ToolLoad(…)`，展开和折叠两种状态均可验证。回退活动行显示带名称的调用标签。浏览器工作明细和轨迹使用相同名称格式。
+
+22. `CompactContext` 常驻与提醒：有本地终端用量快照和会话存储时，首次请求直接携带工具，不需要 `ToolLoad`；无快照、子代理及既有不可用宿主保持不携带。默认提醒阈值为 60%，59% 不提醒，60% 和 65% 提醒；`/config compact-reminder default|30..95[%]` 与 Config 面板的 `Compact reminder` 行修改同一会话设置，自定义 70% 时 60% 不提醒、70% 提醒。工具双关时不提醒，既有 30% 排队校验不变。运行 core 的 `native_engine::tool_loop::tool_loading_policy_tests`、`services::customization::tests`，CLI 的 `config_sets_and_resets_the_compact_reminder_threshold`、设置持久化/非法值测试及 `--test worker_sessions session_worker::compact_context_is_offered_in_a_worker_terminal_session`。真实终端另用本地 mock 准备约 60% 历史，打开 `/config` 面板修改阈值，核对默认与自定义提醒、首次请求工具 schema，以及模型直接调用后返回 `Compaction queued.`。
 
 自动回归：`cargo test --locked -p deepseek-code-core --lib -- tool_loading_tests tool_loading_policy_tests tool_loading_restore_tests code_prompt_tests prompt:: services::customization`，以及 `cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::`。
 provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions、Responses：
@@ -639,6 +655,23 @@ Windows ConPTY 使用独立数据目录重跑第 1、2、3、5、8 条。当前�
     - 手工/本机 mock 验证：默认配置下同一服务地址跨轮次连续发送两条消息只建立 1 条连接；`pool_idle_timeout_secs = 1` 等待超过 1 秒后触发新 `accept`；取消正在输出的流后，下一条消息不复用被取消的连接。
 
 同一目录的 `desktop/fixture.py` 配合真实 Desktop 窗口核对错误卡片上的阶段、次数与脱敏结果。
+
+### K2. TLS BadRecordMac
+
+使用本地 TLS 服务器，不使用真实密钥或调用真实提供商。
+
+```bash
+cargo test --locked -p deepseek-code-core --lib native_engine::stream_retry::tls_tests:: -- --nocapture
+cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_causes_survive_io_wrappers_without_matching_text
+```
+
+- TLS mock 在真实 TLS 1.2/1.3 握手并读取 HTTP 请求后发出加密 BadRecordMac 告警；核对错误链与分类。首次失败后成功时恰有两条不同 TLS 连接、相同 request ID；预算三次耗尽时 `stage=send; class=transient; attempts=3; retries=2`。
+- 握手回归：服务端读完 ClientHello、尚未发送 ServerHello 时发送 TLS fatal bad_record_mac，分别强制客户端使用 TLS 1.2/1.3。`tls_handshake_bad_record_mac_actual_error_chain` 必须确认 is_connect=true 和 typed rustls AlertReceived(BadRecordMac)，分类为 Transient。
+- `tls_handshake_bad_record_mac_retries_on_a_new_connection`：保留失败 TCP socket，第二条连接成功；实际连接尝试 2 次、HTTP POST 仅 1 次，重试 header 为 1。`tls_handshake_bad_record_mac_budget_exhaustion_reports_connect`：每种 TLS 版本均实际尝试三次、0 个 HTTP POST，报告 `stage=connect; class=transient; http=unknown; attempts=3; retries=2`。不能把连接尝试数写成服务端收到的 HTTP 请求数。
+- 未知 CA、主机名不符、过期证书、协议版本不兼容每例只建立一次连接，永久失败；`tls_other_handshake_alerts_are_permanent` 另覆盖 UnknownCA/ProtocolVersion/HandshakeFailure 告警，每例 attempts=1/retries=0。
+- 已输出正文后 BadRecordMac 不重放，正文只出现一次，`http=200`、`attempts=1`。类型测试覆盖嵌套 IO，并拒绝只含相同文字的普通 IO 错误。
+
+上述共享发送层自动化不能替代真实提供商、Windows ConPTY 或 Desktop WebView 验收。Desktop 仍按 D2 核对实际卡片与快照。
 
 ### L. 超长历史的摘要分段、每段恢复与分层合并
 
@@ -997,9 +1030,10 @@ SDK 用例通过真实 CLI、本地 OpenAI mock、ToolLoad 与私有 worker 验�
 - `crates/cli/tests/sessions_misc/tasks_catalog.rs`：`cargo test --locked -p deepseek-code-cli --test sessions_misc tasks_catalog::`（真实 CLI + 本地 mock：四个任务工具默认不可见，经两个 ToolLoad 精确名称数组调用后在下一请求出现；核对实际请求 schema，并通过真实任务工具创建根/步骤、设置依赖和输出、列表与读取；持久化行/边/结果与 `TaskGet` 一致，请求中没有 `plan_mode`/`TaskOutput`）
 - `crates/cli/src/task_commands.rs`、`args.rs` 的 `tasks import-plan`：`cargo test --locked -p deepseek-code-cli --test sessions_misc tasks_import::`（真实 `dcl` 子进程 + 本地临时 legacy/数据目录：成功导入后可用任务存储读回根/步骤/依赖；dry run 与缺失/非法源、非法会话/计划、缺少或同时给出选择器都不创建目标；仅 current 变化返回 conflict 且退出码 1、任务不变；`--data-dir` 隔离；workspace 旧库保持只读）
 - `tools/tasks.rs`、`tools/background_shell.rs`、Workflow/背景 Agent 的 TaskGet 输出：`cargo test --locked -p deepseek-code-cli --test terminal_pty -- taskget_backends:: taskget_background::`（真实 CLI + 本地 mock：Workflow 实时输出、完成、超时不取消、TaskStop 取消；背景 Agent 运行快照、报告、退出码、超时不停、会话隔离；请求中四个任务内置各一次且无 TaskOutput，并核对实际请求的 TaskUpdate schema 带 `setBlockedBy`），以及 `cargo test --locked -p deepseek-code-core --lib tools::tasks` 与 `cargo test --locked -p deepseek-code-core --lib tools::background_shell`。`tools::tasks` 覆盖 `TaskUpdate setBlockedBy` 的原子替换/清空、反向 `blocks` 同步、重复项去重、缺失/自引用/成环/跨会话拒绝且失败不落盘、`addBlockedBy`/`addBlocks`/删除混用时先拒绝。
+- 后台任务的最终报告只来自该任务自己运行过的回合：会话（含被复用的子会话）在任务控制目录下开始回合时，`background_sessions::bind_report_turn` 把回合 ID 追加到该任务目录的 `report-turns.json`；TaskGet（快照与分页）和父会话的完成通知都经 `JobOwners::report` 按这些回合取最后一条非空助手消息。同一会话后来的回合（下一个任务或用户继续对话）不能顶替，没有回合的任务（启动前失败、owned child 直接返回结果）不借用会话最新回答，而是回到任务自己的事件和错误。自动回归：`cargo test --locked -p deepseek-code-core --lib tools::tasks::tests::background_job_report_comes_only_from_the_job_turns`，以及上一条的 `taskget_backends::`、`taskget_background::` 与 `--test worker_sessions -- session_worker:: background_wakeup::`。
 - TaskGet 增量输出页：`cargo test --locked -p deepseek-code-core --lib tools::output_page`、`cargo test --locked -p deepseek-code-core --lib background_shell::foreground_output_tests::task_get_`、`cargo test --locked -p deepseek-code-core --lib tools::tasks::tests`，以及真实 CLI 的 `cargo test --locked -p deepseek-code-cli --test terminal_pty taskget_background::cli_task_get_pages_a_background_shell_to_its_exit_status`（真实 `dcl` + 本地 mock：后台 Bash 写出两行 stdout 和一行 stderr，模型用 `max_output_bytes:5` 连续读页直到 `has_more:false`；断言每页 `stdout+stderr` 字节数不超过上限、逐页拼接后与原始输出完全一致、最后一页 `status:"completed"`/`retrieval_status:"success"`、页面中不重复完整的 `output`/`result` 字段）。
   契约：传入 `cursor` 或 `max_output_bytes` 才进入分页模式，否则保持原快照行为。`max_output_bytes` 取 4..1048576；不足 4 直接报错（小于一个 UTF-8 字符无法推进）。`next_cursor` 是不透明、无状态、不含权限的字符串（`tg1.` + hex JSON），绑定任务、后端和每条流的输出代际；两个读者用同一 cursor 互不影响。`has_more`/`output_truncated` 表示本页是否被上限截断，`output_gap` 在出现无法解码的字节时给出 `invalid_utf8` 及字节数。
-  代际检测只覆盖：追加（代际不变、继续读）、从未读取过的流稍后创建（合法的空到首输出）、换 inode 的轮转、短于游标位置的截断。**同 inode 原地改写，或截断后重新增长超过保存的偏移，不会被检测**——要检测需由生产者维护代际或重读已消费字节，本实现明确记录该限制，不假装任意改写都能发现。
+  代际检测只覆盖：追加（代际不变、继续读）、从未读取过的流稍后创建（合法的空到首输出）、换文件身份的轮转（Unix 为 device/inode，Windows 为同一已打开句柄上的卷序列号与 128 位 file ID）、短于游标位置的截断。**同 inode 原地改写，或截断后重新增长超过保存的偏移，不会被检测**——要检测需由生产者维护代际或重读已消费字节，本实现明确记录该限制，不假装任意改写都能发现。
   语义回归（第 17 轮）：`output_page` 的 metadata-only 页、真正的空 `result`/`delta` 字符串、metadata 跨页后首条文本、以及逐页拼接等于原快照文本；`out=0` 但 `out_skip>0`（首条记录只返回了一部分）也必须拒绝换 inode 的输出，而追加重放和稍后创建的 stderr 仍然合法。后台 job 的 `job_report` 只在任务进入终态后才替换输出：运行中即使子会话已有历史/中间 assistant 消息，`TaskGet` 分页仍来自当前 `output.jsonl`，游标继续有效；运行到完成的跨越游标会明确报错。真实 CLI 用例为 `background_agent_task_get_pages_while_a_prior_assistant_turn_exists`（本地 mock、真实背景 Agent，子会话预置历史 assistant 行；用 fixture gate 保证两页都在 `running` 时读取）。已完成报告仍从 SQLite 整条取出后再在内存中截断，DB 读取不受日志分页 IO 上限约束。
   运行中的文件若停在多字节字符中间，偏移会停在该字符之前等下一次写入，不吞掉也不替换；只有任务已终止时才把末尾残余字节定义为无效并以 U+FFFD 替换，同时在 `output_gap` 报告。替换字符的 3 字节也计入上限，返回文本总字节数（stdout+stderr）不超过 `max_output_bytes`；stderr 使用 stdout 之外剩余额度，因此 stdout 持续写满时 stderr 会延后到后续页。后台 job 的 `output.jsonl` 按完整记录分页，单条记录超过一页时用记录内偏移分段，超过 8 MiB 扫描上限则明确报错。任务完成时最终报告替换事件流，此时不提供 cursor（`output_mode:"bounded_snapshot"`）；普通任务的 `output` 由 `TaskUpdate` 替换而非追加，因此 cursor 被明确拒绝，只按上限返回快照。
   并行时序：第 18 轮已单独导入并验证 reviewed 的 fixture 修复（parent 独立复跑 `tools::background_shell` 22 passed；本轮模块共 29 passed），因此下面这句描述的是历史状态，不代表第 19 轮的诊断：~~`tools/background_shell.rs` 既有的并行时序失败仍然 OPEN：isolated/serial 才稳定，4 线程运行时可能各次失败不同用例~~。本轮没有为了本轮功能重跑全部并行套件，也没有改写这些 fixture。
@@ -1019,7 +1053,7 @@ SDK 用例通过真实 CLI、本地 OpenAI mock、ToolLoad 与私有 worker 验�
 - 内部 Linux PTY 传输基础（第 35 轮，仅内部模块）：`cargo test --locked -p deepseek-code-core --lib tools::pty_transport`。
   契约：新增 `crates/core/src/tools/pty_transport.rs`，只提供传输层；**尚未**注册 `interaction:"pty"`，Bash/TaskInput/TaskGet/TaskStop 与现有 pipe 行为均未改变。`SpawnSpec` 显式给出可执行文件、精确 argv（`OsString`，含非 UTF-8 字节）、cwd、完整环境（先 `CommandBuilder::env_clear()` 再逐项设置，portable-pty 自身仍会补 `SHELL`）和已校验的初始 rows/cols，所有校验都在 `openpty` 之前完成。子进程经 portable-pty 的 `setsid()` + `TIOCSCTTY` 获得真实控制终端（`test -t 0/1/2`、`tty`、`stty size`、`/dev/tty` 均被真实用例覆盖）。master 设为 `O_NONBLOCK`；读写各自使用共享同一 open file description 的复制描述符，都用 `poll` 分片等待并显式处理 `EAGAIN`/`EINTR`，读取把 `EIO` 视为 EOF；后端无法提供 raw fd 时直接失败，不回退到阻塞写。每次读写都有绝对 deadline 和取消标志，取消在等待循环的每个 `poll` 分片（≤50 ms）内重新检查，不会拖到 deadline；共享写闸门用 `try_lock` 分片获取并同样遵守调用方自己的 deadline/取消，因此第二个写入方不会排在一个长期写入方后面超时后才返回，在 gate 等待期间被取消的调用也会在 1 秒内返回 `cancelled`、0 接受字节。超时/取消报告终端实际接受的字节数且不自动重试；单次写入上限 64 KiB、单次读取上限 1 MiB，返回原始字节、不做文本切分。真实用例用“先报 READY、等闸门、再把 stdin 原样回显”的子进程，按实际消费字节数与哨兵位置断言没有迟到写入，而不只是观察一个不读 stdin 的进程没有输出。`resize` 先校验 1..=500 行、1..=1000 列再调用原生 resize，并由真实子进程的 `stty size` 复核。VEOF 仅在实时 termios 仍为 canonical 模式且 VEOF 字符有效时发送（字节取自 termios，本机默认 0x04）；非 canonical（raw）或不可用返回能力错误并保持终端可写；VEOF 不被描述为永久关闭，之后仍可继续写入。
   **终止保证与限制（第 37 轮起为会话范围）**：portable-pty 使直接子进程成为会话首进程（`pid == pgid == sid`）。`stop()` 与 Drop 终止**该会话内**（`/proc/<pid>/stat` 的 session 字段等于 leader PID）的每个存活进程，因此既覆盖 leader 自己的进程组，也覆盖交互式 shell 用 `set -m` 为前台/后台作业建立的其他进程组，以及清理期间新 fork 的同一会话子进程。实现不按进程名匹配、不杀宽泛 PID 范围、不碰其他会话；每个信号都经 pidfd 发出，并在 `pidfd_open` 前后复核创建时钟与 session，因此被回收复用的 PID（session 不同）只会被跳过而不会被误杀。leader 在整个清理完成前保持未回收：只要它未被 `wait`，其 PID 与 session ID 就不会被复用；只有确认会话内已无存活成员后才在剩余预算内回收 leader（此后不再枚举），避免“先回收再按旧 SID 枚举”的复用风险。
-  **不确定即失败**：`/proc` 目录项读取失败、`stat` 权限/I/O 失败、stat 记录不可解析，都视为**无法验证**而不是“进程已消失”，清理返回错误、保留 `armed` 和未回收身份、不报告成功；只有 `ENOENT`/`ESRCH` 才按“已退出”处理（由注入式 `ProcSource` 用例分别验证）。超过 5 秒预算时错误列出剩余 PID 与进程组，后续 stop/Drop 仍负责重试。`SessionGuard` 是测试自有、独立于生产清理路径的保险：断言失败时也会清理本夹具的会话，且仅在会话被验证为空后才解除。
+  **不确定即失败**：`/proc` 目录项读取失败、`stat` 权限/I/O 失败、stat 记录不可解析，都视为**无法验证**而不是“进程已消失”，清理返回错误、保留 `armed` 和未回收身份、不报告成功；只有 `ENOENT`/`ESRCH` 才按“已退出”处理。`proc_stat_distinguishes_disappearance_from_other_read_failures` 在真实 stat 读取结果的处理入口注入这两个错误，并验证权限错误、I/O 错误及无效内容仍明确失败。超过 5 秒预算时错误列出剩余 PID 与进程组，后续 stop/Drop 仍负责重试。`SessionGuard` 是测试自有、独立于生产清理路径的保险：断言失败时也会清理本夹具的会话，且仅在会话被验证为空后才解除。
   **读/写与停止**：停止请求分两个状态——`stop_requested` 立即让写入返回 `closed`（报告已接受字节、之后不再写入），并让阻塞读停止等待；`cleanup_done` 只在会话验证为空且 leader 已回收后才置位。停止后读走有界非阻塞排空：单次调用最多返回请求页大小、每字节只返回一次，已排队的尾部输出不会因为 stop 而被丢弃；空排空只有在清理已确认或终端真实关闭（读回 0/EIO）时才报 `eof`，清理未完成或失败时报 `cleanup_pending: true` 且 `eof: false`，绝不阻塞等待新输出。真实用例用测试专用的一次性 stop 钩子把“已请求、未清理”的窗口固定住，让仍存活的子进程在该窗口写入尾部，再验证尾部可达且此时不报 EOF。
   **边界**：主动 `setsid`/双重 fork 成为守护进程、或被 service manager 接管的进程已离开该会话，不在保证内，模块不作此承诺。假设本进程是唯一回收该直接子进程的一方（没有外部 reaper，也未把 SIGCHLD 设为 SIG_IGN）；若外部回收导致 `try_wait` 失败，清理保持 armed 由后续 stop/Drop 重试，但不保证成功。未验证：跨进程 IPC 与所有者语义、持久输出/TaskGet、TaskStop 注册、驱动进程死亡、信号与真正的中断投递、Windows ConPTY、macOS 与其他 Unix、真实远端服务。
 - 内部托管 PTY 所有者（第 39 轮，仅内部模块）：`cargo test --locked -p deepseek-code-core --lib tools::pty_owner`。

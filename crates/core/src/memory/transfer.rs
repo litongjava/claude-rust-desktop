@@ -89,7 +89,7 @@ impl MemExClient {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             for item in items {
                 let metadata = serde_json::to_string(&item.metadata)?;
-                let existing: Option<(String, f64, String, String)> = tx.query_row("SELECT content, importance, created_at, metadata FROM memories WHERE id=?1", [&item.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+                let existing: Option<(String, f64, String, String)> = tx.query_row("SELECT content, importance, created_at, metadata FROM deepseek_code_memories WHERE id=?1", [&item.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
                 if let Some((content, importance, created_at, meta)) = existing {
                     ensure!(content == item.content && importance == item.importance && created_at == item.created_at && serde_json::from_str::<Value>(&meta)? == serde_json::from_str::<Value>(&metadata)?, "Memory ID conflict: {}", item.id);
                     report.skipped += 1;
@@ -97,8 +97,8 @@ impl MemExClient {
                 }
                 // A different ID with identical content cannot be represented losslessly
                 // by the existing unique-content store. Report it instead of dropping metadata.
-                ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM memories WHERE content=?1)", [&item.content], |r| r.get::<_,bool>(0))?, "Memory content conflict: {}", item.id);
-                tx.execute("INSERT INTO memories(id,content,importance,created_at,metadata) VALUES (?1,?2,?3,?4,?5)", params![item.id,item.content,item.importance,item.created_at,metadata])?;
+                ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_memories WHERE content=?1)", [&item.content], |r| r.get::<_,bool>(0))?, "Memory content conflict: {}", item.id);
+                tx.execute("INSERT INTO deepseek_code_memories(id,content,importance,created_at,metadata) VALUES (?1,?2,?3,?4,?5)", params![item.id,item.content,item.importance,item.created_at,metadata])?;
                 report.imported += 1;
             }
             if preview { tx.rollback()?; } else { tx.commit()?; }

@@ -334,3 +334,7 @@ pub(super) fn empty_prelude_value(event: &Value) -> bool {
 #[cfg(test)]
 #[path = "stream_retry_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "stream_retry_tls_tests.rs"]
+mod tls_tests;

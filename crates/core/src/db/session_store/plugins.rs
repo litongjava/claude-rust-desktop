@@ -42,7 +42,7 @@ impl Payloads for Stores {
             root,
             "plugins",
             &["installed_plugins"],
-            "SELECT DISTINCT bundle FROM installed_plugins ORDER BY bundle",
+            "SELECT DISTINCT bundle FROM deepseek_code_installed_plugins ORDER BY bundle",
         )
     }
 }
@@ -70,7 +70,7 @@ impl<D: Payloads> PluginCatalog for D {
     fn plugins(&self) -> Result<Vec<(Bundle, bool, String)>> {
         let rows = self.directory_read(|c| {
             let mut q = c.prepare_cached(
-                "SELECT bundle,enabled,source FROM installed_plugins ORDER BY id",
+                "SELECT bundle,enabled,source FROM deepseek_code_installed_plugins ORDER BY id",
             )?;
             let rows = q.query_map([], |r| {
                 Ok((
@@ -89,7 +89,7 @@ impl<D: Payloads> PluginCatalog for D {
         let reference = self
             .directory_read(|c| {
                 Ok(c.query_row(
-                    "SELECT bundle FROM installed_plugins WHERE id=?1 AND enabled=1",
+                    "SELECT bundle FROM deepseek_code_installed_plugins WHERE id=?1 AND enabled=1",
                     [id],
                     |r| r.get::<_, String>(0),
                 )
@@ -101,7 +101,7 @@ impl<D: Payloads> PluginCatalog for D {
     fn save_plugin(&self, b: &Bundle, src: &str, mode: PluginInstall) -> Result<(bool, bool)> {
         let current = self.directory_read(|c| {
             Ok(c.query_row(
-                "SELECT bundle,enabled FROM installed_plugins WHERE id=?1",
+                "SELECT bundle,enabled FROM deepseek_code_installed_plugins WHERE id=?1",
                 [&b.id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
             )
@@ -137,9 +137,9 @@ impl<D: Payloads> PluginCatalog for D {
         let reference = self.encode_plugin(b)?;
         self.directory_write("publish plugin",&b.id,WRITE_DEADLINE,|tx|{
             let updated=if let Some((prior,_))=&current{
-                tx.execute("UPDATE installed_plugins SET bundle=?1,source=?2 WHERE id=?3 AND bundle=?4",params![reference,src,b.id,prior])?
+                tx.execute("UPDATE deepseek_code_installed_plugins SET bundle=?1,source=?2 WHERE id=?3 AND bundle=?4",params![reference,src,b.id,prior])?
             }else{
-                tx.execute("INSERT OR IGNORE INTO installed_plugins(id,bundle,source,enabled) VALUES(?1,?2,?3,?4)",params![b.id,reference,src,enabled])?
+                tx.execute("INSERT OR IGNORE INTO deepseek_code_installed_plugins(id,bundle,source,enabled) VALUES(?1,?2,?3,?4)",params![b.id,reference,src,enabled])?
             };
             ensure!(updated==1,"Plugin catalog changed during installation");
             Ok((false,enabled))
@@ -149,7 +149,7 @@ impl<D: Payloads> PluginCatalog for D {
         self.directory_write("enable plugin", id, WRITE_DEADLINE, |tx| {
             ensure!(
                 tx.execute(
-                    "UPDATE installed_plugins SET enabled=?1 WHERE id=?2",
+                    "UPDATE deepseek_code_installed_plugins SET enabled=?1 WHERE id=?2",
                     params![enabled, id]
                 )? == 1,
                 "Plugin not installed"
@@ -160,7 +160,7 @@ impl<D: Payloads> PluginCatalog for D {
     fn remove_plugin(&self, id: &str) -> Result<()> {
         self.directory_write("remove plugin", id, WRITE_DEADLINE, |tx| {
             ensure!(
-                tx.execute("DELETE FROM installed_plugins WHERE id=?1", [id])? == 1,
+                tx.execute("DELETE FROM deepseek_code_installed_plugins WHERE id=?1", [id])? == 1,
                 "Plugin not installed"
             );
             Ok(())

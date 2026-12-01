@@ -248,7 +248,7 @@ fn persisted_snapshot(data: &Path, session: &str) -> Value {
     let snapshots = db
         .shard_sql(session, |conn| -> anyhow::Result<Value> {
             let message: String = conn.query_row(
-                "SELECT id FROM messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
+                "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
                 [session],
                 |row| row.get(0),
             )?;

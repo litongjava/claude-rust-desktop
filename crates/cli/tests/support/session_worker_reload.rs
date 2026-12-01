@@ -80,7 +80,7 @@ async fn broken_plugin_turns(persisted: bool) {
     } else {
         "plugin-mcp"
     });
-    std::fs::copy(test_cli_executable(), &executable).unwrap();
+    crate::test_executable::copy(test_cli_executable(), &executable).unwrap();
     let host = worker::ensure_worker(&paths.data_dir, &executable, &session, &workspace)
         .await
         .unwrap();
@@ -190,7 +190,7 @@ async fn worker_owns_mcp_state_and_stops_removed_servers_once() {
     } else {
         "mcp-owner"
     });
-    std::fs::copy(test_cli_executable(), &executable).unwrap();
+    crate::test_executable::copy(test_cli_executable(), &executable).unwrap();
     let host = worker::ensure_worker(&paths.data_dir, &executable, &session, &workspace)
         .await
         .unwrap();
@@ -350,7 +350,7 @@ async fn running_session_reloads_extensions_on_the_next_request() {
     } else {
         "reload"
     });
-    std::fs::copy(test_cli_executable(), &exe).unwrap();
+    crate::test_executable::copy(test_cli_executable(), &exe).unwrap();
     let host = worker::ensure_worker(&paths.data_dir, &exe, &session, &workspace)
         .await
         .unwrap();

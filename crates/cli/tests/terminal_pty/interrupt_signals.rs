@@ -212,7 +212,7 @@ fn sleep_tree_script(marker: &Path, parent_marker: Option<&Path>) -> String {
 #[cfg(unix)]
 fn write_executable(path: &Path, contents: &str) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, contents).unwrap();
+    crate::test_executable::write(path, contents).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 

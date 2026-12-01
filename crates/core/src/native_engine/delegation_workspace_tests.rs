@@ -131,7 +131,7 @@ fn private_bindings_reject_cycles_mode_changes_and_runtime_directory_mismatch() 
         .is_err());
     context.db.fixture_directory(|conn| -> Result<()> {
         conversation_repo::set_workspace_mode(conn,&parent,"chat")?;
-        conn.execute("INSERT INTO conversation_private_workspace_bindings(child_id,parent_id,parent_incarnation) SELECT ?1,id,incarnation FROM conversations WHERE id=?2",rusqlite::params![parent,child])?;Ok(())
+        conn.execute("INSERT INTO deepseek_code_conversation_private_workspace_bindings(child_id,parent_id,parent_incarnation) SELECT ?1,id,incarnation FROM deepseek_code_conversations WHERE id=?2",rusqlite::params![parent,child])?;Ok(())
     }).unwrap().unwrap();
     assert!(context.db.engine_workspace(&root, &child, None)
         .is_err());
@@ -157,7 +157,7 @@ fn existing_directory_retains_private_files_after_owner_and_child_deletion() {
     assert!(db.engine_workspace(&root, &child, None).is_err());
     db.open_session(&child).unwrap().delete().unwrap();
     let rows = db.fixture_directory(|conn| conn.query_row(
-        "SELECT COUNT(*) FROM conversation_private_workspace_bindings WHERE child_id=?1",
+        "SELECT COUNT(*) FROM deepseek_code_conversation_private_workspace_bindings WHERE child_id=?1",
         [&child], |r| r.get::<_, i64>(0)
     )).unwrap().unwrap();
     assert_eq!(rows, 0);

@@ -85,57 +85,167 @@ pub async fn handle(
             if argument.is_empty() && crate::terminal::picker::available() {
                 // As in the reference CLI: this project's other sessions in a
                 // searchable picker, newest first; Ctrl+A shows every project,
-                // Space previews and Ctrl+R renames.
-                use crate::terminal::picker::{Entry, Key, Picked, Picker};
+                // Space previews and Ctrl+R renames. When metadata search finds
+                // no match, Enter confirms a deeper conversation-content search;
+                // if that also finds nothing, Enter confirms launching an AI
+                // database search session with table schema instructions.
+                use crate::terminal::picker::{Entry, Key, Picker, SearchFallback, SearchPicked};
                 // Inside a read-only missing-directory session, show every
                 // project first so switching back to a valid session is one step.
                 let mut all = session.is_missing_workspace();
                 let mut this_branch = false;
                 let current_branch = git_branch(&session.workspace);
                 let mut selected = 0;
+                let mut query = String::new();
+                let mut content_results: Option<(String, Vec<(String, Resumable)>)> = None;
+                let mut content_missed_query: Option<String> = None;
                 loop {
-                    let mut found = resumable(session, all)?;
+                    let mut base_found = resumable(session, all)?;
                     if this_branch {
-                        found.retain(|(_, entry)| entry.branch.is_some() && entry.branch == current_branch);
+                        base_found.retain(|(_, entry)| {
+                            entry.branch.is_some() && entry.branch == current_branch
+                        });
                     }
-                    let entries: Vec<_> = found.iter().map(|(_, entry)| Entry { title: entry.title.clone(), detail: entry.detail.clone() }).collect();
-                    let project = format!("{}   {}", if all { "cwd  [all]" } else { "[cwd]  all" }, session.workspace.display());
-                    let rename = if session.is_missing_workspace() { "" } else { "Ctrl+R: rename · " };
-                    let hint = format!("Tab: cwd/all · Ctrl+A: cwd/all · Ctrl+B: {} · Space: preview · {rename}Type to search · Esc: cancel", if this_branch { "all branches" } else { "current branch" });
-                    let picker = Picker { heading: "Resume session", subtitle: Some(&project), entries: &entries, search: true, hint: &hint, selected };
+                    let (found, project) = if let Some((searched, matched)) = &content_results {
+                        (
+                            matched.as_slice(),
+                            format!(
+                                "{}   {}\nContent matches for \"{searched}\" ({}) · Tab/Ctrl+A: reset",
+                                if all { "cwd  [all]" } else { "[cwd]  all" },
+                                session.workspace.display(),
+                                matched.len()
+                            ),
+                        )
+                    } else {
+                        (
+                            base_found.as_slice(),
+                            format!(
+                                "{}   {}",
+                                if all { "cwd  [all]" } else { "[cwd]  all" },
+                                session.workspace.display()
+                            ),
+                        )
+                    };
+                    let entries: Vec<_> = found
+                        .iter()
+                        .map(|(_, entry)| Entry {
+                            title: entry.title.clone(),
+                            detail: entry.detail.clone(),
+                        })
+                        .collect();
+                    let rename = if session.is_missing_workspace() {
+                        ""
+                    } else {
+                        "Ctrl+R: rename · "
+                    };
+                    let hint = format!(
+                        "Tab: cwd/all · Ctrl+A: cwd/all · Ctrl+B: {} · Space: preview · {rename}Type to search · Esc: cancel",
+                        if this_branch { "all branches" } else { "current branch" }
+                    );
+                    let picker = Picker {
+                        heading: "Resume session",
+                        subtitle: Some(&project),
+                        entries: &entries,
+                        search: true,
+                        hint: &hint,
+                        selected,
+                    };
                     let mut keys = vec![Key::Tab, Key::Ctrl('a'), Key::Ctrl('b'), Key::Space];
                     if !session.is_missing_workspace() {
                         keys.push(Key::Ctrl('r'));
                     }
-                    match picker.run_keys(&keys)? {
-                        Picked::Entry(index) => {
-                            session.resume_saved(paths, &found[index].0).await?;
+                    let fallback = if content_results.is_some() {
+                        None
+                    } else {
+                        Some(SearchFallback {
+                            secondary_query: content_missed_query.as_deref(),
+                            secondary_notice: "No matches in titles or conversation contents",
+                            secondary_action_prefix: "Start AI database search session for ",
+                            default_notice: "No title matches",
+                            default_action_prefix: "Search conversation contents for ",
+                            action_suffix: " (Enter to confirm)",
+                        })
+                    };
+                    match picker.run_keys_with_search(&keys, &query, fallback)? {
+                        SearchPicked::Entry(index) => {
+                            let target_id = found[index].0.clone();
+                            session.resume_saved(paths, &target_id).await?;
                             crate::repl::show_resumed(session, true)?;
                             return Ok(true);
                         }
-                        Picked::Key(Key::Ctrl('a') | Key::Tab, _) => {
-                            all = !all;
+                        SearchPicked::EmptyAction(search_query) => {
+                            if content_missed_query.as_deref() == Some(search_query.as_str()) {
+                                let new_id = start_ai_database_search_session(
+                                    paths,
+                                    session,
+                                    all,
+                                    &search_query,
+                                )
+                                .await?;
+                                command_eprintln!(
+                                    "  \u{23bf}  Started AI database search session {new_id} for \"{search_query}\""
+                                );
+                                return Ok(true);
+                            } else {
+                                let matched =
+                                    search_resume_contents(session, &base_found, &search_query)?;
+                                if matched.is_empty() {
+                                    content_missed_query = Some(search_query.clone());
+                                    query = search_query;
+                                    selected = 0;
+                                } else {
+                                    content_missed_query = None;
+                                    content_results = Some((search_query, matched));
+                                    query.clear();
+                                    selected = 0;
+                                }
+                            }
+                        }
+                        SearchPicked::Key(Key::Ctrl('a') | Key::Tab, _) => {
+                            if content_results.take().is_none() {
+                                all = !all;
+                            }
+                            content_missed_query = None;
+                            query.clear();
                             selected = 0;
                         }
-                        Picked::Key(Key::Ctrl('b'), _) => {
+                        SearchPicked::Key(Key::Ctrl('b'), _) => {
                             this_branch = !this_branch;
+                            content_results = None;
+                            content_missed_query = None;
+                            query.clear();
                             selected = 0;
                         }
-                        Picked::Key(Key::Space, Some(index)) => {
+                        SearchPicked::Key(Key::Space, Some(index)) => {
                             selected = index;
-                            crate::terminal::transcript_pager::view(&crate::repl::transcript_of(session, &found[index].0)?)?;
+                            let target_id = found[index].0.clone();
+                            crate::terminal::transcript_pager::view(&crate::repl::transcript_of(
+                                session, &target_id,
+                            )?)?;
                         }
-                        Picked::Key(Key::Ctrl('r'), Some(index))
+                        SearchPicked::Key(Key::Ctrl('r'), Some(index))
                             if !session.is_missing_workspace() =>
                         {
                             selected = index;
-                            if let Some(title) = crate::terminal::picker::text_input("Rename session:", &found[index].1.title)?.filter(|title| !title.is_empty()) {
+                            let target_id = found[index].0.clone();
+                            let current_title = found[index].1.title.clone();
+                            if let Some(title) =
+                                crate::terminal::picker::text_input("Rename session:", &current_title)?
+                                    .filter(|title| !title.is_empty())
+                            {
                                 let title: String = title.chars().take(200).collect();
-                                session.store.db.rename_session(&found[index].0, &title)?;
+                                session.store.db.rename_session(&target_id, &title)?;
+                                content_results = None;
                             }
                         }
-                        Picked::Key(..) => {}
-                        Picked::Cancel => {
+                        SearchPicked::Key(..) => {}
+                        SearchPicked::Cancel => {
+                            if content_results.take().is_some() {
+                                content_missed_query = None;
+                                query.clear();
+                                selected = 0;
+                                continue;
+                            }
                             command_eprintln!("  \u{23bf}  Resume cancelled");
                             return Ok(true);
                         }
@@ -841,6 +951,68 @@ fn resumable(session: &Session, all: bool) -> Result<Vec<(String, Resumable)>> {
     Ok(result)
 }
 
+fn search_resume_contents(
+    session: &Session,
+    found: &[(String, Resumable)],
+    query: &str,
+) -> Result<Vec<(String, Resumable)>> {
+    let ids: Vec<String> = found.iter().map(|(id, _)| id.clone()).collect();
+    let matches = session.store.db.search_session_contents(&ids, query, 50)?;
+    let by_id: std::collections::HashMap<&str, &Resumable> = found
+        .iter()
+        .map(|(id, entry)| (id.as_str(), entry))
+        .collect();
+    let mut results = Vec::with_capacity(matches.len());
+    for matched in matches {
+        if let Some(entry) = by_id.get(matched.session_id.as_str()) {
+            let detail = if matched.snippet.is_empty() {
+                entry.detail.clone()
+            } else {
+                format!(
+                    "match ({}): {} · {}",
+                    matched.source, matched.snippet, entry.detail
+                )
+            };
+            results.push((
+                matched.session_id,
+                Resumable {
+                    title: entry.title.clone(),
+                    detail,
+                    branch: entry.branch.clone(),
+                },
+            ));
+        }
+    }
+    Ok(results)
+}
+
+async fn start_ai_database_search_session(
+    paths: &RuntimePaths,
+    session: &mut Session,
+    all: bool,
+    query: &str,
+) -> Result<String> {
+    let new_id = session.clear().await?;
+    let schema_prompt = deepseek_code_core::db::session_store::session_database_search_prompt(
+        &paths.data_dir,
+        &session.workspace,
+        all,
+        query,
+    );
+    session.set_session_system_prompt(schema_prompt)?;
+    let scope = if all {
+        "all workspaces".to_owned()
+    } else {
+        format!("workspace {}", session.workspace.display())
+    };
+    session.set_pending_initial_prompt(format!(
+        "Search my past DeepSeek Code sessions in {scope} for: \"{query}\". \
+         Use read-only SQLite queries against global.db and the relevant session.db shards, \
+         and list the most likely matching session_id(s) with brief explanations."
+    ));
+    Ok(new_id)
+}
+
 /// The non-TTY JSON list keeps every stored field and adds the same `running`
 /// fact the picker shows.
 fn sessions_with_running(session: &Session) -> Result<Vec<Value>> {
@@ -1080,6 +1252,52 @@ mod resume_tests {
         let now = chrono::Utc::now();
         assert_eq!(ago(&(now - chrono::Duration::seconds(32)).to_rfc3339()), "32 seconds ago");
         assert_eq!(ago(&(now - chrono::Duration::hours(1)).to_rfc3339()), "1 hour ago");
+    }
+
+    #[tokio::test]
+    async fn resume_content_search_and_ai_database_search_session_work() {
+        let (_temp, paths, mut session, other_id, _) = running_fixture().await;
+        // Write a message whose body is not in the title/detail of `other_id`.
+        session
+            .store
+            .append(
+                &other_id,
+                "assistant",
+                "Found the root cause inside CobaltEngine pipeline",
+            )
+            .unwrap();
+        let found = resumable(&session, false).unwrap();
+        assert!(found.iter().any(|(id, _)| id == &other_id));
+
+        let matched = search_resume_contents(&session, &found, "cobaltengine").unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].0, other_id);
+        assert!(matched[0].1.detail.contains("match (assistant):"));
+        assert!(matched[0].1.detail.contains("CobaltEngine"));
+
+        // When nothing matches, starting an AI database search session creates
+        // a new session with DB schema instructions scoped to that session and
+        // queues an initial search prompt.
+        let prev_id = session.id.clone();
+        let new_id = start_ai_database_search_session(&paths, &mut session, false, "unmatched-topic")
+            .await
+            .unwrap();
+        assert_ne!(new_id, prev_id);
+        assert_eq!(session.id, new_id);
+        let schema_prompt = session
+            .session_system_prompt()
+            .unwrap()
+            .expect("AI DB search session has schema system prompt");
+        assert!(schema_prompt.contains("deepseek_code_conversations"));
+        assert!(schema_prompt.contains("deepseek_code_messages"));
+        assert!(schema_prompt.contains("unmatched-topic"));
+        let queued = session
+            .take_pending_initial_prompt()
+            .expect("AI DB search session queues initial prompt");
+        assert!(queued.contains("unmatched-topic"));
+        assert!(session.take_pending_initial_prompt().is_none());
+
+        session.close().await.unwrap();
     }
 }
 

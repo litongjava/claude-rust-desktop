@@ -188,6 +188,9 @@ pub struct PromptEditor {
         std::sync::Arc<std::sync::Mutex<Option<String>>>,
         tokio::sync::mpsc::UnboundedSender<bool>,
     )>,
+    status_bar: Option<
+        std::sync::Arc<std::sync::Mutex<Option<crate::terminal::status_bar::StatusBarData>>>,
+    >,
     /// The todo list that ctrl+t shows above the input.
     todos: Option<Box<dyn Fn() -> Vec<(String, String)> + Send>>,
     /// Vim-style editing (`/vim`).
@@ -223,6 +226,7 @@ impl Default for PromptEditor {
             todos: None,
             effort: None,
             effort_control: None,
+            status_bar: None,
             vim: false,
             keybindings: crate::keybindings::Keybindings::default(),
             commands: crate::command_catalog::COMMANDS
@@ -1731,6 +1735,13 @@ impl PromptEditor {
     ) {
         self.effort_control = Some((label, steps));
     }
+
+    pub fn set_status_bar_shared(
+        &mut self,
+        data: std::sync::Arc<std::sync::Mutex<Option<crate::terminal::status_bar::StatusBarData>>>,
+    ) {
+        self.status_bar = Some(data);
+    }
     pub fn set_todos(&mut self, todos: Box<dyn Fn() -> Vec<(String, String)> + Send>) {
         self.todos = Some(todos);
     }
@@ -2270,23 +2281,60 @@ impl PromptEditor {
                     None => left,
                 }
             };
-            let footer = if search.is_none() && !text.starts_with('!') && !text.starts_with("# ") {
-                // Keep the background hint: the effort label alone can fill the row.
-                status_footer(
-                    crate::terminal::style::status_mode(&self.permission_mode),
-                    self.effort.as_deref().unwrap_or_default(),
-                    background_label(self.shells, self.monitors).as_deref(),
-                    width,
-                )
+            let status_bar_data = self.status_bar.as_ref().and_then(|shared| {
+                shared
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+            });
+            let use_status_bar = search.is_none()
+                && !text.starts_with('!')
+                && !text.starts_with("# ")
+                && copy_feedback.is_none();
+            let footer_lines: Vec<DisplayLine> = if use_status_bar {
+                if let Some(data) = status_bar_data {
+                    let style = if data.use_theme_colors {
+                        match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                            Some((_, color)) => TextStyle::Colored(color),
+                            None => TextStyle::Muted,
+                        }
+                    } else {
+                        TextStyle::Muted
+                    };
+                    data.render_lines(
+                        &self.permission_mode,
+                        background_label(self.shells, self.monitors).as_deref(),
+                        None,
+                        width,
+                    )
+                    .into_iter()
+                    .map(|row| (clipped(&row, width), style))
+                    .collect()
+                } else {
+                    let row = status_footer(
+                        crate::terminal::style::status_mode(&self.permission_mode),
+                        self.effort.as_deref().unwrap_or_default(),
+                        background_label(self.shells, self.monitors).as_deref(),
+                        width,
+                    );
+                    let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                        Some((_, color)) => TextStyle::Colored(color),
+                        None => TextStyle::Muted,
+                    };
+                    vec![(clipped(&row, width), style)]
+                }
             } else {
-                footer
+                let row = copy_feedback.as_deref().unwrap_or(&footer);
+                let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                    Some((_, color)) if search.is_none() => TextStyle::Colored(color),
+                    _ => TextStyle::Muted,
+                };
+                vec![(clipped(row, width), style)]
             };
-            let footer = copy_feedback.as_deref().unwrap_or(&footer);
-            let footer_style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
-                Some((_, color)) if search.is_none() => TextStyle::Colored(color),
-                _ => TextStyle::Muted,
-            };
-            let footer_line: DisplayLine = (clipped(&footer, width), footer_style);
+            let footer_line: DisplayLine = footer_lines
+                .first()
+                .cloned()
+                .unwrap_or_else(|| (String::new(), TextStyle::Muted));
             if shortcuts && items.is_empty() && search.is_none() {
                 lines.extend(
                     crate::terminal::style::shortcut_rows(width)
@@ -2294,7 +2342,7 @@ impl PromptEditor {
                         .map(|row| (clipped(&row, width), TextStyle::Muted)),
                 );
             } else {
-                lines.push(footer_line.clone());
+                lines.extend(footer_lines);
             }
             let input_row = panel_height + menu_height + cursor_row - first + 1;
             history_view.set_pinned(&pinned.text, width);

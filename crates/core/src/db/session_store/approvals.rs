@@ -59,7 +59,7 @@ impl crate::db::DbManager {
     }
     pub fn reject_diff(&self, conversation: Option<&str>, id: &str) -> Result<()> {
         self.with_conn(|c|{
-            ensure!(c.execute("UPDATE code_diffs SET status='rejected',applied_at=NULL WHERE id=?1 AND (?2 IS NULL OR conversation_id=?2)",rusqlite::params![id,conversation])?==1,"Diff not found");
+            ensure!(c.execute("UPDATE deepseek_code_code_diffs SET status='rejected',applied_at=NULL WHERE id=?1 AND (?2 IS NULL OR conversation_id=?2)",rusqlite::params![id,conversation])?==1,"Diff not found");
             Ok(())
         })?
     }
@@ -74,7 +74,7 @@ impl Stores {
                 let s = self.open_listed(&entry)?;
                 if s.read(|r| {
                     Ok(r.0
-                        .prepare_cached("SELECT 1 FROM code_diffs WHERE id=?1")?
+                        .prepare_cached("SELECT 1 FROM deepseek_code_code_diffs WHERE id=?1")?
                         .exists([diff])?)
                 })? {
                     ensure!(owner.is_none(), "Ambiguous diff ID");
@@ -86,7 +86,7 @@ impl Stores {
         shard.write(|w| {
             ensure!(
                 w.0.execute(
-                    "UPDATE code_diffs SET status='rejected',applied_at=NULL WHERE id=?1",
+                    "UPDATE deepseek_code_code_diffs SET status='rejected',applied_at=NULL WHERE id=?1",
                     [diff]
                 )? == 1,
                 "Diff not found"

@@ -151,8 +151,8 @@ struct RouterScope {
 impl RouterScope {
     fn check(&self, conn: &Connection) -> AnyResult<()> {
         let valid: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=?1 AND c.incarnation=?2 AND
-                (?3 IS NULL OR EXISTS(SELECT 1 FROM sa_member_sessions m WHERE m.task_id=?3
+            "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations c WHERE c.id=?1 AND c.incarnation=?2 AND
+                (?3 IS NULL OR EXISTS(SELECT 1 FROM deepseek_code_sa_member_sessions m WHERE m.task_id=?3
                 AND m.role='router' AND m.session_id=c.id AND m.incarnation=c.incarnation)))",
             params![self.session, self.incarnation, self.task],
             |r| r.get(0),
@@ -416,7 +416,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         let fence = self.db.fence_decision(Decision::Pending(router_session))?;
         self.run_tx("super-agent process pending", |tx| {
             let mut statement = tx.prepare(&format!(
-                "SELECT e.event_id FROM sa_events e JOIN {} t ON t.task_id=e.task_id WHERE t.router_session_id=?1 AND e.processed=0 ORDER BY e.task_id, e.sequence", D::ROUTED_TASKS
+                "SELECT e.event_id FROM deepseek_code_sa_events e JOIN {} t ON t.task_id=e.task_id WHERE t.router_session_id=?1 AND e.processed=0 ORDER BY e.task_id, e.sequence", D::ROUTED_TASKS
             ))?;
             let ids = statement
                 .query_map([router_session], |row| row.get::<_, String>(0))?
@@ -521,7 +521,7 @@ impl<D: TaskDatabase> TaskStore<D> {
     ) -> Result<(), StoreError> {
         self.run_tx("super-agent cleanup status", |tx| {
             tx.execute(
-                "UPDATE sa_tasks SET cleanup_status=?2, updated_at=?3 WHERE task_id=?1 AND NOT (cleanup_status='COMPLETED' AND ?2='PENDING')",
+                "UPDATE deepseek_code_sa_tasks SET cleanup_status=?2, updated_at=?3 WHERE task_id=?1 AND NOT (cleanup_status='COMPLETED' AND ?2='PENDING')",
                 params![task_id, status.as_str(), chrono::Utc::now().to_rfc3339()],
             )?;
             Ok(())
@@ -531,7 +531,7 @@ impl<D: TaskDatabase> TaskStore<D> {
     pub fn events(&self, task_id: &str) -> Result<Vec<Event>, StoreError> {
         self.run_read(|tx| {
             let mut statement = tx.prepare(
-                "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM sa_events WHERE task_id=?1 ORDER BY sequence",
+                "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM deepseek_code_sa_events WHERE task_id=?1 ORDER BY sequence",
             )?;
             let events = statement
                 .query_map([task_id], event_from_row)?
@@ -594,7 +594,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             };
             claim_operation(tx, operation_id, "report.add", task_id, &hash)?;
             tx.execute(
-                "INSERT INTO sa_reports(report_id,operation_id,task_id,kind,spec_version,round,body_json,created_at,invalidated) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0)",
+                "INSERT INTO deepseek_code_sa_reports(report_id,operation_id,task_id,kind,spec_version,round,body_json,created_at,invalidated) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0)",
                 params![
                     report.report_id,
                     operation_id,
@@ -667,7 +667,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             };
             claim_operation(tx, operation_id, "approval.request", task_id, &hash)?;
             tx.execute(
-                "INSERT INTO sa_approvals(approval_id,operation_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULL,?12,NULL)",
+                "INSERT INTO deepseek_code_sa_approvals(approval_id,operation_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,NULL,?12,NULL)",
                 params![
                     approval.approval_id,
                     operation_id,
@@ -736,7 +736,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             let answer = json!({"decision": decision.as_str(), "note": note});
             let resolved_at = chrono::Utc::now().to_rfc3339();
             tx.execute(
-                "UPDATE sa_approvals SET status=?2, answer_json=?3, resolved_at=?4 WHERE approval_id=?1",
+                "UPDATE deepseek_code_sa_approvals SET status=?2, answer_json=?3, resolved_at=?4 WHERE approval_id=?1",
                 params![
                     approval_id,
                     decision.as_str(),
@@ -770,7 +770,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             // that an operation once recorded an acquisition.
             let owned_now: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT task_id,owner_operation_id FROM sa_locks WHERE lock_key=?1",
+                    "SELECT task_id,owner_operation_id FROM deepseek_code_sa_locks WHERE lock_key=?1",
                     [&lock_key],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -797,7 +797,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             }
             claim_operation(tx, operation_id, "lock", task_id, &hash)?;
             tx.execute(
-                "INSERT INTO sa_locks(lock_key,task_id,owner_operation_id,acquired_at) VALUES(?1,?2,?3,?4)",
+                "INSERT INTO deepseek_code_sa_locks(lock_key,task_id,owner_operation_id,acquired_at) VALUES(?1,?2,?3,?4)",
                 params![lock_key, task_id, operation_id, chrono::Utc::now().to_rfc3339()],
             )?;
             Ok(LockOutcome::Acquired)
@@ -813,7 +813,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         let lock_key = normalize_lock_key(lock_key)?;
         self.run_tx("super-agent release lock", |tx| {
             let removed = tx.execute(
-                "DELETE FROM sa_locks WHERE lock_key=?1 AND task_id=?2 AND owner_operation_id=?3",
+                "DELETE FROM deepseek_code_sa_locks WHERE lock_key=?1 AND task_id=?2 AND owner_operation_id=?3",
                 params![lock_key, task_id, owner_operation_id],
             )?;
             Ok(removed > 0)
@@ -823,7 +823,7 @@ impl<D: TaskDatabase> TaskStore<D> {
     pub fn locks(&self, task_id: &str) -> Result<Vec<String>, StoreError> {
         self.run_read(|tx| {
             let mut statement =
-                tx.prepare("SELECT lock_key FROM sa_locks WHERE task_id=?1 ORDER BY lock_key")?;
+                tx.prepare("SELECT lock_key FROM deepseek_code_sa_locks WHERE task_id=?1 ORDER BY lock_key")?;
             let locks = statement
                 .query_map([task_id], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -840,7 +840,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         self.run_tx("super-agent save delivery plan", |tx| {
             let existing: Option<String> = tx
                 .query_row(
-                    "SELECT plan_json FROM sa_delivery_plans WHERE operation_id=?1",
+                    "SELECT plan_json FROM deepseek_code_sa_delivery_plans WHERE operation_id=?1",
                     [&plan.operation_id],
                     |row| row.get(0),
                 )
@@ -855,7 +855,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 )));
             }
             tx.execute(
-                "INSERT INTO sa_delivery_plans(operation_id,task_id,spec_version,review_round,created_at,plan_json) VALUES(?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO deepseek_code_sa_delivery_plans(operation_id,task_id,spec_version,review_round,created_at,plan_json) VALUES(?1,?2,?3,?4,?5,?6)",
                 params![
                     plan.operation_id,
                     plan.task_id,
@@ -877,7 +877,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         self.run_read(|tx| {
             let encoded: Option<String> = tx
                 .query_row(
-                    "SELECT plan_json FROM sa_delivery_plans WHERE task_id=?1 AND operation_id=?2",
+                    "SELECT plan_json FROM deepseek_code_sa_delivery_plans WHERE task_id=?1 AND operation_id=?2",
                     params![task_id, operation_id],
                     |row| row.get(0),
                 )
@@ -891,7 +891,7 @@ impl<D: TaskDatabase> TaskStore<D> {
     pub fn delivery_plans(&self, task_id: &str) -> Result<Vec<DeliveryPlan>, StoreError> {
         self.run_read(|tx| {
             let mut statement = tx.prepare(
-                "SELECT plan_json FROM sa_delivery_plans WHERE task_id=?1 ORDER BY created_at,operation_id",
+                "SELECT plan_json FROM deepseek_code_sa_delivery_plans WHERE task_id=?1 ORDER BY created_at,operation_id",
             )?;
             let encoded = statement
                 .query_map([task_id], |row| row.get::<_, String>(0))?
@@ -914,11 +914,11 @@ impl<D: TaskDatabase> TaskStore<D> {
     ) -> Result<u32, StoreError> {
         self.run_tx("super-agent delivery attempt", |tx| {
             tx.execute(
-                "INSERT INTO sa_delivery_attempts(task_id,content_fingerprint,attempt,created_at) VALUES(?1,?2,1,?3) ON CONFLICT(task_id,content_fingerprint) DO NOTHING",
+                "INSERT INTO deepseek_code_sa_delivery_attempts(task_id,content_fingerprint,attempt,created_at) VALUES(?1,?2,1,?3) ON CONFLICT(task_id,content_fingerprint) DO NOTHING",
                 params![task_id, content_fingerprint, chrono::Utc::now().to_rfc3339()],
             )?;
             let attempt: i64 = tx.query_row(
-                "SELECT attempt FROM sa_delivery_attempts WHERE task_id=?1 AND content_fingerprint=?2",
+                "SELECT attempt FROM deepseek_code_sa_delivery_attempts WHERE task_id=?1 AND content_fingerprint=?2",
                 params![task_id, content_fingerprint],
                 |row| row.get(0),
             )?;
@@ -935,11 +935,11 @@ impl<D: TaskDatabase> TaskStore<D> {
     ) -> Result<u32, StoreError> {
         self.run_tx("super-agent advance delivery attempt", |tx| {
             tx.execute(
-                "INSERT INTO sa_delivery_attempts(task_id,content_fingerprint,attempt,created_at) VALUES(?1,?2,2,?3) ON CONFLICT(task_id,content_fingerprint) DO UPDATE SET attempt=attempt+1",
+                "INSERT INTO deepseek_code_sa_delivery_attempts(task_id,content_fingerprint,attempt,created_at) VALUES(?1,?2,2,?3) ON CONFLICT(task_id,content_fingerprint) DO UPDATE SET attempt=attempt+1",
                 params![task_id, content_fingerprint, chrono::Utc::now().to_rfc3339()],
             )?;
             let attempt: i64 = tx.query_row(
-                "SELECT attempt FROM sa_delivery_attempts WHERE task_id=?1 AND content_fingerprint=?2",
+                "SELECT attempt FROM deepseek_code_sa_delivery_attempts WHERE task_id=?1 AND content_fingerprint=?2",
                 params![task_id, content_fingerprint],
                 |row| row.get(0),
             )?;
@@ -992,7 +992,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 return Ok(existing);
             }
             tx.execute(
-                "INSERT INTO sa_delivery_dispatches(task_id,plan_operation_id,spec_version,review_round,coder_session_id,purpose,job_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                "INSERT INTO deepseek_code_sa_delivery_dispatches(task_id,plan_operation_id,spec_version,review_round,coder_session_id,purpose,job_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                 params![
                     dispatch.task_id,
                     dispatch.plan_operation_id,
@@ -1030,7 +1030,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 )));
             }
             tx.execute(
-                "UPDATE sa_delivery_dispatches SET job_id=?3 WHERE task_id=?1 AND plan_operation_id=?2",
+                "UPDATE deepseek_code_sa_delivery_dispatches SET job_id=?3 WHERE task_id=?1 AND plan_operation_id=?2",
                 params![task_id, plan_operation_id, job_id],
             )?;
             Ok(DeliveryDispatch {
@@ -1141,7 +1141,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 return Ok(legacy);
             }
             tx.execute(
-                "INSERT INTO sa_repository_dispatches(task_id,plan_operation_id,repository_id,spec_version,review_round,coder_session_id,purpose,old_oid,new_oid,attempt,job_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                "INSERT INTO deepseek_code_sa_repository_dispatches(task_id,plan_operation_id,repository_id,spec_version,review_round,coder_session_id,purpose,old_oid,new_oid,attempt,job_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     dispatch.task_id,
                     dispatch.plan_operation_id,
@@ -1205,12 +1205,12 @@ impl<D: TaskDatabase> TaskStore<D> {
             }
             if legacy {
                 tx.execute(
-                    "UPDATE sa_delivery_dispatches SET job_id=?3 WHERE task_id=?1 AND plan_operation_id=?2",
+                    "UPDATE deepseek_code_sa_delivery_dispatches SET job_id=?3 WHERE task_id=?1 AND plan_operation_id=?2",
                     params![task_id, plan_operation_id, job_id],
                 )?;
             } else {
                 tx.execute(
-                    "UPDATE sa_repository_dispatches SET job_id=?4 WHERE task_id=?1 AND plan_operation_id=?2 AND repository_id=?3",
+                    "UPDATE deepseek_code_sa_repository_dispatches SET job_id=?4 WHERE task_id=?1 AND plan_operation_id=?2 AND repository_id=?3",
                     params![task_id, plan_operation_id, repository_id, job_id],
                 )?;
             }
@@ -1247,7 +1247,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             let mut dispatches = Vec::new();
             {
                 let mut statement = tx.prepare(
-                    "SELECT plan_operation_id,spec_version,review_round,coder_session_id,purpose,job_id,created_at FROM sa_delivery_dispatches WHERE task_id=?1 ORDER BY created_at,plan_operation_id",
+                    "SELECT plan_operation_id,spec_version,review_round,coder_session_id,purpose,job_id,created_at FROM deepseek_code_sa_delivery_dispatches WHERE task_id=?1 ORDER BY created_at,plan_operation_id",
                 )?;
                 let rows = statement.query_map([task_id], |row| {
                     Ok(DeliveryDispatch {
@@ -1271,7 +1271,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             }
             {
                 let mut statement = tx.prepare(
-                    "SELECT plan_operation_id,repository_id,spec_version,review_round,coder_session_id,purpose,old_oid,new_oid,attempt,job_id,created_at FROM sa_repository_dispatches WHERE task_id=?1 ORDER BY created_at,plan_operation_id,repository_id",
+                    "SELECT plan_operation_id,repository_id,spec_version,review_round,coder_session_id,purpose,old_oid,new_oid,attempt,job_id,created_at FROM deepseek_code_sa_repository_dispatches WHERE task_id=?1 ORDER BY created_at,plan_operation_id,repository_id",
                 )?;
                 let rows = statement.query_map([task_id], |row| {
                     Ok(DeliveryDispatch {
@@ -1398,7 +1398,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 )));
             }
             tx.execute(
-                "INSERT INTO sa_repository_delivery_observations(task_id,plan_operation_id,repository_id,spec_version,review_round,coder_session_id,old_oid,new_oid,target_ref,attempt,observed_at,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                "INSERT INTO deepseek_code_sa_repository_delivery_observations(task_id,plan_operation_id,repository_id,spec_version,review_round,coder_session_id,old_oid,new_oid,target_ref,attempt,observed_at,source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 params![
                     observation.task_id,
                     observation.plan_operation_id,
@@ -1415,7 +1415,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 ],
             )?;
             let updated = tx.execute(
-                "UPDATE sa_task_repos SET integration_status=?3 WHERE task_id=?1 AND repository_id=?2 AND integrated_commit=?4",
+                "UPDATE deepseek_code_sa_task_repos SET integration_status=?3 WHERE task_id=?1 AND repository_id=?2 AND integrated_commit=?4",
                 params![
                     observation.task_id,
                     observation.repository_id,
@@ -1460,7 +1460,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         self.run_read(|tx| {
             Ok(tx
                 .query_row(
-                    "SELECT task_id,owner_operation_id FROM sa_locks WHERE lock_key=?1",
+                    "SELECT task_id,owner_operation_id FROM deepseek_code_sa_locks WHERE lock_key=?1",
                     [&lock_key],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -1503,7 +1503,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             // recorded event instead of appending a second one.
             let recorded: Option<String> = tx
                 .query_row(
-                    "SELECT event_id FROM sa_events WHERE task_id=?1 AND event_type=?2 AND spec_version=?3 AND review_round=?4 ORDER BY sequence LIMIT 1",
+                    "SELECT event_id FROM deepseek_code_sa_events WHERE task_id=?1 AND event_type=?2 AND spec_version=?3 AND review_round=?4 ORDER BY sequence LIMIT 1",
                     params![
                         plan.task_id,
                         EventType::IntegrationCompleted.as_str(),
@@ -1566,7 +1566,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             // subset that could leave other repositories unmarked.
             for target in &persisted.repositories {
                 let updated = tx.execute(
-                    "UPDATE sa_task_repos SET integration_status=?3 WHERE task_id=?1 AND repository_id=?2 AND integrated_commit=?4",
+                    "UPDATE deepseek_code_sa_task_repos SET integration_status=?3 WHERE task_id=?1 AND repository_id=?2 AND integrated_commit=?4",
                     params![
                         persisted.task_id,
                         target.repository_id,
@@ -1777,7 +1777,7 @@ fn gate_evidence_conn(
         // real transcript. An empty conversation row is not execution proof.
         if let Some(fence) = fence {
             if let Some(member) = fence.members.get(id) {
-                let visible:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM conversations c JOIN sa_member_sessions b ON b.session_id=c.id AND b.incarnation=c.incarnation
+                let visible:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations c JOIN deepseek_code_sa_member_sessions b ON b.session_id=c.id AND b.incarnation=c.incarnation
                     WHERE c.id=?1 AND c.incarnation=?2 AND c.archived=0 AND c.workspace_mode='code' AND b.task_id=?3)",
                     [id,&member.incarnation,&record.task_id],|r|r.get(0))?;
                 if member.nonempty && visible {
@@ -1788,7 +1788,7 @@ fn gate_evidence_conn(
         }
         let row: Option<(i64, i64, String)> = conn
             .query_row(
-                "SELECT archived, (SELECT COUNT(*) FROM messages WHERE conversation_id=conversations.id), workspace_mode FROM conversations WHERE id=?1",
+                "SELECT archived, (SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=deepseek_code_conversations.id), workspace_mode FROM deepseek_code_conversations WHERE id=?1",
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -1803,7 +1803,7 @@ fn gate_evidence_conn(
     // round count as execution evidence. Historical rounds stay in the trace
     // without satisfying the current gate.
     let mut statement = conn.prepare(
-        "SELECT DISTINCT event_type FROM sa_events WHERE task_id=?1 AND spec_version=?2 AND review_round=?3",
+        "SELECT DISTINCT event_type FROM deepseek_code_sa_events WHERE task_id=?1 AND spec_version=?2 AND review_round=?3",
     )?;
     let rows = statement
         .query_map(
@@ -1975,7 +1975,7 @@ fn load_delivery_plans_conn(
     review_round: u32,
 ) -> Result<Vec<DeliveryPlan>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT operation_id, plan_json FROM sa_delivery_plans WHERE task_id=?1 AND spec_version=?2 AND review_round=?3 ORDER BY created_at,operation_id",
+        "SELECT operation_id, plan_json FROM deepseek_code_sa_delivery_plans WHERE task_id=?1 AND spec_version=?2 AND review_round=?3 ORDER BY created_at,operation_id",
     )?;
     let encoded = statement
         .query_map(
@@ -1996,7 +1996,7 @@ fn load_delivery_plans_conn(
 
 fn load_events_conn(conn: &Connection, task_id: &str) -> Result<Vec<Event>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM sa_events WHERE task_id=?1 ORDER BY sequence",
+        "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM deepseek_code_sa_events WHERE task_id=?1 ORDER BY sequence",
     )?;
     let events = statement
         .query_map([task_id], event_from_row)?
@@ -2010,7 +2010,7 @@ fn load_events_conn(conn: &Connection, task_id: &str) -> Result<Vec<Event>, Stor
 
 fn upsert_repo_conn(conn: &Connection, repo: &RepoTarget) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO sa_task_repos(task_id,repository_id,repo_root,git_common_dir,target_path,target_branch,task_branch,worktree_path,working_path,base_commit,submitted_commit,reviewed_commit,integrated_commit,integration_status,verification_status,source_state_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(task_id,repository_id) DO UPDATE SET repo_root=excluded.repo_root,git_common_dir=excluded.git_common_dir,target_path=excluded.target_path,target_branch=excluded.target_branch,task_branch=excluded.task_branch,worktree_path=excluded.worktree_path,working_path=excluded.working_path,base_commit=excluded.base_commit,submitted_commit=excluded.submitted_commit,reviewed_commit=excluded.reviewed_commit,integrated_commit=excluded.integrated_commit,integration_status=excluded.integration_status,verification_status=excluded.verification_status,source_state_json=excluded.source_state_json",
+        "INSERT INTO deepseek_code_sa_task_repos(task_id,repository_id,repo_root,git_common_dir,target_path,target_branch,task_branch,worktree_path,working_path,base_commit,submitted_commit,reviewed_commit,integrated_commit,integration_status,verification_status,source_state_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(task_id,repository_id) DO UPDATE SET repo_root=excluded.repo_root,git_common_dir=excluded.git_common_dir,target_path=excluded.target_path,target_branch=excluded.target_branch,task_branch=excluded.task_branch,worktree_path=excluded.worktree_path,working_path=excluded.working_path,base_commit=excluded.base_commit,submitted_commit=excluded.submitted_commit,reviewed_commit=excluded.reviewed_commit,integrated_commit=excluded.integrated_commit,integration_status=excluded.integration_status,verification_status=excluded.verification_status,source_state_json=excluded.source_state_json",
         params![
             repo.task_id,
             repo.repository_id,
@@ -2041,7 +2041,7 @@ fn upsert_non_git_conn(conn: &Connection, target: &NonGitTarget) -> Result<(), S
         .transpose()
         .map_err(|error| StoreError::Invalid(format!("Invalid non-Git submission: {error}")))?;
     conn.execute(
-        "INSERT INTO sa_non_git_targets(task_id,path,snapshot_dir,snapshot_manifest_json,diff_ref,status,lock_key,submission_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(task_id,path) DO UPDATE SET snapshot_dir=excluded.snapshot_dir,snapshot_manifest_json=excluded.snapshot_manifest_json,diff_ref=excluded.diff_ref,status=excluded.status,lock_key=excluded.lock_key,submission_json=excluded.submission_json",
+        "INSERT INTO deepseek_code_sa_non_git_targets(task_id,path,snapshot_dir,snapshot_manifest_json,diff_ref,status,lock_key,submission_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(task_id,path) DO UPDATE SET snapshot_dir=excluded.snapshot_dir,snapshot_manifest_json=excluded.snapshot_manifest_json,diff_ref=excluded.diff_ref,status=excluded.status,lock_key=excluded.lock_key,submission_json=excluded.submission_json",
         params![
             target.task_id,
             target.path.to_string_lossy(),
@@ -2106,7 +2106,7 @@ fn lock_path(key: &str) -> Option<&Path> {
 /// `Path::starts_with` keeps `/target2` outside `/target`.
 fn conflicting_lock(conn: &Connection, key: &str) -> Result<Option<String>, StoreError> {
     let requested = lock_path(key);
-    let mut statement = conn.prepare("SELECT lock_key,task_id,owner_operation_id FROM sa_locks")?;
+    let mut statement = conn.prepare("SELECT lock_key,task_id,owner_operation_id FROM deepseek_code_sa_locks")?;
     let rows = statement
         .query_map([], |row| {
             Ok((
@@ -2151,7 +2151,7 @@ fn append_event_conn(
     let record =
         load_record_conn(tx, task_id)?.ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
     let sequence: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(sequence),0)+1 FROM sa_events WHERE task_id=?1",
+        "SELECT COALESCE(MAX(sequence),0)+1 FROM deepseek_code_sa_events WHERE task_id=?1",
         [task_id],
         |row| row.get(0),
     )?;
@@ -2203,7 +2203,7 @@ fn apply_transition_conn(
         if let Some(fence) = fence {
             for id in &evidence.verified_sessions {
                 let member = &fence.members[id];
-                tx.execute("INSERT INTO sa_completion_evidence(event_id,session_id,incarnation,content_revision) VALUES(?1,?2,?3,?4)",
+                tx.execute("INSERT INTO deepseek_code_sa_completion_evidence(event_id,session_id,incarnation,content_revision) VALUES(?1,?2,?3,?4)",
                     params![event.event_id,id,member.incarnation,member.revision])?;
             }
         }
@@ -2240,11 +2240,11 @@ fn apply_transition_conn(
     if !transition.invalidated.is_empty() {
         let now = chrono::Utc::now().to_rfc3339();
         tx.execute(
-            "UPDATE sa_reports SET invalidated=1 WHERE task_id=?1 AND spec_version < ?2",
+            "UPDATE deepseek_code_sa_reports SET invalidated=1 WHERE task_id=?1 AND spec_version < ?2",
             params![event.task_id, transition.spec_version],
         )?;
         tx.execute(
-            "UPDATE sa_approvals SET status=?2, resolved_at=?3 WHERE task_id=?1 AND status=?4 AND task_spec_version < ?5",
+            "UPDATE deepseek_code_sa_approvals SET status=?2, resolved_at=?3 WHERE task_id=?1 AND status=?4 AND task_spec_version < ?5",
             params![
                 event.task_id,
                 ApprovalStatus::Expired.as_str(),
@@ -2255,7 +2255,7 @@ fn apply_transition_conn(
         )?;
     }
     tx.execute(
-        "UPDATE sa_events SET processed=1 WHERE event_id=?1",
+        "UPDATE deepseek_code_sa_events SET processed=1 WHERE event_id=?1",
         [&event.event_id],
     )?;
     Ok(updated)
@@ -2264,7 +2264,7 @@ fn apply_transition_conn(
 fn event_by_id(conn: &Connection, event_id: &str) -> Result<Option<Event>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM sa_events WHERE event_id=?1",
+            "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM deepseek_code_sa_events WHERE event_id=?1",
             [event_id],
             event_from_row,
         )
@@ -2341,7 +2341,7 @@ fn operation_row(
 ) -> Result<Option<(String, String, String)>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT kind,task_id,payload_hash FROM sa_operations WHERE operation_id=?1",
+            "SELECT kind,task_id,payload_hash FROM deepseek_code_sa_operations WHERE operation_id=?1",
             [operation_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -2367,7 +2367,7 @@ fn claim_operation(
         }),
         None => {
             conn.execute(
-                "INSERT INTO sa_operations(operation_id,kind,task_id,payload_hash,created_at) VALUES(?1,?2,?3,?4,?5)",
+                "INSERT INTO deepseek_code_sa_operations(operation_id,kind,task_id,payload_hash,created_at) VALUES(?1,?2,?3,?4,?5)",
                 params![operation_id, kind, task_id, payload_hash, chrono::Utc::now().to_rfc3339()],
             )?;
             Ok(())
@@ -2378,7 +2378,7 @@ fn claim_operation(
 fn next_task_number(conn: &Connection) -> Result<u32, StoreError> {
     let mut maximum = 0u32;
     for column in ["task_id", "pair_id"] {
-        let mut statement = conn.prepare(&format!("SELECT {column} FROM sa_tasks"))?;
+        let mut statement = conn.prepare(&format!("SELECT {column} FROM deepseek_code_sa_tasks"))?;
         let values = statement
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2421,7 +2421,7 @@ struct RawTask {
 fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecord>, StoreError> {
     let raw = conn
         .query_row(
-            "SELECT task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at FROM sa_tasks WHERE task_id=?1",
+            "SELECT task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at FROM deepseek_code_sa_tasks WHERE task_id=?1",
             [task_id],
             |row| {
                 Ok(RawTask {
@@ -2493,7 +2493,7 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
 
 fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO sa_tasks(task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+        "INSERT INTO deepseek_code_sa_tasks(task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
         params![
             record.task_id,
             record.router_session_id,
@@ -2522,7 +2522,7 @@ fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
 
 fn update_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreError> {
     conn.execute(
-        "UPDATE sa_tasks SET title=?2,spec_json=?3,spec_version=?4,phase=?5,status=?6,review_round=?7,parent_task_id=?8,depends_on_json=?9,coder_session_id=?10,coder_previous_json=?11,coder_agent_status=?12,reviewer_session_id=?13,reviewer_agent_status=?14,cleanup_status=?15,permission_policy_version=?16,updated_at=?17 WHERE task_id=?1",
+        "UPDATE deepseek_code_sa_tasks SET title=?2,spec_json=?3,spec_version=?4,phase=?5,status=?6,review_round=?7,parent_task_id=?8,depends_on_json=?9,coder_session_id=?10,coder_previous_json=?11,coder_agent_status=?12,reviewer_session_id=?13,reviewer_agent_status=?14,cleanup_status=?15,permission_policy_version=?16,updated_at=?17 WHERE task_id=?1",
         params![
             record.task_id,
             record.title,
@@ -2548,7 +2548,7 @@ fn update_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
 
 fn insert_event_conn(conn: &Connection, event: &Event) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO sa_events(event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        "INSERT INTO deepseek_code_sa_events(event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         params![
             event.event_id,
             event.task_id,
@@ -2602,7 +2602,7 @@ fn load_delivery_dispatch_conn(
 ) -> Result<Option<DeliveryDispatch>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT spec_version,review_round,coder_session_id,purpose,job_id,created_at FROM sa_delivery_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
+            "SELECT spec_version,review_round,coder_session_id,purpose,job_id,created_at FROM deepseek_code_sa_delivery_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
             params![task_id, plan_operation_id],
             |row| {
                 Ok(DeliveryDispatch {
@@ -2632,7 +2632,7 @@ fn load_repository_dispatch_conn(
 ) -> Result<Option<DeliveryDispatch>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT spec_version,review_round,coder_session_id,purpose,old_oid,new_oid,attempt,job_id,created_at FROM sa_repository_dispatches WHERE task_id=?1 AND plan_operation_id=?2 AND repository_id=?3",
+            "SELECT spec_version,review_round,coder_session_id,purpose,old_oid,new_oid,attempt,job_id,created_at FROM deepseek_code_sa_repository_dispatches WHERE task_id=?1 AND plan_operation_id=?2 AND repository_id=?3",
             params![task_id, plan_operation_id, repository_id],
             |row| {
                 Ok(DeliveryDispatch {
@@ -2661,7 +2661,7 @@ fn load_delivery_plan_conn(
 ) -> Result<Option<DeliveryPlan>, StoreError> {
     let encoded: Option<String> = conn
         .query_row(
-            "SELECT plan_json FROM sa_delivery_plans WHERE task_id=?1 AND operation_id=?2",
+            "SELECT plan_json FROM deepseek_code_sa_delivery_plans WHERE task_id=?1 AND operation_id=?2",
             params![task_id, operation_id],
             |row| row.get(0),
         )
@@ -2679,7 +2679,7 @@ fn load_repository_observation_conn(
 ) -> Result<Option<RepositoryDeliveryObservation>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT spec_version,review_round,coder_session_id,old_oid,new_oid,target_ref,attempt,observed_at,source FROM sa_repository_delivery_observations WHERE task_id=?1 AND plan_operation_id=?2 AND repository_id=?3",
+            "SELECT spec_version,review_round,coder_session_id,old_oid,new_oid,target_ref,attempt,observed_at,source FROM deepseek_code_sa_repository_delivery_observations WHERE task_id=?1 AND plan_operation_id=?2 AND repository_id=?3",
             params![task_id, plan_operation_id, repository_id],
             |row| {
                 Ok(RepositoryDeliveryObservation {
@@ -2897,7 +2897,7 @@ fn validate_repository_dispatch_conn(
 fn event_by_operation(conn: &Connection, operation_id: &str) -> Result<Option<Event>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM sa_events WHERE operation_id=?1",
+            "SELECT event_id,task_id,pair_id,session_id,run_id,sequence,event_type,causation_id,operation_id,timestamp,payload_json,processed,spec_version,review_round FROM deepseek_code_sa_events WHERE operation_id=?1",
             [operation_id],
             event_from_row,
         )
@@ -2910,7 +2910,7 @@ fn event_by_operation(conn: &Connection, operation_id: &str) -> Result<Option<Ev
 
 fn load_repos_conn(conn: &Connection, task_id: &str) -> Result<Vec<RepoTarget>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT repository_id,repo_root,git_common_dir,target_path,target_branch,task_branch,worktree_path,working_path,base_commit,submitted_commit,reviewed_commit,integrated_commit,integration_status,verification_status,source_state_json FROM sa_task_repos WHERE task_id=?1 ORDER BY repository_id",
+        "SELECT repository_id,repo_root,git_common_dir,target_path,target_branch,task_branch,worktree_path,working_path,base_commit,submitted_commit,reviewed_commit,integrated_commit,integration_status,verification_status,source_state_json FROM deepseek_code_sa_task_repos WHERE task_id=?1 ORDER BY repository_id",
     )?;
     let raw = statement
         .query_map([task_id], |row| {
@@ -2979,7 +2979,7 @@ fn load_repos_conn(conn: &Connection, task_id: &str) -> Result<Vec<RepoTarget>, 
 
 fn load_non_git_conn(conn: &Connection, task_id: &str) -> Result<Vec<NonGitTarget>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT path,snapshot_dir,snapshot_manifest_json,diff_ref,status,lock_key,submission_json FROM sa_non_git_targets WHERE task_id=?1 ORDER BY path",
+        "SELECT path,snapshot_dir,snapshot_manifest_json,diff_ref,status,lock_key,submission_json FROM deepseek_code_sa_non_git_targets WHERE task_id=?1 ORDER BY path",
     )?;
     let raw = statement
         .query_map([task_id], |row| {
@@ -3032,7 +3032,7 @@ fn load_non_git_conn(conn: &Connection, task_id: &str) -> Result<Vec<NonGitTarge
 
 fn load_reports_conn(conn: &Connection, task_id: &str) -> Result<Vec<Report>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT report_id,kind,spec_version,round,body_json,created_at,invalidated FROM sa_reports WHERE task_id=?1 ORDER BY created_at, report_id",
+        "SELECT report_id,kind,spec_version,round,body_json,created_at,invalidated FROM deepseek_code_sa_reports WHERE task_id=?1 ORDER BY created_at, report_id",
     )?;
     let raw = statement
         .query_map([task_id], |row| {
@@ -3072,7 +3072,7 @@ fn report_by_operation(
 ) -> Result<Option<Report>, StoreError> {
     let row: Option<(String, String, String, u32, u32, String, String, bool)> = conn
         .query_row(
-            "SELECT report_id,task_id,kind,spec_version,round,body_json,created_at,invalidated FROM sa_reports WHERE operation_id=?1",
+            "SELECT report_id,task_id,kind,spec_version,round,body_json,created_at,invalidated FROM deepseek_code_sa_reports WHERE operation_id=?1",
             [operation_id],
             |row| {
                 Ok((
@@ -3108,7 +3108,7 @@ fn report_by_operation(
 
 fn load_approvals_conn(conn: &Connection, task_id: &str) -> Result<Vec<Approval>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT approval_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at FROM sa_approvals WHERE task_id=?1 ORDER BY created_at, approval_id",
+        "SELECT approval_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at FROM deepseek_code_sa_approvals WHERE task_id=?1 ORDER BY created_at, approval_id",
     )?;
     let rows = statement
         .query_map([task_id], approval_from_row)?
@@ -3151,7 +3151,7 @@ fn approval_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Approva
 fn approval_by_id(conn: &Connection, approval_id: &str) -> Result<Option<Approval>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT approval_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at FROM sa_approvals WHERE approval_id=?1",
+            "SELECT approval_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at FROM deepseek_code_sa_approvals WHERE approval_id=?1",
             [approval_id],
             approval_from_row,
         )
@@ -3168,7 +3168,7 @@ fn approval_by_operation(
 ) -> Result<Option<Approval>, StoreError> {
     let row = conn
         .query_row(
-            "SELECT approval_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at FROM sa_approvals WHERE operation_id=?1",
+            "SELECT approval_id,task_id,pair_id,source_session_id,parent_session_id,request_type,request_json,task_spec_version,permission_policy_version,status,answer_json,created_at,resolved_at FROM deepseek_code_sa_approvals WHERE operation_id=?1",
             [operation_id],
             approval_from_row,
         )

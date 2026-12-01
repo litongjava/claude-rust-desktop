@@ -18,16 +18,16 @@ use std::{
 pub fn fence_legacy_admissions(conn: &rusqlite::Connection) -> Result<()> {
     crate::services::session_messages::schema(conn)?;
     conn.execute_batch("
-        CREATE TRIGGER IF NOT EXISTS cli_pending_provider_turn BEFORE INSERT ON execution_turns
-        WHEN EXISTS (SELECT 1 FROM cli_binding_generations
+        CREATE TRIGGER IF NOT EXISTS cli_pending_provider_turn BEFORE INSERT ON deepseek_code_execution_turns
+        WHEN EXISTS (SELECT 1 FROM deepseek_code_cli_binding_generations
                      WHERE session_id=NEW.conversation_id AND pending IS NOT NULL)
         BEGIN SELECT RAISE(ABORT, 'Provider switch pending; legacy worker is retiring'); END;
-        CREATE TRIGGER IF NOT EXISTS cli_pending_provider_inbox BEFORE UPDATE OF state ON session_inbox
+        CREATE TRIGGER IF NOT EXISTS cli_pending_provider_inbox BEFORE UPDATE OF state ON deepseek_code_session_inbox
         WHEN NEW.state='context_committed' AND EXISTS (
-            SELECT 1 FROM cli_binding_generations g
-            JOIN session_inbox_consumers c ON c.pid=g.legacy_pid AND c.session_id=NEW.recipient
+            SELECT 1 FROM deepseek_code_cli_binding_generations g
+            JOIN deepseek_code_session_inbox_consumers c ON c.pid=g.legacy_pid AND c.session_id=NEW.recipient
             WHERE g.pending IS NOT NULL AND (g.session_id=NEW.recipient OR EXISTS (
-                SELECT 1 FROM peripheral_settings WHERE key='delegation.'||NEW.recipient
+                SELECT 1 FROM deepseek_code_peripheral_settings WHERE key='delegation.'||NEW.recipient
                 AND json_extract(value,'$.parent_session_id')=g.session_id)))
         BEGIN SELECT RAISE(ABORT, 'Provider switch pending; inbox retained'); END;
     ")?;
@@ -146,8 +146,8 @@ impl BindingAuthority {
             Self::Shared(db, id) => {
                 let db = db.upgrade().context("Session binding closed")?;
                 Ok(db.with_conn(|c| c.query_row(
-                    "SELECT COALESCE((SELECT generation FROM cli_binding_generations WHERE session_id=?1),0),
-                     EXISTS(SELECT 1 FROM cli_binding_generations WHERE session_id=?1 AND pending IS NOT NULL)",
+                    "SELECT COALESCE((SELECT generation FROM deepseek_code_cli_binding_generations WHERE session_id=?1),0),
+                     EXISTS(SELECT 1 FROM deepseek_code_cli_binding_generations WHERE session_id=?1 AND pending IS NOT NULL)",
                     [id], |r| Ok((r.get(0)?,r.get(1)?))
                 ))??)
             }
@@ -429,29 +429,29 @@ mod tests {
     fn pending_legacy_generation_rejects_new_turn_and_child_delivery_until_retirement() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(r#"
-            CREATE TABLE execution_turns(conversation_id TEXT);
-            CREATE TABLE cli_binding_generations(session_id TEXT,pending TEXT,legacy_pid INTEGER);
-            CREATE TABLE peripheral_settings(key TEXT,value TEXT);
-            INSERT INTO execution_turns VALUES('parent');
-            INSERT INTO cli_binding_generations VALUES('parent','old-incarnation',123);
-            INSERT INTO peripheral_settings VALUES('delegation.child','{"parent_session_id":"parent"}');
+            CREATE TABLE deepseek_code_execution_turns(conversation_id TEXT);
+            CREATE TABLE deepseek_code_cli_binding_generations(session_id TEXT,pending TEXT,legacy_pid INTEGER);
+            CREATE TABLE deepseek_code_peripheral_settings(key TEXT,value TEXT);
+            INSERT INTO deepseek_code_execution_turns VALUES('parent');
+            INSERT INTO deepseek_code_cli_binding_generations VALUES('parent','old-incarnation',123);
+            INSERT INTO deepseek_code_peripheral_settings VALUES('delegation.child','{"parent_session_id":"parent"}');
         "#).unwrap();
         fence_legacy_admissions(&conn).unwrap();
         conn.execute_batch(
             "
-            INSERT INTO session_inbox_consumers VALUES('child','receiver',123);
-            INSERT INTO session_inbox(id,sender,recipient,project_source,content,created_at)
+            INSERT INTO deepseek_code_session_inbox_consumers VALUES('child','receiver',123);
+            INSERT INTO deepseek_code_session_inbox(id,sender,recipient,project_source,content,created_at)
             VALUES('message','sender','child','project','queued','now');
         ",
         )
         .unwrap();
-        let new_turn = "INSERT INTO execution_turns VALUES('parent')";
-        let new_delivery = "UPDATE session_inbox SET state='context_committed' WHERE id='message'";
+        let new_turn = "INSERT INTO deepseek_code_execution_turns VALUES('parent')";
+        let new_delivery = "UPDATE deepseek_code_session_inbox SET state='context_committed' WHERE id='message'";
         assert!(conn.execute(new_turn, []).is_err());
         assert!(conn.execute(new_delivery, []).is_err());
-        conn.execute("INSERT INTO execution_turns VALUES('unrelated')", [])
+        conn.execute("INSERT INTO deepseek_code_execution_turns VALUES('unrelated')", [])
             .unwrap();
-        conn.execute("UPDATE cli_binding_generations SET pending=NULL", [])
+        conn.execute("UPDATE deepseek_code_cli_binding_generations SET pending=NULL", [])
             .unwrap();
         conn.execute(new_turn, []).unwrap();
         conn.execute(new_delivery, []).unwrap();

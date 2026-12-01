@@ -78,7 +78,7 @@ pub fn display_title(root: &Path, session: &str, input: &Value) -> Option<String
         .ok()?;
         db.busy_timeout(std::time::Duration::from_millis(25)).ok()?;
         let body: String = db
-            .query_row("SELECT body FROM tasks WHERE id=?1", [id], |row| row.get(0))
+            .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [id], |row| row.get(0))
             .ok()?;
         let task: Value = serde_json::from_str(&body).ok()?;
         task["subject"].as_str()?.to_owned()
@@ -582,10 +582,14 @@ pub(crate) fn update_if_unchanged(
     std::fs::create_dir_all(path.parent().context("Task storage parent missing")?)?;
     let mut db = rusqlite::Connection::open(&path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, body TEXT NOT NULL);")?;
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &db,
+        crate::db::peripheral_schemas::TASKS_LEGACY_TABLES,
+        crate::db::peripheral_schemas::TASKS_SCHEMA_SQL,
+    )?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let body: Option<String> = tx
-        .query_row("SELECT body FROM tasks WHERE id=?1", [id], |row| row.get(0))
+        .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [id], |row| row.get(0))
         .optional()?;
     let mut current: Value =
         serde_json::from_str(&body.with_context(|| format!("Task not found: {id}"))?)?;
@@ -603,7 +607,7 @@ pub(crate) fn update_if_unchanged(
     current["output"] = json!(output);
     current["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
     tx.execute(
-        "UPDATE tasks SET body=?2 WHERE id=?1",
+        "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
         params![id, current.to_string()],
     )?;
     tx.commit()?;
@@ -685,7 +689,11 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
     };
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     if !readonly {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS todo(singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL);")?;
+        crate::db::peripheral_schemas::init_peripheral_schema(
+            &db,
+            crate::db::peripheral_schemas::TASKS_LEGACY_TABLES,
+            crate::db::peripheral_schemas::TASKS_SCHEMA_SQL,
+        )?;
     }
     let tx = db.transaction_with_behavior(if readonly {
         rusqlite::TransactionBehavior::Deferred
@@ -694,7 +702,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
     })?;
     let get = |id: &str| -> Result<Value> {
         let body: Option<String> = tx
-            .query_row("SELECT body FROM tasks WHERE id=?1", [id], |row| row.get(0))
+            .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [id], |row| row.get(0))
             .optional()?;
         Ok(serde_json::from_str(
             &body.with_context(|| format!("Task not found: {id}"))?,
@@ -722,7 +730,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                 }
             }
             tx.execute(
-                "INSERT INTO tasks(id,body) VALUES(?1,?2)",
+                "INSERT INTO deepseek_code_tasks(id,body) VALUES(?1,?2)",
                 params![id, task.to_string()],
             )?;
             task
@@ -757,7 +765,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
             task
         }
         "TaskList" => {
-            let mut statement = tx.prepare("SELECT body FROM tasks ORDER BY rowid")?;
+            let mut statement = tx.prepare("SELECT body FROM deepseek_code_tasks ORDER BY rowid")?;
             let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
             let mut tasks = vec![];
             for row in rows {
@@ -797,7 +805,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                 validate_monitor_update(&task, &input, shell_owner)?;
             }
             if input["status"] == "deleted" {
-                let mut statement = tx.prepare("SELECT id,body FROM tasks WHERE id!=?1")?;
+                let mut statement = tx.prepare("SELECT id,body FROM deepseek_code_tasks WHERE id!=?1")?;
                 let rows = statement
                     .query_map([id], |row| {
                         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -813,11 +821,11 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                             .retain(|value| value != id);
                     }
                     tx.execute(
-                        "UPDATE tasks SET body=?2 WHERE id=?1",
+                        "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                         params![other_id, other.to_string()],
                     )?;
                 }
-                tx.execute("DELETE FROM tasks WHERE id=?1", [id])?;
+                tx.execute("DELETE FROM deepseek_code_tasks WHERE id=?1", [id])?;
                 json!({"id":id,"deleted":true})
             } else {
                 for key in [
@@ -930,7 +938,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                         if edges.iter().any(|edge| edge.as_str() == Some(id)) {
                             edges.retain(|edge| edge.as_str() != Some(id));
                             tx.execute(
-                                "UPDATE tasks SET body=?2 WHERE id=?1",
+                                "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                                 params![removed, other.to_string()],
                             )?;
                         }
@@ -946,7 +954,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                         if !edges.iter().any(|edge| edge.as_str() == Some(id)) {
                             edges.push(json!(id));
                             tx.execute(
-                                "UPDATE tasks SET body=?2 WHERE id=?1",
+                                "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                                 params![added, other.to_string()],
                             )?;
                         }
@@ -999,7 +1007,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                                 edges.push(json!(id));
                             }
                             tx.execute(
-                                "UPDATE tasks SET body=?2 WHERE id=?1",
+                                "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                                 params![other_id, other.to_string()],
                             )?;
                         }
@@ -1007,7 +1015,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                 }
                 task["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
                 tx.execute(
-                    "UPDATE tasks SET body=?2 WHERE id=?1",
+                    "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                     params![id, task.to_string()],
                 )?;
                 task
@@ -1027,12 +1035,12 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                     bail!("Invalid todo content or status");
                 }
             }
-            tx.execute("INSERT INTO todo(singleton,body) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET body=excluded.body",[json!(todos).to_string()])?;
+            tx.execute("INSERT INTO deepseek_code_todo(singleton,body) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET body=excluded.body",[json!(todos).to_string()])?;
             json!({"todos":todos})
         }
         "TodoRead" => {
             let body: Option<String> = tx
-                .query_row("SELECT body FROM todo WHERE singleton=1", [], |row| {
+                .query_row("SELECT body FROM deepseek_code_todo WHERE singleton=1", [], |row| {
                     row.get(0)
                 })
                 .optional()?;
@@ -1228,7 +1236,7 @@ mod tests {
         // ensures a broken incoming transition cannot hide a broken outgoing one.
         let seed = |task: &Value| {
             db.execute(
-                "INSERT OR REPLACE INTO tasks(id,body) VALUES(?1,?2)",
+                "INSERT OR REPLACE INTO deepseek_code_tasks(id,body) VALUES(?1,?2)",
                 params![id, task.to_string()],
             )
             .unwrap();
@@ -1247,7 +1255,7 @@ mod tests {
             let mut before = monitor.clone();
             before["status"] = json!(current);
             if current == "absent" {
-                db.execute("DELETE FROM tasks WHERE id=?1", [id]).unwrap();
+                db.execute("DELETE FROM deepseek_code_tasks WHERE id=?1", [id]).unwrap();
             } else {
                 seed(&before);
             }
@@ -1716,10 +1724,11 @@ mod tests {
         let child = uuid::Uuid::new_v4().to_string();
         let owner = stores.create(&parent, Default::default())?;
         let target = stores.create(&child, Default::default())?;
-        target.write(|w| w.append("assistant", "recorded history"))?;
+        let turn = insert_turn_message(root.path(), &child, "recorded", "recorded history", 1);
         let job = uuid::Uuid::new_v4().to_string();
         let dir = crate::services::background_sessions::directory(root.path(), &job)?;
         std::fs::create_dir_all(&dir)?;
+        bind_job_turn(root.path(), &job, &turn);
         std::fs::write(
             dir.join("state.json"),
             json!({
@@ -1783,6 +1792,8 @@ mod tests {
         // open beyond the wait deadline plus a short bounded read. The job's
         // own status is still reported; only the supplementary report remains
         // unavailable.
+        // The job ran a turn, so its report is read from the locked database.
+        std::fs::write(dir.join("report-turns.json"), "[\"job-turn\"]").unwrap();
         let child=job["session_id"].as_str().unwrap();
         let stores=crate::db::session_store::Stores::open(root.path()).unwrap();
         stores.create(child,Default::default()).unwrap();
@@ -1843,7 +1854,7 @@ mod tests {
         assert_eq!(journal, "wal");
         writer
             .execute_batch(
-                "BEGIN EXCLUSIVE; UPDATE messages SET content='uncommitted' WHERE role='assistant'",
+                "BEGIN EXCLUSIVE; UPDATE deepseek_code_messages SET content='uncommitted' WHERE role='assistant'",
             )
             .unwrap();
         let result = execute_for_session_async(
@@ -1857,6 +1868,54 @@ mod tests {
         assert_eq!(result["retrieval_status"], "success");
         assert_eq!(result["stdout"], "committed report");
         writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[tokio::test]
+    async fn background_job_report_comes_only_from_the_job_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        // Job A answered in its own turn; a later turn of the same reusable
+        // session (job B, or the user) wrote a newer answer afterwards.
+        let first = job_fixture(root.path(), &session, "completed", Some("report of job A"));
+        insert_turn_message(root.path(), &session, "later-turn", "answer of a later turn", 5);
+        let read = |id: String| {
+            let root = root.path().to_path_buf();
+            let session = session.clone();
+            // block:true returns at once for a finished job and gives the
+            // report read the normal wait budget instead of 100 ms.
+            async move {
+                execute_for_session_async(
+                    "TaskGet",
+                    json!({"task_id":id,"block":true,"timeout":5_000}),
+                    &root,
+                    &session,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let value = read(first.clone()).await;
+        assert_eq!(value["retrieval_status"], "success", "{value}");
+        assert_eq!(value["stdout"], "report of job A");
+        let paged = execute_for_session_async(
+            "TaskGet",
+            json!({"task_id":first,"max_output_bytes":64,"block":true,"timeout":5_000}),
+            root.path(),
+            &session,
+        )
+        .await
+        .unwrap();
+        assert_eq!(paged["retrieval_status"], "success", "{paged}");
+        assert_eq!(paged["stdout"], "report of job A");
+
+        // A failed job that never ran a turn has no report of its own; it must
+        // not borrow the session's latest answer.
+        let failed = job_fixture(root.path(), &session, "failed", None);
+        let value = read(failed).await;
+        assert_eq!(value["retrieval_status"], "success", "{value}");
+        let stdout = value["stdout"].as_str().unwrap();
+        assert!(!stdout.contains("answer of a later turn"), "{value}");
+        assert!(!stdout.contains("report of job A"), "{value}");
     }
 
     #[tokio::test]
@@ -2124,12 +2183,39 @@ mod tests {
         job_fixture_with(root, session, status, report, &records, Some("warn\n"))
     }
 
-    fn insert_assistant(root: &Path, session: &str, id: &str, text: &str, order: i64) {
+    /// An assistant message written by a turn that ran inside `job`.
+    fn insert_assistant(root: &Path, session: &str, job: &str, id: &str, text: &str, order: i64) {
+        let turn = insert_turn_message(root, session, id, text, order);
+        bind_job_turn(root, job, &turn);
+    }
+
+    /// An assistant message in its own execution turn; returns the turn ID.
+    fn insert_turn_message(root: &Path, session: &str, id: &str, text: &str, order: i64) -> String {
         let paths = crate::runtime::RuntimePaths::new(root.to_path_buf()).unwrap();
         let store = crate::runtime::SessionStore::new(paths.open_database().unwrap());
-        store.db.fixture_history_write(session, |conn| crate::db::message_repo::insert_message(
-            conn,id,session,"assistant",text,None,"2026-01-01T00:00:00Z",false,order
-        )).unwrap();
+        let turn = format!("turn-{id}");
+        store.db.fixture_history_write(session, |conn| -> anyhow::Result<()> {
+            crate::db::message_repo::insert_message(
+                conn,id,session,"assistant",text,None,"2026-01-01T00:00:00Z",false,order
+            )?;
+            conn.execute(
+                "INSERT INTO deepseek_code_execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,'2026-01-01T00:00:00Z','running')",
+                rusqlite::params![turn, session],
+            )?;
+            crate::db::turn_repo::link_message(conn, &turn, id)
+        }).unwrap();
+        turn
+    }
+
+    fn bind_job_turn(root: &Path, job: &str, turn: &str) {
+        let path = crate::services::background_sessions::directory(root, job)
+            .unwrap()
+            .join("report-turns.json");
+        let mut turns: Vec<String> = std::fs::read(&path)
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .unwrap_or_default();
+        turns.push(turn.to_owned());
+        std::fs::write(path, serde_json::to_vec(&turns).unwrap()).unwrap();
     }
 
     fn set_job_status(root: &Path, id: &str, status: &str) {
@@ -2191,7 +2277,7 @@ mod tests {
         }
         crate::services::background_sessions::JobOwners::publish(root, &job).unwrap();
         if let Some(report) = report {
-            insert_assistant(root, session, "report-1", report, 1);
+            insert_assistant(root, session, &id, "report-1", report, 1);
         }
         id
     }
@@ -2384,7 +2470,7 @@ mod tests {
 
         // A later final report plus terminal status activates replacement. A
         // cursor that spans running -> completed is refused explicitly.
-        insert_assistant(root.path(), &session, "report-2", "FINAL-CHILD-REPORT", 2);
+        insert_assistant(root.path(), &session, &id, "report-2", "FINAL-CHILD-REPORT", 2);
         set_job_status(root.path(), &id, "completed");
         let error = execute_for_session_async(
             "TaskGet",
@@ -2411,7 +2497,6 @@ mod tests {
         assert_eq!(completed["next_cursor"], Value::Null, "{completed}");
     }
 
-    #[cfg(not(windows))]
     #[tokio::test]
     async fn job_cursor_with_partial_record_rejects_rotation_and_allows_append() {
         let root = tempfile::tempdir().unwrap();

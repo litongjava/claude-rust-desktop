@@ -52,7 +52,7 @@ fn stop_at(stores: &Stores, expected: Phase) -> Stores {
 fn pending(root: &Path) -> i64 {
     query(
         &global(root),
-        "SELECT count(*) FROM lifecycle WHERE quarantine_reason IS NULL",
+        "SELECT count(*) FROM deepseek_code_lifecycle WHERE quarantine_reason IS NULL",
     )
 }
 fn count(root: &Path, path: &str) -> usize {
@@ -79,7 +79,7 @@ fn concurrent_first_open_shares_one_directory_and_pool() {
         assert!(std::ptr::eq(s.global(), stores[0].global()));
     }
     assert_eq!(
-        query::<i64>(&global(tmp.path()), "SELECT count(*) FROM store_identity"),
+        query::<i64>(&global(tmp.path()), "SELECT count(*) FROM deepseek_code_store_identity"),
         1
     );
 }
@@ -197,7 +197,7 @@ fn exact_logical_ids_have_distinct_safe_storage_keys() {
             .join("session.db");
         assert!(tmp.path().join("state/locks/session").join(key).is_file());
         let c = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        assert_eq!(query::<String>(&c, "SELECT id FROM manifest"), id);
+        assert_eq!(query::<String>(&c, "SELECT id FROM deepseek_code_manifest"), id);
         assert_eq!(
             s.open_session(id).unwrap().incarnation(),
             session.incarnation()
@@ -219,9 +219,9 @@ fn archive_and_stale_handles_are_fenced_by_incarnation() {
     old.set_archived(true).unwrap();
     assert!(s.global().conversation(ID).unwrap().unwrap().archived);
     let g = global(tmp.path());
-    assert_eq!(query::<i64>(&g, "SELECT archived FROM conversations"), 1);
+    assert_eq!(query::<i64>(&g, "SELECT archived FROM deepseek_code_conversations"), 1);
     assert_eq!(
-        query::<i64>(&g, "SELECT metadata_revision FROM conversations"),
+        query::<i64>(&g, "SELECT metadata_revision FROM deepseek_code_conversations"),
         1
     );
     assert_eq!(
@@ -232,7 +232,7 @@ fn archive_and_stale_handles_are_fenced_by_incarnation() {
         Some(first_message())
     );
     old.set_archived(false).unwrap();
-    assert_eq!(query::<i64>(&g, "SELECT archived FROM conversations"), 0);
+    assert_eq!(query::<i64>(&g, "SELECT archived FROM deepseek_code_conversations"), 0);
     assert_eq!(old.write(|tx| tx.synchronous_for_test()).unwrap(), 1);
     old.delete().unwrap();
     assert!(s.open_session(ID).is_err());
@@ -244,7 +244,7 @@ fn archive_and_stale_handles_are_fenced_by_incarnation() {
     assert!(old.delete().is_err());
     assert_eq!(new.read(|r| r.initial_message()).unwrap(), None);
     assert_eq!(
-        query::<i64>(&g, "SELECT message_count FROM conversations"),
+        query::<i64>(&g, "SELECT message_count FROM deepseek_code_conversations"),
         0
     );
 }
@@ -275,9 +275,9 @@ fn invalid_session_files_fail_closed_without_recreation() {
                     "kind" => "PRAGMA application_id=0x44434c47",
                     "newer" => "PRAGMA user_version=99",
                     "wal" => "PRAGMA journal_mode=delete",
-                    "store" => "UPDATE manifest SET store_uuid='other'",
-                    "id" => "UPDATE manifest SET id='other'",
-                    _ => "UPDATE manifest SET incarnation='other'",
+                    "store" => "UPDATE deepseek_code_manifest SET store_uuid='other'",
+                    "id" => "UPDATE deepseek_code_manifest SET id='other'",
+                    _ => "UPDATE deepseek_code_manifest SET incarnation='other'",
                 })
                 .unwrap();
             }
@@ -331,7 +331,7 @@ fn memory_preferences_commit_with_the_intent_and_the_seal_controls_visibility() 
         let preferences = || {
             query::<i64>(
                 &db,
-                "SELECT count(*) FROM global_settings WHERE domain='machine' AND name IN
+                "SELECT count(*) FROM deepseek_code_global_settings WHERE domain='machine' AND name IN
              ('memory.files.config', 'memory.files.active')",
             )
         };
@@ -349,7 +349,7 @@ fn memory_preferences_commit_with_the_intent_and_the_seal_controls_visibility() 
                 2
             }
         );
-        assert_eq!(query::<i64>(&db, "SELECT count(*) FROM conversations"), 0);
+        assert_eq!(query::<i64>(&db, "SELECT count(*) FROM deepseek_code_conversations"), 0);
         drop(stores);
         let reopened = Stores::open(tmp.path())?;
         assert_eq!(pending(tmp.path()), 0);
@@ -389,7 +389,7 @@ fn recover_every_create_boundary() {
             "{phase:?}"
         );
         assert_eq!(
-            query::<i64>(&global(tmp.path()), "SELECT count(*) FROM conversations"),
+            query::<i64>(&global(tmp.path()), "SELECT count(*) FROM deepseek_code_conversations"),
             i64::from(phase == Published)
         );
         drop(s);
@@ -409,13 +409,13 @@ fn recover_every_create_boundary() {
                 Some(first_message())
             );
             assert_eq!(
-                query::<String>(&global(tmp.path()), "SELECT incarnation FROM conversations"),
+                query::<String>(&global(tmp.path()), "SELECT incarnation FROM deepseek_code_conversations"),
                 h.incarnation()
             );
             assert_eq!(
                 query::<i64>(
                     &global(tmp.path()),
-                    "SELECT message_count FROM conversations"
+                    "SELECT message_count FROM deepseek_code_conversations"
                 ),
                 1
             );
@@ -480,7 +480,7 @@ fn publication_rechecks_project_trust_and_quarantines_conflict() {
     )
     .unwrap();
     let g = global(tmp.path());
-    let project: String = query(&g, "SELECT project_id FROM conversations WHERE id='a'");
+    let project: String = query(&g, "SELECT project_id FROM deepseek_code_conversations WHERE id='a'");
     assert!(stop_at(&s, Phase::Installed)
         .create(
             ID,
@@ -490,7 +490,7 @@ fn publication_rechecks_project_trust_and_quarantines_conflict() {
             }
         )
         .is_err());
-    g.execute("UPDATE project_folders SET trusted=0", [])
+    g.execute("UPDATE deepseek_code_project_folders SET trusted=0", [])
         .unwrap();
     drop(s);
     let reopened = Stores::open(tmp.path()).unwrap();
@@ -501,7 +501,7 @@ fn publication_rechecks_project_trust_and_quarantines_conflict() {
     assert_eq!(
         query::<i64>(
             &g,
-            "SELECT count(*) FROM lifecycle WHERE quarantine_reason IS NOT NULL"
+            "SELECT count(*) FROM deepseek_code_lifecycle WHERE quarantine_reason IS NOT NULL"
         ),
         1
     );
@@ -514,7 +514,7 @@ fn orphaned_session_never_becomes_visible() {
     let s = Stores::open(tmp.path()).unwrap();
     s.create(ID, first()).unwrap();
     global(tmp.path())
-        .execute("DELETE FROM conversations", [])
+        .execute("DELETE FROM deepseek_code_conversations", [])
         .unwrap();
     drop(s);
     let reopened = Stores::open(tmp.path()).unwrap();
@@ -543,9 +543,9 @@ fn damaged_or_foreign_seals_are_quarantined_while_other_sessions_open() {
             Connection::open(&stage)
                 .unwrap()
                 .execute_batch(match damage {
-                    "operation" => "UPDATE manifest SET sealed_operation='foreign'",
+                    "operation" => "UPDATE deepseek_code_manifest SET sealed_operation='foreign'",
                     "newer" => "PRAGMA user_version=99",
-                    _ => "UPDATE manifest SET incarnation='foreign'",
+                    _ => "UPDATE deepseek_code_manifest SET incarnation='foreign'",
                 })
                 .unwrap();
         }
@@ -558,7 +558,7 @@ fn damaged_or_foreign_seals_are_quarantined_while_other_sessions_open() {
         assert_eq!(
             query::<i64>(
                 &global(tmp.path()),
-                "SELECT count(*) FROM lifecycle WHERE quarantine_reason IS NOT NULL"
+                "SELECT count(*) FROM deepseek_code_lifecycle WHERE quarantine_reason IS NOT NULL"
             ),
             1
         );
@@ -576,7 +576,7 @@ fn journal_paths_and_cross_root_identity_are_checked_before_use() {
     // Match logical ID and incarnation so that only the store UUID distinguishes the files.
     let c = Connection::open(shard(a.path())).unwrap();
     c.execute(
-        "UPDATE manifest SET incarnation=?1",
+        "UPDATE deepseek_code_manifest SET incarnation=?1",
         [b_handle.incarnation()],
     )
     .unwrap();
@@ -590,7 +590,7 @@ fn journal_paths_and_cross_root_identity_are_checked_before_use() {
         .create("pending", first())
         .is_err());
     global(a.path())
-        .execute("UPDATE lifecycle SET operation='../outside'", [])
+        .execute("UPDATE deepseek_code_lifecycle SET operation='../outside'", [])
         .unwrap();
     fs::write(a.path().join("outside"), "sentinel").unwrap();
     drop((a_handle, sa));
@@ -890,7 +890,7 @@ fn killing_writer_releases_lock_and_replays_only_sealed_work() {
         ));
         assert_eq!(pending(tmp.path()), 1);
         assert_eq!(
-            query::<i64>(&global(tmp.path()), "SELECT count(*) FROM conversations"),
+            query::<i64>(&global(tmp.path()), "SELECT count(*) FROM deepseek_code_conversations"),
             0
         );
         if mode == "sealed-wal" {
@@ -937,7 +937,7 @@ fn active_child_snapshot_holds_off_delete_until_connection_closes() {
     let start = Instant::now();
     assert!(result.recv_timeout(Duration::from_millis(200)).is_err());
     assert_eq!(
-        query::<i64>(&global(tmp.path()), "SELECT count(*) FROM conversations"),
+        query::<i64>(&global(tmp.path()), "SELECT count(*) FROM deepseek_code_conversations"),
         1
     );
     fs::write(tmp.path().join("release"), []).unwrap();
@@ -977,8 +977,8 @@ fn windows_sharing_violation_preserves_tombstone_for_retry() {
 #[test]
 fn fix_round_supported_format_checks_columns_tables_and_live_seal() {
     for change in [
-        "DROP TABLE conversations",
-        "ALTER TABLE project_folders DROP COLUMN trusted",
+        "DROP TABLE deepseek_code_conversations",
+        "ALTER TABLE deepseek_code_project_folders DROP COLUMN trusted",
     ] {
         let root = tempdir().unwrap();
         drop(Stores::open(root.path()).unwrap());
@@ -986,10 +986,10 @@ fn fix_round_supported_format_checks_columns_tables_and_live_seal() {
         assert!(Stores::open(root.path()).is_err(), "{change}");
     }
     for change in [
-        "DROP TABLE message_user_content",
-        "DROP TRIGGER transcript_thinking_insert; DROP TRIGGER transcript_thinking_update; DROP TRIGGER transcript_thinking_delete; ALTER TABLE messages DROP COLUMN thinking",
-        "UPDATE manifest SET sealed_operation=''",
-        "UPDATE manifest SET sealed_operation='bogus'",
+        "DROP TABLE deepseek_code_message_user_content",
+        "DROP TRIGGER transcript_thinking_insert; DROP TRIGGER transcript_thinking_update; DROP TRIGGER transcript_thinking_delete; ALTER TABLE deepseek_code_messages DROP COLUMN thinking",
+        "UPDATE deepseek_code_manifest SET sealed_operation=''",
+        "UPDATE deepseek_code_manifest SET sealed_operation='bogus'",
     ] {
         let root = tempdir().unwrap();
         let stores = Stores::open(root.path()).unwrap();
@@ -1007,11 +1007,11 @@ fn fix_round_supported_format_checks_columns_tables_and_live_seal() {
 #[test]
 fn fix_round_structural_damage_is_quarantined_before_publication_or_retirement() -> Result<()> {
     for (deleting, change) in [
-        (false, "DROP TABLE manifest"),
-        (false, "DROP TABLE message_user_content"),
-        (false, "DELETE FROM messages"),
-        (false, "DELETE FROM message_user_content"),
-        (true, "DROP TABLE manifest"),
+        (false, "DROP TABLE deepseek_code_manifest"),
+        (false, "DROP TABLE deepseek_code_message_user_content"),
+        (false, "DELETE FROM deepseek_code_messages"),
+        (false, "DELETE FROM deepseek_code_message_user_content"),
+        (true, "DROP TABLE deepseek_code_manifest"),
         (true, "corrupt file"),
     ] {
         let root = tempdir()?;
@@ -1048,7 +1048,7 @@ fn fix_round_structural_damage_is_quarantined_before_publication_or_retirement()
             assert_eq!(
                 query::<i64>(
                     &global(root.path()),
-                    "SELECT count(*) FROM lifecycle WHERE length(quarantine_reason)>0"
+                    "SELECT count(*) FROM deepseek_code_lifecycle WHERE length(quarantine_reason)>0"
                 ),
                 1
             );
@@ -1080,7 +1080,7 @@ fn fix_round_namespace_loss_cannot_split_an_active_snapshot() -> Result<()> {
         assert!(!old.exists(), "{name} was recreated");
         assert!(handle.read(|_| Ok(())).is_err());
         assert_eq!(
-            query::<i64>(&global(root.path()), "SELECT count(*) FROM conversations"),
+            query::<i64>(&global(root.path()), "SELECT count(*) FROM deepseek_code_conversations"),
             1
         );
         fs::write(root.path().join("release"), [])?;
@@ -1130,7 +1130,7 @@ fn fix_round_resident_readers_finish_a_killed_creators_sealed_intent() -> Result
             session.incarnation(),
             query::<String>(
                 &global(root.path()),
-                "SELECT incarnation FROM conversations"
+                "SELECT incarnation FROM deepseek_code_conversations"
             )
         );
     }
@@ -1161,7 +1161,7 @@ fn fix_round_orphan_sweep_requires_proof_of_local_ownership() -> Result<()> {
     let foreign = shard(other.path());
     let seal: String = query(
         &Connection::open(&foreign)?,
-        "SELECT sealed_operation FROM manifest",
+        "SELECT sealed_operation FROM deepseek_code_manifest",
     );
     let sessions = root.path().join("data/sessions");
     let legacy_key = "aaaaaaaa-1111-2222-3333-000000000000";
@@ -1197,7 +1197,7 @@ fn fix_round_orphan_sweep_requires_proof_of_local_ownership() -> Result<()> {
     assert!(stop_at(&stores, Phase::Sealed)
         .create("unowned", first())
         .is_err());
-    global(root.path()).execute("DELETE FROM lifecycle", [])?;
+    global(root.path()).execute("DELETE FROM deepseek_code_lifecycle", [])?;
     drop(stores);
     drop(Stores::open(root.path())?);
     for dir in paths {
@@ -1231,7 +1231,7 @@ fn orphan_sweep_recognizes_a_local_seal_in_a_killed_writers_wal() -> Result<()> 
         .unwrap()?
         .path();
     assert!(stage.join("session.db-wal").metadata()?.len() > 32);
-    global(root.path()).execute("DELETE FROM lifecycle", [])?;
+    global(root.path()).execute("DELETE FROM deepseek_code_lifecycle", [])?;
     drop(stores);
     let reopened = Stores::open(root.path())?;
     assert!(reopened.open_session(ID).is_err());
@@ -1319,9 +1319,9 @@ fn fix_round_rename_recovery_retries_both_parent_barriers() -> Result<()> {
     let stores = Stores::open(&root)?;
     assert!(stop_at(&stores, Phase::Sealed).create(ID, first()).is_err());
     let stage_parent = root.join("data/sessions/.staging");
-    let op: String = query(&global(&root), "SELECT operation FROM lifecycle");
+    let op: String = query(&global(&root), "SELECT operation FROM deepseek_code_lifecycle");
     Connection::open(stage_parent.join(&op).join("session.db"))?
-        .execute("UPDATE manifest SET sealed_operation='broken'", [])?;
+        .execute("UPDATE deepseek_code_manifest SET sealed_operation='broken'", [])?;
     drop(stores);
     let quarantine = root.join("data/sessions/.quarantine");
     for sync in [&quarantine, &quarantine, &stage_parent] {
@@ -1332,13 +1332,13 @@ fn fix_round_rename_recovery_retries_both_parent_barriers() -> Result<()> {
     assert_eq!(pending(&root), 0);
     assert!(stores.open_session(ID).is_err());
     assert!(
-        query::<String>(&global(&root), "SELECT quarantine_reason FROM lifecycle").contains("seal")
+        query::<String>(&global(&root), "SELECT quarantine_reason FROM deepseek_code_lifecycle").contains("seal")
     );
 
     let orphan_root = tempdir()?;
     let root = orphan_root.path().canonicalize()?;
     Stores::open(&root)?.create(ID, first())?;
-    global(&root).execute("DELETE FROM conversations", [])?;
+    global(&root).execute("DELETE FROM deepseek_code_conversations", [])?;
     let quarantine = root.join("data/sessions/.quarantine");
     for parent in [&quarantine, &quarantine, &root.join("data/sessions")] {
         reject(&root, parent, &root.join("global.db"))?;
@@ -1360,12 +1360,12 @@ fn round2_disjoint_registration_finishes_during_source_snapshot() -> Result<()> 
 #[test]
 fn round2_typed_history_must_be_readable_before_publish_and_on_open() -> Result<()> {
     for change in [
-        "UPDATE message_user_content SET content_json=CAST(content_json AS BLOB)",
-        "UPDATE message_user_content SET message_id=NULL",
-        "PRAGMA foreign_keys=OFF; UPDATE message_user_content SET message_id=CAST(message_id AS BLOB)",
-        "UPDATE message_user_content SET content_json='1e400'",
-        "UPDATE messages SET thinking=x'80'",
-        "UPDATE manifest SET updated_at=x'80'",
+        "UPDATE deepseek_code_message_user_content SET content_json=CAST(content_json AS BLOB)",
+        "UPDATE deepseek_code_message_user_content SET message_id=NULL",
+        "PRAGMA foreign_keys=OFF; UPDATE deepseek_code_message_user_content SET message_id=CAST(message_id AS BLOB)",
+        "UPDATE deepseek_code_message_user_content SET content_json='1e400'",
+        "UPDATE deepseek_code_messages SET thinking=x'80'",
+        "UPDATE deepseek_code_manifest SET updated_at=x'80'",
     ] {
         for staged in [true, false] {
             let root = tempdir()?;
@@ -1455,7 +1455,7 @@ fn round2_pending_shard_path_damage_is_local_to_create_and_delete() -> Result<()
                 assert_eq!(pending(root.path()), 0);
                 let reason: String = query(
                     &global(root.path()),
-                    "SELECT quarantine_reason FROM lifecycle",
+                    "SELECT quarantine_reason FROM deepseek_code_lifecycle",
                 );
                 assert!(
                     reason.contains(if directory {

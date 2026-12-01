@@ -22,19 +22,19 @@ pub async fn check(manifest_url: &str, current: &str) -> Result<Option<UpdateInf
     let response = client.get(manifest_url).send().await?.error_for_status()?;
     ensure!(
         response.status().is_success(),
-        "Update manifest returned unexpected status {}",
+        "Update deepseek_code_manifest returned unexpected status {}",
         response.status()
     );
     ensure!(
         response.content_length().unwrap_or(0) <= 1_048_576,
-        "Update manifest too large"
+        "Update deepseek_code_manifest too large"
     );
     let mut response = response;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(
             bytes.len() + chunk.len() <= 1_048_576,
-            "Update manifest too large"
+            "Update deepseek_code_manifest too large"
         );
         bytes.extend_from_slice(&chunk);
     }

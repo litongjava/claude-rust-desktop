@@ -48,7 +48,7 @@ impl Stores {
         id: &str,
     ) -> Result<String> {
         self.global().read(|conn| {
-            Ok(conn.query_row("SELECT incarnation FROM sa_member_sessions WHERE task_id=?1 AND role=?2 AND session_id=?3",
+            Ok(conn.query_row("SELECT incarnation FROM deepseek_code_sa_member_sessions WHERE task_id=?1 AND role=?2 AND session_id=?3",
                 [task, role.as_str(), id], |row| row.get(0))?)
         })
     }
@@ -65,9 +65,9 @@ impl<D: TaskMembership> TaskMembership for Arc<D> {
 impl TaskMembership for Stores {
     fn member_session(&self, id: &str) -> Result<Option<(String, MemberRole)>> {
         self.global().read_directory_row(id,|c|{
-            let raw=c.query_row("SELECT m.task_id,m.role FROM sa_member_sessions m
-                JOIN conversations v ON (v.id,v.incarnation)=(m.session_id,m.incarnation)
-                JOIN sa_tasks t ON t.task_id=m.task_id WHERE m.session_id=?1 AND m.role IN ('coder','reviewer')
+            let raw=c.query_row("SELECT m.task_id,m.role FROM deepseek_code_sa_member_sessions m
+                JOIN deepseek_code_conversations v ON (v.id,v.incarnation)=(m.session_id,m.incarnation)
+                JOIN deepseek_code_sa_tasks t ON t.task_id=m.task_id WHERE m.session_id=?1 AND m.role IN ('coder','reviewer')
                 ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
             Ok(raw.map(|(task,role)|(task,if role=="coder"{MemberRole::Coder}else{MemberRole::Reviewer})))
         })
@@ -78,7 +78,7 @@ impl TaskMembership for DbManager {
         self.with_conn(|conn| {
         let row: Option<(String, Option<String>, Option<String>)> = conn
             .query_row(
-                "SELECT task_id, coder_session_id, reviewer_session_id FROM sa_tasks WHERE coder_session_id=?1 OR reviewer_session_id=?1 ORDER BY updated_at DESC LIMIT 1",
+                "SELECT task_id, coder_session_id, reviewer_session_id FROM deepseek_code_sa_tasks WHERE coder_session_id=?1 OR reviewer_session_id=?1 ORDER BY updated_at DESC LIMIT 1",
                 [session],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )

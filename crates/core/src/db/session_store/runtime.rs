@@ -66,7 +66,7 @@ impl Stores {
             // the project's main path. Only an eligible selection opens history.
             let current = self.global().read_directory_row(&row.conversation.id, |c| {
                 let snapshot = c.unchecked_transaction()?;
-                let matches: bool = snapshot.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND incarnation=?2 AND archived=0 AND workspace_mode='code')",
+                let matches: bool = snapshot.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2 AND archived=0 AND workspace_mode='code')",
                     [&row.conversation.id,&row.incarnation], |r|r.get(0))?;
                 if !matches {return Ok(None);}
                 let actual = super::lifecycle::workspace(&snapshot,&self.layout().workspaces(),&row.conversation.id);
@@ -193,7 +193,7 @@ fn inspection_workspace(
         );
         let worktree: Option<(String, String)> = conn
             .query_row(
-                "SELECT source_path,path FROM conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
+                "SELECT source_path,path FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
                 params![id, project_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -232,7 +232,7 @@ fn inspection_workspace(
     }
     let worktree: Option<String> = conn
         .query_row(
-            "SELECT path FROM conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
+            "SELECT path FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
             params![id, project_id],
             |row| row.get(0),
         )
@@ -285,7 +285,7 @@ impl SessionWrite<'_> {
         let content = crate::runtime::normalize_user_content(content)?;
         let message = self.append("user", display)?;
         self.0.execute(
-            "INSERT INTO message_user_content(message_id,content_json) VALUES(?1,?2)",
+            "INSERT INTO deepseek_code_message_user_content(message_id,content_json) VALUES(?1,?2)",
             params![message, serde_json::to_string(&content)?],
         )?;
         if typed {
@@ -388,8 +388,8 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "INSERT INTO conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch)
-                     SELECT id,project_id,workspace_path,workspace_path,?2,'agent/missing' FROM conversations WHERE id=?1",
+                    "INSERT INTO deepseek_code_conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch)
+                     SELECT id,project_id,workspace_path,workspace_path,?2,'agent/missing' FROM deepseek_code_conversations WHERE id=?1",
                     params![fixture.id, path.to_string_lossy()],
                 )?;
                 Ok(())
@@ -418,7 +418,7 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE project_folders SET trusted=0 WHERE project_id=(SELECT project_id FROM conversations WHERE id=?1)",
+                    "UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",
                     params![fixture.id],
                 )?;
                 Ok(())
@@ -439,11 +439,11 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE project_folders SET trusted=1 WHERE project_id=(SELECT project_id FROM conversations WHERE id=?1)",
+                    "UPDATE deepseek_code_project_folders SET trusted=1 WHERE project_id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",
                     params![fixture.id],
                 )?;
                 conn.execute(
-                    "UPDATE conversations SET archived=1 WHERE id=?1",
+                    "UPDATE deepseek_code_conversations SET archived=1 WHERE id=?1",
                     params![fixture.id],
                 )?;
                 Ok(())
@@ -469,7 +469,7 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE projects SET is_archived=1 WHERE id=(SELECT project_id FROM conversations WHERE id=?1)",
+                    "UPDATE deepseek_code_projects SET is_archived=1 WHERE id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",
                     params![fixture.id],
                 )?;
                 Ok(())
@@ -493,11 +493,11 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE projects SET is_archived=0 WHERE id=(SELECT project_id FROM conversations WHERE id=?1)",
+                    "UPDATE deepseek_code_projects SET is_archived=0 WHERE id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",
                     params![fixture.id],
                 )?;
                 conn.execute(
-                    "UPDATE conversations SET workspace_mode='chat' WHERE id=?1",
+                    "UPDATE deepseek_code_conversations SET workspace_mode='chat' WHERE id=?1",
                     params![fixture.id],
                 )?;
                 Ok(())
@@ -526,7 +526,7 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE project_folders SET path=?2 WHERE project_id=(SELECT project_id FROM conversations WHERE id=?1)",
+                    "UPDATE deepseek_code_project_folders SET path=?2 WHERE project_id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",
                     params![fixture.id, altered],
                 )?;
                 Ok(())
@@ -555,8 +555,8 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "INSERT INTO project_folders(project_id,path,trusted,sort_order)
-                     SELECT project_id,?2,1,1 FROM conversations WHERE id=?1",
+                    "INSERT INTO deepseek_code_project_folders(project_id,path,trusted,sort_order)
+                     SELECT project_id,?2,1,1 FROM deepseek_code_conversations WHERE id=?1",
                     params![fixture.id, secondary.to_string_lossy()],
                 )?;
                 Ok(())
@@ -590,8 +590,8 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE project_folders SET path=?2 WHERE project_id=
-                     (SELECT project_id FROM conversations WHERE id=?1) AND sort_order=0",
+                    "UPDATE deepseek_code_project_folders SET path=?2 WHERE project_id=
+                     (SELECT project_id FROM deepseek_code_conversations WHERE id=?1) AND sort_order=0",
                     params![fixture.id, altered],
                 )?;
                 Ok(())
@@ -616,7 +616,7 @@ mod inspection_tests {
             .stores
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE conversations SET project_id=NULL,workspace_path=NULL WHERE id=?1",
+                    "UPDATE deepseek_code_conversations SET project_id=NULL,workspace_path=NULL WHERE id=?1",
                     params![fixture.id],
                 )?;
                 Ok(())

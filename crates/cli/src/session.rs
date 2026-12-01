@@ -187,6 +187,9 @@ pub struct Session {
     /// handoff message id, replayed when the engine delivers them.
     pub(crate) sdk_steered_replays: Arc<std::sync::Mutex<std::collections::HashMap<String, Value>>>,
     pub(crate) initial_hook_message: Option<String>,
+    /// One-shot user prompt to auto-submit on the next REPL iteration for the
+    /// matching session id (e.g. launching an AI database search session).
+    pending_initial_prompt: Option<(String, String)>,
     pub(crate) sdk_overrides: crate::sdk_initialization::Overrides,
     pub(crate) sdk_hooks: Option<crate::sdk_hooks::Runtime>,
     pub(crate) sdk_mcp: Arc<deepseek_code_core::mcp::sdk::Runtime>,
@@ -1240,6 +1243,7 @@ impl Session {
             idle_launch: None,
             pending_suggestion: Default::default(),
             initial_hook_message: None,
+            pending_initial_prompt: None,
             permissions,
             ide,
             paths: paths.clone(),
@@ -1409,6 +1413,32 @@ impl Session {
             db: self.store.db.clone(),
             credentials: Arc::new(deepseek_code_core::services::EnvironmentCredentials),
         }
+    }
+
+    pub(crate) fn set_session_system_prompt(&mut self, prompt: String) -> Result<()> {
+        self.selected_session()?
+            .repository()
+            .set_preference(
+                deepseek_code_core::db::session_store::settings::EXTRA_SYSTEM_PROMPT,
+                Some(&prompt),
+            )
+    }
+
+    pub(crate) fn session_system_prompt(&self) -> Result<Option<String>> {
+        self.selected_session()?.repository().preference(
+            deepseek_code_core::db::session_store::settings::EXTRA_SYSTEM_PROMPT,
+        )
+    }
+
+    pub(crate) fn set_pending_initial_prompt(&mut self, prompt: String) {
+        self.pending_initial_prompt = Some((self.id.clone(), prompt));
+    }
+
+    pub(crate) fn take_pending_initial_prompt(&mut self) -> Option<String> {
+        self.pending_initial_prompt
+            .take()
+            .filter(|(id, _)| id == &self.id)
+            .map(|(_, prompt)| prompt)
     }
 
     pub async fn clear(&mut self) -> Result<String> {
@@ -2552,6 +2582,11 @@ impl Session {
             Some(item) => self.store.db.start_desktop_input(&self.id,turn_lease.clone().context("Missing queue execution lease")?,item)?,
             None=>self.store.db.start_turn_timer(&self.id)?,
         };
+        deepseek_code_core::services::background_sessions::bind_report_turn(
+            &self.paths.data_dir,
+            &self.id,
+            &turn.record().turn_id,
+        )?;
         let compaction_gate = Default::default();
         let sdk_usage_format = self
             .binding
@@ -2814,6 +2849,9 @@ impl Session {
         if let Some(goal) = crate::session_commands::goal_prompt(self)? {
             system.push_str(&goal);
         }
+        if let Some(extra) = self.session_system_prompt()? {
+            system.push_str(&extra);
+        }
         let cwd = &self.workspace;
         let mut checkpoint = if hook_wake || completion.queued.is_some() {
             None
@@ -2945,11 +2983,14 @@ impl Session {
             .suggestion
             .as_ref()
             .map(|(capture, _)| capture.clone());
-        let initial_model_label = if interactive_display {
-            Some(crate::session_commands::model_label(self).await)
+        let initial_status_bar = if interactive_display {
+            Some(crate::session_commands::status_bar(self).await)
         } else {
             None
         };
+        let initial_model_label = initial_status_bar
+            .as_ref()
+            .map(|bar| bar.render_single_line(self.permission_mode()));
         let mut progress = crate::terminal::live::TurnDisplay::new_with_initial(
             interactive_display,
             self.permission_mode(),
@@ -2960,6 +3001,9 @@ impl Session {
             Some(prompt.to_owned()),
         )?
         .with_workspace(&self.workspace);
+        if let Some(bar) = initial_status_bar {
+            progress.set_status_bar(bar);
+        }
         progress.restore_numbers(self)?;
         progress.set_session_context(&self.paths.data_dir, self.selected_session()?);
         if progress.is_live() {
@@ -3399,6 +3443,9 @@ impl Session {
                                 progress.notice(&notice);
                             }
                         }
+                        if progress.is_live() {
+                            progress.set_status_bar(crate::session_commands::status_bar(self).await);
+                        }
                     },
                     EngineEvent::SegmentRollover { session_id, assistant_id: reserved } if session_id == self.id => {
                         transcript.save_segment(&assistant_id, SegmentUpdate {
@@ -3430,7 +3477,15 @@ impl Session {
                         );
                     },
                     EngineEvent::AgentProgress { session_id, address, agent_type, status, tool_name } => progress.agent_progress(address, &session_id, &agent_type, &status, tool_name.as_deref()),
-                    EngineEvent::Usage(value) => { progress.reported_usage(&value); },
+                    EngineEvent::Usage(value) => {
+                        progress.reported_usage(&value);
+                        if let Some(used) = value["input_including_cache"]
+                            .as_u64()
+                            .filter(|used| *used > 0)
+                        {
+                            progress.update_context_usage(used);
+                        }
+                    },
                     EngineEvent::Error(message) => { progress.clear(); error = Some(message); },
                     EngineEvent::MessageStop { full_text, stop_reason } => {
                         stop = stop_reason.clone();
@@ -3752,6 +3807,24 @@ impl Session {
                     },
                     EngineEvent::RequestSnapshot(snapshot) => {
                         goal_requests.observe(&snapshot);
+                        let is_main = snapshot["source"] == "native_engine"
+                            || snapshot.get("source").is_none();
+                        if is_main {
+                            if let Some(used) =
+                                deepseek_code_core::request_usage::RequestTokens::from_snapshot(
+                                    &snapshot,
+                                )
+                                .input_including_cache()
+                                .filter(|used| *used > 0)
+                                .or_else(|| {
+                                    snapshot["contextUsage"]["estimated_input_tokens"]
+                                        .as_u64()
+                                        .filter(|used| *used > 0)
+                                })
+                            {
+                                progress.update_context_usage(used);
+                            }
+                        }
                         if let Some(old) = snapshots.iter_mut().find(|s| s["id"] == snapshot["id"]) { *old = snapshot; } else { snapshots.push(snapshot); }
                         best_effort_live_write("request", crate::session_commands::save_live_requests(self, &snapshots));
                     },
@@ -5362,7 +5435,7 @@ mod event_tests {
                 .db
                 .shard_sql(&id, |conn| -> Result<i64> {
                     Ok(conn.query_row(
-                        "SELECT COUNT(*) FROM execution_turns WHERE conversation_id=?1",
+                        "SELECT COUNT(*) FROM deepseek_code_execution_turns WHERE conversation_id=?1",
                         [&id],
                         |row| row.get(0),
                     )?)
@@ -5483,7 +5556,7 @@ mod event_tests {
             .db
             .shard_sql(&id, |conn| -> Result<i64> {
                 Ok(conn.query_row(
-                    "SELECT COUNT(*) FROM execution_turns WHERE conversation_id=?1 AND status='completed'",
+                    "SELECT COUNT(*) FROM deepseek_code_execution_turns WHERE conversation_id=?1 AND status='completed'",
                     [&id],
                     |row| row.get(0),
                 )?)
@@ -5766,7 +5839,7 @@ mod event_tests {
             .db
             .directory_sql(|conn| {
                 conn.execute(
-                    "INSERT INTO conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO deepseek_code_conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     rusqlite::params![
                         session.id,
                         "round06-project",
@@ -5985,7 +6058,7 @@ mod event_tests {
             .db
             .shard_sql(&second, |conn| {
                 conn.execute_batch(&format!(
-                    "CREATE TRIGGER lc_fixture_permission BEFORE INSERT ON peripheral_settings \
+                    "CREATE TRIGGER lc_fixture_permission BEFORE INSERT ON deepseek_code_peripheral_settings \
                      WHEN NEW.key='cli.permission-mode.{second}' \
                      BEGIN SELECT RAISE(ABORT,'fixture permission write'); END;"
                 ))

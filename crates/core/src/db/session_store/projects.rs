@@ -61,8 +61,8 @@ fn save(c: &Connection, id: &str, edit: &ProjectEdit, create: bool) -> Result<Pr
         )?;
         if let Some(folders) = &edit.folders {
             c.execute(
-                "UPDATE conversations SET metadata_revision=metadata_revision+1 WHERE project_id=?1
-                 AND id NOT IN (SELECT conversation_id FROM conversation_worktrees)",
+                "UPDATE deepseek_code_conversations SET metadata_revision=metadata_revision+1 WHERE project_id=?1
+                 AND id NOT IN (SELECT conversation_id FROM deepseek_code_conversation_worktrees)",
                 [id],
             )?;
             project::set_folders(c, id, folders)?;
@@ -99,7 +99,7 @@ impl Projects for Stores {
                         )?;
                     }
                     let mut q =
-                        c.prepare("SELECT id,incarnation FROM conversations WHERE project_id=?1")?;
+                        c.prepare("SELECT id,incarnation FROM deepseek_code_conversations WHERE project_id=?1")?;
                     for row in q.query_map([id], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                     })? {
@@ -118,7 +118,7 @@ impl Projects for Stores {
     fn delete_project(&self, id: &str) -> Result<()> {
         self.global().write("delete project", id, false, |c| {
             c.execute(
-                "UPDATE conversations SET metadata_revision=metadata_revision+1 WHERE project_id=?1",
+                "UPDATE deepseek_code_conversations SET metadata_revision=metadata_revision+1 WHERE project_id=?1",
                 [id],
             )?;
             project::delete_project(c, id)

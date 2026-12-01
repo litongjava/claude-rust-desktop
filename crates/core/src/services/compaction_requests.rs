@@ -23,7 +23,7 @@ fn key(session: &str) -> String {
 fn read(conn: &Connection, session: &str) -> Result<Option<Request>> {
     let raw: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key(session)],
             |row| row.get(0),
         )
@@ -34,7 +34,7 @@ fn read(conn: &Connection, session: &str) -> Result<Option<Request>> {
 
 pub(crate) fn save(conn: &Connection, session: &str, keep: &str) -> Result<()> {
     conn.execute(
-        "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [key(session), serde_json::to_string(&Request { keep: keep.into() })?],
     )?;
     Ok(())
@@ -44,7 +44,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         summary: Some("Ask for the conversation to be compacted before the next user message".into()),
         name: "CompactContext".into(),
-        description: "Ask for the conversation to be compacted before the next user message, when the earlier session memory is no longer needed (for example a finished task before an unrelated one). `keep` says what the summary must preserve: open tasks, decisions, file paths, facts the user may refer to. It does not run now: the current turn continues with the full history. The compaction happens before your next user message and uses `keep` to summarize the earlier history. Refused when the context is still small or a compaction happened recently. Do not call it in the middle of a task.".into(),
+        description: "Ask for the conversation to be compacted before the next user message, when the earlier session memory is no longer needed (for example a finished task before an unrelated one). `keep` says what the summary must preserve: open tasks, decisions, file paths, facts the user may refer to. It does not run now: the current turn continues with the full history. The compaction happens before your next user message and uses `keep` to summarize the earlier history. Refused when the context is still small or a compaction happened recently. Do not call it in the middle of a task unless explicitly requested by a context-usage system reminder.".into(),
         input_schema: json!({"type":"object","properties":{"keep":{"type":"string","minLength":1,"maxLength":2000}},"required":["keep"],"additionalProperties":false}),
     }
 }
@@ -104,7 +104,7 @@ pub fn take(db: &DbManager, session: &str) -> Result<Option<String>> {
         let tx = crate::db::write_transaction(conn)?;
         let request = read(&tx, session)?;
         tx.execute(
-            "DELETE FROM peripheral_settings WHERE key=?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key(session)],
         )?;
         tx.commit()?;
@@ -116,7 +116,7 @@ pub fn take(db: &DbManager, session: &str) -> Result<Option<String>> {
 pub fn clear(db: &DbManager, session: &str) -> Result<()> {
     db.with_conn(|conn| {
         conn.execute(
-            "DELETE FROM peripheral_settings WHERE key=?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key(session)],
         )
         .map(|_| ())

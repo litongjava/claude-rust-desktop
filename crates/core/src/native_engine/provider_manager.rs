@@ -644,6 +644,49 @@ mod provider_selection_tests {
     }
 
     #[test]
+    fn gpt_6_2_astra_defaults_to_258k_and_preserves_overrides() {
+        for configured in [None, Some(128_000)] {
+            let provider: Provider = serde_json::from_value(serde_json::json!({
+                "id": "p",
+                "name": "p",
+                "base_url": "http://localhost",
+                "api_key": "",
+                "api_format": "openai",
+                "enabled": true,
+                "models": [{
+                    "id": "gpt-6.2-astra",
+                    "name": "GPT-6.2 Astra",
+                    "enabled": true,
+                    "supports_web_search": false,
+                    "context_window": configured
+                }]
+            }))
+            .unwrap();
+            let manager = ProviderManager::in_memory(
+                vec![provider],
+                std::env::temp_dir().join("gpt-6-2-astra-context-fixture.json"),
+            );
+            let expected = configured.or(Some(258_000));
+            assert_eq!(
+                manager
+                    .resolve_selected("p", "gpt-6.2-astra")
+                    .unwrap()
+                    .model
+                    .context_window,
+                expected
+            );
+            assert_eq!(
+                manager
+                    .resolve_selected("p", "gpt-6.2-astra[1m]")
+                    .unwrap()
+                    .model
+                    .context_window,
+                Some(1_000_000)
+            );
+        }
+    }
+
+    #[test]
     fn missing_model_limits_use_the_stored_opencode_catalogue() {
         for (configured, max_tokens, expected_max) in [
             (None, None, Some(32_000)),

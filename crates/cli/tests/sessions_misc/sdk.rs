@@ -1400,7 +1400,7 @@ fn turn_rows(data: &Path, session: &str) -> Vec<(String, String)> {
     let db = paths.open_database().unwrap();
     db.shard_sql(session, |conn| -> anyhow::Result<Vec<(String, String)>> {
         let mut statement = conn.prepare(
-            "SELECT id,status FROM execution_turns WHERE conversation_id=?1 ORDER BY started_at, rowid",
+            "SELECT id,status FROM deepseek_code_execution_turns WHERE conversation_id=?1 ORDER BY started_at, rowid",
         )?;
         let mut rows = statement.query([session])?;
         let mut out = Vec::new();
@@ -2179,7 +2179,7 @@ async fn typed_sdk_approval_rewrites_both_provider_histories_and_empty_input_pre
             let persisted: String = db
                 .shard_sql(session, |connection| {
                     connection.query_row(
-                        "SELECT input FROM tool_calls WHERE name = 'Write'",
+                        "SELECT input FROM deepseek_code_tool_calls WHERE name = 'Write'",
                         [],
                         |row| row.get(0),
                     )
@@ -2426,7 +2426,7 @@ async fn sdk_initialize_agents_execute_with_bounded_tools_and_run_local_catalog(
             let mut bindings = Vec::new();
             for row in context.db.conversations().unwrap() {
                 bindings.extend(context.db.shard_sql(&row.id, |conn| {
-                    conn.prepare("SELECT definition FROM session_agents WHERE definition LIKE '%sdk-runtime-boundary%'")?
+                    conn.prepare("SELECT definition FROM deepseek_code_session_agents WHERE definition LIKE '%sdk-runtime-boundary%'")?
                         .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()
                 }).unwrap().unwrap());
             }

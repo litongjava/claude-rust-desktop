@@ -316,7 +316,7 @@ async fn real_child_runs_in_the_prepared_workspace_and_resumes_there() {
         .db
         .directory_sql(|conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM conversations WHERE id <> ?1",
+                "SELECT COUNT(*) FROM deepseek_code_conversations WHERE id <> ?1",
                 [&parent],
                 |row| row.get(0),
             )

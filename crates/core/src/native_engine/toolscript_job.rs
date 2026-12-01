@@ -1726,7 +1726,7 @@ mod j1_tests {
     fn fake_worker(root: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let path = root.join("fake-toolscript-worker");
-        fs::write(&path, script).unwrap();
+        crate::test_executable::write(&path, script).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
     }
@@ -2099,7 +2099,7 @@ mod j2_tests {
         let key = if name == "cli.permissions" {name} else {key};
         db.fixture_shard(id, |conn| {
             conn.execute(
-                "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) \
+                "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) \
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [key, value],
             )

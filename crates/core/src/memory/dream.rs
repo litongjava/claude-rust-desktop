@@ -37,7 +37,7 @@ impl MemExClient {
             }
             let snapshot: Option<String> = conn
                 .query_row(
-                    "SELECT snapshot FROM dream_sources WHERE id=?1",
+                    "SELECT snapshot FROM deepseek_code_dream_sources WHERE id=?1",
                     [&item.id],
                     |r| r.get(0),
                 )
@@ -57,7 +57,7 @@ impl MemExClient {
     pub async fn dream_status(&self) -> Result<DreamStatus> {
         let pending = self.dream_sources().await?.len();
         let (last_run, runs) = self.local.open()?.query_row(
-            "SELECT MAX(created_at), COUNT(*) FROM dream_runs",
+            "SELECT MAX(created_at), COUNT(*) FROM deepseek_code_dream_runs",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -81,7 +81,7 @@ impl MemExClient {
         let mut conn = self.local.open()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(config) = tx
-            .query_row("SELECT config FROM memory_settings WHERE id=1", [], |r| {
+            .query_row("SELECT config FROM deepseek_code_memory_settings WHERE id=1", [], |r| {
                 r.get::<_, String>(0)
             })
             .optional()?
@@ -95,7 +95,7 @@ impl MemExClient {
         for source in sources {
             let current = tx
                 .query_row(
-                    "SELECT id,content,importance,created_at,metadata FROM memories WHERE id=?1",
+                    "SELECT id,content,importance,created_at,metadata FROM deepseek_code_memories WHERE id=?1",
                     [&source.id],
                     |r| {
                         Ok(MemoryItem {
@@ -120,7 +120,7 @@ impl MemExClient {
             );
             let old: Option<String> = tx
                 .query_row(
-                    "SELECT snapshot FROM dream_sources WHERE id=?1",
+                    "SELECT snapshot FROM deepseek_code_dream_sources WHERE id=?1",
                     [&source.id],
                     |r| r.get(0),
                 )
@@ -138,16 +138,16 @@ impl MemExClient {
         let now = chrono::Utc::now().to_rfc3339();
         let metadata = json!({"type":"dream", "source_ids":serde_json::to_string(&sources.iter().map(|s| &s.id).collect::<Vec<_>>())?}).to_string();
         // Exact duplicate summary reuses its existing memory without overwriting metadata.
-        tx.execute("INSERT INTO memories(id,content,importance,created_at,metadata) VALUES(?1,?2,0.9,?3,?4) ON CONFLICT(content) DO NOTHING", params![id,summary,now,metadata])?;
+        tx.execute("INSERT INTO deepseek_code_memories(id,content,importance,created_at,metadata) VALUES(?1,?2,0.9,?3,?4) ON CONFLICT(content) DO NOTHING", params![id,summary,now,metadata])?;
         let summary_id: String =
-            tx.query_row("SELECT id FROM memories WHERE content=?1", [summary], |r| {
+            tx.query_row("SELECT id FROM deepseek_code_memories WHERE content=?1", [summary], |r| {
                 r.get(0)
             })?;
         for source in sources {
-            tx.execute("INSERT INTO dream_sources(id,snapshot) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot", params![source.id, serde_json::to_string(source)?])?;
+            tx.execute("INSERT INTO deepseek_code_dream_sources(id,snapshot) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot", params![source.id, serde_json::to_string(source)?])?;
         }
         tx.execute(
-            "INSERT INTO dream_runs(id,created_at,source_count,summary_id) VALUES(?1,?2,?3,?4)",
+            "INSERT INTO deepseek_code_dream_runs(id,created_at,source_count,summary_id) VALUES(?1,?2,?3,?4)",
             params![id, now, sources.len(), summary_id],
         )?;
         tx.commit()?;

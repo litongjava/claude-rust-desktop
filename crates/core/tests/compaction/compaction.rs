@@ -108,7 +108,7 @@ fn failed_persistence_rolls_back_summary_and_message_count() {
     let count = store.resume(&id).unwrap().message_count;
     let prepared = prepare(&store.db, &id).unwrap();
     store.db.shard_sql(&id, |conn| conn.execute_batch(
-        "CREATE TRIGGER fail_compaction_count BEFORE UPDATE ON compaction_state BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;"
+        "CREATE TRIGGER fail_compaction_count BEFORE UPDATE ON deepseek_code_compaction_state BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;"
     )).unwrap().unwrap();
     assert!(commit(&store.db, prepared, "Valid summary").is_err());
     assert_eq!(store.history(&id).unwrap(), before);

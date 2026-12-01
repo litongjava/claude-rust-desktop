@@ -4,20 +4,31 @@ use serde::{Deserialize, Serialize};
 
 /// Request snapshots belong to the assistant message and follow its deletion lifecycle.
 ///
-/// Repeated large headers (tools and system prompts are identical across most
-/// requests of a session) are stored once in `request_blobs` and referenced by
-/// hash; the caller's value is left untouched for live display.
+/// Each request in a message's trajectory is stored as its own row in
+/// `deepseek_code_message_trajectory_requests` (keyed by `(message_id, seq)`):
+/// - Repeated large headers (`systemPrompt`, `tools`, `systemMessages`) are
+///   stored once in `deepseek_code_request_blobs` and referenced via dedicated
+///   `*_ref` columns.
+/// - `providerReasoning` is stored in its own nullable `provider_reasoning_json`
+///   column so compaction/resume can query it directly without scanning JSON arrays.
+/// - `responseBlocks` is reused from `deepseek_code_model_requests.response_blocks_json`
+///   when the request has a persisted `request_id` (zero double-write), falling
+///   back to `response_blocks_json` only for anonymous snapshots.
+/// - The caller's value is left untouched for live display.
 pub fn save_request_snapshots(
     conn: &Connection,
     message_id: &str,
     snapshots: &serde_json::Value,
 ) -> Result<()> {
-    let stored = save_request_trajectory(conn, message_id, snapshots)?;
-    if let Some(requests) = stored.as_array() {
-        for request in requests {
-            super::request_repo::save_request(conn, message_id, request)?;
-        }
+    let items: Vec<&serde_json::Value> = match snapshots {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        serde_json::Value::Null => Vec::new(),
+        other => vec![other],
+    };
+    for request in &items {
+        super::request_repo::save_request(conn, message_id, request)?;
     }
+    let _ = save_request_trajectory(conn, message_id, snapshots)?;
     Ok(())
 }
 
@@ -27,31 +38,245 @@ pub(super) fn save_request_trajectory(
     message_id: &str,
     snapshots: &serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let stored = store_trajectory_blobs(conn, snapshots)?;
-    conn.execute("INSERT INTO message_trajectory (message_id, requests_json) VALUES (?1, ?2) ON CONFLICT(message_id) DO UPDATE SET requests_json = excluded.requests_json",
-        params![message_id, serde_json::to_string(&stored)?])?;
+    conn.execute(
+        "DELETE FROM deepseek_code_message_trajectory_requests WHERE message_id = ?1",
+        params![message_id],
+    )?;
+    let Some(items) = snapshots.as_array() else {
+        if snapshots.is_null() {
+            return Ok(serde_json::json!([]));
+        }
+        let stored = save_trajectory_item(conn, message_id, 0, snapshots)?;
+        return Ok(stored);
+    };
+    let mut stored = Vec::with_capacity(items.len());
+    for (seq, item) in items.iter().enumerate() {
+        stored.push(save_trajectory_item(conn, message_id, seq as i64, item)?);
+    }
+    Ok(serde_json::Value::Array(stored))
+}
+
+/// Inserts a single trajectory request row, deduplicating header blobs into
+/// `deepseek_code_request_blobs`, splitting `providerReasoning`, and avoiding
+/// duplicating `responseBlocks` when already persisted on `deepseek_code_model_requests`.
+pub(crate) fn save_trajectory_item(
+    conn: &Connection,
+    message_id: &str,
+    seq: i64,
+    item: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    let mut stored = item.clone();
+    let mut system_prompt_ref: Option<String> = None;
+    let mut tools_ref: Option<String> = None;
+    let mut system_messages_ref: Option<String> = None;
+    let mut provider_reasoning_json: Option<String> = None;
+    let mut has_response_blocks: i64 = 0;
+    let mut response_blocks_json: Option<String> = None;
+    let mut request_id: Option<String> = None;
+    let mut request_number: Option<i64> = None;
+    let mut source: Option<String> = None;
+    let mut provider_id: Option<String> = None;
+
+    if let Some(object) = stored.as_object_mut() {
+        request_id = object.get("id").and_then(|v| v.as_str()).map(str::to_owned);
+        request_number = object.get("number").and_then(|v| v.as_i64());
+        source = object
+            .get("source")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        provider_id = object
+            .get("providerId")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+
+        for (field, slot) in [
+            ("systemPrompt", &mut system_prompt_ref),
+            ("tools", &mut tools_ref),
+            ("systemMessages", &mut system_messages_ref),
+        ] {
+            let ref_key = trajectory_blob_ref(field);
+            if let Some(value) = object.remove(field) {
+                object.remove(&ref_key);
+                if value.is_null() {
+                    // Keep an explicit null inline so the round trip is exact.
+                    object.insert(field.to_string(), value);
+                } else {
+                    let body = serde_json::to_string(&value)?;
+                    let hash = content_hash(&body);
+                    conn.execute(
+                        "INSERT INTO deepseek_code_request_blobs(hash, body) VALUES (?1, ?2) ON CONFLICT(hash) DO NOTHING",
+                        params![hash, body],
+                    )?;
+                    *slot = Some(hash);
+                }
+            } else if let Some(existing_ref) = object.remove(&ref_key) {
+                if let Some(hash) = existing_ref.as_str() {
+                    *slot = Some(hash.to_owned());
+                } else {
+                    object.insert(ref_key, existing_ref);
+                }
+            }
+        }
+
+        if let Some(reasoning) = object.remove("providerReasoning") {
+            provider_reasoning_json = Some(serde_json::to_string(&reasoning)?);
+        }
+
+        if let Some(blocks) = object.remove("responseBlocks") {
+            has_response_blocks = 1;
+            let already_in_model_requests = match request_id.as_deref() {
+                Some(rid) => conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM deepseek_code_model_requests WHERE id = ?1)",
+                        params![rid],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false),
+                None => false,
+            };
+            if !already_in_model_requests {
+                response_blocks_json = Some(serde_json::to_string(&blocks)?);
+            }
+        }
+    }
+
+    let extra_json = serde_json::to_string(&stored)?;
+    conn.execute(
+        "INSERT INTO deepseek_code_message_trajectory_requests (
+            message_id, seq, request_id, request_number, source, provider_id,
+            system_prompt_ref, tools_ref, system_messages_ref,
+            provider_reasoning_json, has_response_blocks, response_blocks_json, extra_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         ON CONFLICT(message_id, seq) DO UPDATE SET
+            request_id = excluded.request_id,
+            request_number = excluded.request_number,
+            source = excluded.source,
+            provider_id = excluded.provider_id,
+            system_prompt_ref = excluded.system_prompt_ref,
+            tools_ref = excluded.tools_ref,
+            system_messages_ref = excluded.system_messages_ref,
+            provider_reasoning_json = excluded.provider_reasoning_json,
+            has_response_blocks = excluded.has_response_blocks,
+            response_blocks_json = excluded.response_blocks_json,
+            extra_json = excluded.extra_json",
+        params![
+            message_id,
+            seq,
+            request_id,
+            request_number,
+            source,
+            provider_id,
+            system_prompt_ref,
+            tools_ref,
+            system_messages_ref,
+            provider_reasoning_json,
+            has_response_blocks,
+            response_blocks_json,
+            extra_json,
+        ],
+    )?;
+
+    // Build the return value with `*Ref` keys attached so callers expecting the
+    // compact stored representation remain compatible.
+    if let Some(object) = stored.as_object_mut() {
+        if let Some(hash) = system_prompt_ref {
+            object.insert("systemPromptRef".to_string(), serde_json::Value::String(hash));
+        }
+        if let Some(hash) = tools_ref {
+            object.insert("toolsRef".to_string(), serde_json::Value::String(hash));
+        }
+        if let Some(hash) = system_messages_ref {
+            object.insert("systemMessagesRef".to_string(), serde_json::Value::String(hash));
+        }
+        if let Some(reasoning_raw) = provider_reasoning_json {
+            if let Ok(val) = serde_json::from_str(&reasoning_raw) {
+                object.insert("providerReasoning".to_string(), val);
+            }
+        }
+        if has_response_blocks != 0 {
+            if let Some(blocks_raw) = response_blocks_json {
+                if let Ok(val) = serde_json::from_str(&blocks_raw) {
+                    object.insert("responseBlocks".to_string(), val);
+                }
+            } else if let Some(blocks) = item.get("responseBlocks") {
+                object.insert("responseBlocks".to_string(), blocks.clone());
+            }
+        }
+    }
     Ok(stored)
 }
 
-pub fn get_request_snapshots(conn: &Connection, message_id: &str) -> Result<serde_json::Value> {
-    use rusqlite::OptionalExtension;
-    let raw: Option<String> = conn
-        .query_row(
-            "SELECT requests_json FROM message_trajectory WHERE message_id = ?1",
-            params![message_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let mut snapshots: serde_json::Value = match raw {
-        Some(raw) => serde_json::from_str(&raw)?,
-        None => serde_json::json!([]),
-    };
-    if let Some(items) = snapshots.as_array_mut() {
-        for item in items {
-            load_trajectory_blobs(conn, item)?;
+/// Reconstructs a single `RequestSnapshot` JSON object from a row of
+/// `deepseek_code_message_trajectory_requests` (joined with `deepseek_code_model_requests`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hydrate_trajectory_row(
+    conn: &Connection,
+    extra_json: &str,
+    system_prompt_ref: Option<String>,
+    tools_ref: Option<String>,
+    system_messages_ref: Option<String>,
+    provider_reasoning_json: Option<String>,
+    has_response_blocks: i64,
+    response_blocks_json: Option<String>,
+    model_response_blocks_json: Option<String>,
+    expand_blobs: bool,
+) -> Result<serde_json::Value> {
+    let mut snapshot: serde_json::Value = serde_json::from_str(extra_json)?;
+    if let Some(object) = snapshot.as_object_mut() {
+        for (field, maybe_hash) in [
+            ("systemPrompt", system_prompt_ref),
+            ("tools", tools_ref),
+            ("systemMessages", system_messages_ref),
+        ] {
+            if let Some(hash) = maybe_hash {
+                object.insert(trajectory_blob_ref(field), serde_json::Value::String(hash));
+            }
+        }
+        if let Some(raw) = provider_reasoning_json {
+            object.insert("providerReasoning".to_string(), serde_json::from_str(&raw)?);
+        }
+        if has_response_blocks != 0 {
+            if let Some(raw) = response_blocks_json.or(model_response_blocks_json) {
+                object.insert("responseBlocks".to_string(), serde_json::from_str(&raw)?);
+            }
         }
     }
-    Ok(snapshots)
+    if expand_blobs {
+        load_trajectory_blobs(conn, &mut snapshot)?;
+    }
+    Ok(snapshot)
+}
+
+pub fn get_request_snapshots(conn: &Connection, message_id: &str) -> Result<serde_json::Value> {
+    let mut stmt = conn.prepare(
+        "SELECT t.extra_json, t.system_prompt_ref, t.tools_ref, t.system_messages_ref,
+                t.provider_reasoning_json, t.has_response_blocks, t.response_blocks_json,
+                r.response_blocks_json
+         FROM deepseek_code_message_trajectory_requests t
+         LEFT JOIN deepseek_code_model_requests r ON r.id = t.request_id
+         WHERE t.message_id = ?1
+         ORDER BY t.seq ASC",
+    )?;
+    let rows = stmt.query_map(params![message_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, Option<String>>(7)?,
+        ))
+    })?;
+    let mut snapshots = Vec::new();
+    for row in rows {
+        let (extra, sp, tl, sm, pr, has_rb, rb, mrb) = row?;
+        snapshots.push(hydrate_trajectory_row(
+            conn, &extra, sp, tl, sm, pr, has_rb, rb, mrb, true,
+        )?);
+    }
+    Ok(serde_json::Value::Array(snapshots))
 }
 
 /// Header fields shared by most requests of a session, chosen by measured size
@@ -68,44 +293,6 @@ fn content_hash(body: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
-}
-
-/// Replaces repeated headers with `*Ref` keys and stores each distinct body
-/// once. Returns a copy; the caller keeps the full payload for display.
-fn store_trajectory_blobs(
-    conn: &Connection,
-    snapshots: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let Some(items) = snapshots.as_array() else {
-        return Ok(snapshots.clone());
-    };
-    let mut stored = Vec::with_capacity(items.len());
-    for item in items {
-        let mut item = item.clone();
-        if let Some(object) = item.as_object_mut() {
-            for field in TRAJECTORY_BLOB_FIELDS {
-                let ref_key = trajectory_blob_ref(field);
-                let Some(value) = object.remove(field) else {
-                    continue;
-                };
-                object.remove(&ref_key);
-                if value.is_null() {
-                    // Keep an explicit null inline so the round trip is exact.
-                    object.insert(field.to_string(), value);
-                    continue;
-                }
-                let body = serde_json::to_string(&value)?;
-                let hash = content_hash(&body);
-                conn.execute(
-                    "INSERT INTO request_blobs(hash, body) VALUES (?1, ?2) ON CONFLICT(hash) DO NOTHING",
-                    params![hash, body],
-                )?;
-                object.insert(ref_key, serde_json::Value::String(hash));
-            }
-        }
-        stored.push(item);
-    }
-    Ok(serde_json::Value::Array(stored))
 }
 
 /// Restores inline fields from their references. A reference whose body is gone
@@ -127,7 +314,7 @@ pub fn load_trajectory_blobs(conn: &Connection, snapshot: &mut serde_json::Value
         };
         let body: Option<String> = conn
             .query_row(
-                "SELECT body FROM request_blobs WHERE hash = ?1",
+                "SELECT body FROM deepseek_code_request_blobs WHERE hash = ?1",
                 params![hash],
                 |row| row.get(0),
             )
@@ -182,7 +369,7 @@ pub fn insert_message(
 ) -> Result<()> {
     let view = super::model_results::notification(conn, conversation_id, role, content)?;
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO messages (id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order, model_content, model_recovery) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+        "INSERT INTO deepseek_code_messages (id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order, model_content, model_recovery) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
     )?;
     stmt.execute(params![
         id,
@@ -242,7 +429,7 @@ pub fn save_user_message(
     let (display, normalized) = prepare_user_message(content)?;
     let view = super::model_results::notification(conn, conversation_id, "user", &display)?;
     let changed = conn.execute(
-        "INSERT INTO messages (id, conversation_id, role, content, created_at, sort_order, model_content, model_recovery) VALUES (?1, ?2, 'user', ?3, ?4, ?5, ?6, ?7) ON CONFLICT(id) DO UPDATE SET content = excluded.content,model_content=excluded.model_content,model_recovery=excluded.model_recovery, sort_order = excluded.sort_order WHERE messages.conversation_id = excluded.conversation_id AND messages.role = 'user'",
+        "INSERT INTO deepseek_code_messages (id, conversation_id, role, content, created_at, sort_order, model_content, model_recovery) VALUES (?1, ?2, 'user', ?3, ?4, ?5, ?6, ?7) ON CONFLICT(id) DO UPDATE SET content = excluded.content,model_content=excluded.model_content,model_recovery=excluded.model_recovery, sort_order = excluded.sort_order WHERE deepseek_code_messages.conversation_id = excluded.conversation_id AND deepseek_code_messages.role = 'user'",
         params![id, conversation_id, display, created_at, sort_order,view.as_ref().map(|v|&v.text),view.as_ref().map(|v|&v.recovery).map(serde_json::to_string).transpose()?],
     )?;
     anyhow::ensure!(
@@ -251,12 +438,12 @@ pub fn save_user_message(
     );
     if normalized.is_array() {
         conn.execute(
-            "INSERT INTO message_user_content (message_id, content_json) VALUES (?1, ?2) ON CONFLICT(message_id) DO UPDATE SET content_json = excluded.content_json",
+            "INSERT INTO deepseek_code_message_user_content (message_id, content_json) VALUES (?1, ?2) ON CONFLICT(message_id) DO UPDATE SET content_json = excluded.content_json",
             params![id, serde_json::to_string(&normalized)?],
         )?;
     } else {
         conn.execute(
-            "DELETE FROM message_user_content WHERE message_id = ?1",
+            "DELETE FROM deepseek_code_message_user_content WHERE message_id = ?1",
             params![id],
         )?;
     }
@@ -274,7 +461,7 @@ pub fn user_content_for_display(
     }
     let raw: Option<String> = conn
         .query_row(
-            "SELECT content_json FROM message_user_content WHERE message_id = ?1",
+            "SELECT content_json FROM deepseek_code_message_user_content WHERE message_id = ?1",
             params![message.id],
             |row| row.get(0),
         )
@@ -296,7 +483,7 @@ pub fn get_messages_by_conversation(
     conversation_id: &str,
 ) -> Result<Vec<MessageRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order FROM messages WHERE conversation_id = ?1 ORDER BY sort_order ASC, rowid ASC"
+        "SELECT id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order FROM deepseek_code_messages WHERE conversation_id = ?1 ORDER BY sort_order ASC, rowid ASC"
     )?;
     let rows = stmt.query_map(params![conversation_id], |row| row_to_message(row))?;
     let mut result = Vec::new();
@@ -308,7 +495,7 @@ pub fn get_messages_by_conversation(
 
 pub fn get_message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order FROM messages WHERE id = ?1"
+        "SELECT id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order FROM deepseek_code_messages WHERE id = ?1"
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -318,7 +505,7 @@ pub fn get_message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
 }
 
 pub fn delete_message(conn: &Connection, id: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM messages WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("DELETE FROM deepseek_code_messages WHERE id = ?1")?;
     stmt.execute(params![id])?;
     Ok(())
 }
@@ -329,21 +516,21 @@ pub fn delete_messages_from(
     sort_order: i64,
 ) -> Result<()> {
     let mut stmt = conn
-        .prepare_cached("DELETE FROM messages WHERE conversation_id = ?1 AND sort_order >= ?2")?;
+        .prepare_cached("DELETE FROM deepseek_code_messages WHERE conversation_id = ?1 AND sort_order >= ?2")?;
     stmt.execute(params![conversation_id, sort_order])?;
     Ok(())
 }
 
 pub fn delete_messages_tail(conn: &Connection, conversation_id: &str, count: i64) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "DELETE FROM messages WHERE conversation_id = ?1 AND sort_order >= (SELECT MIN(sort_order) FROM (SELECT sort_order FROM messages WHERE conversation_id = ?1 ORDER BY sort_order DESC, rowid DESC LIMIT ?2))"
+        "DELETE FROM deepseek_code_messages WHERE conversation_id = ?1 AND sort_order >= (SELECT MIN(sort_order) FROM (SELECT sort_order FROM deepseek_code_messages WHERE conversation_id = ?1 ORDER BY sort_order DESC, rowid DESC LIMIT ?2))"
     )?;
     stmt.execute(params![conversation_id, count])?;
     Ok(())
 }
 
 pub fn update_message_content(conn: &Connection, id: &str, content: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("UPDATE messages SET content = ?1 WHERE id = ?2")?;
+    let mut stmt = conn.prepare_cached("UPDATE deepseek_code_messages SET content = ?1 WHERE id = ?2")?;
     stmt.execute(params![content, id])?;
     Ok(())
 }
@@ -369,7 +556,7 @@ pub type ReplayToolRow = ToolCallRow;
 /// Records the note the user added when approving a stored call.
 pub fn set_tool_call_note(conn: &Connection, tool_call_id: &str, note: &str) -> Result<()> {
     conn.execute(
-        "INSERT INTO tool_call_notes (tool_call_id, note) VALUES (?1, ?2) ON CONFLICT(tool_call_id) DO UPDATE SET note = excluded.note",
+        "INSERT INTO deepseek_code_tool_call_notes (tool_call_id, note) VALUES (?1, ?2) ON CONFLICT(tool_call_id) DO UPDATE SET note = excluded.note",
         rusqlite::params![tool_call_id, note],
     )?;
     Ok(())
@@ -379,7 +566,7 @@ pub fn tool_call_note(conn: &Connection, tool_call_id: &str) -> Result<Option<St
     use rusqlite::OptionalExtension;
     Ok(conn
         .query_row(
-            "SELECT note FROM tool_call_notes WHERE tool_call_id = ?1",
+            "SELECT note FROM deepseek_code_tool_call_notes WHERE tool_call_id = ?1",
             [tool_call_id],
             |row| row.get(0),
         )
@@ -399,7 +586,7 @@ pub(crate) fn hash_history_entry(
     use rusqlite::OptionalExtension;
     if let Some(content) = conn
         .query_row(
-            "SELECT content_json FROM message_user_content WHERE message_id=?1",
+            "SELECT content_json FROM deepseek_code_message_user_content WHERE message_id=?1",
             [&row.id],
             |r| r.get::<_, String>(0),
         )
@@ -410,7 +597,7 @@ pub(crate) fn hash_history_entry(
     for call in &calls {
         if let Some(display) = call.output.as_deref() {
             let content: Option<String> = conn.query_row(
-                "SELECT content_json FROM mcp_tool_outputs WHERE conversation_id=?1 AND tool_use_id=?2 AND display_text=?3",
+                "SELECT content_json FROM deepseek_code_mcp_tool_outputs WHERE conversation_id=?1 AND tool_use_id=?2 AND display_text=?3",
                 params![row.conversation_id, call.id, display],
                 |r| r.get(0),
             ).optional()?;
@@ -444,7 +631,7 @@ pub(super) fn read_tool_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<ToolCa
 
 pub fn get_tool_calls_for_message(conn: &Connection, message_id: &str) -> Result<Vec<ToolCallRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, message_id, name, input, output, is_error, sort_order FROM tool_calls WHERE message_id = ?1 ORDER BY sort_order ASC, rowid ASC"
+        "SELECT id, message_id, name, input, output, is_error, sort_order FROM deepseek_code_tool_calls WHERE message_id = ?1 ORDER BY sort_order ASC, rowid ASC"
     )?;
     let rows = stmt.query_map(params![message_id], read_tool_call)?;
     let mut result = Vec::new();
@@ -469,12 +656,12 @@ pub fn insert_tool_call(
     // Bind the typed MCP sidecar to that durable ID in the same save operation.
     if let Some(original) = id.strip_prefix(&format!("{message_id}:")) {
         let bound = conn.execute(
-            "INSERT INTO mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) \
-             SELECT conversation_id,?1,content_json,metadata_json,display_text,is_error,model_content_json FROM mcp_tool_outputs \
-             WHERE conversation_id=(SELECT conversation_id FROM messages WHERE id=?2) AND tool_use_id=?3 AND display_text=?4 AND is_error=?5
+            "INSERT INTO deepseek_code_mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) \
+             SELECT conversation_id,?1,content_json,metadata_json,display_text,is_error,model_content_json FROM deepseek_code_mcp_tool_outputs \
+             WHERE conversation_id=(SELECT conversation_id FROM deepseek_code_messages WHERE id=?2) AND tool_use_id=?3 AND display_text=?4 AND is_error=?5
              ON CONFLICT(conversation_id,tool_use_id) DO UPDATE SET content_json=excluded.content_json,model_content_json=excluded.model_content_json,metadata_json=excluded.metadata_json,
                 display_text=excluded.display_text,is_error=excluded.is_error
-             WHERE mcp_tool_outputs.display_text<>excluded.display_text OR mcp_tool_outputs.is_error<>excluded.is_error",
+             WHERE deepseek_code_mcp_tool_outputs.display_text<>excluded.display_text OR deepseek_code_mcp_tool_outputs.is_error<>excluded.is_error",
             params![id,message_id,original,output,is_error],
         )?;
         if bound != 0 {
@@ -520,13 +707,13 @@ pub(super) fn store_tool_call(
     cwd: &std::path::Path,
 ) -> Result<()> {
     let session: String = conn.query_row(
-        "SELECT conversation_id FROM messages WHERE id=?",
+        "SELECT conversation_id FROM deepseek_code_messages WHERE id=?",
         [message_id],
         |r| r.get(0),
     )?;
     // A stream flush may revisit a completed occurrence. Assign its view only
     // when the actual result changes, including a transition back to pending.
-    if conn.execute("UPDATE tool_calls SET input=?5,is_error=?6,sort_order=?7 WHERE id=?1 AND name=?2 AND message_id=?3 AND output IS ?4 AND (model_checked OR output IS NULL)",params![id,name,message_id,output,input,is_error,sort_order])? == 1 {
+    if conn.execute("UPDATE deepseek_code_tool_calls SET input=?5,is_error=?6,sort_order=?7 WHERE id=?1 AND name=?2 AND message_id=?3 AND output IS ?4 AND (model_checked OR output IS NULL)",params![id,name,message_id,output,input,is_error,sort_order])? == 1 {
         return Ok(());
     }
     let root = super::model_results::data_root(conn)?;
@@ -535,7 +722,7 @@ pub(super) fn store_tool_call(
     });
     let text = view.as_ref().map(|v| v.text.as_str());
     let recovery = view.as_ref().map(|v| &v.recovery);
-    conn.execute("INSERT INTO tool_calls (id,message_id,name,input,output,is_error,sort_order,model_output,model_recovery,model_search,model_preview,model_checked)
+    conn.execute("INSERT INTO deepseek_code_tool_calls (id,message_id,name,input,output,is_error,sort_order,model_output,model_recovery,model_search,model_preview,model_checked)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?8,NULL,?5 IS NOT NULL) ON CONFLICT(id) DO UPDATE SET message_id=excluded.message_id,name=excluded.name,
         input=excluded.input,output=excluded.output,is_error=excluded.is_error,sort_order=excluded.sort_order,
         model_output=excluded.model_output,model_recovery=excluded.model_recovery,model_search=excluded.model_search,model_preview=NULL,model_checked=excluded.model_checked",
@@ -556,9 +743,9 @@ pub fn set_tool_call_request_link(
     provider_call_id: Option<&str>,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE tool_calls
+        "UPDATE deepseek_code_tool_calls
          SET request_id = CASE
-                 WHEN ?2 IS NOT NULL AND EXISTS (SELECT 1 FROM model_requests WHERE id = ?2)
+                 WHEN ?2 IS NOT NULL AND EXISTS (SELECT 1 FROM deepseek_code_model_requests WHERE id = ?2)
                  THEN ?2
                  ELSE request_id
              END,
@@ -581,7 +768,7 @@ pub fn save_tool_origin(
     sequence: i64,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO tool_call_origins (tool_call_id, parent_tool_call_id, sequence, origin) \
+        "INSERT INTO deepseek_code_tool_call_origins (tool_call_id, parent_tool_call_id, sequence, origin) \
          VALUES (?1, ?2, ?3, 'toolscript') \
          ON CONFLICT(tool_call_id) DO NOTHING",
         params![tool_call_id, parent_tool_call_id, sequence],
@@ -596,7 +783,7 @@ pub fn get_tool_origins_for_message(
 ) -> Result<Vec<(String, String, i64)>> {
     let mut stmt = conn.prepare_cached(
         "SELECT o.tool_call_id, o.parent_tool_call_id, o.sequence \
-         FROM tool_call_origins o JOIN tool_calls t ON t.id = o.tool_call_id \
+         FROM deepseek_code_tool_call_origins o JOIN deepseek_code_tool_calls t ON t.id = o.tool_call_id \
          WHERE t.message_id = ?1 ORDER BY o.sequence ASC, o.tool_call_id ASC",
     )?;
     let rows = stmt.query_map(params![message_id], |row| {
@@ -675,7 +862,7 @@ pub(super) fn pending_after_completion(
 ) -> Result<bool> {
     Ok(output.is_none()
         && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tool_calls WHERE id=? AND output IS NOT NULL)",
+            "SELECT EXISTS(SELECT 1 FROM deepseek_code_tool_calls WHERE id=? AND output IS NOT NULL)",
             [id],
             |r| r.get::<_, bool>(0),
         )?)
@@ -687,8 +874,8 @@ pub(super) fn upsert_stream_message(
     message_id: &str,
     content: &str,
 ) -> Result<()> {
-    conn.execute("INSERT INTO messages (id, conversation_id, role, content, created_at, sort_order)
-        VALUES (?1, ?2, 'assistant', ?3, ?4, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM messages WHERE conversation_id = ?2))
+    conn.execute("INSERT INTO deepseek_code_messages (id, conversation_id, role, content, created_at, sort_order)
+        VALUES (?1, ?2, 'assistant', ?3, ?4, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM deepseek_code_messages WHERE conversation_id = ?2))
         ON CONFLICT(id) DO UPDATE SET content = excluded.content",
         params![message_id, conversation_id, content, chrono::Utc::now().to_rfc3339()])?;
     Ok(())
@@ -851,14 +1038,14 @@ mod stream_tool_tests {
 
 /// Persist observed execution time independently of provider result payloads.
 pub fn set_tool_duration(conn: &Connection, id: &str, duration_ms: u64) -> Result<()> {
-    conn.execute("INSERT INTO tool_call_timings(tool_call_id,duration_ms) VALUES (?1,?2) ON CONFLICT(tool_call_id) DO UPDATE SET duration_ms=excluded.duration_ms", params![id, duration_ms.min(i64::MAX as u64) as i64])?;
+    conn.execute("INSERT INTO deepseek_code_tool_call_timings(tool_call_id,duration_ms) VALUES (?1,?2) ON CONFLICT(tool_call_id) DO UPDATE SET duration_ms=excluded.duration_ms", params![id, duration_ms.min(i64::MAX as u64) as i64])?;
     Ok(())
 }
 pub fn tool_duration(conn: &Connection, id: &str) -> Result<Option<u64>> {
     use rusqlite::OptionalExtension;
     Ok(conn
         .query_row(
-            "SELECT duration_ms FROM tool_call_timings WHERE tool_call_id=?1",
+            "SELECT duration_ms FROM deepseek_code_tool_call_timings WHERE tool_call_id=?1",
             params![id],
             |row| row.get::<_, u64>(0),
         )
@@ -871,7 +1058,7 @@ mod duration_tests {
     #[test]
     fn duration_roundtrips_and_legacy_rows_stay_unknown() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE tool_call_timings(tool_call_id TEXT PRIMARY KEY, duration_ms INTEGER NOT NULL)").unwrap();
+        conn.execute_batch("CREATE TABLE deepseek_code_tool_call_timings(tool_call_id TEXT PRIMARY KEY, duration_ms INTEGER NOT NULL)").unwrap();
         assert_eq!(tool_duration(&conn, "legacy").unwrap(), None);
         set_tool_duration(&conn, "call", 2050).unwrap();
         assert_eq!(tool_duration(&conn, "call").unwrap(), Some(2050));
@@ -926,21 +1113,36 @@ mod trajectory_tests {
         let payload = snapshots(297, &prompt);
         save_request_snapshots(&conn, "assistant", &payload).unwrap();
         let blobs: i64 = conn
-            .query_row("SELECT COUNT(*) FROM request_blobs", [], |row| row.get(0))
+            .query_row("SELECT COUNT(*) FROM deepseek_code_request_blobs", [], |row| row.get(0))
             .unwrap();
         assert_eq!(blobs, 2, "one blob per distinct header");
-        let raw: String = conn
+        let row_count: i64 = conn
             .query_row(
-                "SELECT requests_json FROM message_trajectory WHERE message_id='assistant'",
+                "SELECT COUNT(*) FROM deepseek_code_message_trajectory_requests WHERE message_id='assistant'",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert!(!raw.contains("You are a careful assistant"), "{raw}");
-        assert!(raw.contains("systemPromptRef"), "{raw}");
-        assert!(raw.contains("toolsRef"), "{raw}");
+        assert_eq!(row_count, 297, "one row per request");
+        let total_extra: i64 = conn
+            .query_row(
+                "SELECT SUM(LENGTH(extra_json)) FROM deepseek_code_message_trajectory_requests WHERE message_id='assistant'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let (extra0, sp_ref, tools_ref): (String, Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT extra_json, system_prompt_ref, tools_ref FROM deepseek_code_message_trajectory_requests WHERE message_id='assistant' AND seq=0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert!(!extra0.contains("You are a careful assistant"), "{extra0}");
+        assert!(sp_ref.is_some(), "system_prompt_ref should be set");
+        assert!(tools_ref.is_some(), "tools_ref should be set");
         assert!(
-            raw.len() < serde_json::to_string(&payload).unwrap().len() / 20,
+            (total_extra as usize) < serde_json::to_string(&payload).unwrap().len() / 20,
             "snapshots should shrink far below the inline form"
         );
     }
@@ -948,16 +1150,42 @@ mod trajectory_tests {
     #[test]
     fn round_trip_restores_every_field() {
         let conn = fixture();
-        let payload = snapshots(3, "prompt");
+        let payload = json!([
+            {
+                "id": "req-1",
+                "number": 1,
+                "source": "native_engine",
+                "providerId": "deepseek",
+                "systemPrompt": "prompt",
+                "tools": [{"name": "Read", "description": "reads a file"}],
+                "providerReasoning": {"api": "openai-responses", "provider": "openai", "model": "o3", "items": [{"type": "reasoning"}]},
+                "responseBlocks": [{"type": "text", "text": "hello world"}],
+                "usage": {"input_tokens": 42}
+            },
+            {
+                "id": "req-2",
+                "number": 2,
+                "systemPrompt": null,
+                "tools": [{"name": "Read", "description": "reads a file"}],
+                "usage": {"input_tokens": 100}
+            }
+        ]);
         save_request_snapshots(&conn, "assistant", &payload).unwrap();
+        // responseBlocks should be deduplicated into deepseek_code_model_requests
+        let inline_rb: Option<String> = conn
+            .query_row(
+                "SELECT response_blocks_json FROM deepseek_code_message_trajectory_requests WHERE message_id='assistant' AND seq=0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(inline_rb.is_none(), "responseBlocks should not be duplicated when request_id is saved in model_requests");
         let loaded = get_request_snapshots(&conn, "assistant").unwrap();
         assert_eq!(loaded, payload);
-        assert_eq!(loaded[1]["tools"], payload[1]["tools"]);
-        assert_eq!(loaded[2]["usage"]["input_tokens"], 2);
     }
 
     #[test]
-    fn legacy_rows_still_read() {
+    fn inline_extra_rows_still_read() {
         let conn = fixture();
         insert_message(
             &conn,
@@ -972,10 +1200,10 @@ mod trajectory_tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO message_trajectory(message_id, requests_json) VALUES (?1, ?2)",
+            "INSERT INTO deepseek_code_message_trajectory_requests(message_id, seq, request_id, has_response_blocks, extra_json) VALUES (?1, 0, 'old', 0, ?2)",
             params![
                 "legacy",
-                r#"[{"id":"old","systemPrompt":"inline prompt","tools":[]}]"#
+                r#"{"id":"old","systemPrompt":"inline prompt","tools":[]}"#
             ],
         )
         .unwrap();
@@ -988,7 +1216,7 @@ mod trajectory_tests {
     fn a_missing_blob_is_reported_not_invented() {
         let conn = fixture();
         save_request_snapshots(&conn, "assistant", &snapshots(1, "prompt")).unwrap();
-        conn.execute("DELETE FROM request_blobs", []).unwrap();
+        conn.execute("DELETE FROM deepseek_code_request_blobs", []).unwrap();
         let loaded = get_request_snapshots(&conn, "assistant").unwrap();
         assert!(loaded[0].get("systemPrompt").is_none(), "{loaded}");
         assert!(loaded[0]["systemPromptRef"].is_string(), "{loaded}");

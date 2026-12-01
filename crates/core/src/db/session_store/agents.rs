@@ -28,9 +28,9 @@ impl AgentSettings for DbManager {
 
 fn raw(c: &Connection, split: bool) -> Result<Option<String>> {
     let query = if split {
-        "SELECT value FROM global_settings WHERE domain='agent' AND name='agent-definitions'"
+        "SELECT value FROM deepseek_code_global_settings WHERE domain='agent' AND name='agent-definitions'"
     } else {
-        "SELECT value FROM peripheral_settings WHERE key='agent-definitions'"
+        "SELECT value FROM deepseek_code_peripheral_settings WHERE key='agent-definitions'"
     };
     Ok(c.query_row(query, [], |r| r.get(0)).optional()?)
 }
@@ -77,8 +77,8 @@ impl<D: AgentSettings> AgentCatalog for D {
             );
             let saved=self.directory_write("save agent definition",&definition.id,remaining,|tx|{
                 if raw(tx,D::SPLIT)? != previous {return Ok(false);}
-                let sql=if D::SPLIT {"INSERT INTO global_settings VALUES('agent','agent-definitions',?1) ON CONFLICT(domain,name) DO UPDATE SET value=excluded.value"}
-                    else {"INSERT INTO peripheral_settings VALUES('agent-definitions',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value"};
+                let sql=if D::SPLIT {"INSERT INTO deepseek_code_global_settings VALUES('agent','agent-definitions',?1) ON CONFLICT(domain,name) DO UPDATE SET value=excluded.value"}
+                    else {"INSERT INTO deepseek_code_peripheral_settings VALUES('agent-definitions',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value"};
                 tx.execute(sql,[&next])?;
                 Ok(true)
             })?;
@@ -135,14 +135,14 @@ impl SessionRepository<'_> {
     pub(crate) fn bind_agent(&self, definition: &Definition) -> Result<()> {
         let raw = serde_json::to_string(definition)?;
         self.write("agent binding",|c,id|{
-            c.execute("INSERT INTO session_agents(conversation_id,definition) VALUES(?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET definition=excluded.definition",params![id,raw])?;
+            c.execute("INSERT INTO deepseek_code_session_agents(conversation_id,definition) VALUES(?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET definition=excluded.definition",params![id,raw])?;
             Ok(())
         })
     }
     pub(crate) fn bound_agent(&self) -> Result<Option<Definition>> {
         let raw: Option<String> = self.read(|c, id| {
             Ok(c.query_row(
-                "SELECT definition FROM session_agents WHERE conversation_id=?1",
+                "SELECT definition FROM deepseek_code_session_agents WHERE conversation_id=?1",
                 [id],
                 |r| r.get(0),
             )

@@ -77,6 +77,8 @@ enum Update {
     ShellContext(std::path::PathBuf, String, Option<deepseek_code_core::db::session_store::SessionDb>),
     /// The model and reasoning effort, shown in the footer.
     ModelLabel(String),
+    StatusBar(super::status_bar::StatusBarData),
+    ContextUsage(u64),
     Activity(String),
     HookActivity(Option<String>),
     Usage(Value),
@@ -271,6 +273,9 @@ impl LiveTurn {
     }
     pub fn usage(&self, value: &Value) {
         let _ = self.updates.send(Update::Usage(value.clone()));
+    }
+    pub fn context_usage(&self, used: u64) {
+        let _ = self.updates.send(Update::ContextUsage(used));
     }
     pub fn question(&self, text: String) -> oneshot::Receiver<String> {
         let (send, receive) = oneshot::channel();
@@ -511,6 +516,7 @@ struct State {
     /// The model and effort, then the session's working directory, at the
     /// right of the footer.
     model_label: String,
+    status_bar: Option<super::status_bar::StatusBarData>,
     workspace: String,
     shell_context: Option<(std::path::PathBuf, String)>,
     shell_expanded: bool,
@@ -673,6 +679,7 @@ impl State {
             goal_proposal: None,
             mode,
             model_label: String::new(),
+            status_bar: None,
             workspace: String::new(),
             shell_context: None,
             shell_expanded: false,
@@ -2044,22 +2051,41 @@ impl Frame {
             (if rows.is_empty() { vec![prompt.clone()] } else { rows }, row, column)
         };
         let draft_height = draft_rows.len();
-        // Counted from the frame's end: the footer rule, the footer, then the rows below the cursor.
-        let cursor_from_end =
-            super::prompt_display::COMPOSER_CHROME_ROWS + draft_height - 1 - draft_cursor_row;
         let status = clip(&state.status_line(), width);
         let indicator = crate::terminal::style::mode_indicator(&state.mode);
-        let mode = format!(
-            "{} {}",
-            crate::terminal::style::status_mode(&state.mode),
-            state.model_label
-        );
-        let mode = if super::scrollback::compact() {
-            format!("{mode} · Compact · Alt+M")
+        let compact_extra = super::scrollback::compact().then_some("Compact · Alt+M");
+        let (footer_rows, use_theme_colors) = if let Some(feedback) = state.copy_feedback.as_deref()
+        {
+            (vec![clip(feedback, width)], true)
+        } else if let Some(bar) = &state.status_bar {
+            let bg = (state.shells > 0).then(|| {
+                let word = if state.shells == 1 { "shell" } else { "shells" };
+                format!("{} {word} \u{b7} \u{2193} to manage", state.shells)
+            });
+            (
+                bar.render_lines(&state.mode, bg.as_deref(), compact_extra, width),
+                bar.use_theme_colors,
+            )
         } else {
-            mode
+            let mode = format!(
+                "{} {}",
+                crate::terminal::style::status_mode(&state.mode),
+                state.model_label
+            );
+            let mode = if let Some(extra) = compact_extra {
+                format!("{mode} · {extra}")
+            } else {
+                mode
+            };
+            (vec![clip(&mode, width)], true)
         };
-        let mode = state.copy_feedback.as_deref().unwrap_or(&mode);
+        let mode = footer_rows.first().cloned().unwrap_or_default();
+        // Counted from the frame's end: the footer rule, the footer rows, then the rows below the cursor.
+        let cursor_from_end = super::prompt_display::COMPOSER_CHROME_ROWS
+            + footer_rows.len().saturating_sub(1)
+            + draft_height
+            - 1
+            - draft_cursor_row;
         let rule = "─".repeat(width);
         let budget = if state.shell_expanded { (size.1 as usize).saturating_sub(10).max(2) } else { content_budget(size.1) };
         let panel = state.details.render(width, budget);
@@ -2116,30 +2142,35 @@ impl Frame {
         let closing_rule = lines.len();
         lines.push(rule);
         let footer_row = lines.len();
-        lines.push(clip(&mode, width));
+        let footer_count = footer_rows.len();
+        for row in &footer_rows {
+            lines.push(clip(row, width));
+        }
         if !color {
             lines[1] = status;
         } else {
             use crossterm::style::{ResetColor, SetForegroundColor};
-            for index in [2, footer_row] {
-                // A pending question is the one thing the user must act on.
-                let color = if index == 2 && state.answer.is_some() {
-                    crate::terminal::style::accent()
-                } else {
-                    crate::terminal::style::muted()
-                };
-                lines[index] = format!("{}{}{}", SetForegroundColor(color), lines[index], ResetColor);
-            }
-            if let Some((label, color)) = &indicator {
-                let footer = clip(&mode, width);
-                if let Some(rest) = footer.strip_prefix(label.as_str()) {
-                    lines[footer_row] = format!(
-                        "{}{label}{}{rest}{}",
-                        SetForegroundColor(*color),
-                        SetForegroundColor(crate::terminal::style::muted()),
-                        ResetColor
-                    );
-                }
+            let hint_color = if state.answer.is_some() {
+                crate::terminal::style::accent()
+            } else {
+                crate::terminal::style::muted()
+            };
+            lines[2] = format!("{}{}{}", SetForegroundColor(hint_color), lines[2], ResetColor);
+            let footer_color = if use_theme_colors {
+                indicator
+                    .as_ref()
+                    .map(|(_, c)| *c)
+                    .unwrap_or_else(crate::terminal::style::muted)
+            } else {
+                crate::terminal::style::muted()
+            };
+            for index in footer_row..footer_row + footer_count {
+                lines[index] = format!(
+                    "{}{}{}",
+                    SetForegroundColor(footer_color),
+                    lines[index],
+                    ResetColor
+                );
             }
             for index in [3, closing_rule] {
                 lines[index] = format!(
@@ -2579,6 +2610,17 @@ fn run(
                     state.model_label = label;
                     dirty = true;
                 }
+                Ok(Update::StatusBar(data)) => {
+                    state.status_bar = Some(data);
+                    dirty = true;
+                }
+                Ok(Update::ContextUsage(used)) => {
+                    if let Some(bar) = state.status_bar.as_mut() {
+                        if bar.update_context_usage(used) {
+                            dirty = true;
+                        }
+                    }
+                }
                 Ok(Update::HookActivity(activity)) => {
                     state.hook_activity = activity;
                     dirty = true;
@@ -2741,13 +2783,15 @@ fn run(
                     }
                     state.running.clear();
                     // As in the reference CLI, after a blank line:
-                    // "✻ Churned for 7m 7s · done 10:41 AM".
+                    // "✻ Churned for 7m 7s · done 10:41 AM · 133.5 tok/s · cache 91%".
+                    let elapsed = state.started.elapsed();
                     let mut footer = format!(
-                        "\u{273b} {} for {} \u{b7} {} {}",
-                        PAST_VERBS[state.frame.wrapping_add(state.started.elapsed().subsec_nanos() as usize) % PAST_VERBS.len()],
-                        short_duration(state.started.elapsed().as_secs()),
+                        "\u{273b} {} for {} \u{b7} {} {}{}",
+                        PAST_VERBS[state.frame.wrapping_add(elapsed.subsec_nanos() as usize) % PAST_VERBS.len()],
+                        short_duration(elapsed.as_secs()),
                         error.as_deref().unwrap_or("done"),
-                        chrono::Local::now().format("%-I:%M %p")
+                        chrono::Local::now().format("%-I:%M %p"),
+                        state.usage.metrics_suffix(elapsed),
                     );
                     // As in the reference CLI, a turn that leaves agents running
                     // says so instead of its duration.
@@ -4964,6 +5008,16 @@ impl TurnDisplay {
             let _ = live.updates.send(Update::ModelLabel(label.to_owned()));
         }
     }
+    pub fn set_status_bar(&self, data: super::status_bar::StatusBarData) {
+        if let Some(live) = &self.live {
+            let _ = live.updates.send(Update::StatusBar(data));
+        }
+    }
+    pub fn update_context_usage(&self, used: u64) {
+        if let Some(live) = &self.live {
+            live.context_usage(used);
+        }
+    }
     pub fn set_permission_mode(&mut self, mode: &str) {
         if let Some(live) = &self.live { live.permission_mode(mode); }
         self.fallback.set_permission_mode(mode);
@@ -5417,7 +5471,7 @@ mod completion_tests {
                 // Old records may repeat the provider raw id across messages.
                 message_repo::insert_tool_call(conn, &format!("{message}:same-raw"), message, "Read", Some("{}"), Some("ok"), false, 0)?;
             }
-            conn.execute("UPDATE manifest SET message_count=(SELECT count(*) FROM messages),content_revision=content_revision+1",[])?;
+            conn.execute("UPDATE deepseek_code_manifest SET message_count=(SELECT count(*) FROM deepseek_code_messages),content_revision=content_revision+1",[])?;
                 Ok(())
         }).unwrap().unwrap();
         let mut display = TurnDisplay::new(

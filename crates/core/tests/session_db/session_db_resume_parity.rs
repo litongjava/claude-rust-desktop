@@ -79,7 +79,7 @@ fn fork_and_clear_remain_visible_in_the_worktree_picker() -> Result<()> {
     drop((sessions, db));
     let conn = rusqlite::Connection::open(root.path().join("global.db"))?;
     conn.execute(
-        "UPDATE conversations SET workspace_path=?1 WHERE id IN (?2,?3)",
+        "UPDATE deepseek_code_conversations SET workspace_path=?1 WHERE id IN (?2,?3)",
         rusqlite::params![project.to_str(), fork, clear],
     )?;
     conn.pragma_update(None, "user_version", 14)?;
@@ -109,7 +109,7 @@ fn continue_selects_the_greater_id_on_tied_activity() -> Result<()> {
         sessions.append(id, "user", "tie")?;
     }
     rusqlite::Connection::open(root.path().join("global.db"))?.execute(
-        "UPDATE conversations SET updated_at='2030-01-01T00:00:00Z' WHERE id IN (?1,?2)",
+        "UPDATE deepseek_code_conversations SET updated_at='2030-01-01T00:00:00Z' WHERE id IN (?1,?2)",
         ids,
     )?;
     assert_eq!(sessions.latest(root.path())?.unwrap().id, ids[1]);
@@ -167,12 +167,12 @@ fn latest_preview_uses_creation_time_after_import() -> Result<()> {
             .join("session.db"),
     )?;
     old.execute_batch(
-        "UPDATE projection_state SET latest_prompt='last in transcript'; PRAGMA user_version=9",
+        "UPDATE deepseek_code_projection_state SET latest_prompt='last in transcript'; PRAGMA user_version=9",
     )?;
     drop(old);
     let global = rusqlite::Connection::open(root.path().join("global.db"))?;
     global.execute(
-        "UPDATE conversations SET latest_prompt='last in transcript' WHERE id=?1",
+        "UPDATE deepseek_code_conversations SET latest_prompt='last in transcript' WHERE id=?1",
         [id],
     )?;
     drop(global);

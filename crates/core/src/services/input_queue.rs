@@ -79,7 +79,7 @@ impl DeliveredInput {
 }
 
 pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS tool_queued_inputs (tool_call_id TEXT PRIMARY KEY REFERENCES tool_calls(id) ON DELETE CASCADE, inputs_json TEXT NOT NULL)")?;
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS deepseek_code_tool_queued_inputs (tool_call_id TEXT PRIMARY KEY REFERENCES deepseek_code_tool_calls(id) ON DELETE CASCADE, inputs_json TEXT NOT NULL)")?;
     for (name, definition) in [
         ("request_id", "TEXT"),
         ("revision", "INTEGER NOT NULL DEFAULT 1"),
@@ -91,18 +91,18 @@ pub fn migrate(conn: &rusqlite::Connection) -> Result<()> {
         ("prompt_origin", "TEXT NOT NULL DEFAULT 'legacy_queue'"),
     ] {
         let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_input_queue') WHERE name=?1)",
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('deepseek_code_session_input_queue') WHERE name=?1)",
             [name],
             |row| row.get(0),
         )?;
         if !exists {
             conn.execute_batch(&format!(
-                "ALTER TABLE session_input_queue ADD COLUMN {name} {definition}"
+                "ALTER TABLE deepseek_code_session_input_queue ADD COLUMN {name} {definition}"
             ))?;
         }
     }
-    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_input_queue_request ON session_input_queue(session_id,request_id);
-        CREATE TABLE IF NOT EXISTS session_input_queue_control (session_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0);")?;
+    conn.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS idx_input_queue_request ON deepseek_code_session_input_queue(session_id,request_id);
+        CREATE TABLE IF NOT EXISTS deepseek_code_session_input_queue_control (session_id TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0);")?;
     Ok(())
 }
 
@@ -111,7 +111,7 @@ pub fn save_delivered(
     tool: &str,
     inputs: &[DeliveredInput],
 ) -> Result<()> {
-    conn.execute("INSERT INTO tool_queued_inputs(tool_call_id,inputs_json) VALUES(?1,?2) ON CONFLICT(tool_call_id) DO UPDATE SET inputs_json=excluded.inputs_json",
+    conn.execute("INSERT INTO deepseek_code_tool_queued_inputs(tool_call_id,inputs_json) VALUES(?1,?2) ON CONFLICT(tool_call_id) DO UPDATE SET inputs_json=excluded.inputs_json",
         rusqlite::params![tool, serde_json::to_string(inputs)?])?;
     Ok(())
 }
@@ -120,7 +120,7 @@ pub fn load_delivered(conn: &rusqlite::Connection, tool: &str) -> Result<Vec<Del
     use rusqlite::OptionalExtension;
     let raw: Option<String> = conn
         .query_row(
-            "SELECT inputs_json FROM tool_queued_inputs WHERE tool_call_id=?1",
+            "SELECT inputs_json FROM deepseek_code_tool_queued_inputs WHERE tool_call_id=?1",
             [tool],
             |row| row.get(0),
         )
@@ -134,7 +134,7 @@ pub fn load_delivered(conn: &rusqlite::Connection, tool: &str) -> Result<Vec<Del
 pub fn push(db: &DbManager, session: &str, text: &str) -> Result<()> {
     db.with_conn(|conn| {
         conn.execute(
-            "INSERT INTO session_input_queue (session_id, content, created_at) VALUES (?1, ?2, ?3)",
+            "INSERT INTO deepseek_code_session_input_queue (session_id, content, created_at) VALUES (?1, ?2, ?3)",
             rusqlite::params![session, text, chrono::Utc::now().to_rfc3339()],
         )
     })??;
@@ -146,11 +146,11 @@ pub fn take(db: &DbManager, session: &str) -> Result<Vec<String>> {
     db.with_conn(|conn| -> Result<Vec<String>> {
         let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         let texts = {
-            let mut statement = tx.prepare("SELECT content FROM session_input_queue WHERE session_id = ?1 AND request_id IS NULL ORDER BY id")?;
+            let mut statement = tx.prepare("SELECT content FROM deepseek_code_session_input_queue WHERE session_id = ?1 AND request_id IS NULL ORDER BY id")?;
             let rows = statement.query_map([session], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        tx.execute("DELETE FROM session_input_queue WHERE session_id = ?1 AND request_id IS NULL", [session])?;
+        tx.execute("DELETE FROM deepseek_code_session_input_queue WHERE session_id = ?1 AND request_id IS NULL", [session])?;
         tx.commit()?;
         Ok(texts)
     })?
@@ -166,13 +166,13 @@ pub fn take_where(
     db.with_conn(|conn| -> Result<Vec<String>> {
         let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
         let rows = {
-            let mut statement = tx.prepare("SELECT id, content FROM session_input_queue WHERE session_id = ?1 AND request_id IS NULL ORDER BY id")?;
+            let mut statement = tx.prepare("SELECT id, content FROM deepseek_code_session_input_queue WHERE session_id = ?1 AND request_id IS NULL ORDER BY id")?;
             let rows = statement.query_map([session], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut texts = Vec::new();
         for (id, text) in rows.into_iter().filter(|(_, text)| wanted(text)) {
-            tx.execute("DELETE FROM session_input_queue WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM deepseek_code_session_input_queue WHERE id = ?1", [id])?;
             texts.push(text);
         }
         tx.commit()?;
@@ -203,7 +203,7 @@ pub(crate) fn shared_cancel_undelivered(
                 continue;
             }
             tx.execute(
-                "UPDATE session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1",
+                "UPDATE deepseek_code_session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1",
                 [id],
             )?;
             undelivered.push(QueueItem {
@@ -221,7 +221,7 @@ pub(crate) fn shared_cancel_undelivered(
 pub fn any(db: &DbManager, session: &str, wanted: impl Fn(&str) -> bool) -> Result<bool> {
     db.with_conn(|conn| -> Result<bool> {
         let mut statement = conn.prepare(
-            "SELECT content FROM session_input_queue WHERE session_id = ?1 AND request_id IS NULL",
+            "SELECT content FROM deepseek_code_session_input_queue WHERE session_id = ?1 AND request_id IS NULL",
         )?;
         let rows = statement.query_map([session], |row| row.get::<_, String>(0))?;
         for text in rows {
@@ -349,7 +349,7 @@ fn read_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueItem> {
 
 fn get_item(conn: &rusqlite::Connection, session: &str, id: i64) -> Result<QueueItem> {
     use rusqlite::OptionalExtension;
-    conn.query_row(&format!("SELECT {ITEM_COLUMNS} FROM session_input_queue WHERE session_id=?1 AND id=?2 AND request_id IS NOT NULL"),
+    conn.query_row(&format!("SELECT {ITEM_COLUMNS} FROM deepseek_code_session_input_queue WHERE session_id=?1 AND id=?2 AND request_id IS NOT NULL"),
         rusqlite::params![session,id], read_item).optional()?.ok_or_else(|| QueueError::NotFound.into())
 }
 
@@ -402,13 +402,13 @@ pub(crate) fn shared_enqueue(
         use rusqlite::OptionalExtension;
         let tx = crate::db::write_transaction(conn)?;
         let existing: Option<(i64,String,String)> = tx.query_row(
-            "SELECT id,admission_json,prompt_origin FROM session_input_queue WHERE session_id=?1 AND request_id=?2",
+            "SELECT id,admission_json,prompt_origin FROM deepseek_code_session_input_queue WHERE session_id=?1 AND request_id=?2",
             rusqlite::params![session,request_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         if let Some((id, original, prior_origin)) = existing {
             if original != admission || (prior_origin != "legacy_queue" && prior_origin != origin.tag()) { return Err(QueueError::Conflict.into()); }
             return get_item(&tx, session, id);
         }
-        tx.execute("INSERT INTO session_input_queue(session_id,content,created_at,request_id,content_json,admission_json,mode,prompt_origin) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        tx.execute("INSERT INTO deepseek_code_session_input_queue(session_id,content,created_at,request_id,content_json,admission_json,mode,prompt_origin) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
             rusqlite::params![session,content.as_str().unwrap_or(""),chrono::Utc::now().to_rfc3339(),request_id,serde_json::to_string(&content)?,admission,mode.as_str(),origin.tag()])?;
         let item = get_item(&tx,session,tx.last_insert_rowid())?;
         tx.commit()?;
@@ -422,7 +422,7 @@ pub fn list(db:&impl SessionAccess,session:&str)->Result<Vec<QueueItem>>{
 }
 pub(crate) fn shared_list(db: &DbManager, session: &str) -> Result<Vec<QueueItem>> {
     db.with_conn(|conn| -> Result<Vec<QueueItem>> {
-        let mut stmt = conn.prepare(&format!("SELECT {ITEM_COLUMNS} FROM session_input_queue WHERE session_id=?1 AND request_id IS NOT NULL ORDER BY id"))?;
+        let mut stmt = conn.prepare(&format!("SELECT {ITEM_COLUMNS} FROM deepseek_code_session_input_queue WHERE session_id=?1 AND request_id IS NOT NULL ORDER BY id"))?;
         let rows = stmt.query_map([session],read_item)?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     })?
@@ -443,10 +443,10 @@ pub(crate) fn mutate(
         if action == "edit" && !text_only(&item.content) { return Err(QueueError::AttachmentsReadOnly.into()); }
         if matches!(action, "claim" | "steer") && paused_conn(&tx,session)? { return Err(QueueError::Paused.into()); }
         match action {
-            "edit" => { let text = text.expect("edit text"); tx.execute("UPDATE session_input_queue SET content=?1,content_json=?2,revision=revision+1 WHERE id=?3", rusqlite::params![text,serde_json::to_string(text)?,id])?; }
-            "steer" => { tx.execute("UPDATE session_input_queue SET mode='steer',revision=revision+1 WHERE id=?1", [id])?; }
-            "remove" => { tx.execute("UPDATE session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1", [id])?; }
-            "claim" => { tx.execute("UPDATE session_input_queue SET state='claimed',revision=revision+1 WHERE id=?1", [id])?; }
+            "edit" => { let text = text.expect("edit text"); tx.execute("UPDATE deepseek_code_session_input_queue SET content=?1,content_json=?2,revision=revision+1 WHERE id=?3", rusqlite::params![text,serde_json::to_string(text)?,id])?; }
+            "steer" => { tx.execute("UPDATE deepseek_code_session_input_queue SET mode='steer',revision=revision+1 WHERE id=?1", [id])?; }
+            "remove" => { tx.execute("UPDATE deepseek_code_session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1", [id])?; }
+            "claim" => { tx.execute("UPDATE deepseek_code_session_input_queue SET state='claimed',revision=revision+1 WHERE id=?1", [id])?; }
             _ => unreachable!(),
         }
         let updated = get_item(&tx,session,id)?;
@@ -479,9 +479,9 @@ pub fn claim_next(db: &DbManager, session: &str, mode: QueueMode) -> Result<Opti
         use rusqlite::OptionalExtension;
         let tx = crate::db::write_transaction(conn)?;
         if paused_conn(&tx,session)? { return Ok(None); }
-        let id: Option<i64> = tx.query_row("SELECT id FROM session_input_queue WHERE session_id=?1 AND request_id IS NOT NULL AND state='queued' AND mode=?2 ORDER BY id LIMIT 1",rusqlite::params![session,mode.as_str()], |r| r.get(0)).optional()?;
+        let id: Option<i64> = tx.query_row("SELECT id FROM deepseek_code_session_input_queue WHERE session_id=?1 AND request_id IS NOT NULL AND state='queued' AND mode=?2 ORDER BY id LIMIT 1",rusqlite::params![session,mode.as_str()], |r| r.get(0)).optional()?;
         let Some(id) = id else { return Ok(None); };
-        tx.execute("UPDATE session_input_queue SET state='claimed',revision=revision+1 WHERE id=?1",[id])?;
+        tx.execute("UPDATE deepseek_code_session_input_queue SET state='claimed',revision=revision+1 WHERE id=?1",[id])?;
         let item = get_item(&tx,session,id)?;
         tx.commit()?;
         Ok(Some(item))
@@ -507,7 +507,7 @@ pub fn handoff(
         if item.state != QueueState::Claimed || item.revision != revision { return Err(QueueError::Conflict.into()); }
         let handoff_id = format!("queue-input-{id}");
         persist(&tx,&item,&handoff_id)?;
-        tx.execute("UPDATE session_input_queue SET state='handoff',handoff_id=?1,revision=revision+1 WHERE id=?2",rusqlite::params![handoff_id,id])?;
+        tx.execute("UPDATE deepseek_code_session_input_queue SET state='handoff',handoff_id=?1,revision=revision+1 WHERE id=?2",rusqlite::params![handoff_id,id])?;
         let updated = get_item(&tx,session,id)?;
         tx.commit()?;
         Ok(updated)
@@ -516,7 +516,7 @@ pub fn handoff(
 
 fn paused_conn(conn: &rusqlite::Connection, session: &str) -> Result<bool> {
     Ok(conn.query_row(
-        "SELECT COALESCE((SELECT paused FROM session_input_queue_control WHERE session_id=?1),0)",
+        "SELECT COALESCE((SELECT paused FROM deepseek_code_session_input_queue_control WHERE session_id=?1),0)",
         [session],
         |r| r.get(0),
     )?)
@@ -532,7 +532,7 @@ pub fn set_paused(db:&impl SessionAccess,session:&str,value:bool)->Result<()>{
 }
 pub(crate) fn shared_set_paused(db: &DbManager, session: &str, paused: bool) -> Result<()> {
     db.with_conn(|conn| -> Result<()> {
-        conn.execute("INSERT INTO session_input_queue_control(session_id,paused) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET paused=excluded.paused",rusqlite::params![session,paused])?;
+        conn.execute("INSERT INTO deepseek_code_session_input_queue_control(session_id,paused) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET paused=excluded.paused",rusqlite::params![session,paused])?;
         Ok(())
     })?
 }
@@ -558,7 +558,7 @@ mod durable_tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("db.sqlite");
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("CREATE TABLE session_input_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL,content TEXT NOT NULL,created_at TEXT NOT NULL); INSERT INTO session_input_queue(session_id,content,created_at) VALUES('a','legacy','now');").unwrap();
+        conn.execute_batch("CREATE TABLE deepseek_code_session_input_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL,content TEXT NOT NULL,created_at TEXT NOT NULL); INSERT INTO deepseek_code_session_input_queue(session_id,content,created_at) VALUES('a','legacy','now');").unwrap();
         drop(conn);
         let db = DbManager::new(path.clone()).unwrap();
         db.init().unwrap();

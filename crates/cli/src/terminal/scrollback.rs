@@ -1423,10 +1423,10 @@ mod tests {
         .unwrap();
         let record = json!({"id":task,"status":"completed","metadata":{"managed_shell":true},"output":{"exit_code":0}});
         db.with_conn(|conn| {
-            conn.execute_batch("CREATE TABLE tasks(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
+            conn.execute_batch("CREATE TABLE deepseek_code_tasks(id TEXT PRIMARY KEY, body TEXT NOT NULL)")
                 .unwrap();
             conn.execute(
-                "INSERT INTO tasks VALUES (?1,?2)",
+                "INSERT INTO deepseek_code_tasks VALUES (?1,?2)",
                 [&task, &record.to_string()],
             )
             .unwrap();

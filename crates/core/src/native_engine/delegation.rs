@@ -2055,7 +2055,7 @@ fn child_usage_accumulates_requests_without_counting_repeated_snapshots_or_paren
         .db
         .fixture_shard(&id, |conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM model_requests WHERE conversation_id=?1",
+                "SELECT COUNT(*) FROM deepseek_code_model_requests WHERE conversation_id=?1",
                 [&id],
                 |r| r.get::<_, i64>(0),
             )

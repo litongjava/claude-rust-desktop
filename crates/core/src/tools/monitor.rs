@@ -611,12 +611,14 @@ pub fn collect_events(root: &Path, session: &str) -> Result<Vec<Event>> {
         }
         Err(error) => return Err(error.into()),
     };
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS monitor_event_claims(task_id TEXT, seq INTEGER, PRIMARY KEY(task_id, seq))",
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &tx,
+        crate::db::peripheral_schemas::MONITOR_CLAIMS_LEGACY_TABLES,
+        crate::db::peripheral_schemas::MONITOR_CLAIMS_SCHEMA_SQL,
     )?;
     let tasks = {
         let mut statement = tx.prepare(
-            "SELECT tasks.id, body -> '$.subject' FROM tasks WHERE json_extract(body,'$.metadata.monitor')=1 ORDER BY tasks.rowid",
+            "SELECT deepseek_code_tasks.id, body -> '$.subject' FROM deepseek_code_tasks WHERE json_extract(body,'$.metadata.monitor')=1 ORDER BY deepseek_code_tasks.rowid",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
@@ -658,7 +660,7 @@ pub fn collect_events(root: &Path, session: &str) -> Result<Vec<Event>> {
         records.sort_by_key(|(seq, _, _)| *seq);
         for (seq, kind, text) in records {
             if tx.execute(
-                "INSERT OR IGNORE INTO monitor_event_claims(task_id, seq) VALUES(?1, ?2)",
+                "INSERT OR IGNORE INTO deepseek_code_monitor_event_claims(task_id, seq) VALUES(?1, ?2)",
                 rusqlite::params![&id, seq],
             )? == 0
             {
@@ -811,7 +813,7 @@ mod tests {
         )
         .unwrap();
         db.execute_batch(
-            "CREATE TRIGGER reject_publication BEFORE UPDATE ON tasks
+            "CREATE TRIGGER reject_publication BEFORE UPDATE ON deepseek_code_tasks
             WHEN json_extract(NEW.body,'$.status')='running'
             BEGIN SELECT RAISE(ABORT,'running publication blocked'); END",
         )
@@ -898,7 +900,7 @@ mod tests {
     #[cfg(unix)]
     fn stored_task(db: &rusqlite::Connection, id: &str) -> Value {
         let body: String = db
-            .query_row("SELECT body FROM tasks WHERE id=?1", [id], |row| row.get(0))
+            .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [id], |row| row.get(0))
             .unwrap();
         serde_json::from_str(&body).unwrap()
     }
@@ -1059,7 +1061,7 @@ mod tests {
             if let Some(timestamp) = future_time {
                 // Model an edit committed before a backwards system clock adjustment.
                 db.execute(
-                    "UPDATE tasks SET body=json_set(body,'$.updatedAt',?2) WHERE id=?1",
+                    "UPDATE deepseek_code_tasks SET body=json_set(body,'$.updatedAt',?2) WHERE id=?1",
                     rusqlite::params![id, timestamp],
                 )
                 .unwrap();
@@ -1153,11 +1155,11 @@ mod tests {
             let (id, db) = runtime.block_on(locked_clean_exit(root.path(), &session));
             let invalid_time = "2099-06-15T00:00:00Z\0not a timestamp";
             db.execute(
-                "UPDATE tasks SET body=json_set(body,'$.output',json(?2),'$.status',json(?3),'$.updatedAt',?4) WHERE id=?1",
+                "UPDATE deepseek_code_tasks SET body=json_set(body,'$.output',json(?2),'$.status',json(?3),'$.updatedAt',?4) WHERE id=?1",
                 rusqlite::params![id, token, source_status, invalid_time],
             ).unwrap();
             let body = || {
-                db.query_row("SELECT body FROM tasks WHERE id=?1", [&id], |r| {
+                db.query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [&id], |r| {
                     r.get::<_, String>(0)
                 })
                 .unwrap()

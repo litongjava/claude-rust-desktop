@@ -789,7 +789,7 @@ async fn mid_turn_steer_reload_preserves_in_flight_encrypted_reasoning_without_h
             let snaps = message_repo::get_request_snapshots(conn, &asst1).unwrap();
             let count: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM model_requests WHERE message_id = ?1 AND status = 'completed'",
+                    "SELECT COUNT(*) FROM deepseek_code_model_requests WHERE message_id = ?1 AND status = 'completed'",
                     [&asst1],
                     |r| r.get(0),
                 )

@@ -56,9 +56,39 @@ async fn authorize(
 }
 pub async fn handle(argument: &str, session: &Session, input: &mut TerminalInput) -> Result<()> {
     let argument = argument.trim();
+    if argument.is_empty() && crate::terminal::picker::available() && !input.is_fixture() {
+        let settings = setup::load(&session.paths.data_dir)?.unwrap_or_default();
+        let preview = crate::session_commands::status_bar(session).await;
+        if let Some(selection) = crate::terminal::statusline_picker::run(
+            settings.effective_use_theme_colors(),
+            &settings.effective_items(),
+            preview,
+            session.permission_mode(),
+        )? {
+            setup::save_display(
+                &session.paths.data_dir,
+                selection.use_theme_colors,
+                selection.items,
+            )?;
+            let updated = crate::session_commands::status_bar(session).await;
+            input.set_effort(Some(updated.render_single_line(session.permission_mode())));
+            input.set_status_bar(updated);
+            command_eprintln!("Status line updated.");
+        } else {
+            command_eprintln!("Status line configuration unchanged.");
+        }
+        return Ok(());
+    }
     if matches!(argument, "" | "show") {
         let current = crate::display_commands::load(session)?;
-        command_eprintln!("Status line command: {:?}\nRust user settings: {}\n/statusline setup [description] imports PS1/PowerShell prompt or describes a new display.\n/statusline command <shell script> sets a command; /statusline off disables it.", current.statusline.as_deref().unwrap_or("off"), setup::path(&session.paths.data_dir).display());
+        let settings = setup::load(&session.paths.data_dir)?.unwrap_or_default();
+        command_eprintln!(
+            "Status line items: {}\nUse theme colors: {}\nStatus line command: {:?}\nRust user settings: {}\n/statusline opens the interactive configurator.\n/statusline setup [description] imports PS1/PowerShell prompt or describes a new display.\n/statusline command <shell script> sets a command; /statusline off disables it.",
+            settings.effective_items().join(", "),
+            settings.effective_use_theme_colors(),
+            current.statusline.as_deref().unwrap_or("off"),
+            setup::path(&session.paths.data_dir).display()
+        );
         return Ok(());
     }
     if argument == "off" {
@@ -157,7 +187,7 @@ pub async fn handle(argument: &str, session: &Session, input: &mut TerminalInput
     let destination = setup::path(&session.paths.data_dir);
     authorize(session, vec![
         ("Bash", json!({"command":command})),
-        ("Write", json!({"file_path":destination,"content":serde_json::to_string(&setup::Settings{command:Some(command.clone())})?})),
+        ("Write", json!({"file_path":destination,"content":serde_json::to_string(&setup::Settings{command:Some(command.clone()),..Default::default()})?})),
     ], input, &format!("Configure recurring status line command for this Rust data directory:\n{}\nCommand (escaped):\n{command:?}", destination.display())).await?;
     setup::save(&session.paths.data_dir, Some(command))?;
     command_eprintln!("Status line saved. It will run at the next prompt. Use /statusline setup <changes> to refine it.");

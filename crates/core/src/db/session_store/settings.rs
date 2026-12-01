@@ -74,7 +74,7 @@ impl SessionWrite<'_> {
     }
     pub fn clear_setting<T>(&self, key: Setting<T>) -> Result<()> {
         self.0.execute(
-            "DELETE FROM peripheral_settings WHERE key=?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key.name.as_ref()],
         )?;
         Ok(())
@@ -124,12 +124,16 @@ pub fn default_autocompact_tokens(window: u64) -> Option<u64> {
     Some(window * 4 / 5).filter(|tokens| *tokens > 0)
 }
 
+/// Default context percentage at which the model is reminded to queue compaction.
+pub const DEFAULT_COMPACT_REMINDER_PERCENT: u8 = 60;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub effort: Option<Effort>,
     pub autocompact_percent: Option<CompactPercent>,
     pub autocompact_off: bool,
+    pub compact_reminder_percent: Option<CompactPercent>,
     pub goal: Option<CliGoal>,
 }
 
@@ -144,6 +148,13 @@ impl Preferences {
             None if self.autocompact_off => None,
             None => default_autocompact_tokens(window),
         }
+    }
+
+    /// Context percentage at which the model is reminded to call CompactContext.
+    pub fn compact_reminder_percent(&self) -> u8 {
+        self.compact_reminder_percent
+            .map(u8::from)
+            .unwrap_or(DEFAULT_COMPACT_REMINDER_PERCENT)
     }
 }
 
@@ -235,6 +246,7 @@ pub const PERMISSIONS: Setting<HashMap<String, PermissionAction>> = Setting::new
 pub const DISPLAY: Setting<Display> = Setting::new("cli.display");
 pub const EDITOR: Setting<Editor> = Setting::new("cli.ide");
 pub const LIVE_REQUESTS: Setting<Vec<LiveRequest>> = Setting::new("cli.live-requests");
+pub const EXTRA_SYSTEM_PROMPT: Setting<String> = Setting::new("cli.extra-system-prompt");
 pub const MICROCOMPACT: Setting<Microcompact> = Setting::new("microcompact");
 pub const SESSION_START_CONTEXT: Setting<String> = Setting::new("session-start-context");
 pub const SEEN_INSTRUCTIONS: Setting<Vec<(PathBuf, String)>> =

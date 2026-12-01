@@ -12,3 +12,6 @@ mod output_errors;
 mod peripheral;
 mod skills;
 mod standalone;
+
+#[path = "../../../core/tests/support/executable.rs"]
+mod test_executable;

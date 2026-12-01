@@ -39,10 +39,10 @@ fn store(data_dir: &Path) -> Result<Connection> {
     std::fs::create_dir_all(&dir)?;
     let conn = Connection::open(dir.join("http-grants.db"))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS grants (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, origin TEXT NOT NULL, scope TEXT NOT NULL,
-        project TEXT NOT NULL, session TEXT NOT NULL, UNIQUE(origin, scope, project, session))",
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &conn,
+        crate::db::peripheral_schemas::HTTP_GRANTS_LEGACY_TABLES,
+        crate::db::peripheral_schemas::HTTP_GRANTS_SCHEMA_SQL,
     )?;
     Ok(conn)
 }
@@ -90,7 +90,7 @@ pub fn grant(
         ""
     };
     store(data_dir)?.execute(
-        "INSERT INTO grants(origin, scope, project, session) VALUES (?1,?2,?3,?4)
+        "INSERT INTO deepseek_code_grants(origin, scope, project, session) VALUES (?1,?2,?3,?4)
         ON CONFLICT(origin,scope,project,session) DO NOTHING",
         params![origin, scope.name(), project, session],
     )?;
@@ -104,7 +104,7 @@ pub fn lookup(
     origin: &str,
 ) -> Result<Option<GrantScope>> {
     let project = identity(project, origin)?;
-    let scope: Option<String> = store(data_dir)?.query_row("SELECT scope FROM grants WHERE origin=?1 AND (
+    let scope: Option<String> = store(data_dir)?.query_row("SELECT scope FROM deepseek_code_grants WHERE origin=?1 AND (
         (scope='session' AND project=?2 AND session=?3 AND session<>'') OR
         (scope='project' AND project=?2 AND session='') OR
         (scope='user' AND project='' AND session='')) ORDER BY CASE scope WHEN 'session' THEN 0 WHEN 'project' THEN 1 ELSE 2 END LIMIT 1",
@@ -120,7 +120,7 @@ pub fn lookup(
 pub fn list(data_dir: &Path) -> Result<Vec<GrantRecord>> {
     let conn = store(data_dir)?;
     let mut stmt =
-        conn.prepare("SELECT id, origin, scope, project, session FROM grants ORDER BY id")?;
+        conn.prepare("SELECT id, origin, scope, project, session FROM deepseek_code_grants ORDER BY id")?;
     let rows = stmt.query_map([], |row| {
         Ok(GrantRecord {
             id: row.get(0)?,
@@ -134,7 +134,7 @@ pub fn list(data_dir: &Path) -> Result<Vec<GrantRecord>> {
 }
 
 pub fn revoke(data_dir: &Path, id: i64) -> Result<bool> {
-    Ok(store(data_dir)?.execute("DELETE FROM grants WHERE id=?1", [id])? != 0)
+    Ok(store(data_dir)?.execute("DELETE FROM deepseek_code_grants WHERE id=?1", [id])? != 0)
 }
 
 #[cfg(test)]

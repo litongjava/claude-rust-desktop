@@ -187,7 +187,7 @@ async fn post_mcp_output_reaches_both_providers_display_storage_and_resume() {
             .db
             .shard_sql(&session, |conn| {
                 conn.query_row(
-                    "SELECT t.id,t.output FROM tool_calls t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1 AND t.name='mcp__first__echo'",
+                    "SELECT t.id,t.output FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.conversation_id=?1 AND t.name='mcp__first__echo'",
                     [&session],
                     |row| Ok((row.get::<_, String>(0)?,row.get::<_, String>(1)?)),
                 )
@@ -195,7 +195,7 @@ async fn post_mcp_output_reaches_both_providers_display_storage_and_resume() {
             .unwrap()
             .unwrap();
         assert_eq!(saved, output);
-        let metadata=store.db.shard_sql(&session, |conn|conn.query_row("SELECT metadata_json FROM mcp_tool_outputs WHERE conversation_id=?1 AND tool_use_id=?2",[&session,&saved_id],|row|row.get::<_,String>(0))).unwrap().unwrap();
+        let metadata=store.db.shard_sql(&session, |conn|conn.query_row("SELECT metadata_json FROM deepseek_code_mcp_tool_outputs WHERE conversation_id=?1 AND tool_use_id=?2",[&session,&saved_id],|row|row.get::<_,String>(0))).unwrap().unwrap();
         assert!(
             metadata.contains("HOST_first_RAW_PRIVATE"),
             "transport metadata remains separately preserved"

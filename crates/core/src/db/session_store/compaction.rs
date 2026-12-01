@@ -30,8 +30,8 @@ impl CheckpointKey {
 /// A next-turn delivery already owns its transcript row when its turn starts.
 pub(super) fn queued_turn_input(c: &Connection) -> Result<Option<String>> {
     Ok(c.query_row(
-        "SELECT m.id FROM delivery_generations d JOIN execution_turns t ON t.id=d.turn_id
-         JOIN messages m ON m.id=d.delivery_id WHERE t.status='running'
+        "SELECT m.id FROM deepseek_code_delivery_generations d JOIN deepseek_code_execution_turns t ON t.id=d.turn_id
+         JOIN deepseek_code_messages m ON m.id=d.delivery_id WHERE t.status='running'
          ORDER BY m.sort_order,m.rowid LIMIT 1",
         [],
         |row| row.get(0),
@@ -43,7 +43,7 @@ impl SessionRead<'_> {
     pub(crate) fn has_running_turn(&self) -> Result<bool> {
         Ok(self
             .0
-            .prepare_cached("SELECT 1 FROM execution_turns WHERE status='running' LIMIT 1")?
+            .prepare_cached("SELECT 1 FROM deepseek_code_execution_turns WHERE status='running' LIMIT 1")?
             .exists([])?)
     }
 
@@ -51,8 +51,8 @@ impl SessionRead<'_> {
         Ok(self
             .0
             .prepare_cached(
-                "SELECT (SELECT rowid FROM delivery_receipts WHERE delivery_id=?1),
-                    (SELECT rowid FROM messages WHERE id=?1)",
+                "SELECT (SELECT rowid FROM deepseek_code_delivery_receipts WHERE delivery_id=?1),
+                    (SELECT rowid FROM deepseek_code_messages WHERE id=?1)",
             )?
             .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?)
     }
@@ -61,7 +61,7 @@ impl SessionRead<'_> {
         // A next-turn delivery starts its own exchange even for a notification.
         if self
             .0
-            .prepare_cached("SELECT 1 FROM delivery_generations WHERE delivery_id=?1")?
+            .prepare_cached("SELECT 1 FROM deepseek_code_delivery_generations WHERE delivery_id=?1")?
             .exists([id])?
         {
             return Ok(true);
@@ -82,8 +82,8 @@ impl SessionRead<'_> {
         ) {
             return Ok(false);
         }
-        Ok(self.0.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND role='user'
-            AND NOT is_compact_boundary AND NOT EXISTS (SELECT 1 FROM delivery_receipts WHERE delivery_id=?1)")?.exists([id])?)
+        Ok(self.0.prepare_cached("SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND role='user'
+            AND NOT is_compact_boundary AND NOT EXISTS (SELECT 1 FROM deepseek_code_delivery_receipts WHERE delivery_id=?1)")?.exists([id])?)
     }
 
     /// Read the physical call selected by a consolidated result row. The wire
@@ -91,7 +91,7 @@ impl SessionRead<'_> {
     /// The tool result as the model saw it, for a local window summary.
     pub(crate) fn compaction_result(&self, id: &str) -> Result<CompactionToolResult> {
         Ok(self.0.prepare_cached(
-            "SELECT name,input,coalesce(model_output,output),is_error FROM tool_calls WHERE id=?1",
+            "SELECT name,input,coalesce(model_output,output),is_error FROM deepseek_code_tool_calls WHERE id=?1",
         )?.query_row([id], |r| {
             Ok(CompactionToolResult {
                 name: r.get(0)?,
@@ -109,8 +109,8 @@ impl SessionRead<'_> {
         let state: Option<String> = self
             .0
             .prepare_cached(
-                "SELECT json_extract(meta.value,'$.localSummaryV1') FROM message_metadata meta
-             JOIN messages m ON m.id=meta.message_id WHERE m.id=?1 AND m.is_compact_boundary",
+                "SELECT json_extract(meta.value,'$.localSummaryV1') FROM deepseek_code_message_metadata meta
+             JOIN deepseek_code_messages m ON m.id=meta.message_id WHERE m.id=?1 AND m.is_compact_boundary",
             )?
             .query_row([id], |r| r.get(0))
             .optional()?
@@ -125,11 +125,11 @@ impl SessionRead<'_> {
         id: &str,
     ) -> Result<Option<(String, Option<String>, String)>> {
         let mut query = self.0.prepare_cached(
-            "SELECT t.name,t.input,t.output,s.materialized FROM tool_calls t
-             JOIN context_search_sources s ON s.kind='tool' AND s.id=t.id
+            "SELECT t.name,t.input,t.output,s.materialized FROM deepseek_code_tool_calls t
+             JOIN deepseek_code_context_search_sources s ON s.kind='tool' AND s.id=t.id
              WHERE t.id=?1 AND t.is_error=0 AND typeof(t.output)='text' AND s.size>=0
              AND t.name!='ContextSearch' AND t.model_recovery IS NULL AND s.materialized!=1
-             AND NOT EXISTS (SELECT 1 FROM tool_call_origins WHERE tool_call_id=t.id)",
+             AND NOT EXISTS (SELECT 1 FROM deepseek_code_tool_call_origins WHERE tool_call_id=t.id)",
         )?;
         let Some((name, input, output, materialized)) = query
             .query_row([id], |row| {
@@ -152,7 +152,7 @@ impl SessionRead<'_> {
         if materialized == 0 && crate::native_engine::tool_loop::eligible(&name) {
             let session: String = self
                 .0
-                .query_row("SELECT id FROM manifest", [], |row| row.get(0))?;
+                .query_row("SELECT id FROM deepseek_code_manifest", [], |row| row.get(0))?;
             if crate::db::model_results::legacy_search(self.0, &session, &name, id, false)?
                 .is_some()
             {
@@ -199,7 +199,7 @@ impl SessionWrite<'_> {
         metadata: &Value,
     ) -> Result<Option<String>> {
         let message: Option<String> = self.0.query_row(
-            "SELECT id FROM messages WHERE conversation_id=?1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",
+            "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",
             [self.1], |row| row.get(0),
         ).optional()?;
         if let Some(message) = &message {
@@ -223,7 +223,7 @@ impl SessionWrite<'_> {
     pub fn request_compaction(&self, keep: &str, used_tokens: u64, window: u64) -> Result<()> {
         compaction_requests::validate(self.0, self.1, keep, used_tokens, window)?;
         self.0.execute(
-            "INSERT INTO compaction_request(singleton,id,keep,target_message) VALUES(1,?1,?2,(SELECT id FROM messages ORDER BY sort_order DESC,rowid DESC LIMIT 1))
+            "INSERT INTO deepseek_code_compaction_request(singleton,id,keep,target_message) VALUES(1,?1,?2,(SELECT id FROM deepseek_code_messages ORDER BY sort_order DESC,rowid DESC LIMIT 1))
             ON CONFLICT(singleton) DO UPDATE SET id=excluded.id,keep=excluded.keep,target_message=excluded.target_message",
             params![uuid::Uuid::new_v4().to_string(), keep],
         )?;
@@ -235,7 +235,7 @@ impl SessionWrite<'_> {
             !summary.trim().is_empty() && summary.chars().count() <= 32_000,
             "Empty or oversized compaction summary"
         );
-        self.0.execute("INSERT INTO compaction_checkpoint VALUES(?1,?2,?3)
+        self.0.execute("INSERT INTO deepseek_code_compaction_checkpoint VALUES(?1,?2,?3)
             ON CONFLICT(fingerprint,request_key) DO UPDATE SET summary=excluded.summary WHERE summary<>excluded.summary",
             [key.fingerprint.as_str(),key.request.as_str(),summary])?;
         Ok(())
@@ -247,7 +247,7 @@ impl SessionRead<'_> {
         Ok(self
             .0
             .query_row(
-                "SELECT reason FROM compaction_cancellations WHERE id=?1",
+                "SELECT reason FROM deepseek_code_compaction_cancellations WHERE id=?1",
                 [id],
                 |r| r.get(0),
             )
@@ -258,7 +258,7 @@ impl SessionRead<'_> {
         Ok(self
             .0
             .query_row(
-                "SELECT summary FROM compaction_checkpoint WHERE fingerprint=?1 AND request_key=?2",
+                "SELECT summary FROM deepseek_code_compaction_checkpoint WHERE fingerprint=?1 AND request_key=?2",
                 [&key.fingerprint, &key.request],
                 |r| r.get(0),
             )
@@ -268,7 +268,7 @@ impl SessionRead<'_> {
         let raw: Option<String> = self
             .0
             .query_row(
-                "SELECT value FROM native_boundaries WHERE message_id=?1",
+                "SELECT value FROM deepseek_code_native_boundaries WHERE message_id=?1",
                 [message],
                 |r| r.get(0),
             )
@@ -298,8 +298,8 @@ impl SessionRead<'_> {
                 .as_str()
                 .context("Protected input has no identity")?;
             Some(self.0.query_row(
-                "SELECT id FROM messages WHERE id=?1 UNION ALL
-                 SELECT t.message_id FROM tool_calls t JOIN tool_queued_inputs q ON t.id=q.tool_call_id
+                "SELECT id FROM deepseek_code_messages WHERE id=?1 UNION ALL
+                 SELECT t.message_id FROM deepseek_code_tool_calls t JOIN deepseek_code_tool_queued_inputs q ON t.id=q.tool_call_id
                  JOIN json_each(q.inputs_json) j WHERE json_extract(j.value,'$.message_id')=?1 LIMIT 1",
                 [input], |r| r.get(0),
             )?)
@@ -309,9 +309,9 @@ impl SessionRead<'_> {
         // An active assistant segment can precede a later steer. Keep it on
         // the visible side so results written after compaction remain replayable.
         let before: Option<String> = self.0.query_row(
-            "WITH cut AS (SELECT sort_order,rowid AS seq FROM messages WHERE is_compact_boundary
+            "WITH cut AS (SELECT sort_order,rowid AS seq FROM deepseek_code_messages WHERE is_compact_boundary
                  ORDER BY sort_order DESC,rowid DESC LIMIT 1)
-             SELECT id FROM messages WHERE id IN (?1,?2) AND
+             SELECT id FROM deepseek_code_messages WHERE id IN (?1,?2) AND
                  (NOT EXISTS(SELECT 1 FROM cut) OR (sort_order,rowid)>(SELECT sort_order,seq FROM cut))
              ORDER BY sort_order,rowid LIMIT 1", params![protected_row, segment], |r| r.get(0),
         ).optional()?;
@@ -338,7 +338,7 @@ impl SessionRead<'_> {
         };
         let id: String = self
             .0
-            .query_row("SELECT id FROM manifest", [], |r| r.get(0))?;
+            .query_row("SELECT id FROM deepseek_code_manifest", [], |r| r.get(0))?;
         Ok(CompactionWindow {
             before,
             prefix_len,
@@ -351,15 +351,15 @@ impl SessionRead<'_> {
         let last_message: Option<String> = self
             .0
             .query_row(
-                "SELECT id FROM messages ORDER BY sort_order DESC, rowid DESC LIMIT 1",
+                "SELECT id FROM deepseek_code_messages ORDER BY sort_order DESC, rowid DESC LIMIT 1",
                 [],
                 |r| r.get(0),
             )
             .optional()?;
         let boundary = self.boundary_id()?;
         let count: i64 = self.0.query_row(
-            "WITH cut AS (SELECT sort_order, rowid AS seq FROM messages WHERE is_compact_boundary=1 ORDER BY sort_order DESC, rowid DESC LIMIT 1)
-             SELECT COUNT(*) FROM messages WHERE NOT EXISTS(SELECT 1 FROM cut) OR (sort_order, rowid) >= (SELECT sort_order, seq FROM cut)",
+            "WITH cut AS (SELECT sort_order, rowid AS seq FROM deepseek_code_messages WHERE is_compact_boundary=1 ORDER BY sort_order DESC, rowid DESC LIMIT 1)
+             SELECT COUNT(*) FROM deepseek_code_messages WHERE NOT EXISTS(SELECT 1 FROM cut) OR (sort_order, rowid) >= (SELECT sort_order, seq FROM cut)",
             [],
             |r| r.get(0),
         )?;
@@ -374,7 +374,7 @@ impl SessionRead<'_> {
         let last_message: Option<String> = self
             .0
             .query_row(
-                "SELECT id FROM messages ORDER BY sort_order DESC, rowid DESC LIMIT 1",
+                "SELECT id FROM deepseek_code_messages ORDER BY sort_order DESC, rowid DESC LIMIT 1",
                 [],
                 |r| r.get(0),
             )
@@ -385,12 +385,12 @@ impl SessionRead<'_> {
             .query_row(
                 "WITH cut AS (
                      SELECT sort_order, rowid AS seq
-                     FROM messages
+                     FROM deepseek_code_messages
                      WHERE is_compact_boundary=1
                      ORDER BY sort_order DESC, rowid DESC
                      LIMIT 1
                  )
-                 SELECT id FROM messages
+                 SELECT id FROM deepseek_code_messages
                  WHERE role='user'
                    AND is_compact_boundary=0
                    AND (NOT EXISTS(SELECT 1 FROM cut) OR (sort_order, rowid) > (SELECT sort_order, seq FROM cut))
@@ -446,7 +446,7 @@ impl SessionDb {
             let id = w.commit_summary(summary, &memory, git.as_deref(), cut.before.as_deref())?;
             if let Some(state) = &local_state {
                 ensure!(w.0.execute(
-                    "UPDATE message_metadata SET value=json_set(value,'$.localSummaryV1',json(?2)) WHERE message_id=?1",
+                    "UPDATE deepseek_code_message_metadata SET value=json_set(value,'$.localSummaryV1',json(?2)) WHERE message_id=?1",
                     params![id, state],
                 )? == 1, "Missing metadata for local summary");
             }
@@ -477,7 +477,7 @@ impl SessionDb {
                     && current_boundary.as_deref() == expected_boundary,
                 "Session changed during compaction"
             );
-            w.0.execute("DELETE FROM compaction_request", [])?;
+            w.0.execute("DELETE FROM deepseek_code_compaction_request", [])?;
             w.commit_summary(summary, &memory, git.as_deref(), None)
         })
     }
@@ -517,7 +517,7 @@ impl SessionDb {
         let s = self;
         let archived: bool = s.stores.global().read(|c| {
             Ok(c.query_row(
-                "SELECT archived FROM conversations WHERE id=?1 AND incarnation=?2",
+                "SELECT archived FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
                 [&s.id, &s.incarnation],
                 |r| r.get(0),
             )?)
@@ -536,8 +536,8 @@ impl DeliveryOwner {
         let candidate = s.connection_under_lock(OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
             let tx = c.transaction()?;
             let request = tx
-                .query_row("SELECT q.id,q.keep,EXISTS(SELECT 1 FROM messages WHERE id=q.target_message),m.content_revision
-                    FROM compaction_request q JOIN manifest m USING(singleton)", [], |r| {
+                .query_row("SELECT q.id,q.keep,EXISTS(SELECT 1 FROM deepseek_code_messages WHERE id=q.target_message),m.content_revision
+                    FROM deepseek_code_compaction_request q JOIN deepseek_code_manifest m USING(singleton)", [], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get::<_, bool>(2)?, r.get::<_, i64>(3)?))
                 })
                 .optional()?;
@@ -572,8 +572,8 @@ impl DeliveryOwner {
                 // The read snapshot has closed. Fence both a replacement request
                 // and history that became eligible before acquiring the writer.
                 s.write_locked("cancel obsolete compaction", |w| {
-                    if w.0.execute("DELETE FROM compaction_request WHERE id=?1 AND (SELECT content_revision FROM manifest)=?2", params![id,revision])? == 1 {
-                        w.0.execute("INSERT INTO compaction_cancellations(id,reason) VALUES(?1,?2)",[id.as_str(), reason])?;
+                    if w.0.execute("DELETE FROM deepseek_code_compaction_request WHERE id=?1 AND (SELECT content_revision FROM deepseek_code_manifest)=?2", params![id,revision])? == 1 {
+                        w.0.execute("INSERT INTO deepseek_code_compaction_cancellations(id,reason) VALUES(?1,?2)",[id.as_str(), reason])?;
                     }
                     Ok(())
                 })?;
@@ -600,7 +600,7 @@ impl DeliveryOwner {
         let memory = crate::services::memory_files::prompt::Admission::session(s)?;
         s.write_locked("commit session compaction", |w| {
             ensure!(
-                w.0.execute("DELETE FROM compaction_request WHERE id=?1", [&claim.id])? == 1,
+                w.0.execute("DELETE FROM deepseek_code_compaction_request WHERE id=?1", [&claim.id])? == 1,
                 "Compaction request changed"
             );
             ensure!(
@@ -668,7 +668,7 @@ impl SessionRepository<'_> {
             );
             let pending_request = if incarnation.is_some() {
                 c.query_row(
-                    "SELECT id FROM compaction_request WHERE singleton=1",
+                    "SELECT id FROM deepseek_code_compaction_request WHERE singleton=1",
                     [],
                     |r| r.get(0),
                 )
@@ -727,7 +727,7 @@ impl SessionRepository<'_> {
                     );
                     if let Some(request) = &prepared.pending_request {
                         ensure!(
-                            w.0.execute("DELETE FROM compaction_request WHERE id=?1", [request])?
+                            w.0.execute("DELETE FROM deepseek_code_compaction_request WHERE id=?1", [request])?
                                 == 1,
                             "Compaction request changed"
                         );
@@ -774,11 +774,11 @@ impl SessionWrite<'_> {
         let order = if let Some(id) = before {
             let order =
                 self.0
-                    .query_row("SELECT sort_order FROM messages WHERE id=?1", [id], |r| {
+                    .query_row("SELECT sort_order FROM deepseek_code_messages WHERE id=?1", [id], |r| {
                         r.get::<_, i64>(0)
                     })?;
             self.0.execute(
-                "UPDATE messages SET sort_order=sort_order+1 WHERE (sort_order,rowid)>=(SELECT sort_order,rowid FROM messages WHERE id=?1)",
+                "UPDATE deepseek_code_messages SET sort_order=sort_order+1 WHERE (sort_order,rowid)>=(SELECT sort_order,rowid FROM deepseek_code_messages WHERE id=?1)",
                 [id],
             )?;
             order
@@ -796,13 +796,13 @@ impl SessionWrite<'_> {
         self.2.set(true);
         if let Some(native) = &summary.native {
             self.0.execute(
-                "INSERT INTO native_boundaries VALUES(?1,?2)",
+                "INSERT INTO deepseek_code_native_boundaries VALUES(?1,?2)",
                 params![message, serde_json::to_string(native)?],
             )?;
         }
         self.0
-            .execute("UPDATE compaction_state SET local_count=local_count+1", [])?;
-        self.0.execute("DELETE FROM compaction_checkpoint", [])?;
+            .execute("UPDATE deepseek_code_compaction_state SET local_count=local_count+1", [])?;
+        self.0.execute("DELETE FROM deepseek_code_compaction_checkpoint", [])?;
         Ok(message)
     }
 }
@@ -815,7 +815,7 @@ impl SessionRepository<'_> {
         self.read(|c, id| match &self.0 {
             owned::Backend::Admitted(_) => {
                 let mut q = c.prepare_cached(
-                    "SELECT request_key,summary FROM compaction_checkpoint WHERE fingerprint=?1",
+                    "SELECT request_key,summary FROM deepseek_code_compaction_checkpoint WHERE fingerprint=?1",
                 )?;
                 let rows = q.query_map([fingerprint], |r| Ok((r.get(0)?, r.get(1)?)))?;
                 Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -831,7 +831,7 @@ impl SessionRepository<'_> {
     ) -> Result<()> {
         self.write("save completed summary", |c,id| match &self.0 {
             owned::Backend::Admitted(_) => {
-                c.execute("INSERT INTO compaction_checkpoint VALUES(?1,?2,?3)
+                c.execute("INSERT INTO deepseek_code_compaction_checkpoint VALUES(?1,?2,?3)
                   ON CONFLICT(fingerprint,request_key) DO UPDATE SET summary=excluded.summary WHERE summary<>excluded.summary",
                   [fingerprint,request,summary])?;
                 Ok(())
@@ -864,10 +864,10 @@ impl SessionRepository<'_> {
     ) -> Result<Option<(String, String, Option<serde_json::Value>, Option<String>)>> {
         self.read(|c,id| {
             let join=match self.0 {
-                owned::Backend::Admitted(_) => "LEFT JOIN native_boundaries b ON b.message_id=m.id",
-                owned::Backend::Shared(_,_) => "LEFT JOIN peripheral_settings b ON b.key='compaction.native.'||m.id",
+                owned::Backend::Admitted(_) => "LEFT JOIN deepseek_code_native_boundaries b ON b.message_id=m.id",
+                owned::Backend::Shared(_,_) => "LEFT JOIN deepseek_code_peripheral_settings b ON b.key='compaction.native.'||m.id",
             };
-            let mut q=c.prepare_cached(&format!("SELECT m.id,m.content,b.value FROM messages m {join}
+            let mut q=c.prepare_cached(&format!("SELECT m.id,m.content,b.value FROM deepseek_code_messages m {join}
                 WHERE m.conversation_id=?1 AND m.is_compact_boundary=1 ORDER BY m.sort_order DESC,m.rowid DESC LIMIT 1"))?;
             let row=q.query_row([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
             row.map(|(message_id, text, native)| {
@@ -877,15 +877,18 @@ impl SessionRepository<'_> {
         })
     }
 
-    /// Reads all valid persisted `providerReasoning` envelopes from `message_trajectory`
-    /// for this conversation so boundary sanitization can keep DB-backed reasoning
-    /// while stripping host-forged `provider_content`.
+    /// Reads all valid persisted `providerReasoning` envelopes from
+    /// `deepseek_code_message_trajectory_requests` for this conversation so
+    /// boundary sanitization can keep DB-backed reasoning while stripping
+    /// host-forged `provider_content`.
     pub(crate) fn persisted_provider_reasonings(&self) -> Result<Vec<Value>> {
         self.read(|c, id| {
             let mut stmt = match c.prepare(
-                "SELECT t.requests_json FROM message_trajectory t
-                 JOIN messages m ON m.id = t.message_id
-                 WHERE m.conversation_id = ?1",
+                "SELECT t.provider_reasoning_json
+                 FROM deepseek_code_message_trajectory_requests t
+                 JOIN deepseek_code_messages m ON m.id = t.message_id
+                 WHERE m.conversation_id = ?1
+                   AND t.provider_reasoning_json IS NOT NULL",
             ) {
                 Ok(stmt) => stmt,
                 Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
@@ -899,16 +902,12 @@ impl SessionRepository<'_> {
             let mut reasonings = Vec::new();
             for raw in rows {
                 let raw = raw?;
-                let Ok(Value::Array(snapshots)) = serde_json::from_str::<Value>(&raw) else {
+                let Ok(value) = serde_json::from_str::<Value>(&raw) else {
                     continue;
                 };
-                for snapshot in snapshots {
-                    if let Some(reasoning) = snapshot
-                        .get("providerReasoning")
-                        .and_then(crate::runtime::valid_trajectory_provider_reasoning)
-                    {
-                        reasonings.push(reasoning);
-                    }
+                if let Some(reasoning) = crate::runtime::valid_trajectory_provider_reasoning(&value)
+                {
+                    reasonings.push(reasoning);
                 }
             }
             Ok(reasonings)
@@ -918,7 +917,7 @@ impl SessionRepository<'_> {
 
 impl SessionRepository<'_> {
     pub(crate) fn latest_compact_message(&self) -> Result<Option<String>> {
-        self.read(|c,id|Ok(c.query_row("SELECT id FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?))
+        self.read(|c,id|Ok(c.query_row("SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?))
     }
 }
 

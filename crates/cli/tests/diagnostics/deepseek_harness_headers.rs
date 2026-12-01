@@ -147,7 +147,7 @@ async fn scenario(api: &'static str, tool: &'static str) {
     let database_id: String = store
         .db
         .directory_sql(|conn| {
-            conn.query_row("SELECT id FROM conversations WHERE id=?1", [&id], |row| {
+            conn.query_row("SELECT id FROM deepseek_code_conversations WHERE id=?1", [&id], |row| {
                 row.get(0)
             })
         })
@@ -261,7 +261,7 @@ async fn scenario(api: &'static str, tool: &'static str) {
             .db
             .shard_sql(&id, |c| {
                 c.query_row(
-                    "SELECT COUNT(*) FROM model_requests WHERE id=?1",
+                    "SELECT COUNT(*) FROM deepseek_code_model_requests WHERE id=?1",
                     [trace],
                     |r| r.get(0),
                 )
@@ -286,7 +286,7 @@ async fn scenario(api: &'static str, tool: &'static str) {
         .db
         .shard_sql(&id, |c| {
             c.query_row(
-                "SELECT COUNT(*) FROM messages WHERE id=?1 AND is_compact_boundary=1",
+                "SELECT COUNT(*) FROM deepseek_code_messages WHERE id=?1 AND is_compact_boundary=1",
                 [boundary],
                 |r| r.get(0),
             )
@@ -298,7 +298,7 @@ async fn scenario(api: &'static str, tool: &'static str) {
         .db
         .shard_sql(&id, |conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1",
+                "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1",
                 [&id],
                 |row| row.get(0),
             )

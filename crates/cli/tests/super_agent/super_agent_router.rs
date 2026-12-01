@@ -299,7 +299,7 @@ async fn router_role_creates_launches_and_approves_a_real_task() {
     let tasks = context
         .db
         .directory_sql(|conn| {
-            let mut statement = conn.prepare("SELECT task_id,router_session_id FROM sa_tasks")?;
+            let mut statement = conn.prepare("SELECT task_id,router_session_id FROM deepseek_code_sa_tasks")?;
             let mut rows = Vec::new();
             let mut mapped = statement.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))

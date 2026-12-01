@@ -66,7 +66,7 @@ pub fn insert_permission_approval(
     created_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO permission_approvals (id, conversation_id, message_id, tool_name, action, risk_level, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+        "INSERT INTO deepseek_code_permission_approvals (id, conversation_id, message_id, tool_name, action, risk_level, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
     )?;
     stmt.execute(params![
         id,
@@ -86,7 +86,7 @@ pub fn get_pending_approvals(
     conversation_id: &str,
 ) -> Result<Vec<PermissionApprovalRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, conversation_id, message_id, tool_name, action, risk_level, status, user_decision, decision_reason, created_at, decided_at FROM permission_approvals WHERE conversation_id = ?1 AND status = 'pending' ORDER BY created_at ASC"
+        "SELECT id, conversation_id, message_id, tool_name, action, risk_level, status, user_decision, decision_reason, created_at, decided_at FROM deepseek_code_permission_approvals WHERE conversation_id = ?1 AND status = 'pending' ORDER BY created_at ASC"
     )?;
     let rows = stmt.query_map(params![conversation_id], |row| row_to_permission_approval(row))?;
     let mut result = Vec::new();
@@ -101,7 +101,7 @@ pub fn get_approval_by_id(
     id: &str,
 ) -> Result<Option<PermissionApprovalRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, conversation_id, message_id, tool_name, action, risk_level, status, user_decision, decision_reason, created_at, decided_at FROM permission_approvals WHERE id = ?1"
+        "SELECT id, conversation_id, message_id, tool_name, action, risk_level, status, user_decision, decision_reason, created_at, decided_at FROM deepseek_code_permission_approvals WHERE id = ?1"
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -119,7 +119,7 @@ pub fn update_approval_status(
     decided_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE permission_approvals SET status = ?1, user_decision = ?2, decision_reason = ?3, decided_at = ?4 WHERE id = ?5"
+        "UPDATE deepseek_code_permission_approvals SET status = ?1, user_decision = ?2, decision_reason = ?3, decided_at = ?4 WHERE id = ?5"
     )?;
     stmt.execute(params![status, user_decision, decision_reason, decided_at, id])?;
     Ok(())
@@ -130,7 +130,7 @@ pub fn decide_for_session(
     reason: Option<&str>, decided_at: &str,
 ) -> Result<()> {
     let count = conn.execute(
-        "UPDATE permission_approvals SET status=?1,user_decision=?1,decision_reason=?2,decided_at=?3
+        "UPDATE deepseek_code_permission_approvals SET status=?1,user_decision=?1,decision_reason=?2,decided_at=?3
          WHERE id=?4 AND (?5 IS NULL OR conversation_id=?5)",
         params![status, reason, decided_at, approval, conversation],
     )?;
@@ -147,7 +147,7 @@ pub fn insert_always_allow_rule(
     updated_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO always_allow_rules (id, rule_pattern, rule_type, is_enabled, created_at, updated_at) VALUES (?1, ?2, ?3, 1, ?4, ?5)"
+        "INSERT INTO deepseek_code_always_allow_rules (id, rule_pattern, rule_type, is_enabled, created_at, updated_at) VALUES (?1, ?2, ?3, 1, ?4, ?5)"
     )?;
     stmt.execute(params![id, rule_pattern, rule_type, created_at, updated_at])?;
     Ok(())
@@ -155,7 +155,7 @@ pub fn insert_always_allow_rule(
 
 pub fn get_always_allow_rules(conn: &Connection) -> Result<Vec<AlwaysAllowRuleRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, rule_pattern, rule_type, is_enabled, created_at, updated_at FROM always_allow_rules WHERE is_enabled = 1 ORDER BY created_at DESC"
+        "SELECT id, rule_pattern, rule_type, is_enabled, created_at, updated_at FROM deepseek_code_always_allow_rules WHERE is_enabled = 1 ORDER BY created_at DESC"
     )?;
     let rows = stmt.query_map([], |row| row_to_always_allow_rule(row))?;
     let mut result = Vec::new();
@@ -166,7 +166,7 @@ pub fn get_always_allow_rules(conn: &Connection) -> Result<Vec<AlwaysAllowRuleRo
 }
 
 pub fn delete_always_allow_rule(conn: &Connection, id: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM always_allow_rules WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("DELETE FROM deepseek_code_always_allow_rules WHERE id = ?1")?;
     stmt.execute(params![id])?;
     Ok(())
 }

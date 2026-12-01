@@ -29,7 +29,7 @@ pub(crate) fn rebind_in(tx:&Connection,id:&str,workspace:&Path)->Result<()> {
     // A managed worktree owns its own resolution path; rebinding the project
     // underneath it would make the binding inconsistent.
     let managed: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversation_worktrees WHERE conversation_id=?1)",
+        "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1)",
         [id],
         |row| row.get(0),
     )?;
@@ -77,7 +77,7 @@ pub(crate) fn rebind_in(tx:&Connection,id:&str,workspace:&Path)->Result<()> {
     project_repo::trust_folders(&tx, &project_id, std::slice::from_ref(&path))?;
     ensure!(
         tx.execute(
-            "UPDATE conversations SET project_id=?1, workspace_path=?2, updated_at=?3 WHERE id=?4",
+            "UPDATE deepseek_code_conversations SET project_id=?1, workspace_path=?2, updated_at=?3 WHERE id=?4",
             params![project_id, path, now, id],
         )? == 1,
         "Session not found"
@@ -149,7 +149,7 @@ pub fn conversation_project(conn: &Connection, id: &str) -> Result<Option<projec
 /// Explicit owned-child bindings are the only exception to one private directory per session.
 pub(crate) fn private_workspace_owner(conn: &Connection, id: &str) -> Result<Option<String>> {
     let binding = |id: &str| -> Result<Option<String>> {
-        Ok(conn.query_row("SELECT parent_id FROM conversation_private_workspace_bindings WHERE child_id=?1", [id], |row| row.get(0)).optional()?)
+        Ok(conn.query_row("SELECT parent_id FROM deepseek_code_conversation_private_workspace_bindings WHERE child_id=?1", [id], |row| row.get(0)).optional()?)
     };
     if binding(id)?.is_none() { return Ok(None); }
     let child = conversation_repo::conversation_metadata(conn,id)?.context("Private child not found")?;
@@ -239,7 +239,7 @@ fn resolve_workspace_inner(
             // committed assignment is never overwritten by the private path.
             let (project_id, workspace_path) = connection
                 .query_row(
-                    "SELECT project_id, workspace_path FROM conversations WHERE id=?1",
+                    "SELECT project_id, workspace_path FROM deepseek_code_conversations WHERE id=?1",
                     [id],
                     |row| {
                         Ok((
@@ -256,7 +256,7 @@ fn resolve_workspace_inner(
             }
             ensure!(
                 connection.execute(
-                    "UPDATE conversations SET workspace_path=?1 \
+                    "UPDATE deepseek_code_conversations SET workspace_path=?1 \
                      WHERE id=?2 AND (project_id IS NULL OR project_id='') \
                      AND (workspace_path IS NULL OR workspace_path=?3)",
                     params![directory_text, id, previous_path],
@@ -318,7 +318,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE conversations SET project_id=NULL, workspace_path=NULL WHERE id=?1",
+                    "UPDATE deepseek_code_conversations SET project_id=NULL, workspace_path=NULL WHERE id=?1",
                     [&id],
                 )
             })
@@ -361,7 +361,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE conversations SET project_id=NULL, workspace_path=NULL WHERE id=?1",
+                    "UPDATE deepseek_code_conversations SET project_id=NULL, workspace_path=NULL WHERE id=?1",
                     [&id],
                 )
             })
@@ -406,7 +406,7 @@ mod tests {
             locked_tx.send(()).unwrap();
             release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
             conn.execute(
-                "UPDATE conversations SET project_id='project', workspace_path=?1 WHERE id=?2",
+                "UPDATE deepseek_code_conversations SET project_id='project', workspace_path=?1 WHERE id=?2",
                 params![path_for_holder, id_for_holder],
             )
             .unwrap();
@@ -437,7 +437,7 @@ mod tests {
             .db
             .fixture_directory(|conn| -> Result<(Option<String>, Option<String>)> {
                 Ok(conn.query_row(
-                    "SELECT project_id, workspace_path FROM conversations WHERE id=?1",
+                    "SELECT project_id, workspace_path FROM deepseek_code_conversations WHERE id=?1",
                     [&id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )?)
@@ -497,13 +497,13 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let folders = vec![folder.to_string_lossy().into_owned()];
         project_repo::set_folders(&conn, "project", &folders).unwrap();
-        conn.execute("UPDATE conversations SET project_id = 'project' WHERE id = 'session'", []).unwrap();
+        conn.execute("UPDATE deepseek_code_conversations SET project_id = 'project' WHERE id = 'session'", []).unwrap();
         assert!(resolve_workspace(&conn, root.path(), "session", None).is_err());
         project_repo::trust_folders(&conn, "project", &folders).unwrap();
         let (path, project) = resolve_workspace(&conn, root.path(), "session", Some(".")).unwrap();
         assert_eq!(std::fs::canonicalize(path).unwrap(), std::fs::canonicalize(folder).unwrap());
         assert_eq!(project.unwrap().id, "project");
-        conn.execute("UPDATE projects SET is_archived = 1 WHERE id = 'project'", []).unwrap();
+        conn.execute("UPDATE deepseek_code_projects SET is_archived = 1 WHERE id = 'project'", []).unwrap();
         assert!(resolve_workspace(&conn, root.path(), "session", None).is_err());
     }
 
@@ -565,7 +565,7 @@ mod tests {
                 .db
                 .fixture_directory(|conn| -> Result<String> {
                     Ok(conn.query_row(
-                        "SELECT project_id FROM conversations WHERE id=?1",
+                        "SELECT project_id FROM deepseek_code_conversations WHERE id=?1",
                         [id],
                         |row| row.get::<_, String>(0),
                     )?)
@@ -590,7 +590,7 @@ mod tests {
                 .db
                 .fixture_directory(|conn| -> Result<(Option<String>, Option<String>)> {
                     Ok(conn.query_row(
-                        "SELECT project_id, workspace_path FROM conversations WHERE id=?1",
+                        "SELECT project_id, workspace_path FROM deepseek_code_conversations WHERE id=?1",
                         [id],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )?)
@@ -610,7 +610,7 @@ mod tests {
             .db
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE projects SET instructions=?1 WHERE id=?2",
+                    "UPDATE deepseek_code_projects SET instructions=?1 WHERE id=?2",
                     params!["keep these project instructions", shared],
                 )?;
                 Ok(())
@@ -736,7 +736,7 @@ mod tests {
             .db
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "INSERT INTO conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES(?1,?2,?3,?4,?5,?6)",
+                    "INSERT INTO deepseek_code_conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES(?1,?2,?3,?4,?5,?6)",
                     params![
                         fixture.member,
                         project.clone(),
@@ -888,7 +888,7 @@ mod tests {
             .db
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "INSERT INTO conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES(?1,?2,?3,?4,?5,?6)",
+                    "INSERT INTO deepseek_code_conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES(?1,?2,?3,?4,?5,?6)",
                     params![
                         fixture.member,
                         project,
@@ -938,8 +938,8 @@ mod tests {
                 .unwrap()
                 .unwrap()
         };
-        let projects_before = count("projects");
-        let folders_before = count("project_folders");
+        let projects_before = count("deepseek_code_projects");
+        let folders_before = count("deepseek_code_project_folders");
         // Fail after the project, folder and trust rows were written but
         // before the transaction commits.
         fixture
@@ -947,7 +947,7 @@ mod tests {
             .db
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute_batch(&format!(
-                    "CREATE TRIGGER fail_conversation_update BEFORE UPDATE ON conversations \
+                    "CREATE TRIGGER fail_conversation_update BEFORE UPDATE ON deepseek_code_conversations \
                      WHEN NEW.id='{}' BEGIN SELECT RAISE(ABORT, 'forced failure'); END;",
                     fixture.member
                 ))?;

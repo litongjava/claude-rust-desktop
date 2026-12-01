@@ -131,6 +131,17 @@ fn is_permanent_quota_error(code: Option<&str>) -> bool {
 /// retried. Authentication, billing, request parameters, redirects, builder
 /// errors and unparseable JSON responses stay permanent.
 fn is_transient_transport(error: &reqwest::Error) -> bool {
+    // Inspect TLS before the broad is_connect fast path: certificate and
+    // protocol failures also arrive as connection errors. Only this specific
+    // peer alert during handshake or request send is replayable, before any
+    // response is exposed.
+    if let Some(tls) = tls_source(error) {
+        return error.is_request()
+            && matches!(
+                tls,
+                rustls::Error::AlertReceived(rustls::AlertDescription::BadRecordMac)
+            );
+    }
     if error.is_timeout() || error.is_connect() {
         return true;
     }
@@ -141,6 +152,26 @@ fn is_transient_transport(error: &reqwest::Error) -> bool {
         return false;
     }
     source_is_recoverable(error)
+}
+
+/// tokio-rustls stores the typed TLS failure inside io::Error(InvalidData).
+/// io::Error::source can skip that inner error, so inspect get_ref as well as
+/// the ordinary source chain. Never infer TLS policy from displayed text.
+fn tls_source<'a>(mut cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
+    loop {
+        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+            return Some(tls);
+        }
+        if let Some(inner) = cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            if let Some(tls) = tls_source(inner) {
+                return Some(tls);
+            }
+        }
+        cause = cause.source()?;
+    }
 }
 
 /// Hyper and IO causes that mean the exchange was interrupted, not rejected.
@@ -980,6 +1011,31 @@ pub fn simple_turn(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_tls_causes_survive_io_wrappers_without_matching_text() {
+        use rustls::{AlertDescription, CertificateError, Error};
+        for tls in [
+            Error::AlertReceived(AlertDescription::BadRecordMac),
+            Error::AlertReceived(AlertDescription::UnknownCA),
+            Error::AlertReceived(AlertDescription::ProtocolVersion),
+            Error::InvalidCertificate(CertificateError::UnknownIssuer),
+            Error::InvalidCertificate(CertificateError::Expired),
+            Error::InvalidCertificate(CertificateError::NotValidForName),
+            Error::InvalidCertificate(CertificateError::BadSignature),
+        ] {
+            let nested = std::io::Error::other(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                tls.clone(),
+            ));
+            assert_eq!(tls_source(&nested), Some(&tls));
+        }
+        let text = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "received fatal alert: BadRecordMac",
+        );
+        assert!(tls_source(&text).is_none());
+    }
+
     #[test]
     fn permanent_errors_containing_five_are_not_retried() {
         for status in [400, 401, 403, 404, 422] {

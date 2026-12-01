@@ -89,3 +89,7 @@ pub mod engine;
 
 #[cfg(feature = "desktop")]
 pub mod project;
+
+#[cfg(test)]
+#[path = "../tests/support/executable.rs"]
+mod test_executable;

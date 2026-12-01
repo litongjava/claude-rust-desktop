@@ -118,7 +118,7 @@ async fn print_initial_turn_once_before_caller_and_resume_only_uses_fresh_output
                     .unwrap();
             assert_eq!(authority.len(), if caller { 2 } else { 1 });
             assert!(!serde_json::to_string(&authority).unwrap().contains("HOOK_"));
-            let count: i64=context.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM message_metadata WHERE value LIKE '%SessionStart%'",[],|r|r.get(0))).unwrap().unwrap();
+            let count: i64=context.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM deepseek_code_message_metadata WHERE value LIKE '%SessionStart%'",[],|r|r.get(0))).unwrap().unwrap();
             assert_eq!(count, 1);
             server.abort();
         }

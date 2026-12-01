@@ -371,7 +371,7 @@ async fn ordinary_plan_mode_matches_direct_bash_and_rejects_edit_tools() {
     assert_eq!(requests.load(Ordering::SeqCst), 2);
     let direct: Vec<(String, String, bool)> = f.runtime.db.shard_sql(&f.runtime.session_id, |conn| {
         let mut stmt = conn.prepare(
-            "SELECT t.input, t.output, t.is_error FROM tool_calls t JOIN messages m ON m.id=t.message_id \
+            "SELECT t.input, t.output, t.is_error FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id \
              WHERE m.conversation_id=?1 AND t.name='Bash' ORDER BY t.sort_order",
         )?;
         let rows = stmt.query_map([&f.runtime.session_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
@@ -461,7 +461,7 @@ async fn corrupt_super_authority_fails_private_worker_before_any_call() {
         .db
         .shard_sql(&f.runtime.session_id, |conn| {
             conn.execute(
-                "INSERT INTO peripheral_settings(key,value) VALUES(?1,'invalid-role')",
+                "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,'invalid-role')",
                 ["super-agent.role"],
             )
         })

@@ -267,7 +267,7 @@ impl std::fmt::Display for CompactionCount {
 fn boundary_attribution(conn: &rusqlite::Connection, session: &str) -> Result<(u64, u64)> {
     let created: Option<String> = conn
         .query_row(
-            "SELECT created_at FROM conversations WHERE id=?1",
+            "SELECT created_at FROM deepseek_code_conversations WHERE id=?1",
             [session],
             |row| row.get(0),
         )
@@ -276,7 +276,7 @@ fn boundary_attribution(conn: &rusqlite::Connection, session: &str) -> Result<(u
         .as_deref()
         .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok());
     let mut statement = conn.prepare(
-        "SELECT created_at FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1",
+        "SELECT created_at FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1",
     )?;
     let mut own = 0u64;
     let mut inherited = 0u64;
@@ -295,7 +295,7 @@ fn saved_count(conn: &rusqlite::Connection, session: &str) -> Result<Option<u64>
     use rusqlite::OptionalExtension;
     let value: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [count_key(session)],
             |row| row.get(0),
         )
@@ -307,7 +307,7 @@ fn legacy_marked(conn: &rusqlite::Connection, session: &str) -> Result<bool> {
     use rusqlite::OptionalExtension;
     let value: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [legacy_key(session)],
             |row| row.get(0),
         )
@@ -499,13 +499,13 @@ pub(crate) fn fingerprint_before(
     if let Some(boundary) = rows.get(start).filter(|m| m.is_compact_boundary) {
         use rusqlite::OptionalExtension;
         let sharded: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='native_boundaries')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='deepseek_code_native_boundaries')",
             [],
             |r| r.get(0),
         )?;
         let window = if sharded {
             conn.query_row(
-                "SELECT value FROM native_boundaries WHERE message_id=?1",
+                "SELECT value FROM deepseek_code_native_boundaries WHERE message_id=?1",
                 [&boundary.id],
                 |r| r.get::<_, String>(0),
             )
@@ -520,7 +520,7 @@ pub(crate) fn fingerprint_before(
     }
 
     for row in &rows {
-        let mut stmt = conn.prepare("SELECT id,file_name,file_type,mime_type,file_size,source FROM attachments WHERE message_id=?1 ORDER BY id")?;
+        let mut stmt = conn.prepare("SELECT id,file_name,file_type,mime_type,file_size,source FROM deepseek_code_attachments WHERE message_id=?1 ORDER BY id")?;
         let attachments = stmt.query_map([&row.id], |r| {
             Ok(json!({"id":r.get::<_,String>(0)?, "file_name":r.get::<_,Option<String>>(1)?, "file_type":r.get::<_,Option<String>>(2)?, "mime_type":r.get::<_,Option<String>>(3)?, "file_size":r.get::<_,Option<i64>>(4)?, "source":r.get::<_,Option<String>>(5)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -617,7 +617,7 @@ pub(crate) fn commit_locked(
         None => own,
     };
     let order: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM messages WHERE conversation_id=?1",
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM deepseek_code_messages WHERE conversation_id=?1",
         [id],
         |r| r.get(0),
     )?;
@@ -638,30 +638,30 @@ pub(crate) fn commit_locked(
     conversation_repo::increment_message_count(tx, id)?;
     if let Some(native) = &generated.native {
         tx.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
             [native::key(&message_id), serde_json::to_string(native)?],
         )?;
     }
     conversation_repo::update_conversation_timestamp(tx, id, &now)?;
     tx.execute(
-        "DELETE FROM peripheral_settings WHERE key=?1",
+        "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
         [checkpoint::key(id)],
     )?;
     tx.execute(
-        "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [count_key(id), compactions.saturating_add(1).to_string()],
     )?;
     if legacy {
         // Keep the unprovable history visible instead of freezing a total
         // that includes an ancestor's boundaries.
         tx.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,'1') ON CONFLICT(key) DO NOTHING",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,'1') ON CONFLICT(key) DO NOTHING",
             [legacy_key(id)],
         )?;
     }
     if let Some(context) = session_context {
         tx.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [super::session_hooks::key(id), serde_json::to_string(context)?],
         )?;
     }
@@ -1453,7 +1453,7 @@ mod hook_tests {
             let (dir, service, store, id) = fixture();
             configure(&service, "fail", "ok", "ok");
             if failure == "context-write" {
-                service.db.fixture_shard(&id, |conn|conn.execute_batch("CREATE TRIGGER fail_context BEFORE UPDATE ON peripheral_settings BEGIN SELECT RAISE(ABORT, 'simulated context failure'); END;")).unwrap().unwrap();
+                service.db.fixture_shard(&id, |conn|conn.execute_batch("CREATE TRIGGER fail_context BEFORE UPDATE ON deepseek_code_peripheral_settings BEGIN SELECT RAISE(ABORT, 'simulated context failure'); END;")).unwrap().unwrap();
             }
             let result = compact_hooks(
                 &service,
@@ -1782,7 +1782,7 @@ mod count_tests {
             .db
             .with_conn(|conn| {
                 conn.execute(
-                    "DELETE FROM peripheral_settings WHERE key=?1",
+                    "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [count_key(&id)],
                 )
             })
@@ -1801,11 +1801,11 @@ mod count_tests {
             .db
             .with_conn(|conn| {
                 conn.execute(
-                    "DELETE FROM peripheral_settings WHERE key=?1",
+                    "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [count_key(&branch)],
                 )?;
                 conn.execute(
-                    "DELETE FROM peripheral_settings WHERE key=?1",
+                    "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [legacy_key(&branch)],
                 )
             })

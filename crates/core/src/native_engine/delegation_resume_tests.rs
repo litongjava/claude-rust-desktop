@@ -225,7 +225,7 @@ async fn foreground_agent_accepts_model_effort_and_worktree_without_backgroundin
         .db
         .fixture_directory(|conn| {
             conn.execute(
-                "UPDATE conversation_worktrees SET source_path=?1 WHERE conversation_id=?2",
+                "UPDATE deepseek_code_conversation_worktrees SET source_path=?1 WHERE conversation_id=?2",
                 rusqlite::params![context.paths.data_dir.to_string_lossy(), child],
             )
         })
@@ -452,7 +452,7 @@ async fn foreign_owner_changed_policy_changed_trust_and_lost_configuration_make_
         .unwrap_err()
         .to_string()
         .contains("needs_resume"));
-    context.db.fixture_directory(|conn|conn.execute("UPDATE project_folders SET trusted=0 WHERE project_id=(SELECT project_id FROM conversations WHERE id=?1)",[&child])).unwrap().unwrap();
+    context.db.fixture_directory(|conn|conn.execute("UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",[&child])).unwrap().unwrap();
     assert!(first
         .resume_owned_child(&child, Some("trust revoked"), false)
         .await
@@ -610,7 +610,7 @@ fn private_session_execution_lease_rejects_other_engine_until_drop() {
         .db
         .fixture_directory(|conn| {
             conn.execute(
-                "UPDATE conversations SET workspace_mode='chat',project_id=NULL WHERE id=?1",
+                "UPDATE deepseek_code_conversations SET workspace_mode='chat',project_id=NULL WHERE id=?1",
                 [&parent],
             )
         })

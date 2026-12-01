@@ -1445,6 +1445,20 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 observe_announced = false;
                 observe_state = observe::State::Idle;
             }
+            if let Some(auto_prompt) = session.take_pending_initial_prompt() {
+                if let Err(error) = prompt_turn(
+                    cli,
+                    &mut session,
+                    &auto_prompt,
+                    &mut input,
+                    TurnOrigin::User(&auto_prompt),
+                )
+                .await
+                {
+                    report_error(error)?;
+                }
+                continue 'repl;
+            }
             let read_only_missing = session.is_missing_workspace();
             let occupancy = if read_only_missing {
                 None
@@ -1586,7 +1600,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 background_commands::running_shells(&counter_paths, &counter_session),
                 background_commands::running_monitors(&counter_paths, &counter_session),
             )));
-            input.as_ref().unwrap().set_effort(Some(session_commands::model_label(&session).await));
+            let bar = session_commands::status_bar(&session).await;
+            input
+                .as_ref()
+                .unwrap()
+                .set_effort(Some(bar.render_single_line(session.permission_mode())));
+            input.as_ref().unwrap().set_status_bar(bar);
             let agent_context = session.hook_service_context();
             let panel_context = agent_context.clone();
             let parent = session.selected_session()?;
@@ -1631,7 +1650,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         if let Err(error) = session_commands::step_effort(&session, up).await {
                             input.as_ref().unwrap().notice(format!("Reasoning effort: {error:#}"));
                         }
-                        input.as_ref().unwrap().set_effort(Some(session_commands::model_label(&session).await));
+                        let bar = session_commands::status_bar(&session).await;
+            input
+                .as_ref()
+                .unwrap()
+                .set_effort(Some(bar.render_single_line(session.permission_mode())));
+            input.as_ref().unwrap().set_status_bar(bar);
                         continue 'read;
                     },
                     Ok(Some(terminal::input::PromptEvent::CyclePermission)) => {
@@ -2630,3 +2654,7 @@ mod piped_stdin_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../core/tests/support/executable.rs"]
+mod test_executable;

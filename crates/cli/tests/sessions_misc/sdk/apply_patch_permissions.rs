@@ -35,7 +35,7 @@ fn asked_session(root: &Path, confirm: &[&str]) -> String {
         .db
         .shard_sql(&id, |conn| {
             conn.execute(
-                "INSERT OR REPLACE INTO peripheral_settings(key,value) VALUES(?1,?2)",
+                "INSERT OR REPLACE INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
                 [key.clone(), rules.to_string()],
             )
         })
@@ -45,7 +45,7 @@ fn asked_session(root: &Path, confirm: &[&str]) -> String {
         .db
         .shard_sql(&id, |conn| {
             conn.query_row(
-                "SELECT value FROM peripheral_settings WHERE key=?1",
+                "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                 [key],
                 |row| row.get(0),
             )

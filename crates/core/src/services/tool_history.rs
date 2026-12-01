@@ -177,8 +177,8 @@ pub fn save(
 /// provider protocol items on replay.
 pub fn nested_ids_for_message(conn: &Connection, message_id: &str) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT o.tool_call_id FROM tool_call_origins o \
-         JOIN tool_calls t ON t.id = o.tool_call_id WHERE t.message_id = ?1",
+        "SELECT o.tool_call_id FROM deepseek_code_tool_call_origins o \
+         JOIN deepseek_code_tool_calls t ON t.id = o.tool_call_id WHERE t.message_id = ?1",
     )?;
     let rows = stmt.query_map([message_id], |row| row.get::<_, String>(0))?;
     let mut ids = HashSet::new();
@@ -244,7 +244,7 @@ mod tests {
         );
         message_repo::delete_message(&conn, "a").unwrap();
         let remaining: i64 = conn
-            .query_row("SELECT COUNT(*) FROM tool_call_origins", [], |row| {
+            .query_row("SELECT COUNT(*) FROM deepseek_code_tool_call_origins", [], |row| {
                 row.get(0)
             })
             .unwrap();
@@ -399,7 +399,7 @@ mod tests {
         // Force the origin insert to abort after the row insert inside the same
         // transaction, simulating the crash boundary.
         conn.execute_batch(
-            "CREATE TRIGGER fail_origin BEFORE INSERT ON tool_call_origins \
+            "CREATE TRIGGER fail_origin BEFORE INSERT ON deepseek_code_tool_call_origins \
              WHEN NEW.tool_call_id = 'a:child' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
         )
         .unwrap();

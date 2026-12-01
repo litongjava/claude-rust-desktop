@@ -108,6 +108,62 @@ fn foreign_plaintext_reasoning_keeps_only_the_plaintext_part() {
 }
 
 #[test]
+fn gemini_native_only_calls_pair_their_results_by_the_replayed_name() {
+    let p = provider("google", "google-generative-ai", "http://localhost/v1beta");
+    let native = |id: &str, name: &str| {
+        let mut assistant = user();
+        assistant.role = "assistant".into();
+        assistant.provider_content = Some(json!({
+            "api":"google-generative-ai","provider":"test","model":"fixture-model",
+            "items":[{"functionCall":{"id":id,"name":name,"args":{}},"thoughtSignature":"sig-1"}]
+        }));
+        assistant
+    };
+    let result = |id: &str, text: &str| {
+        let mut tool = user();
+        tool.role = "tool".into();
+        tool.tool_call_id = Some(id.into());
+        tool.content = OpenAIContent::Text(text.into());
+        tool
+    };
+    // The same raw ID is reused in a later turn with another function, and
+    // the second turn also carries generic tool_calls for that ID.
+    let mut second = native("call-1", "write");
+    second.tool_calls = Some(vec![serde_json::from_value(
+        json!({"id":"call-1","type":"function","function":{"name":"write","arguments":"{}"}}),
+    )
+    .unwrap()]);
+    let body = messages::request(
+        "google-generative-ai",
+        &p,
+        &Value::Null,
+        vec![
+            native("call-1", "read"),
+            result("call-1", "read result"),
+            second,
+            result("call-1", "write result"),
+        ],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    let contents = body["contents"].as_array().unwrap();
+    assert_eq!(contents.len(), 4, "{body}");
+    assert_eq!(
+        contents[0]["parts"][0],
+        json!({"functionCall":{"id":"call-1","name":"read","args":{}},"thoughtSignature":"sig-1"})
+    );
+    let response = |index: usize| contents[index]["parts"][0]["functionResponse"].clone();
+    assert_eq!(response(1)["id"], "call-1");
+    assert_eq!(response(1)["name"], "read");
+    assert_eq!(response(1)["response"]["result"], "read result");
+    assert_eq!(response(3)["id"], "call-1");
+    assert_eq!(response(3)["name"], "write");
+    assert_eq!(response(3)["response"]["result"], "write result");
+}
+
+#[test]
 fn legacy_reasoning_without_an_issuer_keeps_plaintext_only() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();

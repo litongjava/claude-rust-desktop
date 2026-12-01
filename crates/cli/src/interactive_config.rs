@@ -2822,6 +2822,28 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn config_sets_and_resets_the_compact_reminder_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
+        let mut manager = ConfigManager::new(paths.data_dir.clone());
+        manager.add_provider(refresh_provider_config(
+            "one",
+            "http://127.0.0.1:1/v1",
+            &[("model-a", true)],
+        )).unwrap();
+        let mut session = open_refresh_session(&paths, "one", "model-a").await;
+        let mut input = answers(&[]);
+        assert_eq!(crate::session_commands::compact_reminder_label(&session).unwrap(), "default");
+        handle("/config compact-reminder 70%", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(crate::session_commands::compact_reminder_label(&session).unwrap(), "70%");
+        assert!(handle("/config compact-reminder 20%", &paths, &mut session, &mut input).await.is_err());
+        assert_eq!(crate::session_commands::compact_reminder_label(&session).unwrap(), "70%");
+        handle("/config compact-reminder default", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(crate::session_commands::compact_reminder_label(&session).unwrap(), "default");
+        session.close().await.unwrap();
+    }
+
     fn refresh_provider_config(
         id: &str,
         base_url: &str,
@@ -3410,7 +3432,7 @@ mod tests {
             .db
             .directory_sql(|conn| {
                 conn.execute_batch(
-                    "CREATE TRIGGER refresh_switch_failure BEFORE UPDATE ON conversations \
+                    "CREATE TRIGGER refresh_switch_failure BEFORE UPDATE ON deepseek_code_conversations \
                      BEGIN SELECT RAISE(ABORT, 'injected'); END;",
                 )
             })
@@ -4151,7 +4173,7 @@ async fn settings_menu(
         } else {
             let display = crate::display_commands::load(session)?;
             let saved = paths.read_config()?;
-            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | focus | output-style | statusline | tui | effort | autocompact | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
+            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
             command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session [on|off]]", memory_status(paths, &session.id, None)?);
             ask(input, "Setting").await?
         };
@@ -4174,6 +4196,7 @@ async fn settings_menu(
                 "tui",
                 "effort",
                 "autocompact",
+                "compact-reminder",
                 "search",
                 "fetch-proxy",
                 "memory",
@@ -4224,7 +4247,7 @@ async fn settings_menu(
             } else {
                 session.set_permission_mode(&value).await?;
             }
-        } else if matches!(setting, "effort" | "autocompact") {
+        } else if matches!(setting, "effort" | "autocompact" | "compact-reminder") {
             crate::session_commands::handle(&format!("/{setting}"), &value, paths, session).await?;
         } else {
             crate::display_commands::handle(&format!("/{setting}"), &value, paths, session).await?;

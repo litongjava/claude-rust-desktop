@@ -42,7 +42,12 @@ impl ProposalRetry {
         false
     }
     fn recovered(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
-        let elapsed = self.since.map(|since| now.duration_since(since));
+        // Short lock conflicts are expected. Only close a diagnostic episode
+        // that was serious enough to report in the first place.
+        let elapsed = self
+            .since
+            .filter(|_| self.reported)
+            .map(|since| now.duration_since(since));
         *self = Self::default();
         elapsed
     }
@@ -103,6 +108,33 @@ fn proposal_contention_retries_without_blocking_and_reports_only_sustained_failu
     assert_eq!(retry.recovered(now).unwrap().as_secs(), 5);
     assert!(retry.due(now));
     assert!(!retry.failed(now));
+}
+
+#[test]
+fn transient_proposal_conflicts_do_not_create_log_episodes() {
+    let start = std::time::Instant::now();
+    let mut retry = ProposalRetry::default();
+    for second in 0..60 {
+        let now = start + std::time::Duration::from_secs(second);
+        assert!(!retry.failed(now));
+        assert!(retry
+            .recovered(now + std::time::Duration::from_millis(100))
+            .is_none());
+    }
+    // A real five-second outage is still reported once, then closed once.
+    assert!(!retry.failed(start));
+    assert!(retry.failed(start + std::time::Duration::from_secs(5)));
+    assert!(!retry.failed(start + std::time::Duration::from_secs(6)));
+    assert_eq!(
+        retry
+            .recovered(start + std::time::Duration::from_secs(7))
+            .unwrap()
+            .as_secs(),
+        7
+    );
+    assert!(retry
+        .recovered(start + std::time::Duration::from_secs(8))
+        .is_none());
 }
 
 #[test]
@@ -301,7 +333,8 @@ async fn single_turn(
     let executable = crate::worker_executable()?;
     // Validate interactive configuration before launching a request that must survive us.
     let history = crate::repl::prompt_history(session)?;
-    let model_label = crate::session_commands::model_label(session).await;
+    let status_bar = crate::session_commands::status_bar(session).await;
+    let model_label = status_bar.render_single_line(session.permission_mode());
     let mut display = TurnDisplay::new_with_initial(
         !crate::display_commands::load(session)?.focus,
         session.permission_mode(),
@@ -313,6 +346,7 @@ async fn single_turn(
         Some(prompt.to_owned()),
     )?
     .with_workspace(&session.workspace);
+    display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
     display.set_session_context(root, session.selected_session()?);
     if display.is_live() {
@@ -411,7 +445,8 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
         &job.session_id,
         &session.paths.data_dir.join("data/workspaces"),
     )?;
-    let model_label = crate::session_commands::model_label(session).await;
+    let status_bar = crate::session_commands::status_bar(session).await;
+    let model_label = status_bar.render_single_line(session.permission_mode());
     let mut display = TurnDisplay::new_with_initial(
         !crate::display_commands::load(session)?.focus,
         session.permission_mode(),
@@ -422,6 +457,7 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
         None,
     )?
     .with_workspace(&workspace);
+    display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
     display.set_session_context(&session.paths.data_dir, jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?);
     display.notice(&format!(
@@ -683,11 +719,11 @@ async fn observe(
                     },
                     Some(Err(error)) if deepseek_code_core::db::is_contention(&error) => {
                         if proposal_retry.since.is_none() {
-                            log_job_observation(root, id, &format!("Goal proposal observation deferred: {error:#}"));
+                            tracing::debug!(error = %error, "Goal proposal observation deferred; retrying");
                         }
                         if proposal_retry.failed(std::time::Instant::now()) {
                             display.notice("Goal proposal status is delayed by database contention. Task output continues.");
-                            log_job_observation(root, id, "Goal proposal observation still deferred after 5000 ms");
+                            log_job_observation(root, id, &format!("Goal proposal observation still deferred after 5000 ms: {error:#}"));
                         }
                     },
                     Some(Err(error)) => {
@@ -772,6 +808,9 @@ async fn observe(
                     if event["type"] == "result" {
                         if let Some(text) = result_text(&event, streamed) { render_text(display, text)?; }
                         streamed = false;
+                    }
+                    if event["type"] == "context_reset" && display.is_live() {
+                        display.set_status_bar(crate::session_commands::status_bar(session).await);
                     }
                     render(display, &event)?;
                 }
@@ -1344,7 +1383,15 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
             display.record_thinking(text("delta"));
             display.thinking();
         }
-        "usage" => display.reported_usage(&event["usage"]),
+        "usage" => {
+            display.reported_usage(&event["usage"]);
+            if let Some(used) = event["usage"]["input_including_cache"]
+                .as_u64()
+                .filter(|used| *used > 0)
+            {
+                display.update_context_usage(used);
+            }
+        }
         "message_start" => display.set_activity("Composing"),
         "tool_start" => display.tool_started_named(text("id"), text("name"), &event["input"], event["display_title"].as_str()),
         "tool_result" => display.tool_finished(
@@ -1671,10 +1718,10 @@ mod failure_tests {
         record_fixture_owners(&paths, &source_job);
         session.store.db.shard_sql(&parent, |conn| -> anyhow::Result<()> {
             let key = format!("session.goal-proposals.{parent}");
-            let text: String = conn.query_row("SELECT value FROM peripheral_settings WHERE key=?1", [&key], |row| row.get(0))?;
+            let text: String = conn.query_row("SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1", [&key], |row| row.get(0))?;
             let mut value: Value = serde_json::from_str(&text)?;
             value["pending"]["source_job"] = serde_json::json!(source_id);
-            conn.execute("UPDATE peripheral_settings SET value=?1 WHERE key=?2", [serde_json::to_string(&value)?, key])?;
+            conn.execute("UPDATE deepseek_code_peripheral_settings SET value=?1 WHERE key=?2", [serde_json::to_string(&value)?, key])?;
             Ok(())
         }).unwrap().unwrap();
         std::fs::write(directory.join("state.json"), serde_json::to_vec(&job).unwrap()).unwrap();
@@ -1973,7 +2020,7 @@ mod failure_tests {
         session.store.db.shard_sql(&parent, |conn| -> anyhow::Result<()> {
             let key = format!("session.goal-proposals.{parent}");
             let text: String = conn.query_row(
-                "SELECT value FROM peripheral_settings WHERE key=?1",
+                "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                 [&key],
                 |row| row.get(0),
             )?;
@@ -1983,7 +2030,7 @@ mod failure_tests {
                 "touched_ms": chrono::Utc::now().timestamp_millis(),
             });
             conn.execute(
-                "UPDATE peripheral_settings SET value=?1 WHERE key=?2",
+                "UPDATE deepseek_code_peripheral_settings SET value=?1 WHERE key=?2",
                 [serde_json::to_string(&state)?, key],
             )?;
             Ok(())

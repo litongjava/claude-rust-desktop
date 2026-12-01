@@ -19,6 +19,7 @@ struct Settings {
     /// CLI's default threshold applies.
     #[serde(default)]
     autocompact_off: bool,
+    compact_reminder_percent: Option<u8>,
     #[serde(default)]
     goal: Option<Goal>,
 }
@@ -31,6 +32,10 @@ impl Settings {
             None if self.autocompact_off => None,
             None => default_autocompact_tokens(window),
         }
+    }
+
+    fn compact_reminder_percent(&self) -> u8 {
+        self.compact_reminder_percent.unwrap_or(settings::DEFAULT_COMPACT_REMINDER_PERCENT)
     }
 }
 
@@ -120,34 +125,198 @@ pub(crate) fn session_effort(session: &Session) -> Result<Option<String>> {
     Ok(load(&session.store.db, &session.id)?.effort)
 }
 
-/// The shared status fields following the permission mode.
-pub(crate) async fn model_label(session: &Session) -> String {
+/// Structured status bar snapshot shared by the idle prompt and live turn footer.
+pub(crate) async fn status_bar(session: &Session) -> crate::terminal::status_bar::StatusBarData {
+    let missing_workspace = session.is_missing_workspace();
     let effort = match session_effort(session) {
         Ok(Some(effort)) => Some(effort),
-        _ if session.is_missing_workspace() => None,
-        _ => session.selected_provider().await.ok().and_then(|provider| provider.model.effort),
+        _ if missing_workspace => None,
+        _ => session
+            .selected_provider()
+            .await
+            .ok()
+            .and_then(|provider| provider.model.effort),
     };
-    let effort = effort.filter(|value| !value.is_empty()).unwrap_or_else(|| "default".into());
-    let title = session
+    let effort = effort
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "default".into());
+    let thread_name = session
         .store
         .db
         .conversation_metadata(&session.id)
         .ok()
         .flatten()
         .and_then(|conversation| conversation.title)
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| "Untitled".into());
-    if session.is_missing_workspace() {
-        return format!(
-            "{} {} \u{b7} {} \u{b7} {} \u{b7} read-only (directory missing)",
-            session.binding_state().model,
-            effort,
-            session.workspace.display(),
-            title.replace(['\r', '\n'], " ")
-        );
+        .map(|title| title.replace(['\r', '\n'], " "))
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty());
+    let git_branch = if missing_workspace {
+        None
+    } else {
+        let branch = status_branch(&session.workspace).await;
+        (branch != "default").then_some(branch)
+    };
+    let project_name = if missing_workspace {
+        None
+    } else {
+        session
+            .workspace
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    };
+    let context_window = if missing_workspace {
+        None
+    } else {
+        session
+            .context_window()
+            .await
+            .filter(|window| *window > 0)
+            .map(u64::from)
+    };
+    let context_usage = if missing_workspace {
+        None
+    } else {
+        let used = status_bar_context_used(session);
+        context_window.zip(used).and_then(|(window, used)| {
+            crate::terminal::status_bar::format_context_usage(used, window)
+        })
+    };
+    let cost = if missing_workspace {
+        None
+    } else {
+        session
+            .paths
+            .read_config()
+            .ok()
+            .and_then(|config| {
+                deepseek_code_core::services::usage::session_cost(
+                    &session.store.db,
+                    &session.id,
+                    &config,
+                )
+                .ok()
+            })
+            .and_then(|billing| {
+                billing["total_usd"]
+                    .as_f64()
+                    .or_else(|| billing["known_subtotal_usd"].as_f64())
+            })
+            .and_then(crate::terminal::status_bar::format_cost)
+    };
+    let settings = deepseek_code_core::services::statusline_setup::load(&session.paths.data_dir)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    crate::terminal::status_bar::StatusBarData {
+        model: session.binding_state().model.clone(),
+        effort,
+        user_host: crate::terminal::status_bar::current_user_host(),
+        current_dir: session.workspace.display().to_string(),
+        git_branch,
+        project_name,
+        thread_name,
+        context_usage,
+        context_window,
+        cost,
+        missing_workspace,
+        use_theme_colors: settings.effective_use_theme_colors(),
+        items: settings.effective_items(),
     }
-    let branch = status_branch(&session.workspace).await;
-    format!("{} {} · {} · {} · {}", session.binding_state().model, effort, session.workspace.display(), title.replace(['\r', '\n'], " "), branch)
+}
+
+/// Resolve the best current context token count for the status bar, preferring
+/// the latest live request, then post-boundary/persisted measurements, then
+/// active history estimation.
+fn status_bar_context_used(session: &Session) -> Option<u64> {
+    let boundary = deepseek_code_core::services::context_usage::latest_boundary(
+        &session.store.db,
+        &session.id,
+    )
+    .ok()
+    .flatten();
+    let boundary_id = boundary.as_ref().map(|entry| entry.id.as_str());
+    let live_used = live_requests(session).ok().and_then(|live| {
+        live.iter().rev().find_map(|snapshot| {
+            let is_main = snapshot["source"] == "native_engine" || snapshot.get("source").is_none();
+            if !is_main {
+                return None;
+            }
+            let matches_boundary = match boundary_id {
+                Some(id) => snapshot["contextBoundary"].as_str() == Some(id),
+                None => snapshot
+                    .get("contextBoundary")
+                    .is_none_or(serde_json::Value::is_null),
+            };
+            if !matches_boundary {
+                return None;
+            }
+            deepseek_code_core::request_usage::RequestTokens::from_snapshot(snapshot)
+                .input_including_cache()
+                .filter(|used| *used > 0)
+                .or_else(|| {
+                    snapshot["contextUsage"]["estimated_input_tokens"]
+                        .as_u64()
+                        .filter(|used| *used > 0)
+                })
+        })
+    });
+    if live_used.is_some() {
+        return live_used;
+    }
+    if let Some(boundary_id) = boundary_id {
+        let model = session.binding_state().model.clone();
+        let provider_id = session.binding_state().provider_id.clone();
+        let after_boundary = deepseek_code_core::services::context_usage::last_request_for(
+            &session.store.db,
+            &session.id,
+            Some(boundary_id),
+            &model,
+            Some(&provider_id),
+        )
+        .ok()
+        .flatten()
+        .and_then(|request| {
+            request
+                .reported_input_tokens
+                .filter(|used| *used > 0)
+                .or_else(|| {
+                    request
+                        .usage
+                        .as_ref()
+                        .and_then(|usage| usage.estimated_input_tokens)
+                        .filter(|used| *used > 0)
+                })
+        });
+        return after_boundary
+            .or_else(|| {
+                deepseek_code_core::services::context_usage::estimated_after_compaction(
+                    &session.store,
+                    &session.id,
+                    &model,
+                    Some(&provider_id),
+                )
+                .ok()
+                .flatten()
+                .map(|estimate| estimate.tokens)
+            })
+            .or_else(|| active_history(session).ok().map(|(_, used)| used as u64));
+    }
+    session
+        .selected_session()
+        .ok()
+        .and_then(|selected| selected.repository().current_usage().ok().flatten())
+        .and_then(|value| value["input_including_cache"].as_u64())
+        .filter(|used| *used > 0)
+        .or_else(|| active_history(session).ok().map(|(_, used)| used as u64))
+}
+
+/// The shared status fields following the permission mode.
+pub(crate) async fn model_label(session: &Session) -> String {
+    status_bar(session)
+        .await
+        .render_single_line(session.permission_mode())
 }
 
 /// Read the live branch without allowing Git to stall the input prompt.
@@ -189,6 +358,12 @@ pub(crate) fn autocompact_label(session: &Session) -> Result<String> {
     })
 }
 
+/// The Config tab's model-requested compaction reminder threshold.
+pub(crate) fn compact_reminder_label(session: &Session) -> Result<String> {
+    Ok(load(&session.store.db, &session.id)?.compact_reminder_percent
+        .map_or_else(|| "default".into(), |percent| format!("{percent}%")))
+}
+
 fn parse_effort(argument: &str) -> Result<Option<String>> {
     ensure!(
         ["default", "off", "low", "medium", "high", "xhigh", "max"].contains(&argument),
@@ -210,6 +385,18 @@ fn parse_threshold(argument: &str) -> Result<Option<u8>> {
         "Autocompact threshold must be between 10 and 95 percent"
     );
     Ok(Some(percent))
+}
+
+fn parse_compact_reminder_threshold(argument: &str) -> Result<u8> {
+    let percent = argument
+        .trim_end_matches('%')
+        .parse::<u8>()
+        .context("Usage: /compact-reminder default|30..95[%]")?;
+    ensure!(
+        (30..=95).contains(&percent),
+        "Compact reminder threshold must be between 30 and 95 percent"
+    );
+    Ok(percent)
 }
 
 pub async fn handle(
@@ -324,6 +511,19 @@ pub async fn handle(
                 },
             };
             command_eprintln!("Autocompact: {status}");
+        }
+        "/compact-reminder" => {
+            let mut settings = load(&session.store.db, &session.id)?;
+            if argument == "default" {
+                settings.compact_reminder_percent = None;
+                save(&session.store.db, &session.id, &settings)?;
+            } else if !argument.is_empty() {
+                settings.compact_reminder_percent = Some(parse_compact_reminder_threshold(argument)?);
+                save(&session.store.db, &session.id, &settings)?;
+            }
+            let percent = settings.compact_reminder_percent();
+            let default = if settings.compact_reminder_percent.is_some() { "" } else { " (default)" };
+            command_eprintln!("Compact reminder: {percent}% of the configured context window{default}");
         }
         "/recap" => {
             ensure!(argument.is_empty(), "Usage: /recap");
@@ -1203,6 +1403,7 @@ mod tests {
                     effort: Some("high".into()),
                     autocompact_percent: Some(80),
                     autocompact_off: false,
+                    compact_reminder_percent: Some(70),
                     goal: None,
                 },
             )
@@ -1211,6 +1412,7 @@ mod tests {
         let db = DbManager::new(path).unwrap();
         assert_eq!(load(&db, "a").unwrap().effort.as_deref(), Some("high"));
         assert_eq!(load(&db, "a").unwrap().autocompact_percent, Some(80));
+        assert_eq!(load(&db, "a").unwrap().compact_reminder_percent, Some(70));
         assert!(load(&db, "b").unwrap().effort.is_none());
     }
 
@@ -1220,6 +1422,10 @@ mod tests {
         assert_eq!(parse_threshold("off").unwrap(), None);
         for value in ["0", "100", "-1", "abc"] {
             assert!(parse_threshold(value).is_err());
+        }
+        assert_eq!(parse_compact_reminder_threshold("70%").unwrap(), 70);
+        for value in ["29", "96", "off", "abc"] {
+            assert!(parse_compact_reminder_threshold(value).is_err());
         }
         for value in ["off", "low", "medium", "high", "xhigh", "max"] {
             assert_eq!(parse_effort(value).unwrap().as_deref(), Some(value));

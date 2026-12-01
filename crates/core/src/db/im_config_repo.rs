@@ -33,7 +33,7 @@ pub fn insert_im_config(
     updated_at: &str,
 ) -> Result<()> {
     conn.execute(
-        "INSERT INTO im_configs (id, platform, config_json, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO deepseek_code_im_configs (id, platform, config_json, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![id, platform, config_json, status, created_at, updated_at],
     )?;
     Ok(())
@@ -44,7 +44,7 @@ pub fn get_im_config_by_platform(
     platform: &str,
 ) -> Result<Option<ImConfigRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, config_json, status, created_at, updated_at FROM im_configs WHERE platform = ?1",
+        "SELECT id, platform, config_json, status, created_at, updated_at FROM deepseek_code_im_configs WHERE platform = ?1",
     )?;
     let mut rows = stmt.query(params![platform])?;
     match rows.next()? {
@@ -58,7 +58,7 @@ pub fn get_im_config_by_id(
     id: &str,
 ) -> Result<Option<ImConfigRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, config_json, status, created_at, updated_at FROM im_configs WHERE id = ?1",
+        "SELECT id, platform, config_json, status, created_at, updated_at FROM deepseek_code_im_configs WHERE id = ?1",
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -69,7 +69,7 @@ pub fn get_im_config_by_id(
 
 pub fn list_im_configs(conn: &Connection) -> Result<Vec<ImConfigRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, config_json, status, created_at, updated_at FROM im_configs ORDER BY created_at ASC",
+        "SELECT id, platform, config_json, status, created_at, updated_at FROM deepseek_code_im_configs ORDER BY created_at ASC",
     )?;
     let rows = stmt.query_map([], |row| row_to_im_config(row))?;
     let mut result = Vec::new();
@@ -87,7 +87,7 @@ pub fn update_im_config(
     updated_at: &str,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE im_configs SET config_json = ?1, status = ?2, updated_at = ?3 WHERE id = ?4",
+        "UPDATE deepseek_code_im_configs SET config_json = ?1, status = ?2, updated_at = ?3 WHERE id = ?4",
         params![config_json, status, updated_at, id],
     )?;
     Ok(())
@@ -100,7 +100,7 @@ pub fn update_im_config_status(
     updated_at: &str,
 ) -> Result<()> {
     conn.execute(
-        "UPDATE im_configs SET status = ?1, updated_at = ?2 WHERE id = ?3",
+        "UPDATE deepseek_code_im_configs SET status = ?1, updated_at = ?2 WHERE id = ?3",
         params![status, updated_at, id],
     )?;
     Ok(())
@@ -108,7 +108,7 @@ pub fn update_im_config_status(
 
 pub fn delete_im_config(conn: &Connection, id: &str) -> Result<()> {
     conn.execute(
-        "DELETE FROM im_configs WHERE id = ?1",
+        "DELETE FROM deepseek_code_im_configs WHERE id = ?1",
         params![id],
     )?;
     Ok(())

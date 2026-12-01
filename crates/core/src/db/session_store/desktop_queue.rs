@@ -19,7 +19,7 @@ impl Stores {
             false,
             |c| {
                 c.execute(
-                    "INSERT INTO desktop_queue_context(session_id,request_json) VALUES(?1,?2)
+                    "INSERT INTO deepseek_code_desktop_queue_context(session_id,request_json) VALUES(?1,?2)
              ON CONFLICT(session_id) DO UPDATE SET request_json=excluded.request_json
              WHERE request_json<>excluded.request_json",
                     [&req.conversation_id, &digest],
@@ -31,7 +31,7 @@ impl Stores {
     pub fn desktop_context(&self, id: &str) -> Result<ChatRequest> {
         let digest: String = self.global().read(|c| {
             Ok(c.query_row(
-                "SELECT request_json FROM desktop_queue_context WHERE session_id=?1",
+                "SELECT request_json FROM deepseek_code_desktop_queue_context WHERE session_id=?1",
                 [id],
                 |r| r.get(0),
             )?)
@@ -51,8 +51,8 @@ impl DbManager {
         let raw = serde_json::to_string(&context)?;
         self.with_conn(|c| -> Result<()> {
             crate::db::write_tx(c,"remember queued turn context",super::WRITE_DEADLINE,|tx|{
-                tx.execute_batch("CREATE TABLE IF NOT EXISTS desktop_queue_context(session_id TEXT PRIMARY KEY,request_json TEXT NOT NULL)")?;
-                tx.execute("INSERT INTO desktop_queue_context VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET request_json=excluded.request_json",
+                tx.execute_batch("CREATE TABLE IF NOT EXISTS deepseek_code_desktop_queue_context(session_id TEXT PRIMARY KEY,request_json TEXT NOT NULL)")?;
+                tx.execute("INSERT INTO deepseek_code_desktop_queue_context VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET request_json=excluded.request_json",
                     [&req.conversation_id,&raw])?;
                 Ok(())
             })
@@ -61,7 +61,7 @@ impl DbManager {
     pub fn desktop_context(&self, id: &str) -> Result<ChatRequest> {
         let raw: String = self.with_conn(|c| {
             c.query_row(
-                "SELECT request_json FROM desktop_queue_context WHERE session_id=?1",
+                "SELECT request_json FROM deepseek_code_desktop_queue_context WHERE session_id=?1",
                 [id],
                 |r| r.get(0),
             )
@@ -182,10 +182,10 @@ impl DbManager {
             claimed.id,
             claimed.revision,
             |tx, item, message| {
-                let paused:bool=tx.query_row("SELECT coalesce((SELECT paused FROM session_input_queue_control WHERE session_id=?1),0)",[id],|r|r.get(0))?;
+                let paused:bool=tx.query_row("SELECT coalesce((SELECT paused FROM deepseek_code_session_input_queue_control WHERE session_id=?1),0)",[id],|r|r.get(0))?;
                 ensure!(!paused, queue::QueueError::Paused);
                 let order = tx.query_row(
-                    "SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?1",
+                    "SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?1",
                     [id],
                     |r| r.get(0),
                 )?;
@@ -202,7 +202,7 @@ impl DbManager {
                     &format!("message-origin:{message}"),
                     &serde_json::json!({"promptOrigin":item.prompt_origin}).to_string(),
                 )?;
-                tx.execute("UPDATE conversations SET message_count=(SELECT COUNT(*) FROM messages WHERE conversation_id=?1) WHERE id=?1",[id])?;
+                tx.execute("UPDATE deepseek_code_conversations SET message_count=(SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1) WHERE id=?1",[id])?;
                 Ok(())
             },
         )?;

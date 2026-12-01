@@ -319,7 +319,7 @@ async fn recovery_results_keep_the_main_catalog_format_and_all_compaction_detail
                     .join("session.db"),
             )
             .unwrap();
-            let detail: (i64,i64) = shard.query_row("SELECT reasoning_tokens,content_tokens FROM model_requests JOIN request_metadata ON request_id=id WHERE json_extract(value,'$.kind')='compaction'",[],|r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+            let detail: (i64,i64) = shard.query_row("SELECT reasoning_tokens,content_tokens FROM deepseek_code_model_requests JOIN deepseek_code_request_metadata ON request_id=id WHERE json_extract(value,'$.kind')='compaction'",[],|r| Ok((r.get(0)?,r.get(1)?))).unwrap();
             assert_eq!(detail, (7, 3));
         } else {
             assert!(usage.get("input_tokens").is_none(), "{usage}");
@@ -411,7 +411,7 @@ async fn distinct_requests_with_cache_only_input_agree_in_result_local_usage_and
     let global = rusqlite::Connection::open(paths.data_dir.join("global.db")).unwrap();
     let summary: (i64, i64, i64) = global
         .query_row(
-            "SELECT input_tokens,output_tokens,total_tokens FROM conversations WHERE id=?1",
+            "SELECT input_tokens,output_tokens,total_tokens FROM deepseek_code_conversations WHERE id=?1",
             [&id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )

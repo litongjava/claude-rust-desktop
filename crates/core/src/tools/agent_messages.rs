@@ -384,7 +384,11 @@ pub(super) fn execute(input: Value, cwd: &str) -> Result<Value> {
     };
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     if !readonly {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY,sender TEXT NOT NULL,recipient TEXT NOT NULL,content TEXT NOT NULL,created_at TEXT NOT NULL,read INTEGER NOT NULL DEFAULT 0); CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient,read);")?;
+        crate::db::peripheral_schemas::init_peripheral_schema(
+            &db,
+            crate::db::peripheral_schemas::AGENT_MESSAGES_LEGACY_TABLES,
+            crate::db::peripheral_schemas::AGENT_MESSAGES_SCHEMA_SQL,
+        )?;
     }
     let tx = db.transaction_with_behavior(if readonly {
         rusqlite::TransactionBehavior::Deferred
@@ -408,18 +412,18 @@ pub(super) fn execute(input: Value, cwd: &str) -> Result<Value> {
             }
             let id = uuid::Uuid::new_v4().to_string();
             let created = chrono::Utc::now().to_rfc3339();
-            tx.execute("INSERT INTO messages(id,sender,recipient,content,created_at) VALUES(?1,?2,?3,?4,?5)",params![id,from,to,content,created])?;
+            tx.execute("INSERT INTO deepseek_code_messages(id,sender,recipient,content,created_at) VALUES(?1,?2,?3,?4,?5)",params![id,from,to,content,created])?;
             json!({"id":id,"from":from,"to":to,"content":content,"created_at":created,"read":false})
         }
         "receive" => {
             let unread = input["unread_only"].as_bool().unwrap_or(true);
-            let mut statement=tx.prepare("SELECT id,sender,recipient,content,created_at,read FROM messages WHERE recipient=?1 AND (?2=0 OR read=0) ORDER BY rowid LIMIT 1000")?;
+            let mut statement=tx.prepare("SELECT id,sender,recipient,content,created_at,read FROM deepseek_code_messages WHERE recipient=?1 AND (?2=0 OR read=0) ORDER BY rowid LIMIT 1000")?;
             let rows=statement.query_map(params![recipient,unread],|row|Ok(json!({"id":row.get::<_,String>(0)?,"from":row.get::<_,String>(1)?,"to":row.get::<_,String>(2)?,"content":row.get::<_,String>(3)?,"created_at":row.get::<_,String>(4)?,"read":row.get::<_,bool>(5)?})))?;
             json!({"messages":rows.collect::<rusqlite::Result<Vec<_>>>()?})
         }
         "pending_count" => {
             let count: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM messages WHERE recipient=?1 AND read=0",
+                "SELECT COUNT(*) FROM deepseek_code_messages WHERE recipient=?1 AND read=0",
                 [recipient],
                 |row| row.get(0),
             )?;
@@ -431,7 +435,7 @@ pub(super) fn execute(input: Value, cwd: &str) -> Result<Value> {
                 .context("message_id is required")?;
             let exists: Option<String> = tx
                 .query_row(
-                    "SELECT id FROM messages WHERE id=?1 AND recipient=?2",
+                    "SELECT id FROM deepseek_code_messages WHERE id=?1 AND recipient=?2",
                     params![id, recipient],
                     |row| row.get(0),
                 )
@@ -440,7 +444,7 @@ pub(super) fn execute(input: Value, cwd: &str) -> Result<Value> {
                 bail!("Message not found in recipient mailbox");
             }
             tx.execute(
-                "UPDATE messages SET read=1 WHERE id=?1 AND recipient=?2",
+                "UPDATE deepseek_code_messages SET read=1 WHERE id=?1 AND recipient=?2",
                 params![id, recipient],
             )?;
             json!({"message_id":id,"read":true})

@@ -14,7 +14,11 @@ fn connection(cwd: &str) -> Result<rusqlite::Connection> {
     std::fs::create_dir_all(&root)?;
     let db = rusqlite::Connection::open(root.join("schedules.sqlite3"))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS schedules(id TEXT PRIMARY KEY,schedule TEXT NOT NULL,prompt TEXT NOT NULL,description TEXT NOT NULL,next_run INTEGER NOT NULL,last_run INTEGER,state TEXT NOT NULL DEFAULT 'pending',output TEXT,error TEXT); CREATE TABLE IF NOT EXISTS schedule_runs(id TEXT PRIMARY KEY,schedule_id TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,state TEXT NOT NULL,output TEXT,error TEXT);")?;
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &db,
+        crate::db::peripheral_schemas::SCHEDULED_LEGACY_TABLES,
+        crate::db::peripheral_schemas::SCHEDULED_SCHEMA_SQL,
+    )?;
     Ok(db)
 }
 pub fn next_run(expression: &str, after: chrono::DateTime<chrono::Utc>) -> Result<i64> {
@@ -74,11 +78,11 @@ pub fn execute(input: Value, cwd: &str) -> Result<Value> {
             }
             let next = next_run(schedule, chrono::Utc::now())?;
             let id = uuid::Uuid::new_v4().to_string();
-            db.execute("INSERT INTO schedules(id,schedule,prompt,description,next_run) VALUES(?1,?2,?3,?4,?5)",params![id,schedule,prompt,input["description"].as_str().unwrap_or(""),next])?;
+            db.execute("INSERT INTO deepseek_code_schedules(id,schedule,prompt,description,next_run) VALUES(?1,?2,?3,?4,?5)",params![id,schedule,prompt,input["description"].as_str().unwrap_or(""),next])?;
             Ok(json!({"cron_id":id,"next_run":next,"host_required":true}))
         }
         "list" => {
-            let mut statement = db.prepare("SELECT * FROM schedules ORDER BY rowid")?;
+            let mut statement = db.prepare("SELECT * FROM deepseek_code_schedules ORDER BY rowid")?;
             let rows = statement
                 .query_map([], row)?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -86,14 +90,14 @@ pub fn execute(input: Value, cwd: &str) -> Result<Value> {
         }
         "get" => {
             let id = input["cron_id"].as_str().context("cron_id is required")?;
-            db.query_row("SELECT * FROM schedules WHERE id=?1", [id], row)
+            db.query_row("SELECT * FROM deepseek_code_schedules WHERE id=?1", [id], row)
                 .optional()?
                 .context("Schedule not found")
         }
         "delete" => {
             let id = input["cron_id"].as_str().context("cron_id is required")?;
             if db.execute(
-                "DELETE FROM schedules WHERE id=?1 AND state!='running'",
+                "DELETE FROM deepseek_code_schedules WHERE id=?1 AND state!='running'",
                 [id],
             )? != 1
             {
@@ -127,11 +131,11 @@ impl ClaimedPrompt {
             "completed"
         };
         tx.execute(
-            "UPDATE schedules SET state=?2,output=?3,error=?4 WHERE id=?1",
+            "UPDATE deepseek_code_schedules SET state=?2,output=?3,error=?4 WHERE id=?1",
             params![self.id, state, output, error],
         )?;
         tx.execute(
-            "UPDATE schedule_runs SET finished_at=?2,state=?3,output=?4,error=?5 WHERE id=?1",
+            "UPDATE deepseek_code_schedule_runs SET finished_at=?2,state=?3,output=?4,error=?5 WHERE id=?1",
             params![
                 self.run_id,
                 chrono::Utc::now().timestamp(),
@@ -156,15 +160,15 @@ pub fn claim_due(cwd: &str) -> Result<Option<ClaimedPrompt>> {
     let mut db = connection(cwd)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let now = chrono::Utc::now();
-    let due=tx.query_row("SELECT id,schedule,prompt FROM schedules WHERE next_run<=?1 AND state!='running' ORDER BY next_run LIMIT 1",[now.timestamp()],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?))).optional()?;
+    let due=tx.query_row("SELECT id,schedule,prompt FROM deepseek_code_schedules WHERE next_run<=?1 AND state!='running' ORDER BY next_run LIMIT 1",[now.timestamp()],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?))).optional()?;
     let Some((id, schedule, prompt)) = due else {
         return Ok(None);
     };
     let next = next_run(&schedule, now)?;
     let run_id = uuid::Uuid::new_v4().to_string();
-    tx.execute("UPDATE schedules SET state='running',last_run=?2,next_run=?3,output=NULL,error=NULL WHERE id=?1",params![id,now.timestamp(),next])?;
+    tx.execute("UPDATE deepseek_code_schedules SET state='running',last_run=?2,next_run=?3,output=NULL,error=NULL WHERE id=?1",params![id,now.timestamp(),next])?;
     tx.execute(
-        "INSERT INTO schedule_runs(id,schedule_id,started_at,state) VALUES(?1,?2,?3,'running')",
+        "INSERT INTO deepseek_code_schedule_runs(id,schedule_id,started_at,state) VALUES(?1,?2,?3,'running')",
         params![run_id, id, now.timestamp()],
     )?;
     tx.commit()?;
@@ -181,8 +185,8 @@ pub fn claim_due(cwd: &str) -> Result<Option<ClaimedPrompt>> {
 pub fn recover_interrupted(cwd: &str) -> Result<()> {
     let mut db = connection(cwd)?;
     let tx = db.transaction()?;
-    tx.execute("UPDATE schedules SET state='failed',error='Previous host exited during execution' WHERE state='running'",[])?;
-    tx.execute("UPDATE schedule_runs SET state='failed',finished_at=?1,error='Previous host exited during execution' WHERE state='running'",[chrono::Utc::now().timestamp()])?;
+    tx.execute("UPDATE deepseek_code_schedules SET state='failed',error='Previous host exited during execution' WHERE state='running'",[])?;
+    tx.execute("UPDATE deepseek_code_schedule_runs SET state='failed',finished_at=?1,error='Previous host exited during execution' WHERE state='running'",[chrono::Utc::now().timestamp()])?;
     tx.commit()?;
     Ok(())
 }
@@ -202,7 +206,7 @@ mod tests {
         let id = task["cron_id"].as_str().unwrap();
         connection(cwd)
             .unwrap()
-            .execute("UPDATE schedules SET next_run=0", [])
+            .execute("UPDATE deepseek_code_schedules SET next_run=0", [])
             .unwrap();
         let claim = claim_due(cwd).unwrap().unwrap();
         assert!(claim_due(cwd).unwrap().is_none());
@@ -214,7 +218,7 @@ mod tests {
         );
         connection(cwd)
             .unwrap()
-            .execute("UPDATE schedules SET next_run=0", [])
+            .execute("UPDATE deepseek_code_schedules SET next_run=0", [])
             .unwrap();
         claim_due(cwd)
             .unwrap()

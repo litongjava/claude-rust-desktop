@@ -850,7 +850,7 @@ mod tests {
         std::fs::write(&stdout_path, stdout).unwrap();
         std::fs::write(&stderr_path, stderr).unwrap();
         let program = dir.join("fake-agent");
-        std::fs::write(
+        crate::test_executable::write(
             &program,
             format!(
                 "#!/bin/sh\nprintf '%s\\0' \"$@\" > '{}'\npwd > '{}'\ncat '{}'\ncat '{}' >&2\nexit {}\n",
@@ -887,7 +887,7 @@ mod tests {
         std::fs::write(&stderr_path, stderr).unwrap();
         std::fs::write(&source, contents).unwrap();
         let program = dir.join("fake-agent");
-        std::fs::write(
+        crate::test_executable::write(
             &program,
             format!(
                 "#!/bin/sh\nprintf '%s\\0' \"$@\" > '{}'\npwd > '{}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--output-last-message\" ]; then cat '{}' > \"$a\"; fi\n  prev=\"$a\"\ndone\ncat '{}'\ncat '{}' >&2\nexit {}\n",
@@ -1358,7 +1358,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let child = dir.join("child.pid");
         let program = dir.join("fake-agent");
-        std::fs::write(
+        crate::test_executable::write(
             &program,
             format!(
                 "#!/bin/sh\nsleep 30 &\necho $! > '{}'\nwait\n",

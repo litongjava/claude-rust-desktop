@@ -28,29 +28,29 @@ pub fn branch_conversation(conn: &Connection, source_id: &str, message_id: Optio
             // The copied boundaries belong to the ancestor session; a branch counts
             // only the compactions it commits itself.
             transaction.execute(
-                "INSERT INTO peripheral_settings(key,value) VALUES(?1,'0') ON CONFLICT(key) DO UPDATE SET value='0'",
+                "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,'0') ON CONFLICT(key) DO UPDATE SET value='0'",
                 [crate::services::compaction::count_key(&new_id)],
             )?;
             set_workspace_mode(&transaction, &new_id, &source.workspace_mode)?;
             // Preserve the bound agent's prompt and tool restrictions for both CLI and
             // Desktop branches. Older databases may not have the agent-service schema.
             let has_agents: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_agents')",
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deepseek_code_session_agents')",
                 [],
                 |row| row.get(0),
             )?;
             if has_agents {
                 transaction.execute(
-                    "INSERT INTO session_agents (conversation_id, definition) SELECT ?1, definition FROM session_agents WHERE conversation_id = ?2",
+                    "INSERT INTO deepseek_code_session_agents (conversation_id, definition) SELECT ?1, definition FROM deepseek_code_session_agents WHERE conversation_id = ?2",
                     params![new_id, source_id],
                 )?;
             }
-            transaction.execute("INSERT INTO conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) SELECT ?1, project_id, source_path, repo_path, path, branch FROM conversation_worktrees WHERE conversation_id = ?2", rusqlite::params![new_id, source_id])?;
-            transaction.execute("INSERT INTO conversation_worktree_backends (conversation_id, backend, metadata) SELECT ?1, backend, metadata FROM conversation_worktree_backends WHERE conversation_id=?2", params![new_id,source_id])?;
+            transaction.execute("INSERT INTO deepseek_code_conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) SELECT ?1, project_id, source_path, repo_path, path, branch FROM deepseek_code_conversation_worktrees WHERE conversation_id = ?2", rusqlite::params![new_id, source_id])?;
+            transaction.execute("INSERT INTO deepseek_code_conversation_worktree_backends (conversation_id, backend, metadata) SELECT ?1, backend, metadata FROM deepseek_code_conversation_worktree_backends WHERE conversation_id=?2", params![new_id,source_id])?;
             for message in messages {
                 let new_message_id = uuid::Uuid::new_v4().to_string();
-                transaction.execute("INSERT INTO messages(id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery)
-                    SELECT ?1,?2,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery FROM messages WHERE id=?3",
+                transaction.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery)
+                    SELECT ?1,?2,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery FROM deepseek_code_messages WHERE id=?3",
                     params![new_message_id,new_id,message.id])?;
                 super::turn_repo::copy_message_turn(&transaction, &message.id, &new_message_id, &new_id)?;
                 let mut tool_ids = std::collections::HashMap::new();
@@ -67,12 +67,12 @@ pub fn branch_conversation(conn: &Connection, source_id: &str, message_id: Optio
                         })
                         .map(|id| format!("{new_message_id}:{id}"))
                         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                    transaction.execute("INSERT INTO tool_calls(id,message_id,name,input,output,is_error,sort_order,model_output,model_preview,model_search,model_recovery,model_checked)
-                        SELECT ?1,?2,name,input,output,is_error,sort_order,model_output,model_preview,model_search,model_recovery,model_checked FROM tool_calls WHERE id=?3",
+                    transaction.execute("INSERT INTO deepseek_code_tool_calls(id,message_id,name,input,output,is_error,sort_order,model_output,model_preview,model_search,model_recovery,model_checked)
+                        SELECT ?1,?2,name,input,output,is_error,sort_order,model_output,model_preview,model_search,model_recovery,model_checked FROM deepseek_code_tool_calls WHERE id=?3",
                         params![new_tool_id,new_message_id,tool.id])?;
-                    transaction.execute("INSERT INTO mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) SELECT ?1,?2,content_json,metadata_json,display_text,is_error,model_content_json FROM mcp_tool_outputs WHERE conversation_id=?3 AND tool_use_id=?4", params![new_id,new_tool_id,source_id,tool.id])?;
-                    transaction.execute("INSERT INTO tool_call_notes (tool_call_id, note) SELECT ?1, note FROM tool_call_notes WHERE tool_call_id = ?2", params![new_tool_id, tool.id])?;
-                    transaction.execute("INSERT INTO tool_queued_inputs (tool_call_id, inputs_json) SELECT ?1, inputs_json FROM tool_queued_inputs WHERE tool_call_id = ?2", params![new_tool_id, tool.id])?;
+                    transaction.execute("INSERT INTO deepseek_code_mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) SELECT ?1,?2,content_json,metadata_json,display_text,is_error,model_content_json FROM deepseek_code_mcp_tool_outputs WHERE conversation_id=?3 AND tool_use_id=?4", params![new_id,new_tool_id,source_id,tool.id])?;
+                    transaction.execute("INSERT INTO deepseek_code_tool_call_notes (tool_call_id, note) SELECT ?1, note FROM deepseek_code_tool_call_notes WHERE tool_call_id = ?2", params![new_tool_id, tool.id])?;
+                    transaction.execute("INSERT INTO deepseek_code_tool_queued_inputs (tool_call_id, inputs_json) SELECT ?1, inputs_json FROM deepseek_code_tool_queued_inputs WHERE tool_call_id = ?2", params![new_tool_id, tool.id])?;
                     if let Some(duration) = message_repo::tool_duration(&transaction, &tool.id)? { message_repo::set_tool_duration(&transaction, &new_tool_id, duration)?; }
                     tool_ids.insert(tool.id, new_tool_id);
                 }
@@ -100,11 +100,11 @@ pub fn branch_conversation(conn: &Connection, source_id: &str, message_id: Optio
                     }
                 }
                 message_repo::save_request_snapshots(&transaction, &new_message_id, &snapshots)?;
-                transaction.execute("INSERT INTO message_user_content (message_id, content_json) SELECT ?1, content_json FROM message_user_content WHERE message_id = ?2", params![new_message_id, message.id])?;
-                transaction.execute("INSERT INTO peripheral_settings(key,value) SELECT ?1,value FROM peripheral_settings WHERE key=?2",
+                transaction.execute("INSERT INTO deepseek_code_message_user_content (message_id, content_json) SELECT ?1, content_json FROM deepseek_code_message_user_content WHERE message_id = ?2", params![new_message_id, message.id])?;
+                transaction.execute("INSERT INTO deepseek_code_peripheral_settings(key,value) SELECT ?1,value FROM deepseek_code_peripheral_settings WHERE key=?2",
                     params![crate::services::compaction::native::key(&new_message_id), crate::services::compaction::native::key(&message.id)])?;
-                transaction.execute("INSERT INTO attachments (id, message_id, file_name, file_type, mime_type, file_size, source)
-                    SELECT lower(hex(randomblob(16))), ?1, file_name, file_type, mime_type, file_size, source FROM attachments WHERE message_id = ?2",
+                transaction.execute("INSERT INTO deepseek_code_attachments (id, message_id, file_name, file_type, mime_type, file_size, source)
+                    SELECT lower(hex(randomblob(16))), ?1, file_name, file_type, mime_type, file_size, source FROM deepseek_code_attachments WHERE message_id = ?2",
                     params![new_message_id, message.id])?;
             }
             // A full fork copies all explicit intent. Partial Desktop branches are not Auto-enabled.
@@ -138,7 +138,7 @@ mod branch_tests {
             "id": "request", "number": 1, "model": "model", "inputTokens": 100, "outputTokens": 20,
             "responseBlocks": [{"type": "tool_call", "id": "tool", "name": "Read"}]
         }])).unwrap();
-        conn.execute("INSERT INTO attachments (id, message_id, file_name, source) VALUES ('attachment', 'm0', 'notes.txt', 'notes')", []).unwrap();
+        conn.execute("INSERT INTO deepseek_code_attachments (id, message_id, file_name, source) VALUES ('attachment', 'm0', 'notes.txt', 'notes')", []).unwrap();
         conn
     }
 
@@ -160,9 +160,9 @@ mod branch_tests {
         assert_ne!(snapshots[0]["id"], "request");
         assert_eq!(snapshots[0]["outputTokens"], 20);
         assert_eq!(snapshots[0]["responseBlocks"][0]["id"], tools[0].id);
-        let source_owner: String = conn.query_row("SELECT message_id FROM model_requests WHERE id = 'request'", [], |row| row.get(0)).unwrap();
+        let source_owner: String = conn.query_row("SELECT message_id FROM deepseek_code_model_requests WHERE id = 'request'", [], |row| row.get(0)).unwrap();
         assert_eq!(source_owner, "m1");
-        let attachments: i64 = conn.query_row("SELECT COUNT(*) FROM attachments WHERE message_id = ?1", params![messages[0].id], |row| row.get(0)).unwrap();
+        let attachments: i64 = conn.query_row("SELECT COUNT(*) FROM deepseek_code_attachments WHERE message_id = ?1", params![messages[0].id], |row| row.get(0)).unwrap();
         assert_eq!(attachments, 1);
         assert_eq!(message_repo::get_messages_by_conversation(&conn, "source").unwrap().len(), 3);
     }
@@ -231,22 +231,22 @@ impl WorkspaceMode {
 
 pub fn migrate_workspace_mode(conn: &Connection) -> Result<()> {
     let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'workspace_mode')",
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('deepseek_code_conversations') WHERE name = 'workspace_mode')",
         [], |row| row.get(0),
     )?;
     if !exists {
-        conn.execute("ALTER TABLE conversations ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'chat' CHECK (workspace_mode IN ('chat', 'work', 'study', 'code'))", [])?;
+        conn.execute("ALTER TABLE deepseek_code_conversations ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'chat' CHECK (workspace_mode IN ('chat', 'work', 'study', 'code'))", [])?;
     } else {
-        let schema: String = conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'conversations'", [], |row| row.get(0))?;
+        let schema: String = conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'deepseek_code_conversations'", [], |row| row.get(0))?;
         if schema.contains("'cowork'") && !schema.contains("'study'") {
             // Replace only the constrained column, keeping the table and all foreign-key
             // references intact. A savepoint also works inside the startup transaction.
             conn.execute_batch("SAVEPOINT workspace_mode_upgrade;")?;
             let result = conn.execute_batch(
-                "ALTER TABLE conversations RENAME COLUMN workspace_mode TO legacy_workspace_mode;
-                 ALTER TABLE conversations ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'chat' CHECK (workspace_mode IN ('chat', 'work', 'study', 'code'));
-                 UPDATE conversations SET workspace_mode = CASE legacy_workspace_mode WHEN 'cowork' THEN 'work' ELSE legacy_workspace_mode END;
-                 ALTER TABLE conversations DROP COLUMN legacy_workspace_mode;"
+                "ALTER TABLE deepseek_code_conversations RENAME COLUMN workspace_mode TO legacy_workspace_mode;
+                 ALTER TABLE deepseek_code_conversations ADD COLUMN workspace_mode TEXT NOT NULL DEFAULT 'chat' CHECK (workspace_mode IN ('chat', 'work', 'study', 'code'));
+                 UPDATE deepseek_code_conversations SET workspace_mode = CASE legacy_workspace_mode WHEN 'cowork' THEN 'work' ELSE legacy_workspace_mode END;
+                 ALTER TABLE deepseek_code_conversations DROP COLUMN legacy_workspace_mode;"
             );
             if let Err(error) = result {
                 conn.execute_batch("ROLLBACK TO workspace_mode_upgrade; RELEASE workspace_mode_upgrade;")?;
@@ -261,7 +261,7 @@ pub fn migrate_workspace_mode(conn: &Connection) -> Result<()> {
 pub fn set_workspace_mode(conn: &Connection, id: &str, mode: &str) -> Result<()> {
     let mode = if mode == "cowork" { "work" } else { mode };
     anyhow::ensure!(matches!(mode, "chat" | "work" | "study" | "code"), "Invalid workspace mode");
-    conn.execute("UPDATE conversations SET workspace_mode = ?1 WHERE id = ?2", params![mode, id])?;
+    conn.execute("UPDATE deepseek_code_conversations SET workspace_mode = ?1 WHERE id = ?2", params![mode, id])?;
     Ok(())
 }
 
@@ -316,7 +316,7 @@ pub fn insert_conversation(
     message_count: i64,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO conversations (id, title, model, provider, workspace_path, project_id, research_mode, pinned, archived, created_at, updated_at, message_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        "INSERT INTO deepseek_code_conversations (id, title, model, provider, workspace_path, project_id, research_mode, pinned, archived, created_at, updated_at, message_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
     )?;
     stmt.execute(params![
         id,
@@ -341,7 +341,7 @@ pub fn get_conversation(conn: &Connection, id: &str) -> Result<Option<Conversati
 
 pub(crate) fn conversation_metadata(conn: &Connection, id: &str) -> Result<Option<ConversationRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, title, model, provider, workspace_path, project_id, research_mode, pinned, archived, created_at, updated_at, message_count, workspace_mode FROM conversations WHERE id = ?1"
+        "SELECT id, title, model, provider, workspace_path, project_id, research_mode, pinned, archived, created_at, updated_at, message_count, workspace_mode FROM deepseek_code_conversations WHERE id = ?1"
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -358,7 +358,7 @@ impl super::DbManager {
 
 pub fn list_conversations(conn: &Connection) -> Result<Vec<ConversationRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, title, model, provider, workspace_path, project_id, research_mode, pinned, archived, created_at, updated_at, message_count, workspace_mode FROM conversations ORDER BY updated_at DESC"
+        "SELECT id, title, model, provider, workspace_path, project_id, research_mode, pinned, archived, created_at, updated_at, message_count, workspace_mode FROM deepseek_code_conversations ORDER BY updated_at DESC"
     )?;
     let rows = stmt.query_map([], |row| row_to_conversation(row))?;
     let mut result = Vec::new();
@@ -376,7 +376,7 @@ pub(crate) fn prompt_title(prompt: &str) -> Option<String> {
 fn with_session_title(conn: &Connection, mut row: ConversationRow) -> Result<ConversationRow> {
     if row.title.as_deref().is_some_and(|title| title.eq_ignore_ascii_case("CLI session")) {
         let prompt: Option<String> = conn.query_row(
-            "SELECT content FROM messages WHERE conversation_id=?1 AND role='user' ORDER BY sort_order, rowid LIMIT 1",
+            "SELECT content FROM deepseek_code_messages WHERE conversation_id=?1 AND role='user' ORDER BY sort_order, rowid LIMIT 1",
             [&row.id], |message| message.get(0),
         ).optional()?;
         if let Some(title) = prompt.as_deref().and_then(prompt_title) {
@@ -388,7 +388,7 @@ fn with_session_title(conn: &Connection, mut row: ConversationRow) -> Result<Con
 
 pub fn update_conversation_title(conn: &Connection, id: &str, title: &str) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE conversations SET title = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
+        "UPDATE deepseek_code_conversations SET title = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
     )?;
     let now = chrono::Utc::now().to_rfc3339();
     stmt.execute(params![title, now, id])?;
@@ -398,7 +398,7 @@ pub fn update_conversation_title(conn: &Connection, id: &str, title: &str) -> Re
 pub fn update_title_if_empty(conn: &Connection, id: &str, title: &str) -> Result<bool> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut stmt = conn.prepare_cached(
-        "UPDATE conversations SET title = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3 AND (title IS NULL OR title = '' OR lower(title) = 'cli session')"
+        "UPDATE deepseek_code_conversations SET title = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3 AND (title IS NULL OR title = '' OR lower(title) = 'cli session')"
     )?;
     let rows = stmt.execute(params![title, now, id])?;
     Ok(rows > 0)
@@ -406,7 +406,7 @@ pub fn update_title_if_empty(conn: &Connection, id: &str, title: &str) -> Result
 
 pub fn update_conversation_model(conn: &Connection, id: &str, model: &str) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE conversations SET model = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
+        "UPDATE deepseek_code_conversations SET model = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
     )?;
     let now = chrono::Utc::now().to_rfc3339();
     stmt.execute(params![model, now, id])?;
@@ -418,7 +418,7 @@ pub fn update_conversation_timestamp(conn: &Connection, id: &str, updated_at: &s
     loop {
         let current: Option<String> = conn
             .query_row(
-                "SELECT updated_at FROM conversations WHERE id=?1",
+                "SELECT updated_at FROM deepseek_code_conversations WHERE id=?1",
                 [id],
                 |row| row.get(0),
             )
@@ -433,7 +433,7 @@ pub fn update_conversation_timestamp(conn: &Connection, id: &str, updated_at: &s
         // transaction. Parse RFC3339 rather than comparing offsets as text or
         // losing submillisecond precision in SQLite's date functions.
         if conn.execute(
-            "UPDATE conversations SET updated_at=?1 WHERE id=?2 AND updated_at=?3",
+            "UPDATE deepseek_code_conversations SET updated_at=?1 WHERE id=?2 AND updated_at=?3",
             params![updated_at, id, current],
         )? > 0
         {
@@ -444,7 +444,7 @@ pub fn update_conversation_timestamp(conn: &Connection, id: &str, updated_at: &s
 
 pub fn increment_message_count(conn: &Connection, id: &str) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE conversations SET message_count = message_count + 1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?1) THEN updated_at ELSE ?1 END WHERE id = ?2"
+        "UPDATE deepseek_code_conversations SET message_count = message_count + 1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?1) THEN updated_at ELSE ?1 END WHERE id = ?2"
     )?;
     let now = chrono::Utc::now().to_rfc3339();
     stmt.execute(params![now, id])?;
@@ -452,14 +452,14 @@ pub fn increment_message_count(conn: &Connection, id: &str) -> Result<()> {
 }
 
 pub fn delete_conversation(conn: &Connection, id: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM conversations WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("DELETE FROM deepseek_code_conversations WHERE id = ?1")?;
     stmt.execute(params![id])?;
     Ok(())
 }
 
 pub fn pin_conversation(conn: &Connection, id: &str, pinned: bool) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE conversations SET pinned = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
+        "UPDATE deepseek_code_conversations SET pinned = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
     )?;
     let now = chrono::Utc::now().to_rfc3339();
     stmt.execute(params![pinned as i64, now, id])?;
@@ -468,7 +468,7 @@ pub fn pin_conversation(conn: &Connection, id: &str, pinned: bool) -> Result<()>
 
 pub fn archive_conversation(conn: &Connection, id: &str, archived: bool) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE conversations SET archived = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
+        "UPDATE deepseek_code_conversations SET archived = ?1, updated_at = CASE WHEN julianday(updated_at) >= julianday(?2) THEN updated_at ELSE ?2 END WHERE id = ?3"
     )?;
     let now = chrono::Utc::now().to_rfc3339();
     stmt.execute(params![archived as i64, now, id])?;
@@ -496,12 +496,12 @@ mod workspace_mode_tests {
     #[test]
     fn legacy_migration_is_idempotent_and_preserves_history() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT); INSERT INTO conversations VALUES ('old', 'Existing chat');").unwrap();
+        conn.execute_batch("CREATE TABLE deepseek_code_conversations (id TEXT PRIMARY KEY, title TEXT); INSERT INTO deepseek_code_conversations VALUES ('old', 'Existing chat');").unwrap();
         migrate_workspace_mode(&conn).unwrap();
         migrate_workspace_mode(&conn).unwrap();
-        let value: (String, String) = conn.query_row("SELECT title, workspace_mode FROM conversations WHERE id = 'old'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let value: (String, String) = conn.query_row("SELECT title, workspace_mode FROM deepseek_code_conversations WHERE id = 'old'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(value, ("Existing chat".into(), "chat".into()));
-        assert!(conn.execute("UPDATE conversations SET workspace_mode = 'invalid'", []).is_err());
+        assert!(conn.execute("UPDATE deepseek_code_conversations SET workspace_mode = 'invalid'", []).is_err());
     }
 
     #[test]
@@ -530,22 +530,22 @@ mod workspace_mode_tests {
     fn cowork_upgrade_preserves_related_history_inside_startup_transaction() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;
-            CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT, workspace_mode TEXT NOT NULL DEFAULT 'chat' CHECK (workspace_mode IN ('chat', 'cowork', 'code')));
-            CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE, content TEXT);
-            CREATE INDEX conversation_titles ON conversations(title);
-            INSERT INTO conversations VALUES ('old', 'Existing work', 'cowork');
-            INSERT INTO messages VALUES ('message', 'old', 'Preserve this history');
+            CREATE TABLE deepseek_code_conversations (id TEXT PRIMARY KEY, title TEXT, workspace_mode TEXT NOT NULL DEFAULT 'chat' CHECK (workspace_mode IN ('chat', 'cowork', 'code')));
+            CREATE TABLE deepseek_code_messages (id TEXT PRIMARY KEY, conversation_id TEXT REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE, content TEXT);
+            CREATE INDEX conversation_titles ON deepseek_code_conversations(title);
+            INSERT INTO deepseek_code_conversations VALUES ('old', 'Existing work', 'cowork');
+            INSERT INTO deepseek_code_messages VALUES ('message', 'old', 'Preserve this history');
             BEGIN;").unwrap();
         migrate_workspace_mode(&conn).unwrap();
         migrate_workspace_mode(&conn).unwrap();
         conn.execute_batch("COMMIT;").unwrap();
-        let mode: String = conn.query_row("SELECT workspace_mode FROM conversations WHERE id = 'old'", [], |row| row.get(0)).unwrap();
+        let mode: String = conn.query_row("SELECT workspace_mode FROM deepseek_code_conversations WHERE id = 'old'", [], |row| row.get(0)).unwrap();
         assert_eq!(mode, "work");
-        let content: String = conn.query_row("SELECT content FROM messages WHERE conversation_id = 'old'", [], |row| row.get(0)).unwrap();
+        let content: String = conn.query_row("SELECT content FROM deepseek_code_messages WHERE conversation_id = 'old'", [], |row| row.get(0)).unwrap();
         assert_eq!(content, "Preserve this history");
         set_workspace_mode(&conn, "old", "study").unwrap();
         set_workspace_mode(&conn, "old", "cowork").unwrap();
-        assert!(conn.execute("UPDATE conversations SET workspace_mode = 'invalid'", []).is_err());
+        assert!(conn.execute("UPDATE deepseek_code_conversations SET workspace_mode = 'invalid'", []).is_err());
         let index_count: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'conversation_titles'", [], |row| row.get(0)).unwrap();
         assert_eq!(index_count, 1);
         assert_eq!(conn.query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
@@ -626,7 +626,7 @@ pub fn update_conversation(
     }
 
     let sql = format!(
-        "UPDATE conversations SET {} WHERE id = ?",
+        "UPDATE deepseek_code_conversations SET {} WHERE id = ?",
         sql_parts.join(", ")
     );
     

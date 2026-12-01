@@ -48,7 +48,7 @@ fn now() -> i64 {
 pub(crate) fn read(conn: &Connection, session: &str) -> Result<ProposalState> {
     let value: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [format!("session.goal-proposals.{session}")],
             |r| r.get(0),
         )
@@ -67,9 +67,13 @@ fn update<T>(
         .edit_proposal(crate::db::STARTUP_WRITE_DEADLINE, f)
 }
 pub(crate) fn save_state(conn: &Connection, session: &str, state: &ProposalState) -> Result<()> {
-    conn.execute("INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value", [format!("session.goal-proposals.{session}"), serde_json::to_string(state)?])?;
+    conn.execute("INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value", [format!("session.goal-proposals.{session}"), serde_json::to_string(state)?])?;
     Ok(())
 }
+
+// Keep the cross-process lease at five seconds; renew every two seconds to
+// halve idle writes while leaving three seconds for bounded contention retries.
+const HEARTBEAT_INTERVAL_MS: i64 = 2_000;
 
 fn live(frontend: &Presence) -> bool {
     now().saturating_sub(frontend.touched_ms) < 5_000
@@ -123,7 +127,7 @@ impl Frontend {
     }
     pub fn poll(&self) -> Result<Option<Proposal>> {
         let current = now();
-        if current.saturating_sub(self.heartbeat.load(Ordering::Relaxed)) < 1_000 {
+        if current.saturating_sub(self.heartbeat.load(Ordering::Relaxed)) < HEARTBEAT_INTERVAL_MS {
             return self.db.select_session(&self.session)?.inspect_proposal(
                 |conn| -> Result<Option<Proposal>> {
                     let state = read(conn, &self.session)?;
@@ -286,7 +290,7 @@ fn guard(
     }
     let mode: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [format!("cli.permission-mode.{session}")],
             |r| r.get(0),
         )
@@ -427,7 +431,7 @@ pub fn propose(
         if !ask && !always_ask {
             let goal: Option<String> = conn
                 .query_row(
-                    "SELECT value FROM peripheral_settings WHERE key=?1",
+                    "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [format!("session.goal.{session}")],
                     |r| r.get(0),
                 )
@@ -653,6 +657,27 @@ mod tests {
         assert!(!crate::db::is_contention(&anyhow::anyhow!(
             "database is locked"
         )));
+    }
+    #[test]
+    fn idle_poll_reads_without_renewing_until_the_heartbeat_interval_passes() {
+        let f = Fixture::new();
+        let frontend = Frontend::acquire(f.db.clone(), &f.session).unwrap();
+        let blocker = Connection::open(f.root.path().join("state.db")).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // 1.1 s after the last renewal an idle poll only reads, so a held
+        // write lock does not delay it (a one-second interval used to write).
+        frontend.heartbeat.store(now() - 1_100, Ordering::Relaxed);
+        assert!(frontend.poll().unwrap().is_none());
+        // Once the interval has passed the renewal is due and meets the lock.
+        frontend
+            .heartbeat
+            .store(now() - HEARTBEAT_INTERVAL_MS, Ordering::Relaxed);
+        let error = frontend.poll().unwrap_err();
+        assert!(crate::db::is_contention(&error), "{error:#}");
+        blocker.execute_batch("ROLLBACK").unwrap();
+        assert!(frontend.poll().unwrap().is_none());
+        // The lease itself still expires after five seconds.
+        assert!(HEARTBEAT_INTERVAL_MS * 2 < 5_000);
     }
     #[test]
     fn recovered_heartbeat_cannot_revive_expired_consent() {
@@ -957,7 +982,7 @@ mod tests {
         f.propose("Tests pass", true).unwrap();
         let p = frontend.poll().unwrap().unwrap();
         f.decide(&frontend, &p.id, true).unwrap();
-        f.db.with_conn(|conn| conn.execute_batch("CREATE TRIGGER reject_goal_authority BEFORE INSERT ON session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture'); END")).unwrap().unwrap();
+        f.db.with_conn(|conn| conn.execute_batch("CREATE TRIGGER reject_goal_authority BEFORE INSERT ON deepseek_code_session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture'); END")).unwrap().unwrap();
         assert!(f.activate().is_err());
         assert!(session_goals::active(&f.db, &f.session).unwrap().is_none());
         f.db.with_conn(|conn| conn.execute_batch("DROP TRIGGER reject_goal_authority"))

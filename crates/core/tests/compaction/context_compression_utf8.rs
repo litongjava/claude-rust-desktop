@@ -115,7 +115,7 @@ async fn replay_saved_history_read_only() {
         rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
     let mut query = conn
-        .prepare("SELECT role,content FROM messages WHERE conversation_id=?1 ORDER BY sort_order")
+        .prepare("SELECT role,content FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order")
         .unwrap();
     let messages: Vec<Value> = query
         .query_map([session], |row| {

@@ -148,7 +148,7 @@ impl SessionImport for crate::db::DbManager {
             Some(path.to_string_lossy().into_owned())
         };
         self.with_conn(|c|->Result<_>{
-        let tx=crate::db::write_transaction(&c)?;tx.execute("UPDATE peripheral_migrations SET version=version WHERE version=8",[])?;
+        let tx=crate::db::write_transaction(&c)?;tx.execute("UPDATE deepseek_code_peripheral_migrations SET version=version WHERE version=8",[])?;
         let project=project_repo::list_projects(&tx)?.into_iter().find(|p|target_project.is_none_or(|id|p.id==id)&&!p.is_archived&&p.workspace_path.as_deref().and_then(|p|std::fs::canonicalize(p).ok()).as_ref()==Some(&root)&&!p.folders.is_empty()&&p.folders.iter().all(|f|f.trusted));
         let project_id=if let Some(project)=project {project.id}else {
             ensure!(target_project.is_none(),"Selected project is unavailable or untrusted");
@@ -158,13 +158,13 @@ impl SessionImport for crate::db::DbManager {
         };
         let mut report=Report{imported:0,skipped:0,preview,backup,project_id:project_id.clone(),sessions:Vec::new()};
         for(file,session,payload) in sessions {
-            let prior:Option<(String,String)>=tx.query_row("SELECT payload,project_id FROM legacy_session_imports WHERE id=?1",[&session.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+            let prior:Option<(String,String)>=tx.query_row("SELECT payload,project_id FROM deepseek_code_legacy_session_imports WHERE id=?1",[&session.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
             if let Some((prior,project))=prior {ensure!(prior==payload&&project==project_id,"Legacy session {} conflicts with a previous import",session.id);ensure!(conversation_repo::get_conversation(&tx,&session.id)?.is_some(),"Previously imported session was deleted; choose a new source ID to restore it");report.skipped+=1;continue;}
             ensure!(conversation_repo::get_conversation(&tx,&session.id)?.is_none(),"Session ID {} already exists",session.id);
             conversation_repo::insert_conversation(&tx,&session.id,Some(&session.name),None,None,Some(&root.to_string_lossy()),Some(&project_id),false,false,false,&session.created_at,&session.updated_at,session.messages.len() as i64)?;
             conversation_repo::set_workspace_mode(&tx,&session.id,"code")?;
             for(index,message) in session.messages.iter().enumerate(){message_repo::insert_message(&tx,&format!("{}:legacy:{index}",session.id),&session.id,&message.role,&message.content,None,&message.timestamp,false,index as i64)?;}
-            tx.execute("INSERT INTO legacy_session_imports(id,source,payload,project_id) VALUES(?1,?2,?3,?4)",params![session.id,file.to_string_lossy(),payload,project_id])?;
+            tx.execute("INSERT INTO deepseek_code_legacy_session_imports(id,source,payload,project_id) VALUES(?1,?2,?3,?4)",params![session.id,file.to_string_lossy(),payload,project_id])?;
             report.imported+=1;report.sessions.push(session.id);
         }
         if preview {tx.rollback()?;}else{tx.commit()?;}Ok(report)
