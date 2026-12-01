@@ -1324,6 +1324,20 @@ mod tests {
         assert!(memory
             .target("Write", &json!({"file_path":alias.join("new.md")}), "/")
             .is_err());
+        let nested = memory.directory.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let nested_alias = root.path().join("nested-alias");
+        std::os::unix::fs::symlink(nested, &nested_alias).unwrap();
+        for path in [alias.join("test.md"), nested_alias.join("../test.md")] {
+            let error = memory
+                .target("Read", &json!({"file_path": path}), "/")
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("symbolic links")
+                    || error.to_string().contains("traversal"),
+                "{error:#}"
+            );
+        }
         assert!(memory.tool("Read", &json!({}), "test.md", false).is_err());
         assert!(memory
             .tool(
