@@ -2168,7 +2168,7 @@ mod tests {
         // Only allowlisted columns exist; there is no free-form metadata.
         let columns: Vec<String> = store
             .connection()
-            .prepare("PRAGMA table_info(instances)")?
+            .prepare("PRAGMA table_info(deepseek_code_instances)")?
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<_>>()?;
         let expected = [
