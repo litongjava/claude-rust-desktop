@@ -66,13 +66,19 @@ fn sessions_live_empty_does_not_create_state() {
     let root_arg = root.to_str().unwrap().to_owned();
     let data_arg = data.to_str().unwrap().to_owned();
     let args = ["--coordination-dir", &root_arg, "--data-dir", &data_arg];
+    // The CLI canonicalizes the existing parent, including the Windows path prefix.
+    let resolved_root = temp.path().canonicalize().unwrap().join("coord");
+    let native_text = resolved_root.to_str().unwrap();
     let (encoding, bytes) = if cfg!(windows) {
         (
             "windows_utf16le",
-            root_arg.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            native_text
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
         )
     } else {
-        ("unix_bytes", root_arg.as_bytes().to_vec())
+        ("unix_bytes", native_text.as_bytes().to_vec())
     };
     let root_display: String = bytes
         .iter()
