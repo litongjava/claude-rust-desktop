@@ -1858,7 +1858,7 @@ fn a_bound_receipt_must_name_its_own_job_operation_and_durable_identity() {
     launcher
         .context
         .db
-        .fixture_directory(|conn| conn.execute("DELETE FROM global_settings WHERE domain='super-agent' AND name=?1", [&key_a]))
+        .fixture_directory(|conn| conn.execute("DELETE FROM deepseek_code_global_settings WHERE domain='super-agent' AND name=?1", [&key_a]))
         .unwrap()
         .unwrap();
     let reason = orchestrator
@@ -2196,7 +2196,7 @@ mod two_repository_delivery {
                 .db()
                 .fixture_directory(|conn| {
                     conn.execute(
-                        "UPDATE sa_tasks SET phase='IMPLEMENTING', status='RUNNING' WHERE task_id=?1",
+                        "UPDATE deepseek_code_sa_tasks SET phase='IMPLEMENTING', status='RUNNING' WHERE task_id=?1",
                         [&task.task_id],
                     )
                 })
@@ -3063,7 +3063,7 @@ mod two_repository_delivery {
             .db()
             .fixture_directory(|conn| {
                 conn.execute(
-                    "DELETE FROM sa_task_repos WHERE task_id=?1 AND repository_id=?2",
+                    "DELETE FROM deepseek_code_sa_task_repos WHERE task_id=?1 AND repository_id=?2",
                     [&fixture.task_id, &fixture.repos[1].repository_id],
                 )
             })
@@ -3639,11 +3639,11 @@ mod two_repository_delivery {
             .db
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "DELETE FROM global_settings WHERE domain='super-agent' AND name=?1",
+                    "DELETE FROM deepseek_code_global_settings WHERE domain='super-agent' AND name=?1",
                     [&marker],
                 )?;
                 conn.execute(
-                    "DELETE FROM global_settings WHERE domain='super-agent' AND name=?1",
+                    "DELETE FROM deepseek_code_global_settings WHERE domain='super-agent' AND name=?1",
                     [&operation_pattern],
                 )?;
                 Ok(())
@@ -3877,15 +3877,15 @@ mod two_repository_delivery {
             .db
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "DELETE FROM sa_repository_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
+                    "DELETE FROM deepseek_code_sa_repository_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
                     rusqlite::params![fixture.task_id, plan.operation_id],
                 )?;
                 conn.execute(
-                    "DELETE FROM sa_delivery_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
+                    "DELETE FROM deepseek_code_sa_delivery_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
                     rusqlite::params![fixture.task_id, plan.operation_id],
                 )?;
                 conn.execute(
-                    "DELETE FROM global_settings WHERE domain='super-agent' AND name LIKE ?1",
+                    "DELETE FROM deepseek_code_global_settings WHERE domain='super-agent' AND name LIKE ?1",
                     [format!("super-agent.launch-op.{}.coder.%", fixture.task_id)],
                 )?;
                 Ok(())
@@ -4121,7 +4121,7 @@ mod two_repository_delivery {
             .db
             .fixture_directory(|conn| -> Result<()> {
                 conn.execute(
-                    "UPDATE sa_repository_delivery_observations SET plan_operation_id=?2 WHERE task_id=?1",
+                    "UPDATE deepseek_code_sa_repository_delivery_observations SET plan_operation_id=?2 WHERE task_id=?1",
                     rusqlite::params![fixture.task_id, other.operation_id],
                 )?;
                 Ok(())
@@ -4321,7 +4321,7 @@ mod two_repository_delivery {
             .db()
             .fixture_directory(|conn| {
                 conn.execute(
-                    "DELETE FROM sa_task_repos WHERE task_id=?1",
+                    "DELETE FROM deepseek_code_sa_task_repos WHERE task_id=?1",
                     [&fixture.task_id],
                 )
             })
@@ -4345,7 +4345,7 @@ mod two_repository_delivery {
             .db()
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE sa_tasks SET phase='FINALIZING', status='RUNNING' WHERE task_id=?1",
+                    "UPDATE deepseek_code_sa_tasks SET phase='FINALIZING', status='RUNNING' WHERE task_id=?1",
                     [&fixture.task_id],
                 )
             })

@@ -815,7 +815,7 @@ async fn idle_child_revalidates_policy_sender_trust_and_process_residency() {
                 .db
                 .directory_sql(|conn| {
                     conn.execute(
-                        "UPDATE conversations SET model='foreign-model' WHERE id=?1",
+                        "UPDATE deepseek_code_conversations SET model='foreign-model' WHERE id=?1",
                         [&fixture.child],
                     )
                 })
@@ -833,8 +833,8 @@ async fn idle_child_revalidates_policy_sender_trust_and_process_residency() {
         }
         if case == "directory_owner" {
             let changed = fixture.context.db.directory_sql(|c| c.execute(
-                "UPDATE session_execution_parents SET parent_id=?1,
-                    parent_incarnation=(SELECT incarnation FROM conversations WHERE id=?1)
+                "UPDATE deepseek_code_session_execution_parents SET parent_id=?1,
+                    parent_incarnation=(SELECT incarnation FROM deepseek_code_conversations WHERE id=?1)
                  WHERE child_id=?2",
                 (&fixture.peer, &fixture.child),
             )).unwrap().unwrap();
@@ -874,7 +874,7 @@ async fn idle_child_revalidates_policy_sender_trust_and_process_residency() {
                 .db
                 .directory_sql(|conn| {
                     conn.execute(
-                        "UPDATE conversations SET archived=1 WHERE id=?1",
+                        "UPDATE deepseek_code_conversations SET archived=1 WHERE id=?1",
                         [&fixture.peer],
                     )
                 })

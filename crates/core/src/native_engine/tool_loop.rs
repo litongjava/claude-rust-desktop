@@ -7619,6 +7619,29 @@ impl ToolLoopExecutor {
                                 None => continue,
                             };
 
+                            // Emit reasoning before content when a provider packs the final
+                            // thinking token and first answer token into the same SSE delta.
+                            if let Some(reasoning) = delta
+                                .get("reasoning_content")
+                                .and_then(|r| r.as_str())
+                                .or_else(|| delta.get("reasoning").and_then(|r| r.as_str()))
+                            {
+                                if !reasoning.is_empty() {
+                                    match &mut assistant_reasoning {
+                                        None => assistant_reasoning = Some(reasoning.to_string()),
+                                        Some(r) => r.push_str(reasoning),
+                                    }
+                                    emit_or_stage(
+                                        &self.event_tx,
+                                        &mut staged,
+                                        true,
+                                        reasoning,
+                                        post_content_recovery,
+                                    )
+                                    .await;
+                                }
+                            }
+
                             if let Some(content) = delta.get("content").and_then(|c| c.as_str()) {
                                 if !content.is_empty() {
                                     // Staged output is committed only when the step
@@ -7647,25 +7670,6 @@ impl ToolLoopExecutor {
                                         }
                                         Some(OpenAIContent::Multi(_)) => {}
                                     }
-                                }
-                            }
-
-                            if let Some(reasoning) =
-                                delta.get("reasoning_content").and_then(|r| r.as_str())
-                            {
-                                if !reasoning.is_empty() {
-                                    match &mut assistant_reasoning {
-                                        None => assistant_reasoning = Some(reasoning.to_string()),
-                                        Some(r) => r.push_str(reasoning),
-                                    }
-                                    emit_or_stage(
-                                        &self.event_tx,
-                                        &mut staged,
-                                        true,
-                                        reasoning,
-                                        post_content_recovery,
-                                    )
-                                    .await;
                                 }
                             }
 

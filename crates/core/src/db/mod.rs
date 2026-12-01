@@ -9,6 +9,7 @@ pub mod im_permission_repo;
 pub mod message_repo;
 pub(crate) mod model_results;
 pub mod migration;
+pub mod peripheral_schemas;
 pub mod permission_repo;
 pub mod project_repo;
 pub mod request_repo;
@@ -325,7 +326,7 @@ impl DbManager {
 
                 let has_col: i64 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM pragma_table_info('im_configs') WHERE name='connection_type'",
+                        "SELECT COUNT(*) FROM pragma_table_info('deepseek_code_im_configs') WHERE name='connection_type'",
                         [],
                         |row| row.get(0),
                     )
@@ -333,39 +334,39 @@ impl DbManager {
 
                 if has_col == 0 {
                     tx.execute(
-                        "ALTER TABLE im_configs ADD COLUMN connection_type TEXT NOT NULL DEFAULT 'webhook'",
+                        "ALTER TABLE deepseek_code_im_configs ADD COLUMN connection_type TEXT NOT NULL DEFAULT 'webhook'",
                         [],
                     )?;
                 }
 
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_configs_platform ON im_configs(platform)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_configs_status ON im_configs(status)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_configs_connection_type ON im_configs(connection_type)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_connections_platform ON im_connections(platform)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_connections_status ON im_connections(status)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_connections_type ON im_connections(connection_type)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_message_stats_platform_date ON im_message_stats(platform, date)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_message_stats_date ON im_message_stats(date)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_user_permissions_platform_user ON im_user_permissions(platform, user_id)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_user_permissions_user_id ON im_user_permissions(user_id)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_user_permissions_paired_code ON im_user_permissions(paired_code)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_error_logs_platform ON im_error_logs(platform)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_error_logs_error_type ON im_error_logs(error_type)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_error_logs_created_at ON im_error_logs(created_at)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_sessions_platform ON im_sessions(platform)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_sessions_user ON im_sessions(user_id)", [])?;
-                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_sessions_chat ON im_sessions(chat_id)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_configs_platform ON deepseek_code_im_configs(platform)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_configs_status ON deepseek_code_im_configs(status)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_configs_connection_type ON deepseek_code_im_configs(connection_type)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_connections_platform ON deepseek_code_im_connections(platform)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_connections_status ON deepseek_code_im_connections(status)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_connections_type ON deepseek_code_im_connections(connection_type)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_message_stats_platform_date ON deepseek_code_im_message_stats(platform, date)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_message_stats_date ON deepseek_code_im_message_stats(date)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_user_permissions_platform_user ON deepseek_code_im_user_permissions(platform, user_id)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_user_permissions_user_id ON deepseek_code_im_user_permissions(user_id)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_user_permissions_paired_code ON deepseek_code_im_user_permissions(paired_code)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_error_logs_platform ON deepseek_code_im_error_logs(platform)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_error_logs_error_type ON deepseek_code_im_error_logs(error_type)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_error_logs_created_at ON deepseek_code_im_error_logs(created_at)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_sessions_platform ON deepseek_code_im_sessions(platform)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_sessions_user ON deepseek_code_im_sessions(user_id)", [])?;
+                tx.execute("CREATE INDEX IF NOT EXISTS idx_im_sessions_chat ON deepseek_code_im_sessions(chat_id)", [])?;
 
                 let has_session_key: i64 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM pragma_table_info('im_sessions') WHERE name='session_key'",
+                        "SELECT COUNT(*) FROM pragma_table_info('deepseek_code_im_sessions') WHERE name='session_key'",
                         [],
                         |row| row.get(0),
                     )
                     .unwrap_or(0);
                 if has_session_key == 0 {
                     tx.execute(
-                        "ALTER TABLE im_sessions ADD COLUMN session_key TEXT NOT NULL DEFAULT ''",
+                        "ALTER TABLE deepseek_code_im_sessions ADD COLUMN session_key TEXT NOT NULL DEFAULT ''",
                         [],
                     )?;
                 }
@@ -374,14 +375,14 @@ impl DbManager {
                 // stay 'unknown' and completion treats them conservatively.
                 let has_observation_source: i64 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM pragma_table_info('sa_repository_delivery_observations') WHERE name='source'",
+                        "SELECT COUNT(*) FROM pragma_table_info('deepseek_code_sa_repository_delivery_observations') WHERE name='source'",
                         [],
                         |row| row.get(0),
                     )
                     .unwrap_or(0);
                 if has_observation_source == 0 {
                     tx.execute(
-                        "ALTER TABLE sa_repository_delivery_observations ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown'",
+                        "ALTER TABLE deepseek_code_sa_repository_delivery_observations ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown'",
                         [],
                     )?;
                 }
@@ -393,14 +394,14 @@ impl DbManager {
                         "Invalid column name in migration: {}", col_name);
                     let has_col: i64 = tx
                         .query_row(
-                            &format!("SELECT COUNT(*) FROM pragma_table_info('im_sessions') WHERE name='{}'", col_name),
+                            &format!("SELECT COUNT(*) FROM pragma_table_info('deepseek_code_im_sessions') WHERE name='{}'", col_name),
                             [],
                             |row| row.get(0),
                         )
                         .unwrap_or(0);
                     if has_col == 0 {
                         tx.execute(
-                            &format!("ALTER TABLE im_sessions ADD COLUMN {} TEXT", col_name),
+                            &format!("ALTER TABLE deepseek_code_im_sessions ADD COLUMN {} TEXT", col_name),
                             [],
                         )?;
                     }
@@ -639,7 +640,7 @@ mod write_tx_tests {
         let tables: i64 = db
             .with_conn(|conn| {
                 conn.query_row(
-                    "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='conversations'",
+                    "SELECT COUNT(*) FROM sqlite_schema WHERE type='table' AND name='deepseek_code_conversations'",
                     [],
                     |row| row.get(0),
                 )

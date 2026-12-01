@@ -223,7 +223,7 @@ pub fn current_usage(
 ) -> Result<Option<serde_json::Value>> {
     use crate::db::request_repo::tokens;
     use rusqlite::OptionalExtension;
-    let row = conn.query_row("SELECT normalized_usage FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL ORDER BY started_at_ms DESC, rowid DESC LIMIT 1",
+    let row = conn.query_row("SELECT normalized_usage FROM deepseek_code_model_requests WHERE conversation_id=?1 AND origin_session IS NULL ORDER BY started_at_ms DESC, rowid DESC LIMIT 1",
         [session], |row| tokens(row,0)).optional()?;
     Ok(row.map(|u| serde_json::json!({"input_including_cache":u.input_including_cache(),"input_tokens":u.input_uncached,"output_tokens":u.output,
         "cache_read_input_tokens":u.cache_read,"cache_creation_input_tokens":u.cache_write})))
@@ -235,10 +235,10 @@ mod tests {
     #[test]
     fn statusline_context_usage_does_not_double_count_openai_cache() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE model_requests (conversation_id TEXT, normalized_usage TEXT, started_at_ms INTEGER, origin_session TEXT)") .unwrap();
+        conn.execute_batch("CREATE TABLE deepseek_code_model_requests (conversation_id TEXT, normalized_usage TEXT, started_at_ms INTEGER, origin_session TEXT)") .unwrap();
         assert!(current_usage(&conn, "session").unwrap().is_none());
         conn.execute(
-            "INSERT INTO model_requests VALUES ('session',?1,1,NULL)",
+            "INSERT INTO deepseek_code_model_requests VALUES ('session',?1,1,NULL)",
             [r#"{"input_uncached":70,"output":20,"cache_read":30,"cache_write":0}"#],
         )
         .unwrap();
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(usage["input_tokens"], 70);
         assert_eq!(usage["input_including_cache"], 100);
         conn.execute(
-            "INSERT INTO model_requests VALUES ('session',?1,2,NULL)",
+            "INSERT INTO deepseek_code_model_requests VALUES ('session',?1,2,NULL)",
             [r#"{"input_uncached":100,"output":20,"cache_read":30,"cache_write":10}"#],
         )
         .unwrap();

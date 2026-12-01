@@ -74,7 +74,7 @@ impl ExecutorHistory {
     /// has the same lifetime and incarnation as the tool that triggered it.
     pub(crate) fn write_hook_transcript(&self, out: &mut impl std::io::Write) -> Result<()> {
         self.read(|c,id| {
-            let mut query = c.prepare_cached("SELECT role,id,created_at,content FROM messages WHERE conversation_id=?1 ORDER BY sort_order,rowid")?;
+            let mut query = c.prepare_cached("SELECT role,id,created_at,content FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order,rowid")?;
             let mut rows = query.query([id])?;
             while let Some(row) = rows.next()? {
                 let role: String = row.get(0)?;
@@ -95,10 +95,10 @@ impl ExecutorHistory {
     pub(crate) fn loaded_tool_results(&self) -> Result<Vec<String>> {
         self.read(|c, id| {
             let mut query = c.prepare_cached(
-                "SELECT coalesce(t.model_output,t.output) FROM tool_calls t JOIN messages m ON m.id=t.message_id
+                "SELECT coalesce(t.model_output,t.output) FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id
                  WHERE m.conversation_id=?1 AND m.role='assistant'
                    AND t.name='ToolLoad' AND t.is_error=0 AND t.output IS NOT NULL
-                   AND m.sort_order >= COALESCE((SELECT MAX(sort_order) FROM messages
+                   AND m.sort_order >= COALESCE((SELECT MAX(sort_order) FROM deepseek_code_messages
                        WHERE conversation_id=?1 AND is_compact_boundary=1), -1)
                  ORDER BY m.sort_order ASC, t.sort_order ASC",
             )?;
@@ -122,18 +122,18 @@ impl ExecutorHistory {
         use rusqlite::params;
         let id = format!("{message}:{occurrence}");
         let save = |conn: &Connection| -> Result<Option<String>> {
-            conn.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order)
-                VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?2))
+            conn.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order)
+                VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?2))
                 ON CONFLICT(id) DO NOTHING",params![message,self.id(),chrono::Utc::now().to_rfc3339()])?;
             anyhow::ensure!(
                 conn.query_row(
-                    "SELECT role='assistant' AND conversation_id=?2 FROM messages WHERE id=?1",
+                    "SELECT role='assistant' AND conversation_id=?2 FROM deepseek_code_messages WHERE id=?1",
                     params![message, self.id()],
                     |r| r.get::<_, bool>(0)
                 )?,
                 "Result does not belong to this assistant message"
             );
-            let order=conn.query_row("SELECT coalesce((SELECT sort_order FROM tool_calls WHERE id=?1),(SELECT coalesce(max(sort_order),-1)+1 FROM tool_calls WHERE message_id=?2))",params![id,message],|r|r.get(0))?;
+            let order=conn.query_row("SELECT coalesce((SELECT sort_order FROM deepseek_code_tool_calls WHERE id=?1),(SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_tool_calls WHERE message_id=?2))",params![id,message],|r|r.get(0))?;
             crate::db::message_repo::store_tool_call(
                 conn,
                 &id,
@@ -146,7 +146,7 @@ impl ExecutorHistory {
                 cwd,
             )?;
             Ok(conn.query_row(
-                "SELECT model_output FROM tool_calls WHERE id=?",
+                "SELECT model_output FROM deepseek_code_tool_calls WHERE id=?",
                 [&id],
                 |r| r.get(0),
             )?)

@@ -5373,7 +5373,7 @@ mod event_tests {
                 .db
                 .shard_sql(&id, |conn| -> Result<i64> {
                     Ok(conn.query_row(
-                        "SELECT COUNT(*) FROM execution_turns WHERE conversation_id=?1",
+                        "SELECT COUNT(*) FROM deepseek_code_execution_turns WHERE conversation_id=?1",
                         [&id],
                         |row| row.get(0),
                     )?)
@@ -5494,7 +5494,7 @@ mod event_tests {
             .db
             .shard_sql(&id, |conn| -> Result<i64> {
                 Ok(conn.query_row(
-                    "SELECT COUNT(*) FROM execution_turns WHERE conversation_id=?1 AND status='completed'",
+                    "SELECT COUNT(*) FROM deepseek_code_execution_turns WHERE conversation_id=?1 AND status='completed'",
                     [&id],
                     |row| row.get(0),
                 )?)
@@ -5777,7 +5777,7 @@ mod event_tests {
             .db
             .directory_sql(|conn| {
                 conn.execute(
-                    "INSERT INTO conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO deepseek_code_conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     rusqlite::params![
                         session.id,
                         "round06-project",
@@ -5996,7 +5996,7 @@ mod event_tests {
             .db
             .shard_sql(&second, |conn| {
                 conn.execute_batch(&format!(
-                    "CREATE TRIGGER lc_fixture_permission BEFORE INSERT ON peripheral_settings \
+                    "CREATE TRIGGER lc_fixture_permission BEFORE INSERT ON deepseek_code_peripheral_settings \
                      WHEN NEW.key='cli.permission-mode.{second}' \
                      BEGIN SELECT RAISE(ABORT,'fixture permission write'); END;"
                 ))

@@ -30,9 +30,9 @@ pub struct DirectoryEntry {
 const FIELDS: &str = "SELECT id, title, model, provider, workspace_path, project_id,
     research_mode, pinned, archived, created_at, updated_at, message_count, workspace_mode,
     incarnation, first_prompt, latest_prompt, git_branch, transcript_bytes, last_turn_status,
-    content_revision, coalesce((SELECT b.parent_incarnation FROM conversation_private_workspace_bindings b
-        WHERE b.child_id=conversations.id AND conversations.project_id IS NULL),incarnation),metadata_revision
-    FROM conversations";
+    content_revision, coalesce((SELECT b.parent_incarnation FROM deepseek_code_conversation_private_workspace_bindings b
+        WHERE b.child_id=deepseek_code_conversations.id AND deepseek_code_conversations.project_id IS NULL),incarnation),metadata_revision
+    FROM deepseek_code_conversations";
 pub(super) fn display_title(stored: Option<String>, first_prompt: Option<&str>) -> Option<String> {
     if stored.as_deref().is_none_or(|title| title.trim().is_empty() || title.eq_ignore_ascii_case("CLI session")) {
         first_prompt.map(str::to_owned).or(stored)
@@ -215,7 +215,7 @@ impl Stores {
             .resolved_key(&key)?
             .ok_or_else(|| anyhow::anyhow!("Session unavailable"))?;
         self.global().write_with_deadline("session name update",id,false,crate::db::STARTUP_WRITE_DEADLINE,|c| {
-            anyhow::ensure!(c.execute("UPDATE conversations SET title=?1, metadata_revision=metadata_revision+1,
+            anyhow::ensure!(c.execute("UPDATE deepseek_code_conversations SET title=?1, metadata_revision=metadata_revision+1,
                 updated_at=CASE WHEN julianday(updated_at)>=julianday(?2) THEN updated_at ELSE ?2 END WHERE id=?3",
                 rusqlite::params![title,chrono::Utc::now().to_rfc3339(),id])?==1,"Session unavailable");
             Ok(())
@@ -238,15 +238,15 @@ impl crate::db::DbManager {
                     if row.workspace_path.as_deref().map(std::path::Path::new).map(|p|p.canonicalize().unwrap_or_else(|_|p.to_owned())).as_ref()!=Some(root) { continue; }
                 }
                 if row.title.as_deref().is_none_or(|t|t.trim().is_empty()||t=="CLI session") {
-                    let first:Option<String>=c.query_row("SELECT content FROM messages WHERE conversation_id=?1 AND role='user' AND instr(content,?2)<>1 ORDER BY sort_order,rowid LIMIT 1",
+                    let first:Option<String>=c.query_row("SELECT content FROM deepseek_code_messages WHERE conversation_id=?1 AND role='user' AND instr(content,?2)<>1 ORDER BY sort_order,rowid LIMIT 1",
                         [&row.id,crate::tools::background_shell::NOTIFICATION_START],|r|r.get(0)).optional()?;
                     row.title=first.as_deref().and_then(crate::db::conversation_repo::prompt_title);
                 }
-                let latest=c.query_row("SELECT content FROM messages WHERE conversation_id=?1 AND role='user' ORDER BY created_at DESC LIMIT 1",[&row.id],|r|r.get(0)).optional()?;
-                let branch=c.query_row("SELECT value FROM peripheral_settings WHERE key=?1",[format!("cli.git-branch.{}",row.id)],|r|r.get(0)).optional()?;
-                let bytes=c.query_row("SELECT (SELECT coalesce(sum(length(CAST(content AS BLOB))+coalesce(length(CAST(thinking AS BLOB)),0)),0) FROM messages WHERE conversation_id=?1)
-                     +(SELECT coalesce(sum(coalesce(length(CAST(t.input AS BLOB)),0)+coalesce(length(CAST(t.output AS BLOB)),0)),0) FROM tool_calls t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1)
-                     +(SELECT coalesce(sum(length(CAST(t.requests_json AS BLOB))),0) FROM message_trajectory t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1)",[&row.id],|r|r.get(0))?;
+                let latest=c.query_row("SELECT content FROM deepseek_code_messages WHERE conversation_id=?1 AND role='user' ORDER BY created_at DESC LIMIT 1",[&row.id],|r|r.get(0)).optional()?;
+                let branch=c.query_row("SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",[format!("cli.git-branch.{}",row.id)],|r|r.get(0)).optional()?;
+                let bytes=c.query_row("SELECT (SELECT coalesce(sum(length(CAST(content AS BLOB))+coalesce(length(CAST(thinking AS BLOB)),0)),0) FROM deepseek_code_messages WHERE conversation_id=?1)
+                     +(SELECT coalesce(sum(coalesce(length(CAST(t.input AS BLOB)),0)+coalesce(length(CAST(t.output AS BLOB)),0)),0) FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.conversation_id=?1)
+                     +(SELECT coalesce(sum(length(CAST(t.extra_json AS BLOB))+coalesce(length(CAST(t.provider_reasoning_json AS BLOB)),0)+coalesce(length(CAST(t.response_blocks_json AS BLOB)),0)),0) FROM deepseek_code_message_trajectory_requests t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.conversation_id=?1)",[&row.id],|r|r.get(0))?;
                 result.push(ResumeEntry{conversation:row,latest,branch,bytes});
             }
             Ok(result)
@@ -254,7 +254,7 @@ impl crate::db::DbManager {
     }
 
     pub fn record_git_branch(&self, id: &str, branch: &str) -> Result<()> {
-        self.with_conn(|c| c.execute("INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        self.with_conn(|c| c.execute("INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             rusqlite::params![format!("cli.git-branch.{id}"),branch]))??;
         Ok(())
     }

@@ -517,7 +517,7 @@ async fn cleanup_missing_member_state_and_missing_report_preserve_assets() {
                 .db
                 .fixture_directory(|conn| {
                     conn.execute(
-                        "DELETE FROM sa_reports WHERE task_id=?1 AND kind='HARNESS'",
+                        "DELETE FROM deepseek_code_sa_reports WHERE task_id=?1 AND kind='HARNESS'",
                         [&f.task_id],
                     )
                 })
@@ -611,7 +611,7 @@ async fn cleanup_active_child_task_and_non_git_scope_stay_pending() {
                 .db
                 .fixture_directory(|conn| {
                     conn.execute(
-                        "UPDATE sa_tasks SET parent_task_id=?1 WHERE task_id=?2",
+                        "UPDATE deepseek_code_sa_tasks SET parent_task_id=?1 WHERE task_id=?2",
                         [&f.task_id, &child.task_id],
                     )
                 })
@@ -653,7 +653,7 @@ async fn cleanup_active_child_task_and_non_git_scope_stay_pending() {
                 f.context
                     .db
                     .fixture_directory(|conn| {
-                        conn.execute("DELETE FROM sa_task_repos WHERE task_id=?1", [&f.task_id])
+                        conn.execute("DELETE FROM deepseek_code_sa_task_repos WHERE task_id=?1", [&f.task_id])
                     })
                     .unwrap()
                     .unwrap();

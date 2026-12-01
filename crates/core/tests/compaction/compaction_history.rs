@@ -657,7 +657,7 @@ async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> 
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
         let (raw, normalized): (String, String) = conn.query_row(
-            "SELECT usage_json,normalized_usage FROM model_requests WHERE message_id=?1",
+            "SELECT usage_json,normalized_usage FROM deepseek_code_model_requests WHERE message_id=?1",
             [&message],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;

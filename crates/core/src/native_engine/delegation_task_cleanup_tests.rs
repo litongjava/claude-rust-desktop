@@ -530,7 +530,7 @@ async fn verify_delegated_monitor_cleanup(owner_exit: MonitorOwnerExit) {
         .unwrap();
         assert_eq!(
             db.execute(
-                "UPDATE tasks SET body=json_set(body,'$.status','in_progress') WHERE id=?1",
+                "UPDATE deepseek_code_tasks SET body=json_set(body,'$.status','in_progress') WHERE id=?1",
                 [&id],
             )
             .unwrap(),

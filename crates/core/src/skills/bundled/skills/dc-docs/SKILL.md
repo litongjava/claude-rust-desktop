@@ -177,14 +177,15 @@ python3 "$SKILL_DIR/scripts/inspect_dcl.py" session "$SESSION_ID" --top 10
 python3 "$SKILL_DIR/scripts/inspect_dcl.py" stream run.jsonl --tail 15
 ```
 
-核心表结构：
+核心表结构（v17+ 所有表名带 `deepseek_code_` 前缀；`inspect_dcl.py` 同时兼容旧版无前缀表名）：
 
 | 表名 | 关键字段与用途 |
 | --- | --- |
-| `messages` | `role`、`content`、`created_at`：核对用户指令、最终交付与后台 `<task-notification>`。 |
-| `model_requests` | `request_number`、`model`、`effort`、`total_duration_ms`、`ttft_ms`、`generation_ms`、`throughput_tokens_per_second`、`normalized_usage`、`origin_session`、`reasoning_tokens`、`finish_reason`、`response_blocks_json`。 |
-| `tool_calls` + `tool_call_timings` | `name`、`input`、`output`、`is_error`、`duration_ms`：统计各类工具次数、耗时排行、错误率与命令内容。 |
-| `execution_turns` | 回合起止时间与终态（`completed` / `cancelled` / `interrupted` / `failed`）。 |
+| `deepseek_code_messages` | `role`、`content`、`created_at`：核对用户指令、最终交付与后台 `<task-notification>`。 |
+| `deepseek_code_model_requests` | `request_number`、`model`、`effort`、`total_duration_ms`、`ttft_ms`、`generation_ms`、`throughput_tokens_per_second`、`normalized_usage`、`origin_session`、`reasoning_tokens`、`finish_reason`、`response_blocks_json`。 |
+| `deepseek_code_message_trajectory_requests` | 按 `(message_id, seq)` 拆行的请求轨迹表：头部通过 `system_prompt_ref`/`tools_ref`/`system_messages_ref` 引用 `deepseek_code_request_blobs`，`provider_reasoning_json` 独立成列，`responseBlocks` 复用 `deepseek_code_model_requests`。 |
+| `deepseek_code_tool_calls` + `deepseek_code_tool_call_timings` | `name`、`input`、`output`、`is_error`、`duration_ms`：统计各类工具次数、耗时排行、错误率与命令内容。 |
+| `deepseek_code_execution_turns` | 回合起止时间与终态（`completed` / `cancelled` / `interrupted` / `failed`）。 |
 
 定位耗时和偏离时检查以下三项：
 

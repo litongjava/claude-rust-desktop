@@ -895,11 +895,11 @@ fn seed_prior_assistant_turn(data: &std::path::Path, session: &str, text: &str) 
         let result = (|| -> rusqlite::Result<()> {
             let tx = conn.transaction()?;
             tx.execute(
-                "UPDATE messages SET sort_order = sort_order + 1 WHERE conversation_id=?1",
+                "UPDATE deepseek_code_messages SET sort_order = sort_order + 1 WHERE conversation_id=?1",
                 [session],
             )?;
             tx.execute(
-                "INSERT INTO messages (id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order) VALUES (?1,?2,'assistant',?3,NULL,?4,0,0)",
+                "INSERT INTO deepseek_code_messages (id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order) VALUES (?1,?2,'assistant',?3,NULL,?4,0,0)",
                 rusqlite::params![
                     uuid::Uuid::new_v4().to_string(),
                     session,
@@ -1226,7 +1226,7 @@ async fn background_agent_task_get_pages_while_a_prior_assistant_turn_exists() {
     .unwrap();
     let seeded: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
+            "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
             [child_session],
             |row| row.get(0),
         )
@@ -1234,21 +1234,21 @@ async fn background_agent_task_get_pages_while_a_prior_assistant_turn_exists() {
     assert_eq!(seeded, 1);
     let seeded_order: i64 = conn
         .query_row(
-            "SELECT sort_order FROM messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
+            "SELECT sort_order FROM deepseek_code_messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
             [child_session],
             |row| row.get(0),
         )
         .unwrap();
     let current_order: i64 = conn
         .query_row(
-            "SELECT sort_order FROM messages WHERE conversation_id=?1 AND role='assistant' AND content LIKE 'child-progress%'",
+            "SELECT sort_order FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' AND content LIKE 'child-progress%'",
             [child_session],
             |row| row.get(0),
         )
         .unwrap();
     let (newest_order, newest_content): (i64, String) = conn
         .query_row(
-            "SELECT sort_order, content FROM messages WHERE conversation_id=?1 AND role='assistant' AND content<>'' ORDER BY sort_order DESC LIMIT 1",
+            "SELECT sort_order, content FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' AND content<>'' ORDER BY sort_order DESC LIMIT 1",
             [child_session],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

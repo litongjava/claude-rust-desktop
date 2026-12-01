@@ -1685,10 +1685,10 @@ mod failure_tests {
         record_fixture_owners(&paths, &source_job);
         session.store.db.shard_sql(&parent, |conn| -> anyhow::Result<()> {
             let key = format!("session.goal-proposals.{parent}");
-            let text: String = conn.query_row("SELECT value FROM peripheral_settings WHERE key=?1", [&key], |row| row.get(0))?;
+            let text: String = conn.query_row("SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1", [&key], |row| row.get(0))?;
             let mut value: Value = serde_json::from_str(&text)?;
             value["pending"]["source_job"] = serde_json::json!(source_id);
-            conn.execute("UPDATE peripheral_settings SET value=?1 WHERE key=?2", [serde_json::to_string(&value)?, key])?;
+            conn.execute("UPDATE deepseek_code_peripheral_settings SET value=?1 WHERE key=?2", [serde_json::to_string(&value)?, key])?;
             Ok(())
         }).unwrap().unwrap();
         std::fs::write(directory.join("state.json"), serde_json::to_vec(&job).unwrap()).unwrap();
@@ -1987,7 +1987,7 @@ mod failure_tests {
         session.store.db.shard_sql(&parent, |conn| -> anyhow::Result<()> {
             let key = format!("session.goal-proposals.{parent}");
             let text: String = conn.query_row(
-                "SELECT value FROM peripheral_settings WHERE key=?1",
+                "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                 [&key],
                 |row| row.get(0),
             )?;
@@ -1997,7 +1997,7 @@ mod failure_tests {
                 "touched_ms": chrono::Utc::now().timestamp_millis(),
             });
             conn.execute(
-                "UPDATE peripheral_settings SET value=?1 WHERE key=?2",
+                "UPDATE deepseek_code_peripheral_settings SET value=?1 WHERE key=?2",
                 [serde_json::to_string(&state)?, key],
             )?;
             Ok(())

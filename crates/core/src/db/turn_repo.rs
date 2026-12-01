@@ -48,14 +48,14 @@ pub fn get_message_turn(
     message_id: &str,
 ) -> rusqlite::Result<Option<TurnRecord>> {
     conn.query_row(
-        "SELECT t.id,t.started_at,t.ended_at,t.elapsed_ms,t.status FROM execution_turns t JOIN message_turns m ON m.turn_id=t.id WHERE m.message_id=?1",
+        "SELECT t.id,t.started_at,t.ended_at,t.elapsed_ms,t.status FROM deepseek_code_execution_turns t JOIN deepseek_code_message_turns m ON m.turn_id=t.id WHERE m.message_id=?1",
         [message_id], read_record,
     ).optional()
 }
 
 pub fn link_message(conn: &Connection, turn_id: &str, message_id: &str) -> Result<()> {
     let inserted = conn.execute(
-        "INSERT INTO message_turns(message_id,turn_id) SELECT m.id,t.id FROM messages m JOIN execution_turns t ON t.conversation_id=m.conversation_id WHERE m.id=?1 AND t.id=?2 AND m.role='assistant' ON CONFLICT(message_id) DO UPDATE SET turn_id=excluded.turn_id",
+        "INSERT INTO deepseek_code_message_turns(message_id,turn_id) SELECT m.id,t.id FROM deepseek_code_messages m JOIN deepseek_code_execution_turns t ON t.conversation_id=m.conversation_id WHERE m.id=?1 AND t.id=?2 AND m.role='assistant' ON CONFLICT(message_id) DO UPDATE SET turn_id=excluded.turn_id",
         params![message_id, turn_id],
     )?;
     anyhow::ensure!(inserted == 1, "Turn/message conversation identity mismatch");
@@ -74,7 +74,7 @@ pub fn copy_message_turn(
     };
     let id: Option<String> = conn
         .query_row(
-            "SELECT id FROM execution_turns WHERE conversation_id=?1 AND source_turn_id=?2",
+            "SELECT id FROM deepseek_code_execution_turns WHERE conversation_id=?1 AND source_turn_id=?2",
             params![target_conversation, source.turn_id],
             |row| row.get(0),
         )
@@ -88,7 +88,7 @@ pub fn copy_message_turn(
             } else {
                 source.status
             };
-            conn.execute("INSERT INTO execution_turns(id,conversation_id,source_turn_id,started_at,ended_at,elapsed_ms,status) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            conn.execute("INSERT INTO deepseek_code_execution_turns(id,conversation_id,source_turn_id,started_at,ended_at,elapsed_ms,status) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![id,target_conversation,source.turn_id,source.started_at,source.ended_at,source.elapsed_ms,status_name(status)])?;
             id
         }
@@ -121,7 +121,7 @@ pub fn latest_turn(
     conversation_id: &str,
 ) -> rusqlite::Result<Option<TurnRecord>> {
     conn.query_row(
-        "SELECT id,started_at,ended_at,elapsed_ms,status FROM execution_turns WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+        "SELECT id,started_at,ended_at,elapsed_ms,status FROM deepseek_code_execution_turns WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
         [conversation_id],
         read_record,
     )
@@ -134,7 +134,7 @@ pub fn running_turn(
     conversation_id: &str,
 ) -> rusqlite::Result<Option<TurnRecord>> {
     conn.query_row(
-        "SELECT id,started_at,ended_at,elapsed_ms,status FROM execution_turns WHERE conversation_id=?1 AND status='running' ORDER BY started_at DESC LIMIT 1",
+        "SELECT id,started_at,ended_at,elapsed_ms,status FROM deepseek_code_execution_turns WHERE conversation_id=?1 AND status='running' ORDER BY started_at DESC LIMIT 1",
         [conversation_id],
         read_record,
     )
@@ -143,7 +143,7 @@ pub fn running_turn(
 
 pub fn get_turn(conn: &Connection, turn_id: &str) -> rusqlite::Result<Option<TurnRecord>> {
     conn.query_row(
-        "SELECT id,started_at,ended_at,elapsed_ms,status FROM execution_turns WHERE id=?1",
+        "SELECT id,started_at,ended_at,elapsed_ms,status FROM deepseek_code_execution_turns WHERE id=?1",
         [turn_id],
         read_record,
     )
@@ -153,7 +153,7 @@ pub fn get_turn(conn: &Connection, turn_id: &str) -> rusqlite::Result<Option<Tur
 /// Assistant segments published for one turn, oldest first.
 pub fn turn_messages(conn: &Connection, turn_id: &str) -> rusqlite::Result<Vec<String>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT m.id FROM message_turns t JOIN messages m ON m.id=t.message_id WHERE t.turn_id=?1 ORDER BY m.sort_order ASC, m.rowid ASC",
+        "SELECT m.id FROM deepseek_code_message_turns t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE t.turn_id=?1 ORDER BY m.sort_order ASC, m.rowid ASC",
     )?;
     let rows = stmt.query_map([turn_id], |row| row.get(0))?;
     rows.collect()
@@ -187,7 +187,7 @@ pub(crate) fn settle_next(conn: &Connection, conversation_id: &str) -> Result<Op
         return Ok(None);
     };
     conn.execute(
-        "UPDATE execution_turns SET ended_at=NULL,elapsed_ms=NULL,status='cancelled' WHERE id=?1 AND status='running'",
+        "UPDATE deepseek_code_execution_turns SET ended_at=NULL,elapsed_ms=NULL,status='cancelled' WHERE id=?1 AND status='running'",
         [&record.turn_id],
     )?;
     record.ended_at = None;
@@ -249,7 +249,7 @@ impl TurnTimer {
             }
             TurnStore::Shared(db, conversation_id) => {
                 db.with_conn(|conn| conn.execute(
-            "INSERT INTO execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,?3,'running')",
+            "INSERT INTO deepseek_code_execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,?3,'running')",
             params![record.turn_id, conversation_id, record.started_at],
         ))??;
             }
@@ -310,10 +310,10 @@ impl TurnTimer {
                 let id = uuid::Uuid::new_v4().to_string();
                 db.with_conn(|conn| -> Result<()> {
             super::write_tx(conn, "start turn segment", Duration::from_secs(30), |tx| {
-                tx.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order) VALUES(?1,?2,'assistant','',?3,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM messages WHERE conversation_id=?2))",
+                tx.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order) VALUES(?1,?2,'assistant','',?3,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?2))",
                     params![id,conversation_id,chrono::Utc::now().to_rfc3339()])?;
                 link_message(tx, &self.record.turn_id, &id)?;
-                tx.execute("UPDATE conversations SET message_count=(SELECT COUNT(*) FROM messages WHERE conversation_id=?1) WHERE id=?1", [conversation_id])?;
+                tx.execute("UPDATE deepseek_code_conversations SET message_count=(SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1) WHERE id=?1", [conversation_id])?;
                 Ok(())
             })
         })??;
@@ -355,7 +355,7 @@ impl TurnTimer {
                 db.with_conn(|conn| {
             super::write_tx(conn, "finish turn", Duration::from_secs(30), |tx| {
                 let changed = tx.execute(
-                    "UPDATE execution_turns SET ended_at=?2,elapsed_ms=?3,status=?4 WHERE id=?1 AND status='running'",
+                    "UPDATE deepseek_code_execution_turns SET ended_at=?2,elapsed_ms=?3,status=?4 WHERE id=?1 AND status='running'",
                     params![self.record.turn_id,&ended_at,elapsed_ms,status_name(status)],
                 )?;
                 if changed > 0 {
@@ -495,14 +495,14 @@ mod tests {
         let (_temp, db, session) = fixture();
         db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO execution_turns(id,conversation_id,started_at,status) VALUES ('first',?1,'now','running')",
+                "INSERT INTO deepseek_code_execution_turns(id,conversation_id,started_at,status) VALUES ('first',?1,'now','running')",
                 [&session],
             ).unwrap();
             conn.execute_batch("
-                CREATE TRIGGER add_late AFTER UPDATE OF status ON execution_turns WHEN NEW.id='first'
-                BEGIN INSERT INTO execution_turns(id,conversation_id,started_at,status)
+                CREATE TRIGGER add_late AFTER UPDATE OF status ON deepseek_code_execution_turns WHEN NEW.id='first'
+                BEGIN INSERT INTO deepseek_code_execution_turns(id,conversation_id,started_at,status)
                       VALUES('late',NEW.conversation_id,'later','running'); END;
-                CREATE TRIGGER reject_late BEFORE UPDATE OF status ON execution_turns WHEN NEW.id='late'
+                CREATE TRIGGER reject_late BEFORE UPDATE OF status ON deepseek_code_execution_turns WHEN NEW.id='late'
                 BEGIN SELECT RAISE(ABORT,'late settlement rejected'); END;
             ").unwrap();
             let error = settle_interrupted(conn, &session).unwrap_err();

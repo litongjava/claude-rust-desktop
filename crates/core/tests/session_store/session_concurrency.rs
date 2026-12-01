@@ -214,13 +214,13 @@ fn session_create_survives_a_writer_held_past_one_busy_timeout() {
         "the fixture writer never recorded its release"
     );
     assert_eq!(
-        count(&db, "SELECT COUNT(*) FROM conversations WHERE id=?1", &id),
+        count(&db, "SELECT COUNT(*) FROM deepseek_code_conversations WHERE id=?1", &id),
         1
     );
     assert_eq!(
         count(
             &db,
-            "SELECT COUNT(*) FROM project_folders WHERE project_id=(SELECT project_id FROM conversations WHERE id=?1)",
+            "SELECT COUNT(*) FROM deepseek_code_project_folders WHERE project_id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",
             &id
         ),
         1,
@@ -229,7 +229,7 @@ fn session_create_survives_a_writer_held_past_one_busy_timeout() {
     assert_eq!(
         count(
             &db,
-            "SELECT COUNT(*) FROM projects WHERE id=(SELECT project_id FROM conversations WHERE id=?1)",
+            "SELECT COUNT(*) FROM deepseek_code_projects WHERE id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",
             &id
         ),
         1
@@ -261,20 +261,20 @@ fn session_append_survives_a_writer_held_past_one_busy_timeout() {
         "the fixture writer never recorded its release"
     );
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE id=?1", &[&message]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE id=?1", &[&message]),
         1,
         "a retried append must not duplicate the message"
     );
     assert_eq!(
         count(
             &db,
-            "SELECT message_count FROM conversations WHERE id=?1",
+            "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
             &id
         ),
         1
     );
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         1
     );
 }
@@ -298,17 +298,17 @@ fn session_create_gives_up_at_the_deadline_and_the_pool_stays_usable() {
     );
     assert!(!writer.released.load(Ordering::SeqCst));
     // Nothing from the abandoned attempts may survive.
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM conversations"), 0);
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM projects"), 0);
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM project_folders"), 0);
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM deepseek_code_conversations"), 0);
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM deepseek_code_projects"), 0);
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM deepseek_code_project_folders"), 0);
     writer.release.send(()).unwrap();
     writer.holder.join().unwrap();
     let id = store.create(temp.path(), "fixture", "fixture").unwrap();
     assert_eq!(
-        count(&db, "SELECT COUNT(*) FROM conversations WHERE id=?1", &id),
+        count(&db, "SELECT COUNT(*) FROM deepseek_code_conversations WHERE id=?1", &id),
         1
     );
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM projects"), 1);
+    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM deepseek_code_projects"), 1);
 }
 
 /// The same deadline contract for append: a typed named error, no message or
@@ -331,13 +331,13 @@ fn session_append_gives_up_at_the_deadline_and_the_pool_stays_usable() {
     );
     assert!(!writer.released.load(Ordering::SeqCst));
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         0
     );
     assert_eq!(
         count(
             &db,
-            "SELECT message_count FROM conversations WHERE id=?1",
+            "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
             &id
         ),
         0
@@ -346,13 +346,13 @@ fn session_append_gives_up_at_the_deadline_and_the_pool_stays_usable() {
     writer.holder.join().unwrap();
     store.append(&id, "user", "persisted once").unwrap();
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         1
     );
     assert_eq!(
         count(
             &db,
-            "SELECT message_count FROM conversations WHERE id=?1",
+            "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
             &id
         ),
         1
@@ -366,7 +366,7 @@ fn a_failed_create_leaves_no_partial_project_or_session() {
     let (temp, db, store, _path) = session_fixture();
     db.directory_sql(|conn| {
         conn.execute_batch(
-            "CREATE TRIGGER reject_conversation BEFORE INSERT ON conversations \
+            "CREATE TRIGGER reject_conversation BEFORE INSERT ON deepseek_code_conversations \
              BEGIN SELECT RAISE(ABORT,'fixture create failure'); END;",
         )
     })
@@ -386,12 +386,12 @@ fn a_failed_create_leaves_no_partial_project_or_session() {
     );
     for (sql, table) in [
         (
-            "SELECT COUNT(*) FROM conversations WHERE 1=1",
+            "SELECT COUNT(*) FROM deepseek_code_conversations WHERE 1=1",
             "conversation",
         ),
-        ("SELECT COUNT(*) FROM projects WHERE 1=1", "project"),
+        ("SELECT COUNT(*) FROM deepseek_code_projects WHERE 1=1", "project"),
         (
-            "SELECT COUNT(*) FROM project_folders WHERE 1=1",
+            "SELECT COUNT(*) FROM deepseek_code_project_folders WHERE 1=1",
             "project folder",
         ),
     ] {
@@ -406,7 +406,7 @@ fn a_failed_create_leaves_no_partial_project_or_session() {
         .unwrap();
     let id = store.create(temp.path(), "fixture", "fixture").unwrap();
     assert_eq!(
-        count(&db, "SELECT COUNT(*) FROM conversations WHERE id=?1", &id),
+        count(&db, "SELECT COUNT(*) FROM deepseek_code_conversations WHERE id=?1", &id),
         1
     );
 }
@@ -419,7 +419,7 @@ fn a_failed_append_leaves_the_transcript_unchanged() {
     let id = store.create(temp.path(), "fixture", "fixture").unwrap();
     db.shard_sql(&id, |conn| {
         conn.execute_batch(
-            "CREATE TRIGGER reject_message BEFORE INSERT ON messages \
+            "CREATE TRIGGER reject_message BEFORE INSERT ON deepseek_code_messages \
              BEGIN SELECT RAISE(ABORT,'fixture append failure'); END;",
         )
     })
@@ -432,13 +432,13 @@ fn a_failed_append_leaves_the_transcript_unchanged() {
         "{error:#}"
     );
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         0
     );
     assert_eq!(
         count(
             &db,
-            "SELECT message_count FROM conversations WHERE id=?1",
+            "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
             &id
         ),
         0
@@ -448,7 +448,7 @@ fn a_failed_append_leaves_the_transcript_unchanged() {
         .unwrap();
     store.append(&id, "user", "persisted once").unwrap();
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         1
     );
 }
@@ -464,11 +464,11 @@ fn a_failed_append_rolls_back_after_message_and_counter_writes() {
     db.shard_sql(&id, |conn| {
         conn.execute_batch(
             // Both sidecars are inserted after their owning message in the S transaction.
-            "CREATE TRIGGER reject_structured_append AFTER INSERT ON message_user_content
-             WHEN EXISTS(SELECT 1 FROM messages WHERE id=NEW.message_id)
+            "CREATE TRIGGER reject_structured_append AFTER INSERT ON deepseek_code_message_user_content
+             WHEN EXISTS(SELECT 1 FROM deepseek_code_messages WHERE id=NEW.message_id)
              BEGIN SELECT RAISE(ABORT,'fixture late append failure'); END;
-             CREATE TRIGGER reject_hook_append AFTER INSERT ON message_metadata
-             WHEN EXISTS(SELECT 1 FROM messages WHERE id=NEW.message_id)
+             CREATE TRIGGER reject_hook_append AFTER INSERT ON deepseek_code_message_metadata
+             WHEN EXISTS(SELECT 1 FROM deepseek_code_messages WHERE id=NEW.message_id)
              BEGIN SELECT RAISE(ABORT,'fixture late append failure'); END;",
         )
     })
@@ -484,21 +484,21 @@ fn a_failed_append_rolls_back_after_message_and_counter_writes() {
         "{error:#}"
     );
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         0,
         "the message row must not survive the rolled-back unit"
     );
     assert_eq!(
         count(
             &db,
-            "SELECT message_count FROM conversations WHERE id=?1",
+            "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
             &id
         ),
         0,
         "the counter update must not survive the rolled-back unit"
     );
     assert_eq!(
-        shard_count(&db,&id,"SELECT COUNT(*) FROM message_user_content", &[]),
+        shard_count(&db,&id,"SELECT COUNT(*) FROM deepseek_code_message_user_content", &[]),
         0,
         "the structured content row must not survive the rolled-back unit"
     );
@@ -513,19 +513,19 @@ fn a_failed_append_rolls_back_after_message_and_counter_writes() {
         "{error:#}"
     );
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         0,
         "the hook message row must not survive the rolled-back unit"
     );
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM message_metadata",&[]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_message_metadata",&[]),
         0,
         "the hook origin row must not survive the rolled-back unit"
     );
     assert_eq!(
         count(
             &db,
-            "SELECT message_count FROM conversations WHERE id=?1",
+            "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
             &id
         ),
         0
@@ -541,18 +541,18 @@ fn a_failed_append_rolls_back_after_message_and_counter_writes() {
     // committed append.
     store.append_hook_user(&id, "hook body").unwrap();
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM messages WHERE conversation_id=?1", &[&id]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1", &[&id]),
         1
     );
     assert_eq!(
-        shard_count(&db, &id, "SELECT COUNT(*) FROM message_metadata",&[]),
+        shard_count(&db, &id, "SELECT COUNT(*) FROM deepseek_code_message_metadata",&[]),
         1,
         "a committed hook append records exactly one origin row"
     );
     assert_eq!(
         count(
             &db,
-            "SELECT message_count FROM conversations WHERE id=?1",
+            "SELECT message_count FROM deepseek_code_conversations WHERE id=?1",
             &id
         ),
         1
@@ -585,7 +585,7 @@ fn turn_write_survives_a_competing_writer_that_releases_within_the_deadline() {
     let count: i64 = db
         .shard_sql(&session, |conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM tool_calls WHERE message_id=?1",
+                "SELECT COUNT(*) FROM deepseek_code_tool_calls WHERE message_id=?1",
                 [&message],
                 |row| row.get(0),
             )
@@ -615,7 +615,7 @@ fn turn_write_is_all_or_nothing_when_the_deadline_expires() {
     let count: i64 = db
         .shard_sql(&session, |conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM tool_calls WHERE message_id=?1",
+                "SELECT COUNT(*) FROM deepseek_code_tool_calls WHERE message_id=?1",
                 [&message],
                 |row| row.get(0),
             )

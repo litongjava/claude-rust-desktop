@@ -108,7 +108,7 @@ pub(crate) fn repair_in(
         expected.first() == Some(&normalized_source),
         "Project source is not its primary folder; restore its source identity first"
     );
-    let mismatched_mapping: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_worktrees WHERE conversation_id=?1 AND project_id<>?2)", params![id, original.id], |row| row.get(0))?;
+    let mismatched_mapping: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1 AND project_id<>?2)", params![id, original.id], |row| row.get(0))?;
     ensure!(!mismatched_mapping, "Session worktree project identity changed; restore its original mapping before repairing trust");
     // Validate the existing mapping against the ORIGINAL source before
     // copying project metadata. Never replace a source with a worktree path.
@@ -141,11 +141,11 @@ pub(crate) fn repair_in(
         )?;
     }
     tx.execute(
-        "UPDATE conversations SET project_id=?1, updated_at=?2 WHERE id=?3",
+        "UPDATE deepseek_code_conversations SET project_id=?1, updated_at=?2 WHERE id=?3",
         params![project_id, now, id],
     )?;
     tx.execute(
-        "UPDATE conversation_worktrees SET project_id=?1 WHERE conversation_id=?2",
+        "UPDATE deepseek_code_conversation_worktrees SET project_id=?1 WHERE conversation_id=?2",
         params![project_id, id],
     )?;
     let (resolved, _) =
@@ -157,7 +157,7 @@ pub(crate) fn repair_in(
         );
     }
     tx.execute(
-        "UPDATE conversations SET workspace_path=?1 WHERE id=?2",
+        "UPDATE deepseek_code_conversations SET workspace_path=?1 WHERE id=?2",
         params![resolved.to_string_lossy(), id],
     )?;
     Ok(Repaired {
@@ -194,7 +194,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE project_folders SET trusted=0 WHERE project_id=?1",
+                    "UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=?1",
                     [&project.id],
                 )
             })
@@ -290,7 +290,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE projects SET workspace_path=?1 WHERE id=?2",
+                    "UPDATE deepseek_code_projects SET workspace_path=?1 WHERE id=?2",
                     params![ambiguous.to_string_lossy(), original.id],
                 )
             })
@@ -351,7 +351,7 @@ mod tests {
                 )
                 .unwrap();
                 conn.execute(
-                    "UPDATE project_folders SET path=?1 WHERE project_id=?2 AND sort_order=1",
+                    "UPDATE deepseek_code_project_folders SET path=?1 WHERE project_id=?2 AND sort_order=1",
                     params![
                         second.join("..").join("secondary").to_string_lossy(),
                         original.id
@@ -408,7 +408,7 @@ mod tests {
             .fixture_directory(|conn| {
                 let source_saved: String = conn
                     .query_row(
-                        "SELECT source_path FROM conversation_worktrees WHERE conversation_id=?1",
+                        "SELECT source_path FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1",
                         [&fork],
                         |row| row.get(0),
                     )

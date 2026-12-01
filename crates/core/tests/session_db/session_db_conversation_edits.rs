@@ -17,7 +17,7 @@ fn combined_edit_preserves_history_on_failure_and_recovers_after_decision() -> R
     shard.write(|w| w.append("user", "keep me"))?;
     let fault = rusqlite::Connection::open(root.path().join("global.db"))?;
     fault.execute_batch(
-        "CREATE TRIGGER reject_title BEFORE UPDATE OF title ON conversations
+        "CREATE TRIGGER reject_title BEFORE UPDATE OF title ON deepseek_code_conversations
         BEGIN SELECT RAISE(ABORT,'injected title failure'); END",
     )?;
     let body = json!({"messages":[],"title":"after"});

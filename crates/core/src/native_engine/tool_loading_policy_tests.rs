@@ -361,7 +361,7 @@ fn persisted_search(root: &std::path::Path, untrusted_only: bool) -> Arc<crate::
                 let boundary = sessions.append(session, "user", "summary").unwrap();
                 db.fixture_shard(session, |conn| {
                     conn.execute(
-                        "UPDATE messages SET is_compact_boundary=1 WHERE id=?1",
+                        "UPDATE deepseek_code_messages SET is_compact_boundary=1 WHERE id=?1",
                         [&boundary],
                     )
                 })

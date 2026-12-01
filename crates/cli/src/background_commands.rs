@@ -1948,11 +1948,11 @@ mod agent_row_tests {
         for (session,requests) in [("child",vec![("r1",1200),("r2",300)]),("parent",vec![("r3",99999)])] {
             context.db.create(session, Default::default()).unwrap();
             context.db.shard_sql(session, |conn| -> rusqlite::Result<()> {
-                conn.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order) VALUES ('m',?1,'assistant','','now',0)",[session])?;
+                conn.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order) VALUES ('m',?1,'assistant','','now',0)",[session])?;
                 for (id,tokens) in requests {
-                    conn.execute("INSERT INTO model_requests(id,message_id,conversation_id,output_tokens) VALUES (?1,'m',?2,?3)", (id,session,tokens))?;
+                    conn.execute("INSERT INTO deepseek_code_model_requests(id,message_id,conversation_id,output_tokens) VALUES (?1,'m',?2,?3)", (id,session,tokens))?;
                 }
-                conn.execute("UPDATE manifest SET message_count=(SELECT count(*) FROM messages),content_revision=content_revision+1",[])?;
+                conn.execute("UPDATE deepseek_code_manifest SET message_count=(SELECT count(*) FROM deepseek_code_messages),content_revision=content_revision+1",[])?;
                 Ok(())
             }).unwrap().unwrap();
         }

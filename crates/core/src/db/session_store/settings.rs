@@ -74,7 +74,7 @@ impl SessionWrite<'_> {
     }
     pub fn clear_setting<T>(&self, key: Setting<T>) -> Result<()> {
         self.0.execute(
-            "DELETE FROM peripheral_settings WHERE key=?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key.name.as_ref()],
         )?;
         Ok(())

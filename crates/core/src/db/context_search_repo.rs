@@ -108,7 +108,7 @@ fn find_boundary(
     match boundary {
         Boundary::Latest => Ok(conn
             .query_row(
-                "SELECT sort_order,sequence,id FROM context_search_sources INDEXED BY context_search_boundary_order
+                "SELECT sort_order,sequence,id FROM deepseek_code_context_search_sources INDEXED BY context_search_boundary_order
              WHERE owner=?1 AND kind='message' AND boundary=1
              ORDER BY sort_order DESC,sequence DESC LIMIT 1",
                 [session],
@@ -119,7 +119,7 @@ fn find_boundary(
         Boundary::Pinned(Some(id)) => {
             let boundary = conn
                 .query_row(
-                    "SELECT sort_order,sequence,id FROM context_search_sources
+                    "SELECT sort_order,sequence,id FROM deepseek_code_context_search_sources
                  WHERE id=?2 AND owner=?1 AND kind='message' AND boundary=1",
                     params![session, id],
                     read,
@@ -197,7 +197,7 @@ fn read_page(
     };
     let mut messages = conn.prepare(&format!(
         "SELECT sort_order,sequence,id,label,stamp,boundary,size,chunked,materialized,recovery
-         FROM context_search_sources INDEXED BY context_search_order WHERE kind='message' AND owner=?1 {upper_clause} {lower_clause}
+         FROM deepseek_code_context_search_sources INDEXED BY context_search_order WHERE kind='message' AND owner=?1 {upper_clause} {lower_clause}
          ORDER BY sort_order DESC,sequence DESC LIMIT ?6"
     ))?;
     let mut rows = messages.query(params![
@@ -210,8 +210,8 @@ fn read_page(
     ])?;
     let tools_available = selection.role.is_none_or(|role| role == "tool");
     const TOOL_ROWS: &str = "SELECT sort_order,sequence,id,label,size,chunked,
-                    EXISTS(SELECT 1 FROM tool_call_origins o WHERE o.tool_call_id=s.id),materialized,recovery
-             FROM context_search_sources s INDEXED BY context_search_order WHERE kind='tool' AND owner=?1";
+                    EXISTS(SELECT 1 FROM deepseek_code_tool_call_origins o WHERE o.tool_call_id=s.id),materialized,recovery
+             FROM deepseek_code_context_search_sources s INDEXED BY context_search_order WHERE kind='tool' AND owner=?1";
     const TOOL_ORDER: &str = "ORDER BY sort_order DESC,sequence DESC LIMIT ?4";
     let mut tools = if tools_available {
         Some(conn.prepare_cached(&format!("{TOOL_ROWS} {TOOL_ORDER}"))?)
@@ -226,8 +226,8 @@ fn read_page(
         })
         .transpose()?;
     let mut turn = conn.prepare_cached(
-        "SELECT tr.id FROM message_turns mt
-         JOIN execution_turns tr ON tr.id=mt.turn_id AND tr.conversation_id=?2
+        "SELECT tr.id FROM deepseek_code_message_turns mt
+         JOIN deepseek_code_execution_turns tr ON tr.id=mt.turn_id AND tr.conversation_id=?2
          WHERE mt.message_id=?1",
     )?;
     while let Some(row) = rows.next()? {
@@ -605,13 +605,13 @@ mod tests {
         writer.execute_batch(SCHEMA_SQL).unwrap();
         writer
             .execute_batch(
-                "INSERT INTO conversations(id,created_at,updated_at) VALUES('s','now','now')",
+                "INSERT INTO deepseek_code_conversations(id,created_at,updated_at) VALUES('s','now','now')",
             )
             .unwrap();
         for n in 0..4 {
             writer
                 .execute(
-                    "INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order)
+                    "INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order)
                 VALUES(?1,'s','assistant',CAST(zeroblob(?2) AS TEXT),'now',?3)",
                     params![format!("old-{n}"), 32 * 1024 * 1024, n],
                 )
@@ -622,7 +622,7 @@ mod tests {
         let value = "x".repeat(deep) + marker;
         writer
             .execute(
-                "INSERT INTO tool_calls(id,message_id,name,input,output,sort_order)
+                "INSERT INTO deepseek_code_tool_calls(id,message_id,name,input,output,sort_order)
             VALUES('large','old-3','FixtureTool',zeroblob(2000000),?1,0)",
                 [&value],
             )
@@ -667,7 +667,7 @@ mod tests {
         assert!(skipped_bytes < 256 * 1024, "{skipped_bytes}");
         writer
             .execute(
-                "INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order)
+                "INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order)
             VALUES('new','s','user',?1,'now',5)",
                 [&value],
             )
@@ -692,7 +692,7 @@ mod tests {
         let payload = "p".repeat(MAX_SCAN_BYTES / 4);
         writer
             .execute(
-                "UPDATE messages SET content=?1 WHERE role='assistant'",
+                "UPDATE deepseek_code_messages SET content=?1 WHERE role='assistant'",
                 [&payload],
             )
             .unwrap();
@@ -719,19 +719,19 @@ mod tests {
         // Exercise incremental maintenance as well as the legacy backfill.
         writer
             .execute(
-                "UPDATE tool_calls SET output=?1 WHERE id='large'",
+                "UPDATE deepseek_code_tool_calls SET output=?1 WHERE id='large'",
                 ["replacement"],
             )
             .unwrap();
         assert_eq!(cold_page("tool", None).0.sources[0].text, "replacement");
         writer
-            .execute("DELETE FROM tool_calls WHERE id='large'", [])
+            .execute("DELETE FROM deepseek_code_tool_calls WHERE id='large'", [])
             .unwrap();
         assert!(cold_page("tool", None).0.sources.is_empty());
         assert_eq!(
             writer
                 .query_row(
-                    "SELECT count(*) FROM context_search_chunks WHERE kind='tool'",
+                    "SELECT count(*) FROM deepseek_code_context_search_chunks WHERE kind='tool'",
                     [],
                     |r| r.get::<_, i64>(0)
                 )

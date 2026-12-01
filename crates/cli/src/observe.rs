@@ -667,7 +667,7 @@ mod tests {
         let turn_id = timer.record().turn_id.clone();
         db.shard_sql(&session_id, |conn| {
             conn.execute(
-                "UPDATE execution_turns SET elapsed_ms=128000 WHERE id=?1",
+                "UPDATE deepseek_code_execution_turns SET elapsed_ms=128000 WHERE id=?1",
                 [&turn_id],
             )
         })
@@ -822,7 +822,7 @@ mod tests {
         let turn_id = timer.record().turn_id.clone();
         db.shard_sql(&session_id, |conn| {
             conn.execute(
-                "UPDATE execution_turns SET elapsed_ms=42000 WHERE id=?1",
+                "UPDATE deepseek_code_execution_turns SET elapsed_ms=42000 WHERE id=?1",
                 [&turn_id],
             )
         })

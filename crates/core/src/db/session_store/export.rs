@@ -20,39 +20,38 @@ const CHUNK: usize = 32 * 1024;
 // (wire kind, source table, persisted key order, v1 fields). Messages carry their optional
 // turn link and typed content inline. JSON-valued SQLite text retains its exact bytes.
 const RECORDS: &[(&str, &str, &str, &str)] = &[
-    ("turn", "execution_turns", "started_at,id", "id conversation_id source_turn_id started_at ended_at elapsed_ms status"),
-    ("message", "messages", "sort_order,rowid", "id conversation_id role content thinking created_at is_compact_boundary sort_order"),
-    ("tool_call", "tool_calls", "message_id,sort_order,rowid", "id message_id name input output is_error sort_order"),
-    ("tool_origin", "tool_call_origins", "parent_tool_call_id,sequence,tool_call_id", "tool_call_id parent_tool_call_id sequence origin"),
-    ("delivered_inputs", "tool_queued_inputs", "tool_call_id", "tool_call_id inputs_json"),
-    ("tool_note", "tool_call_notes", "tool_call_id", "tool_call_id note"),
-    ("tool_duration", "tool_call_timings", "tool_call_id", "tool_call_id duration_ms"),
-    ("mcp_output", "mcp_tool_outputs", "tool_use_id", "conversation_id tool_use_id content_json metadata_json display_text is_error"),
-    ("attachment", "attachments", "id", "id message_id file_name file_type mime_type file_size source"),
-    ("diff", "code_diffs", "id", "id conversation_id message_id file_path original_content modified_content diff_text status applied_at created_at"),
-    ("approval", "permission_approvals", "id", "id conversation_id message_id tool_name action risk_level status user_decision decision_reason created_at decided_at"),
-    ("request_snapshot", "message_trajectory", "message_id", "message_id requests_json"),
-    ("model_request", "model_requests", "id", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json normalized_usage origin_session"),
-    ("request_blob", "request_blobs", "hash", "hash body"),
-    ("agent", "session_agents", "conversation_id", "conversation_id definition"),
-    ("approved_plan_boundary", "approved_plan_boundaries", "message_id", "message_id"),
-    ("child_invocation", "child_invocations", "attempt_key", "attempt_key parent_message child_incarnation invocation"),
-    ("compaction_cancellation", "compaction_cancellations", "id", "id reason"),
-    ("compaction_checkpoint", "compaction_checkpoint", "fingerprint,request_key", "fingerprint request_key summary"),
-    ("compaction_request", "compaction_request", "singleton", "singleton id keep target_message"),
-    ("compaction_state", "compaction_state", "singleton", "singleton local_count"),
-    ("delivery_generation", "delivery_generations", "delivery_id", "delivery_id turn_id"),
-    ("delivery_receipt", "delivery_receipts", "delivery_id", "delivery_id digest effect_id kind"),
-    ("file_read_stamp", "file_read_stamps", "path", "path modified_ns size digest"),
-    ("first_chat_receipt", "first_chat_receipts", "message_id", "message_id digest"),
-    ("local_setting", "peripheral_settings", "key", "key value"),
-    ("message_metadata", "message_metadata", "message_id", "message_id value"),
-    ("native_boundary", "native_boundaries", "message_id", "message_id value"),
-    ("permission_authority", "session_permission_authority", "id", "id conversation_id source origin_id content_json"),
-    ("removed_message_owner", "removed_message_owners", "id,role", "id role"),
-    ("request_metadata", "request_metadata", "request_id", "request_id value"),
-    ("sync_receipt", "sync_receipts", "digest", "digest content_revision metadata_revision"),
-
+    ("turn", "deepseek_code_execution_turns", "started_at,id", "id conversation_id source_turn_id started_at ended_at elapsed_ms status"),
+    ("message", "deepseek_code_messages", "sort_order,rowid", "id conversation_id role content thinking created_at is_compact_boundary sort_order"),
+    ("tool_call", "deepseek_code_tool_calls", "message_id,sort_order,rowid", "id message_id name input output is_error sort_order"),
+    ("tool_origin", "deepseek_code_tool_call_origins", "parent_tool_call_id,sequence,tool_call_id", "tool_call_id parent_tool_call_id sequence origin"),
+    ("delivered_inputs", "deepseek_code_tool_queued_inputs", "tool_call_id", "tool_call_id inputs_json"),
+    ("tool_note", "deepseek_code_tool_call_notes", "tool_call_id", "tool_call_id note"),
+    ("tool_duration", "deepseek_code_tool_call_timings", "tool_call_id", "tool_call_id duration_ms"),
+    ("mcp_output", "deepseek_code_mcp_tool_outputs", "tool_use_id", "conversation_id tool_use_id content_json metadata_json display_text is_error"),
+    ("attachment", "deepseek_code_attachments", "id", "id message_id file_name file_type mime_type file_size source"),
+    ("diff", "deepseek_code_code_diffs", "id", "id conversation_id message_id file_path original_content modified_content diff_text status applied_at created_at"),
+    ("approval", "deepseek_code_permission_approvals", "id", "id conversation_id message_id tool_name action risk_level status user_decision decision_reason created_at decided_at"),
+    ("request_snapshot", "deepseek_code_message_trajectory_requests", "message_id,seq", "message_id seq request_id request_number source provider_id system_prompt_ref tools_ref system_messages_ref provider_reasoning_json has_response_blocks response_blocks_json extra_json"),
+    ("model_request", "deepseek_code_model_requests", "id", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json normalized_usage origin_session"),
+    ("request_blob", "deepseek_code_request_blobs", "hash", "hash body"),
+    ("agent", "deepseek_code_session_agents", "conversation_id", "conversation_id definition"),
+    ("approved_plan_boundary", "deepseek_code_approved_plan_boundaries", "message_id", "message_id"),
+    ("child_invocation", "deepseek_code_child_invocations", "attempt_key", "attempt_key parent_message child_incarnation invocation"),
+    ("compaction_cancellation", "deepseek_code_compaction_cancellations", "id", "id reason"),
+    ("compaction_checkpoint", "deepseek_code_compaction_checkpoint", "fingerprint,request_key", "fingerprint request_key summary"),
+    ("compaction_request", "deepseek_code_compaction_request", "singleton", "singleton id keep target_message"),
+    ("compaction_state", "deepseek_code_compaction_state", "singleton", "singleton local_count"),
+    ("delivery_generation", "deepseek_code_delivery_generations", "delivery_id", "delivery_id turn_id"),
+    ("delivery_receipt", "deepseek_code_delivery_receipts", "delivery_id", "delivery_id digest effect_id kind"),
+    ("file_read_stamp", "deepseek_code_file_read_stamps", "path", "path modified_ns size digest"),
+    ("first_chat_receipt", "deepseek_code_first_chat_receipts", "message_id", "message_id digest"),
+    ("local_setting", "deepseek_code_peripheral_settings", "key", "key value"),
+    ("message_metadata", "deepseek_code_message_metadata", "message_id", "message_id value"),
+    ("native_boundary", "deepseek_code_native_boundaries", "message_id", "message_id value"),
+    ("permission_authority", "deepseek_code_session_permission_authority", "id", "id conversation_id source origin_id content_json"),
+    ("removed_message_owner", "deepseek_code_removed_message_owners", "id,role", "id role"),
+    ("request_metadata", "deepseek_code_request_metadata", "request_id", "request_id value"),
+    ("sync_receipt", "deepseek_code_sync_receipts", "digest", "digest content_revision metadata_revision"),
 ];
 
 impl Stores {
@@ -97,7 +96,7 @@ impl Stores {
             let header = directory.db.transaction()?;
             layout::verify_export(&header, layout::GLOBAL)?;
             let store: String = header.query_row(
-                "SELECT store_uuid FROM store_identity WHERE singleton=1",
+                "SELECT store_uuid FROM deepseek_code_store_identity WHERE singleton=1",
                 [],
                 |r| r.get(0),
             )?;
@@ -106,9 +105,9 @@ impl Stores {
                 "Lifecycle namespace identity changed"
             );
             let (rowid, revision, projected, updated, incarnation) = header.query_row(
-                "SELECT rowid,metadata_revision,content_revision,updated_at,incarnation FROM conversations
+                "SELECT rowid,metadata_revision,content_revision,updated_at,incarnation FROM deepseek_code_conversations
                  WHERE id=?1 AND storage_key=?2 AND NOT EXISTS
-                 (SELECT 1 FROM lifecycle WHERE storage_key=?2 AND quarantine_reason IS NULL)",
+                 (SELECT 1 FROM deepseek_code_lifecycle WHERE storage_key=?2 AND quarantine_reason IS NULL)",
                 [id, &key], |r| Ok((r.get::<_,i64>(0)?, r.get::<_,i64>(1)?, r.get::<_,i64>(2)?,
                     activity_time(r.get_ref(3)?.as_str()?), r.get::<_,String>(4)?)))
                 .optional()?.context("Session unavailable")?;
@@ -118,7 +117,7 @@ impl Stores {
             layout::verify_export(&tx, layout::SESSION)?;
             layout::integrity(&tx)?;
             let (content, count, activity) = tx.query_row(
-                "SELECT content_revision,message_count,updated_at,last_turn_status FROM manifest",
+                "SELECT content_revision,message_count,updated_at,last_turn_status FROM deepseek_code_manifest",
                 [],
                 |r| {
                     Ok((
@@ -129,7 +128,7 @@ impl Stores {
                 },
             )?;
             let current: i64 = source::Source::open(&global, check)?.db.query_row(
-                "SELECT metadata_revision FROM conversations WHERE id=?1 AND incarnation=?2",
+                "SELECT metadata_revision FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
                 [id, &incarnation],
                 |r| r.get(0),
             )?;
@@ -141,20 +140,20 @@ impl Stores {
                         "content_revision":content,"metadata_revision":revision,"message_count":count});
                 let columns = "incarnation title project_id workspace_path workspace_mode provider model archived pinned research_mode created_at";
                 let (time_db, time_table, time_row) = if updated >= activity {
-                    (&*header, "conversations", rowid)
+                    (&*header, "deepseek_code_conversations", rowid)
                 } else {
-                    (&*tx, "manifest", 1)
+                    (&*tx, "deepseek_code_manifest", 1)
                 };
                 stream.record(
                     &header,
                     "header",
-                    "conversations",
+                    "deepseek_code_conversations",
                     columns,
                     rowid,
                     &mut record,
                     &[
                         (time_db, time_table, time_row, "updated_at", "updated_at"),
-                        (&*tx, "manifest", 1, "last_turn_status", "status"),
+                        (&*tx, "deepseek_code_manifest", 1, "last_turn_status", "status"),
                     ],
                 )
             })?;
@@ -281,13 +280,13 @@ impl<W: Write> Stream<'_, W> {
         }
         if kind == "message" {
             let (turn,typed): (Option<i64>,Option<i64>) = db.query_row(
-                "SELECT mt.rowid,u.rowid FROM messages m LEFT JOIN message_turns mt ON mt.message_id=m.id
-                 LEFT JOIN message_user_content u ON u.message_id=m.id WHERE m.rowid=?1",
+                "SELECT mt.rowid,u.rowid FROM deepseek_code_messages m LEFT JOIN deepseek_code_message_turns mt ON mt.message_id=m.id
+                 LEFT JOIN deepseek_code_message_user_content u ON u.message_id=m.id WHERE m.rowid=?1",
                 [rowid], |r| Ok((r.get(0)?,r.get(1)?)))?;
             for (source, row, column, field) in [
-                ("message_turns", turn, "turn_id", "turn_id"),
+                ("deepseek_code_message_turns", turn, "turn_id", "turn_id"),
                 (
-                    "message_user_content",
+                    "deepseek_code_message_user_content",
                     typed,
                     "content_json",
                     "user_content_json",
@@ -310,9 +309,9 @@ impl<W: Write> Stream<'_, W> {
             }
         }
         if kind == "mcp_output" && db.prepare_cached(
-            "SELECT 1 FROM mcp_tool_outputs o WHERE o.rowid=?1
-             AND NOT EXISTS (SELECT 1 FROM tool_calls c WHERE c.id=o.tool_use_id)
-             AND EXISTS (SELECT 1 FROM execution_turns t JOIN message_turns m ON m.turn_id=t.id
+            "SELECT 1 FROM deepseek_code_mcp_tool_outputs o WHERE o.rowid=?1
+             AND NOT EXISTS (SELECT 1 FROM deepseek_code_tool_calls c WHERE c.id=o.tool_use_id)
+             AND EXISTS (SELECT 1 FROM deepseek_code_execution_turns t JOIN deepseek_code_message_turns m ON m.turn_id=t.id
                          WHERE t.status='running' AND substr(o.tool_use_id,1,length(m.message_id)+1)=m.message_id||':')"
         )?.exists([rowid])? {
             record["occurrence_pending"] = json!(true);
@@ -439,7 +438,7 @@ mod tests {
         let bytes: Vec<_> = (0..CHUNK + 1).map(|i| i as u8).collect();
         session.write(|w| {
             w.0.execute(
-                "INSERT INTO file_read_stamps VALUES(?1,'0','0',x'00ff')",
+                "INSERT INTO deepseek_code_file_read_stamps VALUES(?1,'0','0',x'00ff')",
                 [&bytes],
             )?;
             Ok(())

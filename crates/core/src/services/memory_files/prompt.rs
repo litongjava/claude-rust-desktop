@@ -115,7 +115,7 @@ impl IndexState {
 
     pub(crate) fn seal(&self, c: &Connection, id: Option<&str>) -> Result<()> {
         c.execute(
-            "DELETE FROM peripheral_settings WHERE key='memory.prompt.next-input'",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key='memory.prompt.next-input'",
             [],
         )?;
         let mut frozen = self.clone();
@@ -206,21 +206,21 @@ pub(crate) fn freeze_empty_boundary(tx: &Connection, id: &str) -> Result<()> {
 }
 
 pub(crate) const INDEX_HISTORY: &str = "WITH history(id,pos,seq,tool,tool_seq,part,boundary) AS (
-    SELECT m.id,m.sort_order,m.rowid,-1,0,0,m.is_compact_boundary FROM messages m
+    SELECT m.id,m.sort_order,m.rowid,-1,0,0,m.is_compact_boundary FROM deepseek_code_messages m
     WHERE m.role='user'
     UNION ALL
     SELECT json_extract(j.value,'$.message_id'),m.sort_order,m.rowid,t.sort_order,t.rowid,j.key,0
-    FROM messages m JOIN tool_calls t ON t.message_id=m.id
-    JOIN tool_queued_inputs q ON q.tool_call_id=t.id JOIN json_each(q.inputs_json) j
+    FROM deepseek_code_messages m JOIN deepseek_code_tool_calls t ON t.message_id=m.id
+    JOIN deepseek_code_tool_queued_inputs q ON q.tool_call_id=t.id JOIN json_each(q.inputs_json) j
     WHERE m.role='assistant' AND json_extract(j.value,'$.prompt_origin')='typed'
-    AND NOT EXISTS(SELECT 1 FROM tool_call_origins n WHERE n.tool_call_id=t.id)
+    AND NOT EXISTS(SELECT 1 FROM deepseek_code_tool_call_origins n WHERE n.tool_call_id=t.id)
 )";
 
 fn latest(tx: &Connection) -> Result<Option<IndexState>> {
     use rusqlite::OptionalExtension;
     // Retained inputs can sort after a newer partial boundary. Its epoch
     // supersedes all earlier observations even in that retained suffix.
-    let sql = format!("{INDEX_HISTORY} SELECT p.value FROM history h JOIN peripheral_settings p ON
+    let sql = format!("{INDEX_HISTORY} SELECT p.value FROM history h JOIN deepseek_code_peripheral_settings p ON
         p.key=CASE WHEN h.boundary THEN 'memory.prompt.index.boundary.' ELSE 'memory.prompt.change.' END || h.id
         ORDER BY coalesce(json_extract(p.value,'$.epoch'),0) DESC,h.pos DESC,h.seq DESC,h.tool DESC,h.tool_seq DESC,h.part DESC LIMIT 1");
     let value: Option<String> = tx.query_row(&sql, [], |r| r.get(0)).optional()?;
@@ -257,7 +257,7 @@ pub(crate) fn copy_message(
     new: &str,
     session: &std::path::Path,
 ) -> Result<()> {
-    dst.execute("INSERT OR REPLACE INTO peripheral_settings(key,value) SELECT 'prompt.pending.'||?1,'true' WHERE ?2",rusqlite::params![new,src.prepare_cached("SELECT 1 FROM peripheral_settings WHERE key='prompt.pending.'||?1 OR (key='memory.prompt.message.'||?1 AND json_extract(value,'$.pending')=1)")?.exists([old])?])?;
+    dst.execute("INSERT OR REPLACE INTO deepseek_code_peripheral_settings(key,value) SELECT 'prompt.pending.'||?1,'true' WHERE ?2",rusqlite::params![new,src.prepare_cached("SELECT 1 FROM deepseek_code_peripheral_settings WHERE key='prompt.pending.'||?1 OR (key='memory.prompt.message.'||?1 AND json_extract(value,'$.pending')=1)")?.exists([old])?])?;
     for (from, to) in [
         (change(old), change(new)),
         (summary_index(old), summary_index(new)),
@@ -445,7 +445,7 @@ impl Admission {
         let anchor = NEXT_INPUT.read(tx)?;
         if anchor.is_some() {
             tx.execute(
-                "DELETE FROM peripheral_settings WHERE key='memory.prompt.next-input'",
+                "DELETE FROM deepseek_code_peripheral_settings WHERE key='memory.prompt.next-input'",
                 [],
             )?;
         }

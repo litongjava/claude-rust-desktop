@@ -78,7 +78,7 @@ pub fn display_title(root: &Path, session: &str, input: &Value) -> Option<String
         .ok()?;
         db.busy_timeout(std::time::Duration::from_millis(25)).ok()?;
         let body: String = db
-            .query_row("SELECT body FROM tasks WHERE id=?1", [id], |row| row.get(0))
+            .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [id], |row| row.get(0))
             .ok()?;
         let task: Value = serde_json::from_str(&body).ok()?;
         task["subject"].as_str()?.to_owned()
@@ -582,10 +582,14 @@ pub(crate) fn update_if_unchanged(
     std::fs::create_dir_all(path.parent().context("Task storage parent missing")?)?;
     let mut db = rusqlite::Connection::open(&path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, body TEXT NOT NULL);")?;
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &db,
+        crate::db::peripheral_schemas::TASKS_LEGACY_TABLES,
+        crate::db::peripheral_schemas::TASKS_SCHEMA_SQL,
+    )?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let body: Option<String> = tx
-        .query_row("SELECT body FROM tasks WHERE id=?1", [id], |row| row.get(0))
+        .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [id], |row| row.get(0))
         .optional()?;
     let mut current: Value =
         serde_json::from_str(&body.with_context(|| format!("Task not found: {id}"))?)?;
@@ -603,7 +607,7 @@ pub(crate) fn update_if_unchanged(
     current["output"] = json!(output);
     current["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
     tx.execute(
-        "UPDATE tasks SET body=?2 WHERE id=?1",
+        "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
         params![id, current.to_string()],
     )?;
     tx.commit()?;
@@ -685,7 +689,11 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
     };
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     if !readonly {
-        db.execute_batch("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS todo(singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL);")?;
+        crate::db::peripheral_schemas::init_peripheral_schema(
+            &db,
+            crate::db::peripheral_schemas::TASKS_LEGACY_TABLES,
+            crate::db::peripheral_schemas::TASKS_SCHEMA_SQL,
+        )?;
     }
     let tx = db.transaction_with_behavior(if readonly {
         rusqlite::TransactionBehavior::Deferred
@@ -694,7 +702,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
     })?;
     let get = |id: &str| -> Result<Value> {
         let body: Option<String> = tx
-            .query_row("SELECT body FROM tasks WHERE id=?1", [id], |row| row.get(0))
+            .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [id], |row| row.get(0))
             .optional()?;
         Ok(serde_json::from_str(
             &body.with_context(|| format!("Task not found: {id}"))?,
@@ -722,7 +730,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                 }
             }
             tx.execute(
-                "INSERT INTO tasks(id,body) VALUES(?1,?2)",
+                "INSERT INTO deepseek_code_tasks(id,body) VALUES(?1,?2)",
                 params![id, task.to_string()],
             )?;
             task
@@ -757,7 +765,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
             task
         }
         "TaskList" => {
-            let mut statement = tx.prepare("SELECT body FROM tasks ORDER BY rowid")?;
+            let mut statement = tx.prepare("SELECT body FROM deepseek_code_tasks ORDER BY rowid")?;
             let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
             let mut tasks = vec![];
             for row in rows {
@@ -797,7 +805,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                 validate_monitor_update(&task, &input, shell_owner)?;
             }
             if input["status"] == "deleted" {
-                let mut statement = tx.prepare("SELECT id,body FROM tasks WHERE id!=?1")?;
+                let mut statement = tx.prepare("SELECT id,body FROM deepseek_code_tasks WHERE id!=?1")?;
                 let rows = statement
                     .query_map([id], |row| {
                         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -813,11 +821,11 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                             .retain(|value| value != id);
                     }
                     tx.execute(
-                        "UPDATE tasks SET body=?2 WHERE id=?1",
+                        "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                         params![other_id, other.to_string()],
                     )?;
                 }
-                tx.execute("DELETE FROM tasks WHERE id=?1", [id])?;
+                tx.execute("DELETE FROM deepseek_code_tasks WHERE id=?1", [id])?;
                 json!({"id":id,"deleted":true})
             } else {
                 for key in [
@@ -930,7 +938,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                         if edges.iter().any(|edge| edge.as_str() == Some(id)) {
                             edges.retain(|edge| edge.as_str() != Some(id));
                             tx.execute(
-                                "UPDATE tasks SET body=?2 WHERE id=?1",
+                                "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                                 params![removed, other.to_string()],
                             )?;
                         }
@@ -946,7 +954,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                         if !edges.iter().any(|edge| edge.as_str() == Some(id)) {
                             edges.push(json!(id));
                             tx.execute(
-                                "UPDATE tasks SET body=?2 WHERE id=?1",
+                                "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                                 params![added, other.to_string()],
                             )?;
                         }
@@ -999,7 +1007,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                                 edges.push(json!(id));
                             }
                             tx.execute(
-                                "UPDATE tasks SET body=?2 WHERE id=?1",
+                                "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                                 params![other_id, other.to_string()],
                             )?;
                         }
@@ -1007,7 +1015,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                 }
                 task["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
                 tx.execute(
-                    "UPDATE tasks SET body=?2 WHERE id=?1",
+                    "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                     params![id, task.to_string()],
                 )?;
                 task
@@ -1027,12 +1035,12 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                     bail!("Invalid todo content or status");
                 }
             }
-            tx.execute("INSERT INTO todo(singleton,body) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET body=excluded.body",[json!(todos).to_string()])?;
+            tx.execute("INSERT INTO deepseek_code_todo(singleton,body) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET body=excluded.body",[json!(todos).to_string()])?;
             json!({"todos":todos})
         }
         "TodoRead" => {
             let body: Option<String> = tx
-                .query_row("SELECT body FROM todo WHERE singleton=1", [], |row| {
+                .query_row("SELECT body FROM deepseek_code_todo WHERE singleton=1", [], |row| {
                     row.get(0)
                 })
                 .optional()?;
@@ -1228,7 +1236,7 @@ mod tests {
         // ensures a broken incoming transition cannot hide a broken outgoing one.
         let seed = |task: &Value| {
             db.execute(
-                "INSERT OR REPLACE INTO tasks(id,body) VALUES(?1,?2)",
+                "INSERT OR REPLACE INTO deepseek_code_tasks(id,body) VALUES(?1,?2)",
                 params![id, task.to_string()],
             )
             .unwrap();
@@ -1247,7 +1255,7 @@ mod tests {
             let mut before = monitor.clone();
             before["status"] = json!(current);
             if current == "absent" {
-                db.execute("DELETE FROM tasks WHERE id=?1", [id]).unwrap();
+                db.execute("DELETE FROM deepseek_code_tasks WHERE id=?1", [id]).unwrap();
             } else {
                 seed(&before);
             }
@@ -1846,7 +1854,7 @@ mod tests {
         assert_eq!(journal, "wal");
         writer
             .execute_batch(
-                "BEGIN EXCLUSIVE; UPDATE messages SET content='uncommitted' WHERE role='assistant'",
+                "BEGIN EXCLUSIVE; UPDATE deepseek_code_messages SET content='uncommitted' WHERE role='assistant'",
             )
             .unwrap();
         let result = execute_for_session_async(
@@ -2191,7 +2199,7 @@ mod tests {
                 conn,id,session,"assistant",text,None,"2026-01-01T00:00:00Z",false,order
             )?;
             conn.execute(
-                "INSERT INTO execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,'2026-01-01T00:00:00Z','running')",
+                "INSERT INTO deepseek_code_execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,'2026-01-01T00:00:00Z','running')",
                 rusqlite::params![turn, session],
             )?;
             crate::db::turn_repo::link_message(conn, &turn, id)

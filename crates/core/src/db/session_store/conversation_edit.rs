@@ -81,13 +81,13 @@ impl SessionDb {
             |tx| {
                 self.stores.global().write("edit conversation", self.id(), true, |g| {
                     let decided: Option<String> = g.query_row(
-                        "SELECT operation FROM conversation_edit_decisions WHERE incarnation=?1",
+                        "SELECT operation FROM deepseek_code_conversation_edit_decisions WHERE incarnation=?1",
                         [self.incarnation()], |r| r.get(0)
                     ).optional()?;
                     if decided.as_deref() != Some(&operation) {
                         let locks = publish(g)?;
                         g.execute(
-                            "INSERT INTO conversation_edit_decisions(incarnation,operation) VALUES(?1,?2)
+                            "INSERT INTO deepseek_code_conversation_edit_decisions(incarnation,operation) VALUES(?1,?2)
                              ON CONFLICT(incarnation) DO UPDATE SET operation=excluded.operation",
                             [self.incarnation(), &operation],
                         )?;
@@ -119,7 +119,7 @@ impl Stores {
         );
         let committed: bool = self.global().read(|g| {
             Ok(g.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversation_edit_decisions e JOIN conversations c USING(incarnation)
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversation_edit_decisions e JOIN deepseek_code_conversations c USING(incarnation)
                  WHERE c.id=?1 AND e.incarnation=?2 AND e.operation=?3)",
                 [edit.id.as_ref(), edit.incarnation, edit.operation],
                 |r| r.get(0),

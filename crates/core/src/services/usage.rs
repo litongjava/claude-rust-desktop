@@ -117,7 +117,7 @@ pub(crate) fn cost_snapshot(conn: &rusqlite::Connection, session: &str, config: 
     use crate::db::request_repo::tokens;
     let mut statement = conn.prepare(
         "SELECT provider_id,COALESCE(response_model,model),usage_json,started_at_ms,normalized_usage
-        FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL"
+        FROM deepseek_code_model_requests WHERE conversation_id=?1 AND origin_session IS NULL"
     )?;
     let rows = statement.query_map([session], |row| {
         Ok((

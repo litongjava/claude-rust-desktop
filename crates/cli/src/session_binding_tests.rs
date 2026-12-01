@@ -35,7 +35,7 @@ async fn restart_handoff_and_plain_observation_never_publish() {
         .db
         .directory_sql(|db| {
             db.execute_batch(
-                "CREATE TRIGGER reject_write BEFORE UPDATE OF provider,model ON conversations
+                "CREATE TRIGGER reject_write BEFORE UPDATE OF provider,model ON deepseek_code_conversations
          BEGIN SELECT RAISE(ABORT,'observer attempted binding write'); END;",
             )
         })
@@ -130,7 +130,7 @@ async fn rejected_clear_rolls_back_the_conversation_and_binding() {
         .db
         .directory_sql(|db| {
             db.execute_batch(
-                "CREATE TRIGGER reject_clear BEFORE INSERT ON cli_binding_revisions
+                "CREATE TRIGGER reject_clear BEFORE INSERT ON deepseek_code_cli_binding_revisions
          BEGIN SELECT RAISE(ABORT,'clear binding rejected'); END;",
             )
         })
@@ -241,7 +241,7 @@ async fn rejected_picker_preserves_winner_settings_and_saves_effort_atomically()
         .db
         .shard_sql(&winner.id, |c| {
             c.execute(
-                "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+                "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
                 (&key, settings),
             )
         })
@@ -253,7 +253,7 @@ async fn rejected_picker_preserves_winner_settings_and_saves_effort_atomically()
             .db
             .shard_sql(&winner.id, |c| {
                 c.query_row(
-                    "SELECT value FROM peripheral_settings WHERE key=?1",
+                    "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [&key],
                     |r| r.get::<_, String>(0),
                 )
@@ -271,7 +271,7 @@ async fn rejected_picker_preserves_winner_settings_and_saves_effort_atomically()
         .store
         .db
         .directory_sql(|c| {
-            c.execute_batch("CREATE TRIGGER reject_effort BEFORE INSERT ON cli_binding_efforts BEGIN SELECT RAISE(ABORT,'effort write rejected'); END;")
+            c.execute_batch("CREATE TRIGGER reject_effort BEFORE INSERT ON deepseek_code_cli_binding_efforts BEGIN SELECT RAISE(ABORT,'effort write rejected'); END;")
         })
         .unwrap()
         .unwrap();

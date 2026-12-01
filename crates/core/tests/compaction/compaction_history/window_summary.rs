@@ -227,7 +227,7 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
         assert_eq!(f.requests.lock().unwrap().len(), 1 + usize::from(fits));
         let count = f.store.db.shard_sql(&f.id, |c| {
             c.query_row(
-                "SELECT count(*) FROM messages WHERE is_compact_boundary",
+                "SELECT count(*) FROM deepseek_code_messages WHERE is_compact_boundary",
                 [],
                 |r| r.get::<_, i64>(0),
             )
@@ -242,7 +242,7 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
     }
     let stored: String = f.store.db.shard_sql(&f.id, |c| {
         c.query_row(
-            "SELECT output FROM tool_calls WHERE id='large-todo'",
+            "SELECT output FROM deepseek_code_tool_calls WHERE id='large-todo'",
             [],
             |r| r.get(0),
         )

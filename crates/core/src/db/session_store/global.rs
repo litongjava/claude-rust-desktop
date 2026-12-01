@@ -118,7 +118,7 @@ impl GlobalDb {
             }
         }
         let store: String = conn.query_row(
-            "SELECT store_uuid FROM store_identity WHERE singleton=1",
+            "SELECT store_uuid FROM deepseek_code_store_identity WHERE singleton=1",
             [],
             |r| r.get(0),
         )?;
@@ -168,7 +168,7 @@ impl GlobalDb {
     pub(super) fn incarnation(&self, id: &str, key: &str) -> Result<Option<String>> {
         self.read(|c| {
             Ok(c.query_row(
-                "SELECT incarnation FROM conversations WHERE id=?1 AND storage_key=?2",
+                "SELECT incarnation FROM deepseek_code_conversations WHERE id=?1 AND storage_key=?2",
                 [id, key],
                 |r| r.get(0),
             )

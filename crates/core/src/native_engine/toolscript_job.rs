@@ -2099,7 +2099,7 @@ mod j2_tests {
         let key = if name == "cli.permissions" {name} else {key};
         db.fixture_shard(id, |conn| {
             conn.execute(
-                "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) \
+                "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) \
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 [key, value],
             )

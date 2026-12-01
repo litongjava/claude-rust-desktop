@@ -31,7 +31,7 @@ impl SessionRepository<'_> {
         if_absent: bool,
     ) -> Result<()> {
         self.write("record human authority", |c,id| {
-            if if_absent && c.prepare_cached("SELECT 1 FROM session_permission_authority WHERE conversation_id=?1 AND source='user' LIMIT 1")?.exists([id])? {
+            if if_absent && c.prepare_cached("SELECT 1 FROM deepseek_code_session_permission_authority WHERE conversation_id=?1 AND source='user' LIMIT 1")?.exists([id])? {
                 return Ok(());
             }
             permission_authority::record_conn(c,id,Source::User,content)

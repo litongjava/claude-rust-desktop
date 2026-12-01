@@ -87,7 +87,7 @@ async fn exercise(cancel: bool) {
         .db
         .shard_sql(&parent, |conn| {
             conn.execute(
-                "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+                "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
                 ["cli.permissions".to_owned(), denied.into()],
             )
         })
@@ -201,7 +201,7 @@ async fn exercise(cancel: bool) {
                 .db
                 .shard_sql(session, |conn| {
                     conn.query_row(
-                        "SELECT value FROM peripheral_settings WHERE key=?1",
+                        "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                         ["cli.permissions".to_owned()],
                         |row| row.get(0),
                     )

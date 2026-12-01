@@ -102,7 +102,7 @@ impl PreparedWorkspace {
         source: &str,
     ) -> Result<()> {
         if let Some((repo, branch)) = &self.worktree {
-            conn.execute("INSERT INTO conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            conn.execute("INSERT INTO deepseek_code_conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![conversation_id, project_id, source, repo.to_string_lossy(), self.path.to_string_lossy(), branch])?;
         }
         Ok(())
@@ -335,14 +335,14 @@ pub(crate) struct SavedWorktree {
 impl SavedWorktree {
     pub(crate) fn read(conn: &Connection, id: &str, project_id: &str) -> Result<Option<Self>> {
         let saved = conn.query_row(
-            "SELECT source_path, repo_path, path FROM conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
+            "SELECT source_path, repo_path, path FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
             params![id, project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
         ).optional()?;
         let Some((source, repo, path)) = saved else {
             return Ok(None);
         };
         let hook = conn.query_row(
-            "SELECT metadata FROM conversation_worktree_backends WHERE conversation_id=?1 AND backend='hook'",
+            "SELECT metadata FROM deepseek_code_conversation_worktree_backends WHERE conversation_id=?1 AND backend='hook'",
             [id], |r| r.get(0),
         ).optional()?;
         Ok(Some(Self {

@@ -211,7 +211,7 @@ fn session_id(output: &std::process::Output, data: &Path) -> String {
     store
         .db
         .directory_sql(|conn| {
-            conn.query_row("SELECT id FROM conversations LIMIT 1", [], |row| row.get::<_, String>(0))
+            conn.query_row("SELECT id FROM deepseek_code_conversations LIMIT 1", [], |row| row.get::<_, String>(0))
                 .ok()
         })
         .unwrap()
@@ -602,7 +602,7 @@ fn create_resumed_session(env: &Env, rules: Value) -> String {
             .db
             .shard_sql(&id, |conn| {
                 conn.execute(
-                    "INSERT OR REPLACE INTO peripheral_settings(key,value) VALUES(?1,?2)",
+                    "INSERT OR REPLACE INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
                     [key, value],
                 )
             })

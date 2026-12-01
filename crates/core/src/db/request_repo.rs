@@ -5,14 +5,14 @@ use serde_json::Value;
 /// Numeric metrics have dedicated nullable SQL columns for later aggregation.
 pub fn save_request(conn: &Connection, message_id: &str, request: &Value) -> Result<()> {
     apply_request(conn, message_id, request,
-        "INSERT INTO model_requests (
+        "INSERT INTO deepseek_code_model_requests (
             id, message_id, conversation_id, request_number, provider_id, model, response_model, api_format, status,
             started_at_ms, first_token_at_ms, ended_at_ms, total_duration_ms, ttft_ms, generation_ms,
             throughput_tokens_per_second, input_tokens, output_tokens, reasoning_tokens, content_tokens,
             total_tokens, cache_read_tokens, cache_write_tokens, max_output_tokens, effort, finish_reason,
             response_id, timing_source, error, response_blocks_json, usage_json, normalized_usage, origin_session
         ) VALUES (
-            :id, :message, (SELECT conversation_id FROM messages WHERE id = :message), :number, :provider, :model, :response_model, :format, :status,
+            :id, :message, (SELECT conversation_id FROM deepseek_code_messages WHERE id = :message), :number, :provider, :model, :response_model, :format, :status,
             :start, :first, :end, :duration, :ttft, :generation, :throughput, :input, :output, :reasoning, :content,
             :total, :cache_read, :cache_write, :max_output, :effort, :finish, :response_id, :timing_source, :error, :blocks, :usage, :normalized, :origin
         ) ON CONFLICT(id) DO UPDATE SET
@@ -38,8 +38,8 @@ pub(super) fn remove_anonymous_snapshot(
     request: &Value,
 ) -> Result<()> {
     apply_request(conn, message_id, request,
-        "DELETE FROM model_requests WHERE rowid=(
-            SELECT rowid FROM model_requests WHERE normalized_usage=:normalized AND origin_session IS :origin AND id IS NULL AND message_id=:message AND
+        "DELETE FROM deepseek_code_model_requests WHERE rowid=(
+            SELECT rowid FROM deepseek_code_model_requests WHERE normalized_usage=:normalized AND origin_session IS :origin AND id IS NULL AND message_id=:message AND
             (id, request_number, provider_id, model, response_model, api_format, status,
              started_at_ms, first_token_at_ms, ended_at_ms, total_duration_ms, ttft_ms, generation_ms,
              throughput_tokens_per_second, input_tokens, output_tokens, reasoning_tokens, content_tokens,

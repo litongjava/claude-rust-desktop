@@ -34,7 +34,7 @@ fn continue_is_scoped_to_directory_and_skips_unavailable_sessions() {
                 .unwrap();
             // Seed historical ordering directly: activity updates are monotonic.
             conn.execute(
-                "UPDATE conversations SET updated_at='2000-01-01T00:00:00Z' WHERE id=?1",
+                "UPDATE deepseek_code_conversations SET updated_at='2000-01-01T00:00:00Z' WHERE id=?1",
                 [&older],
             )
             .unwrap();
@@ -54,7 +54,7 @@ fn continue_is_scoped_to_directory_and_skips_unavailable_sessions() {
         std::fs::canonicalize(&a).unwrap()
     );
     store.db.directory_sql(|conn| {
-        conn.execute("UPDATE project_folders SET trusted = 0 WHERE project_id = (SELECT project_id FROM conversations WHERE id = ?1)", [&first]).unwrap();
+        conn.execute("UPDATE deepseek_code_project_folders SET trusted = 0 WHERE project_id = (SELECT project_id FROM deepseek_code_conversations WHERE id = ?1)", [&first]).unwrap();
     }).unwrap();
     assert!(store.latest(&a).unwrap().is_none());
     assert!(store.fork(&first).is_err());

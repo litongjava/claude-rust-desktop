@@ -285,8 +285,8 @@ impl Stores {
     fn has_directory_state(&self, key: &str) -> Result<bool> {
         self.global().read(|c| {
             Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversations WHERE storage_key=?1
-            UNION ALL SELECT 1 FROM lifecycle WHERE storage_key=?1)",
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE storage_key=?1
+            UNION ALL SELECT 1 FROM deepseek_code_lifecycle WHERE storage_key=?1)",
                 [key],
                 |r| r.get(0),
             )?)
@@ -415,7 +415,7 @@ impl Stores {
         let inspect = || {
             handle.connection_under_lock(OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
                 Ok(c.query_row(
-                    "SELECT content_revision FROM manifest WHERE singleton=1",
+                    "SELECT content_revision FROM deepseek_code_manifest WHERE singleton=1",
                     [],
                     |row| row.get::<_, i64>(0),
                 )?)
@@ -684,7 +684,7 @@ impl SessionDb {
                 let mut summary=None;
                 if changed {
                     history::advance(&tx)?;
-                    if writer.2.get() || !tx.query_row("SELECT EXISTS(SELECT 1 FROM execution_turns WHERE status='running')",[],|r|r.get::<_,bool>(0))? {
+                    if writer.2.get() || !tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_execution_turns WHERE status='running')",[],|r|r.get::<_,bool>(0))? {
                         match history::projection(&tx) {
                             Ok(projection) => summary = Some(projection),
                             Err(error) => tracing::warn!(%error, session=%self.id, "Directory summary could not be computed"),
@@ -715,7 +715,7 @@ impl SessionDb {
             .global()
             .write("archive session", &self.id, false, |tx| {
                 tx.execute(
-                    "UPDATE conversations SET archived=?1,metadata_revision=metadata_revision+1
+                    "UPDATE deepseek_code_conversations SET archived=?1,metadata_revision=metadata_revision+1
                 WHERE id=?2 AND incarnation=?3 AND archived<>?1",
                     rusqlite::params![archived, self.id, self.incarnation],
                 )?;
@@ -726,7 +726,7 @@ impl SessionDb {
 
 fn verify_manifest(c: &Connection, store: &str, id: &str, incarnation: &str) -> Result<()> {
     let matches: bool = c.query_row(
-        "SELECT store_uuid=?1 AND id=?2 AND incarnation=?3 FROM manifest WHERE singleton=1",
+        "SELECT store_uuid=?1 AND id=?2 AND incarnation=?3 FROM deepseek_code_manifest WHERE singleton=1",
         [store, id, incarnation],
         |r| r.get(0),
     )?;
@@ -744,7 +744,7 @@ impl SessionRead<'_> {
             .query_row(
                 "SELECT m.id,m.conversation_id,m.role,m.content,m.thinking,m.created_at,
                         m.is_compact_boundary,m.sort_order,t.message_id,t.content_json
-                 FROM messages m LEFT JOIN message_user_content t ON t.message_id=m.id
+                 FROM deepseek_code_messages m LEFT JOIN deepseek_code_message_user_content t ON t.message_id=m.id
                  ORDER BY m.sort_order,m.rowid LIMIT 1",
                 [],
                 |row| {
@@ -864,6 +864,143 @@ mod tests {
                 file.metadata()?.ino(),
                 std::fs::metadata(path.join(name))?.ino()
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_legacy_v17_global_and_v16_session_with_trajectory_split() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let global_path = tmp.path().join("global.db");
+        let session_path = tmp.path().join("session.db");
+        let store_uuid = uuid::Uuid::new_v4().to_string();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let incarnation = uuid::Uuid::new_v4().to_string();
+        let seal = uuid::Uuid::new_v4().to_string();
+
+        // Build a legacy v17 global.db with unprefixed tables.
+        {
+            let conn = rusqlite::Connection::open(&global_path)?;
+            conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+            conn.pragma_update(None, "application_id", layout::GLOBAL)?;
+            conn.pragma_update(None, "user_version", 17)?;
+            for sql in [
+                include_str!("global.sql"),
+                include_str!("delivery.sql"),
+                include_str!("inbox_v3.sql"),
+                include_str!("summaries.sql"),
+                include_str!("shared_domains.sql"),
+                include_str!("global_v5.sql"),
+                include_str!("global_v6.sql"),
+                include_str!("global_v7.sql"),
+                include_str!("global_v8.sql"),
+                include_str!("global_v9.sql"),
+                include_str!("global_v10.sql"),
+                include_str!("global_v11.sql"),
+                include_str!("global_v12.sql"),
+                include_str!("global_v13.sql"),
+                include_str!("global_v14.sql"),
+                include_str!("global_v16.sql"),
+                include_str!("global_v17.sql"),
+            ] {
+                conn.execute_batch(sql)?;
+            }
+            conn.execute("INSERT INTO store_identity VALUES(1, ?1)", [&store_uuid])?;
+            conn.execute(
+                "INSERT INTO projects(id, name, created_at, updated_at) VALUES('p1', 'demo', 'now', 'now')",
+                [],
+            )?;
+        }
+
+        // Upgrade v17 -> v18 and verify structure & preserved data.
+        layout::upgrade(&global_path, layout::GLOBAL)?;
+        {
+            let conn = rusqlite::Connection::open(&global_path)?;
+            layout::verify(&conn, layout::GLOBAL)?;
+            let name: String = conn.query_row(
+                "SELECT name FROM deepseek_code_projects WHERE id='p1'",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(name, "demo");
+        }
+
+        // Build a legacy v16 session.db with unprefixed tables + monolithic message_trajectory.
+        let payload = serde_json::json!([
+            {
+                "id": "req-1",
+                "number": 1,
+                "source": "native_engine",
+                "providerId": "deepseek",
+                "systemPrompt": "legacy system prompt",
+                "tools": [{"name": "Read", "description": "read file"}],
+                "providerReasoning": {"api": "openai-responses", "provider": "openai", "model": "o3", "items": [{"type": "reasoning"}]},
+                "responseBlocks": [{"type": "text", "text": "migrated answer"}],
+                "usage": {"input_tokens": 12}
+            }
+        ]);
+        {
+            let conn = rusqlite::Connection::open(&session_path)?;
+            conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+            conn.pragma_update(None, "application_id", layout::SESSION)?;
+            conn.pragma_update(None, "user_version", 16)?;
+            for sql in [
+                include_str!("session.sql"),
+                include_str!("history.sql"),
+                include_str!("state.sql"),
+                include_str!("projection.sql"),
+                "ALTER TABLE file_read_stamps ADD COLUMN digest BLOB;",
+                include_str!("compaction_target.sql"),
+                include_str!("session_v5.sql"),
+                include_str!("session_v6.sql"),
+                include_str!("session_v7.sql"),
+                include_str!("session_v9.sql"),
+                include_str!("session_v10.sql"),
+                include_str!("session_v11.sql"),
+                include_str!("session_v12.sql"),
+            ] {
+                conn.execute_batch(sql)?;
+            }
+            crate::db::context_search_index::migrate(&conn)?;
+            conn.execute(
+                "INSERT INTO manifest VALUES(1, ?1, ?2, ?3, ?4, 'now', 'now', 1, 1, 'completed')",
+                rusqlite::params![&store_uuid, &session_id, &incarnation, &seal],
+            )?;
+            conn.execute(
+                "INSERT INTO messages(id, conversation_id, role, content, created_at, sort_order)
+                 VALUES('m1', ?1, 'assistant', 'hello', 'now', 0)",
+                [&session_id],
+            )?;
+            conn.execute(
+                "INSERT INTO model_requests(id, message_id, conversation_id, request_number, provider_id, response_blocks_json)
+                 VALUES('req-1', 'm1', ?1, 1, 'deepseek', ?2)",
+                rusqlite::params![&session_id, serde_json::to_string(&payload[0]["responseBlocks"])?],
+            )?;
+            conn.execute(
+                "INSERT INTO message_trajectory(message_id, requests_json) VALUES('m1', ?1)",
+                [serde_json::to_string(&payload)?],
+            )?;
+        }
+
+        // Upgrade v16 -> v17 and verify structure, trajectory split, and exact round-trip!
+        layout::upgrade(&session_path, layout::SESSION)?;
+        {
+            let conn = rusqlite::Connection::open(&session_path)?;
+            layout::verify(&conn, layout::SESSION)?;
+            let legacy_exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='message_trajectory')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(!legacy_exists, "legacy message_trajectory should be dropped");
+            let loaded = crate::db::message_repo::get_request_snapshots(&conn, "m1")?;
+            assert_eq!(loaded, payload);
+            let inline_rb: Option<String> = conn.query_row(
+                "SELECT response_blocks_json FROM deepseek_code_message_trajectory_requests WHERE message_id='m1' AND seq=0",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(inline_rb.is_none(), "migrated responseBlocks should be deduplicated against deepseek_code_model_requests");
         }
         Ok(())
     }

@@ -5455,7 +5455,7 @@ mod completion_tests {
                 // Old records may repeat the provider raw id across messages.
                 message_repo::insert_tool_call(conn, &format!("{message}:same-raw"), message, "Read", Some("{}"), Some("ok"), false, 0)?;
             }
-            conn.execute("UPDATE manifest SET message_count=(SELECT count(*) FROM messages),content_revision=content_revision+1",[])?;
+            conn.execute("UPDATE deepseek_code_manifest SET message_count=(SELECT count(*) FROM deepseek_code_messages),content_revision=content_revision+1",[])?;
                 Ok(())
         }).unwrap().unwrap();
         let mut display = TurnDisplay::new(

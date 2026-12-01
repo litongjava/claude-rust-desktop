@@ -40,7 +40,7 @@ async fn host_generates_real_response_prevents_duplicates_and_cancels_inflight_o
     let force_due = || {
         rusqlite::Connection::open(project.join(".claude/schedules.sqlite3"))
             .unwrap()
-            .execute("UPDATE schedules SET next_run=0", [])
+            .execute("UPDATE deepseek_code_schedules SET next_run=0", [])
             .unwrap();
     };
     force_due();

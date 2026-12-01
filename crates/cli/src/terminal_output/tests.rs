@@ -210,7 +210,7 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
         crate::fixture_sql::shard_connection(&data,&session_id)
             .unwrap()
             .execute_batch(
-                "CREATE TRIGGER reject_turn_finish BEFORE UPDATE OF status ON execution_turns
+                "CREATE TRIGGER reject_turn_finish BEFORE UPDATE OF status ON deepseek_code_execution_turns
              BEGIN SELECT RAISE(ABORT, 'turn timer write failed'); END;",
             )
             .unwrap();

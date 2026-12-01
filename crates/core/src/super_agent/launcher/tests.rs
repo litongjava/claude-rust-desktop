@@ -240,7 +240,7 @@ impl Fixture {
             .db
             .fixture_directory(|conn| -> anyhow::Result<Vec<String>> {
                 let mut statement =
-                    conn.prepare("SELECT id FROM conversations WHERE id <> ?1 ORDER BY id")?;
+                    conn.prepare("SELECT id FROM deepseek_code_conversations WHERE id <> ?1 ORDER BY id")?;
                 let rows = statement.query_map([&self.router], |row| row.get::<_, String>(0))?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
             })

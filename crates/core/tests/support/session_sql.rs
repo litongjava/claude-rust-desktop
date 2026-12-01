@@ -94,7 +94,7 @@ impl FixtureSql for Stores {
         let incarnation = self.open_session(id)?.incarnation().to_owned();
         let key: String = self.directory_sql(|c| {
             c.query_row(
-                "SELECT storage_key FROM conversations WHERE id=?1 AND incarnation=?2",
+                "SELECT storage_key FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
                 [id, &incarnation],
                 |r| r.get(0),
             )
@@ -112,7 +112,7 @@ impl FixtureSql for Stores {
     fn shard_sql<T>(&self, id: &str, body: impl FnOnce(&Connection) -> T) -> Result<T> {
         let db = existing(&self.shard_path(id)?)?;
         ensure!(
-            db.query_row("SELECT id FROM manifest", [], |r| r.get::<_, String>(0))? == id,
+            db.query_row("SELECT id FROM deepseek_code_manifest", [], |r| r.get::<_, String>(0))? == id,
             "Wrong fixture shard"
         );
         Ok(body(&db))

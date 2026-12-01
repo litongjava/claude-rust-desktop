@@ -23,7 +23,7 @@ fn key(session: &str) -> String {
 fn read(conn: &Connection, session: &str) -> Result<Option<Request>> {
     let raw: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key(session)],
             |row| row.get(0),
         )
@@ -34,7 +34,7 @@ fn read(conn: &Connection, session: &str) -> Result<Option<Request>> {
 
 pub(crate) fn save(conn: &Connection, session: &str, keep: &str) -> Result<()> {
     conn.execute(
-        "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [key(session), serde_json::to_string(&Request { keep: keep.into() })?],
     )?;
     Ok(())
@@ -104,7 +104,7 @@ pub fn take(db: &DbManager, session: &str) -> Result<Option<String>> {
         let tx = crate::db::write_transaction(conn)?;
         let request = read(&tx, session)?;
         tx.execute(
-            "DELETE FROM peripheral_settings WHERE key=?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key(session)],
         )?;
         tx.commit()?;
@@ -116,7 +116,7 @@ pub fn take(db: &DbManager, session: &str) -> Result<Option<String>> {
 pub fn clear(db: &DbManager, session: &str) -> Result<()> {
     db.with_conn(|conn| {
         conn.execute(
-            "DELETE FROM peripheral_settings WHERE key=?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key(session)],
         )
         .map(|_| ())

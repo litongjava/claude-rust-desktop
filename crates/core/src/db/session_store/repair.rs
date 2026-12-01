@@ -32,7 +32,7 @@ impl Stores {
     fn migrate_directory_summaries(&self) {
         let old_rows = self.global().read(|c| {
             let mut stmt = c.prepare(
-                "SELECT id,storage_key,incarnation FROM conversations WHERE content_revision=-1",
+                "SELECT id,storage_key,incarnation FROM deepseek_code_conversations WHERE content_revision=-1",
             )?;
             let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -68,7 +68,7 @@ impl Stores {
             .global()
             .checkout(OpenFlags::SQLITE_OPEN_READ_ONLY, true, |c| {
                 let mut stmt = c.prepare(
-                    "SELECT id,storage_key,incarnation,content_revision FROM conversations
+                    "SELECT id,storage_key,incarnation,content_revision FROM deepseek_code_conversations
                 WHERE storage_key>?1 ORDER BY storage_key LIMIT ?2",
                 )?;
                 let rows = stmt.query_map(rusqlite::params![*cursor, PAGE], |r| {
@@ -209,7 +209,7 @@ impl SessionDb {
         let (_, external_edit) = layout::session_header(&tx)?;
         ensure!(external_edit.is_none(), "Unvalidated external history edit");
         let revision: i64 = tx.query_row(
-            "SELECT content_revision FROM manifest WHERE singleton=1",
+            "SELECT content_revision FROM deepseek_code_manifest WHERE singleton=1",
             [],
             |r| r.get(0),
         )?;
@@ -224,7 +224,7 @@ impl SessionDb {
         let result = (|| {
             let published = self.stores.global().read(|c| {
                 Ok(c.query_row(
-                    "SELECT content_revision FROM conversations WHERE id=?1 AND incarnation=?2",
+                    "SELECT content_revision FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
                     [&self.id, &self.incarnation],
                     |r| r.get::<_, i64>(0),
                 )?)

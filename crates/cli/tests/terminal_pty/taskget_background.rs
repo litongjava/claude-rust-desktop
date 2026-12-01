@@ -436,7 +436,7 @@ async fn run_shell(fixture: Fixture, opt_out: OptOut) {
             .db
             .shard_sql(&id, |conn| {
                 conn.query_row(
-                    "SELECT output FROM tool_calls WHERE name=?1",
+                    "SELECT output FROM deepseek_code_tool_calls WHERE name=?1",
                     [if foreground { "Bash" } else { "TaskGet" }],
                     |row| row.get::<_, String>(0),
                 )
@@ -513,7 +513,7 @@ async fn run_shell(fixture: Fixture, opt_out: OptOut) {
             .db
             .shard_sql(&id, |conn| {
                 conn.query_row(
-                    "SELECT output FROM tool_calls WHERE name='Bash'",
+                    "SELECT output FROM deepseek_code_tool_calls WHERE name='Bash'",
                     [],
                     |row| row.get::<_, String>(0),
                 )

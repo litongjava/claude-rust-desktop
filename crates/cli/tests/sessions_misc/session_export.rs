@@ -733,7 +733,7 @@ fn check_bad_blob(missing: bool) -> Result<()> {
                 .join("session.db"),
         )?;
         assert_eq!(
-            db.execute("UPDATE request_blobs SET body=?1", ["wrong body"])?,
+            db.execute("UPDATE deepseek_code_request_blobs SET body=?1", ["wrong body"])?,
             1
         );
     }
@@ -839,7 +839,7 @@ fn leave_pending_delete_for_host_recovery() -> Result<()> {
     assert!(fault.open_session(id)?.delete().is_err());
     let db = rusqlite::Connection::open(root.path().join("global.db"))?;
     let intent = || {
-        db.query_row("SELECT operation FROM lifecycle WHERE id=?1", [id], |r| {
+        db.query_row("SELECT operation FROM deepseek_code_lifecycle WHERE id=?1", [id], |r| {
             r.get::<_, String>(0)
         })
     };

@@ -125,9 +125,9 @@ impl Project {
 
     fn matching(c: &Connection, path: &str) -> Result<Option<String>> {
         Ok(c.query_row(
-            "SELECT p.id FROM projects p JOIN project_folders f ON f.project_id=p.id
+            "SELECT p.id FROM deepseek_code_projects p JOIN deepseek_code_project_folders f ON f.project_id=p.id
             WHERE p.is_archived=0 AND p.workspace_path=?1 AND f.path=?1 AND f.trusted=1
-            AND (SELECT count(*) FROM project_folders WHERE project_id=p.id)=1
+            AND (SELECT count(*) FROM deepseek_code_project_folders WHERE project_id=p.id)=1
             ORDER BY p.updated_at DESC,p.id LIMIT 1",
             [path],
             |r| r.get(0),
@@ -161,7 +161,7 @@ impl Project {
                 if let Some(id) = Self::matching(tx, path)? {
                     return Ok((id, Some(path.clone())));
                 }
-                let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE workspace_path=?1 AND is_archived=0)",
+                let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_projects WHERE workspace_path=?1 AND is_archived=0)",
                     [path], |r| r.get(0))?;
                 ensure!(!conflict, "Workspace project selection changed");
                 let id = Uuid::new_v4().to_string();
@@ -180,7 +180,7 @@ impl Project {
                     now,
                     now,
                 )?;
-                tx.execute("INSERT INTO project_folders VALUES(?1,?2,1,0)", [&id, path])?;
+                tx.execute("INSERT INTO deepseek_code_project_folders VALUES(?1,?2,1,0)", [&id, path])?;
                 Ok((id, Some(path.clone())))
             }
         }
@@ -222,7 +222,7 @@ impl Intent {
     }
     fn insert(&self, tx: &Connection, metadata: Option<&str>) -> Result<()> {
         tx.execute(
-            "INSERT INTO lifecycle(operation,store_uuid,id,storage_key,incarnation,kind,metadata)
+            "INSERT INTO deepseek_code_lifecycle(operation,store_uuid,id,storage_key,incarnation,kind,metadata)
             VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![
                 self.operation,
@@ -243,7 +243,7 @@ impl Intent {
         stores.sessions().join(&self.key)
     }
     fn finish(&self, tx: &Connection) -> Result<()> {
-        ensure!(tx.execute("DELETE FROM lifecycle WHERE operation=?1 AND store_uuid=?2 AND incarnation=?3 AND quarantine_reason IS NULL",
+        ensure!(tx.execute("DELETE FROM deepseek_code_lifecycle WHERE operation=?1 AND store_uuid=?2 AND incarnation=?3 AND quarantine_reason IS NULL",
             [&self.operation,&self.store,&self.incarnation])? == 1, "Lifecycle intent changed");
         Ok(())
     }
@@ -289,7 +289,7 @@ impl SessionDb {
         let Some(first) = first else { return Ok(false); };
         let digest = first.digest()?;
         let pending = self.read(|r| Ok(r.0.query_row(
-            "SELECT EXISTS(SELECT 1 FROM first_chat_receipts WHERE digest=?1)",
+            "SELECT EXISTS(SELECT 1 FROM deepseek_code_first_chat_receipts WHERE digest=?1)",
             [&digest], |row| row.get::<_, bool>(0),
         )?))?;
         if !pending {
@@ -298,9 +298,9 @@ impl SessionDb {
         let typed = first.typed.as_ref().map(serde_json::to_string).transpose()?;
         self.write_named("consume sealed first chat", |w| {
             Ok(w.0.execute(
-                "DELETE FROM first_chat_receipts WHERE digest=?1 AND message_id IN (
-                    SELECT m.id FROM messages m LEFT JOIN message_user_content t ON t.message_id=m.id
-                    WHERE m.id=first_chat_receipts.message_id AND m.role='user'
+                "DELETE FROM deepseek_code_first_chat_receipts WHERE digest=?1 AND message_id IN (
+                    SELECT m.id FROM deepseek_code_messages m LEFT JOIN deepseek_code_message_user_content t ON t.message_id=m.id
+                    WHERE m.id=deepseek_code_first_chat_receipts.message_id AND m.role='user'
                       AND m.content=?2 AND t.content_json IS ?3)",
                 params![digest, first.text, typed],
             )? == 1)
@@ -406,7 +406,7 @@ impl Stores {
         source: Option<copy::Source>,
     ) -> Result<(Intent, Metadata)> {
         let key = storage_key(id)?;
-        let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 OR storage_key=?2 UNION ALL SELECT 1 FROM lifecycle WHERE storage_key=?2 AND (quarantine_reason IS NULL OR kind='delete'))",[id,&key],|r|r.get(0))?;
+        let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1 OR storage_key=?2 UNION ALL SELECT 1 FROM deepseek_code_lifecycle WHERE storage_key=?2 AND (quarantine_reason IS NULL OR kind='delete'))",[id,&key],|r|r.get(0))?;
         ensure!(!exists, "Session already exists or is fenced");
         let incarnation = match seed {
             Seed::Chat(reserved) => (*reserved).to_owned(),
@@ -561,7 +561,7 @@ impl Stores {
             let sealed = layout::initialize(&stage.join("session.db"), SESSION, |tx| {
                 let n = i64::from(first.is_some());
                 tx.execute(
-                    "INSERT INTO manifest VALUES(1,?1,?2,?3,?4,?5,?5,?6,?6,NULL)",
+                    "INSERT INTO deepseek_code_manifest VALUES(1,?1,?2,?3,?4,?5,?5,?6,?6,NULL)",
                     params![op.store, id, op.incarnation, op.operation, created, n],
                 )?;
                 if let Some(agent) = &agent {
@@ -581,10 +581,10 @@ impl Stores {
                         )?;
                     }
                     let message = crate::db::transcript::MessageIds::new(&op.incarnation).issue();
-                    tx.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order)
+                    tx.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order)
                         VALUES(?1,?2,'user',?3,?4,0)",params![message,id,first.text,created])?;
                     tx.execute(
-                        "INSERT INTO message_metadata VALUES(?1,?2)",
+                        "INSERT INTO deepseek_code_message_metadata VALUES(?1,?2)",
                         params![
                             message,
                             serde_json::json!({"promptOrigin": first.origin}).to_string()
@@ -596,13 +596,13 @@ impl Stores {
                     }
                     if let Some(typed) = &first.typed {
                         tx.execute(
-                            "INSERT INTO message_user_content VALUES(?1,?2)",
+                            "INSERT INTO deepseek_code_message_user_content VALUES(?1,?2)",
                             params![message, serde_json::to_string(typed)?],
                         )?;
                     }
                     if matches!(seed, Seed::Chat(_)) {
                         tx.execute(
-                            "INSERT INTO first_chat_receipts(message_id,digest) VALUES(?1,?2)",
+                            "INSERT INTO deepseek_code_first_chat_receipts(message_id,digest) VALUES(?1,?2)",
                             params![message, first.digest()?],
                         )?;
                     }
@@ -636,7 +636,7 @@ impl Stores {
         self.global().read(|c| {
             Ok(c.query_row(
                 "SELECT operation,store_uuid,id,storage_key,incarnation,kind,metadata
-            FROM lifecycle WHERE storage_key=?1 AND quarantine_reason IS NULL",
+            FROM deepseek_code_lifecycle WHERE storage_key=?1 AND quarantine_reason IS NULL",
                 [key],
                 |r| {
                     Ok(Intent {
@@ -685,7 +685,7 @@ impl Stores {
         ensure!(op.kind == "create", "Unknown intent");
         let visible = self.global().read(|c| {
             Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversations WHERE storage_key=?1 OR id=?2)",
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE storage_key=?1 OR id=?2)",
                 [&op.key, &op.id],
                 |r| r.get::<_, bool>(0),
             )?)
@@ -753,7 +753,7 @@ impl Stores {
             reason: reason.into(),
         };
         self.global().write("journal quarantine", &op.id, true, |tx| {
-            tx.execute("UPDATE lifecycle SET metadata=json_set(COALESCE(metadata,'{}'),'$.quarantine',json(?1)) WHERE operation=?2",
+            tx.execute("UPDATE deepseek_code_lifecycle SET metadata=json_set(COALESCE(metadata,'{}'),'$.quarantine',json(?1)) WHERE operation=?2",
                 params![serde_json::to_string(&disposition)?,op.operation])?;
             Ok(())
         })?;
@@ -779,7 +779,7 @@ impl Stores {
         self.global()
             .write("record quarantine", &op.id, true, |tx| {
                 tx.execute(
-                    "UPDATE lifecycle SET quarantine_reason=?1 WHERE operation=?2",
+                    "UPDATE deepseek_code_lifecycle SET quarantine_reason=?1 WHERE operation=?2",
                     [reason, &op.operation],
                 )?;
                 Ok(())
@@ -792,7 +792,7 @@ impl Stores {
             verify_manifest(&c, &op.store, &op.id, &op.incarnation)?;
             if op.kind == "create" {
                 ensure!(
-                    c.query_row("SELECT sealed_operation FROM manifest", [], |r| r
+                    c.query_row("SELECT sealed_operation FROM deepseek_code_manifest", [], |r| r
                         .get::<_, String>(0))?
                         == op.operation,
                     "Seal mismatch"
@@ -815,7 +815,7 @@ impl Stores {
             layout::integrity(&c)?;
             let matches: bool = c.query_row(
                 "SELECT store_uuid=?1 AND id=?2 AND incarnation=?3 AND sealed_operation=?4
-                FROM manifest WHERE singleton=1",
+                FROM deepseek_code_manifest WHERE singleton=1",
                 [&op.store, &op.id, &op.incarnation, &op.operation],
                 |r| r.get(0),
             )?;
@@ -823,13 +823,13 @@ impl Stores {
                 return Err(layout::InvalidFormat("Sealed identity mismatch".into()).into());
             }
             if meta.copied {
-                let mut messages=c.prepare("SELECT id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order FROM messages")?;
+                let mut messages=c.prepare("SELECT id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order FROM deepseek_code_messages")?;
                 for row in messages.query_map([], crate::db::message_repo::row_to_message)? {
                     row?;
                 }
 
                 ensure!(
-                    c.query_row("SELECT message_count=(SELECT count(*) FROM messages) FROM manifest WHERE singleton=1", [], |r| r.get::<_, bool>(0))?,
+                    c.query_row("SELECT message_count=(SELECT count(*) FROM deepseek_code_messages) FROM deepseek_code_manifest WHERE singleton=1", [], |r| r.get::<_, bool>(0))?,
                     "Invalid copied message count"
                 );
                 let broken: bool = c.query_row(
@@ -838,7 +838,7 @@ impl Stores {
                     |r| r.get(0),
                 )?;
                 ensure!(!broken, "Invalid copied reference");
-                let mut q = c.prepare("SELECT content_json FROM message_user_content")?;
+                let mut q = c.prepare("SELECT content_json FROM deepseek_code_message_user_content")?;
                 for value in q.query_map([], |r| r.get::<_, String>(0))? {
                     serde_json::from_str::<serde_json::Value>(&value?)?;
                 }
@@ -846,15 +846,15 @@ impl Stores {
                 let history_ok: bool = c.query_row(
                     "SELECT
                 m.message_count IN (0,1) AND m.content_revision=m.message_count
-                AND m.message_count=(SELECT count(*) FROM messages)
-                AND NOT EXISTS(SELECT 1 FROM messages WHERE conversation_id IS NOT m.id
+                AND m.message_count=(SELECT count(*) FROM deepseek_code_messages)
+                AND NOT EXISTS(SELECT 1 FROM deepseek_code_messages WHERE conversation_id IS NOT m.id
                     OR role IS NOT 'user' OR sort_order IS NOT 0 OR typeof(content)<>'text'
                     OR created_at IS NOT m.created_at)
                 AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)
                 AND (?1 IS NULL OR m.message_count=?1)
-                AND (?2 IS NULL OR EXISTS(SELECT 1 FROM messages JOIN message_user_content
-                    ON message_id=messages.id WHERE sort_order=0)=?2)
-                FROM manifest m WHERE singleton=1",
+                AND (?2 IS NULL OR EXISTS(SELECT 1 FROM deepseek_code_messages JOIN deepseek_code_message_user_content
+                    ON message_id=deepseek_code_messages.id WHERE sort_order=0)=?2)
+                FROM deepseek_code_manifest m WHERE singleton=1",
                     params![
                         meta.initial_shape.map(|v| v.0),
                         meta.initial_shape.map(|v| v.1)
@@ -872,7 +872,7 @@ impl Stores {
                 file: layout::file_identity(&db)?,
                 schema: c.pragma_query_value(None, "schema_version", |r| r.get(0))?,
                 external_edit: c.query_row(
-                    "SELECT history_edit FROM projection_state WHERE singleton=1",
+                    "SELECT history_edit FROM deepseek_code_projection_state WHERE singleton=1",
                     [],
                     |r| r.get(0),
                 )?,
@@ -923,7 +923,7 @@ impl Stores {
                 (Some(id), path)
             }
         };
-        tx.execute("INSERT INTO conversations(id,storage_key,incarnation,title,model,provider,workspace_path,project_id,
+        tx.execute("INSERT INTO deepseek_code_conversations(id,storage_key,incarnation,title,model,provider,workspace_path,project_id,
             workspace_mode,research_mode,created_at,updated_at,message_count,content_revision,first_prompt,latest_prompt,transcript_bytes,last_turn_status,git_branch,request_count,input_tokens,output_tokens,total_tokens)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",params![op.id,op.key,op.incarnation,meta.title,meta.model,meta.provider,workspace,project,meta.mode,meta.research,meta.created,p.activity,p.count,p.revision,p.first_prompt,p.latest_prompt,p.transcript_bytes,p.status,p.git_branch,p.request_count,p.input_tokens,p.output_tokens,p.total_tokens])?;
         if let Some(prepared) = &meta.prepared {
@@ -933,25 +933,25 @@ impl Stores {
                 .context("Missing prepared project folder")?;
             prepared.save(tx, &op.id, project, source)?;
             tx.execute(
-                "UPDATE conversations SET workspace_path=?1 WHERE id=?2",
+                "UPDATE deepseek_code_conversations SET workspace_path=?1 WHERE id=?2",
                 params![prepared.path.to_string_lossy(), op.id],
             )?;
         }
         if let Some(chat) = &meta.feishu_chat {
-            tx.execute("INSERT INTO feishu_chat_mappings(chat_id,conversation_id,title,created_at,last_active_at) VALUES(?1,?2,?3,?4,?4)", params![chat,op.id,meta.title,meta.created])?;
+            tx.execute("INSERT INTO deepseek_code_feishu_chat_mappings(chat_id,conversation_id,title,created_at,last_active_at) VALUES(?1,?2,?3,?4,?4)", params![chat,op.id,meta.title,meta.created])?;
         }
         if let Some(sync) = &meta.sync {
             let synced_workspace=sync::workspace(tx,&op.id,project.as_deref(),sync.workspace_path.as_deref())?;
-            tx.execute("UPDATE conversations SET pinned=?1,archived=?2,workspace_path=coalesce(?3,workspace_path) WHERE id=?4",
+            tx.execute("UPDATE deepseek_code_conversations SET pinned=?1,archived=?2,workspace_path=coalesce(?3,workspace_path) WHERE id=?4",
                 params![sync.pinned,sync.archived,synced_workspace,op.id])?;
             tx.execute(
-                "INSERT INTO sync_publications VALUES(?1,?2,?3)",
+                "INSERT INTO deepseek_code_sync_publications VALUES(?1,?2,?3)",
                 [&op.id, &sync.digest, &op.incarnation],
             )?;
         }
         if let Some(saved) = &meta.source {
             let source = &saved.id;
-            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND incarnation=?2 AND metadata_revision=?3)",params![source,saved.incarnation,saved.revision],|r|r.get(0))?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2 AND metadata_revision=?3)",params![source,saved.incarnation,saved.revision],|r|r.get(0))?;
             ensure!(
                 valid && copy::binding(tx, source)? == saved.binding,
                 "Source binding changed"
@@ -961,27 +961,27 @@ impl Stores {
             }
             for (table, cols) in [
                 (
-                    "conversation_worktrees",
+                    "deepseek_code_conversation_worktrees",
                     "project_id,source_path,repo_path,path,branch",
                 ),
-                ("conversation_worktree_backends", "backend,metadata"),
+                ("deepseek_code_conversation_worktree_backends", "backend,metadata"),
             ] {
                 tx.execute(&format!("INSERT INTO {table}(conversation_id,{cols}) SELECT ?1,{cols} FROM {table} WHERE conversation_id=?2"),[&op.id,source])?;
             }
             tx.execute(
-                "UPDATE conversations SET workspace_path=w.path FROM conversation_worktrees w
-                WHERE id=?1 AND w.conversation_id=id AND w.project_id=conversations.project_id",
+                "UPDATE deepseek_code_conversations SET workspace_path=w.path FROM deepseek_code_conversation_worktrees w
+                WHERE id=?1 AND w.conversation_id=id AND w.project_id=deepseek_code_conversations.project_id",
                 [&op.id],
             )?;
             if saved.child && project.is_none() {
-                tx.execute("INSERT INTO conversation_private_workspace_bindings
+                tx.execute("INSERT INTO deepseek_code_conversation_private_workspace_bindings
                     SELECT ?1,coalesce(b.parent_id,c.id),coalesce(b.parent_incarnation,c.incarnation)
-                    FROM conversations c LEFT JOIN conversation_private_workspace_bindings b ON b.child_id=c.id WHERE c.id=?2",[&op.id,source])?;
+                    FROM deepseek_code_conversations c LEFT JOIN deepseek_code_conversation_private_workspace_bindings b ON b.child_id=c.id WHERE c.id=?2",[&op.id,source])?;
             }
             if saved.child {
                 tx.execute(
-                    "INSERT INTO session_execution_parents(child_id,parent_id,parent_incarnation)
-                            SELECT ?1,id,incarnation FROM conversations WHERE id=?2",
+                    "INSERT INTO deepseek_code_session_execution_parents(child_id,parent_id,parent_incarnation)
+                            SELECT ?1,id,incarnation FROM deepseek_code_conversations WHERE id=?2",
                     [&op.id, source],
                 )?;
                 let root = self.root.layout().workspaces();
@@ -1066,7 +1066,7 @@ impl Stores {
         if trash.try_exists()? {
             if !cleanup_authorized {
                 self.global().write("authorize trash cleanup", &op.id, true, |tx| {
-                    tx.execute("UPDATE lifecycle SET metadata=json_set(COALESCE(metadata,'{}'),'$.cleanup_authorized',json('true')) WHERE operation=?1",
+                    tx.execute("UPDATE deepseek_code_lifecycle SET metadata=json_set(COALESCE(metadata,'{}'),'$.cleanup_authorized',json('true')) WHERE operation=?1",
                         [&op.operation])?;
                     Ok(())
                 })?;
@@ -1084,7 +1084,7 @@ impl Stores {
     pub(super) fn reconcile(&self) -> Result<()> {
         self.reconcile_batches()?;
         let keys = self.global().read(|c| {
-            let mut q = c.prepare("SELECT storage_key FROM lifecycle WHERE quarantine_reason IS NULL AND storage_key NOT IN (SELECT storage_key FROM import_members) ORDER BY storage_key")?;
+            let mut q = c.prepare("SELECT storage_key FROM deepseek_code_lifecycle WHERE quarantine_reason IS NULL AND storage_key NOT IN (SELECT storage_key FROM deepseek_code_import_members) ORDER BY storage_key")?;
             let rows = q.query_map([],|r|r.get::<_,String>(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
@@ -1107,8 +1107,8 @@ impl Stores {
     fn owns_live_directory(&self, key: &str) -> Result<bool> {
         self.global().read(|c| {
             Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversations WHERE storage_key=?1
-             UNION ALL SELECT 1 FROM lifecycle WHERE storage_key=?1 AND quarantine_reason IS NULL)",
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE storage_key=?1
+             UNION ALL SELECT 1 FROM deepseek_code_lifecycle WHERE storage_key=?1 AND quarantine_reason IS NULL)",
                 [key],
                 |r| r.get(0),
             )?)
@@ -1133,7 +1133,7 @@ impl Stores {
             );
             let identity = |c: &Connection| -> Result<()> {
                 let (store,id,incarnation,seal): (String,String,String,String) = c.query_row(
-                    "SELECT store_uuid,id,incarnation,sealed_operation FROM manifest WHERE singleton=1",
+                    "SELECT store_uuid,id,incarnation,sealed_operation FROM deepseek_code_manifest WHERE singleton=1",
                     [], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
                 ensure!(
                     store == self.global().uuid
@@ -1261,7 +1261,7 @@ impl Stores {
             // An operation's UUID is never reused. Its intent must already be durable
             // before its stage exists, so no live builder can own an unjournaled stage.
             let known = self.global().read(|c| Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM lifecycle WHERE operation=?1 AND quarantine_reason IS NULL)",
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_lifecycle WHERE operation=?1 AND quarantine_reason IS NULL)",
                 [operation], |r| r.get::<_, bool>(0))?))?;
             if !known && entry.file_type()?.is_dir() {
                 self.move_proven_orphan(&entry.path(), operation, true)?;
@@ -1334,7 +1334,7 @@ impl SessionDb {
         s.global().write("retire session", &self.id, true, |tx| {
             ensure!(
                 tx.execute(
-                    "DELETE FROM conversations WHERE id=?1 AND incarnation=?2",
+                    "DELETE FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
                     [&self.id, &self.incarnation]
                 )? == 1,
                 "Stale session handle"

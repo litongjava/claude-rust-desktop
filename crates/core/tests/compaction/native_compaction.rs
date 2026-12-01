@@ -555,7 +555,7 @@ async fn running_responses_turn_uses_native_compaction_before_local_truncation()
         .db
         .shard_sql(&id, |c| {
             c.query_row(
-                "SELECT input_tokens, cache_read_tokens FROM model_requests WHERE id=?1",
+                "SELECT input_tokens, cache_read_tokens FROM deepseek_code_model_requests WHERE id=?1",
                 [meta["model_request_id"].as_str().unwrap()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -759,7 +759,7 @@ fn opaque_state_count(store: &SessionStore,id:&str) -> i64 {
         .db
         .shard_sql(&id, |conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM native_boundaries",
+                "SELECT COUNT(*) FROM deepseek_code_native_boundaries",
                 [],
                 |r| r.get::<_, i64>(0),
             )
@@ -1299,7 +1299,7 @@ async fn compaction_consolidates_only_archived_rows_and_search_recovers_the_orig
     }
     let boundary = compaction::commit(&store.db, prepared, &generated.text)?;
     let saved: String = store.db.shard_sql(id, |db| {
-        db.query_row("SELECT output FROM tool_calls WHERE id='old'", [], |row| {
+        db.query_row("SELECT output FROM deepseek_code_tool_calls WHERE id='old'", [], |row| {
             row.get(0)
         })
     })??;

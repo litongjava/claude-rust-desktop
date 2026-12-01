@@ -142,14 +142,14 @@ fn upgrade_discards_all_legacy_first_message_receipts() -> Result<()> {
                 .join(RETRY)
                 .join("session.db"),
         )?;
-        shard.execute_batch("INSERT INTO peripheral_settings SELECT 'first-chat-receipt.' || incarnation,digest FROM manifest,first_chat_receipts;
+        shard.execute_batch("INSERT INTO deepseek_code_peripheral_settings SELECT 'first-chat-receipt.' || incarnation,digest FROM deepseek_code_manifest,first_chat_receipts;
             DROP TRIGGER first_chat_text_edit; DROP TRIGGER first_chat_typed_insert;
             DROP TRIGGER first_chat_typed_edit; DROP TRIGGER first_chat_typed_delete;
-            DROP TABLE first_chat_receipts; PRAGMA user_version=11;")?;
+            DROP TABLE deepseek_code_first_chat_receipts; PRAGMA user_version=11;")?;
         if rewind {
             // V11 rewind kept the now-orphaned digest.
             shard.execute_batch(
-                "DELETE FROM messages; UPDATE manifest SET message_count=0,content_revision=2",
+                "DELETE FROM deepseek_code_messages; UPDATE deepseek_code_manifest SET message_count=0,content_revision=2",
             )?;
         }
         drop(shard);

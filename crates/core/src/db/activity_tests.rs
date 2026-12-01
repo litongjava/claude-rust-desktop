@@ -22,7 +22,7 @@ fn timestamp(conn: &Connection) -> String {
 }
 fn reset_clock_fixture(conn: &Connection) {
     conn.execute(
-        "UPDATE conversations SET updated_at=?1 WHERE id='session'",
+        "UPDATE deepseek_code_conversations SET updated_at=?1 WHERE id='session'",
         [OLD],
     )
     .unwrap();
@@ -64,7 +64,7 @@ fn actual_message_tool_and_multimodal_changes_refresh_activity() {
     });
     assert_activity(&conn, || {
         conn.execute(
-            "UPDATE messages SET thinking='reasoning' WHERE id='assistant'",
+            "UPDATE deepseek_code_messages SET thinking='reasoning' WHERE id='assistant'",
             [],
         )
         .unwrap();
@@ -97,21 +97,21 @@ fn actual_message_tool_and_multimodal_changes_refresh_activity() {
     });
     assert_activity(&conn, || {
         conn.execute(
-            "INSERT INTO message_user_content VALUES('assistant','[]')",
+            "INSERT INTO deepseek_code_message_user_content VALUES('assistant','[]')",
             [],
         )
         .unwrap();
     });
     assert_activity(&conn, || {
-        conn.execute("UPDATE message_user_content SET content_json='[1]'", [])
+        conn.execute("UPDATE deepseek_code_message_user_content SET content_json='[1]'", [])
             .unwrap();
     });
     assert_activity(&conn, || {
-        conn.execute("DELETE FROM message_user_content", [])
+        conn.execute("DELETE FROM deepseek_code_message_user_content", [])
             .unwrap();
     });
     assert_activity(&conn, || {
-        conn.execute("DELETE FROM tool_calls WHERE id='tool'", [])
+        conn.execute("DELETE FROM deepseek_code_tool_calls WHERE id='tool'", [])
             .unwrap();
     });
     assert_activity(&conn, || {
@@ -150,12 +150,12 @@ fn snapshots_reads_heartbeats_and_schema_reopen_do_not_refresh_activity() {
     messages::get_messages_by_conversation(&conn, "session").unwrap();
     conversations::list_conversations(&conn).unwrap();
     conn.execute(
-        "INSERT INTO peripheral_settings(key,value) VALUES('worker-heartbeat','1')",
+        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES('worker-heartbeat','1')",
         [],
     )
     .unwrap();
     conn.execute(
-        "UPDATE peripheral_settings SET value='2' WHERE key='worker-heartbeat'",
+        "UPDATE deepseek_code_peripheral_settings SET value='2' WHERE key='worker-heartbeat'",
         [],
     )
     .unwrap();
@@ -182,7 +182,7 @@ fn activity_rolls_back_with_failed_content_and_handles_interrupted_turns() {
             .content,
         ""
     );
-    conn.execute("INSERT INTO execution_turns(id,conversation_id,started_at,status) VALUES('turn','session',?1,'running')", [OLD]).unwrap();
+    conn.execute("INSERT INTO deepseek_code_execution_turns(id,conversation_id,started_at,status) VALUES('turn','session',?1,'running')", [OLD]).unwrap();
     assert_activity(&conn, || {
         crate::db::turn_repo::settle_interrupted(&conn, "session").unwrap();
     });

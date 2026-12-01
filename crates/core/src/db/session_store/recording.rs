@@ -37,7 +37,7 @@ impl Stores {
     fn recording_incarnation(&self, session: &str) -> Result<Option<String>> {
         self.global().read_directory_row(session, |c| {
             Ok(c.query_row(
-                "SELECT incarnation FROM conversations WHERE id=?1",
+                "SELECT incarnation FROM deepseek_code_conversations WHERE id=?1",
                 [session],
                 |r| r.get::<_, String>(0),
             )
@@ -65,10 +65,10 @@ impl RecordingPolicies for Stores {
         // parent must never authorize recording for a child from the old incarnation.
         let lineage=self.global().read_directory_row(session, |c|{
             let mut q=c.prepare_cached("WITH RECURSIVE lineage(id,inc,depth,path) AS (
-                SELECT id,incarnation,0,'/'||incarnation||'/' FROM conversations WHERE id=?1
+                SELECT id,incarnation,0,'/'||incarnation||'/' FROM deepseek_code_conversations WHERE id=?1
                 UNION ALL SELECT p.id,p.incarnation,l.depth+1,l.path||p.incarnation||'/' FROM lineage l
-                JOIN session_execution_parents e ON e.child_id=l.id
-                JOIN conversations p ON p.id=e.parent_id AND p.incarnation=e.parent_incarnation
+                JOIN deepseek_code_session_execution_parents e ON e.child_id=l.id
+                JOIN deepseek_code_conversations p ON p.id=e.parent_id AND p.incarnation=e.parent_incarnation
                 WHERE instr(l.path,'/'||p.incarnation||'/')=0)
                 SELECT id,inc FROM lineage ORDER BY depth")?;
             let rows=q.query_map([session], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?;
@@ -97,7 +97,7 @@ impl RecordingPolicies for DbManager {
         let parent = |id: &str| {
             self.with_conn(|c| {
                 c.query_row(
-                    "SELECT value FROM peripheral_settings WHERE key=?1",
+                    "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [format!("delegation.{id}")],
                     |r| r.get::<_, String>(0),
                 )

@@ -602,7 +602,7 @@ async fn legacy_agent_import_preserves_allowlist_in_real_shared_engine() {
     )]);
     db.shard_sql(&id, |conn| {
         conn.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
             [
                 "cli.permissions".to_owned(),
                 serde_json::to_string(&rules).unwrap(),
@@ -799,7 +799,7 @@ async fn a_queued_request_compacts_before_the_next_prompt_with_the_keep_text() {
         .db
         .shard_sql(id, |conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1",
+                "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1",
                 [id],
                 |row| row.get(0),
             )
@@ -1187,11 +1187,11 @@ async fn context_search_resume_preserves_legacy_ties_across_a_compaction_boundar
                 false,
             ),
         ] {
-            db.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,is_compact_boundary,sort_order)
+            db.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,is_compact_boundary,sort_order)
                 VALUES(?1,?2,?3,?4,'2026-01-01T00:00:00Z',?5,50)", rusqlite::params![id,session,role,content,boundary]).unwrap();
         }
         let mut replay = db
-            .prepare("SELECT id FROM messages WHERE conversation_id=? ORDER BY sort_order")
+            .prepare("SELECT id FROM deepseek_code_messages WHERE conversation_id=? ORDER BY sort_order")
             .unwrap();
         let ids = replay
             .query_map([&session], |r| r.get::<_, String>(0))
@@ -1199,7 +1199,7 @@ async fn context_search_resume_preserves_legacy_ties_across_a_compaction_boundar
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(ids, ["z-old", "m-boundary", "a-reply"]);
-        db.execute("UPDATE manifest SET message_count=3,content_revision=content_revision+1",[]).unwrap();
+        db.execute("UPDATE deepseek_code_manifest SET message_count=3,content_revision=content_revision+1",[]).unwrap();
         }).unwrap();
     }
 

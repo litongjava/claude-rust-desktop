@@ -185,7 +185,7 @@ impl SessionRepository<'_> {
         self.write("save session preference", |c, _| match &value {
             Some(value) => super::state::set_local(c, &name, value),
             None => {
-                c.execute("DELETE FROM peripheral_settings WHERE key=?1", [&name])?;
+                c.execute("DELETE FROM deepseek_code_peripheral_settings WHERE key=?1", [&name])?;
                 Ok(())
             }
         })
@@ -198,11 +198,11 @@ impl SessionRepository<'_> {
     pub fn active_history_size(&self) -> Result<(usize, usize)> {
         self.read(|c,id| {
             let mut query=c.prepare_cached(
-                "WITH boundary AS (SELECT sort_order,rowid AS sequence FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1)
+                "WITH boundary AS (SELECT sort_order,rowid AS sequence FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1)
                  SELECT length(CAST(m.content AS BLOB)),
                     (SELECT coalesce(sum(length(CAST(t.name AS BLOB))+coalesce(length(CAST(t.input AS BLOB)),0)+coalesce(length(CAST(t.output AS BLOB)),0)),0)
-                     FROM tool_calls t WHERE t.message_id=m.id)
-                 FROM messages m WHERE m.conversation_id=?1 AND (NOT EXISTS(SELECT 1 FROM boundary) OR
+                     FROM deepseek_code_tool_calls t WHERE t.message_id=m.id)
+                 FROM deepseek_code_messages m WHERE m.conversation_id=?1 AND (NOT EXISTS(SELECT 1 FROM boundary) OR
                      (m.sort_order,m.rowid)>=(SELECT sort_order,sequence FROM boundary))")?;
             let mut rows=query.query([id])?;
             let (mut count,mut size)=(0usize,0usize);
@@ -273,7 +273,7 @@ impl SessionRepository<'_> {
             Backend::Shared(db,id) => db.with_conn(|c|crate::db::write_tx_with_commit(c,label,super::WRITE_DEADLINE,|tx|{
                 let message=if reset {
                     anyhow::ensure!(crate::db::conversation_repo::conversation_metadata(&tx,id)?.is_some(),"Plan session not found");
-                    let order=tx.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
+                    let order=tx.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
                     let message=super::boundary::create(&tx,id,order,text,super::boundary::Kind::ApprovedPlan,super::boundary::Storage::Shared)?;
                     crate::db::conversation_repo::increment_message_count(&tx,id)?;
                     super::state::set_local(&tx,&format!("plan.context_boundary.{id}"),&serde_json::json!({"boundary_id":message}).to_string())?;

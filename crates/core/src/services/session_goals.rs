@@ -44,7 +44,7 @@ fn modify<T>(db:&impl SessionAccess,session:&str,mut f:impl FnMut(&mut State)->T
 fn read_conn(conn: &rusqlite::Connection, session: &str) -> Result<State> {
     let json: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [format!("session.goal.{session}")],
             |r| r.get(0),
         )
@@ -62,7 +62,7 @@ pub(crate) fn modify_conn<T>(
 ) -> Result<T> {
     let mut state = read_conn(conn, session)?;
     let result = f(conn, &mut state)?;
-    conn.execute("INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [format!("session.goal.{session}"), serde_json::to_string(&state)?])?;
+    conn.execute("INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [format!("session.goal.{session}"), serde_json::to_string(&state)?])?;
     Ok(result)
 }
 
@@ -336,7 +336,7 @@ mod tests {
         let goal = set(&db, &session, "Run the tests").unwrap();
         assert!(history(&db, &session, 8192).unwrap().is_empty());
         record_user(&db, &session, &json!("/goal Run the tests")).unwrap();
-        db.with_conn(|conn| conn.execute_batch("CREATE TRIGGER reject_goal_revocation BEFORE INSERT ON session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture failure'); END;"))
+        db.with_conn(|conn| conn.execute_batch("CREATE TRIGGER reject_goal_revocation BEFORE INSERT ON deepseek_code_session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture failure'); END;"))
             .unwrap().unwrap();
         assert!(clear_from_user(&db, &session, "/goal clear").is_err());
         assert!(set_from_user(&db, &session, "replacement", "/goal replacement").is_err());

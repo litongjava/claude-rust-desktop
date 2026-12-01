@@ -649,8 +649,8 @@ fn tool_call_rows(data: &std::path::Path, session: &str) -> Vec<StoredCall> {
         .unwrap();
     let mut stmt = conn
         .prepare(
-            "SELECT tc.id, tc.message_id, tc.input, tc.output, tc.is_error FROM tool_calls tc \
-             JOIN messages m ON m.id = tc.message_id \
+            "SELECT tc.id, tc.message_id, tc.input, tc.output, tc.is_error FROM deepseek_code_tool_calls tc \
+             JOIN deepseek_code_messages m ON m.id = tc.message_id \
              WHERE m.conversation_id = ?1 AND tc.name = 'TaskInput' \
              ORDER BY m.sort_order, tc.sort_order",
         )

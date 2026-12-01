@@ -15,7 +15,7 @@ pub(crate) fn key(message: &str) -> String {
 pub(crate) fn load(conn: &rusqlite::Connection, message: &str) -> Result<Option<Value>> {
     let raw: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key(message)],
             |r| r.get(0),
         )
@@ -260,7 +260,7 @@ mod tests {
             if conflict {
                 store.append(&id, "user", "New instruction").unwrap();
             } else {
-                store.db.fixture_shard(&id, |conn| conn.execute_batch("CREATE TRIGGER fail_native BEFORE UPDATE ON compaction_state BEGIN SELECT RAISE(ABORT, 'failure'); END;")).unwrap().unwrap();
+                store.db.fixture_shard(&id, |conn| conn.execute_batch("CREATE TRIGGER fail_native BEFORE UPDATE ON deepseek_code_compaction_state BEGIN SELECT RAISE(ABORT, 'failure'); END;")).unwrap().unwrap();
             }
             let before = store.history(&id).unwrap();
             let summary = GeneratedSummary {
@@ -272,7 +272,7 @@ mod tests {
             let count = store
                 .db
                 .fixture_shard(&id, |conn| {
-                    conn.query_row("SELECT COUNT(*) FROM native_boundaries", [], |r| {
+                    conn.query_row("SELECT COUNT(*) FROM deepseek_code_native_boundaries", [], |r| {
                         r.get::<_, i64>(0)
                     })
                 })

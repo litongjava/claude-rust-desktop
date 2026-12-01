@@ -140,7 +140,7 @@ mod tests {
         let value: String = db
             .fixture_shard("session", |c| {
                 c.query_row(
-                    "SELECT fingerprint || request_key || summary FROM compaction_checkpoint",
+                    "SELECT fingerprint || request_key || summary FROM deepseek_code_compaction_checkpoint",
                     [],
                     |r| r.get(0),
                 )
@@ -164,7 +164,7 @@ mod tests {
             &json!({"version":1,"provider":provider.provider,"model":provider.model,"effort":provider.model.effort,"system":"system","input":"history"}),
         );
         db.fixture_shard("session", |c| c.execute(
-            "INSERT INTO compaction_checkpoint VALUES(?1,?2,'Stale summary')", [&fingerprint,&request]
+            "INSERT INTO deepseek_code_compaction_checkpoint VALUES(?1,?2,'Stale summary')", [&fingerprint,&request]
         )).unwrap().unwrap();
         assert!(
             Checkpoint::open(&db, "session", &provider, "system")
@@ -233,7 +233,7 @@ mod tests {
             .db
             .fixture_shard(&id, |c| {
                 c.execute(
-                    "INSERT INTO compaction_checkpoint VALUES(?1,'request','summary')",
+                    "INSERT INTO deepseek_code_compaction_checkpoint VALUES(?1,'request','summary')",
                     [key(&id)],
                 )
             })
@@ -245,7 +245,7 @@ mod tests {
             .db
             .fixture_shard(&id, |c| {
                 c.query_row(
-                    "SELECT COUNT(*) FROM compaction_checkpoint WHERE fingerprint=?1",
+                    "SELECT COUNT(*) FROM deepseek_code_compaction_checkpoint WHERE fingerprint=?1",
                     [key(&id)],
                     |r| r.get(0),
                 )

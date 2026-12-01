@@ -48,7 +48,7 @@ fn now() -> i64 {
 pub(crate) fn read(conn: &Connection, session: &str) -> Result<ProposalState> {
     let value: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [format!("session.goal-proposals.{session}")],
             |r| r.get(0),
         )
@@ -67,7 +67,7 @@ fn update<T>(
         .edit_proposal(crate::db::STARTUP_WRITE_DEADLINE, f)
 }
 pub(crate) fn save_state(conn: &Connection, session: &str, state: &ProposalState) -> Result<()> {
-    conn.execute("INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value", [format!("session.goal-proposals.{session}"), serde_json::to_string(state)?])?;
+    conn.execute("INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value", [format!("session.goal-proposals.{session}"), serde_json::to_string(state)?])?;
     Ok(())
 }
 
@@ -290,7 +290,7 @@ fn guard(
     }
     let mode: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [format!("cli.permission-mode.{session}")],
             |r| r.get(0),
         )
@@ -431,7 +431,7 @@ pub fn propose(
         if !ask && !always_ask {
             let goal: Option<String> = conn
                 .query_row(
-                    "SELECT value FROM peripheral_settings WHERE key=?1",
+                    "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [format!("session.goal.{session}")],
                     |r| r.get(0),
                 )
@@ -982,7 +982,7 @@ mod tests {
         f.propose("Tests pass", true).unwrap();
         let p = frontend.poll().unwrap().unwrap();
         f.decide(&frontend, &p.id, true).unwrap();
-        f.db.with_conn(|conn| conn.execute_batch("CREATE TRIGGER reject_goal_authority BEFORE INSERT ON session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture'); END")).unwrap().unwrap();
+        f.db.with_conn(|conn| conn.execute_batch("CREATE TRIGGER reject_goal_authority BEFORE INSERT ON deepseek_code_session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture'); END")).unwrap().unwrap();
         assert!(f.activate().is_err());
         assert!(session_goals::active(&f.db, &f.session).unwrap().is_none());
         f.db.with_conn(|conn| conn.execute_batch("DROP TRIGGER reject_goal_authority"))

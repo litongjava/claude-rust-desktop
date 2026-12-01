@@ -236,7 +236,7 @@ pub fn latest_boundary_conn(conn: &rusqlite::Connection, session: &str) -> Resul
     use rusqlite::OptionalExtension;
     let raw: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [format!("plan.context_boundary.{session}")],
             |r| r.get(0),
         )
@@ -248,7 +248,7 @@ pub fn latest_boundary_conn(conn: &rusqlite::Connection, session: &str) -> Resul
         .context("Invalid plan boundary metadata")?;
     Ok(conn
         .query_row(
-            "SELECT id FROM messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1",
+            "SELECT id FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1",
             rusqlite::params![id, session],
             |r| r.get(0),
         )
@@ -267,7 +267,7 @@ pub fn final_response_order(
     if latest.as_deref() != observed {
         if let Some(id) = latest {
             let order: i64 = conn.query_row(
-                "SELECT sort_order FROM messages WHERE id=?1 AND conversation_id=?2",
+                "SELECT sort_order FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2",
                 rusqlite::params![id, session],
                 |r| r.get(0),
             )?;
@@ -276,7 +276,7 @@ pub fn final_response_order(
     }
     Ok((
         conn.query_row(
-            "SELECT COALESCE(MAX(sort_order),-1)+1 FROM messages WHERE conversation_id=?1",
+            "SELECT COALESCE(MAX(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?1",
             [session],
             |r| r.get(0),
         )?,
@@ -300,11 +300,11 @@ pub fn archive_segment(
         // fails with SQLITE_BUSY at once (no busy wait) when another connection
         // commits between the read and the first write.
         let tx = crate::db::write_transaction(conn)?;
-        let order: i64 = tx.query_row("SELECT sort_order FROM messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1", rusqlite::params![boundary,session], |r|r.get(0))?;
+        let order: i64 = tx.query_row("SELECT sort_order FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1", rusqlite::params![boundary,session], |r|r.get(0))?;
         let id = existing.map(str::to_owned).unwrap_or_else(||uuid::Uuid::new_v4().to_string());
         if let Some(message) = crate::db::message_repo::get_message(&tx,&id)? {
             anyhow::ensure!(message.conversation_id == session && message.role == "assistant", "Archive response belongs to another session or role");
-            tx.execute("UPDATE messages SET content=?2,thinking=?3,sort_order=?4 WHERE id=?1",rusqlite::params![id,text,thinking,order-1])?;
+            tx.execute("UPDATE deepseek_code_messages SET content=?2,thinking=?3,sort_order=?4 WHERE id=?1",rusqlite::params![id,text,thinking,order-1])?;
         } else {
             crate::db::message_repo::insert_message(&tx,&id,session,"assistant",text,Some(thinking),&chrono::Utc::now().to_rfc3339(),false,order-1)?;
             crate::db::conversation_repo::increment_message_count(&tx,session)?;
@@ -350,7 +350,7 @@ mod tests {
             assert!(!serde_json::to_string(&history)
                 .unwrap()
                 .contains("OLD_DESKTOP_SECRET"));
-            context.db.fixture_shard(&id, |c|c.execute("UPDATE messages SET is_compact_boundary=0 WHERE id IN (SELECT message_id FROM approved_plan_boundaries)", [])).unwrap().unwrap();
+            context.db.fixture_shard(&id, |c|c.execute("UPDATE deepseek_code_messages SET is_compact_boundary=0 WHERE id IN (SELECT message_id FROM deepseek_code_approved_plan_boundaries)", [])).unwrap().unwrap();
             assert!(save().is_err());
         }
     }
@@ -368,7 +368,7 @@ mod tests {
         manager.set_mode(crate::permissions::PermissionMode::PlanMode);
         assert!(commit_approved_boundary(&context, &id, "plan", &manager, stale).is_err());
         assert!(latest_boundary(&context.db, &id).unwrap().is_none());
-        context.db.fixture_shard(&id, |conn|conn.execute_batch("CREATE TABLE plan_parent(id INTEGER PRIMARY KEY); CREATE TABLE plan_guard(id INTEGER REFERENCES plan_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER fail_plan_commit AFTER INSERT ON approved_plan_boundaries BEGIN INSERT INTO plan_guard VALUES(99); END;")).unwrap().unwrap();
+        context.db.fixture_shard(&id, |conn|conn.execute_batch("CREATE TABLE plan_parent(id INTEGER PRIMARY KEY); CREATE TABLE plan_guard(id INTEGER REFERENCES plan_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER fail_plan_commit AFTER INSERT ON deepseek_code_approved_plan_boundaries BEGIN INSERT INTO plan_guard VALUES(99); END;")).unwrap().unwrap();
         assert!(
             commit_approved_boundary(&context, &id, "plan", &manager, manager.mode_snapshot())
                 .is_err()

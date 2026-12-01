@@ -78,8 +78,8 @@ impl SessionDb {
     /// A deleted or replaced parent can never publish a selector for this child again.
     pub(super) fn peer_parent_fence(&self) -> Result<Option<std::fs::File>> {
         let parent=self.stores.global().read(|c|Ok(c.query_row(
-            "SELECT p.id,p.storage_key,p.incarnation FROM session_execution_parents e
-             JOIN conversations p ON p.id=e.parent_id AND p.incarnation=e.parent_incarnation WHERE e.child_id=?1",
+            "SELECT p.id,p.storage_key,p.incarnation FROM deepseek_code_session_execution_parents e
+             JOIN deepseek_code_conversations p ON p.id=e.parent_id AND p.incarnation=e.parent_incarnation WHERE e.child_id=?1",
             [&self.id], |r|Ok(SessionDb{stores:self.stores.clone(),id:r.get(0)?,key:r.get(1)?,incarnation:r.get(2)?}))
             .optional()?))?;
         let Some(parent) = parent else {
@@ -87,8 +87,8 @@ impl SessionDb {
         };
         let guard = parent.provider_fence(false, crate::db::STARTUP_WRITE_DEADLINE);
         let retiring:Option<bool>=self.stores.global().read(|c|Ok(c.query_row(
-            "SELECT coalesce(b.pending IS NOT NULL AND b.legacy_pid=?3,0) FROM conversations p
-             LEFT JOIN cli_binding_generations b ON b.session_id=p.id WHERE p.id=?1 AND p.incarnation=?2",
+            "SELECT coalesce(b.pending IS NOT NULL AND b.legacy_pid=?3,0) FROM deepseek_code_conversations p
+             LEFT JOIN deepseek_code_cli_binding_generations b ON b.session_id=p.id WHERE p.id=?1 AND p.incarnation=?2",
             rusqlite::params![parent.id,parent.incarnation,std::process::id()],|r|r.get(0)).optional()?))?;
         let Some(retiring) = retiring else {
             return Ok(None);
@@ -103,15 +103,15 @@ impl SessionDb {
 
     pub(super) fn binding_control(&self) -> Result<BindingControl> {
         let control = self.stores.global().read(|c| Ok(c.query_row(
-            "SELECT b.pending IS NOT NULL,e.revision,e.effort,coalesce(b.pending IS NOT NULL AND b.legacy_pid=?4,0) FROM conversations d
-             LEFT JOIN cli_binding_generations b ON b.session_id=d.id LEFT JOIN cli_binding_efforts e ON e.session_id=d.id
+            "SELECT b.pending IS NOT NULL,e.revision,e.effort,coalesce(b.pending IS NOT NULL AND b.legacy_pid=?4,0) FROM deepseek_code_conversations d
+             LEFT JOIN deepseek_code_cli_binding_generations b ON b.session_id=d.id LEFT JOIN deepseek_code_cli_binding_efforts e ON e.session_id=d.id
              WHERE d.id=?1 AND d.incarnation=?2 AND d.storage_key=?3",
             rusqlite::params![self.id,self.incarnation,self.key,std::process::id()], |r| Ok(BindingControl {
                 pending: r.get(0)?, retiring_here:r.get(3)?, effort:r.get::<_,Option<i64>>(1)?.map(|rev|r.get(2).map(|value|(rev,value))).transpose()?,
             })).optional()?.context("Session incarnation is no longer visible")?))?;
         if let Some((revision, effort)) = &control.effort {
             let applied = |c: &rusqlite::Connection| -> Result<i64> {
-                Ok(c.query_row("SELECT coalesce((SELECT CAST(value AS INTEGER) FROM peripheral_settings WHERE key='binding.effort-revision'),0)", [], |r|r.get(0))?)
+                Ok(c.query_row("SELECT coalesce((SELECT CAST(value AS INTEGER) FROM deepseek_code_peripheral_settings WHERE key='binding.effort-revision'),0)", [], |r|r.get(0))?)
             };
             if self.connection_under_lock(OpenFlags::SQLITE_OPEN_READ_ONLY, |c| applied(c))?
                 < *revision
@@ -119,7 +119,7 @@ impl SessionDb {
                 self.connection_under_lock(OpenFlags::SQLITE_OPEN_READ_WRITE, |c| {
                     crate::db::write_tx(c,"apply model picker effort",crate::db::STARTUP_WRITE_DEADLINE,|tx| {
                         if applied(tx)? < *revision {
-                            tx.execute("INSERT INTO peripheral_settings(key,value) VALUES('cli.session',json_object('effort',?1))
+                            tx.execute("INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES('cli.session',json_object('effort',?1))
                                 ON CONFLICT(key) DO UPDATE SET value=json_set(value,'$.effort',?1)", [effort])?;
                             state::set_local(tx,"binding.effort-revision",&revision.to_string())?;
                             super::history::advance(tx)?;
@@ -174,11 +174,11 @@ impl ClearBinding {
             "Clear did not apply: the source binding changed or is pending"
         );
         tx.execute(
-            "UPDATE conversations SET provider=?1,model=?2 WHERE id=?3",
+            "UPDATE deepseek_code_conversations SET provider=?1,model=?2 WHERE id=?3",
             [&self.provider, &self.model, child],
         )?;
-        tx.execute("INSERT INTO cli_binding_generations(session_id,generation,target_provider,target_model) VALUES(?1,1,?2,?3)",[child,&self.provider,&self.model])?;
-        tx.execute("INSERT INTO cli_binding_revisions(session_id,generation,previous,digest,options) VALUES(?1,1,0,?2,?3)",[child,&self.digest,&self.options])?;
+        tx.execute("INSERT INTO deepseek_code_cli_binding_generations(session_id,generation,target_provider,target_model) VALUES(?1,1,?2,?3)",[child,&self.provider,&self.model])?;
+        tx.execute("INSERT INTO deepseek_code_cli_binding_revisions(session_id,generation,previous,digest,options) VALUES(?1,1,0,?2,?3)",[child,&self.digest,&self.options])?;
         Ok(())
     }
 }
@@ -192,8 +192,8 @@ impl super::Stores {
         self.global()
             .read_directory_row(id, |c| {
                 Ok(c.query_row(
-                    "SELECT c.provider,c.model,g.pending IS NOT NULL FROM conversations c
-                 LEFT JOIN cli_binding_generations g ON g.session_id=c.id WHERE c.id=?1",
+                    "SELECT c.provider,c.model,g.pending IS NOT NULL FROM deepseek_code_conversations c
+                 LEFT JOIN deepseek_code_cli_binding_generations g ON g.session_id=c.id WHERE c.id=?1",
                     [id],
                     |row| {
                         Ok((

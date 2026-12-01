@@ -54,7 +54,7 @@ pub fn insert_scheduled_task(
     updated_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO scheduled_tasks (id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL, ?9, ?10, ?11)"
+        "INSERT INTO deepseek_code_scheduled_tasks (id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL, ?9, ?10, ?11)"
     )?;
     stmt.execute(params![
         id,
@@ -74,7 +74,7 @@ pub fn insert_scheduled_task(
 
 pub fn list_scheduled_tasks(conn: &Connection) -> Result<Vec<ScheduledTaskRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM scheduled_tasks ORDER BY created_at DESC"
+        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM deepseek_code_scheduled_tasks ORDER BY created_at DESC"
     )?;
     let rows = stmt.query_map([], |row| row_to_task(row))?;
     let mut result = Vec::new();
@@ -86,7 +86,7 @@ pub fn list_scheduled_tasks(conn: &Connection) -> Result<Vec<ScheduledTaskRow>> 
 
 pub fn get_scheduled_task(conn: &Connection, id: &str) -> Result<Option<ScheduledTaskRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM scheduled_tasks WHERE id = ?1"
+        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM deepseek_code_scheduled_tasks WHERE id = ?1"
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -152,7 +152,7 @@ pub fn update_scheduled_task(
     }
 
     let sql = format!(
-        "UPDATE scheduled_tasks SET {} WHERE id = ?",
+        "UPDATE deepseek_code_scheduled_tasks SET {} WHERE id = ?",
         sql_parts.join(", ")
     );
     param_values.push(Box::new(id.to_string()));
@@ -163,14 +163,14 @@ pub fn update_scheduled_task(
 }
 
 pub fn delete_scheduled_task(conn: &Connection, id: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM scheduled_tasks WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("DELETE FROM deepseek_code_scheduled_tasks WHERE id = ?1")?;
     stmt.execute(params![id])?;
     Ok(())
 }
 
 pub fn get_due_tasks(conn: &Connection, now: &str) -> Result<Vec<ScheduledTaskRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM scheduled_tasks WHERE is_enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1 ORDER BY next_run_at ASC"
+        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM deepseek_code_scheduled_tasks WHERE is_enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1 ORDER BY next_run_at ASC"
     )?;
     let rows = stmt.query_map(params![now], |row| row_to_task(row))?;
     let mut result = Vec::new();
@@ -189,7 +189,7 @@ pub fn update_task_run_result(
     next_run_at: Option<&str>,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE scheduled_tasks SET last_run_at = ?1, last_run_status = ?2, last_run_output = ?3, next_run_at = ?4, updated_at = ?5 WHERE id = ?6"
+        "UPDATE deepseek_code_scheduled_tasks SET last_run_at = ?1, last_run_status = ?2, last_run_output = ?3, next_run_at = ?4, updated_at = ?5 WHERE id = ?6"
     )?;
     let now = chrono::Utc::now().to_rfc3339();
     stmt.execute(params![
@@ -205,7 +205,7 @@ pub fn update_task_run_result(
 
 pub fn get_enabled_tasks(conn: &Connection) -> Result<Vec<ScheduledTaskRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM scheduled_tasks WHERE is_enabled = 1 ORDER BY next_run_at ASC"
+        "SELECT id, name, description, cron_expression, task_type, task_config, conversation_id, is_enabled, last_run_at, last_run_status, last_run_output, next_run_at, created_at, updated_at FROM deepseek_code_scheduled_tasks WHERE is_enabled = 1 ORDER BY next_run_at ASC"
     )?;
     let rows = stmt.query_map([], |row| row_to_task(row))?;
     let mut result = Vec::new();
@@ -247,7 +247,7 @@ pub fn insert_task_run(
     started_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO task_runs (id, task_id, started_at, finished_at, status, output, error_message, duration_ms) VALUES (?1, ?2, ?3, NULL, 'running', NULL, NULL, NULL)"
+        "INSERT INTO deepseek_code_task_runs (id, task_id, started_at, finished_at, status, output, error_message, duration_ms) VALUES (?1, ?2, ?3, NULL, 'running', NULL, NULL, NULL)"
     )?;
     stmt.execute(params![id, task_id, started_at])?;
     Ok(())
@@ -263,7 +263,7 @@ pub fn update_task_run_status(
     duration_ms: i64,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE task_runs SET status = ?1, output = ?2, error_message = ?3, finished_at = ?4, duration_ms = ?5 WHERE id = ?6"
+        "UPDATE deepseek_code_task_runs SET status = ?1, output = ?2, error_message = ?3, finished_at = ?4, duration_ms = ?5 WHERE id = ?6"
     )?;
     stmt.execute(params![status, output, error_message, finished_at, duration_ms, id])?;
     Ok(())
@@ -271,7 +271,7 @@ pub fn update_task_run_status(
 
 pub fn get_task_runs(conn: &Connection, task_id: &str, limit: usize) -> Result<Vec<TaskRunRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, task_id, started_at, finished_at, status, output, error_message, duration_ms FROM task_runs WHERE task_id = ?1 ORDER BY started_at DESC LIMIT ?2"
+        "SELECT id, task_id, started_at, finished_at, status, output, error_message, duration_ms FROM deepseek_code_task_runs WHERE task_id = ?1 ORDER BY started_at DESC LIMIT ?2"
     )?;
     let rows = stmt.query_map(params![task_id, limit as i64], |row| row_to_task_run(row))?;
     let mut result = Vec::new();
@@ -283,7 +283,7 @@ pub fn get_task_runs(conn: &Connection, task_id: &str, limit: usize) -> Result<V
 
 pub fn list_task_runs(conn: &Connection, limit: usize) -> Result<Vec<TaskRunRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, task_id, started_at, finished_at, status, output, error_message, duration_ms FROM task_runs ORDER BY started_at DESC LIMIT ?1"
+        "SELECT id, task_id, started_at, finished_at, status, output, error_message, duration_ms FROM deepseek_code_task_runs ORDER BY started_at DESC LIMIT ?1"
     )?;
     let rows = stmt.query_map(params![limit as i64], |row| row_to_task_run(row))?;
     let mut result = Vec::new();

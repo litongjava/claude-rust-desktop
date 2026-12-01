@@ -3432,7 +3432,7 @@ mod tests {
             .db
             .directory_sql(|conn| {
                 conn.execute_batch(
-                    "CREATE TRIGGER refresh_switch_failure BEFORE UPDATE ON conversations \
+                    "CREATE TRIGGER refresh_switch_failure BEFORE UPDATE ON deepseek_code_conversations \
                      BEGIN SELECT RAISE(ABORT, 'injected'); END;",
                 )
             })

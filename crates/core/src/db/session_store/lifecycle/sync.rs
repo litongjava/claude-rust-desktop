@@ -38,26 +38,26 @@ fn rows(
     storage: Option<boundary::Storage<'_>>,
 ) -> Result<()> {
     let shared = matches!(storage, Some(boundary::Storage::Shared));
-    let mut upsert=conn.prepare_cached("INSERT INTO messages(id,conversation_id,role,content,thinking,created_at,sort_order)
+    let mut upsert=conn.prepare_cached("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,thinking,created_at,sort_order)
         VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(id) DO UPDATE SET role=excluded.role,content=excluded.content,
         thinking=excluded.thinking,created_at=excluded.created_at,sort_order=excluded.sort_order
-        WHERE messages.conversation_id=excluded.conversation_id AND messages.role=excluded.role")?;
+        WHERE deepseek_code_messages.conversation_id=excluded.conversation_id AND deepseek_code_messages.role=excluded.role")?;
     for m in messages {
         ensure!(
             m.conversation_id == id,
             "Message belongs to another sync bucket"
         );
         let was_boundary = conn
-            .prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND is_compact_boundary=1")?
+            .prepare_cached("SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND is_compact_boundary=1")?
             .exists([&m.id])?;
         let changed_user = m.role == "user"
             && !conn
-                .prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND content=?2")?
+                .prepare_cached("SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND content=?2")?
                 .exists([&m.id, &m.content])?;
         // The typed payload is a rendering of the old user text. A replay or
         // a timestamp/order change preserves it and the other subordinate rows.
-        conn.execute("DELETE FROM message_user_content WHERE message_id=?1 AND EXISTS(
-            SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='user' AND content<>?3)",
+        conn.execute("DELETE FROM deepseek_code_message_user_content WHERE message_id=?1 AND EXISTS(
+            SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND role='user' AND content<>?3)",
             params![m.id, id, m.content])?;
         ensure!(
             upsert.execute(params![
@@ -84,7 +84,7 @@ fn rows(
         }
         if changed_user && m.is_compact_boundary && !shared {
             // A changed remote payload no longer carries the old human provenance.
-            conn.execute("UPDATE message_metadata SET value=json_remove(value,'$.beforeSyncBoundary') WHERE message_id=?1", [&m.id])?;
+            conn.execute("UPDATE deepseek_code_message_metadata SET value=json_remove(value,'$.beforeSyncBoundary') WHERE message_id=?1", [&m.id])?;
         }
         if changed_user && !m.is_compact_boundary {
             if matches!(storage, Some(boundary::Storage::Shared)) {
@@ -96,8 +96,8 @@ fn rows(
                 continue;
             }
             conn.execute(
-                "INSERT INTO message_metadata VALUES(?1,?2) ON CONFLICT(message_id)
-                 DO UPDATE SET value=json_patch(message_metadata.value,excluded.value)",
+                "INSERT INTO deepseek_code_message_metadata VALUES(?1,?2) ON CONFLICT(message_id)
+                 DO UPDATE SET value=json_patch(deepseek_code_message_metadata.value,excluded.value)",
                 [&m.id, r#"{"promptOrigin":"sync"}"#],
             )?;
         }
@@ -122,7 +122,7 @@ impl SyncEdit<'_> {
     ) -> Result<()> {
         if !w
             .0
-            .prepare_cached("SELECT 1 FROM sync_receipts WHERE digest=?1")?
+            .prepare_cached("SELECT 1 FROM deepseek_code_sync_receipts WHERE digest=?1")?
             .exists([&self.digest])?
         {
             rows(
@@ -131,7 +131,7 @@ impl SyncEdit<'_> {
                 &self.messages,
                 self.index.as_ref().map(boundary::Storage::Frozen),
             )?;
-            w.0.execute("INSERT INTO sync_receipts(digest,content_revision,metadata_revision) SELECT ?1,content_revision+1,?2 FROM manifest",params![self.digest,self.metadata_revision])?;
+            w.0.execute("INSERT INTO deepseek_code_sync_receipts(digest,content_revision,metadata_revision) SELECT ?1,content_revision+1,?2 FROM deepseek_code_manifest",params![self.digest,self.metadata_revision])?;
         }
         Ok(())
     }
@@ -150,10 +150,10 @@ impl SyncSeed<'_> {
             self.messages,
             Some(boundary::Storage::Shard(memory)),
         )?;
-        c.execute("UPDATE manifest SET updated_at=?1,message_count=(SELECT count(*) FROM messages),content_revision=1",
+        c.execute("UPDATE deepseek_code_manifest SET updated_at=?1,message_count=(SELECT count(*) FROM deepseek_code_messages),content_revision=1",
             [&self.header.updated_at])?;
         c.execute(
-            "INSERT INTO sync_receipts(digest,content_revision) VALUES(?1,1)",
+            "INSERT INTO deepseek_code_sync_receipts(digest,content_revision) VALUES(?1,1)",
             [self.digest],
         )?;
         Ok(())
@@ -178,7 +178,7 @@ pub(super) fn workspace(
     let Some(project) = project else {
         // A private child derives its directory from the local owner incarnation.
         let private_child = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversation_private_workspace_bindings WHERE child_id=?1)",
+            "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversation_private_workspace_bindings WHERE child_id=?1)",
             [id], |row| row.get::<_, bool>(0),
         )?;
         return Ok(if private_child { None } else { remote.map(str::to_owned) });
@@ -187,7 +187,7 @@ pub(super) fn workspace(
     ensure!(!local.is_archived, "Project is archived");
     let bound: Option<String> = c
         .query_row(
-            "SELECT path FROM conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
+            "SELECT path FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1 AND project_id=?2",
             [id, project],
             |r| r.get(0),
         )
@@ -213,7 +213,7 @@ impl Stores {
         let _locks = self.group_access(vec![(&key, true, header.is_some())])?;
         let known = self.global().read(|c| {
             Ok(c.query_row(
-                "SELECT incarnation FROM sync_publications WHERE id=?1 AND digest=?2",
+                "SELECT incarnation FROM deepseek_code_sync_publications WHERE id=?1 AND digest=?2",
                 [id, &digest],
                 |r| r.get::<_, String>(0),
             )
@@ -259,7 +259,7 @@ impl Stores {
         shard.upgrade_locked()?;
         let metadata_revision=self.global().read(|c| {
             if let Some(h)=header {
-                let newer:Option<i64>=c.query_row("SELECT metadata_revision FROM conversations WHERE id=?1 AND julianday(updated_at)<julianday(?2)",[id,&h.updated_at],|r|r.get(0)).optional()?;
+                let newer:Option<i64>=c.query_row("SELECT metadata_revision FROM deepseek_code_conversations WHERE id=?1 AND julianday(updated_at)<julianday(?2)",[id,&h.updated_at],|r|r.get(0)).optional()?;
                 if newer.is_some() {
                     if let Some(project)=&h.project_id { Project::select(c,&ProjectSelection::Existing(project.clone()))?; }
                 }
@@ -318,22 +318,22 @@ impl Stores {
             return shard.paired_edit(EditContent::Sync(sync), Phase::SyncContent, |c| {
                 if let Some(project)=&h.project_id { Project::select(c,&ProjectSelection::Existing(project.clone()))?; }
                 let workspace=workspace(c,id,h.project_id.as_deref(),h.workspace_path.as_deref())?;
-                c.execute("DELETE FROM conversation_worktrees WHERE conversation_id=?1 AND project_id IS NOT ?2",params![id,h.project_id])?;
-                let updated = c.execute("UPDATE conversations SET title=?1,model=?2,provider=?3,workspace_mode=coalesce(?4,workspace_mode),research_mode=?5,
+                c.execute("DELETE FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1 AND project_id IS NOT ?2",params![id,h.project_id])?;
+                let updated = c.execute("UPDATE deepseek_code_conversations SET title=?1,model=?2,provider=?3,workspace_mode=coalesce(?4,workspace_mode),research_mode=?5,
                     pinned=?6,archived=?7,project_id=?8,workspace_path=?9,created_at=?10,
                     updated_at=CASE WHEN julianday(updated_at)>julianday(?11) THEN updated_at ELSE ?11 END, metadata_revision=metadata_revision+1
                     WHERE id=?12 AND incarnation=?13 AND metadata_revision=?14",
                     params![h.title,h.model,h.provider,h.workspace_mode.map(|m|m.as_str()),h.research_mode,h.pinned,h.archived,h.project_id,workspace,h.created_at,h.updated_at,id,shard.incarnation,expected])?;
                 ensure!(updated == 1, "Session metadata changed during sync");
-                c.execute("INSERT INTO sync_publications VALUES(?1,?2,?3)",[id,&digest,&shard.incarnation])?;
+                c.execute("INSERT INTO deepseek_code_sync_publications VALUES(?1,?2,?3)",[id,&digest,&shard.incarnation])?;
                 self.admit_session_workspace(c,id)
             });
         }
         let storage = memory.as_ref().map(boundary::Storage::Shard);
         shard.write_locked("apply sync messages", |w| {
-            if !w.0.prepare_cached("SELECT 1 FROM sync_receipts WHERE digest=?1")?.exists([&digest])? {
+            if !w.0.prepare_cached("SELECT 1 FROM deepseek_code_sync_receipts WHERE digest=?1")?.exists([&digest])? {
                 rows(w.0,id,messages,storage)?;
-                w.0.execute("INSERT INTO sync_receipts(digest,content_revision) SELECT ?1,content_revision+1 FROM manifest",[&digest])?;
+                w.0.execute("INSERT INTO deepseek_code_sync_receipts(digest,content_revision) SELECT ?1,content_revision+1 FROM deepseek_code_manifest",[&digest])?;
             }
             Ok(())
         })?;
@@ -341,7 +341,7 @@ impl Stores {
         self.global()
             .write("acknowledge session sync", id, false, |c| {
                 c.execute(
-                    "INSERT INTO sync_publications VALUES(?1,?2,?3)",
+                    "INSERT INTO deepseek_code_sync_publications VALUES(?1,?2,?3)",
                     [id, &digest, &shard.incarnation],
                 )?;
                 Ok(())
@@ -359,15 +359,15 @@ impl crate::db::DbManager {
         self.with_conn(|c| crate::db::write_tx(c, "sync conversation", super::super::WRITE_DEADLINE, |tx| {
             if let Some(h) = header {
                 ensure!(h.id == id, "Wrong sync header");
-                tx.execute("INSERT INTO conversations(id,title,model,provider,workspace_path,project_id,workspace_mode,research_mode,pinned,archived,created_at,updated_at,message_count)
+                tx.execute("INSERT INTO deepseek_code_conversations(id,title,model,provider,workspace_path,project_id,workspace_mode,research_mode,pinned,archived,created_at,updated_at,message_count)
                     VALUES(?1,?2,?3,?4,?5,?6,coalesce(?7,'chat'),?8,?9,?10,?11,?12,0)
                     ON CONFLICT(id) DO UPDATE SET title=excluded.title,model=excluded.model,provider=excluded.provider,workspace_path=excluded.workspace_path,
-                    project_id=excluded.project_id,workspace_mode=coalesce(?7,conversations.workspace_mode),research_mode=excluded.research_mode,pinned=excluded.pinned,
+                    project_id=excluded.project_id,workspace_mode=coalesce(?7,deepseek_code_conversations.workspace_mode),research_mode=excluded.research_mode,pinned=excluded.pinned,
                     archived=excluded.archived,created_at=excluded.created_at,updated_at=excluded.updated_at
-                    WHERE julianday(excluded.updated_at)>julianday(conversations.updated_at)", params![id,h.title,h.model,h.provider,h.workspace_path,h.project_id,h.workspace_mode.map(|m|m.as_str()),h.research_mode,h.pinned,h.archived,h.created_at,h.updated_at])?;
+                    WHERE julianday(excluded.updated_at)>julianday(deepseek_code_conversations.updated_at)", params![id,h.title,h.model,h.provider,h.workspace_path,h.project_id,h.workspace_mode.map(|m|m.as_str()),h.research_mode,h.pinned,h.archived,h.created_at,h.updated_at])?;
             }
             rows(tx,id,messages,Some(boundary::Storage::Shared))?;
-            tx.execute("UPDATE conversations SET message_count=(SELECT count(*) FROM messages WHERE conversation_id=?1) WHERE id=?1",[id])?;
+            tx.execute("UPDATE deepseek_code_conversations SET message_count=(SELECT count(*) FROM deepseek_code_messages WHERE conversation_id=?1) WHERE id=?1",[id])?;
             Ok(())
         }))?
     }

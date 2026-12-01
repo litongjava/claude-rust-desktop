@@ -54,7 +54,7 @@ pub fn list_invocations(
     tool: Option<&str>,
 ) -> Result<Vec<Invocation>> {
     let prefix = format!("subagent_invocation:{parent}:");
-    let mut query = conn.prepare("SELECT key,value FROM peripheral_settings WHERE substr(key,1,length(?1))=?1 ORDER BY rowid")?;
+    let mut query = conn.prepare("SELECT key,value FROM deepseek_code_peripheral_settings WHERE substr(key,1,length(?1))=?1 ORDER BY rowid")?;
     let rows = query.query_map([prefix], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
@@ -95,7 +95,7 @@ pub fn authoritative_status(
     }
     let saved: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [format!("delegation.{}", invocation.child_session_id)],
             |row| row.get(0),
         )
@@ -179,7 +179,7 @@ pub fn typed_mcp_result(
         return Ok(None);
     };
     let row: Option<(String, String)> = conn.query_row(
-        "SELECT content_json,metadata_json FROM mcp_tool_outputs WHERE conversation_id=?1 AND tool_use_id=?2 AND display_text=?3 AND is_error=?4",
+        "SELECT content_json,metadata_json FROM deepseek_code_mcp_tool_outputs WHERE conversation_id=?1 AND tool_use_id=?2 AND display_text=?3 AND is_error=?4",
         rusqlite::params![session, tool, display, is_error], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?;
     row.map(|(content, metadata)| Ok(json!({"content":serde_json::from_str::<Value>(&content)?,"metadata":serde_json::from_str::<Value>(&metadata)?}))).transpose()
@@ -199,7 +199,7 @@ mod tests {
 
     fn fixture() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE peripheral_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE mcp_tool_outputs(conversation_id TEXT,tool_use_id TEXT,content_json TEXT,metadata_json TEXT,display_text TEXT,is_error INTEGER);").unwrap();
+        conn.execute_batch("CREATE TABLE deepseek_code_peripheral_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE deepseek_code_mcp_tool_outputs(conversation_id TEXT,tool_use_id TEXT,content_json TEXT,metadata_json TEXT,display_text TEXT,is_error INTEGER);").unwrap();
         conn
     }
 
@@ -222,7 +222,7 @@ mod tests {
         for attempt in ["one", "two"] {
             let item = invocation(attempt);
             conn.execute(
-                "INSERT INTO peripheral_settings VALUES(?1,?2)",
+                "INSERT INTO deepseek_code_peripheral_settings VALUES(?1,?2)",
                 [item.key(), serde_json::to_string(&item).unwrap()],
             )
             .unwrap();
@@ -243,7 +243,7 @@ mod tests {
             "unknown"
         );
         conn.execute(
-            "INSERT INTO peripheral_settings VALUES('delegation.child',?1)",
+            "INSERT INTO deepseek_code_peripheral_settings VALUES('delegation.child',?1)",
             [
                 json!({"session_id":"child","parent_session_id":"parent_%","status":"cancelled"})
                     .to_string(),
@@ -264,7 +264,7 @@ mod tests {
         item.parent_session_id = uuid::Uuid::new_v4().to_string();
         item.child_session_id = uuid::Uuid::new_v4().to_string();
         conn.execute(
-            "INSERT INTO peripheral_settings VALUES(?1,?2)",
+            "INSERT INTO deepseek_code_peripheral_settings VALUES(?1,?2)",
             [
                 format!("delegation.{}", item.child_session_id),
                 json!({
@@ -321,7 +321,7 @@ mod tests {
         let conn = fixture();
         let content = json!([{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}}]);
         conn.execute(
-            "INSERT INTO mcp_tool_outputs(conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error) VALUES('child','message:tool',?1,'{}','image',0)",
+            "INSERT INTO deepseek_code_mcp_tool_outputs(conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error) VALUES('child','message:tool',?1,'{}','image',0)",
             [content.to_string()],
         )
         .unwrap();

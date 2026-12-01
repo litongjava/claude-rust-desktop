@@ -19,37 +19,34 @@ pub struct StatusBarData {
     pub items: Vec<String>,
 }
 
-/// Format token counts compactly: `70200` -> `70.2K`, `512000` -> `512K`, `1200000` -> `1.2M`.
+/// Format token counts compactly: `21300` -> `21.3k`, `256000` -> `256k`, `1000000` -> `1m`.
 pub fn format_tokens_short(count: u64) -> String {
     if count >= 1_000_000 {
         let value = count as f64 / 1_000_000.0;
         let formatted = format!("{value:.1}");
         let trimmed = formatted.strip_suffix(".0").unwrap_or(&formatted);
-        format!("{trimmed}M")
+        format!("{trimmed}m")
     } else if count >= 1_000 {
         let value = count as f64 / 1_000.0;
         if count >= 100_000 && count % 1_000 == 0 {
-            format!("{}K", count / 1_000)
+            format!("{}k", count / 1_000)
         } else {
             let formatted = format!("{value:.1}");
             let trimmed = formatted.strip_suffix(".0").unwrap_or(&formatted);
-            format!("{trimmed}K")
+            format!("{trimmed}k")
         }
     } else {
         count.to_string()
     }
 }
 
-/// Format context usage as `70.2K/512K (14%)`. Returns `None` if `window == 0`.
+/// Format context usage as `(21.3k/256k)`. Returns `None` if `window == 0`.
 pub fn format_context_usage(used: u64, window: u64) -> Option<String> {
     if window == 0 {
         return None;
     }
-    let pct = ((used as f64 / window as f64) * 100.0)
-        .clamp(0.0, 100.0)
-        .round() as u64;
     Some(format!(
-        "{}/{} ({pct}%)",
+        "({}/{})",
         format_tokens_short(used),
         format_tokens_short(window)
     ))
@@ -489,12 +486,16 @@ mod tests {
     #[test]
     fn context_usage_formatting_matches_expected_compact_style() {
         assert_eq!(
-            format_context_usage(70_200, 512_000),
-            Some("70.2K/512K (14%)".into())
+            format_context_usage(21_300, 256_000),
+            Some("(21.3k/256k)".into())
         );
         assert_eq!(
-            format_context_usage(0, 512_000),
-            Some("0/512K (0%)".into())
+            format_context_usage(70_200, 512_000),
+            Some("(70.2k/512k)".into())
+        );
+        assert_eq!(
+            format_context_usage(0, 1_000_000),
+            Some("(0/1m)".into())
         );
         assert_eq!(format_context_usage(100, 0), None);
     }

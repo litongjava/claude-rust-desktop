@@ -53,7 +53,7 @@ pub(crate) fn seal(
     storage: Storage<'_>,
 ) -> Result<()> {
     ensure!(tx.execute(
-        "UPDATE messages SET is_compact_boundary=1 WHERE id=?1 AND conversation_id=?2 AND role='user'",
+        "UPDATE deepseek_code_messages SET is_compact_boundary=1 WHERE id=?1 AND conversation_id=?2 AND role='user'",
         [id, session],
     )? == 1, "Invalid boundary owner or role");
     let origin = match kind {
@@ -66,10 +66,10 @@ pub(crate) fn seal(
     match storage {
         Storage::Shard(_) | Storage::Frozen(_) => {
             if matches!(kind, Kind::Synced) {
-                tx.execute("UPDATE message_metadata SET value=json_set(value,'$.beforeSyncBoundary',json_extract(value,'$.promptOrigin')) WHERE message_id=?1",[id])?;
+                tx.execute("UPDATE deepseek_code_message_metadata SET value=json_set(value,'$.beforeSyncBoundary',json_extract(value,'$.promptOrigin')) WHERE message_id=?1",[id])?;
             }
             tx.execute(
-                "INSERT INTO message_metadata VALUES(?1,?2) ON CONFLICT(message_id) DO UPDATE SET value=json_patch(message_metadata.value,excluded.value)",
+                "INSERT INTO deepseek_code_message_metadata VALUES(?1,?2) ON CONFLICT(message_id) DO UPDATE SET value=json_patch(deepseek_code_message_metadata.value,excluded.value)",
                 [id, &metadata],
             )?;
             match storage {
@@ -103,23 +103,23 @@ pub(super) fn summary_metadata(origin: &str, git: Option<&str>) -> String {
 /// A partial summary of the suffix keeps its earlier rows. The branch has a
 /// new memory epoch even though its transcript still starts at the old cut.
 pub(super) fn freeze_retained_prefix(tx: &Connection, memory: &Admission) -> Result<()> {
-    let cut: Option<String> = tx.query_row("SELECT id FROM messages WHERE is_compact_boundary ORDER BY sort_order DESC,rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?;
+    let cut: Option<String> = tx.query_row("SELECT id FROM deepseek_code_messages WHERE is_compact_boundary ORDER BY sort_order DESC,rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?;
     memory.frozen_index()?.seal(tx, cut.as_deref())
 }
 
 pub(super) fn demote(tx: &Connection, id: &str, shared: bool) -> Result<()> {
     tx.execute(
-        "UPDATE messages SET is_compact_boundary=0 WHERE id=?1",
+        "UPDATE deepseek_code_messages SET is_compact_boundary=0 WHERE id=?1",
         [id],
     )?;
     if shared {
         tx.execute(
-            "DELETE FROM peripheral_settings WHERE key='compaction.native.'||?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key='compaction.native.'||?1",
             [id],
         )?;
     } else {
-        tx.execute("DELETE FROM native_boundaries WHERE message_id=?1", [id])?;
-        tx.execute("UPDATE message_metadata SET value=json_remove(json_set(value,'$.promptOrigin',
+        tx.execute("DELETE FROM deepseek_code_native_boundaries WHERE message_id=?1", [id])?;
+        tx.execute("UPDATE deepseek_code_message_metadata SET value=json_remove(json_set(value,'$.promptOrigin',
             coalesce(json_extract(value,'$.beforeSyncBoundary'),'sync')),'$.beforeSyncBoundary') WHERE message_id=?1", [id])?;
     }
     Ok(())

@@ -126,7 +126,7 @@ async fn queued_compaction(autocompact: bool) -> Result<()> {
         assert_eq!((rows, bytes.div_ceil(3)), (3, 48_514));
         let pending: bool = stores.shard_sql(shard.id(), |c| {
             c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages m JOIN peripheral_settings p
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_messages m JOIN deepseek_code_peripheral_settings p
                  ON p.key='prompt.pending.'||m.id WHERE m.content='saffron QUEUED_INPUT_7F03')",
                 [],
                 |row| row.get(0),
