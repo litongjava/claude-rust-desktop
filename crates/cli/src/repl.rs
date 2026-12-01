@@ -795,7 +795,7 @@ async fn all_tools_keep_numbers_in_resume_and_detailed_transcript() {
     )
     .unwrap();
     display.restore_numbers(&session).unwrap();
-    let snapshot = serde_json::json!({"id":"request-fixture","startedAt":1000,"model":"fixture","status":"completed","inputTokens":123000,"outputTokens":22600,"usage":{"prompt_tokens":123000,"completion_tokens":22600},"systemPrompt":"must not be copied into live accounting"});
+    let snapshot = serde_json::json!({"id":"request-fixture","startedAt":1000,"model":"fixture","status":"completed","inputTokens":123000,"outputTokens":22600,"normalizedUsage":{"input_uncached":123000,"output":22600},"usage":{"prompt_tokens":123000,"completion_tokens":22600},"systemPrompt":"must not be copied into live accounting"});
     crate::session_commands::save_live_requests(&session, &[snapshot.clone()]).unwrap();
     let live = crate::session_commands::live_requests(&session).unwrap();
     assert!(live[0].get("systemPrompt").is_none());

@@ -1950,7 +1950,7 @@ mod agent_row_tests {
             context.db.shard_sql(session, |conn| -> rusqlite::Result<()> {
                 conn.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order) VALUES ('m',?1,'assistant','','now',0)",[session])?;
                 for (id,tokens) in requests {
-                    conn.execute("INSERT INTO model_requests(id,message_id,conversation_id,output_tokens) VALUES (?1,'m',?2,?3)", (id,session,tokens))?;
+                    conn.execute("INSERT INTO model_requests(id,message_id,conversation_id,normalized_usage) VALUES (?1,'m',?2,json_object('output',?3))", (id,session,tokens))?;
                 }
                 conn.execute("UPDATE manifest SET message_count=(SELECT count(*) FROM messages),content_revision=content_revision+1",[])?;
                 Ok(())
@@ -1964,7 +1964,8 @@ mod agent_row_tests {
         context
             .db.seed_preference("child", deepseek_code_core::db::session_store::settings::LIVE_REQUESTS,
                 &serde_json::json!([
-                    {"id":"r1","outputTokens":1200}, {"id":"r4","outputTokens":200},
+                    {"id":"r1","outputTokens":1200,"normalizedUsage":{"output":1200}},
+                    {"id":"r4","outputTokens":200,"normalizedUsage":{"output":200}},
                     {"id":"r5","outputTokens":null}
                 ]),
             )
