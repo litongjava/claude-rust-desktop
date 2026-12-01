@@ -300,22 +300,23 @@ impl StreamClient {
         .expect("CLI did not finish the turn")
     }
 
-    /// Ends the run. Returns its exit status and whether a shutdown signal was
-    /// needed.
-    async fn finish(mut self) -> (std::process::ExitStatus, bool) {
+    async fn finish(mut self) -> std::process::ExitStatus {
         self.stdin.take();
-        // End of input does not end an SDK run that still owns managed
-        // background work, so ask the CLI to shut down gracefully.
-        if let Ok(status) = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await {
-            return (status.unwrap(), false);
-        }
+        // Drain notification output on EOF so a full pipe cannot block exit.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while self.lines.next_line().await.unwrap().is_some() {}
+            self.child.wait().await.unwrap()
+        })
+        .await
+        .expect("CLI did not exit on EOF")
+    }
+
+    #[cfg(unix)]
+    async fn terminate(self) {
         let pid = self.child.id().expect("CLI pid") as libc::pid_t;
         assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-        let status = tokio::time::timeout(Duration::from_secs(60), self.child.wait())
-            .await
-            .expect("CLI did not exit")
-            .unwrap();
-        (status, true)
+        let status = self.finish().await;
+        assert_eq!(status.code(), Some(1), "{status}");
     }
 }
 
@@ -373,11 +374,9 @@ async fn cli_pipe_shell_takes_utf8_input_across_two_turns() {
     owner.send(user("continue the same shell")).await;
     let second = owner.result().await;
     assert_eq!(second["is_error"], false, "{second}");
-    let (status, signalled) = owner.finish().await;
-    // A run that still owns managed work ends cooperatively on SIGTERM.
     assert!(
-        if signalled { status.code() == Some(1) } else { status.success() },
-        "{status}"
+        owner.finish().await.success(),
+        "CLI must exit successfully on EOF"
     );
 
     let observed = fixture
@@ -487,11 +486,20 @@ async fn cli_task_input_is_refused_in_plan_mode() {
         denied.contains("Plan mode") && !denied.contains("\"bytes_written\""),
         "TaskInput was not refused by the permission layer: {denied}"
     );
-    let (status, signalled) = owner.finish().await;
-    // A run that still owns managed work ends cooperatively on SIGTERM.
+    // Plan mode also refuses the model's TaskStop. Stop the fixture's shell
+    // before closing the stream so this owner can exit on EOF on every OS.
+    let id = fixture.task_id.lock().unwrap().clone().unwrap();
+    deepseek_code_core::tools::tasks::execute_for_session_async(
+        "TaskStop",
+        json!({"task_id": id}),
+        &data,
+        &session,
+    )
+    .await
+    .unwrap();
     assert!(
-        if signalled { status.code() == Some(1) } else { status.success() },
-        "{status}"
+        owner.finish().await.success(),
+        "CLI must exit successfully on EOF"
     );
 }
 
@@ -596,13 +604,8 @@ async fn cli_graceful_shutdown_stops_the_pipe_shell_and_its_descendant() {
     assert!(process_alive(shell), "the shell never started");
     assert!(process_alive(descendant), "the descendant never started");
 
-    // Graceful shutdown: stdin closes, the turn loop ends and the process exits.
-    let (status, signalled) = owner.finish().await;
-    // A run that still owns managed work ends cooperatively on SIGTERM.
-    assert!(
-        if signalled { status.code() == Some(1) } else { status.success() },
-        "{status}"
-    );
+    // The running shell keeps this session alive after EOF.
+    owner.terminate().await;
 
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while process_alive(shell) || process_alive(descendant) {
@@ -803,11 +806,9 @@ async fn cli_task_input_records_each_call_and_fires_tool_hooks() {
     owner.send(user("write the second message")).await;
     let second = owner.result().await;
     assert_eq!(second["is_error"], false, "{second}");
-    let (status, signalled) = owner.finish().await;
-    // A run that still owns managed work ends cooperatively on SIGTERM.
     assert!(
-        if signalled { status.code() == Some(1) } else { status.success() },
-        "{status}"
+        owner.finish().await.success(),
+        "CLI must exit successfully on EOF"
     );
 
     // The provider raw id really was reused across two assistant messages.
@@ -1057,11 +1058,9 @@ async fn cli_task_input_pre_hook_denial_writes_no_stdin_bytes() {
     owner.send(user("start the denied shell")).await;
     let result = owner.result().await;
     assert_eq!(result["is_error"], false, "{result}");
-    let (status, signalled) = owner.finish().await;
-    // A run that still owns managed work ends cooperatively on SIGTERM.
     assert!(
-        if signalled { status.code() == Some(1) } else { status.success() },
-        "{status}"
+        owner.finish().await.success(),
+        "CLI must exit successfully on EOF"
     );
 
     let journal = hook_journal(&root.path().join("holes.jsonl"));
