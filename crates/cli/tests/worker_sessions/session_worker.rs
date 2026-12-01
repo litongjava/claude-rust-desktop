@@ -1025,7 +1025,7 @@ fn request_tool_names(body: &Value) -> Vec<String> {
 /// A live terminal does not run the turn itself: `worker_frontend::turn`
 /// submits it to the session worker, and the worker calls
 /// `Session::turn(&cli, &prompt, &mut None)`. Ownership is still proven by the
-/// worker control directory, so CompactContext must be loadable there; the
+/// worker control directory, so CompactContext must be resident there; the
 /// `input.is_some()` gate alone would hide it from every real terminal.
 #[tokio::test]
 async fn compact_context_is_offered_in_a_worker_terminal_session() {
@@ -1048,11 +1048,10 @@ async fn compact_context_is_offered_in_a_worker_terminal_session() {
                         requests.push(body);
                         requests.len() - 1
                     };
-                    // The tool the model asked for in the terminal, then the
-                    // request that may use CompactContext.
+                    // The first response may use the resident tool directly.
                     let (delta, reason) = if step == 0 {
                         (
-                            json!({"tool_calls":[{"index":0,"id":"search-compact","type":"function","function":{"name":"ToolLoad","arguments":json!({"names":["CompactContext"]}).to_string()}}]}),
+                            json!({"tool_calls":[{"index":0,"id":"compact","type":"function","function":{"name":"CompactContext","arguments":json!({"keep":"Preserve the current task and verification"}).to_string()}}]}),
                             "tool_calls",
                         )
                     } else {
@@ -1090,14 +1089,15 @@ async fn compact_context_is_offered_in_a_worker_terminal_session() {
     assert_eq!(job.status, "completed", "{:?}", job.error);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2, "{requests:?}");
+    let initial = request_tool_names(&requests[0]);
     assert!(
-        !request_tool_names(&requests[0]).iter().any(|name| name == "CompactContext"),
-        "on demand, so not resident before the search"
+        initial.iter().any(|name| name == "CompactContext"),
+        "the worker terminal must expose CompactContext immediately: {initial:?}"
     );
-    let after = request_tool_names(&requests[1]);
     assert!(
-        after.iter().any(|name| name == "CompactContext"),
-        "the worker terminal must expose CompactContext: {after:?}"
+        requests[1].to_string().contains("Compaction not needed: the context is 0% of the window (at least 30% is required)."),
+        "the direct call must reach context validation without ToolLoad: {}",
+        requests[1]
     );
     worker::shutdown(&paths.data_dir, &session).await.unwrap();
     server.abort();

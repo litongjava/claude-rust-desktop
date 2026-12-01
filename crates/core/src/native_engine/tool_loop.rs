@@ -3835,8 +3835,34 @@ impl ToolLoopExecutor {
     /// Text blocks to place before and after each message's own content: the
     /// context reminders open the first user message, and recorded turn
     /// context follows the message it was recorded for.
+    fn context_usage_reminder(&self) -> Option<String> {
+        let (used, window) = self.context_usage?;
+        if window == 0 || !self.compaction_requests_available() {
+            return None;
+        }
+        let customization = self.customization().ok()?;
+        if !customization.exposes("CompactContext", &self.loaded_tools)
+            || !self.tool_is_allowed("CompactContext")
+        {
+            return None;
+        }
+        let history = self.session_search_storage()?;
+        let threshold = crate::db::session_store::SessionAccess::select_session(&history, history.id())
+            .ok()?
+            .preference(crate::db::session_store::settings::PREFERENCES)
+            .ok()?
+            .unwrap_or_default()
+            .compact_reminder_percent();
+        if used.saturating_mul(100) < window.saturating_mul(u64::from(threshold)) {
+            return None;
+        }
+        let percent = used.saturating_mul(100) / window;
+        Some(format!("<system-reminder>\nEstimated context-window usage is now {percent}% ({used}/{window} tokens), reaching the {threshold}% compaction threshold.\n\nCall `CompactContext` once now. Set `keep` to a concise description of what compaction must preserve: the user's current goal and constraints, completed and pending work, key decisions, relevant file paths, verification results and unresolved failures, and the next steps.\n\nThis only queues compaction before the next user message; it does not compact the conversation immediately. After the call, continue the current task normally. If compaction is already queued or the tool refuses the request, do not retry in a loop.\n</system-reminder>"))
+    }
+
     fn message_additions(&self, messages: &[Value]) -> Vec<MessageAdditions> {
-        let target = (!self.context_reminders.is_empty())
+        let usage_reminder = self.context_usage_reminder();
+        let target = (!self.context_reminders.is_empty() || usage_reminder.is_some())
             .then(|| {
                 messages
                     .iter()
@@ -3851,7 +3877,11 @@ impl ToolLoopExecutor {
                     (
                         {
                             let mut before = if Some(index) == target {
-                                self.context_reminders.clone()
+                                let mut before = self.context_reminders.clone();
+                                if let Some(reminder) = &usage_reminder {
+                                    before.push(reminder.clone());
+                                }
+                                before
                             } else {
                                 Vec::new()
                             };

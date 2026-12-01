@@ -561,6 +561,9 @@ fn defaults_carry_exactly_the_core_tools() {
     let (_root, executor) = setup();
     let names = request_names(&executor);
     let mut expected: Vec<String> = CORE_TOOLS.iter().map(|name| (*name).to_owned()).collect();
+    // CompactContext is resident only when a terminal supplied context usage
+    // and the session storage needed to queue a request.
+    expected.retain(|name| name != "CompactContext");
     expected.sort();
     let mut actual = names.clone();
     actual.sort();
@@ -1072,7 +1075,7 @@ fn context_executor(root: &std::path::Path) -> ToolLoopExecutor {
 }
 
 #[test]
-fn compact_context_is_offered_only_with_context_usage() {
+fn compact_context_is_resident_only_with_context_usage() {
     let root = tempfile::tempdir().unwrap();
     let executor = context_executor(root.path());
     assert!(!executor
@@ -1084,10 +1087,9 @@ fn compact_context_is_offered_only_with_context_usage() {
         .builtin_catalog()
         .iter()
         .any(|tool| tool.name == "CompactContext"));
-    // On demand, like ProposeGoal: not a default core tool.
     let loading = crate::services::customization::default_loading("CompactContext");
-    assert!(loading.on_demand && !loading.enabled);
-    assert!(!executor
+    assert!(loading.on_demand && loading.enabled);
+    assert!(executor
         .tool_definitions()
         .unwrap()
         .iter()
@@ -1097,16 +1099,18 @@ fn compact_context_is_offered_only_with_context_usage() {
 #[test]
 fn compact_context_is_not_offered_to_subagents() {
     let root = tempfile::tempdir().unwrap();
-    let mut executor = context_executor(root.path()).with_context_usage(Some((50, 100)));
+    let mut executor = context_executor(root.path()).with_context_usage(Some((60, 100)));
     executor.delegation_depth = 1;
     assert!(!executor
         .builtin_catalog()
         .iter()
         .any(|tool| tool.name == "CompactContext"));
+    let messages = [json!({"role":"user","content":"continue"})];
+    assert!(executor.message_additions(&messages)[0].0.is_empty());
 }
 
 #[tokio::test]
-async fn tool_load_loads_compact_context_by_exact_name() {
+async fn tool_load_reports_compact_context_as_already_available() {
     let root = tempfile::tempdir().unwrap();
     let mut executor = context_executor(root.path()).with_context_usage(Some((50, 100)));
     let (_, output, failed) = executor
@@ -1118,20 +1122,86 @@ async fn tool_load_loads_compact_context_by_exact_name() {
         .await;
     assert!(!failed, "{output}");
     let result: Value = serde_json::from_str(&output).unwrap();
-    assert!(
-        result["loaded_tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|name| name == "CompactContext"),
-        "{result}"
-    );
-    // The next request carries the real definition, not just a name.
+    assert_eq!(result["loaded_tools"], json!([]));
+    assert_eq!(result["already_available"], json!(["CompactContext"]));
     assert!(executor
         .tool_definitions()
         .unwrap()
         .iter()
         .any(|tool| tool.name == "CompactContext"));
+}
+
+#[tokio::test]
+async fn compact_context_runs_without_tool_load() {
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = context_executor(root.path()).with_context_usage(Some((60, 100)));
+    let (_, output, failed) = executor
+        .execute_tool_call(
+            "CompactContext",
+            &json!({"keep":"Preserve open work"}),
+            "compact-at-sixty",
+        )
+        .await;
+    assert!(!failed, "{output}");
+    assert!(output.starts_with("Compaction queued."), "{output}");
+}
+
+fn expected_context_usage_reminder(used: u64, threshold: u8) -> String {
+    format!("<system-reminder>\nEstimated context-window usage is now {used}% ({used}/100 tokens), reaching the {threshold}% compaction threshold.\n\nCall `CompactContext` once now. Set `keep` to a concise description of what compaction must preserve: the user's current goal and constraints, completed and pending work, key decisions, relevant file paths, verification results and unresolved failures, and the next steps.\n\nThis only queues compaction before the next user message; it does not compact the conversation immediately. After the call, continue the current task normally. If compaction is already queued or the tool refuses the request, do not retry in a loop.\n</system-reminder>")
+}
+
+#[test]
+fn context_usage_reminder_starts_at_sixty_percent() {
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = context_executor(root.path());
+    let messages = [json!({"role":"user","content":"continue"})];
+    for used in [59, 60, 65] {
+        executor.context_usage = Some((used, 100));
+        let before = &executor.message_additions(&messages)[0].0;
+        if used < 60 {
+            assert!(before.is_empty(), "{used}%: {before:?}");
+        } else {
+            assert_eq!(before, &vec![expected_context_usage_reminder(used, 60)]);
+        }
+    }
+}
+
+#[test]
+fn context_usage_reminder_uses_the_configured_threshold() {
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = context_executor(root.path()).with_context_usage(Some((60, 100)));
+    executor
+        .goal_db
+        .as_ref()
+        .unwrap()
+        .open_session("tool-loading-fixture")
+        .unwrap()
+        .write(|write| {
+            write.set_setting(
+                crate::db::session_store::settings::PREFERENCES,
+                &crate::db::session_store::settings::Preferences {
+                    compact_reminder_percent: Some(70.try_into().unwrap()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let messages = [json!({"role":"user","content":"continue"})];
+    assert!(executor.message_additions(&messages)[0].0.is_empty());
+    executor.context_usage = Some((70, 100));
+    assert_eq!(
+        executor.message_additions(&messages)[0].0,
+        vec![expected_context_usage_reminder(70, 70)]
+    );
+}
+
+#[test]
+fn context_usage_reminder_respects_disabled_tool_settings() {
+    let root = tempfile::tempdir().unwrap();
+    write_switches(root.path(), &[("CompactContext", false, false)]);
+    let executor = context_executor(root.path()).with_context_usage(Some((60, 100)));
+    let messages = [json!({"role":"user","content":"continue"})];
+    assert!(executor.message_additions(&messages)[0].0.is_empty());
 }
 
 #[tokio::test]

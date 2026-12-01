@@ -19,6 +19,7 @@ struct Settings {
     /// CLI's default threshold applies.
     #[serde(default)]
     autocompact_off: bool,
+    compact_reminder_percent: Option<u8>,
     #[serde(default)]
     goal: Option<Goal>,
 }
@@ -31,6 +32,10 @@ impl Settings {
             None if self.autocompact_off => None,
             None => default_autocompact_tokens(window),
         }
+    }
+
+    fn compact_reminder_percent(&self) -> u8 {
+        self.compact_reminder_percent.unwrap_or(settings::DEFAULT_COMPACT_REMINDER_PERCENT)
     }
 }
 
@@ -189,6 +194,12 @@ pub(crate) fn autocompact_label(session: &Session) -> Result<String> {
     })
 }
 
+/// The Config tab's model-requested compaction reminder threshold.
+pub(crate) fn compact_reminder_label(session: &Session) -> Result<String> {
+    Ok(load(&session.store.db, &session.id)?.compact_reminder_percent
+        .map_or_else(|| "default".into(), |percent| format!("{percent}%")))
+}
+
 fn parse_effort(argument: &str) -> Result<Option<String>> {
     ensure!(
         ["default", "off", "low", "medium", "high", "xhigh", "max"].contains(&argument),
@@ -210,6 +221,18 @@ fn parse_threshold(argument: &str) -> Result<Option<u8>> {
         "Autocompact threshold must be between 10 and 95 percent"
     );
     Ok(Some(percent))
+}
+
+fn parse_compact_reminder_threshold(argument: &str) -> Result<u8> {
+    let percent = argument
+        .trim_end_matches('%')
+        .parse::<u8>()
+        .context("Usage: /compact-reminder default|30..95[%]")?;
+    ensure!(
+        (30..=95).contains(&percent),
+        "Compact reminder threshold must be between 30 and 95 percent"
+    );
+    Ok(percent)
 }
 
 pub async fn handle(
@@ -324,6 +347,19 @@ pub async fn handle(
                 },
             };
             command_eprintln!("Autocompact: {status}");
+        }
+        "/compact-reminder" => {
+            let mut settings = load(&session.store.db, &session.id)?;
+            if argument == "default" {
+                settings.compact_reminder_percent = None;
+                save(&session.store.db, &session.id, &settings)?;
+            } else if !argument.is_empty() {
+                settings.compact_reminder_percent = Some(parse_compact_reminder_threshold(argument)?);
+                save(&session.store.db, &session.id, &settings)?;
+            }
+            let percent = settings.compact_reminder_percent();
+            let default = if settings.compact_reminder_percent.is_some() { "" } else { " (default)" };
+            command_eprintln!("Compact reminder: {percent}% of the configured context window{default}");
         }
         "/recap" => {
             ensure!(argument.is_empty(), "Usage: /recap");
@@ -1203,6 +1239,7 @@ mod tests {
                     effort: Some("high".into()),
                     autocompact_percent: Some(80),
                     autocompact_off: false,
+                    compact_reminder_percent: Some(70),
                     goal: None,
                 },
             )
@@ -1211,6 +1248,7 @@ mod tests {
         let db = DbManager::new(path).unwrap();
         assert_eq!(load(&db, "a").unwrap().effort.as_deref(), Some("high"));
         assert_eq!(load(&db, "a").unwrap().autocompact_percent, Some(80));
+        assert_eq!(load(&db, "a").unwrap().compact_reminder_percent, Some(70));
         assert!(load(&db, "b").unwrap().effort.is_none());
     }
 
@@ -1220,6 +1258,10 @@ mod tests {
         assert_eq!(parse_threshold("off").unwrap(), None);
         for value in ["0", "100", "-1", "abc"] {
             assert!(parse_threshold(value).is_err());
+        }
+        assert_eq!(parse_compact_reminder_threshold("70%").unwrap(), 70);
+        for value in ["29", "96", "off", "abc"] {
+            assert!(parse_compact_reminder_threshold(value).is_err());
         }
         for value in ["off", "low", "medium", "high", "xhigh", "max"] {
             assert_eq!(parse_effort(value).unwrap().as_deref(), Some(value));

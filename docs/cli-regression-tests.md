@@ -453,6 +453,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 
 21. 显示：SDK `system/init` 和模型工具列表使用 `ToolLoad`。CLI 普通模式、进度行、紧凑分组以及恢复后的滚动记录显示 `ToolLoad(Read, Grep)`。长列表截断且保留右括号。64 列的紧凑模式保留 `ToolLoad(…)`，展开和折叠两种状态均可验证。回退活动行显示带名称的调用标签。浏览器工作明细和轨迹使用相同名称格式。
 
+22. `CompactContext` 常驻与提醒：有本地终端用量快照和会话存储时，首次请求直接携带工具，不需要 `ToolLoad`；无快照、子代理及既有不可用宿主保持不携带。默认提醒阈值为 60%，59% 不提醒，60% 和 65% 提醒；`/config compact-reminder default|30..95[%]` 与 Config 面板的 `Compact reminder` 行修改同一会话设置，自定义 70% 时 60% 不提醒、70% 提醒。工具双关时不提醒，既有 30% 排队校验不变。运行 core 的 `native_engine::tool_loop::tool_loading_policy_tests`、`services::customization::tests`，CLI 的 `config_sets_and_resets_the_compact_reminder_threshold`、设置持久化/非法值测试及 `--test worker_sessions session_worker::compact_context_is_offered_in_a_worker_terminal_session`。真实终端另用本地 mock 准备约 60% 历史，打开 `/config` 面板修改阈值，核对默认与自定义提醒、首次请求工具 schema，以及模型直接调用后返回 `Compaction queued.`。
+
 自动回归：`cargo test --locked -p deepseek-code-core --lib -- tool_loading_tests tool_loading_policy_tests tool_loading_restore_tests code_prompt_tests prompt:: services::customization`，以及 `cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::`。
 provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions、Responses：
 首请求不带按需工具，ToolLoad 成功后下一 HTTP 请求包含真实 schema 并执行 ListDir；

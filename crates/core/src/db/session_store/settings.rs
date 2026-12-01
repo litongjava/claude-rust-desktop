@@ -124,12 +124,16 @@ pub fn default_autocompact_tokens(window: u64) -> Option<u64> {
     Some(window * 4 / 5).filter(|tokens| *tokens > 0)
 }
 
+/// Default context percentage at which the model is reminded to queue compaction.
+pub const DEFAULT_COMPACT_REMINDER_PERCENT: u8 = 60;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub effort: Option<Effort>,
     pub autocompact_percent: Option<CompactPercent>,
     pub autocompact_off: bool,
+    pub compact_reminder_percent: Option<CompactPercent>,
     pub goal: Option<CliGoal>,
 }
 
@@ -144,6 +148,13 @@ impl Preferences {
             None if self.autocompact_off => None,
             None => default_autocompact_tokens(window),
         }
+    }
+
+    /// Context percentage at which the model is reminded to call CompactContext.
+    pub fn compact_reminder_percent(&self) -> u8 {
+        self.compact_reminder_percent
+            .map(u8::from)
+            .unwrap_or(DEFAULT_COMPACT_REMINDER_PERCENT)
     }
 }
 
