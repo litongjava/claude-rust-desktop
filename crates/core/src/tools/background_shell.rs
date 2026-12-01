@@ -6296,7 +6296,6 @@ mod foreground_output_tests {
         }
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn task_get_page_rejects_a_stale_cursor_after_truncation_or_rotation() {
         let root = tempfile::tempdir().unwrap();

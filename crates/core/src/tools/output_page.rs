@@ -14,8 +14,8 @@
 //! position. Reported as a stale cursor: a missing consumed stream, a length
 //! below the cursor position, and a changed inode.
 //! **Not detected:** a same-inode rewrite, or truncation followed by regrowing
-//! past the saved offset; and on Windows there is no portable inode, so rotation
-//! is not detected there. Those limits are documented rather than claimed.
+//! past the saved offset. Windows uses the opened handle's volume and 128-bit
+//! file ID; Unix uses device/inode. Neither identity is a content hash.
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -257,14 +257,13 @@ impl StreamPage {
 /// single handle, so a rename between validation and reading cannot mix them.
 pub(crate) struct Stream {
     file: std::fs::File,
-    device: u64,
-    inode: u64,
+    identity: String,
     size: u64,
 }
 
 impl Stream {
     pub(crate) fn generation(&self) -> String {
-        format!("{}:{}", self.device, self.inode)
+        self.identity.clone()
     }
 }
 
@@ -282,21 +281,34 @@ pub(crate) fn open_stream(path: &Path, upto: u64) -> Result<Option<Stream>> {
     };
     let metadata = file.metadata()?;
     #[cfg(unix)]
-    let (device, inode) = {
+    let identity = {
         use std::os::unix::fs::MetadataExt;
-        (metadata.dev(), metadata.ino())
+        format!("{}:{}", metadata.dev(), metadata.ino())
     };
-    // Windows has no portable inode here, so rotation is not detected there.
-    #[cfg(not(unix))]
-    let (device, inode) = (0, 0);
+    #[cfg(windows)]
+    let identity = {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, Storage::FileSystem::*};
+        let mut info = FILE_ID_INFO::default();
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                FileIdInfo,
+                &mut info as *mut _ as *mut _,
+                std::mem::size_of_val(&info) as u32,
+            )?;
+        }
+        format!("{}:{:x?}", info.VolumeSerialNumber, info.FileId.Identifier)
+    };
+    #[cfg(not(any(unix, windows)))]
+    let identity = "0:0".to_owned();
     ensure!(
         metadata.len() >= upto,
         "{STALE}: the task output is shorter than the cursor position"
     );
     Ok(Some(Stream {
         file,
-        device,
-        inode,
+        identity,
         size: metadata.len(),
     }))
 }
@@ -833,7 +845,6 @@ mod tests {
         assert!(read_bytes_page(&path, 11, 4, false).is_err());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn generation_detects_rotation_and_truncation_and_documents_the_limit() {
         let (root, path) = temp_file(b"consumer-prefix-and-more");
@@ -874,6 +885,9 @@ mod tests {
         );
     }
 
+    // Renaming over a path while this test still holds the old file open is
+    // not portable to Windows; the identity itself is covered there by the
+    // rotation tests above.
     #[cfg(not(windows))]
     #[test]
     fn one_opened_snapshot_is_used_for_validation_read_and_next_generation() {
@@ -1102,7 +1116,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn partial_first_record_progress_rejects_a_rotated_stream() {
         let root = tempfile::tempdir().unwrap();
@@ -1161,7 +1174,6 @@ mod tests {
             .is_err());
     }
 
-    #[cfg(not(windows))]
     #[test]
     fn metadata_bytes_consumed_bind_the_generation() {
         let root = tempfile::tempdir().unwrap();
