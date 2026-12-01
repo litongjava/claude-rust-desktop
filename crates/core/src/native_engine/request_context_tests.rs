@@ -205,7 +205,8 @@ async fn trace_keeps_metadata_on_completion_failure_and_cancelled_network_wait()
     };
     assert_eq!(snapshot["id"], "parent-request");
     assert_eq!(snapshot["contextUsage"]["sent_output_reserve"], 200);
-    assert!(snapshot.get("inputTokens").is_none());
+    // The snapshot names the token field before any usage arrives.
+    assert!(snapshot["inputTokens"].is_null());
     let snapshot = trace.finish("error", Some("transport failed"));
     assert_eq!(snapshot["contextUsage"]["sent_output_reserve"], 200);
     assert!(snapshot["inputTokens"].is_null());
