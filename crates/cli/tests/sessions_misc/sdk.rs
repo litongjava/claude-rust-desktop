@@ -102,7 +102,7 @@ async fn permission_request_hooks_race_sdk_and_cancel_only_the_losing_request() 
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Mode {
     Text,
     RuntimeAgent,
@@ -1805,20 +1805,12 @@ async fn check_auto_approval(mode: Mode, outcome: &'static str) {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
-    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let requests = Arc::new(Mutex::new(Vec::new()));
     let observed = requests.clone();
-    let app = Router::new().route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
+    let app = Router::new().route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
         let observed = observed.clone();
         async move {
-            assert_eq!(headers["authorization"], "Bearer isolated-classifier-fixture");
-            assert_eq!(body["model"], "explicit-classifier");
-            assert!(body.get("tools").is_none());
-            let payload: Value = serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-            assert_eq!(payload["proposed_call"]["name"], "FixtureEdit");
-            assert!(payload["transcript"].as_array().unwrap().iter().any(|entry| {
-                entry["role"] == "user" && entry["text"].as_str().is_some_and(|s| s.contains("SDK_AUTHORITY_TEXT"))
-            }));
-            observed.lock().unwrap().push(body);
+            observed.lock().unwrap().push((headers, body));
             if outcome == "unavailable" { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
             if outcome == "timeout" { tokio::time::sleep(Duration::from_millis(300)).await; }
             let content = if outcome == "malformed" { "not a classification".into() } else { json!({"decision":if outcome=="allow"{"allow"}else{"deny"},"reason_code":if outcome=="allow"{"authorized"}else{"outside_scope"}}).to_string() };
@@ -1879,11 +1871,35 @@ async fn check_auto_approval(mode: Mode, outcome: &'static str) {
             break;
         }
     }
+    assert!(client.finish().await.0.success());
+    let captured = std::mem::take(&mut *requests.lock().unwrap());
     assert_eq!(
-        requests.lock().unwrap().len(),
+        captured.len(),
         usize::from(classified),
-        "classifier calls for {outcome}"
+        "classifier calls for {mode:?}, {outcome}"
     );
+    for (headers, bytes) in captured {
+        assert_eq!(
+            headers["authorization"],
+            "Bearer isolated-classifier-fixture"
+        );
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["model"], "explicit-classifier");
+        assert!(body.get("tools").is_none());
+        let payload: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["proposed_call"]["name"], "FixtureEdit");
+        assert!(payload["transcript"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["role"] == "user"
+                    && entry["text"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("SDK_AUTHORITY_TEXT"))
+            }));
+    }
     if !protected && outcome == "allow" {
         let saved = std::fs::read_to_string(root.path().join("approval.txt"))
             .expect("allowed tool must run");
@@ -1903,7 +1919,6 @@ async fn check_auto_approval(mode: Mode, outcome: &'static str) {
         host_requests,
         usize::from(protected || (classified && outcome != "allow"))
     );
-    assert!(client.finish().await.0.success());
     classifier.abort();
 }
 
