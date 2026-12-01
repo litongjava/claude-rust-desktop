@@ -102,6 +102,7 @@
 1	crates/core/src/db/session_store/mod.rs	open_recorded	open_current_session(id,Some(incarnation))
 1	crates/core/src/db/session_store/mod.rs	open_session	open_current_session(id,expected)
 1	crates/core/src/db/session_store/observation.rs	hold_stopped_execution	open_current_session(id,Some(incarnation))
+1	crates/core/src/db/session_store/owned.rs	active_history_size_respects_microcompact_cleared_tool_results	open_session(&id)
 1	crates/core/src/db/session_store/owned.rs	select_session	open_session(id)
 3	crates/core/src/db/session_store/owned.rs	select_session	select_session(id)
 1	crates/core/src/db/session_store/peers.rs	acquire_presence	open_session(id)

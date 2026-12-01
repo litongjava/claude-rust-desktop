@@ -6,22 +6,7 @@ use deepseek_code_core::{
 use std::{path::Path, process::Command, sync::Arc};
 
 #[test]
-#[ignore = "Upgrades an older-format store; stored data from earlier builds is not kept compatible"]
 fn fork_and_clear_remain_visible_in_the_worktree_picker() -> Result<()> {
-    // Use a fresh process for the upgrade so the resolver cannot reuse the
-    // in-process root that populated the fixture.
-    if let Some(root) = std::env::var_os("I46_WORKTREE_MIGRATION_ROOT") {
-        let db = Stores::open(Path::new(&root))?;
-        for id in ["I46_FORK_ID", "I46_CLEAR_ID"] {
-            let id = std::env::var(id)?;
-            let path = db.open_session(&id)?.workspace()?;
-            assert!(db
-                .resume_entries("none", Some(&path))?
-                .iter()
-                .any(|entry| entry.conversation.id == id));
-        }
-        return Ok(());
-    }
     let root = tempfile::tempdir()?;
     let project = root.path().join("project");
     std::fs::create_dir(&project)?;
@@ -77,22 +62,6 @@ fn fork_and_clear_remain_visible_in_the_worktree_picker() -> Result<()> {
             .iter()
             .any(|r| r.conversation.id == *id));
     }
-    drop((sessions, db));
-    let conn = rusqlite::Connection::open(root.path().join("global.db"))?;
-    conn.execute(
-        "UPDATE deepseek_code_conversations SET workspace_path=?1 WHERE id IN (?2,?3)",
-        rusqlite::params![project.to_str(), fork, clear],
-    )?;
-    conn.pragma_update(None, "user_version", 14)?;
-    drop(conn);
-    let exact = "session_db_resume_parity::fork_and_clear_remain_visible_in_the_worktree_picker";
-    let upgrade = Command::new(std::env::current_exe()?)
-        .args(["--exact", exact])
-        .env("I46_WORKTREE_MIGRATION_ROOT", root.path())
-        .env("I46_FORK_ID", fork)
-        .env("I46_CLEAR_ID", clear)
-        .status()?;
-    assert!(upgrade.success());
     Ok(())
 }
 
@@ -142,7 +111,6 @@ fn default_fork_title_uses_the_displayed_source_title() -> Result<()> {
 }
 
 #[test]
-#[ignore = "Upgrades an older-format store; stored data from earlier builds is not kept compatible"]
 fn latest_preview_uses_creation_time_after_import() -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Stores::open(root.path())?;
@@ -160,33 +128,5 @@ fn latest_preview_uses_creation_time_after_import() -> Result<()> {
     db.sync_conversation(id, None, &rows)?;
     let entry = db.resume_entries("other", None)?.pop().unwrap();
     assert_eq!(entry.latest.as_deref(), Some(first_line.as_str()));
-    drop((shard, db));
-
-    let old = rusqlite::Connection::open(
-        root.path()
-            .join("data/sessions")
-            .join(id)
-            .join("session.db"),
-    )?;
-    old.execute_batch(
-        "UPDATE deepseek_code_projection_state SET latest_prompt='last in transcript'; PRAGMA user_version=9",
-    )?;
-    drop(old);
-    let global = rusqlite::Connection::open(root.path().join("global.db"))?;
-    global.execute(
-        "UPDATE deepseek_code_conversations SET latest_prompt='last in transcript' WHERE id=?1",
-        [id],
-    )?;
-    drop(global);
-    let db = Stores::open(root.path())?;
-    db.open_session(id)?;
-    assert_eq!(
-        db.resume_entries("other", None)?
-            .pop()
-            .unwrap()
-            .latest
-            .as_deref(),
-        Some(first_line.as_str())
-    );
     Ok(())
 }

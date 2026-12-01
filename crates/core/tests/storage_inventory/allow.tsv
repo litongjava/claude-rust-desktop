@@ -114,7 +114,7 @@ crates/core/tests/session_db/session_db_projection.rs	Connection::open	12	6ab375
 crates/core/tests/session_db/session_db_projection.rs	peripheral_settings	1	ae253e3d6da863296802d11ee96b7e8a2b556a167d3fce09f1f08b7a29c7f12b	Integration test inspects projected session settings
 crates/core/tests/session_db/session_db_readers.rs	Connection::open	1	cbda0bdb44496220228e1da8e83524b9adc5d99590d427af6a338ae48e1a3703	Directory writer contention and legacy-file sentinel
 crates/core/tests/session_db/session_db_readers.rs	deepseek_code.db	1	2c4a695641be9b8419879991ba23a5dbe1f4b1838a9db2e4482368bea9856505	Untouched legacy-file sentinel assertion
-crates/core/tests/session_db/session_db_resume_parity.rs	Connection::open	4	d604a0b0e7b44eb4b8f1a87fd4fecb1c1c1dae9a9e22e023108a1bbfbd22ff1b	Temporary worktree migration fixture and tied directory activity
+crates/core/tests/session_db/session_db_resume_parity.rs	Connection::open	1	1a36becb9f754c73cb874d143072015c7cbff631f1f4a633d9de527a966a079b	Fixture ties directory activity for current sessions
 crates/core/tests/session_store/detail_projection.rs	Connection::open	1	82a50157dac6b63a662a88a06217dc2818b6136a29acc08f2170cb5c783c2a5b	Test-only directory writer holds projection publication busy while the shard commits.
 crates/core/tests/session_store/session_concurrency.rs	Connection::open	1	e373254f1d65ebceb8806e6523743eb6e0a975dcc1b05ed9198a90fce348d9fa	session_concurrency integration or repository fixture
 crates/core/tests/support/session_sql.rs	Connection::open	1	7439f4f54f862e02509d4a0e97407507877c82334e1930807f73b6fd3cd23342	Fixture SQL opens existing files only and validates the selected shard identity
