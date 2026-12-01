@@ -530,23 +530,41 @@ async fn present(
     let _participants =
         jobs::hold_attachment(&session.paths.data_dir, job, &session.selected_session()?)?;
     let root = &session.paths.data_dir;
-    let result = observe(session, &job.id, &job.parent_session_id, input, display, sync_plan_mode, proposal_frontend).await;
-    // A write that found the terminal gone is the user leaving, as a close
-    // seen by the interrupt path is: cancel the turn instead of detaching it.
-    let terminal_lost = result.is_err() && crate::signals::terminating();
-    if terminal_lost && cancel_job(session, &job.id).is_ok() {
-        // Like the interrupt path, keep the session until the worker ends the
-        // turn, so the frontend still owns it when the session closes.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline
-            && jobs::get(&session.paths.data_dir, &job.id)
-                .is_ok_and(|job| matches!(job.status.as_str(), "starting" | "running"))
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let mut result = tokio::select! {
+        result = observe(session, &job.id, &job.parent_session_id, input, display, sync_plan_mode, proposal_frontend) => result,
+        _ = crate::signals::termination() => Err(anyhow::anyhow!("Worker observation interrupted by termination")),
+    };
+    let termination = crate::signals::termination_started();
+    if let Some(start) = termination {
+        let deadline = start + std::time::Duration::from_secs(5);
+        let cleanup = async {
+            let running = || -> Result<bool> {
+                Ok(matches!(
+                    jobs::get(root, &job.id)?.status.as_str(),
+                    "starting" | "running"
+                ))
+            };
+            if running()? {
+                cancel_job(session, &job.id).context("Could not cancel worker on termination")?;
+                while running()? {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let cleanup = tokio::time::timeout_at(deadline, cleanup)
+            .await
+            .context("Timed out waiting for worker cancellation")
+            .and_then(|result| result);
+        if let Err(error) = cleanup {
+            result = Err(match result {
+                Err(original) => original.context(format!("{error:#}")),
+                Ok(_) => error,
+            });
         }
     }
     let still_running = result.is_err()
-        && !terminal_lost
+        && termination.is_none()
         && jobs::get(root, &job.id)
             .is_ok_and(|job| matches!(job.status.as_str(), "starting" | "running"));
     if still_running {
@@ -696,7 +714,6 @@ async fn observe(
     // while a tick or an event is being handled still cancels the worker. The
     // loop keeps watching after cancelling, so the branch rearms.
     let mut interrupt = crate::signals::interrupt_scope();
-    let mut termination_handled = false;
     let mut terminal_actions_open = true;
     loop {
         tokio::select! {
@@ -1112,12 +1129,11 @@ async fn observe(
                     mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(session, next)));
                 }
             },
-            _ = interrupt.interrupted(), if !termination_handled => {
+            _ = interrupt.interrupted() => {
+                if crate::signals::terminating() {
+                    anyhow::bail!("Worker observation interrupted by termination");
+                }
                 if !cancelled { cancel_job(session, id)?; cancelled = true; display.set_activity("Cancelling worker"); }
-                // A termination stays signalled; after cancelling once, keep
-                // observing without selecting it again, or the loop would spin
-                // until the worker ends.
-                termination_handled = crate::signals::terminating();
                 interrupt.rearm();
             },
         }
