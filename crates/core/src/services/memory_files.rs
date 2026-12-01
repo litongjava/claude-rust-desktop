@@ -114,6 +114,49 @@ fn private_roots(roots: &[PathBuf]) -> bool {
                 .is_some_and(|home| home.canonicalize().ok() == roots[0].canonicalize().ok()))
 }
 
+fn resolves_into_memory(path: &Path, protected: &impl Fn(&Path) -> bool) -> Result<bool> {
+    use std::io::ErrorKind;
+
+    let mut path = path.to_owned();
+    for _ in 0..=40 {
+        let mut destination = None;
+        for ancestor in path.ancestors() {
+            let suffix = path.strip_prefix(ancestor)?;
+            match ancestor.canonicalize() {
+                Ok(real) if protected(&real.join(suffix)) => return Ok(true),
+                // A leaf can point out of memory through a managed parent.
+                Ok(_) if ancestor == path => continue,
+                Ok(_) => break,
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                Err(_) if destination.is_some() => continue,
+                Err(_) => {}
+            }
+            let link = match ancestor.read_link() {
+                Ok(link) => link,
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
+                    continue
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let mut next = ancestor
+                .parent()
+                .context("Invalid symbolic link path")?
+                .join(link);
+            if !suffix.as_os_str().is_empty() {
+                next.push(suffix);
+            }
+            destination = Some(next);
+        }
+        // The nearest existing ancestor was outside memory. A dangling link
+        // can still name a managed destination relative to its own directory.
+        match destination {
+            Some(next) => path = next,
+            None => return Ok(false),
+        }
+    }
+    anyhow::bail!("Too many symbolic links in tool path")
+}
+
 impl FileMemory {
     pub fn select(context: &ServiceContext, selection: &Selection) -> Result<Self> {
         ensure!(
@@ -469,23 +512,8 @@ impl FileMemory {
                     c => normalized.push(c.as_os_str()),
                 }
             }
-            // Resolve before folding "..": a symlink changes which directory it
-            // climbs out of. Check the parent separately because an existing
-            // leaf symlink can point back outside a managed directory.
-            let resolves_into_memory = |path: &Path| {
-                path.ancestors()
-                    .find_map(|ancestor| {
-                        ancestor
-                            .canonicalize()
-                            .ok()
-                            .map(|real| real.join(path.strip_prefix(ancestor).unwrap()))
-                    })
-                    .is_some_and(|resolved| protected(&resolved))
-            };
-            if !protected(&normalized)
-                && !resolves_into_memory(&absolute)
-                && !absolute.parent().is_some_and(resolves_into_memory)
-            {
+            // Resolve before folding "..": a link changes which directory it climbs out of.
+            if !protected(&normalized) && !resolves_into_memory(&absolute, &protected)? {
                 continue;
             }
             ensure!(
