@@ -251,6 +251,19 @@ impl SessionRead<'_> {
                 })?;
         crate::db::transcript::enriched_messages(self.0, &id)
     }
+    /// The last non-empty assistant message written by one of `turns`. A
+    /// background job reads its report this way, so a later turn of the same
+    /// reusable session can never stand in for it.
+    pub fn last_assistant_report_in(&self, turns: &[String]) -> Result<Option<String>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT m.content FROM messages m JOIN message_turns t ON t.message_id=m.id
+             WHERE m.role='assistant' AND m.content<>'' AND t.turn_id IN (SELECT value FROM json_each(?1))
+             ORDER BY m.sort_order DESC,m.rowid DESC LIMIT 1",
+        )?;
+        Ok(query
+            .query_row([serde_json::to_string(turns)?], |row| row.get(0))
+            .optional()?)
+    }
     pub fn last_assistant_report(&self) -> Result<Option<String>> {
         Ok(self.0.query_row("SELECT content FROM messages WHERE role='assistant' AND content<>'' ORDER BY sort_order DESC,rowid DESC LIMIT 1", [], |row| row.get(0)).optional()?)
     }

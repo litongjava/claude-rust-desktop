@@ -175,14 +175,61 @@ impl JobOwners {
         stores: &crate::db::session_store::Stores,
     ) -> Result<Option<String>> {
         use super::session_worker::{job_child, JobChild};
+        // Only turns this job ran may supply its report. A job without bound
+        // turns (it failed before its first turn, or an owned child returned
+        // its result directly) has no session report; callers fall back to the
+        // job's own events instead of the session's latest answer.
+        let Some(turns) = report_turns(&directory(root, &job.id)?)? else {
+            return Ok(None);
+        };
         match job_child(root, job)? {
             Some(JobChild::Bound { id, incarnation }) => {
-                stores.recorded_assistant_report(&id, &incarnation)
+                stores.recorded_assistant_report(&id, &incarnation, &turns)
             }
             Some(JobChild::Legacy(_)) => Ok(None),
-            None => stores.recorded_assistant_report(&job.session_id, &self.execution),
+            None => stores.recorded_assistant_report(&job.session_id, &self.execution, &turns),
         }
     }
+}
+
+const REPORT_TURNS: &str = "report-turns.json";
+
+fn report_turns(dir: &Path) -> Result<Option<Vec<String>>> {
+    match std::fs::read(dir.join(REPORT_TURNS)) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Records that `turn` of `session` runs inside the job owning this process's
+/// control directory, before the turn writes any assistant message. A job may
+/// run several turns (a goal continues in further turns), so turns are
+/// appended. Outside a background job, or for a session that is not the job's
+/// execution target (a nested CLI), this does nothing.
+pub fn bind_report_turn(root: &Path, session: &str, turn: &str) -> Result<()> {
+    let Some(value) = std::env::var_os(CONTROL_ENV) else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(value);
+    let job = read_job(&dir)?;
+    ensure!(
+        dir.canonicalize()? == directory(root, &job.id)?.canonicalize()?,
+        "Background control channel does not belong to this data directory"
+    );
+    if super::session_worker::recorded_job_target(root, &job)? != session {
+        return Ok(());
+    }
+    ensure!(
+        job.finished_ms.is_none(),
+        "Cannot bind a turn to a finished background job"
+    );
+    let mut turns = report_turns(&dir)?.unwrap_or_default();
+    if !turns.iter().any(|id| id == turn) {
+        turns.push(turn.to_owned());
+        save(&dir.join(REPORT_TURNS), &turns)?;
+    }
+    Ok(())
 }
 
 pub fn authorize_job(root: &Path, job: &Job, session: &str) -> Result<()> {

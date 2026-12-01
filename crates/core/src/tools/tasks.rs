@@ -1716,10 +1716,11 @@ mod tests {
         let child = uuid::Uuid::new_v4().to_string();
         let owner = stores.create(&parent, Default::default())?;
         let target = stores.create(&child, Default::default())?;
-        target.write(|w| w.append("assistant", "recorded history"))?;
+        let turn = insert_turn_message(root.path(), &child, "recorded", "recorded history", 1);
         let job = uuid::Uuid::new_v4().to_string();
         let dir = crate::services::background_sessions::directory(root.path(), &job)?;
         std::fs::create_dir_all(&dir)?;
+        bind_job_turn(root.path(), &job, &turn);
         std::fs::write(
             dir.join("state.json"),
             json!({
@@ -1783,6 +1784,8 @@ mod tests {
         // open beyond the wait deadline plus a short bounded read. The job's
         // own status is still reported; only the supplementary report remains
         // unavailable.
+        // The job ran a turn, so its report is read from the locked database.
+        std::fs::write(dir.join("report-turns.json"), "[\"job-turn\"]").unwrap();
         let child=job["session_id"].as_str().unwrap();
         let stores=crate::db::session_store::Stores::open(root.path()).unwrap();
         stores.create(child,Default::default()).unwrap();
@@ -1857,6 +1860,54 @@ mod tests {
         assert_eq!(result["retrieval_status"], "success");
         assert_eq!(result["stdout"], "committed report");
         writer.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[tokio::test]
+    async fn background_job_report_comes_only_from_the_job_turns() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        // Job A answered in its own turn; a later turn of the same reusable
+        // session (job B, or the user) wrote a newer answer afterwards.
+        let first = job_fixture(root.path(), &session, "completed", Some("report of job A"));
+        insert_turn_message(root.path(), &session, "later-turn", "answer of a later turn", 5);
+        let read = |id: String| {
+            let root = root.path().to_path_buf();
+            let session = session.clone();
+            // block:true returns at once for a finished job and gives the
+            // report read the normal wait budget instead of 100 ms.
+            async move {
+                execute_for_session_async(
+                    "TaskGet",
+                    json!({"task_id":id,"block":true,"timeout":5_000}),
+                    &root,
+                    &session,
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let value = read(first.clone()).await;
+        assert_eq!(value["retrieval_status"], "success", "{value}");
+        assert_eq!(value["stdout"], "report of job A");
+        let paged = execute_for_session_async(
+            "TaskGet",
+            json!({"task_id":first,"max_output_bytes":64,"block":true,"timeout":5_000}),
+            root.path(),
+            &session,
+        )
+        .await
+        .unwrap();
+        assert_eq!(paged["retrieval_status"], "success", "{paged}");
+        assert_eq!(paged["stdout"], "report of job A");
+
+        // A failed job that never ran a turn has no report of its own; it must
+        // not borrow the session's latest answer.
+        let failed = job_fixture(root.path(), &session, "failed", None);
+        let value = read(failed).await;
+        assert_eq!(value["retrieval_status"], "success", "{value}");
+        let stdout = value["stdout"].as_str().unwrap();
+        assert!(!stdout.contains("answer of a later turn"), "{value}");
+        assert!(!stdout.contains("report of job A"), "{value}");
     }
 
     #[tokio::test]
@@ -2124,12 +2175,39 @@ mod tests {
         job_fixture_with(root, session, status, report, &records, Some("warn\n"))
     }
 
-    fn insert_assistant(root: &Path, session: &str, id: &str, text: &str, order: i64) {
+    /// An assistant message written by a turn that ran inside `job`.
+    fn insert_assistant(root: &Path, session: &str, job: &str, id: &str, text: &str, order: i64) {
+        let turn = insert_turn_message(root, session, id, text, order);
+        bind_job_turn(root, job, &turn);
+    }
+
+    /// An assistant message in its own execution turn; returns the turn ID.
+    fn insert_turn_message(root: &Path, session: &str, id: &str, text: &str, order: i64) -> String {
         let paths = crate::runtime::RuntimePaths::new(root.to_path_buf()).unwrap();
         let store = crate::runtime::SessionStore::new(paths.open_database().unwrap());
-        store.db.fixture_history_write(session, |conn| crate::db::message_repo::insert_message(
-            conn,id,session,"assistant",text,None,"2026-01-01T00:00:00Z",false,order
-        )).unwrap();
+        let turn = format!("turn-{id}");
+        store.db.fixture_history_write(session, |conn| -> anyhow::Result<()> {
+            crate::db::message_repo::insert_message(
+                conn,id,session,"assistant",text,None,"2026-01-01T00:00:00Z",false,order
+            )?;
+            conn.execute(
+                "INSERT INTO execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,'2026-01-01T00:00:00Z','running')",
+                rusqlite::params![turn, session],
+            )?;
+            crate::db::turn_repo::link_message(conn, &turn, id)
+        }).unwrap();
+        turn
+    }
+
+    fn bind_job_turn(root: &Path, job: &str, turn: &str) {
+        let path = crate::services::background_sessions::directory(root, job)
+            .unwrap()
+            .join("report-turns.json");
+        let mut turns: Vec<String> = std::fs::read(&path)
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .unwrap_or_default();
+        turns.push(turn.to_owned());
+        std::fs::write(path, serde_json::to_vec(&turns).unwrap()).unwrap();
     }
 
     fn set_job_status(root: &Path, id: &str, status: &str) {
@@ -2191,7 +2269,7 @@ mod tests {
         }
         crate::services::background_sessions::JobOwners::publish(root, &job).unwrap();
         if let Some(report) = report {
-            insert_assistant(root, session, "report-1", report, 1);
+            insert_assistant(root, session, &id, "report-1", report, 1);
         }
         id
     }
@@ -2384,7 +2462,7 @@ mod tests {
 
         // A later final report plus terminal status activates replacement. A
         // cursor that spans running -> completed is refused explicitly.
-        insert_assistant(root.path(), &session, "report-2", "FINAL-CHILD-REPORT", 2);
+        insert_assistant(root.path(), &session, &id, "report-2", "FINAL-CHILD-REPORT", 2);
         set_job_status(root.path(), &id, "completed");
         let error = execute_for_session_async(
             "TaskGet",

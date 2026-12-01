@@ -156,12 +156,13 @@ impl Stores {
         &self,
         id: &str,
         incarnation: &str,
+        turns: &[String],
     ) -> Result<Option<String>> {
         let read = || -> Result<Option<String>> {
             let Some(shard) = self.selected_child(id, incarnation)? else {
                 return Ok(None);
             };
-            shard.read(|r| r.last_assistant_report())
+            shard.read(|r| r.last_assistant_report_in(turns))
         };
         match read() {
             Ok(report) => Ok(report),

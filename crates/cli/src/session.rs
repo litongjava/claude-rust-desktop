@@ -2552,6 +2552,11 @@ impl Session {
             Some(item) => self.store.db.start_desktop_input(&self.id,turn_lease.clone().context("Missing queue execution lease")?,item)?,
             None=>self.store.db.start_turn_timer(&self.id)?,
         };
+        deepseek_code_core::services::background_sessions::bind_report_turn(
+            &self.paths.data_dir,
+            &self.id,
+            &turn.record().turn_id,
+        )?;
         let compaction_gate = Default::default();
         let sdk_usage_format = self
             .binding

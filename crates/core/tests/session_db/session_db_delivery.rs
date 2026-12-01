@@ -1457,10 +1457,17 @@ async fn task_get_parent_admission_uses_the_wait_budget() -> Result<()> {
     let child_id = uuid::Uuid::new_v4().to_string();
     let parent = stores.create(&parent_id, Default::default())?;
     let child = stores.create(&child_id, Default::default())?;
-    child.write(|w| w.append("assistant", "committed report"))?;
+    // The report is the assistant message of a turn the job ran.
+    let turn = child.write(|w| {
+        let turn = w.start_turn()?;
+        let message = w.segment(&turn)?;
+        w.message_content(&message, "committed report")?;
+        Ok(turn)
+    })?;
     let job = uuid::Uuid::new_v4().to_string();
     let directory = root.path().join("tasks/background").join(&job);
     std::fs::create_dir_all(&directory)?;
+    std::fs::write(directory.join("report-turns.json"), json!([turn]).to_string())?;
     std::fs::write(
         directory.join("state.json"),
         json!({
