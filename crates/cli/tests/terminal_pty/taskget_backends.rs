@@ -266,8 +266,12 @@ fn assert_single_success(output: &std::process::Output) -> Vec<Value> {
         .iter()
         .filter(|event| event["type"] == "result")
         .collect();
-    assert_eq!(results.len(), 1, "{events:?}");
-    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
+    // Finished background work wakes a print run for another turn, which
+    // reports its own result.
+    assert!(!results.is_empty(), "{events:?}");
+    for result in &results {
+        assert_eq!(result["is_error"], false, "{result}");
+    }
     events
 }
 
