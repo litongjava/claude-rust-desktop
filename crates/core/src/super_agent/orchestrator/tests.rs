@@ -2257,7 +2257,7 @@ mod two_repository_delivery {
             use std::os::unix::fs::PermissionsExt;
             let supervisor = temp.path().join("dcl-fixture.sh");
             let test_binary = std::env::current_exe().unwrap();
-            std::fs::write(
+            crate::test_executable::write(
             &supervisor,
             format!(
                 "#!/bin/sh\nif [ -n \"$DEEPSEEK_CODE_BACKGROUND_JOB\" ]; then\n  exec '{}' --exact 'services::background_sessions::tests::run_worker_entry' --ignored --nocapture\nfi\necho run >> '{}'\nexit 0\n",
@@ -2680,7 +2680,7 @@ mod two_repository_delivery {
         fn fail_future_children(&self, code: i32) {
             use std::os::unix::fs::PermissionsExt;
             let test_binary = std::env::current_exe().unwrap();
-            std::fs::write(
+            crate::test_executable::write(
                 &self.supervisor,
                 format!(
                     "#!/bin/sh\nif [ -n \"$DEEPSEEK_CODE_BACKGROUND_JOB\" ]; then\n  exec '{}' --exact 'services::background_sessions::tests::run_worker_entry' --ignored --nocapture\nfi\nexit {code}\n",
@@ -2711,7 +2711,7 @@ mod two_repository_delivery {
             let pids = self._temp.path().join("held-child-pids");
             let release = self._temp.path().join("release-held-child");
             let test_binary = std::env::current_exe().unwrap();
-            std::fs::write(
+            crate::test_executable::write(
                 &self.supervisor,
                 format!(
                     "#!/bin/sh\nif [ -n \"$DEEPSEEK_CODE_BACKGROUND_JOB\" ]; then\n  exec '{}' --exact 'services::background_sessions::tests::run_worker_entry' --ignored --nocapture\nfi\nprintf '%s\\n%s\\n' \"$$\" \"$PPID\" > '{}'\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nexit 0\n",

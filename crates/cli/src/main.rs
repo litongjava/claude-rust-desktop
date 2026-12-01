@@ -2620,3 +2620,7 @@ mod piped_stdin_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../../core/tests/support/executable.rs"]
+mod test_executable;

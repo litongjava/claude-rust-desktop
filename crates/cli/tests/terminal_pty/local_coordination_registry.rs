@@ -2142,7 +2142,7 @@ async fn registry_failed_worktree_startup_publishes_no_row() {
     .unwrap();
     std::fs::create_dir_all(&wrapper).unwrap();
     let script = wrapper.join("git");
-    std::fs::write(
+    crate::test_executable::write(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = add ]; then\n  echo 'ROUND06B_WORKTREE_FAILURE' >&2\n  exit 7\nfi\nexec '{}' \"$@\"\n",

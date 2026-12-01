@@ -99,6 +99,18 @@ cargo test --locked --no-fail-fast -p deepseek-code-cli --test super_agent teams
 
 若出现 `Pass its exact name in the ToolLoad names array`，先确认场景是否需要显式加载工具或增加模型加载步骤；不要把未执行工具导致的后续空结果误判为 Worker 或消息传递失效。
 
+## 测试中要执行的脚本与复制的二进制
+
+测试进程是多线程的：一个线程用 `std::fs::write`/`std::fs::copy` 写可执行文件时，另一个线程恰好 fork 出的子进程会继承这个写句柄，随后 exec 该文件报 `Text file busy`（ETXTBSY），关闭或改名都无效。凡是测试里写出后会被直接执行的脚本或复制后启动的 `dcl`，都改用 `crates/core/tests/support/executable.rs` 的 `write`/`copy`：由一个专用的短命子进程写目标文件，等它退出也就等到写句柄关闭（非 Unix 仍用标准库）。只作为 `/bin/sh` 输入读取的普通数据文件不需要。core 单测用 `crate::test_executable`，CLI 的 `--bin dcl` 与 `worker_sessions`、`terminal_pty`、`tools_cli` 分组在各自根模块声明同一文件。
+
+修改这个辅助函数或新增此类夹具后，执行：
+
+```bash
+cargo test --locked -p deepseek-code-core --test environment executable_fixtures::
+```
+
+它用 32 个线程并发写、复制并立即执行脚本，并覆盖大文件内容不经 shell 展开、目标或源路径错误时明确失败。
+
 ## Worker 生命周期：旧代重建、锁释放与下一轮准入
 
 修改 `crates/core/src/services/session_worker.rs`、`crates/core/src/services/session_worker/recovery.rs`、`crates/cli/src/persistent_worker.rs` 或 `crates/cli/src/persistent_child.rs` 后，执行：

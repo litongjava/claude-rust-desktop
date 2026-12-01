@@ -1884,7 +1884,7 @@ fn run_with_failing_read(
         real = shell_quote(&real)
     );
     let wrapper = bin.join("git");
-    std::fs::write(&wrapper, script).unwrap();
+    crate::test_executable::write(&wrapper, script).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!(
         "{}:{}",

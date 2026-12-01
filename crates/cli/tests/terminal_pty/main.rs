@@ -11,3 +11,6 @@ mod task_input_owner_death;
 mod task_input_worker;
 mod taskget_backends;
 mod taskget_background;
+
+#[path = "../../../core/tests/support/executable.rs"]
+mod test_executable;

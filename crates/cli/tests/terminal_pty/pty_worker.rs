@@ -309,7 +309,7 @@ async fn model_pty_worker_resize_resume_timeout_paging_stop_and_records() {
     // A configured executable proves argv/environment/cwd come from Bash's
     // actual command builder, not an independent hard-coded shell launch.
     let wrapper = h.workspace.join("configured-bash");
-    std::fs::write(
+    crate::test_executable::write(
         &wrapper,
         "#!/bin/sh\nexport PTY_CONFIGURED=selected\nexec /bin/bash \"$@\"\n",
     )
@@ -692,7 +692,7 @@ async fn model_pty_denials_and_invalid_launches_have_no_effects() {
     // The execution gate can start while the configured executable's exec
     // fails. TaskGet must expose the real failure and completed cleanup.
     let broken = h.workspace.join("broken-bash");
-    std::fs::write(&broken, "#!/no/such/interpreter\n").unwrap();
+    crate::test_executable::write(&broken, "#!/no/such/interpreter\n").unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o700)).unwrap();
     deepseek_code_core::data_layout::write_config_file(

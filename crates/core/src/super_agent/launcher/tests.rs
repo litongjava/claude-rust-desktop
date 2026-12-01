@@ -118,7 +118,7 @@ impl Fixture {
         // the launched child it records one invocation and exits.
         let supervisor = temp.path().join("dcl-fixture.sh");
         let test_binary = std::env::current_exe().unwrap();
-        std::fs::write(
+        crate::test_executable::write(
             &supervisor,
             format!(
                 "#!/bin/sh\nif [ -n \"$DEEPSEEK_CODE_BACKGROUND_JOB\" ]; then\n  exec '{}' --exact 'services::background_sessions::tests::run_worker_entry' --ignored --nocapture\nfi\necho run >> '{}'\nexit 0\n",

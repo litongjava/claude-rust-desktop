@@ -2027,7 +2027,7 @@ mod tests {
         let counter = temp.path().join("child-runs.log");
         let test_binary = std::env::current_exe().unwrap();
         let supervisor = temp.path().join("supervisor.sh");
-        fs::write(
+        crate::test_executable::write(
             &supervisor,
             format!(
                 "#!/bin/sh\nexec '{}' --exact 'services::background_sessions::tests::run_worker_entry' --ignored --nocapture\n",
@@ -2036,7 +2036,7 @@ mod tests {
         )
         .unwrap();
         let child = temp.path().join("child.sh");
-        fs::write(
+        crate::test_executable::write(
             &child,
             format!("#!/bin/sh\necho run >> '{}'\nexit 0\n", counter.display()),
         )

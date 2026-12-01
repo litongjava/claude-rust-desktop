@@ -171,7 +171,7 @@ impl Fixture {
         } else {
             "idle-worker"
         });
-        std::fs::copy(test_cli_executable(), &executable).unwrap();
+        crate::test_executable::copy(test_cli_executable(), &executable).unwrap();
         let host = worker::ensure_worker(&context.paths.data_dir, &executable, &owner, &workspace)
             .await
             .unwrap();

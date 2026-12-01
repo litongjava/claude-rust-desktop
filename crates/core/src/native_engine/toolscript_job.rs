@@ -1726,7 +1726,7 @@ mod j1_tests {
     fn fake_worker(root: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         let path = root.join("fake-toolscript-worker");
-        fs::write(&path, script).unwrap();
+        crate::test_executable::write(&path, script).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         path
     }

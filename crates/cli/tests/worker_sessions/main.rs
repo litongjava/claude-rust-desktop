@@ -14,3 +14,6 @@ mod session_messages;
 mod session_trust;
 mod session_worker;
 mod worktree_startup;
+
+#[path = "../../../core/tests/support/executable.rs"]
+mod test_executable;

@@ -287,7 +287,7 @@ fn fake_gh(root: &std::path::Path) -> std::path::PathBuf {
     std::fs::create_dir_all(&bin).unwrap();
     let program = bin.join("gh");
     let log = root.join("gh-argv.log");
-    std::fs::write(
+    crate::test_executable::write(
         &program,
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{log}'\ncat > /dev/null\nprintf '%s' '{payload}'\n",
