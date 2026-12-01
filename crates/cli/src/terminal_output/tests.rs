@@ -172,8 +172,7 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\nunset DCL_TEST_STDOUT DCL_TEST_ARGV\nDCL_TEST_ARGV_LINES=\"$(printf '%s\\n' \"$0\" \"$@\")\" exec '{}' --ignored --exact {CHILD} --nocapture\n",
-            std::env::current_exe().unwrap().display()
+            "#!/bin/sh\nunset DCL_TEST_STDOUT DCL_TEST_ARGV\nDCL_TEST_ARGV_LINES=\"$(printf '%s\\n' \"$0\" \"$@\")\" exec \"$DCL_TEST_BINARY\" --ignored --exact {CHILD} --nocapture\n"
         ),
     )
     .unwrap();
@@ -181,6 +180,7 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    command.env("DCL_TEST_BINARY", std::env::current_exe().unwrap());
     command.env("DCL_TEST_SELF_EXE", &wrapper);
     command.get_argv_mut().truncate(1);
     command.args(["--ignored", "--exact", CHILD, "--nocapture"]);
