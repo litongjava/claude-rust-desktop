@@ -235,6 +235,8 @@ fn conversation(
         let rows = history.messages()?;
         let mut lines = Vec::new();
         let mut tool_number = 0;
+        // Replay writes in order: today's session list must not rewrite an older footer.
+        let mut todos = Vec::new();
         for message in &rows {
             if detailed {
                 separate_block(&mut lines);
@@ -346,6 +348,11 @@ fn conversation(
                     && in_running_turn
                     && tool.output.is_none();
                 // Neutral on purpose: the call may have been cut off or may still be running.
+                if tool.name == "TodoWrite" && !tool.is_error {
+                    if let Some(items) = tool.output.as_deref().and_then(|output| crate::terminal::todos::from_write(&input, output)) {
+                        todos = items;
+                    }
+                }
                 let output = tool.output.as_deref().unwrap_or("No result recorded");
                 if let (Some(recorded), false) = (recorded.as_deref_mut(), skip_running) {
                     // A saved edit looks as it did live: summary and diff preview, click for the rest.
@@ -489,20 +496,14 @@ fn conversation(
                     completion_for_message(&session.paths.data_dir, message, turn.as_ref())
                 {
                     separate_block(&mut lines);
-                    lines.push(change_view::muted(&status));
+                    let footer = crate::terminal::todos::turn_footer(&todos, width, &status);
                     if let Some(recorded) = recorded.as_deref_mut() {
                         if recorded.needs_separator() {
                             recorded.push(String::new(), None);
                         }
-                        recorded.push(
-                            change_view::render(
-                                &change_view::muted(&status),
-                                width,
-                                std::env::var_os("NO_COLOR").is_none(),
-                            ),
-                            None,
-                        );
+                        record_lines(recorded, &footer, width);
                     }
+                    lines.extend(footer);
                 }
             }
         }

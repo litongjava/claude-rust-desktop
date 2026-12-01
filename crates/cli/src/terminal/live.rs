@@ -564,6 +564,7 @@ struct State {
     /// When ctrl+x was pressed, for the ctrl+x ctrl+s chord.
     chord: Option<Instant>,
     todos: Vec<(String, String)>,
+    todos_collapsed: bool,
     agents: usize,
     foreground_agents: Vec<(crate::background_commands::HistoryAddress, String)>,
     agent_panel: Vec<crate::background_commands::Agent>,
@@ -718,6 +719,7 @@ impl State {
             shells: 0,
             chord: None,
             todos: Vec::new(),
+            todos_collapsed: false,
             agents: 0,
             foreground_agents: Vec::new(),
             agent_panel: Vec::new(),
@@ -2115,13 +2117,6 @@ impl Frame {
                 if !content.is_empty() { content.push(String::new()); }
                 running_start = Some(content.len());
             }
-            if crate::terminal::TODOS_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) && !state.todos.is_empty() {
-                // ctrl+t: the todo list below the work in progress.
-                if !content.is_empty() || running_start.is_some() { content.push(String::new()); }
-                content.extend(crate::terminal::todo_rows(&state.todos, width).into_iter().map(|(row, done, current)| {
-                    if done { format!("\x1b[2m{row}\x1b[0m") } else if current { format!("\x1b[1m{row}\x1b[0m") } else { row }
-                }));
-            }
             if !state.queued.is_empty() {
                 // Messages waiting for the model, below all work in progress.
                 content.extend(queued_rows(&state.queued, width));
@@ -2222,6 +2217,14 @@ impl Frame {
                 notices.extend(terminal_text(notice).lines().map(|line| clip(line, width)));
                 notices.push(String::new());
             }
+        }
+        if !state.todos_collapsed && state.choice.is_none() && state.mcp_menu.is_none() {
+            // Part of the composer, not the scrolling tool output. Leave room
+            // for the input and at least one complete running call on short screens.
+            let reserved = 1 + lines.len() + notices.len() + if running_start.is_some() { 2 } else { 0 };
+            let room = (size.1 as usize).saturating_sub(reserved);
+            let todos = super::todos::pinned_rows(&state.todos, width, room);
+            lines.splice(1..1, todos.iter().map(|row| super::picker::render_display_line(row, color)));
         }
         let mut content_limit = budget;
         let mut separate = self.scrollback.needs_separator();
@@ -2820,11 +2823,11 @@ fn run(
                         return screen.hand_off();
                     }
                     screen.log("")?;
-                    screen.log_rendered(&change_view::render(
-                        &change_view::muted(&footer),
-                        usize::MAX,
-                        std::env::var_os("NO_COLOR").is_none(),
-                    ));
+                    let width = crate::terminal::size().0.saturating_sub(1) as usize;
+                    let color = std::env::var_os("NO_COLOR").is_none();
+                    for line in super::todos::turn_footer(&state.todos, width, &footer) {
+                        screen.log_rendered(&change_view::render(&line, usize::MAX, color));
+                    }
                     if state.agents > 0 && error.is_none() {
                         screen.log_rendered(&change_view::render(
                             &change_view::muted("Use /subagents to switch between this session's subagents"),
@@ -3012,7 +3015,7 @@ fn run(
                             None => {}
                         }
                     } else if control && key.code == KeyCode::Char('t') {
-                        crate::terminal::TODOS_VISIBLE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                        state.todos_collapsed = !state.todos_collapsed;
                     } else if control && key.code == KeyCode::Char('x') {
                         state.chord = Some(Instant::now());
                         continue;
@@ -5145,9 +5148,9 @@ impl TurnDisplay {
             }
         }
         if let (Some(live), false, true) = (&self.live, failed, name == "TodoWrite") {
-            // Keep the ctrl+t list current as the model updates it.
-            let todos = effective_input["todos"].as_array().into_iter().flatten().map(|todo| (todo["content"].as_str().unwrap_or_default().to_owned(), todo["status"].as_str().unwrap_or("pending").to_owned())).collect();
-            let _ = live.updates.send(Update::Todos(todos));
+            if let Some(todos) = super::todos::from_write(&effective_input, output) {
+                let _ = live.updates.send(Update::Todos(todos));
+            }
         }
         if let Some(live) = &self.live {
             let previous = self.tools.remove(id);
@@ -5252,7 +5255,7 @@ impl TurnDisplay {
             None => self.notice(&change_view::plain(&lines)),
         }
     }
-    /// The todo list for ctrl+t.
+    /// Seed this turn's checklist before its first tool call.
     pub fn set_todos(&mut self, todos: Vec<(String, String)>) {
         if let Some(live) = &self.live {
             let _ = live.updates.send(Update::Todos(todos));
