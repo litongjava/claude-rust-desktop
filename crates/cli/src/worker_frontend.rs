@@ -495,7 +495,22 @@ async fn present(
         jobs::hold_attachment(&session.paths.data_dir, job, &session.selected_session()?)?;
     let root = &session.paths.data_dir;
     let result = observe(session, &job.id, &job.parent_session_id, input, display, sync_plan_mode, proposal_frontend).await;
+    // A write that found the terminal gone is the user leaving, as a close
+    // seen by the interrupt path is: cancel the turn instead of detaching it.
+    let terminal_lost = result.is_err() && crate::signals::terminating();
+    if terminal_lost && cancel_job(session, &job.id).is_ok() {
+        // Like the interrupt path, keep the session until the worker ends the
+        // turn, so the frontend still owns it when the session closes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline
+            && jobs::get(&session.paths.data_dir, &job.id)
+                .is_ok_and(|job| matches!(job.status.as_str(), "starting" | "running"))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
     let still_running = result.is_err()
+        && !terminal_lost
         && jobs::get(root, &job.id)
             .is_ok_and(|job| matches!(job.status.as_str(), "starting" | "running"));
     if still_running {
