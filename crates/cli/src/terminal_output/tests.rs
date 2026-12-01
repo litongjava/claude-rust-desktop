@@ -273,11 +273,9 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
                         && line.contains("EIO")
                         && line.contains("INJECTED")));
             }
-            if matches!(failure, DisplayFailure::FullWithTimerFailure) {
-                TurnStatus::Running
-            } else {
-                TurnStatus::Failed
-            }
+            // Only the view failed: the detached worker writes the whole reply,
+            // and the turn is settled when a frontend next opens the session.
+            TurnStatus::Running
         }
     };
     assert!(
@@ -310,6 +308,17 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
     let session = hook["session_id"].as_str().unwrap();
     let paths = RuntimePaths::new(data).unwrap();
     let store = SessionStore::new(paths.open_database().unwrap());
+    if expected_status == TurnStatus::Running {
+        // The worker outlives the failed view; wait for it to save the reply.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline
+            && !store.history(session).unwrap().iter().any(|row| {
+                row["role"] == "assistant" && row["content"].as_str() == Some(response_text().as_str())
+            })
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
     let history = store.history(session).unwrap();
     let assistant = history
         .iter()

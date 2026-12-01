@@ -554,7 +554,14 @@ async fn present(
     }
     match result {
         Ok(_) => Ok(()),
-        Err(_) => {
+        Err(error) => {
+            // A broken stdout ends the frontend; the detached worker keeps the task.
+            if let Some(failure) = error
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<crate::terminal_output::StdoutWriteFailed>())
+            {
+                return Err(failure.clone().into());
+            }
             Err(PresentedFailure(error_text.unwrap_or_else(|| "Request failed".into())).into())
         }
     }
