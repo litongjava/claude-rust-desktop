@@ -720,6 +720,7 @@ fn private_child_never_resumes_in_a_reused_parents_workspace() -> Result<()> {
 }
 
 #[test]
+#[ignore = "P1 (user_version 1) layouts are no longer upgraded: stored data from earlier development builds is not kept compatible"]
 fn accepted_p1_directory_and_shard_upgrade_without_changing_identity() -> Result<()> {
     let root = tempdir()?;
     let store = uuid::Uuid::new_v4().to_string();

@@ -1311,7 +1311,7 @@ fn fix_round_rename_recovery_retries_both_parent_barriers() -> Result<()> {
     let tmp = tempdir()?;
     let root = tmp.path().canonicalize()?;
     let global_db = root.join("global.db");
-    for sync in [&root, &root, &root.join(".global-staging")] {
+    for sync in [&root, &root, &root.join("state/staging")] {
         reject(&root, sync, &global_db)?;
         assert!(global_db.is_file());
         assert!(!root.join("state/locks/session/.initialized").exists());
