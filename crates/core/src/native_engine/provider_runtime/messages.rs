@@ -335,7 +335,11 @@ pub(in crate::native_engine) fn conversation_input(
         if api == "google-generative-ai" {
             input.push(json!({"role":if message.role == "assistant" {"model"} else {"user"},"parts":content}));
         } else if !content.is_empty() && !skip_empty_tool_assistant {
-            input.push(json!({"role":message.role,"content":content}));
+            let mut item = json!({"role":message.role,"content":content});
+            if api == "openai-responses" && message.role == "assistant" {
+                item["type"] = json!("message");
+            }
+            input.push(item);
         }
         if api == "openai-responses" {
             if let Some(calls) = message.tool_calls {

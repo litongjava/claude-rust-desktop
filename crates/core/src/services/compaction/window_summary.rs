@@ -222,7 +222,7 @@ pub(crate) fn summarize(
     let mut terminal_notices = BTreeSet::new();
     for (index, row) in rows.iter().enumerate() {
         if row["role"] == "tool" {
-            if let Some(id) = row["tool_call_id"].as_str() {
+            if let Some(id) = crate::db::model_results::result_occurrence(row, "tool_call_id") {
                 summary.tool(session.compaction_result(id)?);
             }
             continue;
@@ -233,7 +233,7 @@ pub(crate) fn summarize(
                 .into_iter()
                 .flatten()
                 .filter(|p| p["type"] == "tool_result")
-                .filter_map(|p| p["tool_use_id"].as_str())
+                .filter_map(|p| crate::db::model_results::result_occurrence(p, "tool_use_id"))
             {
                 summary.tool(session.compaction_result(id)?);
             }

@@ -6,10 +6,11 @@ const MID_TURN_CONTINUATION_FOCUS: &str = "This automatic compaction runs mid-tu
 const NATIVE_MID_TURN_CONTINUATION_PROMPT: &str = "Context was automatically compacted mid-turn. Continue executing the current task immediately from where you left off without waiting for a new user prompt.";
 
 /// A selection from the executor's canonical model history, before wire rendering.
-#[derive(Default)]
 pub(in crate::native_engine) struct CompactionHistory {
     rows: Vec<Value>,
     protected_input: Option<usize>,
+    // Freeze the successful live step before reloading flushes its trajectory.
+    tools: Option<Value>,
 }
 
 impl CompactionHistory {
@@ -303,6 +304,7 @@ impl ToolLoopExecutor {
             source: CompactionHistory {
                 rows: previous,
                 protected_input: None,
+                tools: None,
             },
             rendered_len,
         });
@@ -317,15 +319,15 @@ impl ToolLoopExecutor {
         Ok((cut, microcompact_changed, explicit))
     }
 
-    fn build_mid_turn_summary_wire<M: serde::Serialize>(
+    fn build_history_wire<M: serde::Serialize>(
         &self,
         window: &[M],
+        prepared: PreparedRequest,
     ) -> Result<super::super::followup::WireRequest> {
         let raw = window
             .iter()
             .map(serde_json::to_value)
             .collect::<serde_json::Result<Vec<_>>>()?;
-        let prepared = self.prepare_request()?;
         match self.provider.provider.api_format {
             ApiFormat::Anthropic => {
                 let messages: Vec<AnthropicMessage> = raw
@@ -420,7 +422,7 @@ impl ToolLoopExecutor {
     }
 
     fn ensure_request_fits(&self, rows: &[Value], cause: &str) -> Result<()> {
-        let wire = self.build_mid_turn_summary_wire(rows)?;
+        let wire = self.build_history_wire(rows, self.prepare_request()?)?;
         let model = &self.provider.model;
         let usage = super::super::request_context::ContextUsage::from_body(
             &wire.api,
@@ -526,9 +528,9 @@ impl ToolLoopExecutor {
 
         // Flush the active segment's tool calls and text before reloading so
         // both microcompact and full summarization see the latest progress.
+        let mut snapshot = self.compaction_history(..0);
         self.flush_replay_segment(&shard, Some(current_text))?;
         let additions = window.split_off(durable_len.min(window.len()));
-        let mut snapshot = CompactionHistory::default();
         let (_, microcompact_changed, _) =
             self.reload_with_cut(&shard, false, Some(&mut snapshot))?;
         *window = self
@@ -786,6 +788,35 @@ impl ToolLoopExecutor {
         CompactionHistory {
             rows: self.messages[cut].to_vec(),
             protected_input: None,
+            tools: self
+                .replay_snapshots
+                .last()
+                .and_then(|s| s.get("tools"))
+                .cloned(),
+        }
+    }
+
+    fn prepare_summary_request(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        live_tools: Option<Value>,
+    ) -> Result<PreparedRequest> {
+        // matching_snapshot reads the newest main trajectory first and hydrates
+        // the selected header blob. An empty tool list is a real snapshot.
+        let tools = match live_tools {
+            Some(tools) => Some(tools),
+            None => shard
+                .repository()
+                .matching_snapshot(|s| s["status"] == "completed")?
+                .and_then(|mut s| s.get_mut("tools").map(Value::take)),
+        };
+        match tools {
+            Some(tools) if !tools.is_null() => Ok(PreparedRequest {
+                tools: serde_json::from_value(tools)
+                    .context("Invalid tools in main request snapshot")?,
+                system_prompt: self.request_system_prompt(),
+            }),
+            _ => self.prepare_request(),
         }
     }
 
@@ -793,9 +824,10 @@ impl ToolLoopExecutor {
         &self,
         canonical: &[Value],
         encode: WireRowEncoder<M>,
+        prepared: PreparedRequest,
     ) -> Result<(Vec<Value>, super::super::followup::WireRequest)> {
         let rendered = self.render_canonical_history(canonical, encode)?;
-        let wire = self.build_mid_turn_summary_wire(&rendered.wire_rows)?;
+        let wire = self.build_history_wire(&rendered.wire_rows, prepared)?;
         Ok((rendered.normalized, wire))
     }
 
@@ -804,7 +836,7 @@ impl ToolLoopExecutor {
     pub(in crate::native_engine) async fn generate_compaction_snapshot(
         &self,
         shard: &crate::db::session_store::SessionDb,
-        history: CompactionHistory,
+        mut history: CompactionHistory,
         native_transport: bool,
         system: &str,
         focus: &str,
@@ -813,6 +845,7 @@ impl ToolLoopExecutor {
     ) -> Result<crate::services::compaction::GeneratedSummary> {
         use crate::services::compaction::{checkpoint::Checkpoint, native, STATE_INSTRUCTIONS};
         let system = format!("{system}\n\n{STATE_INSTRUCTIONS}");
+        let prepared = self.prepare_summary_request(shard, history.tools.take())?;
         let canonical = history.with_consolidated_rows(
             shard,
             self.parent_message_id.is_some(),
@@ -825,10 +858,10 @@ impl ToolLoopExecutor {
         let (mut rows, mut wire, native_result) = if !native_transport {
             let (rows, wire) = match self.provider.provider.api_format {
                 ApiFormat::Anthropic => {
-                    self.text_summary_input(&canonical, Self::render_anthropic_rows)?
+                    self.text_summary_input(&canonical, Self::render_anthropic_rows, prepared)?
                 }
                 ApiFormat::OpenAI => {
-                    self.text_summary_input(&canonical, Self::render_openai_rows)?
+                    self.text_summary_input(&canonical, Self::render_openai_rows, prepared)?
                 }
             };
             (rows, wire, None)
@@ -847,7 +880,7 @@ impl ToolLoopExecutor {
                 }
             }
             self.remove_compaction_indexes(&mut rows);
-            let wire = self.build_mid_turn_summary_wire(&rows)?;
+            let wire = self.build_history_wire(&rows, prepared)?;
             let result = native::generate(
                 &rows,
                 shard.id(),
@@ -1001,7 +1034,7 @@ impl ToolLoopExecutor {
         {
             return Ok(false);
         }
-        let mut snapshot = CompactionHistory::default();
+        let mut snapshot = self.compaction_history(..0);
         let mut physical_cut = None;
         let mut microcompact_changed = false;
         let mut persisted_len = window.len();

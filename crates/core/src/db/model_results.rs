@@ -67,6 +67,32 @@ pub(crate) struct ModelCall {
     pub provider_call_id: Option<String>,
 }
 
+impl ModelCall {
+    pub(crate) fn wire_id(&self) -> &str {
+        self.provider_call_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    pub(crate) fn replay_result(&self, mut result: Value) -> Value {
+        if self.wire_id() != self.id {
+            result[OCCURRENCE_ID] = Value::String(self.id.clone());
+        }
+        result
+    }
+}
+
+// Local readers need the unique database occurrence even when multiple steps
+// reuse a provider ID. Strip this provenance before serializing model input.
+pub(crate) const OCCURRENCE_ID: &str = "_tool_occurrence_id";
+
+pub(crate) fn result_occurrence<'a>(result: &'a Value, wire_field: &str) -> Option<&'a str> {
+    result[OCCURRENCE_ID]
+        .as_str()
+        .or_else(|| result[wire_field].as_str())
+}
+
 pub(crate) fn calls(conn: &Connection, message: &str, session: &str) -> Result<Vec<ModelCall>> {
     read_calls(conn, message, session, false)
 }

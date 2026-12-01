@@ -552,7 +552,7 @@ fn responses_replays_persisted_reasoning_only_before_assistant_and_tool_calls() 
             {"type":"function_call","call_id":"msg1:call_1","name":"Read","arguments":"{\"path\":\"a.rs\"}"},
             {"type":"function_call_output","call_id":"msg1:call_1","output":"file body"},
             {"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"enc-step-2"},
-            {"role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
         ])
     );
 
@@ -575,7 +575,7 @@ fn responses_replays_persisted_reasoning_only_before_assistant_and_tool_calls() 
             {"role":"user","content":[{"type":"input_text","text":"hello"}]},
             {"type":"function_call","call_id":"msg1:call_1","name":"Read","arguments":"{\"path\":\"a.rs\"}"},
             {"type":"function_call_output","call_id":"msg1:call_1","output":"file body"},
-            {"role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
         ])
     );
 }
@@ -616,7 +616,7 @@ fn responses_and_compact_preserve_mixed_history_without_synthesizing_reasoning()
     let compact = compaction_request(&p, history, "compact", None).unwrap();
     let expected = json!([
         {"role":"user","content":[{"type":"input_text","text":"hello"}]},
-        {"role":"assistant","content":[{"type":"output_text","text":"hello"}]},
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]},
         {"type":"function_call","call_id":"call_1","name":"read","arguments":"{}"},
         {"type":"function_call_output","call_id":"call_1","output":"hello"},
         reasoning

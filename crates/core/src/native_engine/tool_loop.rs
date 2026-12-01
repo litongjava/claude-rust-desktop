@@ -6453,7 +6453,6 @@ impl ToolLoopExecutor {
             if self.response_schema.is_some() {
                 full_text.clear();
             }
-            let round_text_start = full_text.len();
             tracing::info!(
                 module = "AnthropicLoop",
                 "Iteration {}/{:?} starting, base_url={}, model={}",
@@ -6509,6 +6508,7 @@ impl ToolLoopExecutor {
                 conversation_messages = request_messages.clone();
             }
 
+            let round_text_start = full_text.len();
             // One snapshot per request: the definitions, the request snapshot
             // and the tool directory all come from the same settings and
             // catalog read, so a hot change cannot make them disagree.
@@ -7358,7 +7358,6 @@ impl ToolLoopExecutor {
             if self.response_schema.is_some() {
                 full_text.clear();
             }
-            let round_text_start = full_text.len();
             tracing::info!(
                 module = "OpenAILoop",
                 "Iteration {}/{:?} starting, base_url={}, model={}",
@@ -7414,6 +7413,7 @@ impl ToolLoopExecutor {
                 conversation_messages = request_messages.clone();
             }
 
+            let round_text_start = full_text.len();
             // One snapshot per request: the definitions, the request snapshot
             // and the tool directory all come from the same settings and
             // catalog read, so a hot change cannot make them disagree.
@@ -8300,8 +8300,9 @@ impl ToolLoopExecutor {
     ) -> Result<RenderedHistory<M>> {
         // Saved turn context is keyed by the original content and its occurrence.
         let additions = self.message_additions(canonical);
-        let mut normalized = multimodal::normalize_messages(canonical)?;
+        let mut normalized = canonical.to_vec();
         self.render_history(&mut normalized)?;
+        multimodal::normalize_rows(&mut normalized)?;
         let wire_rows = encode(self, &normalized, &additions)?;
         Ok(RenderedHistory {
             normalized,

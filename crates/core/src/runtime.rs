@@ -468,7 +468,7 @@ fn emit_tool_step(
                 .iter()
                 .map(|t| {
                     json!({
-                        "id": t.id,
+                        "id": t.wire_id(),
                         "type": "function",
                         "function": {
                             "name": t.name,
@@ -491,11 +491,11 @@ fn emit_tool_step(
             }
             history.push(assistant);
             for tool in step_calls {
-                history.push(json!({
+                history.push(tool.replay_result(json!({
                     "role": "tool",
-                    "tool_call_id": tool.id,
+                    "tool_call_id": tool.wire_id(),
                     "content": tool.text.as_deref().unwrap_or(message_repo::UNFINISHED_TOOL_RESULT)
-                }));
+                })));
             }
             for tool in step_calls {
                 if let Some(note) = message_repo::tool_call_note(conn, &tool.id)? {
@@ -512,7 +512,7 @@ fn emit_tool_step(
             blocks.extend(step_calls.iter().map(|t| {
                 json!({
                     "type": "tool_use",
-                    "id": t.id,
+                    "id": t.wire_id(),
                     "name": t.name,
                     "input": t.input
                         .as_deref()
@@ -524,12 +524,12 @@ fn emit_tool_step(
             let mut results: Vec<_> = step_calls
                 .iter()
                 .map(|t| {
-                    json!({
+                    t.replay_result(json!({
                         "type": "tool_result",
-                        "tool_use_id": t.id,
+                        "tool_use_id": t.wire_id(),
                         "content": t.text.as_deref().unwrap_or(message_repo::UNFINISHED_TOOL_RESULT),
                         "is_error": t.is_error || t.text.is_none()
-                    })
+                    }))
                 })
                 .collect();
             // Approval notes follow the results as the user's own text.
@@ -621,6 +621,8 @@ pub(crate) fn replay_rows(
         let mut thinking_replayed = false;
         let mut any_step_matched = false;
         let mut ended_on_tool_step = false;
+        let mut segment_tail = Some(message.content.as_str());
+        let mut final_step_text = None;
         let mut final_step_thinking: Option<String> = None;
         let mut final_step_provider_reasoning: Option<Value> = None;
         if message.role == "assistant" {
@@ -690,6 +692,12 @@ pub(crate) fn replay_rows(
                         ended_on_tool_step = true;
                         final_step_thinking = None;
                         final_step_provider_reasoning = None;
+                        // Hosts keep either joined text deltas or paragraphs in
+                        // the segment. Count only text this step actually emits.
+                        segment_tail = segment_tail.and_then(|tail| {
+                            tail.strip_prefix(&step.text)
+                                .or_else(|| tail.strip_prefix("\n\n")?.strip_prefix(&step.text))
+                        });
                         if emit_tool_step(
                             conn,
                             id,
@@ -706,6 +714,15 @@ pub(crate) fn replay_rows(
                         ended_on_tool_step = false;
                         final_step_thinking = step.thinking;
                         final_step_provider_reasoning = step.provider_reasoning;
+                        // Keep edited or legacy segment text intact unless the
+                        // recorded final response accounts for the exact tail.
+                        final_step_text = segment_tail
+                            .filter(|tail| {
+                                !step.text.is_empty()
+                                    && (*tail == step.text
+                                        || tail.strip_prefix("\n\n") == Some(step.text.as_str()))
+                            })
+                            .map(|_| step.text);
                     }
                 }
                 if !remaining.is_empty() {
@@ -768,7 +785,7 @@ pub(crate) fn replay_rows(
             }
             content
         } else if !message.content.is_empty() {
-            Value::String(message.content.clone())
+            Value::String(final_step_text.unwrap_or_else(|| message.content.clone()))
         } else {
             continue;
         };
@@ -1567,7 +1584,9 @@ mod model_history_step_replay_tests {
         let store = SessionStore::new(paths.open_database().unwrap());
         let id = store.create(root.path(), "model", "provider").unwrap();
         store.append(&id, "user", "Run bash across steps").unwrap();
-        let assistant_id = store.append(&id, "assistant", "All done").unwrap();
+        let assistant_id = store
+            .append(&id, "assistant", "Running both.\n\nAll done")
+            .unwrap();
 
         let conn = open_session_db(&store, &id);
         let inv_step2_first = format!("{assistant_id}:inv-step2-first");
@@ -1605,6 +1624,7 @@ mod model_history_step_replay_tests {
         .to_string();
         let req2 = json!([
             {"type": "thinking", "text": "Step 2 two bashes"},
+            {"type": "text", "text": "Running both."},
             {"type": "tool_call", "id": "call_step2_first", "name": "Bash", "arguments": "{}"},
             {"type": "tool_call", "id": "call_step2_second", "name": "Bash", "arguments": "{}"}
         ])
@@ -1643,17 +1663,41 @@ mod model_history_step_replay_tests {
         assert_eq!(history.len(), 5);
         assert_eq!(history[1]["role"], "assistant");
         assert_eq!(history[1]["reasoning_content"], "Step 2 two bashes");
+        assert_eq!(history[1]["content"], "Running both.");
         assert_eq!(history[1]["tool_calls"].as_array().unwrap().len(), 2);
         // Order follows step 2's provider_call_id order (`first` then `second`).
-        assert_eq!(history[1]["tool_calls"][0]["id"], inv_step2_first);
-        assert_eq!(history[1]["tool_calls"][1]["id"], inv_step2_second);
-        assert_eq!(history[2]["tool_call_id"], inv_step2_first);
+        assert_eq!(history[1]["tool_calls"][0]["id"], "call_step2_first");
+        assert_eq!(history[1]["tool_calls"][1]["id"], "call_step2_second");
+        assert_eq!(history[2]["tool_call_id"], "call_step2_first");
         assert_eq!(history[2]["content"], "first");
-        assert_eq!(history[3]["tool_call_id"], inv_step2_second);
+        assert_eq!(history[3]["tool_call_id"], "call_step2_second");
         assert_eq!(history[3]["content"], "second");
         assert_eq!(history[4]["role"], "assistant");
         assert_eq!(history[4]["reasoning_content"], "Step 3 summary");
         assert_eq!(history[4]["content"], "All done");
+
+        let history = store.model_history(&id, &ApiFormat::Anthropic).unwrap();
+        for (index, (provider, occurrence)) in [
+            ("call_step2_first", inv_step2_first),
+            ("call_step2_second", inv_step2_second),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let call = &history[1]["content"][index + 1];
+            let result = &history[2]["content"][index];
+            assert_eq!(call["id"], provider);
+            assert_eq!(result["tool_use_id"], provider);
+            assert_eq!(
+                crate::db::model_results::result_occurrence(result, "tool_use_id"),
+                Some(occurrence.as_str())
+            );
+        }
+        let conn = open_session_db(&store, &id);
+        message_repo::update_message_content(&conn, &assistant_id, "Edited intro. All done")
+            .unwrap();
+        let edited = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+        assert_eq!(edited.last().unwrap()["content"], "Edited intro. All done");
     }
 
     #[test]
