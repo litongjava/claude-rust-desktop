@@ -294,7 +294,7 @@ pub async fn handle(
                     }).collect::<Vec<_>>().join("\n\n");
                     let text = format!("Task {id}\n\n{}\n\n{}\n\n{}", serde_json::to_string_pretty(&job)?, output.trim(), errors.trim());
                     if crate::terminal::picker::available() {
-                        let lines: Vec<_> = text.lines().map(crate::terminal::change_view::body).collect();
+                        let lines: Vec<_> = text.lines().map(task_detail_line).collect();
                         crate::terminal::transcript_pager::view(&lines)?;
                     } else {
                         command_println!("{}", safe_output(&text));
@@ -356,6 +356,10 @@ fn print_parked(report: &deepseek_code_core::services::session_parking::ParkedSt
 
 pub(crate) fn safe_output(text: &str) -> String {
     text.chars().filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t')).collect()
+}
+
+fn task_detail_line(text: &str) -> crate::terminal::change_view::Line {
+    crate::terminal::change_view::styled(text, crate::terminal::change_view::Style::TerminalDefault)
 }
 
 /// Shared elapsed-time format for task details and agent rows.
@@ -613,6 +617,16 @@ impl Task {
             Task::Job(job) => safe_output(&job.title),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn task_detail_lines_use_terminal_default_colors() {
+    let line = task_detail_line("Task details");
+    assert!(line.0.iter().all(|span| matches!(
+        span.style,
+        crate::terminal::change_view::Style::TerminalDefault
+    )));
 }
 
 #[cfg(test)]

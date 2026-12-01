@@ -561,6 +561,17 @@ mod tests {
     }
 
     #[test]
+    fn terminal_default_restores_default_colors_in_every_theme() {
+        let line = styled("Task details", Style::TerminalDefault);
+        for theme in 0..=5 {
+            assert_eq!(
+                render_with_theme(&line, 80, true, theme),
+                "\x1b[0;39;49mTask details\x1b[0m"
+            );
+        }
+    }
+
+    #[test]
     fn typed_colors_sanitize_controls_and_bound_unicode_width() {
         let line = Line(vec![span("\x1b[2J\u{4e2d}ab", Style::AddedWord)]);
         assert_eq!(render(&line, 6, false), "[2J\u{4e2d}a");
