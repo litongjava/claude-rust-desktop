@@ -1913,8 +1913,7 @@ mod failure_tests {
         assert!(jobs::authorize_attachment(&paths.data_dir, &job, &child).is_err());
     }
 
-    #[tokio::test]
-    async fn failed_observation_preserves_running_job_and_original_diagnostic() {
+    async fn running_job_fixture() -> (tempfile::TempDir, Cli, Session, jobs::Job) {
         use clap::Parser;
         let temp = tempfile::tempdir().unwrap();
         let paths = deepseek_code_core::runtime::RuntimePaths::new(temp.path().join("data")).unwrap();
@@ -1962,6 +1961,63 @@ mod failure_tests {
             serde_json::to_vec(&job).unwrap(),
         )
         .unwrap();
+        (temp, cli, session, job)
+    }
+
+    #[tokio::test]
+    async fn termination_bounds_a_worker_that_never_settles() {
+        // Termination is process-wide and sticky. Give this observer its own process.
+        const CHILD: &str = "DCL_TEST_STUCK_WORKER";
+        if std::env::var_os(CHILD).is_none() {
+            let status = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "worker_frontend::failure_tests::termination_bounds_a_worker_that_never_settles", "--nocapture"])
+                    .env(CHILD, "1")
+                    .kill_on_drop(true)
+                    .status(),
+            )
+            .await
+            .expect("observer did not exit after termination")
+            .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let (_temp, cli, session, job) = running_job_fixture().await;
+        let directory = session
+            .paths
+            .data_dir
+            .join("tasks/background")
+            .join(&job.id);
+        crate::signals::install().unwrap();
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            crate::signals::notify_terminal_loss();
+        });
+        let error = attach(&cli, &session, &job.id, &mut None)
+            .await
+            .unwrap_err();
+        let elapsed = crate::signals::termination_started().unwrap().elapsed();
+        assert!(elapsed >= std::time::Duration::from_secs(5));
+        assert!(elapsed < std::time::Duration::from_secs(8), "{elapsed:?}");
+        assert!(directory.join("cancel").is_file(), "{error:#}");
+        let log = std::fs::read_to_string(directory.join("stderr.log")).unwrap();
+        assert!(
+            log.contains("Timed out waiting for worker cancellation"),
+            "{log}"
+        );
+        assert_eq!(
+            jobs::get(&session.paths.data_dir, &job.id).unwrap().status,
+            "running"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_observation_preserves_running_job_and_original_diagnostic() {
+        let (_temp, cli, session, job) = running_job_fixture().await;
+        let paths = &session.paths;
+        let id = job.id;
+        let directory = paths.data_dir.join("tasks/background").join(&id);
         std::fs::write(directory.join("output.jsonl"), "broken-json\n").unwrap();
         let error = attach(&cli, &session, &id, &mut None).await.unwrap_err();
         assert!(error.to_string().contains("worker continues"));
