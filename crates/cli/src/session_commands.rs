@@ -1022,9 +1022,9 @@ pub async fn prepare_turn(
     context_window: Option<u32>,
     lease: Option<std::sync::Arc<deepseek_code_core::services::session_messages::ExecutionLease>>,
     gate: &AutoCompactionGate,
-) -> Result<()> {
+) -> Result<bool> {
     if !gate.may_start() {
-        return Ok(());
+        return Ok(false);
     }
     // A request the model queued is honored before this prompt even when the
     // history is below the automatic threshold. It is consumed exactly once.
@@ -1048,15 +1048,15 @@ pub async fn prepare_turn(
     let window = match context_window.filter(|v| *v > 0) {
         Some(window) => window,
         // The default needs a window; an explicit percent asks for one.
-        None if settings.autocompact_percent.is_none() => return Ok(()),
+        None if settings.autocompact_percent.is_none() => return Ok(false),
         None => anyhow::bail!("Autocompact is enabled but this model has no configured context window; use /autocompact off or configure the model"),
     };
     let Some(threshold) = settings.autocompact_tokens(window as u64) else {
-        return Ok(());
+        return Ok(false);
     };
     let (messages, estimated) = active_history(session)?;
     if messages < 2 || (estimated as u64) < threshold {
-        return Ok(());
+        return Ok(false);
     }
     crate::compaction::notice(&format!(
         "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
@@ -1068,10 +1068,13 @@ pub async fn prepare_turn(
 
 // Only a failed generation can be deferred. Cancellation, stale snapshots,
 // permissions and storage errors keep their existing disposition.
-fn defer_generation_failure(result: Result<()>) -> Result<()> {
+// Returns `Ok(true)` when compaction generation failed and was deferred so the
+// caller can fall back to microcompact; `Ok(false)` otherwise.
+fn defer_generation_failure(result: Result<()>) -> Result<bool> {
     match result {
-        Err(error) if error.is::<GenerationFailure>() => Ok(()),
-        other => other,
+        Ok(()) => Ok(false),
+        Err(error) if error.is::<GenerationFailure>() => Ok(true),
+        Err(other) => Err(other),
     }
 }
 

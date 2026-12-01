@@ -4,9 +4,12 @@ use crate::performance::{AttemptBudget, AttemptCounter, RequestFailure};
 use anyhow::Result;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
-#[cfg(test)]
-use std::time::Duration;
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Duration};
+
+/// Maximum idle time allowed between consecutive chunks once a response stream
+/// has started emitting content. Prevents hanging for 5+ minutes when an
+/// upstream proxy stalls before sending the terminal completion event.
+const STREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// One decoded response stream, already normalized to SSE text.
 pub(super) type DecodedStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
@@ -139,7 +142,27 @@ where
             let mut unparsed = String::new();
             let mut exposed = false;
             let mut failure = None;
-            while let Some(chunk) = stream.next().await {
+            loop {
+                let next_chunk = if exposed {
+                    match tokio::time::timeout(STREAM_CHUNK_IDLE_TIMEOUT, stream.next()).await {
+                        Ok(item) => item,
+                        Err(_) => {
+                            let detail = RequestFailure::stream_idle_timeout(
+                                STREAM_CHUNK_IDLE_TIMEOUT,
+                                Some(budget.used()),
+                                attempts.status(),
+                                true,
+                            );
+                            failure = Some(anyhow::Error::new(detail));
+                            break;
+                        }
+                    }
+                } else {
+                    stream.next().await
+                };
+                let Some(chunk) = next_chunk else {
+                    break;
+                };
                 let chunk = match chunk {
                     Ok(chunk) => chunk,
                     Err(error) => { failure = Some(error); break; }

@@ -2801,15 +2801,17 @@ impl Session {
             let init = self.sdk_init_message().await?;
             crate::sdk_messages::emit_init_once(|| init)?;
         }
-        if completion.admitted_message.is_none() {
+        let compaction_failed = if completion.admitted_message.is_none() {
             crate::session_commands::prepare_turn(
                 self,
                 self.context_window().await,
                 execution_lease.clone(),
                 compaction_gate,
             )
-            .await?;
-        }
+            .await?
+        } else {
+            false
+        };
         self.permissions
             .set_session_rules(&self.id, crate::permission_commands::load(self)?);
         // Read the history and its compaction boundary in one store view, so the
@@ -2818,13 +2820,26 @@ impl Session {
             &self.id,
             &self.selected_provider().await?.provider.api_format,
         )?;
-        if deepseek_code_core::services::compaction::microcompact(
-            &self.selected_session()?,
-            context_boundary.as_deref(),
-            &mut history,
-            self.context_window().await,
-        )? {
-            crate::compaction::notice("Cleared older tool results to save context.");
+        // Keep normal turns prefix-stable for Prompt Cache: only replay an
+        // already-persisted microcompact cursor here; advancing microcompact is
+        // reserved as a fallback when full/summary compaction fails.
+        if compaction_failed {
+            if deepseek_code_core::services::compaction::microcompact(
+                &self.selected_session()?,
+                context_boundary.as_deref(),
+                &mut history,
+                self.context_window().await,
+            )? {
+                crate::compaction::notice(
+                    "Auto-compact failed; cleared older tool results as fallback to save context.",
+                );
+            }
+        } else {
+            deepseek_code_core::services::compaction::replay_saved_microcompact(
+                &self.selected_session()?,
+                context_boundary.as_deref(),
+                &mut history,
+            )?;
         }
         let mut system = match &self.sdk_overrides.system_prompt {
             Some(prompt) => prompt.clone(),

@@ -7617,20 +7617,25 @@ impl ToolLoopExecutor {
                             );
                             let diagnostic = failure.diagnostic();
                             // A replay needs a real mid-body stall: transient, typed
-                            // body timeout, content already produced, no terminal
-                            // signal, an unspent application budget and a live
-                            // consumer. Anything else is final.
+                            // body timeout, no terminal signal, an unspent application
+                            // budget and a live consumer. Safe either when staged
+                            // post-content recovery is enabled OR when no answer text
+                            // has been emitted yet (only thinking / uncommitted tool calls).
+                            let effective_recovery_limit = recovery_limit
+                                .unwrap_or_else(|| crate::performance::AttemptBudget::configured().max());
+                            let safe_uncommitted_stall = assistant_content.is_none()
+                                && (request_trace.openai_recovery_content_observed()
+                                    || request_trace.first_content_observed());
                             let recoverable = !recovery_used
                                 && !self.event_tx.is_closed()
                                 && failure.class() == crate::performance::ErrorClass::Transient
                                 && failure.is_stream_body_timeout()
-                                && request_trace.openai_recovery_content_observed()
+                                && ((post_content_recovery
+                                    && request_trace.openai_recovery_content_observed())
+                                    || safe_uncommitted_stall)
                                 && failure.terminal_marker_observed() != Some(true)
                                 && !request_trace.post_content_recovery_blocked()
-                                && http_attempts
-                                    .attempts()
-                                    .zip(recovery_limit)
-                                    .is_some_and(|(used, limit)| used < limit);
+                                && http_attempts.attempts().unwrap_or(1) < effective_recovery_limit;
                             tracing::error!(
                                 module = "OpenAILoop",
                                 "Stream chunk error: {}",

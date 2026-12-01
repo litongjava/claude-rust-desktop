@@ -14,6 +14,9 @@ use std::{
 };
 
 const TTL: Duration = Duration::from_secs(300);
+/// Skip background prompt suggestions when context is already large so we do
+/// not burn a slow, timeout-prone side request on heavy sessions.
+const MAX_SUGGESTION_INPUT_TOKENS: u64 = 64_000;
 const INSTRUCTION: &str = "Write the next message this user is likely to type, using their language and style. Return only 2–12 words. Leave the reply empty if their next step is unclear. Omit evaluations, questions, assistant narration, and ideas the user hasn't raised.";
 
 // The transport records the final JSON after protocol-specific changes. Only
@@ -61,8 +64,21 @@ impl SuggestionCapture {
         options: &RequestOptions,
     ) {
         let mut capture = self.0.lock().unwrap();
+        let is_max_effort = snapshot["effort"]
+            .as_str()
+            .is_some_and(|effort| effort.eq_ignore_ascii_case("max"));
+        let input_tokens = snapshot["inputTokens"].as_u64().unwrap_or_default();
+        let high_context = input_tokens >= MAX_SUGGESTION_INPUT_TOKENS
+            || snapshot["contextWindow"]
+                .as_u64()
+                .filter(|&w| w > 0)
+                .is_some_and(|w| input_tokens.saturating_mul(100) / w >= 40);
         let cache_read = snapshot["cacheReadTokens"].as_u64().unwrap_or_default() > 0;
-        if snapshot["status"] == "completed" && (cache_read || capture.automatic_cache) {
+        if snapshot["status"] == "completed"
+            && !is_max_effort
+            && !high_context
+            && (cache_read || capture.automatic_cache)
+        {
             capture.completed = Some(CompletedRequest {
                 provider: provider.clone(),
                 options: options.clone().with_purpose("suggestion"),

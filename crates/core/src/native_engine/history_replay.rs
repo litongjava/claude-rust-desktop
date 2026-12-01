@@ -276,16 +276,17 @@ impl ToolLoopExecutor {
             snapshot.rows.extend_from_slice(&messages[..end]);
             snapshot.protected_input = protected.map(|index| index.min(end));
         }
-        let microcompact_changed = if self.standalone_frontend && self.in_flight_window.is_none() {
-            crate::services::compaction::microcompact(
+        // Keep normal turns prefix-stable for Prompt Cache: only replay an
+        // already-persisted microcompact cursor here; advancing microcompact is
+        // reserved as a fallback when full/summary compaction fails.
+        if self.standalone_frontend && self.in_flight_window.is_none() {
+            crate::services::compaction::replay_saved_microcompact(
                 shard,
                 boundary.as_deref(),
                 &mut messages,
-                self.provider.model.context_window,
-            )?
-        } else {
-            false
-        };
+            )?;
+        }
+        let microcompact_changed = false;
         self.protected_input = protected;
         self.pending_inputs = pending;
         if boundary.is_some() {
@@ -625,6 +626,29 @@ impl ToolLoopExecutor {
         let (generated, mut record) = match result {
             Ok(pair) => pair,
             Err(_) => {
+                // Full/summary compaction failed: fall back to microcompact to
+                // clear older large tool results so the turn can still proceed.
+                if self.standalone_frontend && self.in_flight_window.is_none() {
+                    if crate::services::compaction::microcompact(
+                        &shard,
+                        self.context_boundary_id.as_deref(),
+                        &mut self.messages,
+                        self.provider.model.context_window,
+                    )? {
+                        *window = self
+                            .render_canonical_history(&self.messages, encode)?
+                            .wire_rows;
+                        window.extend(additions.clone());
+                        self.last_reported_input_tokens = None;
+                        self.last_request_message_tokens = None;
+                        let _ = self
+                            .event_tx
+                            .send(EngineEvent::CompactionNotice(
+                                "Auto-compact failed; cleared older tool results as fallback to save context.".into(),
+                            ))
+                            .await;
+                    }
+                }
                 // replay_window checks capacity on this and each skipped iteration.
                 return Ok(MidTurnCompact::Synced);
             }

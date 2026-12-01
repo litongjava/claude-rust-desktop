@@ -1146,9 +1146,29 @@ pub(crate) use microcompact::clear_tool_results;
 #[cfg(test)]
 use microcompact::{through as microcompact_through, CLEARED_TOOL_RESULT, MICROCOMPACT_MIN_CHARS};
 
-/// As the reference CLI's microcompact: once the conversation passes half the
-/// context window, large tool results older than the last few messages are
-/// replaced with a placeholder. The saved transcript is unchanged.
+/// Replays any previously persisted microcompact cursor without advancing it,
+/// keeping the prompt prefix immutable for normal turns so Prompt Cache stays warm.
+pub fn replay_saved_microcompact(
+    shard: &crate::db::session_store::SessionDb,
+    boundary: Option<&str>,
+    history: &mut [Value],
+) -> Result<()> {
+    use crate::db::session_store::settings::MICROCOMPACT;
+    let boundary = boundary.unwrap_or_default();
+    let Some(state) = shard
+        .repository()
+        .preference(MICROCOMPACT)?
+        .filter(|state| state.boundary == boundary)
+    else {
+        return Ok(());
+    };
+    let mut state = state;
+    let _ = microcompact::replay(history, &mut state, None)?;
+    Ok(())
+}
+
+/// Fallback microcompact: only invoked when full/summary compaction fails,
+/// replacing older large tool results with a placeholder to prevent context overflow.
 pub fn microcompact(
     shard: &crate::db::session_store::SessionDb,
     boundary: Option<&str>,
