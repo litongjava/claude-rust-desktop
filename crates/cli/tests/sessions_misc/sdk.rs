@@ -1649,7 +1649,8 @@ async fn dont_ask_control_denies_write_without_sdk_permission_request() {
     let server = Server::start(false, Mode::Approval).await;
     let root = tempfile::tempdir().unwrap();
     let mut client = Client::start(root.path(), &server, &["--permission-mode", "dontAsk"]);
-    client.send(json!({"type":"control_request","request_id":"invalid","request":{"subtype":"set_permission_mode","mode":"auto"}})).await;
+    // Auto is available by default, so an unknown mode is the invalid request.
+    client.send(json!({"type":"control_request","request_id":"invalid","request":{"subtype":"set_permission_mode","mode":"not-a-mode"}})).await;
     assert_eq!(
         client.frame("control_response").await["response"]["subtype"],
         "error"
@@ -1760,9 +1761,17 @@ async fn sdk_plan_clear_boundary_survives_actual_cli_process() {
 }
 
 #[tokio::test]
-async fn auto_extension_uses_explicit_classifier_and_requests_host_on_failure() {
-    for outcome in ["allow", "deny", "malformed", "unavailable", "timeout"] {
-        let server = Server::start(false, Mode::ProtectedApproval).await;
+async fn auto_mode_allows_ordinary_edits_and_asks_the_host_for_protected_paths() {
+    // Auto allows ordinary file edits and confirms protected paths with the
+    // host; neither consults the configured classifier. Classifier requests
+    // themselves are covered by the core auto-permission tests.
+    let outcome = "allow";
+    for protected in [false, true] {
+        let server = Server::start(
+            false,
+            if protected { Mode::ProtectedApproval } else { Mode::Approval },
+        )
+        .await;
         let root = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -1820,10 +1829,7 @@ async fn auto_extension_uses_explicit_classifier_and_requests_host_on_failure() 
                 .unwrap();
             let frame: Value = serde_json::from_str(&line).unwrap();
             if frame["type"] == "control_request" {
-                assert_ne!(
-                    outcome, "allow",
-                    "classified approval does not require the host"
-                );
+                assert!(protected, "an ordinary edit does not require the host");
                 assert_eq!(frame["request"]["subtype"], "can_use_tool");
                 host_requests += 1;
                 client.send(json!({"type":"control_response","response":{"subtype":"success","request_id":frame["request_id"],"response":{"behavior":"deny","message":"Fixture host denied fallback"}}})).await;
@@ -1832,9 +1838,10 @@ async fn auto_extension_uses_explicit_classifier_and_requests_host_on_failure() 
                 break;
             }
         }
-        assert_eq!(root.path().join(".bashrc").exists(), outcome == "allow");
-        assert_eq!(requests.lock().unwrap().len(), 1);
-        assert_eq!(host_requests, usize::from(outcome != "allow"));
+        assert_eq!(root.path().join("approval.txt").exists(), !protected);
+        assert!(!root.path().join(".bashrc").exists());
+        assert!(requests.lock().unwrap().is_empty());
+        assert_eq!(host_requests, usize::from(protected));
         assert!(client.finish().await.0.success());
         classifier.abort();
     }
