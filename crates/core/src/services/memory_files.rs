@@ -502,6 +502,14 @@ impl FileMemory {
                     })
                 })
                 .context("Only the current session's memory scopes are accessible")?;
+            // The scope matched only after resolving links: the path reaches the
+            // memory directory through a symbolic link alias, which is refused.
+            ensure!(
+                normalized
+                    .parent()
+                    .is_some_and(|parent| dunce::simplified(parent) == dunce::simplified(directory)),
+                "Memory paths through symbolic links are forbidden"
+            );
             let name = normalized
                 .file_name()
                 .and_then(|s| s.to_str())

@@ -518,12 +518,16 @@ pub(crate) fn replay_at(
                     .iter()
                     .any(|index| !index.excerpt.is_empty())
         }) {
-            entries.push(Entry {
-                key: format!("before-message:{id}"),
-                occurrence: 0,
-                blocks: summary.render(),
-                skill: None,
-            });
+            // A summary whose indexes render nothing adds no context to replay.
+            let blocks = summary.render();
+            if !blocks.is_empty() {
+                entries.push(Entry {
+                    key: format!("before-message:{id}"),
+                    occurrence: 0,
+                    blocks,
+                    skill: None,
+                });
+            }
         }
         if let Some(next) = r
             .setting(change(id))?
