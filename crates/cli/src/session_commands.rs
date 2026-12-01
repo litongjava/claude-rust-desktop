@@ -125,34 +125,110 @@ pub(crate) fn session_effort(session: &Session) -> Result<Option<String>> {
     Ok(load(&session.store.db, &session.id)?.effort)
 }
 
-/// The shared status fields following the permission mode.
-pub(crate) async fn model_label(session: &Session) -> String {
+/// Structured status bar snapshot shared by the idle prompt and live turn footer.
+pub(crate) async fn status_bar(session: &Session) -> crate::terminal::status_bar::StatusBarData {
+    let missing_workspace = session.is_missing_workspace();
     let effort = match session_effort(session) {
         Ok(Some(effort)) => Some(effort),
-        _ if session.is_missing_workspace() => None,
-        _ => session.selected_provider().await.ok().and_then(|provider| provider.model.effort),
+        _ if missing_workspace => None,
+        _ => session
+            .selected_provider()
+            .await
+            .ok()
+            .and_then(|provider| provider.model.effort),
     };
-    let effort = effort.filter(|value| !value.is_empty()).unwrap_or_else(|| "default".into());
-    let title = session
+    let effort = effort
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "default".into());
+    let thread_name = session
         .store
         .db
         .conversation_metadata(&session.id)
         .ok()
         .flatten()
         .and_then(|conversation| conversation.title)
-        .filter(|title| !title.trim().is_empty())
-        .unwrap_or_else(|| "Untitled".into());
-    if session.is_missing_workspace() {
-        return format!(
-            "{} {} \u{b7} {} \u{b7} {} \u{b7} read-only (directory missing)",
-            session.binding_state().model,
-            effort,
-            session.workspace.display(),
-            title.replace(['\r', '\n'], " ")
-        );
+        .map(|title| title.replace(['\r', '\n'], " "))
+        .map(|title| title.trim().to_owned())
+        .filter(|title| !title.is_empty());
+    let git_branch = if missing_workspace {
+        None
+    } else {
+        let branch = status_branch(&session.workspace).await;
+        (branch != "default").then_some(branch)
+    };
+    let project_name = if missing_workspace {
+        None
+    } else {
+        session
+            .workspace
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    };
+    let context_usage = if missing_workspace {
+        None
+    } else {
+        let window = session.context_window().await.filter(|window| *window > 0);
+        let used = session
+            .selected_session()
+            .ok()
+            .and_then(|selected| selected.repository().current_usage().ok().flatten())
+            .and_then(|value| value["input_including_cache"].as_u64())
+            .or_else(|| active_history(session).ok().map(|(_, used)| used as u64));
+        window
+            .zip(used)
+            .and_then(|(window, used)| {
+                crate::terminal::status_bar::format_context_usage(used, window as u64)
+            })
+    };
+    let cost = if missing_workspace {
+        None
+    } else {
+        session
+            .paths
+            .read_config()
+            .ok()
+            .and_then(|config| {
+                deepseek_code_core::services::usage::session_cost(
+                    &session.store.db,
+                    &session.id,
+                    &config,
+                )
+                .ok()
+            })
+            .and_then(|billing| {
+                billing["total_usd"]
+                    .as_f64()
+                    .or_else(|| billing["known_subtotal_usd"].as_f64())
+            })
+            .and_then(crate::terminal::status_bar::format_cost)
+    };
+    let settings = deepseek_code_core::services::statusline_setup::load(&session.paths.data_dir)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    crate::terminal::status_bar::StatusBarData {
+        model: session.binding_state().model.clone(),
+        effort,
+        user_host: crate::terminal::status_bar::current_user_host(),
+        current_dir: session.workspace.display().to_string(),
+        git_branch,
+        project_name,
+        thread_name,
+        context_usage,
+        cost,
+        missing_workspace,
+        use_theme_colors: settings.effective_use_theme_colors(),
+        items: settings.effective_items(),
     }
-    let branch = status_branch(&session.workspace).await;
-    format!("{} {} · {} · {} · {}", session.binding_state().model, effort, session.workspace.display(), title.replace(['\r', '\n'], " "), branch)
+}
+
+/// The shared status fields following the permission mode.
+pub(crate) async fn model_label(session: &Session) -> String {
+    status_bar(session)
+        .await
+        .render_single_line(session.permission_mode())
 }
 
 /// Read the live branch without allowing Git to stall the input prompt.

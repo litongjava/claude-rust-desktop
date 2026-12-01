@@ -1576,7 +1576,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 background_commands::running_shells(&counter_paths, &counter_session),
                 background_commands::running_monitors(&counter_paths, &counter_session),
             )));
-            input.as_ref().unwrap().set_effort(Some(session_commands::model_label(&session).await));
+            let bar = session_commands::status_bar(&session).await;
+            input
+                .as_ref()
+                .unwrap()
+                .set_effort(Some(bar.render_single_line(session.permission_mode())));
+            input.as_ref().unwrap().set_status_bar(bar);
             let agent_context = session.hook_service_context();
             let panel_context = agent_context.clone();
             let parent = session.selected_session()?;
@@ -1621,7 +1626,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         if let Err(error) = session_commands::step_effort(&session, up).await {
                             input.as_ref().unwrap().notice(format!("Reasoning effort: {error:#}"));
                         }
-                        input.as_ref().unwrap().set_effort(Some(session_commands::model_label(&session).await));
+                        let bar = session_commands::status_bar(&session).await;
+            input
+                .as_ref()
+                .unwrap()
+                .set_effort(Some(bar.render_single_line(session.permission_mode())));
+            input.as_ref().unwrap().set_status_bar(bar);
                         continue 'read;
                     },
                     Ok(Some(terminal::input::PromptEvent::CyclePermission)) => {

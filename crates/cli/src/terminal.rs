@@ -259,6 +259,8 @@ mod corner_badge;
 mod mouse_selection;
 mod pinned_prompt;
 pub mod style;
+pub mod status_bar;
+pub mod statusline_picker;
 pub(crate) mod shortcuts;
 pub mod screen_mode;
 

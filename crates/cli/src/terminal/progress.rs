@@ -353,15 +353,14 @@ impl TurnProgress {
     pub fn finish(&mut self, error: Option<&str>) {
         self.clear();
         if self.enabled {
+            let elapsed = self.started.elapsed();
             let time = chrono::Local::now().format("%-I:%M %p").to_string();
-            eprintln!(
-                "{}",
-                styled(
-                    &footer(self.started.elapsed(), error, &time),
-                    self.color,
-                    "90"
-                )
+            let line = format!(
+                "{}{}",
+                footer(elapsed, error, &time),
+                self.usage.metrics_suffix(elapsed)
             );
+            eprintln!("{}", styled(&line, self.color, "90"));
             if let Some(usage) = self.usage.summary() {
                 eprintln!(
                     "{}",
@@ -445,23 +444,96 @@ fn activity_frame(
 pub(crate) struct ReportedUsage {
     input: Option<u64>,
     output: Option<u64>,
+    cache_read: Option<u64>,
+    completed_input: u64,
+    completed_output: u64,
+    completed_cache_read: u64,
+    has_cache_metric: bool,
 }
 
 impl ReportedUsage {
+    fn flush_current(&mut self) {
+        self.completed_input = self
+            .completed_input
+            .saturating_add(self.input.take().unwrap_or(0));
+        self.completed_output = self
+            .completed_output
+            .saturating_add(self.output.take().unwrap_or(0));
+        self.completed_cache_read = self
+            .completed_cache_read
+            .saturating_add(self.cache_read.take().unwrap_or(0));
+    }
+
     pub(crate) fn update(&mut self, value: &Value) {
         // Anthropic sends partial usage updates; OpenAI sends prompt/completion.
-        // Child sessions also forward usage without a request ID, so summing
-        // these events would double-count or conflate independent requests.
-        if let Some(input) = value["input_including_cache"].as_u64() {
+        // Flush the previous request when a new request's counters reset.
+        let next_input = value["input_including_cache"].as_u64();
+        let next_output = value["output"].as_u64();
+        let next_cache_read = value["cache_read"]
+            .as_u64()
+            .or_else(|| value["cache_read_input_tokens"].as_u64())
+            .or_else(|| value["prompt_tokens_details"]["cached_tokens"].as_u64());
+        let output_reset = match (self.output, next_output) {
+            (Some(prev), Some(curr)) => curr < prev,
+            (Some(prev), None) => prev > 0 && next_input.is_some(),
+            _ => false,
+        };
+        if output_reset {
+            self.flush_current();
+        }
+        if let Some(input) = next_input {
             self.input = Some(input);
         }
-        if let Some(output) = value["output"].as_u64() {
+        if let Some(output) = next_output {
             self.output = Some(output);
+        }
+        if let Some(cache_read) = next_cache_read {
+            self.cache_read = Some(cache_read);
+            self.has_cache_metric = true;
+        } else if next_input.is_some() && value["input_uncached"].as_u64().is_some() {
+            self.has_cache_metric = true;
         }
     }
 
     pub(crate) fn output(&self) -> Option<u64> {
         self.output
+    }
+
+    pub(crate) fn total_output(&self) -> u64 {
+        self.completed_output
+            .saturating_add(self.output.unwrap_or(0))
+    }
+
+    pub(crate) fn total_input(&self) -> u64 {
+        self.completed_input
+            .saturating_add(self.input.unwrap_or(0))
+    }
+
+    pub(crate) fn total_cache_read(&self) -> u64 {
+        self.completed_cache_read
+            .saturating_add(self.cache_read.unwrap_or(0))
+    }
+
+    /// Format ` · 133.5 tok/s · cache 91%` for the step completion footer.
+    pub(crate) fn metrics_suffix(&self, elapsed: Duration) -> String {
+        let mut parts = Vec::new();
+        let output = self.total_output();
+        let secs = elapsed.as_secs_f64();
+        if output > 0 && secs > 0.0 {
+            parts.push(format!("{:.1} tok/s", output as f64 / secs));
+        }
+        let input = self.total_input();
+        if input > 0 && self.has_cache_metric {
+            let pct = ((self.total_cache_read() as f64 / input as f64) * 100.0)
+                .clamp(0.0, 100.0)
+                .round() as u64;
+            parts.push(format!("cache {pct}%"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" \u{b7} {}", parts.join(" \u{b7} "))
+        }
     }
 
     pub(crate) fn summary(&self) -> Option<String> {
@@ -1145,6 +1217,34 @@ mod tests {
         assert_eq!(progress.numbers["inv-scope-2"], 2);
         assert_eq!(progress.numbers["inv-scope-3"], 3);
         assert_eq!(progress.finished_tools.len(), 3);
+    }
+
+    #[test]
+    fn reported_usage_metrics_suffix_formats_tok_per_sec_and_cache_percent() {
+        let mut usage = ReportedUsage::default();
+        assert_eq!(usage.metrics_suffix(Duration::from_secs(10)), "");
+        usage.update(&serde_json::json!({
+            "input_including_cache": 1000,
+            "cache_read": 910,
+            "output": 1335,
+        }));
+        assert_eq!(
+            usage.metrics_suffix(Duration::from_secs(10)),
+            " \u{b7} 133.5 tok/s \u{b7} cache 91%"
+        );
+        // Second request in the same turn resets output and accumulates.
+        usage.update(&serde_json::json!({
+            "input_including_cache": 1000,
+            "cache_read": 890,
+            "output": 665,
+        }));
+        assert_eq!(usage.total_output(), 2000);
+        assert_eq!(usage.total_input(), 2000);
+        assert_eq!(usage.total_cache_read(), 1800);
+        assert_eq!(
+            usage.metrics_suffix(Duration::from_secs(10)),
+            " \u{b7} 200.0 tok/s \u{b7} cache 90%"
+        );
     }
 
 }

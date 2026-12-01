@@ -2950,11 +2950,14 @@ impl Session {
             .suggestion
             .as_ref()
             .map(|(capture, _)| capture.clone());
-        let initial_model_label = if interactive_display {
-            Some(crate::session_commands::model_label(self).await)
+        let initial_status_bar = if interactive_display {
+            Some(crate::session_commands::status_bar(self).await)
         } else {
             None
         };
+        let initial_model_label = initial_status_bar
+            .as_ref()
+            .map(|bar| bar.render_single_line(self.permission_mode()));
         let mut progress = crate::terminal::live::TurnDisplay::new_with_initial(
             interactive_display,
             self.permission_mode(),
@@ -2965,6 +2968,9 @@ impl Session {
             Some(prompt.to_owned()),
         )?
         .with_workspace(&self.workspace);
+        if let Some(bar) = initial_status_bar {
+            progress.set_status_bar(bar);
+        }
         progress.restore_numbers(self)?;
         progress.set_session_context(&self.paths.data_dir, self.selected_session()?);
         if progress.is_live() {

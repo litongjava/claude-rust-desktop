@@ -333,7 +333,8 @@ async fn single_turn(
     let executable = std::env::current_exe()?;
     // Validate interactive configuration before launching a request that must survive us.
     let history = crate::repl::prompt_history(session)?;
-    let model_label = crate::session_commands::model_label(session).await;
+    let status_bar = crate::session_commands::status_bar(session).await;
+    let model_label = status_bar.render_single_line(session.permission_mode());
     let mut display = TurnDisplay::new_with_initial(
         !crate::display_commands::load(session)?.focus,
         session.permission_mode(),
@@ -345,6 +346,7 @@ async fn single_turn(
         Some(prompt.to_owned()),
     )?
     .with_workspace(&session.workspace);
+    display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
     display.set_session_context(root, session.selected_session()?);
     if display.is_live() {
@@ -443,7 +445,8 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
         &job.session_id,
         &session.paths.data_dir.join("data/workspaces"),
     )?;
-    let model_label = crate::session_commands::model_label(session).await;
+    let status_bar = crate::session_commands::status_bar(session).await;
+    let model_label = status_bar.render_single_line(session.permission_mode());
     let mut display = TurnDisplay::new_with_initial(
         !crate::display_commands::load(session)?.focus,
         session.permission_mode(),
@@ -454,6 +457,7 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
         None,
     )?
     .with_workspace(&workspace);
+    display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
     display.set_session_context(&session.paths.data_dir, jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?);
     display.notice(&format!(
