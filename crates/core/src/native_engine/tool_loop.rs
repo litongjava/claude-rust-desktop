@@ -5582,7 +5582,7 @@ impl ToolLoopExecutor {
             let failed = result.is_err();
             return CallStep::Finished((
                 tool_input.clone(),
-                result.unwrap_or_else(|error| error.to_string()),
+                result.unwrap_or_else(|error| format!("{error:#}")),
                 failed,
             ));
         }

@@ -1133,3 +1133,25 @@ async fn tool_load_loads_compact_context_by_exact_name() {
         .iter()
         .any(|tool| tool.name == "CompactContext"));
 }
+
+#[tokio::test]
+async fn compact_context_reports_the_validation_cause() {
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = context_executor(root.path()).with_context_usage(Some((20, 100)));
+    executor.loaded_tools.insert("CompactContext".into());
+    let (_, output, failed) = executor
+        .execute_tool_call(
+            "CompactContext",
+            &json!({"keep":"Preserve open work"}),
+            "compact-too-early",
+        )
+        .await;
+    assert!(failed, "{output}");
+    assert!(output.contains("queue compaction failed"), "{output}");
+    assert!(
+        output.contains(
+            "Compaction not needed: the context is 20% of the window (at least 30% is required)."
+        ),
+        "{output}"
+    );
+}
