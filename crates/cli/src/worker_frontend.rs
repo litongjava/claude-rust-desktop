@@ -42,7 +42,12 @@ impl ProposalRetry {
         false
     }
     fn recovered(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
-        let elapsed = self.since.map(|since| now.duration_since(since));
+        // Short lock conflicts are expected. Only close a diagnostic episode
+        // that was serious enough to report in the first place.
+        let elapsed = self
+            .since
+            .filter(|_| self.reported)
+            .map(|since| now.duration_since(since));
         *self = Self::default();
         elapsed
     }
@@ -103,6 +108,33 @@ fn proposal_contention_retries_without_blocking_and_reports_only_sustained_failu
     assert_eq!(retry.recovered(now).unwrap().as_secs(), 5);
     assert!(retry.due(now));
     assert!(!retry.failed(now));
+}
+
+#[test]
+fn transient_proposal_conflicts_do_not_create_log_episodes() {
+    let start = std::time::Instant::now();
+    let mut retry = ProposalRetry::default();
+    for second in 0..60 {
+        let now = start + std::time::Duration::from_secs(second);
+        assert!(!retry.failed(now));
+        assert!(retry
+            .recovered(now + std::time::Duration::from_millis(100))
+            .is_none());
+    }
+    // A real five-second outage is still reported once, then closed once.
+    assert!(!retry.failed(start));
+    assert!(retry.failed(start + std::time::Duration::from_secs(5)));
+    assert!(!retry.failed(start + std::time::Duration::from_secs(6)));
+    assert_eq!(
+        retry
+            .recovered(start + std::time::Duration::from_secs(7))
+            .unwrap()
+            .as_secs(),
+        7
+    );
+    assert!(retry
+        .recovered(start + std::time::Duration::from_secs(8))
+        .is_none());
 }
 
 #[test]
@@ -661,11 +693,11 @@ async fn observe(
                     },
                     Some(Err(error)) if deepseek_code_core::db::is_contention(&error) => {
                         if proposal_retry.since.is_none() {
-                            log_job_observation(root, id, &format!("Goal proposal observation deferred: {error:#}"));
+                            tracing::debug!(error = %error, "Goal proposal observation deferred; retrying");
                         }
                         if proposal_retry.failed(std::time::Instant::now()) {
                             display.notice("Goal proposal status is delayed by database contention. Task output continues.");
-                            log_job_observation(root, id, "Goal proposal observation still deferred after 5000 ms");
+                            log_job_observation(root, id, &format!("Goal proposal observation still deferred after 5000 ms: {error:#}"));
                         }
                     },
                     Some(Err(error)) => {
