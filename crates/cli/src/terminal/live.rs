@@ -1,8 +1,9 @@
 //! One terminal owner while a model turn runs. The idle editor is inactive.
-#[cfg(test)]
-use crate::fixture_sql::FixtureSql;
 use super::change_view;
 use super::tool_view::Gathering;
+use crate::background_commands::panel as tasks_panel;
+#[cfg(test)]
+use crate::fixture_sql::FixtureSql;
 use crossterm::{
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton,
@@ -27,6 +28,7 @@ pub enum Action {
     Queue(String),
     SideQuestion(String),
     McpMenu(crate::mcp_menu::McpMenuRequest),
+    Tasks(tasks_panel::Call),
     Cancel,
     Detach,
     Draft(String),
@@ -74,7 +76,12 @@ enum Update {
     ),
     /// The session's working directory, shown in the footer.
     Workspace(String),
-    ShellContext(std::path::PathBuf, String, Option<deepseek_code_core::db::session_store::SessionDb>),
+    ShellContext(
+        std::path::PathBuf,
+        String,
+        Option<deepseek_code_core::db::session_store::SessionDb>,
+        String,
+    ),
     /// The model and reasoning effort, shown in the footer.
     ModelLabel(String),
     StatusBar(super::status_bar::StatusBarData),
@@ -537,6 +544,10 @@ struct State {
     /// A pending menu question; its reply goes through `answer`.
     choice: Option<Choice>,
     mcp_menu: Option<crate::mcp_menu::MenuState>,
+    tasks_session: Option<String>,
+    task_panel: Option<tasks_panel::Panel>,
+    task_reply: Option<oneshot::Receiver<anyhow::Result<tasks_panel::Response>>>,
+    monitors: usize,
     partial: String,
     usage: super::progress::ReportedUsage,
     generated_characters: usize,
@@ -695,6 +706,10 @@ impl State {
             answer: None,
             choice: None,
             mcp_menu: None,
+            tasks_session: None,
+            task_panel: None,
+            task_reply: None,
+            monitors: 0,
             partial: String::new(),
             usage: Default::default(),
             generated_characters: 0,
@@ -857,6 +872,8 @@ impl State {
     }
 
     fn question(&mut self, reply: oneshot::Sender<String>) {
+        self.task_panel = None;
+        self.task_reply = None;
         self.dismiss_closed_question();
         self.saved_draft = Some(std::mem::take(&mut self.draft));
         self.answer = Some(reply);
@@ -887,6 +904,68 @@ impl State {
             return true;
         }
         false
+    }
+
+    fn request_tasks(
+        &mut self,
+        request: tasks_panel::Request,
+        actions: &async_mpsc::UnboundedSender<Action>,
+    ) {
+        let (send, receive) = oneshot::channel();
+        self.task_reply = Some(receive);
+        let _ = actions.send(Action::Tasks(tasks_panel::Call(request, send)));
+    }
+
+    fn open_tasks(&mut self, actions: &async_mpsc::UnboundedSender<Action>) {
+        self.task_panel = Some(tasks_panel::Panel::default());
+        self.request_tasks(tasks_panel::Request::List, actions);
+    }
+
+    fn task_panel_key(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+        actions: &async_mpsc::UnboundedSender<Action>,
+    ) {
+        let (cols, height) = super::size();
+        let step = self
+            .task_panel
+            .as_mut()
+            .unwrap()
+            .key(key, cols.into(), height.into());
+        match step {
+            tasks_panel::Step::Close => {
+                self.task_panel = None;
+                self.task_reply = None;
+            }
+            tasks_panel::Step::Request(request) if self.task_reply.is_none() => {
+                self.request_tasks(request, actions)
+            }
+            _ => {}
+        }
+    }
+
+    fn poll_task_panel(&mut self) -> Option<String> {
+        let reply = match self.task_reply.as_mut()?.try_recv() {
+            Ok(result) => result,
+            Err(oneshot::error::TryRecvError::Empty) => return None,
+            Err(oneshot::error::TryRecvError::Closed) => Err(anyhow::anyhow!("Task panel closed")),
+        };
+        self.task_reply = None;
+        let panel = self.task_panel.as_mut()?;
+        match reply {
+            Ok(response) => {
+                let opened = panel.opened();
+                if !panel.apply(response) {
+                    self.task_panel = None;
+                    return (!opened).then(|| "No background tasks.".into());
+                }
+                None
+            }
+            Err(error) => {
+                self.task_panel = None;
+                Some(format!("Tasks: {error:#}"))
+            }
+        }
     }
 
     fn mcp_menu_key(
@@ -1153,6 +1232,10 @@ impl State {
             }
             let _ = actions.send(Action::SideQuestion(question.trim().into()));
             return Some("Side question submitted; main task continues.".into());
+        }
+        if text.trim() == "/tasks" && self.tasks_session.is_some() {
+            self.open_tasks(actions);
+            return None;
         }
         if text.trim() == "/subagents" {
             self.subagents_open = true;
@@ -1583,7 +1666,7 @@ struct Frame {
     /// Whether the frame ends with the input box, rather than a menu question.
     input_box: bool,
     /// Rows of the input text in the current frame.
-    input_rows: usize,
+    box_height: usize,
     /// Whether the turn's first frame has moved a short transcript down onto it.
     aligned: bool,
     /// Frame rows of the running Bash call; a click shows its output.
@@ -1781,9 +1864,14 @@ impl Frame {
     }
     /// The hand-off output and the row the prompt continues on.
     fn hand_off_output(&mut self, rows: usize) -> Option<(String, u16)> {
-        let box_height =
-            super::prompt_display::COMPOSER_CHROME_ROWS + self.input_rows.max(1);
-        if !self.input_box || self.lines.len() < box_height || self.top.is_none() || rows < box_height + 4 {
+        let box_height = self
+            .box_height
+            .max(super::prompt_display::SINGLE_LINE_BOX_ROWS);
+        if !self.input_box
+            || self.lines.len() < box_height
+            || self.top.is_none()
+            || rows < box_height + 4
+        {
             return None;
         }
         let input_box = self.lines[self.lines.len() - box_height..].to_vec();
@@ -2056,32 +2144,41 @@ impl Frame {
         let status = clip(&state.status_line(), width);
         let indicator = crate::terminal::style::mode_indicator(&state.mode);
         let compact_extra = super::scrollback::compact().then_some("Compact · Alt+M");
-        let (footer_rows, use_theme_colors) = if let Some(feedback) = state.copy_feedback.as_deref()
-        {
-            (vec![clip(feedback, width)], true)
+        let (status_rows, theme_colors) = if let Some(feedback) = state.copy_feedback.as_deref() {
+            (vec![feedback.to_owned()], true)
         } else if let Some(bar) = &state.status_bar {
-            let bg = (state.shells > 0).then(|| {
-                let word = if state.shells == 1 { "shell" } else { "shells" };
-                format!("{} {word} \u{b7} \u{2193} to manage", state.shells)
-            });
             (
-                bar.render_lines(&state.mode, bg.as_deref(), compact_extra, width),
+                bar.render_lines(&state.mode, compact_extra, width),
                 bar.use_theme_colors,
             )
         } else {
             let mode = format!(
                 "{} {}",
-                crate::terminal::style::status_mode(&state.mode),
+                super::style::status_mode(&state.mode),
                 state.model_label
             );
-            let mode = if let Some(extra) = compact_extra {
-                format!("{mode} · {extra}")
-            } else {
-                mode
-            };
-            (vec![clip(&mode, width)], true)
+            (
+                vec![
+                    compact_extra.map_or_else(|| mode.clone(), |extra| format!("{mode} · {extra}"))
+                ],
+                true,
+            )
         };
-        let mode = footer_rows.first().cloned().unwrap_or_default();
+        use super::input::editor::{background_label, composer_footer, TextStyle};
+        let footer_style = match indicator {
+            Some((_, color)) if theme_colors => TextStyle::Colored(color),
+            _ => TextStyle::Muted,
+        };
+        let footer_rows = composer_footer(
+            status_rows,
+            footer_style,
+            background_label(state.shells, state.monitors),
+            width,
+        );
+        let mode = footer_rows
+            .first()
+            .map(|row| row.0.clone())
+            .unwrap_or_default();
         // Counted from the frame's end: the footer rule, the footer rows, then the rows below the cursor.
         let cursor_from_end = super::prompt_display::COMPOSER_CHROME_ROWS
             + footer_rows.len().saturating_sub(1)
@@ -2137,10 +2234,11 @@ impl Frame {
         let closing_rule = lines.len();
         lines.push(rule);
         let footer_row = lines.len();
-        let footer_count = footer_rows.len();
-        for row in &footer_rows {
-            lines.push(clip(row, width));
-        }
+        lines.extend(
+            footer_rows
+                .iter()
+                .map(|row| super::picker::render_display_line(row, color)),
+        );
         if !color {
             lines[1] = status;
         } else {
@@ -2151,22 +2249,6 @@ impl Frame {
                 crate::terminal::style::muted()
             };
             lines[2] = format!("{}{}{}", SetForegroundColor(hint_color), lines[2], ResetColor);
-            let footer_color = if use_theme_colors {
-                indicator
-                    .as_ref()
-                    .map(|(_, c)| *c)
-                    .unwrap_or_else(crate::terminal::style::muted)
-            } else {
-                crate::terminal::style::muted()
-            };
-            for index in footer_row..footer_row + footer_count {
-                lines[index] = format!(
-                    "{}{}{}",
-                    SetForegroundColor(footer_color),
-                    lines[index],
-                    ResetColor
-                );
-            }
             for index in [3, closing_rule] {
                 lines[index] = format!(
                     "{}{}{}",
@@ -2271,8 +2353,21 @@ impl Frame {
             self.panel_height = 0;
             self.shell_rows = None;
         }
-        let choice_cursor = choice_rows.as_ref().map(|(_, selected, column)| (*selected, *column));
-        let menu_rows = if choice_rows.is_none() {
+        let choice_cursor = choice_rows
+            .as_ref()
+            .map(|(_, selected, column)| (*selected, *column));
+        let menu_rows = if let Some(tasks) =
+            state.task_panel.as_mut().filter(|_| choice_rows.is_none())
+        {
+            content.clear();
+            let (lines, cursor) = tasks.render(size.0.into(), size.1.into());
+            let from_end = lines.len() - cursor;
+            let rows = lines
+                .iter()
+                .map(|line| super::picker::render_display_line(line, color))
+                .collect();
+            Some((rows, from_end, 1))
+        } else if choice_rows.is_none() {
             state.mcp_menu.as_ref().map(|menu| {
                 let menu_budget = (size.1 as usize).saturating_sub(6).max(6);
                 let (display_lines, cursor_row) = menu.render(width, menu_budget);
@@ -2295,7 +2390,7 @@ impl Frame {
             lines = rows;
         }
         self.input_box = panel_cursor.is_none();
-        self.input_rows = draft_height;
+        self.box_height = 2 + draft_height + footer_rows.len();
         self.composer_height = lines.len();
         if super::scrollback::compact() && !self.history_view.active() {
             self.refresh_history(state, width, size.1);
@@ -2596,7 +2691,8 @@ fn run(
                     screen.finish_call(state, &id, &name, failed, short, full)?;
                     dirty = true;
                 }
-                Ok(Update::ShellContext(root, session, owner)) => {
+                Ok(Update::ShellContext(root, session, owner, selected_id)) => {
+                    state.tasks_session = owner.is_some().then_some(selected_id);
                     agent_context = owner.and_then(|owner| {
                         let paths = deepseek_code_core::runtime::RuntimePaths::new(root.clone()).ok()?;
                         let mut context = crate::services::context(&paths).ok()?;
@@ -2766,6 +2862,8 @@ fn run(
                     drop(subagents.take());
                     state.subagents_open = false;
                     state.mcp_menu = None;
+                    state.task_panel = None;
+                    state.task_reply = None;
                     if state.status_page.take().is_some() {
                         execute!(crate::terminal_output::stderr(), terminal::LeaveAlternateScreen)?;
                     }
@@ -2843,6 +2941,10 @@ fn run(
             }
         }
         if !selection.retained() { dirty |= state.dismiss_closed_question(); }
+        if let Some(message) = state.poll_task_panel() {
+            screen.log(&message)?;
+            dirty = true;
+        }
         if state.subagents_open && subagents.is_none() {
             if let Some((root, session)) = &state.shell_context {
                 if let Ok(context) = deepseek_code_core::runtime::RuntimePaths::new(root.clone()).and_then(|paths| crate::services::context(&paths)) {
@@ -2855,6 +2957,13 @@ fn run(
             state.subagents_open = false;
         }
         if let Some(event) = input_reader.next(Duration::from_millis(25))? {
+            if state.task_panel.is_some() && state.choice.is_none() && state.answer.is_none() {
+                if let Event::Key(key) = event {
+                    state.task_panel_key(key, actions);
+                }
+                screen.draw(state)?;
+                continue;
+            }
             if let Some(view) = &mut subagents {
                 if view.event(&event) {
                     subagents = None;
@@ -3107,6 +3216,14 @@ fn run(
                             .get(state.history_index)
                             .unwrap_or(&state.history_draft);
                         state.draft.set(text);
+                    } else if key.code == KeyCode::Down
+                        && key.modifiers.is_empty()
+                        && state.answer.is_none()
+                        && state.draft.characters.is_empty()
+                        && state.history_index == state.history.len()
+                        && state.shells + state.monitors > 0
+                    {
+                        state.open_tasks(actions);
                     } else if (key.code == KeyCode::Char('c')
                         && key.modifiers.contains(KeyModifiers::CONTROL))
                         || key.code == KeyCode::Esc
@@ -3510,7 +3627,16 @@ fn run(
         if last_agents.elapsed() >= Duration::from_secs(1) {
             last_agents = Instant::now();
             if let Some((context, parent)) = &agent_context {
-                let (background, agents) = crate::background_commands::panel_agents(context, parent, &state.foreground_agents);
+                if let Some(id) = &state.tasks_session {
+                    state.shells = crate::background_commands::running_shells(&context.paths, id);
+                    state.monitors =
+                        crate::background_commands::running_monitors(&context.paths, id);
+                }
+                let (background, agents) = crate::background_commands::panel_agents(
+                    context,
+                    parent,
+                    &state.foreground_agents,
+                );
                 super::title::background(background > 0);
                 state.agent_panel = agents;
 
@@ -4989,12 +5115,28 @@ impl TurnDisplay {
     #[cfg(test)]
     pub fn set_shell_context(&self, root: &std::path::Path, session: &str) {
         if let Some(live) = &self.live {
-            let _ = live.updates.send(Update::ShellContext(root.to_path_buf(), session.to_owned(), deepseek_code_core::db::session_store::Stores::open(root).ok().and_then(|s| s.open_session(session).ok())));
+            let _ = live.updates.send(Update::ShellContext(
+                root.to_path_buf(),
+                session.to_owned(),
+                deepseek_code_core::db::session_store::Stores::open(root)
+                    .ok()
+                    .and_then(|s| s.open_session(session).ok()),
+                session.into(),
+            ));
         }
     }
-    pub fn set_session_context(&self, root: &std::path::Path, session: deepseek_code_core::db::session_store::SessionDb) {
+    pub fn set_session_context(
+        &self,
+        selected: &crate::session::Session,
+        execution: deepseek_code_core::db::session_store::SessionDb,
+    ) {
         if let Some(live) = &self.live {
-            let _ = live.updates.send(Update::ShellContext(root.to_owned(), session.id().into(), Some(session)));
+            let _ = live.updates.send(Update::ShellContext(
+                selected.paths.data_dir.clone(),
+                execution.id().into(),
+                Some(execution),
+                selected.id.clone(),
+            ));
         }
     }
     pub fn with_workspace(mut self, workspace: &std::path::Path) -> Self {

@@ -1108,8 +1108,7 @@ fn write_settings(data: &Path, enabled: bool) {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "../support/linux_terminal.rs"]
-mod linux_terminal;
+use crate::linux_terminal;
 
 #[cfg(target_os = "linux")]
 use linux_terminal::write_provider;

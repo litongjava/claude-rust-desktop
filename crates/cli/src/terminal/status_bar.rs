@@ -165,14 +165,11 @@ impl StatusBarData {
     /// Render the status bar into 1 or 2 lines fitted to `width`.
     ///
     /// - Segments are separated by ` | `.
-    /// - `background_label` (e.g. `1 shell · ↓ to manage`) is placed on the
-    ///   second line right after `thread-name`.
     /// - If the single-line representation exceeds `width`, `thread-name` and
     ///   subsequent items wrap onto the second line.
     pub fn render_lines(
         &self,
         mode: &str,
-        background_label: Option<&str>,
         extra_tail: Option<&str>,
         width: usize,
     ) -> Vec<String> {
@@ -298,9 +295,6 @@ impl StatusBarData {
         if let Some(ref name) = thread_name {
             line2_parts.push(name.clone());
         }
-        if let Some(bg) = background_label.filter(|v| !v.is_empty()) {
-            line2_parts.push(bg.to_owned());
-        }
         line2_parts.extend(tail.iter().cloned());
 
         if line2_parts.is_empty() {
@@ -309,29 +303,26 @@ impl StatusBarData {
         if line1.is_empty() {
             return vec![fit_line2(
                 thread_name.as_deref(),
-                background_label,
                 &tail,
                 width,
             )];
         }
 
-        let force_two_lines = background_label.is_some_and(|v| !v.is_empty());
         let first_joined = line1.join(" | ");
         let second_joined = line2_parts.join(" | ");
-        if !force_two_lines && first_joined.width() + 3 + second_joined.width() <= width {
+        if first_joined.width() + 3 + second_joined.width() <= width {
             return vec![format!("{first_joined} | {second_joined}")];
         }
 
         vec![
             clip_plain(&first_joined, width),
-            fit_line2(thread_name.as_deref(), background_label, &tail, width),
+            fit_line2(thread_name.as_deref(), &tail, width),
         ]
     }
 
     /// Single-line unclipped rendering (used for previews and legacy string callers).
     pub fn render_single_line(&self, mode: &str) -> String {
-        self.render_lines(mode, None, None, usize::MAX)
-            .join(" | ")
+        self.render_lines(mode, None, usize::MAX).join(" | ")
     }
 }
 
@@ -343,24 +334,9 @@ fn push_group(line1: &mut Vec<String>, tail: &mut Vec<String>, after_thread: boo
     }
 }
 
-/// Fit line 2 (`thread_name | background_label | tail...`) into `width`,
-/// shortening `thread_name` with `…` first so background hints and metrics stay visible.
-fn fit_line2(
-    thread_name: Option<&str>,
-    background_label: Option<&str>,
-    tail: &[String],
-    width: usize,
-) -> String {
-    let mut suffix_parts: Vec<&str> = Vec::new();
-    if let Some(bg) = background_label.filter(|v| !v.is_empty()) {
-        suffix_parts.push(bg);
-    }
-    for part in tail {
-        if !part.is_empty() {
-            suffix_parts.push(part.as_str());
-        }
-    }
-    let suffix = suffix_parts.join(" | ");
+/// Keep the metrics visible when the session name needs to be shortened.
+fn fit_line2(thread_name: Option<&str>, tail: &[String], width: usize) -> String {
+    let suffix = tail.join(" | ");
     match thread_name.filter(|v| !v.is_empty()) {
         None => clip_plain(&suffix, width),
         Some(name) if suffix.is_empty() => clip_with_ellipsis(name, width),
@@ -407,7 +383,7 @@ mod tests {
     #[test]
     fn default_status_bar_uses_pipe_separator_and_hides_user_host_by_default() {
         let data = sample();
-        let lines = data.render_lines("bypass", None, None, 200);
+        let lines = data.render_lines("bypass", None, 200);
         assert_eq!(
             lines,
             vec!["bypass | deepseek-v4.1-flash [default] | /Users/ping [main] | CLI session | 70.2K/512K (14%) | $0.12"]
@@ -423,7 +399,7 @@ mod tests {
 
         let mut data = sample();
         data.cost = None;
-        let lines = data.render_lines("bypass", None, None, 200);
+        let lines = data.render_lines("bypass", None, 200);
         assert_eq!(
             lines,
             vec!["bypass | deepseek-v4.1-flash [default] | /Users/ping [main] | CLI session | 70.2K/512K (14%)"]
@@ -434,7 +410,7 @@ mod tests {
     fn long_session_name_wraps_to_second_line() {
         let mut data = sample();
         data.thread_name = Some("A very long session name that will not fit on line one".into());
-        let lines = data.render_lines("bypass", None, None, 100);
+        let lines = data.render_lines("bypass", None, 100);
         assert_eq!(lines.len(), 2);
         assert_eq!(
             lines[0],
@@ -443,24 +419,6 @@ mod tests {
         assert_eq!(
             lines[1],
             "A very long session name that will not fit on line one | 70.2K/512K (14%) | $0.12"
-        );
-    }
-
-    #[test]
-    fn background_shell_label_moves_to_second_line_after_session_name() {
-        let mut data = sample();
-        data.effort = "max".into();
-        data.current_dir = r"D:\code\project\project-harven\deepseek-code-build-speed".into();
-        data.thread_name = Some("# dcl 编译与链接优化".into());
-        let lines = data.render_lines("auto", Some("1 shell · ↓ to manage"), None, 120);
-        assert_eq!(lines.len(), 2);
-        assert_eq!(
-            lines[0],
-            r"auto | deepseek-v4.1-flash [max] | D:\code\project\project-harven\deepseek-code-build-speed [main]"
-        );
-        assert_eq!(
-            lines[1],
-            "# dcl 编译与链接优化 | 1 shell · ↓ to manage | 70.2K/512K (14%) | $0.12"
         );
     }
 
@@ -475,7 +433,7 @@ mod tests {
             "git-branch".into(),
             "session-name".into(),
         ];
-        let lines = data.render_lines("bypass", None, None, 200);
+        let lines = data.render_lines("bypass", None, 200);
         assert_eq!(
             lines,
             vec!["bypass | deepseek-v4.1-flash [default] | dev@debian | /Users/ping [main] | CLI session"]
@@ -491,7 +449,7 @@ mod tests {
             .iter()
             .map(|(id, _)| (*id).to_owned())
             .collect();
-        let lines = data.render_lines("bypass", None, None, 240);
+        let lines = data.render_lines("bypass", None, 240);
         assert_eq!(
             lines,
             vec!["bypass | deepseek-v4.1-flash [default] | dev@debian | /Users/ping [main] | CLI session | 70.2K/512K (14%) | $0.12"]

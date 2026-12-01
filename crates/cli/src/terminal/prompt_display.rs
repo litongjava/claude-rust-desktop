@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use unicode_width::UnicodeWidthChar;
 
 /// Shared bottom composer contract between the idle editor and the live turn view:
-/// both pin the input box to the bottom with exactly one footer row beneath it.
+/// both reserve at least one status row and grow the box for extra footer rows.
 pub(crate) const COMPOSER_FOOTER_ROWS: usize = 1;
 /// Top border + bottom border + footer row around the editable input rows.
 pub(crate) const COMPOSER_CHROME_ROWS: usize = 2 + COMPOSER_FOOTER_ROWS;

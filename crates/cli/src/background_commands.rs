@@ -1,6 +1,7 @@
 ﻿//! Background CLI sessions run in an independent supervisor process.
 #[cfg(test)]
 use crate::fixture_sql::FixtureSql;
+pub(crate) mod panel;
 use crate::{args::Cli, session::Session};
 use anyhow::{ensure, Context, Result};
 use deepseek_code_core::{
@@ -382,7 +383,8 @@ fn job_runtime(job: &background_sessions::Job) -> String {
 mod agent_liveness_tests;
 
 /// One background task: a managed shell, a monitor or a detached worker job.
-enum Task {
+#[derive(Clone)]
+pub(crate) enum Task {
     Shell(serde_json::Value),
     Monitor(serde_json::Value),
     Job(background_sessions::Job),
@@ -422,132 +424,51 @@ pub(crate) async fn live_tasks(session: &Session, prompt: &str) -> Result<String
 }
 
 async fn tasks_menu(paths: &RuntimePaths, session: &Session) -> Result<()> {
-    use crate::terminal::picker::{details, Key, Picked, Picker};
-    let mut selected = 0;
-    let mut opened = false;
-    loop {
-        let mut tasks = active_tasks(paths, session)?;
-        // Newest first, as in the reference CLI.
-        tasks.sort_by_key(|task| std::cmp::Reverse(task.started_ms()));
-        if tasks.is_empty() {
-            // Stopping the last task closes the list without another message.
-            if !opened { command_eprintln!("No background tasks."); }
-            return Ok(());
-        }
-        opened = true;
-        let (subtitle, entries) = task_rows(&tasks);
-        let picker = Picker { heading: "Background", subtitle: Some(&subtitle), entries: &entries, search: false, hint: "\u{2191}/\u{2193} to select \u{b7} Enter to view \u{b7} x to stop \u{b7} Esc to close", selected };
-        let index = match picker.run_keys(&[Key::Char('x')])? {
-            Picked::Entry(index) => index,
-            Picked::Key(Key::Char('x'), Some(index)) => {
-                selected = index;
-                stop_task(paths, session, &tasks[index]).await?;
-                continue;
-            }
-            _ => return Ok(()),
-        };
-        selected = index;
-        let back = "\u{2190} to go back \u{b7} ";
-        let key = match &tasks[index] {
-            Task::Shell(shell) => {
-                let id = shell["id"].as_str().unwrap_or_default().to_owned();
-                let status = shell["status"].as_str().unwrap_or("unknown").to_owned();
-                let output = shell_control(paths, &session.id, &id, false).await.unwrap_or_default();
-                let mut rows = vec![format!("Status:   {status}")];
-                if let Some(started) = shell["metadata"]["started_ms"].as_u64().filter(|_| status == "running") {
-                    rows.push(format!("Runtime:  {}", runtime(started, None)));
-                }
-                rows.push(format!("Command:  {}", safe_output(shell["metadata"]["command"].as_str().or_else(|| shell["subject"].as_str()).unwrap_or(""))));
-                rows.push(String::new());
-                rows.push("Output:".into());
-                let text: Vec<String> = ["stdout", "stderr"]
-                    .iter()
-                    .filter_map(|stream| output[*stream].as_str())
-                    .flat_map(|text| text.lines().map(safe_output).collect::<Vec<_>>())
-                    .collect();
-                if text.is_empty() {
-                    rows.push("No output available".into());
-                } else {
-                    rows.extend(text.iter().rev().take(12).rev().cloned());
-                }
-                let stop = if status == "running" { " \u{b7} x to stop" } else { "" };
-                let key = details("Shell details", &rows, &format!("{back}Esc/Enter/Space to close{stop}"), if stop.is_empty() { &[] } else { &['x'] })?;
-                key
-            }
-            Task::Monitor(monitor) => {
-                let id = monitor["id"].as_str().unwrap_or_default().to_owned();
-                let status = monitor["status"].as_str().unwrap_or("unknown").to_owned();
-                let output = shell_control(paths, &session.id, &id, false).await.unwrap_or_default();
-                let mut rows = vec![format!("Status:   {status}")];
-                if let Some(started) = monitor["metadata"]["started_ms"].as_u64().filter(|_| status == "running") {
-                    rows.push(format!("Runtime:  {}", runtime(started, None)));
-                }
-                rows.push(format!("Script:   {}", safe_output(monitor["metadata"]["command"].as_str().unwrap_or(""))));
-                rows.push(String::new());
-                rows.push("Output:".into());
-                let text: Vec<String> = output["stdout"].as_str().unwrap_or_default().lines().map(safe_output).collect();
-                if text.is_empty() {
-                    rows.push("No output available".into());
-                } else {
-                    rows.extend(text.iter().rev().take(12).rev().cloned());
-                }
-                let stop = if status == "running" { " \u{b7} x to stop" } else { "" };
-                details("Monitor details", &rows, &format!("{back}Esc/Enter/Space to close{stop}"), if stop.is_empty() { &[] } else { &['x'] })?
-            }
-            Task::Job(job) => {
-                let rows = vec![
-                    format!("Status:   {}", job.status),
-                    format!("Runtime:  {}", job_runtime(job)),
-                    format!("Task:     {}", safe_output(&job.title)),
-                    format!("Session:  {}", job.session_id),
-                ];
-                // An agent's conversation can be followed, as in the reference
-                // CLI's agent view.
-                let key = details("Task details", &rows, &format!("{back}t to view transcript \u{b7} Esc/Enter/Space to close \u{b7} x to stop"), &['x', 't'])?;
-                if key == Some('t') {
-                    let child = background_sessions::owned_execution(&paths.data_dir, &session.selected_session()?, job)?;
-                    let transcript = {
-                        let _selected = child.hold_incarnation()?;
-                        let _participants = background_sessions::hold_owned_attachment(
-                            &paths.data_dir,
-                            job,
-                            &session.selected_session()?,
-                        )?;
-                        crate::repl::transcript_of(session, child.id())?
-                    };
-                    crate::terminal::transcript_pager::view(&transcript)?;
-                    continue;
-                }
-                key
-            }
-        };
-        if key == Some('x') {
-            stop_task(paths, session, &tasks[index]).await?;
-        } else if key != Some('<') {
-            return Ok(());
-        }
+    use crate::terminal::input::editor::Screen;
+    let mut panel = panel::Panel::default();
+    let mut screen = Screen::default();
+    if !panel.apply(panel::Request::List.execute(paths, session).await?) {
+        command_eprintln!("No background tasks.");
+        return Ok(());
     }
+    let _mode = crate::terminal::picker::PickerMode::enter()?;
+    let mut reader = crate::terminal::paste_input::Reader::new()?;
+    let result = async {
+        while let Some(request) = panel.read(&mut screen, &mut reader)? {
+            let response = request.execute(paths, session).await?;
+            if let panel::Response::Transcript(lines) = &response {
+                screen.suspend()?;
+                crate::terminal::transcript_pager::view(lines)?;
+                panel.back_to_list();
+            } else if !panel.apply(response) {
+                break;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    screen.suspend()?;
+    result
 }
 
-/// What the list offers: finished tasks stay reachable through `/tasks completed`.
-fn active_tasks(paths: &RuntimePaths, session: &Session) -> Result<Vec<Task>> {
-    let mut tasks: Vec<Task> = managed_shell_records(paths, &session.id)?
+/// Current and earlier work are both scoped to the selected session.
+fn session_tasks(paths: &RuntimePaths, session: &Session) -> Result<Vec<Task>> {
+    let mut tasks: Vec<_> = managed_shell_records(paths, &session.id)?
         .into_iter()
-        .filter(|shell| shell["status"] == "running")
         .map(Task::Shell)
         .collect();
     tasks.extend(
         monitor_records(paths, &session.id)?
             .into_iter()
-            .filter(|monitor| monitor["status"] == "running")
             .map(Task::Monitor),
     );
     tasks.extend(
         background_sessions::owned_by_session(&paths.data_dir, &session.selected_session()?)?
             .into_iter()
-            .filter(|job| !job.foreground && matches!(job.status.as_str(), "starting" | "running" | "unresponsive"))
+            .filter(|job| !job.foreground)
             .map(Task::Job),
     );
+    tasks.sort_by_key(|task| (!task.active(), std::cmp::Reverse(task.started_ms())));
     Ok(tasks)
 }
 
@@ -565,39 +486,85 @@ async fn stop_task(paths: &RuntimePaths, session: &Session, task: &Task) -> Resu
     };
     // The list redraws only on a key press, so give the stop a moment to land.
     for _ in 0..40 {
-        let gone = !active_tasks(paths, session)?.iter().any(|task| match task {
-            Task::Shell(shell) | Task::Monitor(shell) => shell["id"] == id.as_str(),
-            Task::Job(job) => job.id == id,
-        });
-        if gone { break; }
+        let gone = !session_tasks(paths, session)?
+            .iter()
+            .any(|task| task.active() && task.id() == id);
+        if gone {
+            break;
+        }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     Ok(())
 }
 
 /// The list's subtitle, such as `2 active shells`, and one aligned row per task.
-fn task_rows(tasks: &[Task]) -> (String, Vec<crate::terminal::picker::Entry>) {
+fn task_rows(tasks: &[Task], width: usize) -> (String, Vec<crate::terminal::picker::Entry>) {
     use unicode_width::UnicodeWidthStr;
     let count = |wanted: fn(&Task) -> bool| tasks.iter().filter(|task| wanted(task) && task.status() == "running").count();
-    let shells = count(|task| matches!(task, Task::Shell(_)));
-    let monitors = count(|task| matches!(task, Task::Monitor(_)));
+    let shells = count(|task| matches!(task, Task::Shell(_) | Task::Monitor(_)));
     let jobs = count(|task| matches!(task, Task::Job(_)));
-    let plural = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let mut parts = Vec::new();
     if shells > 0 { parts.push(format!("{} active {}", shells, if shells == 1 { "shell" } else { "shells" })); }
-    if monitors > 0 { parts.push(plural(monitors, "monitor", "monitors")); }
     if jobs > 0 { parts.push(format!("{} active {}", jobs, if jobs == 1 { "task" } else { "tasks" })); }
     let subtitle = if parts.is_empty() { "No active tasks".to_owned() } else { parts.join(", ") };
-    let titles: Vec<String> = tasks.iter().map(Task::title).collect();
-    let width = titles.iter().map(|title| title.width()).max().unwrap_or(0);
-    let entries = tasks.iter().zip(titles).map(|(task, title)| {
-        let padding = " ".repeat(width - title.width());
-        crate::terminal::picker::Entry { title: format!("\u{25cf} {title}{padding}   {}", task.status()), detail: String::new() }
-    }).collect();
+    // The picker reserves three cells for its cursor. Keep the status visible
+    // even when one title is much wider than every other one.
+    let status_width = tasks
+        .iter()
+        .map(|task| task.status().width())
+        .max()
+        .unwrap_or(0);
+    let title_budget = width.saturating_sub(3 + "● ".width() + 3 + status_width);
+    let titles: Vec<_> = tasks
+        .iter()
+        .map(|task| {
+            let title = task.title().replace(['\n', '\t'], " ");
+            if title.width() <= title_budget {
+                title
+            } else if title_budget == 0 {
+                String::new()
+            } else {
+                format!(
+                    "{}…",
+                    crate::terminal::input::editor::clipped(&title, title_budget - 1)
+                )
+            }
+        })
+        .collect();
+    let column = titles.iter().map(|title| title.width()).max().unwrap_or(0);
+    let entries = tasks
+        .iter()
+        .zip(titles)
+        .map(|(task, title)| {
+            let padding = " ".repeat(column - title.width());
+            crate::terminal::picker::Entry {
+                title: format!("● {title}{padding}   {}", task.status()),
+                detail: String::new(),
+            }
+        })
+        .collect();
     (subtitle, entries)
 }
 
 impl Task {
+    fn id(&self) -> &str {
+        match self {
+            Task::Shell(record) | Task::Monitor(record) => {
+                record["id"].as_str().unwrap_or_default()
+            }
+            Task::Job(job) => &job.id,
+        }
+    }
+
+    fn active(&self) -> bool {
+        match self {
+            Task::Job(job) => {
+                matches!(job.status.as_str(), "starting" | "running" | "unresponsive")
+            }
+            _ => self.status() == "running",
+        }
+    }
+
     fn started_ms(&self) -> u64 {
         match self {
             Task::Shell(shell) | Task::Monitor(shell) => shell["metadata"]["started_ms"].as_u64().unwrap_or(0),
@@ -632,13 +599,25 @@ fn task_detail_lines_use_terminal_default_colors() {
 #[cfg(test)]
 #[test]
 fn task_rows_align_one_row_per_task_and_count_what_is_active() {
-    let shell = |command: &str, status: &str| Task::Shell(serde_json::json!({"status":status,"metadata":{"command":command}}));
-    let (subtitle, rows) = task_rows(&[shell("sleep 301", "running"), shell("sleep 300 && echo", "running"), shell("ls", "completed")]);
+    let shell = |command: &str, status: &str| {
+        Task::Shell(serde_json::json!({"status":status,"metadata":{"command":command}}))
+    };
+    let (subtitle, rows) = task_rows(
+        &[
+            shell("sleep 301", "running"),
+            shell("sleep 300 && echo", "running"),
+            shell("ls", "completed"),
+        ],
+        100,
+    );
     assert_eq!(subtitle, "2 active shells");
     assert_eq!(rows[0].title, "\u{25cf} sleep 301           running");
     assert_eq!(rows[2].title, "\u{25cf} ls                  completed");
     assert!(rows.iter().all(|row| row.detail.is_empty()));
-    assert_eq!(task_rows(&[shell("ls", "completed")]).0, "No active tasks");
+    assert_eq!(
+        task_rows(&[shell("ls", "completed")], 100).0,
+        "No active tasks"
+    );
 }
 
 #[cfg(test)]
@@ -646,8 +625,8 @@ fn task_rows_align_one_row_per_task_and_count_what_is_active() {
 fn task_rows_include_monitors() {
     let shell = Task::Shell(serde_json::json!({"id":"shell-1","subject":"sleep 30","status":"running","metadata":{"managed_shell":true,"command":"sleep 30","started_ms":1}}));
     let monitor = Task::Monitor(serde_json::json!({"id":"monitor-1","subject":"watch the log","status":"running","metadata":{"monitor":true,"command":"tail -f x","started_ms":2}}));
-    let (subtitle, rows) = task_rows(&[shell, monitor]);
-    assert_eq!(subtitle, "1 active shell, 1 monitor");
+    let (subtitle, rows) = task_rows(&[shell, monitor], 100);
+    assert_eq!(subtitle, "2 active shells");
     let titles: Vec<&str> = rows.iter().map(|row| row.title.as_str()).collect();
     assert!(titles.iter().any(|title| title.contains("watch the log") && title.contains("running")), "{titles:?}");
 }

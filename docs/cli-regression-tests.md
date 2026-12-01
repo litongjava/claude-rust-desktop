@@ -371,6 +371,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl resume_tests
 4. 没有任务时输出 `No background tasks.`。`/tasks completed`、`/tasks show ID`、`/tasks attach ID` 文本命令照常可用。
 5. `/tasks show ID` 的全屏详情正文在各主题下都使用 `TerminalDefault`（`ESC[0;39;49m`），恢复终端默认前景色和背景色，不使用 `Body` 的主题前景色。自动回归：`cargo test --locked -p deepseek-code-cli --bin dcl task_detail_lines_use_terminal_default_colors`；真实终端另需捕获正文，确认字符属性为默认前景色、默认背景色。
 
+6. Linux PTY 运行 `cargo test --locked -p deepseek-code-cli --test terminal_pty background_panel:: -- --nocapture`。用本地模型启动后台 Bash，在运行中和空闲输入框检查权限模式下一行的 `1 shell · ↓ to manage`。多行编辑、补全和历史向下移动优先；只有空草稿已在最新位置时，↓ 才打开与 `/tasks` 相同的面板。检查列表保留状态列与 `Earlier in this session`，详情完整显示 `Script:` 并按显示列悬挂缩进，← 返回，Esc/Enter/Space 关闭，x 停止最后一个任务。单测 `background_panel_` 和 `background_footer_` 检查 60/100 列、中文宽度与零计数。Windows ConPTY 需在 Windows 单独验证。
+
 #### I7. Monitor 自动续期
 
 ```bash

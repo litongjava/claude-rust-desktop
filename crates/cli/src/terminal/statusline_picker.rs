@@ -356,7 +356,6 @@ impl PickerState {
         let preview_lines = preview.render_lines(
             &self.permission_mode,
             None,
-            None,
             width.saturating_sub(11),
         );
         let preview_style = if preview.use_theme_colors {

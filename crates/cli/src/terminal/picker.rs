@@ -209,12 +209,38 @@ pub(crate) fn render_display_line((text, style): &DisplayLine, color: bool) -> S
     }
 }
 
-fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<T>) -> io::Result<T> {
-    crate::terminal::release_handoff();
-    let raw = terminal::is_raw_mode_enabled()?;
-    if !raw {
-        terminal::enable_raw_mode()?;
+/// Restore the caller's terminal mode even when a picker fails or is cancelled.
+pub(crate) struct PickerMode(bool);
+
+impl PickerMode {
+    pub(crate) fn enter() -> io::Result<Self> {
+        crate::terminal::release_handoff();
+        let restore = !terminal::is_raw_mode_enabled()?;
+        if restore {
+            terminal::enable_raw_mode()?;
+        }
+        Ok(Self(restore))
     }
+
+    fn restore(mut self) -> io::Result<()> {
+        if self.0 {
+            terminal::disable_raw_mode()?;
+            self.0 = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PickerMode {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+}
+
+fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<T>) -> io::Result<T> {
+    let mode = PickerMode::enter()?;
     let mut reader = super::paste_input::Reader::new()?;
     let result = run(&mut || reader.next(std::time::Duration::from_millis(100)));
     // A picker returns on key-down. Give the terminal time to deliver the
@@ -228,9 +254,7 @@ fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -
         }
     }
     drop(reader);
-    if !raw {
-        terminal::disable_raw_mode()?;
-    }
+    mode.restore()?;
     result
 }
 
@@ -787,7 +811,7 @@ fn wrap_words(text: &str, width: usize) -> Vec<String> {
 }
 
 /// A key hint over as many rows as it needs, broken between its `·` parts.
-fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     for part in hint.split(" \u{b7} ") {
         let row = rows.last_mut().unwrap();
