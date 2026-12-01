@@ -418,7 +418,7 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
 }
 
 fn read_mapping(conn: &Connection, workspace: &str, plan_id: &str) -> Result<Vec<MappingRow>> {
-    if !table_exists(conn, "import_ids")? {
+    if !table_exists(conn, "deepseek_code_import_ids")? {
         return Ok(Vec::new());
     }
     let mut statement = conn.prepare(
@@ -446,7 +446,7 @@ fn stored_root_current(conn: &Connection, root: Option<&str>) -> Result<Option<b
     let Some(root) = root else {
         return Ok(None);
     };
-    if !table_exists(conn, "tasks")? {
+    if !table_exists(conn, "deepseek_code_tasks")? {
         return Ok(None);
     }
     let body: Option<String> = conn
@@ -512,7 +512,7 @@ fn classify(
             ));
         }
     }
-    if table_exists(conn, "tasks")? {
+    if table_exists(conn, "deepseek_code_tasks")? {
         let mut missing = Vec::new();
         for row in &rows {
             let exists: i64 = conn.query_row(
@@ -1062,7 +1062,7 @@ mod tests {
             return Vec::new();
         }
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        if !table_exists(&db, "import_ids").unwrap() {
+        if !table_exists(&db, "deepseek_code_import_ids").unwrap() {
             return Vec::new();
         }
         let mut statement = db

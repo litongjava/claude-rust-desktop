@@ -50,7 +50,7 @@ impl TaskDatabase for Stores {
         let table = if matches!(selection, Decision::Pending(_)) {
             Self::ROUTED_TASKS
         } else {
-            "sa_tasks"
+            "deepseek_code_sa_tasks"
         };
         let members = self.global().read(|c| {
             let mut q = c.prepare(&format!(
