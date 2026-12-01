@@ -1476,6 +1476,16 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 // a turn while another process owns the session, or while the
                 // saved directory is read-only.
                 session.hold_automatic_wake();
+            } else if let Ok(Some(reason)) =
+                deepseek_code_core::services::restart_requests::take(&session.store.db, &session.id)
+            {
+                if reason.is_empty() {
+                    command_eprintln!("Restarting dcl and resuming this session...");
+                } else {
+                    command_eprintln!("Restarting dcl ({reason})...");
+                }
+                restart_launch = Some(restart::resume(cli, &session)?);
+                break 'repl;
             }
             if observing && !observe_announced {
                 observe_announced = true;

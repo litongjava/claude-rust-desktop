@@ -1176,6 +1176,9 @@ mod microcompact_tests {
     fn memory_replay_preserves_typed_blocks_when_clearing_old_tool_results() {
         assert_eq!(microcompact_through(0, 30, 400, Some(1000)), 0);
         assert_eq!(microcompact_through(0, 30, 600, Some(1000)), 20);
+        // Hysteresis: after an earlier microcompact (current > 0), 60% does not advance again; >65% does.
+        assert_eq!(microcompact_through(10, 30, 600, Some(1000)), 10);
+        assert_eq!(microcompact_through(10, 30, 660, Some(1000)), 20);
         assert_eq!(microcompact_through(25, 30, 600, Some(1000)), 25);
         assert_eq!(microcompact_through(4, 30, 600, None), 4);
         let big = "x".repeat(MICROCOMPACT_MIN_CHARS + 1);

@@ -333,6 +333,50 @@ fn read_final_message(path: &Path) -> Result<Option<String>> {
     }
 }
 
+pub(crate) type ProgressCallback = std::sync::Arc<dyn Fn(&str, &str, Option<&str>) + Send + Sync>;
+
+/// Extracts a concise `(thread_id, status, tool_name)` progress update from one
+/// Codex `--json` JSONL stdout line.
+fn codex_progress_from_line(line: &str) -> Option<(Option<String>, &'static str, Option<String>)> {
+    let event: Value = serde_json::from_str(line.trim()).ok()?;
+    let event_type = event["type"].as_str()?;
+    match event_type {
+        "thread.started" => {
+            let thread_id = event["thread_id"].as_str().map(str::to_owned);
+            Some((thread_id, "running", Some("started".to_owned())))
+        }
+        "turn.started" => Some((None, "running", Some("thinking".to_owned()))),
+        "item.started" | "item.updated" | "item.completed" => {
+            let item = &event["item"];
+            let item_type = item["type"].as_str()?;
+            let label = match item_type {
+                "command_execution" => {
+                    let cmd = item["command"].as_str().unwrap_or("").trim();
+                    if cmd.is_empty() {
+                        "shell".to_owned()
+                    } else {
+                        let short: String = cmd.chars().take(48).collect();
+                        format!("shell: {short}")
+                    }
+                }
+                "mcp_tool_call" => item["tool"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|t| format!("mcp:{t}"))
+                    .unwrap_or_else(|| "mcp".to_owned()),
+                "file_change" => "edit".to_owned(),
+                "reasoning" => "reasoning".to_owned(),
+                "agent_message" => "responding".to_owned(),
+                other => other.to_owned(),
+            };
+            Some((None, "running", Some(label)))
+        }
+        "turn.completed" => Some((None, "completed", None)),
+        "turn.failed" | "error" => Some((None, "failed", None)),
+        _ => None,
+    }
+}
+
 /// Starts the agent with the arguments the tool exposes and waits for it.
 /// Tests call this with a controlled fake executable; production resolves the
 /// executable from PATH first.
@@ -344,11 +388,12 @@ async fn run_agent(
     cwd: &str,
     timeout: Duration,
 ) -> Result<Value> {
-    run_bound_agent(agent, program, input, cwd, timeout, None).await
+    run_bound_agent(agent, program, input, cwd, timeout, None, None).await
 }
 
 async fn run_bound_agent(agent: &Agent, program: &Path, input: &Value, cwd: &str, timeout: Duration,
-    binding: Option<&crate::native_engine::session_binding::BindingSnapshot>) -> Result<Value> {
+    binding: Option<&crate::native_engine::session_binding::BindingSnapshot>,
+    progress: Option<ProgressCallback>) -> Result<Value> {
     let prompt = prompt(input)?;
     let session_requested = requested_session(agent, input)?;
     let answer_dir = tempfile::tempdir()?;
@@ -378,14 +423,64 @@ async fn run_bound_agent(agent: &Agent, program: &Path, input: &Value, cwd: &str
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let started = std::time::Instant::now();
-    let child = command
+    let mut child = command
         .spawn()
         .with_context(|| format!("Cannot start {}", program.display()))?;
     // Stops the agent and everything it started when the call is cancelled.
     let _tree = crate::services::tool_hooks::ProcessTree::new(
         child.id().context("The agent has no process ID")?,
     )?;
-    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
+    let stdout_pipe = child.stdout.take().context("Missing agent stdout pipe")?;
+    let stderr_pipe = child.stderr.take().context("Missing agent stderr pipe")?;
+    let stream_codex = !agent.json_result();
+    let initial_session = session_requested
+        .clone()
+        .unwrap_or_else(|| format!("{}-{}", agent.command, child.id().unwrap_or(0)));
+    if let Some(cb) = &progress {
+        cb(&initial_session, "running", Some("starting"));
+    }
+    let collect = async {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+        let stdout_task = async {
+            let mut reader = BufReader::new(stdout_pipe);
+            let mut full = Vec::new();
+            let mut line = Vec::new();
+            let mut current_session = initial_session.clone();
+            loop {
+                line.clear();
+                let n = reader.read_until(b'\n', &mut line).await?;
+                if n == 0 {
+                    break;
+                }
+                if stream_codex {
+                    let text = String::from_utf8_lossy(&line);
+                    if let (Some(cb), Some((thread_id, status, tool_name))) =
+                        (&progress, codex_progress_from_line(&text))
+                    {
+                        if let Some(tid) = thread_id {
+                            current_session = tid;
+                        }
+                        cb(&current_session, status, tool_name.as_deref());
+                    }
+                }
+                full.extend_from_slice(&line);
+            }
+            Ok::<Vec<u8>, std::io::Error>(full)
+        };
+        let stderr_task = async {
+            let mut reader = stderr_pipe;
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf).await?;
+            Ok::<Vec<u8>, std::io::Error>(buf)
+        };
+        let (stdout, stderr, status) = tokio::try_join!(stdout_task, stderr_task, child.wait())?;
+        Ok::<std::process::Output, std::io::Error>(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
+    };
+    let output = match tokio::time::timeout(timeout, collect).await {
         Ok(output) => output?,
         Err(_) => bail!(
             "{} did not finish within {} seconds and was stopped",
@@ -501,6 +596,16 @@ pub(super) async fn execute(tool: &str, input: Value, cwd: &str) -> Result<Value
 }
 
 pub(crate) async fn execute_bound(tool: &str, input: Value, cwd: &str, binding: Option<&crate::native_engine::session_binding::BindingSnapshot>) -> Result<Value> {
+    execute_bound_with_progress(tool, input, cwd, binding, None).await
+}
+
+pub(crate) async fn execute_bound_with_progress(
+    tool: &str,
+    input: Value,
+    cwd: &str,
+    binding: Option<&crate::native_engine::session_binding::BindingSnapshot>,
+    progress: Option<ProgressCallback>,
+) -> Result<Value> {
     let agent = agent(tool).context("Unknown external agent")?;
     // Report a missing prompt before looking for the executable.
     prompt(&input)?;
@@ -514,7 +619,7 @@ pub(crate) async fn execute_bound(tool: &str, input: Value, cwd: &str, binding: 
         .as_u64()
         .unwrap_or(DEFAULT_TIMEOUT_SECS)
         .clamp(10, MAX_TIMEOUT_SECS);
-    run_bound_agent(agent, &program, &input, cwd, Duration::from_secs(timeout), binding).await
+    run_bound_agent(agent, &program, &input, cwd, Duration::from_secs(timeout), binding, progress).await
 }
 
 #[cfg(test)]

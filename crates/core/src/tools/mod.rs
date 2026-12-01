@@ -146,6 +146,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
         // `cron` stays dispatchable for older transcripts; the model sees the reference trio.
         crate::services::goal_proposals::definition(),
         crate::services::compaction_requests::definition(),
+        crate::services::restart_requests::definition(),
         context_search::definition(),
         ToolDefinition {
             summary: Some("Load deferred tools by their exact names so the next request carries them".into()),

@@ -140,7 +140,8 @@ impl SessionRepository<'_> {
         if let Backend::Shared(_, id) = &self.0 {
             let legacy = match name {
                 "cli.display" | "cli.ide" | "cli.permissions" | "cli.session"
-                | "cli.live-requests" | "microcompact" | "agent-description" | "fork-of" => {
+                | "cli.live-requests" | "cli.restart-request" | "microcompact"
+                | "agent-description" | "fork-of" => {
                     format!("{name}.{id}")
                 }
                 "delegation.progress" => format!("delegation.{id}"),

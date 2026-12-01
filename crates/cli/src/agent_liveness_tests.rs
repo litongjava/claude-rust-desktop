@@ -26,7 +26,7 @@ impl Fixture {
             .join(&id)
             .join("state.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        context.db.directory_sql(|c|c.execute("INSERT INTO deepseek_code_background_agents(job,parent_incarnation,child_incarnation,agent_type,description,started_at) SELECT ?1,p.incarnation,c.incarnation,'general','ACTIVE_AGENT_SENTINEL',datetime('now') FROM deepseek_code_conversations p,conversations c WHERE p.id=?2 AND c.id=?3", (&id,&parent,&child))).unwrap().unwrap();
+        context.db.directory_sql(|c|c.execute("INSERT INTO deepseek_code_background_agents(job,parent_incarnation,child_incarnation,agent_type,description,started_at) SELECT ?1,p.incarnation,c.incarnation,'general','ACTIVE_AGENT_SENTINEL',datetime('now') FROM deepseek_code_conversations p, deepseek_code_conversations c WHERE p.id=?2 AND c.id=?3", (&id,&parent,&child))).unwrap().unwrap();
         context.db.seed_preference(&child, deepseek_code_core::db::session_store::settings::CHILD_PROGRESS, &json!({"parent_session_id":parent,"status":"running","description":"ACTIVE_AGENT_SENTINEL"})).unwrap();
         let owners = json!({
             "parent":store.db.open_session(&parent).unwrap().incarnation(),
