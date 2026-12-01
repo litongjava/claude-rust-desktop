@@ -102,6 +102,8 @@ npm run tauri -- dev
 4. 已输出部分正文后断流：已显示内容只出现一次，不重复写入历史；卡片显示流式中断、HTTP 200 与实际尝试次数。
 5. 服务端把用户提问回显到 `error.message`：卡片只显示类别与已知错误标识，页面全文不含提问内容。
 
+共享 TLS 重试的自动化入口见 `cli-regression-tests.md` K2。Desktop D2 验收增加：本地可信 TLS 服务在握手阶段和握手后分别首次返回 BadRecordMac、第二次成功时只显示一份回答；持续失败的卡片与快照次数一致（握手失败为 connect，握手后为 send）；证书失败只尝试一次。已有内容后告警不得重复输出。core 单测不替代这一窗口验收。
+
 ### D3. 共享压缩逻辑（与 CLI 相同的 core 路径）
 
 Desktop 的自动压缩、手动压缩和局部摘要都调用 `crates/core` 的同一套摘要实现，不需要单独一套断言。改动 `native_engine/generation.rs`、`services/compaction*` 时，先按 `cli-regression-tests.md` 的 L 节跑完整回归，再在桌面窗口确认：

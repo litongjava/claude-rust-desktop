@@ -642,6 +642,23 @@ Windows ConPTY 使用独立数据目录重跑第 1、2、3、5、8 条。当前�
 
 同一目录的 `desktop/fixture.py` 配合真实 Desktop 窗口核对错误卡片上的阶段、次数与脱敏结果。
 
+### K2. TLS BadRecordMac
+
+使用本地 TLS 服务器，不使用真实密钥或调用真实提供商。
+
+```bash
+cargo test --locked -p deepseek-code-core --lib native_engine::stream_retry::tls_tests:: -- --nocapture
+cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_causes_survive_io_wrappers_without_matching_text
+```
+
+- TLS mock 在真实 TLS 1.2/1.3 握手并读取 HTTP 请求后发出加密 BadRecordMac 告警；核对错误链与分类。首次失败后成功时恰有两条不同 TLS 连接、相同 request ID；预算三次耗尽时 `stage=send; class=transient; attempts=3; retries=2`。
+- 握手回归：服务端读完 ClientHello、尚未发送 ServerHello 时发送 TLS fatal bad_record_mac，分别强制客户端使用 TLS 1.2/1.3。`tls_handshake_bad_record_mac_actual_error_chain` 必须确认 is_connect=true 和 typed rustls AlertReceived(BadRecordMac)，分类为 Transient。
+- `tls_handshake_bad_record_mac_retries_on_a_new_connection`：保留失败 TCP socket，第二条连接成功；实际连接尝试 2 次、HTTP POST 仅 1 次，重试 header 为 1。`tls_handshake_bad_record_mac_budget_exhaustion_reports_connect`：每种 TLS 版本均实际尝试三次、0 个 HTTP POST，报告 `stage=connect; class=transient; http=unknown; attempts=3; retries=2`。不能把连接尝试数写成服务端收到的 HTTP 请求数。
+- 未知 CA、主机名不符、过期证书、协议版本不兼容每例只建立一次连接，永久失败；`tls_other_handshake_alerts_are_permanent` 另覆盖 UnknownCA/ProtocolVersion/HandshakeFailure 告警，每例 attempts=1/retries=0。
+- 已输出正文后 BadRecordMac 不重放，正文只出现一次，`http=200`、`attempts=1`。类型测试覆盖嵌套 IO，并拒绝只含相同文字的普通 IO 错误。
+
+上述共享发送层自动化不能替代真实提供商、Windows ConPTY 或 Desktop WebView 验收。Desktop 仍按 D2 核对实际卡片与快照。
+
 ### L. 超长历史的摘要分段、每段恢复与分层合并
 
 全部使用本地模拟接口和临时数据库，不发真实请求。
