@@ -614,6 +614,38 @@ pub fn finished(
     lines
 }
 
+/// Keep a shell header as logical lines, so wrapping and background refreshes
+/// retain the original command up to the start of the result.
+fn expanded_shell_header(name: &str, input: &Value, failed: bool) -> Option<Vec<Line>> {
+    let command = match name {
+        "Bash" | "PowerShell" => input["command"].as_str(),
+        "Python" => input["code"].as_str(),
+        _ => None,
+    }?;
+    let mut label = format!("{name}(");
+    if name == "Python" {
+        for value in ["description", "save_name"]
+            .iter()
+            .filter_map(|key| input[*key].as_str())
+        {
+            let text = super::progress::single_line(&plain_terminal_text(value));
+            if !text.is_empty() {
+                label.push_str(&text);
+                label.push_str(" | ");
+            }
+        }
+    }
+    label.push_str(&plain_terminal_text(command).replace('\t', "    "));
+    label.push(')');
+    if failed {
+        label.push_str(" · error");
+    }
+    let mut rows = label.lines();
+    let mut lines = vec![change_view::tool_call(rows.next()?, "", failed)];
+    lines.extend(rows.map(|row| change_view::styled(row, change_view::Style::CommandContinuation)));
+    Some(lines)
+}
+
 /// The full call for the details view: complete command or input and output.
 pub fn expanded(
     name: &str,
@@ -622,13 +654,14 @@ pub fn expanded(
     failed: bool,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    let header = match input["command"].as_str() {
-        Some(command) if matches!(name, "Bash" | "PowerShell") => {
-            format!("{name}({})", super::progress::single_line(command))
-        }
-        _ => result_label(name, input, output, workspace),
-    };
-    let mut lines = vec![change_view::tool_call(&header, if failed { "error" } else { "" }, failed)];
+    let mut lines = expanded_shell_header(name, input, failed).unwrap_or_else(|| {
+        let header = result_label(name, input, output, workspace);
+        vec![change_view::tool_call(
+            &header,
+            if failed { "error" } else { "" },
+            failed,
+        )]
+    });
     if let Some(cwd) = reported_cwd(name, output) {
         lines.push(change_view::muted(&format!("  cwd: {cwd}")));
     }

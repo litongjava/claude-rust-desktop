@@ -69,6 +69,31 @@ struct Block {
     tool: Option<(String, bool)>,
 }
 
+impl Block {
+    fn full_header(&self) -> &[Line] {
+        let end = self.full.iter().skip(1).position(|line| {
+            !matches!(line.0.as_slice(), [span] if matches!(span.style, change_view::Style::CommandContinuation))
+        });
+        &self.full[..end.map_or(self.full.len(), |index| index + 1)]
+    }
+
+    fn rows_at_width(&self, width: usize) -> Vec<String> {
+        let header = self.full_header();
+        let (short_header, short_body) = self.short.split_at(self.short.len().min(1));
+        let mut rows = if self.header_open {
+            rendered_at_width(header, width)
+        } else {
+            collapsed_at_width(short_header, width)
+        };
+        rows.extend(if self.body_open {
+            rendered_at_width(&self.full[header.len()..], width)
+        } else {
+            collapsed_at_width(short_body, width)
+        });
+        rows
+    }
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct Scrollback {
     logged: VecDeque<Logged>,
@@ -222,17 +247,7 @@ impl Scrollback {
                 if let Some(text) = &entry.prompt {
                     (entry.short, entry.full) = prompt_lines(text, columns.saturating_sub(1));
                 }
-                let mut rows = if entry.header_open {
-                    rendered_at_width(&entry.full[..1], columns.saturating_sub(1))
-                } else {
-                    collapsed_at_width(&entry.short[..1], columns.saturating_sub(1))
-                };
-                rows.extend(if entry.body_open {
-                    rendered_at_width(&entry.full[1..], columns.saturating_sub(1))
-                } else {
-                    collapsed_at_width(&entry.short[1..], columns.saturating_sub(1))
-                });
-                for text in rows {
+                for text in entry.rows_at_width(columns.saturating_sub(1)) {
                     self.logged.push_back(Logged {
                         rows: screen_rows(&text, columns),
                         text,
@@ -373,7 +388,7 @@ impl Scrollback {
             if let Some((command, body)) = &block.copy {
                 let header = self.logged.iter().position(|line| line.block == Some(id))?;
                 let header_rows = if block.header_open {
-                    rendered(&block.full[..block.full.len().min(1)]).len()
+                    rendered(block.full_header()).len()
                 } else {
                     collapsed(&block.short[..block.short.len().min(1)]).len()
                 };
@@ -470,16 +485,7 @@ impl Scrollback {
         let entry = self.blocks.get_mut(block)?;
         entry.short = short;
         entry.full = full;
-        let mut lines = if entry.header_open {
-            rendered(&entry.full[..1])
-        } else {
-            collapsed(&entry.short[..1])
-        };
-        lines.extend(if entry.body_open {
-            rendered(&entry.full[1..])
-        } else {
-            collapsed(&entry.short[1..])
-        });
+        let lines = entry.rows_at_width(crate::terminal::size().0.saturating_sub(1) as usize);
         let after = self
             .logged
             .drain(first..)
@@ -526,7 +532,7 @@ impl Scrollback {
         let result = deepseek_code_core::tools::tasks::execute_for_session(
             "TaskGet", serde_json::json!({"task_id": task, "block": false}), root, session,
         );
-        let mut full = entry.full[..1].to_vec();
+        let mut full = entry.full_header().to_vec();
         match result {
             Ok(value) => {
                 let status = value["status"].as_str().unwrap_or("unknown");
@@ -546,8 +552,16 @@ impl Scrollback {
                     entry.short.push(change_view::muted(&format!("  Background task {status}{exit} (click to show output)")));
                 }
                 let output = super::tool_view::result_text(&value.to_string());
-                if output.is_empty() { full.push(change_view::muted("  (No output yet)")); }
-                else { full.extend(output.lines().map(|line| change_view::body(&format!("  {line}")))); }
+                if output.is_empty() {
+                    full.push(change_view::muted("  (No output yet)"));
+                } else {
+                    full.extend(output.lines().map(|line| {
+                        change_view::styled(
+                            &format!("  {line}"),
+                            change_view::Style::TranscriptBody,
+                        )
+                    }));
+                }
             }
             Err(error) => full.push(change_view::muted(&format!("  Output unavailable: {} (click to collapse)", super::tool_view::plain_terminal_text(&error.to_string())))),
         }
@@ -999,28 +1013,26 @@ impl Scrollback {
         let entry = &mut self.blocks[block];
         if entry.review.is_some() { return None; }
         let header_rows = if entry.header_open {
-            rendered(&entry.full[..1]).len()
+            rendered(entry.full_header()).len()
         } else {
             collapsed(&entry.short[..1]).len()
         };
-        if entry.whole {
+        let header_clicked = index - first < header_rows;
+        let shell = entry
+            .short
+            .first()
+            .is_some_and(super::tool_view::is_shell_header);
+        // A shell header opens both parts. The collapsed output hint still
+        // discloses just the result, even for commands spanning several rows.
+        if entry.whole || shell && (header_clicked || entry.header_open) {
             entry.header_open = !entry.header_open;
             entry.body_open = entry.header_open;
-        } else if index - first < header_rows {
+        } else if header_clicked {
             entry.header_open = !entry.header_open;
         } else {
             entry.body_open = !entry.body_open;
         }
-        let mut lines = if entry.header_open {
-            rendered(&entry.full[..1])
-        } else {
-            collapsed(&entry.short[..1])
-        };
-        lines.extend(if entry.body_open {
-            rendered(&entry.full[1..])
-        } else {
-            collapsed(&entry.short[1..])
-        });
+        let lines = entry.rows_at_width(crate::terminal::size().0.saturating_sub(1) as usize);
         let after = self
             .logged
             .drain(first..)
@@ -1150,6 +1162,9 @@ pub(crate) fn screen_rows(text: &str, columns: usize) -> usize {
         })
         .sum()
 }
+
+#[cfg(test)]
+mod transcript_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1411,16 +1426,15 @@ mod tests {
             assert!(super::super::markdown::plain_rendered(&history.all()[0]).ends_with("...)"));
         }
     }
-    #[test]
-    fn background_click_refreshes_owned_logs_and_survives_prompt_handoff() {
+    pub(super) fn completed_shell_task(
+        root: &std::path::Path,
+    ) -> (String, String, std::path::PathBuf) {
         use serde_json::json;
-        let root = tempfile::tempdir().unwrap();
         let session = uuid::Uuid::new_v4().to_string();
         let task = uuid::Uuid::new_v4().to_string();
-        std::fs::create_dir_all(root.path().join("data/session-tasks")).unwrap();
+        std::fs::create_dir_all(root.join("data/session-tasks")).unwrap();
         let db = deepseek_code_core::db::DbManager::new(
-            root.path()
-                .join("data/session-tasks")
+            root.join("data/session-tasks")
                 .join(format!("{session}.sqlite3")),
         )
         .unwrap();
@@ -1435,8 +1449,15 @@ mod tests {
             .unwrap();
         })
         .unwrap();
-        let logs = root.path().join("tasks/shell").join(&session).join(&task);
+        let logs = root.join("tasks/shell").join(&session).join(&task);
         std::fs::create_dir_all(&logs).unwrap();
+        (session, task, logs)
+    }
+
+    #[test]
+    fn background_click_refreshes_owned_logs_and_survives_prompt_handoff() {
+        let root = tempfile::tempdir().unwrap();
+        let (session, task, logs) = completed_shell_task(root.path());
         std::fs::write(logs.join("stdout.log"), "FIRST\n").unwrap();
         std::fs::write(logs.join("stderr.log"), "\x1b[31mERROR\x1b[0m\n").unwrap();
         let mut history = super::Scrollback::default();
@@ -1463,6 +1484,7 @@ mod tests {
         assert!(!restored.all().iter().any(|line| line.contains("LATEST")));
         assert!(!logs.join("cancel").exists());
     }
+
     #[test]
     fn identical_prompts_keep_distinct_targets_and_literal_json() {
         let mut history = super::Scrollback::default();

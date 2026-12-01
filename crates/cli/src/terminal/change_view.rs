@@ -4,14 +4,18 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Clone, Copy, Debug)]
 pub enum Style {
     TerminalDefault,
+    /// Subsequent logical lines of a shell header, including empty script lines.
+    CommandContinuation,
     Body,
+    TranscriptBody,
     Muted,
     Success,
     Failure,
     /// A completed todo: muted and struck through.
     Done,
-    /// The todo in progress: bold.
     Current,
+    /// In-progress todo on the terminal's own background.
+    CurrentTodo,
     Removed,
     Added,
     RemovedWord,
@@ -161,13 +165,13 @@ fn painted(
 fn codes(style: Style, theme: u8) -> &'static str {
     if theme >= 4 {
         return match style {
-            Style::TerminalDefault => "0;39;49",
-            Style::Body => "39",
+            Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
+            Style::Body | Style::TranscriptBody => "39",
             Style::Muted => "90",
             Style::Success => "32",
             Style::Failure => "31",
             Style::Done => "90;9",
-            Style::Current => "1",
+            Style::Current | Style::CurrentTodo => "1",
             Style::Removed | Style::RemovedGutter => "31",
             Style::Added | Style::AddedGutter => "32",
             Style::RemovedWord => "31;47",
@@ -192,13 +196,13 @@ fn codes(style: Style, theme: u8) -> &'static str {
     }
     if theme % 2 == 1 {
         return match style {
-            Style::TerminalDefault => "0;39;49",
-            Style::Body => "38;2;32;32;32",
+            Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
+            Style::Body | Style::TranscriptBody => "38;2;32;32;32",
             Style::Muted => "38;2;102;102;102",
             Style::Success => "38;2;32;128;64",
             Style::Failure => "38;2;176;32;32",
             Style::Done => "38;2;102;102;102;9",
-            Style::Current => "38;2;32;32;32;1",
+            Style::Current | Style::CurrentTodo => "38;2;32;32;32;1",
             Style::Removed => "38;2;32;32;32;48;2;255;224;224",
             Style::Added => "38;2;32;32;32;48;2;220;245;220",
             Style::RemovedWord => "38;2;32;32;32;48;2;255;180;180",
@@ -208,13 +212,15 @@ fn codes(style: Style, theme: u8) -> &'static str {
         };
     }
     match style {
-        Style::TerminalDefault => "0;39;49",
+        Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
         Style::Body => "38;2;248;248;242",
+        Style::TranscriptBody => "39",
         Style::Muted => "38;2;153;153;153",
         Style::Success => "38;2;78;186;101",
         Style::Failure => "38;2;255;107;128",
         Style::Done => "38;2;153;153;153;9",
         Style::Current => "38;2;248;248;242;1",
+        Style::CurrentTodo => "39;1",
         Style::Removed => "38;2;248;248;242;48;2;61;1;0",
         Style::Added => "38;2;248;248;242;48;2;2;40;0",
         Style::RemovedWord => "38;2;248;248;242;48;2;92;2;0",
@@ -227,7 +233,7 @@ pub fn render(line: &Line, width: usize, color: bool) -> String {
     render_with_theme(line, width, color, super::style::theme_variant())
 }
 
-fn render_with_theme(line: &Line, width: usize, color: bool, theme: u8) -> String {
+pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u8) -> String {
     let mut result = String::new();
     let mut cells = 0;
     let tool_load = super::tool_view::is_tool_load_header(line);
@@ -330,8 +336,8 @@ pub fn running(detail: &str) -> Line {
 pub fn todo_item(text: &str, status: &str, first: bool) -> Line {
     let (mark, style) = match status {
         "completed" => ("\u{2612} ", Style::Done),
-        "in_progress" => ("\u{2610} ", Style::Current),
-        _ => ("\u{2610} ", Style::Body),
+        "in_progress" => ("\u{2610} ", Style::CurrentTodo),
+        _ => ("\u{2610} ", Style::TranscriptBody),
     };
     Line(vec![
         span(if first { "  \u{23bf}  " } else { "     " }, Style::Muted),
@@ -407,7 +413,7 @@ pub fn change_in_workspace(
                         file_change["added"].as_u64().unwrap_or(0),
                         file_change["removed"].as_u64().unwrap_or(0)
                     ),
-                    Style::Body,
+                    Style::TranscriptBody,
                 ),
             ]));
             if let Some(notice) = file_change["notice"].as_str() {
@@ -444,7 +450,7 @@ pub fn change_in_workspace(
                 change["added"].as_u64().unwrap_or(0),
                 change["removed"].as_u64().unwrap_or(0)
             ),
-            Style::Body,
+            Style::TranscriptBody,
         ),
     ])];
     if let Some(notice) = change["notice"].as_str() {
