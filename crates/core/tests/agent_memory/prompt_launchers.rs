@@ -183,7 +183,9 @@ fn dcl_prompt_launches_require_the_origin_builder() {
     let symbols = Regex::new(r"\bfn\s+(\w+)\s*[<(]|\b(current_exe)\s*\(").unwrap();
     let mut violations = Vec::new();
     for tree in ["crates/core/src", "crates/cli/src", "src-tauri/src"] {
-        for entry in walkdir::WalkDir::new(root.join(tree)) {
+        let source_root = root.join(tree);
+        let mut visited = 0;
+        for entry in walkdir::WalkDir::new(&source_root) {
             let entry = entry.unwrap();
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "rs")
@@ -192,10 +194,15 @@ fn dcl_prompt_launches_require_the_origin_builder() {
                     .unwrap()
                     .to_string_lossy()
                     .ends_with("tests.rs")
-                || path.components().any(|part| part.as_os_str() == "tests")
+                || path
+                    .strip_prefix(&source_root)
+                    .unwrap()
+                    .components()
+                    .any(|part| part.as_os_str() == "tests")
             {
                 continue;
             }
+            visited += 1;
             let source = std::fs::read_to_string(path).unwrap();
             let source = test_modules.replace_all(&source, "");
             let mut production = source.into_owned();
@@ -220,6 +227,7 @@ fn dcl_prompt_launches_require_the_origin_builder() {
                 violations.push(format!("{}: {hit}", path.display()));
             }
         }
+        assert!(visited > 0, "no production Rust files scanned in {tree}");
     }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
