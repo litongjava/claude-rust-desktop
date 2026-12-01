@@ -191,6 +191,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 3. 首轮流式回复完成并交棒回空闲态、以及第二轮提交并在请求门控期按 `Esc` 取消期间，底部输入框边框与 footer 始终停留在同一组屏幕行，且请求期 `Esc` 可正常中断并返回空闲态。
 4. 满屏状态下提交与接管不会把旧输入框/旧 footer 滚进 transcript。
 
+**普通可写回合的 Todos**：运行中先用 `TodoWrite` 写入一项进行中和一项待办，再把两项都标为完成。不按键时，计数标题和 `[~]` / `[ ]` / `[x]` 编号行须紧挨活动进度行上方；`Ctrl+T` 可临时收起运行中的预览。最终回复之后、`✻ … · done …` 正上方应只保留该回合最后的清单，即使全部完成也不隐藏。`--resume` 后位置、计数不变；下一回合写入 `[]` 后，新页脚不再带清单，旧页脚仍保留原记录。
+
 ### A4. 斜杠补全菜单输入不闪烁、不残留
 
 修改 `crates/cli/src/terminal/editor.rs` 的 `CommandOverlay` 或空闲输入事件循环后执行：

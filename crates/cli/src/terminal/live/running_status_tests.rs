@@ -127,6 +127,27 @@ fn mock_turn(count: usize, height: u16) {
 }
 
 #[test]
+fn todos_are_pinned_to_the_running_status_not_appended_to_scrollback() {
+    let size = (80, 24);
+    let mut frame = Frame { size, top: Some(0), aligned: true, ..Frame::default() };
+    let mut state = State::new("ask".into());
+    state.todos = vec![("first".into(), "in_progress".into()), ("second".into(), "pending".into())];
+    frame.draw_at(&mut state, size).unwrap();
+    let rows = rendered(&frame);
+    let status = rows.iter().position(|line| line.contains("… (")).unwrap();
+    assert_eq!(rows[status - 3..status], ["Todos (0 completed, 1 in progress, 1 to do)", "[~]  #1  first", "[ ]  #2  second"]);
+    assert!(frame.scrollback.all().is_empty());
+
+    state.todos_collapsed = true;
+    frame.draw_at(&mut state, size).unwrap();
+    assert!(!rendered(&frame).iter().any(|line| line.starts_with("Todos (")));
+    state.todos_collapsed = false;
+    state.todos.clear();
+    frame.draw_at(&mut state, size).unwrap();
+    assert!(!rendered(&frame).iter().any(|line| line.contains("#2  second")));
+}
+
+#[test]
 fn single_call_after_thought() {
     mock_turn(1, 24);
 }

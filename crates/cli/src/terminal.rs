@@ -95,8 +95,10 @@ pub(super) fn page_step(viewport: usize) -> usize {
 /// When this process started, for the session's wall-clock time in /cost.
 pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
-/// Whether ctrl+t shows the todo list, at the prompt and during turns alike.
+/// Whether Ctrl+T shows the extra checklist at the idle, writable prompt.
 pub static TODOS_VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) mod todos;
 
 /// The todo list rows shown by ctrl+t: `☒` done, `☐` open; the item in
 /// progress is marked as selected.

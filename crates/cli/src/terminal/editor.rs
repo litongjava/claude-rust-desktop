@@ -10,6 +10,7 @@ use crossterm::{
     style::{Attribute, ResetColor, SetAttribute, SetForegroundColor},
     terminal::{self, Clear, ClearType},
 };
+use crate::terminal::todos::pinned_rows;
 use std::io::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -1557,26 +1558,6 @@ fn observations_refresh_todos(messages: &[super::ObservationMessage]) -> bool {
     })
 }
 
-fn observed_todo_rows(todos: &[(String, String)], width: usize, budget: usize) -> Vec<DisplayLine> {
-    if todos.is_empty() || budget == 0 {
-        return Vec::new();
-    }
-    let completed = todos.iter().filter(|(_, s)| s == "completed").count();
-    let current = todos.iter().filter(|(_, s)| s == "in_progress").count();
-    let pending = todos.len() - completed - current;
-    let title = format!("Todos ({completed} completed, {current} in progress, {pending} to do)");
-    let mut rows = vec![(clipped(&title, width), TextStyle::Accent)];
-    for (index, (text, status)) in todos.iter().take((budget - 1).min(12)).enumerate() {
-        let (mark, style) = match status.as_str() {
-            "completed" => ("[x]", TextStyle::Muted),
-            "in_progress" => ("[~]", TextStyle::Selected),
-            _ => ("[ ]", TextStyle::Plain),
-        };
-        rows.push((clipped(&format!("{mark}  #{}  {text}", index + 1), width), style));
-    }
-    rows
-}
-
 impl PromptEditor {
     pub fn set_permission_mode(&mut self, mode: String) {
         self.permission_mode = mode;
@@ -2439,7 +2420,7 @@ impl PromptEditor {
                 // Reserve the actual composer, footer and menu before sizing the
                 // list. Even in a short terminal the read-only status stays visible.
                 let budget = (rows as usize).saturating_sub(lines.len() + command_menu.len().max(1));
-                let todos = observed_todo_rows(&todo_list, width, budget);
+                let todos = pinned_rows(&todo_list, width, budget);
                 input_row += todos.len();
                 lines.splice(observation_row..observation_row, todos);
             }
@@ -4119,16 +4100,16 @@ mod tests {
         let mut todos = vec![("修改文档\n".into(), "in_progress".into())];
         todos.extend((2..=13).map(|n| (format!("item {n}"), "pending".into())));
         todos.push(("done".into(), "completed".into()));
-        let rows = observed_todo_rows(&todos, 80, 3);
+        let rows = pinned_rows(&todos, 80, 3);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].0, "Todos (1 completed, 1 in progress, 12 to do)");
         assert_eq!(rows[1], ("[~]  #1  修改文档".into(), TextStyle::Selected));
         assert_eq!(rows[2], ("[ ]  #2  item 2".into(), TextStyle::Plain));
-        assert_eq!(observed_todo_rows(&todos[13..], 80, 2)[1].0, "[x]  #1  done");
-        assert_eq!(observed_todo_rows(&todos, 80, 24).len(), 13);
-        assert_eq!(observed_todo_rows(&todos, 12, 2)[1].0, "[~]  #1  修");
-        assert!(observed_todo_rows(&todos, 80, 0).is_empty());
-        assert!(observed_todo_rows(&[], 80, 8).is_empty());
+        assert_eq!(pinned_rows(&todos[13..], 80, 2)[1].0, "[x]  #1  done");
+        assert_eq!(pinned_rows(&todos, 80, 24).len(), 13);
+        assert_eq!(pinned_rows(&todos, 12, 2)[1].0, "[~]  #1  修");
+        assert!(pinned_rows(&todos, 80, 0).is_empty());
+        assert!(pinned_rows(&[], 80, 8).is_empty());
     }
 
     #[test]
