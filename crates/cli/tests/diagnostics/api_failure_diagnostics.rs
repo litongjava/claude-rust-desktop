@@ -3127,6 +3127,9 @@ async fn post_content_disabled_matches_pre_c_snapshot_keys_and_stop_reason() {
             if snapshot["number"] == 2 {
                 expected.insert("responseModel");
             }
+            // Snapshots carry normalized provider usage since request accounting
+            // was unified.
+            expected.insert("normalizedUsage");
             assert_eq!(
                 keys, expected,
                 "{label}: snapshot {index} key set changed: {snapshot:?}"
