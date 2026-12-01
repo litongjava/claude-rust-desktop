@@ -739,9 +739,12 @@ mod budget_tests {
     #[test]
     fn astra_context_template_uses_256k_without_changing_output_budget() {
         assert_eq!(default_context_window("gpt-6-astra"), Some(256_000));
+        assert_eq!(default_context_window("gpt-6.2-astra"), Some(258_000));
         let provider = provider_template("gpt-6-astra");
         assert_eq!(provider.models[0].context_window, Some(256_000));
         assert_eq!(provider.models[0].max_tokens, Some(8192));
+        let provider_6_2 = provider_template("gpt-6.2-astra");
+        assert_eq!(provider_6_2.models[0].context_window, Some(258_000));
     }
 
     #[test]

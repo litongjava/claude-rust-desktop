@@ -456,6 +456,7 @@ mod tests {
             project_name: Some("deepseek-code".into()),
             thread_name: Some("CLI session".into()),
             context_usage: Some("70.2K/512K (14%)".into()),
+            context_window: Some(512_000),
             cost: Some("$0.12".into()),
             missing_workspace: false,
             use_theme_colors: true,

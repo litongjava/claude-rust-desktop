@@ -9,9 +9,13 @@ impl TokenCounter {
         let model_id = model_id.rsplit("::").next().unwrap_or(model_id);
         let model_id = model_id.rsplit('/').next().unwrap_or(model_id);
         let model_id = model_id.strip_suffix(":batch").unwrap_or(model_id);
-        model_id
-            .eq_ignore_ascii_case("gpt-6-astra")
-            .then_some(256_000)
+        if model_id.eq_ignore_ascii_case("gpt-6-astra") {
+            Some(256_000)
+        } else if model_id.eq_ignore_ascii_case("gpt-6.2-astra") {
+            Some(258_000)
+        } else {
+            None
+        }
     }
 
     /// Use transport accounting, including structured tool arguments/results.
@@ -132,5 +136,19 @@ mod tests {
             TokenCounter::get_model_context_limit("kimi-k3.1-pro"),
             1_048_576
         );
+    }
+
+    #[test]
+    fn gpt_6_2_astra_context_budget_uses_258k_for_standard_model_ids() {
+        for id in [
+            "gpt-6.2-astra",
+            "GPT-6.2-Astra",
+            "openai/gpt-6.2-astra",
+            "proxy::gpt-6.2-astra",
+            "openai/gpt-6.2-astra:batch",
+        ] {
+            assert_eq!(TokenCounter::default_context_window(id), Some(258_000));
+            assert_eq!(TokenCounter::get_model_context_limit(id), 258_000);
+        }
     }
 }

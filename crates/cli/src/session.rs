@@ -3443,6 +3443,9 @@ impl Session {
                                 progress.notice(&notice);
                             }
                         }
+                        if progress.is_live() {
+                            progress.set_status_bar(crate::session_commands::status_bar(self).await);
+                        }
                     },
                     EngineEvent::SegmentRollover { session_id, assistant_id: reserved } if session_id == self.id => {
                         transcript.save_segment(&assistant_id, SegmentUpdate {
@@ -3474,7 +3477,15 @@ impl Session {
                         );
                     },
                     EngineEvent::AgentProgress { session_id, address, agent_type, status, tool_name } => progress.agent_progress(address, &session_id, &agent_type, &status, tool_name.as_deref()),
-                    EngineEvent::Usage(value) => { progress.reported_usage(&value); },
+                    EngineEvent::Usage(value) => {
+                        progress.reported_usage(&value);
+                        if let Some(used) = value["input_including_cache"]
+                            .as_u64()
+                            .filter(|used| *used > 0)
+                        {
+                            progress.update_context_usage(used);
+                        }
+                    },
                     EngineEvent::Error(message) => { progress.clear(); error = Some(message); },
                     EngineEvent::MessageStop { full_text, stop_reason } => {
                         stop = stop_reason.clone();
@@ -3796,6 +3807,24 @@ impl Session {
                     },
                     EngineEvent::RequestSnapshot(snapshot) => {
                         goal_requests.observe(&snapshot);
+                        let is_main = snapshot["source"] == "native_engine"
+                            || snapshot.get("source").is_none();
+                        if is_main {
+                            if let Some(used) =
+                                deepseek_code_core::request_usage::RequestTokens::from_snapshot(
+                                    &snapshot,
+                                )
+                                .input_including_cache()
+                                .filter(|used| *used > 0)
+                                .or_else(|| {
+                                    snapshot["contextUsage"]["estimated_input_tokens"]
+                                        .as_u64()
+                                        .filter(|used| *used > 0)
+                                })
+                            {
+                                progress.update_context_usage(used);
+                            }
+                        }
                         if let Some(old) = snapshots.iter_mut().find(|s| s["id"] == snapshot["id"]) { *old = snapshot; } else { snapshots.push(snapshot); }
                         best_effort_live_write("request", crate::session_commands::save_live_requests(self, &snapshots));
                     },

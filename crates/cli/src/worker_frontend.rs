@@ -787,6 +787,9 @@ async fn observe(
                         if let Some(text) = result_text(&event, streamed) { render_text(display, text)?; }
                         streamed = false;
                     }
+                    if event["type"] == "context_reset" && display.is_live() {
+                        display.set_status_bar(crate::session_commands::status_bar(session).await);
+                    }
                     render(display, &event)?;
                 }
                 let question = jobs::pending_question(root, id, owner)?;
@@ -1358,7 +1361,15 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
             display.record_thinking(text("delta"));
             display.thinking();
         }
-        "usage" => display.reported_usage(&event["usage"]),
+        "usage" => {
+            display.reported_usage(&event["usage"]);
+            if let Some(used) = event["usage"]["input_including_cache"]
+                .as_u64()
+                .filter(|used| *used > 0)
+            {
+                display.update_context_usage(used);
+            }
+        }
         "message_start" => display.set_activity("Composing"),
         "tool_start" => display.tool_started_named(text("id"), text("name"), &event["input"], event["display_title"].as_str()),
         "tool_result" => display.tool_finished(

@@ -78,6 +78,7 @@ enum Update {
     /// The model and reasoning effort, shown in the footer.
     ModelLabel(String),
     StatusBar(super::status_bar::StatusBarData),
+    ContextUsage(u64),
     Activity(String),
     HookActivity(Option<String>),
     Usage(Value),
@@ -272,6 +273,9 @@ impl LiveTurn {
     }
     pub fn usage(&self, value: &Value) {
         let _ = self.updates.send(Update::Usage(value.clone()));
+    }
+    pub fn context_usage(&self, used: u64) {
+        let _ = self.updates.send(Update::ContextUsage(used));
     }
     pub fn question(&self, text: String) -> oneshot::Receiver<String> {
         let (send, receive) = oneshot::channel();
@@ -2609,6 +2613,13 @@ fn run(
                 Ok(Update::StatusBar(data)) => {
                     state.status_bar = Some(data);
                     dirty = true;
+                }
+                Ok(Update::ContextUsage(used)) => {
+                    if let Some(bar) = state.status_bar.as_mut() {
+                        if bar.update_context_usage(used) {
+                            dirty = true;
+                        }
+                    }
                 }
                 Ok(Update::HookActivity(activity)) => {
                     state.hook_activity = activity;
@@ -5000,6 +5011,11 @@ impl TurnDisplay {
     pub fn set_status_bar(&self, data: super::status_bar::StatusBarData) {
         if let Some(live) = &self.live {
             let _ = live.updates.send(Update::StatusBar(data));
+        }
+    }
+    pub fn update_context_usage(&self, used: u64) {
+        if let Some(live) = &self.live {
+            live.context_usage(used);
         }
     }
     pub fn set_permission_mode(&mut self, mode: &str) {

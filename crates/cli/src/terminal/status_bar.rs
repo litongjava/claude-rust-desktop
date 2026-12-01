@@ -13,6 +13,7 @@ pub struct StatusBarData {
     pub project_name: Option<String>,
     pub thread_name: Option<String>,
     pub context_usage: Option<String>,
+    pub context_window: Option<u64>,
     pub cost: Option<String>,
     pub missing_workspace: bool,
     pub use_theme_colors: bool,
@@ -140,6 +141,19 @@ fn clip_plain(text: &str, max_width: usize) -> String {
 }
 
 impl StatusBarData {
+    /// Recalculate `context_usage` from the latest model response's context tokens.
+    pub fn update_context_usage(&mut self, used: u64) -> bool {
+        let Some(window) = self.context_window.filter(|window| *window > 0) else {
+            return false;
+        };
+        let next = format_context_usage(used, window);
+        if self.context_usage == next {
+            return false;
+        }
+        self.context_usage = next;
+        true
+    }
+
     fn effective_items(&self) -> Vec<&str> {
         if self.items.is_empty() {
             deepseek_code_core::services::statusline_setup::DEFAULT_ITEMS.to_vec()
@@ -379,6 +393,7 @@ mod tests {
             project_name: Some("deepseek-code".into()),
             thread_name: Some("CLI session".into()),
             context_usage: Some("70.2K/512K (14%)".into()),
+            context_window: Some(512_000),
             cost: Some("$0.12".into()),
             missing_workspace: false,
             use_theme_colors: true,
@@ -497,6 +512,33 @@ mod tests {
             format_context_usage(0, 1_000_000),
             Some("(0/1m)".into())
         );
+        assert_eq!(
+            format_context_usage(47_900, 258_000),
+            Some("(47.9k/258k)".into())
+        );
         assert_eq!(format_context_usage(100, 0), None);
+    }
+
+    #[test]
+    fn update_context_usage_recalculates_for_each_response() {
+        let mut data = StatusBarData {
+            model: "gpt-6.2-astra".into(),
+            context_window: Some(258_000),
+            context_usage: format_context_usage(12_000, 258_000),
+            ..Default::default()
+        };
+        assert_eq!(data.context_usage.as_deref(), Some("(12k/258k)"));
+        assert!(data.update_context_usage(47_900));
+        assert_eq!(data.context_usage.as_deref(), Some("(47.9k/258k)"));
+        // Same rendered value reports unchanged.
+        assert!(!data.update_context_usage(47_900));
+        // Subsequent response updates immediately.
+        assert!(data.update_context_usage(91_400));
+        assert_eq!(data.context_usage.as_deref(), Some("(91.4k/258k)"));
+
+        // Without a known window, updates are ignored.
+        let mut without_window = StatusBarData::default();
+        assert!(!without_window.update_context_usage(47_900));
+        assert_eq!(without_window.context_usage, None);
     }
 }

@@ -166,21 +166,22 @@ pub(crate) async fn status_bar(session: &Session) -> crate::terminal::status_bar
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
     };
+    let context_window = if missing_workspace {
+        None
+    } else {
+        session
+            .context_window()
+            .await
+            .filter(|window| *window > 0)
+            .map(u64::from)
+    };
     let context_usage = if missing_workspace {
         None
     } else {
-        let window = session.context_window().await.filter(|window| *window > 0);
-        let used = session
-            .selected_session()
-            .ok()
-            .and_then(|selected| selected.repository().current_usage().ok().flatten())
-            .and_then(|value| value["input_including_cache"].as_u64())
-            .or_else(|| active_history(session).ok().map(|(_, used)| used as u64));
-        window
-            .zip(used)
-            .and_then(|(window, used)| {
-                crate::terminal::status_bar::format_context_usage(used, window as u64)
-            })
+        let used = status_bar_context_used(session);
+        context_window.zip(used).and_then(|(window, used)| {
+            crate::terminal::status_bar::format_context_usage(used, window)
+        })
     };
     let cost = if missing_workspace {
         None
@@ -217,11 +218,98 @@ pub(crate) async fn status_bar(session: &Session) -> crate::terminal::status_bar
         project_name,
         thread_name,
         context_usage,
+        context_window,
         cost,
         missing_workspace,
         use_theme_colors: settings.effective_use_theme_colors(),
         items: settings.effective_items(),
     }
+}
+
+/// Resolve the best current context token count for the status bar, preferring
+/// the latest live request, then post-boundary/persisted measurements, then
+/// active history estimation.
+fn status_bar_context_used(session: &Session) -> Option<u64> {
+    let boundary = deepseek_code_core::services::context_usage::latest_boundary(
+        &session.store.db,
+        &session.id,
+    )
+    .ok()
+    .flatten();
+    let boundary_id = boundary.as_ref().map(|entry| entry.id.as_str());
+    let live_used = live_requests(session).ok().and_then(|live| {
+        live.iter().rev().find_map(|snapshot| {
+            let is_main = snapshot["source"] == "native_engine" || snapshot.get("source").is_none();
+            if !is_main {
+                return None;
+            }
+            let matches_boundary = match boundary_id {
+                Some(id) => snapshot["contextBoundary"].as_str() == Some(id),
+                None => snapshot
+                    .get("contextBoundary")
+                    .is_none_or(serde_json::Value::is_null),
+            };
+            if !matches_boundary {
+                return None;
+            }
+            deepseek_code_core::request_usage::RequestTokens::from_snapshot(snapshot)
+                .input_including_cache()
+                .filter(|used| *used > 0)
+                .or_else(|| {
+                    snapshot["contextUsage"]["estimated_input_tokens"]
+                        .as_u64()
+                        .filter(|used| *used > 0)
+                })
+        })
+    });
+    if live_used.is_some() {
+        return live_used;
+    }
+    if let Some(boundary_id) = boundary_id {
+        let model = session.binding_state().model.clone();
+        let provider_id = session.binding_state().provider_id.clone();
+        let after_boundary = deepseek_code_core::services::context_usage::last_request_for(
+            &session.store.db,
+            &session.id,
+            Some(boundary_id),
+            &model,
+            Some(&provider_id),
+        )
+        .ok()
+        .flatten()
+        .and_then(|request| {
+            request
+                .reported_input_tokens
+                .filter(|used| *used > 0)
+                .or_else(|| {
+                    request
+                        .usage
+                        .as_ref()
+                        .and_then(|usage| usage.estimated_input_tokens)
+                        .filter(|used| *used > 0)
+                })
+        });
+        return after_boundary
+            .or_else(|| {
+                deepseek_code_core::services::context_usage::estimated_after_compaction(
+                    &session.store,
+                    &session.id,
+                    &model,
+                    Some(&provider_id),
+                )
+                .ok()
+                .flatten()
+                .map(|estimate| estimate.tokens)
+            })
+            .or_else(|| active_history(session).ok().map(|(_, used)| used as u64));
+    }
+    session
+        .selected_session()
+        .ok()
+        .and_then(|selected| selected.repository().current_usage().ok().flatten())
+        .and_then(|value| value["input_including_cache"].as_u64())
+        .filter(|used| *used > 0)
+        .or_else(|| active_history(session).ok().map(|(_, used)| used as u64))
 }
 
 /// The shared status fields following the permission mode.
