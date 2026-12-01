@@ -149,8 +149,12 @@ impl Store {
     pub fn open_read(paths: &CoordinationPaths) -> CoordResult<Option<Self>> {
         #[cfg(not(unix))]
         {
-            let _ = paths;
-            return Err(CoordinationError::UnsupportedPlatform);
+            // An absent root has an empty snapshot even without a registry adapter.
+            match std::fs::symlink_metadata(&paths.root) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+                Ok(_) => Err(CoordinationError::UnsupportedPlatform),
+            }
         }
         #[cfg(unix)]
         {
