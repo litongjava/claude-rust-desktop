@@ -974,12 +974,35 @@ fn format_aligned_row(prefix: &str, left: &str, right: &str, width: usize) -> St
     }
 }
 
-fn format_column_row(prefix: &str, left: &str, col_width: usize, right: &str, width: usize) -> String {
-    let left_full = format!("{prefix}{left}");
-    let left_w = UnicodeWidthStr::width(left_full.as_str());
-    let target = col_width.min(width / 2).max(left_w + 2);
-    let pad = target.saturating_sub(left_w).max(2);
-    clipped(&format!("{left_full}{}{right}", " ".repeat(pad)), width)
+fn pad_display(text: &str, width: usize) -> String {
+    let pad = width.saturating_sub(UnicodeWidthStr::width(text));
+    if pad == 0 {
+        text.to_owned()
+    } else {
+        format!("{text}{}", " ".repeat(pad))
+    }
+}
+
+fn format_overview_row(
+    prefix: &str,
+    name: &str,
+    name_width: usize,
+    protocol: &str,
+    protocol_width: usize,
+    host: &str,
+    host_width: usize,
+    details: &str,
+    width: usize,
+) -> String {
+    let name_cell = pad_display(&format!("{prefix}{name}"), name_width);
+    let protocol_cell = pad_display(protocol, protocol_width);
+    let host_cell = pad_display(host, host_width);
+    let line = if details.is_empty() {
+        format!("{name_cell}{protocol_cell} \u{b7} {host_cell}")
+    } else {
+        format!("{name_cell}{protocol_cell} \u{b7} {host_cell} \u{b7} {details}")
+    };
+    clipped(line.trim_end(), width)
 }
 
 fn header_lines(tab: Tab, width: usize) -> Vec<DisplayLine> {
@@ -1065,6 +1088,31 @@ fn render_overview(state: &PanelState, width: usize, height: usize) -> (Vec<Disp
         .max()
         .unwrap_or(28)
         .clamp(24, 38);
+    let protocol_width = connected
+        .iter()
+        .map(|p| UnicodeWidthStr::width(provider_protocol_label(p)))
+        .chain(
+            presets
+                .iter()
+                .map(|p| UnicodeWidthStr::width(p.protocols_display)),
+        )
+        .max()
+        .unwrap_or(0);
+    let host_width = connected
+        .iter()
+        .map(|p| UnicodeWidthStr::width(provider_host(p).as_str()))
+        .chain(presets.iter().map(|p| UnicodeWidthStr::width(p.host)))
+        .max()
+        .unwrap_or(0)
+        .min(32);
+    let models_width = connected
+        .iter()
+        .map(|p| {
+            let count = p.models.iter().filter(|m| m.enabled).count();
+            UnicodeWidthStr::width(format!("{count} models").as_str())
+        })
+        .max()
+        .unwrap_or(0);
 
     let mut idx = 0;
     if !connected.is_empty() {
@@ -1078,7 +1126,23 @@ fn render_overview(state: &PanelState, width: usize, height: usize) -> (Vec<Disp
                 (false, true) => "  \u{2022} ",
                 (false, false) => "    ",
             };
-            let line = format_column_row(prefix, &p.name, col_width, &provider_summary(p), width);
+            let count = p.models.iter().filter(|m| m.enabled).count();
+            let count_cell = pad_display(&format!("{count} models"), models_width);
+            let mut details = format!("{count_cell} \u{b7} {}", provider_key_status(p));
+            if is_managed_by_sign_in(p) {
+                details.push_str(" \u{b7} managed by signing in");
+            }
+            let line = format_overview_row(
+                prefix,
+                &p.name,
+                col_width,
+                provider_protocol_label(p),
+                protocol_width,
+                &provider_host(p),
+                host_width,
+                &details,
+                width,
+            );
             all_rows.push(RowKind::Connected(idx, line, is_sel));
             idx += 1;
         }
@@ -1088,8 +1152,17 @@ fn render_overview(state: &PanelState, width: usize, height: usize) -> (Vec<Disp
         for preset in &presets {
             let is_sel = idx == selected;
             let prefix = if is_sel { ">   " } else { "    " };
-            let meta = format!("{} \u{b7} {}", preset.protocols_display, preset.host);
-            let line = format_column_row(prefix, preset.name, col_width, &meta, width);
+            let line = format_overview_row(
+                prefix,
+                preset.name,
+                col_width,
+                preset.protocols_display,
+                protocol_width,
+                preset.host,
+                host_width,
+                "",
+                width,
+            );
             all_rows.push(RowKind::Preset(idx, line, is_sel));
             idx += 1;
         }
@@ -2971,6 +3044,102 @@ mod tests {
         assert_eq!(preset.default_protocol, Protocol::OpenAI);
         assert_eq!(preset.default_url, "https://moark.com/v1");
         assert_eq!(preset.key_env, "MOARK_API_KEY");
+
+        let form = ConnectionFormState {
+            draft: ConnectionDraft::from_preset(preset, false),
+            field: FormField::Key,
+            editing: false,
+            error: None,
+        };
+        let (lines, _, _) = render_connection_form(&form, 100);
+        let text: String = lines
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("protocol  OpenAI"));
+        assert!(!text.contains("OpenAI Responses"));
+    }
+
+    #[test]
+    fn moark_responses_draft_keeps_selected_protocol() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
+        let preset = CONNECTION_PRESETS
+            .iter()
+            .find(|preset| preset.id == "moark")
+            .expect("MoArk connection preset");
+        let mut draft = ConnectionDraft::from_preset(preset, false);
+        draft.protocol = Protocol::OpenAIResponses;
+        draft.key_input = "fixture-key".into();
+
+        let confirm = ModelConfirmState::from_selected(
+            draft,
+            vec![ListedModel {
+                id: "GLM-5.3".into(),
+                name: None,
+                context_window: Some(1_000_000),
+                max_tokens: Some(131_072),
+                supports_vision: None,
+                capabilities: Vec::new(),
+            }],
+            None,
+            false,
+        );
+        assert_eq!(confirm.draft.protocol, Protocol::OpenAIResponses);
+        save_provider_and_models(&paths, &confirm).unwrap();
+
+        let saved = paths.read_config().unwrap();
+        let provider = saved
+            .providers
+            .iter()
+            .find(|provider| provider.id == "moark")
+            .expect("saved MoArk provider");
+        assert_eq!(provider.provider_type, "openai");
+        assert_eq!(provider.base_url, "https://moark.com/v1");
+        assert_eq!(provider.models[0].api.as_deref(), Some("openai-responses"));
+        assert_eq!(
+            provider.settings.get("builtinId").and_then(Value::as_str),
+            Some("openai")
+        );
+        assert_eq!(
+            ConnectionDraft::from_provider(provider).protocol,
+            Protocol::OpenAIResponses
+        );
+    }
+
+    #[tokio::test]
+    async fn uppercase_literal_key_fetches_models_from_local_endpoint() {
+        use axum::{http::HeaderMap, routing::get, Json, Router};
+
+        const KEY: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCD";
+        let router = Router::new().route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                assert_eq!(
+                    headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok()),
+                    Some("Bearer ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCD")
+                );
+                Json(json!({"data": [{"id": "GLM-5.3"}]}))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let preset = CONNECTION_PRESETS
+            .iter()
+            .find(|preset| preset.id == "moark")
+            .expect("MoArk connection preset");
+        let mut draft = ConnectionDraft::from_preset(preset, false);
+        draft.address = format!("http://{address}/v1");
+        draft.key_input = KEY.into();
+
+        let models = fetch_models_for_draft(&draft).await.unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "GLM-5.3");
     }
 
     #[test]
@@ -3010,11 +3179,78 @@ mod tests {
         assert!(text.contains("provider") && text.contains("Accounts") && text.contains("Models"));
         assert!(text.contains("connected"));
         assert!(text.contains("add a connection"));
-        assert!(text.contains("OpenAI Responses \u{b7} opencode.ai \u{b7} 1 models \u{b7} has a key"));
+        assert!(text.contains("OpenAI Responses"));
+        assert!(text.contains("opencode.ai"));
+        assert!(text.contains("1 models"));
+        assert!(text.contains("has a key"));
         assert!(text.contains("[ ^a Add ]"));
         assert!(text.contains("[ ^e Edit ]"));
         assert!(text.contains("[ ^n Manual add ]"));
         assert!(text.contains("[ ^d Delete ]"));
+    }
+
+    #[test]
+    fn overview_columns_align_across_protocols() {
+        let mut responses = sample_provider(
+            "fixture-responses",
+            "fixture-responses",
+            Protocol::OpenAIResponses,
+            "http://127.0.0.1:8318/v1",
+        );
+        responses.models = (0..4)
+            .map(|index| {
+                let mut model = responses.models[0].clone();
+                model.id = format!("model-{index}");
+                model
+            })
+            .collect();
+        let chat = sample_provider(
+            "fixture-chat",
+            "fixture-chat",
+            Protocol::OpenAI,
+            "https://moark.com/v1",
+        );
+        let state = PanelState {
+            tab: Tab::Provider,
+            view: View::Overview,
+            providers: vec![responses, chat],
+            active_provider_id: "fixture-responses".into(),
+            active_model_id: "model-0".into(),
+            filter: "fixture".into(),
+            selected: 0,
+            models_filter: String::new(),
+            models_selected: 0,
+            account_summary: "Not signed in".into(),
+            notice: None,
+        };
+        let (lines, _, _) = render(&state, 160, 24);
+        let text: String = lines.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("\n");
+        let rows: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("fixture-"))
+            .collect();
+        let responses_row = rows
+            .iter()
+            .find(|line| line.contains("fixture-responses"))
+            .expect("responses row");
+        let chat_row = rows
+            .iter()
+            .find(|line| line.contains("fixture-chat"))
+            .expect("chat row");
+        let col = |line: &str, needle: &str| {
+            let index = line.find(needle).expect("column text");
+            UnicodeWidthStr::width(&line[..index])
+        };
+        assert_eq!(col(responses_row, "OpenAI Responses"), col(chat_row, "OpenAI"));
+        assert_eq!(
+            col(responses_row, "127.0.0.1:8318"),
+            col(chat_row, "moark.com")
+        );
+        assert_eq!(col(responses_row, "4 models"), col(chat_row, "1 models"));
+        assert_eq!(
+            col(responses_row, "has a key"),
+            col(chat_row, "has a key")
+        );
     }
 
     #[test]

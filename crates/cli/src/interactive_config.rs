@@ -73,9 +73,11 @@ fn looks_like_secret(value: &str) -> bool {
     ["sk-", "sk_", "key-", "bearer "]
         .iter()
         .any(|prefix| lower.starts_with(prefix))
+        // Long opaque tokens are keys even when they contain only upper-case
+        // letters and digits, as some providers issue them.
         || (value.len() >= 32
-            && value.chars().any(|c| c.is_ascii_lowercase())
-            && value.chars().any(|c| c.is_ascii_digit()))
+            && value.chars().any(|c| c.is_ascii_digit())
+            && value.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 fn strip_prefix_ignore_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
@@ -2433,7 +2435,11 @@ mod tests {
 
     #[test]
     fn provider_answers_accept_keys_or_variable_names_and_fix_deepseek_urls() {
-        for key in ["sk-170b23aa867d47839ee0a01eddf73ff5", "123456"] {
+        for key in [
+            "sk-170b23aa867d47839ee0a01eddf73ff5",
+            "123456",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCD",
+        ] {
             match parse_credential(key) {
                 Ok(Credential::Key(value)) => assert_eq!(value, key),
                 other => panic!("{key} was not read as a key: {other:?}"),
