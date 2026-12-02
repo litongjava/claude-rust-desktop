@@ -70,7 +70,7 @@ enum Update {
         bool,
         Vec<change_view::Line>,
         Vec<change_view::Line>,
-        String,
+        super::tool_view::ShellReceipt,
     ),
     /// The session's working directory, shown in the footer.
     Workspace(String),
@@ -1451,7 +1451,7 @@ fn log_answer_line(state: &mut State, screen: &mut Frame, rendered: &str) {
     // terminal break words at the edge.
     let width = (crate::terminal::size().0 as usize).saturating_sub(1);
     let indent = " ".repeat(2 + super::markdown::hanging_indent(rendered));
-    screen.logged.push(format!("{first}{rendered}"));
+    screen.logged.push((None, format!("{first}{rendered}")));
     for row in screen.scrollback.push_flow(rendered, first, &indent, width) {
         screen.logs.push((row, 1));
     }
@@ -1590,18 +1590,41 @@ struct Frame {
     shell_rows: Option<std::ops::Range<usize>>,
     /// Lines logged above the frame, for clicks on tool results.
     scrollback: super::scrollback::Scrollback,
-    logged: Vec<String>,
+    logged: Vec<(Option<usize>, String)>,
+    completed_calls: std::collections::HashSet<String>,
     tool_blocks: std::collections::HashMap<String, usize>,
     history_view: super::transcript_pager::HistoryView,
     composer_height: usize,
 }
 impl Frame {
     fn detailed_log(&self, state: &State, width: usize, color: bool) -> Vec<String> {
-        let mut logged = self.logged.clone();
-        for (_, title, body) in &state.detail_entries {
-            if logged.last().is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty()) { logged.push(String::new()); }
-            logged.push(change_view::render(&change_view::heading(&format!("\u{25cf} {title}")), width, color));
-            logged.extend(body.lines().map(|line| change_view::render(&change_view::body(&format!("  {line}")), width, color)));
+        let mut logged = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (block, text) in &self.logged {
+            match block {
+                Some(id) if seen.insert(*id) => {
+                    logged.extend(self.scrollback.detail_block(*id, width, color))
+                }
+                Some(_) => {}
+                None => logged.push(text.clone()),
+            }
+        }
+        for (id, title, body) in &state.detail_entries {
+            if self.completed_calls.contains(id) {
+                continue;
+            }
+            if logged
+                .last()
+                .is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty())
+            {
+                logged.push(String::new());
+            }
+            let mut lines = vec![change_view::heading(&format!("● {title}"))];
+            lines.extend(
+                body.lines()
+                    .map(|line| change_view::body(&format!("  {line}"))),
+            );
+            logged.extend(super::transcript_pager::styled_rows(&lines, width, color));
         }
         if !state.markdown.preview(&state.partial, width).is_empty() {
             if logged.last().is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty()) { logged.push(String::new()); }
@@ -1821,7 +1844,7 @@ impl Frame {
         self.log_line(line.to_owned(), None);
     }
     fn log_line(&mut self, text: String, block: Option<usize>) {
-        self.logged.push(text.clone());
+        self.logged.push((block, text.clone()));
         if block.is_none() {
             let width = crate::terminal::size().0.saturating_sub(1) as usize;
             for line in text.split("\r\n") {
@@ -1870,6 +1893,7 @@ impl Frame {
         short: Vec<change_view::Line>,
         full: Option<Vec<change_view::Line>>,
     ) -> io::Result<()> {
+        self.completed_calls.insert(id.to_owned());
         state.running.retain(|call| call.id != id);
         flush_notices(state, self)?;
         finish_text(state, self);
@@ -1902,7 +1926,6 @@ impl Frame {
                 self.lines.clear();
                 self.top = Some(start);
                 self.logs.extend(lines);
-                self.logged = self.scrollback.all();
                 return block;
             }
         }
@@ -2583,13 +2606,19 @@ fn run(
                     dirty = true;
                 }
                 Ok(Update::BackgroundFinished(id, name, failed, short, full, task)) => {
+                    screen.completed_calls.insert(id.clone());
                     state.running.retain(|call| call.id != id);
                     flush_notices(state, screen)?;
                     finish_text(state, screen);
                     let block = screen.log_block(short, full);
                     screen.scrollback.bind_tool(block, &name, failed);
                     if let Some((root, session)) = &state.shell_context {
-                        screen.scrollback.bind_background(root.clone(), session.clone(), task);
+                        screen.scrollback.bind_background(
+                            block,
+                            root.clone(),
+                            session.clone(),
+                            task,
+                        );
                     }
                     dirty = true;
                 }
@@ -3036,8 +3065,12 @@ fn run(
                         let logged = screen.detailed_log(state, width, color);
                         let outcome = super::transcript_pager::run_with_logged(&state.transcript, &logged, &mut || input_reader.next(Duration::from_millis(100)))?;
                         if matches!(outcome, super::transcript_pager::Outcome::PrintToScrollback) {
-                            for line in &state.transcript {
-                                screen.log_rendered(&change_view::render(line, width, color));
+                            for row in super::transcript_pager::styled_rows(
+                                &state.transcript,
+                                width,
+                                color,
+                            ) {
+                                screen.log_rendered(&row);
                             }
                             for line in &logged {
                                 screen.log_rendered(line);
@@ -3728,7 +3761,9 @@ mod tests {
         let paths =
             deepseek_code_core::runtime::RuntimePaths::new(temp.path().to_path_buf()).unwrap();
         let context = crate::services::context(&paths).unwrap();
-        context.db.create("child",Default::default()).unwrap();
+        context.db.create("parent", Default::default()).unwrap();
+        let child = context.db.create("child", Default::default()).unwrap();
+        crate::background_commands::seed_child_read(&child).unwrap();
         context.db.seed_preference("child", deepseek_code_core::db::session_store::settings::CHILD_PROGRESS, &serde_json::json!({"status":"running","preview":"CHILD_DETAIL_SENTINEL","started_at":chrono::Utc::now().to_rfc3339()})).unwrap();
         context
             .db.seed_preference("child", deepseek_code_core::db::session_store::settings::AGENT_DESCRIPTION, &"Child fixture")
@@ -4251,7 +4286,11 @@ mod tests {
                 assert_eq!(state.partial, partial);
             }
             finish_text(&mut state, &mut screen);
-            screen.logged
+            screen
+                .logged
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
         };
         let whole = render(text.chars().count());
         assert_eq!(render(17), whole);
@@ -4275,6 +4314,45 @@ mod tests {
         }
         assert!(logged.find("ANSWER_SENTINEL") < logged.find("NOTICE_SENTINEL"));
         assert!(logged.find("NOTICE_SENTINEL") < logged.find("PARTIAL_SENTINEL"));
+    }
+
+    #[test]
+    fn detailed_transcript_renders_completed_blocks_once_with_wrapped_diff_colors() {
+        use super::super::tool_view;
+        let mut state = State::new("ask".into());
+        let mut frame = Frame::default();
+        let input = serde_json::json!({"file_path":"example"});
+        let output = serde_json::json!({"success":true,"file_change":{"verified":true,"version":1,"path":"example","added":1,"removed":1,
+            "rows":[{"kind":"removed","old_line":1,"text":"old line"},
+                    {"kind":"added","new_line":1,"text":"new line LONG_DIFF_TAIL"}]}}).to_string();
+        let short = tool_view::finished("Edit", &input, &output, false, None, None);
+        let full = tool_view::expanded_block("Edit", &input, &output, false, None, None);
+        frame
+            .finish_call(&mut state, "edit", "Edit", false, short, Some(full))
+            .unwrap();
+        state.detail_entries.push((
+            "edit".into(),
+            "Edit - completed".into(),
+            "Input: raw payload".into(),
+        ));
+        let live = frame.detailed_log(&state, 16, true);
+        let idle = super::super::transcript_pager::styled_rows(
+            &tool_view::expanded("Edit", &input, &output, false, None),
+            16,
+            true,
+        );
+        assert_eq!(live, idle);
+        let plain = super::super::markdown::plain_rendered(&live.join("\n"));
+        assert_eq!(plain.matches("Updated").count(), 1);
+        assert!(!plain.contains("Input:") && !plain.contains("click to"));
+        assert!(
+            plain
+                .split_whitespace()
+                .collect::<String>()
+                .contains("LONG_DIFF_TAIL"),
+            "{plain}"
+        );
+        assert!(live.last().unwrap().contains("\x1b["));
     }
 
     #[test]
@@ -4885,6 +4963,7 @@ fn tips_data_dir(keybindings: &std::path::Path) -> Option<&std::path::Path> {
 /// Unified API: exactly one of the live actor and legacy progress writes output.
 pub struct TurnDisplay {
     running_title: Option<super::title::RunningTitle>,
+    viewer: Option<deepseek_code_core::db::session_store::SessionDb>,
     workspace: Option<std::path::PathBuf>,
     pub live: Option<LiveTurn>,
     hooks: std::collections::BTreeMap<String, String>,
@@ -4950,6 +5029,7 @@ impl TurnDisplay {
         Ok(Self {
             running_title: interactive.then(super::title::RunningTitle::new),
             workspace: None,
+            viewer: None,
             live,
             hooks: Default::default(),
             fallback,
@@ -4993,7 +5073,12 @@ impl TurnDisplay {
             let _ = live.updates.send(Update::ShellContext(root.to_path_buf(), session.to_owned(), deepseek_code_core::db::session_store::Stores::open(root).ok().and_then(|s| s.open_session(session).ok())));
         }
     }
-    pub fn set_session_context(&self, root: &std::path::Path, session: deepseek_code_core::db::session_store::SessionDb) {
+    pub fn set_session_context(
+        &mut self,
+        root: &std::path::Path,
+        session: deepseek_code_core::db::session_store::SessionDb,
+    ) {
+        self.viewer = Some(session.clone());
         if let Some(live) = &self.live {
             let _ = live.updates.send(Update::ShellContext(root.to_owned(), session.id().into(), Some(session)));
         }
@@ -5154,72 +5239,57 @@ impl TurnDisplay {
             }
         }
         if let Some(live) = &self.live {
+            use super::tool_view;
             let previous = self.tools.remove(id);
             let elapsed = previous.as_ref().map(|(start, _)| start.elapsed());
-            let body = format!("Input:\n{}\n\nOutput:\n{}", effective_input, output);
+            let mut body = format!("Input:\n{}\n\nOutput:\n{}", effective_input, output);
+            if let Some(diff) = change_view::details(name, output, failed) {
+                body = format!("{diff}\n\n{body}");
+            }
             live.detail(
                 id,
                 &format!("{name} - {}", if failed { "error" } else { "completed" }),
                 &body,
             );
-            let change = matches!(name, "Write" | "Edit" | "MultiEdit" | "ApplyPatch")
-                .then(|| change_view::change(output, failed))
-                .flatten();
-            if let Some(lines) = change {
-                live.detail(
-                    id,
-                    &format!("{name} - completed"),
-                    &format!("{}\n\n{}", change_view::plain(&lines), body),
-                );
-                let display_lines = super::tool_view::numbered(
-                    change_view::change_in_workspace(output, failed, self.workspace.as_deref())
-                        .unwrap_or_else(|| lines.clone()), self.numbers.get(id).copied());
-                // The header opens the full diff in place.
-                let short = change_view::collapsed_change(&display_lines);
-                let mut full = display_lines;
-                full.push(change_view::muted(super::tool_view::COLLAPSE_HINT));
-                live.finished(id, name, failed, short, Some(full));
-            } else {
-                let label_input = &effective_input;
-                let number = self.numbers.get(id).copied();
-                let title = self.tool_titles.get(id).map(String::as_str);
-                let short = super::tool_view::numbered(super::tool_view::titled(super::tool_view::finished(
-                    name,
-                    label_input,
-                    output,
+            let display = tool_view::display_receipt(name, output, self.viewer.as_ref());
+            let title = self.tool_titles.get(id).map(String::as_str);
+            let number = self.numbers.get(id).copied();
+            let numbered =
+                |lines| tool_view::numbered(tool_view::titled(lines, name, title, failed), number);
+            let workspace = self.workspace.as_deref();
+            let short = numbered(tool_view::finished(
+                name,
+                &effective_input,
+                &display,
+                failed,
+                elapsed,
+                workspace,
+            ));
+            let full = numbered(tool_view::expanded_block(
+                name,
+                &effective_input,
+                &display,
+                failed,
+                elapsed,
+                workspace,
+            ));
+            if let Some(task) = tool_view::shell_receipt(name, output, failed) {
+                let _ = live.updates.send(Update::BackgroundFinished(
+                    id.into(),
+                    name.into(),
                     failed,
-                    elapsed,
-                    self.workspace.as_deref(),
-                ), name, title, failed), number);
-                let full = super::tool_view::numbered(
-                    super::tool_view::titled(
-                        super::tool_view::expanded_block(
-                            name,
-                            label_input,
-                            output,
-                            failed,
-                            elapsed,
-                            self.workspace.as_deref(),
-                        ),
-                        name,
-                        title,
-                        failed,
-                    ),
-                    number,
+                    short,
+                    full,
+                    task,
+                ));
+            } else {
+                live.finished(
+                    id,
+                    &tool_view::compact_label(name, &effective_input),
+                    failed,
+                    short,
+                    Some(full),
                 );
-                if let Some(task) = super::tool_view::background_shell_id(name, output, failed) {
-                    let _ = live.updates.send(Update::BackgroundFinished(
-                        id.into(),
-                        name.into(),
-                        failed,
-                        short,
-                        full,
-                        task,
-                    ));
-                } else {
-                    let compact = super::tool_view::compact_label(name, label_input);
-                    live.finished(id, &compact, failed, short, Some(full));
-                }
             }
             let _ = live.updates.send(Update::Copy(
                 self.numbers[id],
@@ -5558,12 +5628,12 @@ mod completion_tests {
         state.block_start = true;
         stream_text(&mut state, &mut screen, "partial");
         assert_eq!(screen.logged.len(), 2);
-        assert_eq!(screen.logged[1], "");
+        assert_eq!(screen.logged[1].1, "");
         stream_text(&mut state, &mut screen, " answer");
         assert_eq!(screen.logged.len(), 2);
         finish_answer(&mut state, &mut screen);
         assert_eq!(screen.logged.len(), 3);
-        assert!(screen.logged[2].contains("partial answer"));
+        assert!(screen.logged[2].1.contains("partial answer"));
     }
 
     #[test]
@@ -5577,8 +5647,8 @@ mod completion_tests {
         state.block_start = true;
         log_answer_line(&mut state, &mut screen, "answer");
         assert_eq!(screen.logged.len(), 3);
-        assert_eq!(screen.logged[1], "");
-        assert!(screen.logged[2].contains("answer"));
+        assert_eq!(screen.logged[1].1, "");
+        assert!(screen.logged[2].1.contains("answer"));
     }
 
     #[test]
@@ -5590,7 +5660,9 @@ mod completion_tests {
         let mut screen = Frame::default();
         finish_thought(&mut state, &mut screen);
         assert!(state.thinking_span.is_none());
-        assert!(screen.logged[0].contains("Thought for 1s 2 lines (click to expand)"));
+        assert!(screen.logged[0]
+            .1
+            .contains("Thought for 1s 2 lines (click to expand)"));
     }
 
     #[test]

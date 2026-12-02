@@ -209,6 +209,7 @@ pub struct PromptEditor {
     details: DetailsPanel,
     /// The conversation for keyboard scrolling and Ctrl+O.
     transcript: Vec<crate::terminal::change_view::Line>,
+    transcript_source: Option<crate::repl::TranscriptSource>,
     transcript_printed: bool,
     /// Suggested next prompts, generated after a turn; Tab accepts one.
     suggestions: Option<std::sync::mpsc::Receiver<Option<crate::prompt_suggestion::Ghost>>>,
@@ -258,6 +259,7 @@ impl Default for PromptEditor {
             permission_mode: "ask".into(),
             details: DetailsPanel::default(),
             transcript: Vec::new(),
+            transcript_source: None,
             transcript_printed: false,
             suggestions: None,
             suggestion: None,
@@ -1390,46 +1392,25 @@ fn write_observed_tool(
     out: &mut impl Write,
     above: &mut crate::terminal::scrollback::Scrollback,
     tool: &crate::observe::ToolUpdate,
+    viewer: Option<&deepseek_code_core::db::session_store::SessionDb>,
     workspace: Option<&std::path::Path>,
 ) -> io::Result<()> {
-    use crate::terminal::{change_view, tool_view};
+    use crate::terminal::tool_view;
     let input: serde_json::Value = tool
         .input
         .as_deref()
         .and_then(|input| serde_json::from_str(input).ok())
         .unwrap_or_default();
-    let change = matches!(
-        tool.name.as_str(),
-        "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
-    )
-    .then(|| change_view::change_in_workspace(&tool.output, tool.is_error, workspace))
-    .flatten()
-    .filter(|lines| lines.len() > 1);
-    let (short, full) = if let Some(lines) = change {
-        let short = change_view::collapsed_change(&lines);
-        let mut full = lines;
-        full.push(change_view::muted(tool_view::COLLAPSE_HINT));
-        (short, full)
-    } else {
-        (
-            tool_view::finished(
-                &tool.name,
-                &input,
-                &tool.output,
-                tool.is_error,
-                None,
-                workspace,
-            ),
-            tool_view::expanded_block(
-                &tool.name,
-                &input,
-                &tool.output,
-                tool.is_error,
-                tool.elapsed,
-                workspace,
-            ),
-        )
-    };
+    let display = tool_view::display_receipt(&tool.name, &tool.output, viewer);
+    let short = tool_view::finished(&tool.name, &input, &display, tool.is_error, None, workspace);
+    let full = tool_view::expanded_block(
+        &tool.name,
+        &input,
+        &display,
+        tool.is_error,
+        tool.elapsed,
+        workspace,
+    );
     if above.needs_separator() {
         above.push(String::new(), None);
         write!(out, "\r\n")?;
@@ -1440,6 +1421,17 @@ fn write_observed_tool(
         tool_view::numbered(short, Some(tool.number)),
         tool_view::numbered(full, Some(tool.number)),
     );
+    if let (Some(owner), Some(task)) = (
+        viewer,
+        tool_view::shell_receipt(&tool.name, &tool.output, tool.is_error),
+    ) {
+        above.bind_background(
+            id,
+            owner.scoped_stores().data_dir().to_owned(),
+            owner.id().into(),
+            task,
+        );
+    }
     above.bind_copy(
         id,
         tool_view::copy_command(&tool.name, &input),
@@ -1693,6 +1685,10 @@ impl PromptEditor {
                                 &mut out,
                                 above,
                                 &tool,
+                                self.subagent_context
+                                    .as_ref()
+                                    .and_then(|(context, id)| context.db.open_session(id).ok())
+                                    .as_ref(),
                                 self.workspace.as_deref(),
                             )?;
                         }
@@ -1841,7 +1837,12 @@ impl PromptEditor {
             ..Default::default()
         };
     }
-    pub fn set_transcript(&mut self, lines: Vec<crate::terminal::change_view::Line>) {
+    pub fn set_transcript(
+        &mut self,
+        source: Option<crate::repl::TranscriptSource>,
+        lines: Vec<crate::terminal::change_view::Line>,
+    ) {
+        self.transcript_source = source;
         self.transcript = lines;
         self.transcript_printed = false;
     }
@@ -3204,6 +3205,15 @@ impl PromptEditor {
                     }
                     shortcuts = false;
                     if control && key.code == KeyCode::Char('o') {
+                        if self.details.entries.is_empty() {
+                            if let Some(lines) = self
+                                .transcript_source
+                                .as_ref()
+                                .and_then(|source| source.details().ok())
+                            {
+                                self.transcript = lines;
+                            }
+                        }
                         if self.details.entries.is_empty() && !self.transcript.is_empty() {
                             // As in the reference CLI: a full-screen pager over the
                             // whole conversation; `[` prints it into scrollback.
@@ -3221,10 +3231,12 @@ impl PromptEditor {
                             let width = crate::terminal::size().0.saturating_sub(1) as usize;
                             let color = std::env::var_os("NO_COLOR").is_none();
                             let mut text = String::from("\x1b[?2026h");
-                            for line in &self.transcript {
-                                text.push_str(&crate::terminal::change_view::render(
-                                    line, width, color,
-                                ));
+                            for row in crate::terminal::transcript_pager::styled_rows(
+                                &self.transcript,
+                                width,
+                                color,
+                            ) {
+                                text.push_str(&row);
                                 text.push_str("\r\n");
                             }
                             text.push_str("\x1b[?2026l");
@@ -3917,7 +3929,7 @@ mod tests {
             is_error: false,
             elapsed: Some(std::time::Duration::from_millis(2050)),
         };
-        write_observed_tool(&mut out, &mut above, &tool, None).unwrap();
+        write_observed_tool(&mut out, &mut above, &tool, None, None).unwrap();
         let text = String::from_utf8(out).unwrap();
         let text = crate::terminal::tool_view::plain_terminal_text(&text);
         assert_eq!(text.trim_end(), "● #3 Read(src/main.rs) (click to preview)");
@@ -3961,7 +3973,7 @@ mod tests {
             is_error: false,
             elapsed: None,
         };
-        write_observed_tool(&mut out, &mut above, &tool, None).unwrap();
+        write_observed_tool(&mut out, &mut above, &tool, None, None).unwrap();
         let text = String::from_utf8(out).unwrap();
         let text = crate::terminal::tool_view::plain_terminal_text(&text);
         assert!(text.contains("#1 Updated src/main.rs (+1 -1)"), "{text:?}");

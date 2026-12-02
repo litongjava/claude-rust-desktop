@@ -171,6 +171,8 @@ pub struct Session {
     pub(crate) binding: deepseek_code_core::native_engine::session_binding::ActiveBinding,
     /// Restored sessions wait for explicit input before allowing idle model work.
     waiting_for_continue: std::sync::atomic::AtomicBool,
+    /// Claimed notices may arrive just after a resumed screen displayed their committed rows.
+    pub(crate) replayed_peer_notices: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Model requests spent in the current user-submitted run, for `--max-turns`.
     run_model_requests: std::sync::atomic::AtomicU64,
     /// `-p --output-format json` holds each result until no managed work can
@@ -1236,6 +1238,7 @@ impl Session {
             binding_requester,
             launch_binding_rejected,
             waiting_for_continue: std::sync::atomic::AtomicBool::new(resumed_id.is_some()),
+            replayed_peer_notices: Default::default(),
             run_model_requests: Default::default(),
             defer_json_result: Default::default(),
             pending_json_result: Default::default(),

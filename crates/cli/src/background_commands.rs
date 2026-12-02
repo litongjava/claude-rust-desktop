@@ -989,11 +989,16 @@ pub(crate) fn managed_shell_records(paths: &RuntimePaths, session: &str) -> Resu
 }
 
 pub(crate) async fn shell_control(paths: &RuntimePaths, session: &str, id: &str, stop: bool) -> Result<serde_json::Value> {
+    if !stop {
+        return deepseek_code_core::tools::background_shell::inspect(&paths.data_dir, session, id);
+    }
     deepseek_code_core::tools::tasks::execute_for_session_async(
-        if stop { "TaskStop" } else { "TaskGet" },
-        if stop { serde_json::json!({"task_id":id}) } else { serde_json::json!({"task_id":id,"block":false}) },
-        &paths.data_dir, session,
-    ).await
+        "TaskStop",
+        serde_json::json!({"task_id":id}),
+        &paths.data_dir,
+        session,
+    )
+    .await
 }
 
 pub(crate) fn worker_environment(
@@ -1360,8 +1365,13 @@ pub fn collect_completed(session: &Session) -> Result<Vec<String>> {
             "messages",
             &MESSAGE_WARNING,
             context.peer_notices(&session.id).map(|notices| {
+                let mut replayed = session
+                    .replayed_peer_notices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 notices
                     .iter()
+                    .filter(|notice| !replayed.remove(&notice.id))
                     .map(crate::terminal::tool_view::incoming_message)
                     .collect()
             }),
@@ -1964,6 +1974,21 @@ mod agent_row_tests {
     }
 
     #[test]
+    fn agent_execution_shows_complete_child_read_without_a_click_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_owned()).unwrap();
+        let context = crate::services::context(&paths).unwrap();
+        let child = context.db.create("child", Default::default()).unwrap();
+        seed_child_read(&child).unwrap();
+        let panel = agent_execution(&context, &child.address());
+        assert!(
+            panel.contains("first child line") && panel.contains("last child line"),
+            "{panel}"
+        );
+        assert!(!panel.contains("click to"), "{panel}");
+    }
+
+    #[test]
     fn foreground_panel_reads_only_child_usage_and_description() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().to_owned()).unwrap();
@@ -2025,12 +2050,35 @@ mod agent_row_tests {
 
 }
 
+#[cfg(test)]
+pub(crate) fn seed_child_read(child: &SessionDb) -> Result<()> {
+    child.write(|history| {
+        let message_id = history.append("assistant", "")?;
+        history.tool(
+            &deepseek_code_core::db::message_repo::ToolCallRow {
+                id: "read".into(),
+                message_id,
+                name: "Read".into(),
+                input: Some("{}".into()),
+                output: Some("first child line\nlast child line".into()),
+                is_error: false,
+                sort_order: 0,
+            },
+            None,
+        )
+    })
+}
+
 /// Read only the selected child's execution, never the parent's transcript.
 pub(crate) fn agent_execution(
     context: &deepseek_code_core::services::ServiceContext,
     address: &HistoryAddress,
 ) -> String {
-    crate::terminal::markdown::plain_rendered(&agent_transcript(context, address).all().join("\n"))
+    crate::terminal::markdown::plain_rendered(
+        &agent_transcript(context, address)
+            .detailed_rows(usize::MAX, false)
+            .join("\n"),
+    )
 }
 
 pub(crate) fn agent_transcript(
@@ -2040,6 +2088,7 @@ pub(crate) fn agent_transcript(
     let mut transcript = crate::terminal::agent_transcript::Transcript::default();
     let Ok(child) = context.db.resume_history(address) else { return transcript.history; };
     let Ok(_guard) = child.hold_incarnation() else { return transcript.history; };
+    transcript.viewer = Some(child.clone());
     let id = child.id();
     if let Ok(Some(value)) = child.repository().preference(deepseek_code_core::db::session_store::settings::CHILD_PROGRESS) {
         transcript.note(&format!(

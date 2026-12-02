@@ -1623,7 +1623,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else {
                 input.as_mut().unwrap().set_details(vec![]);
             }
-            input.as_mut().unwrap().set_transcript(if display.focus || display.diff_panel { vec![] } else { repl::transcript(&session)? });
+            let transcript = if display.focus || display.diff_panel { None } else {
+                Some(repl::TranscriptSource::new(&session, &session.id)?)
+            };
+            input.as_ref().unwrap().set_transcript(transcript)?;
             match display_commands::statusline(&session, &display).await {
                 Ok(Some(line)) => command_eprintln!("{line}"),
                 Ok(None) => {},

@@ -525,75 +525,113 @@ impl SessionDb {
             [&self.id], |r|r.get(0))?))
     }
 
-    pub(crate) fn peer_notices(&self) -> Result<Vec<session_messages::PeerNotice>> {
-        let _locks = self.stores.key_lock(&self.key, false, false)?;
-        self.check_directory()?;
-        let pending: bool = self.stores.global().read(|c| {
-            Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM deepseek_code_session_inbox WHERE recipient=?1 AND notified=0)",
-                [&self.id],
-                |r| r.get(0),
-            )?)
-        })?;
-        if !pending {
-            return Ok(Vec::new());
-        }
-        let notices = self
+    /// Presentation names are scoped to the viewer and the recorded peer incarnation.
+    pub fn peer_display_name(&self, peer: &str) -> Option<String> {
+        let (title, incarnation): (Option<String>, String) = self
             .stores
             .global()
-            .write("claim inbox notices", &self.id, false, |tx| {
-                let mut q = tx.prepare_cached(
-                    "SELECT i.id,c.title,i.payload,i.state,i.sender,c.incarnation FROM deepseek_code_session_inbox i
-                LEFT JOIN deepseek_code_conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation
-                WHERE i.recipient=?1 AND i.notified=0 ORDER BY i.rowid LIMIT 16",
-                )?;
-                let rows = q
-                    .query_map([&self.id], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, Option<String>>(5)?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                for (id, ..) in &rows {
-                    tx.execute("UPDATE deepseek_code_session_inbox SET notified=1 WHERE id=?1", [id])?;
-                }
-                Ok(rows)
-            })?;
-        drop(_locks);
-        notices
-            .into_iter()
-            .map(|(_, title, digest, state, sender, current)| {
-                let content = serde_json::from_value(self.stores.payload(&digest)?)?;
-                let display_name = current.and_then(|incarnation| {
-                    session_messages::sender_display_name(
-                        self.stores.data_dir(),
-                        &self.id,
-                        &sender,
-                        title.as_deref(),
-                    )
-                    .or_else(|| {
-                        self.stores
-                            .open_recorded(&sender, &incarnation)
-                            .ok()?
-                            .repository()
-                            .preference(super::settings::AGENT_DESCRIPTION)
-                            .ok()
-                            .flatten()
-                    })
-                });
-                let sender = display_name.unwrap_or(sender);
-                Ok(session_messages::PeerNotice {
-                    sender,
-                    state,
-                    content,
-                })
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT title,incarnation FROM deepseek_code_conversations WHERE id=?1",
+                    [peer],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
             })
-            .collect()
+            .ok()?;
+        self.peer_name(peer, title.as_deref(), &incarnation)
+    }
+
+    fn peer_name(&self, peer: &str, title: Option<&str>, incarnation: &str) -> Option<String> {
+        session_messages::sender_display_name(self.stores.data_dir(), &self.id, peer, title)
+            .or_else(|| {
+                self.stores
+                    .open_recorded(peer, incarnation)
+                    .ok()?
+                    .repository()
+                    .preference(super::settings::AGENT_DESCRIPTION)
+                    .ok()
+                    .flatten()
+            })
+    }
+
+    /// UI history is a read-only view. A claim snapshots the label and state shown
+    /// to the user, independently of later renames and model delivery transitions.
+    pub fn peer_notice_history(&self) -> Result<Vec<session_messages::PeerNotice>> {
+        self.read_peer_notices(false, None)
+    }
+
+    pub(crate) fn peer_notices(&self) -> Result<Vec<session_messages::PeerNotice>> {
+        self.read_peer_notices(true, None)
+    }
+
+    /// A local model row can commit just before its global inbox acknowledgement.
+    pub fn peer_notice_for_message(
+        &self,
+        id: &str,
+    ) -> Result<Option<session_messages::PeerNotice>> {
+        Ok(self.read_peer_notices(false, Some(id))?.pop())
+    }
+
+    fn read_peer_notices(
+        &self,
+        claim: bool,
+        message: Option<&str>,
+    ) -> Result<Vec<session_messages::PeerNotice>> {
+        let guard = self.stores.key_lock(&self.key, false, false)?;
+        self.check_directory()?;
+        let rows = self.stores.global().read(|conn| {
+            let filter = if claim {
+                "i.notified=0 ORDER BY i.rowid LIMIT 16"
+            } else if message.is_some() {
+                "i.id=?2"
+            } else {
+                "(i.notified=1 OR i.state='context_committed') ORDER BY i.rowid"
+            };
+            let mut query = conn.prepare_cached(&format!(
+                "SELECT i.id,i.created_at,i.sender,i.payload,c.title,c.incarnation,i.notice_sender,
+                        coalesce(i.notice_state,CASE WHEN i.notified=1 AND i.state='context_committed' THEN 'queued' ELSE i.state END)
+                   FROM deepseek_code_session_inbox i
+                   LEFT JOIN deepseek_code_conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation
+                   WHERE i.recipient=?1 AND {filter}"))?;
+            let bindings = rusqlite::params_from_iter(std::iter::once(self.id.as_str()).chain(message));
+            let rows = query.query_map(bindings, |r| {
+                Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+                    r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,
+                    r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })?;
+        drop(guard);
+        let mut notices = Vec::with_capacity(rows.len());
+        for (id, created_at, peer, digest, title, incarnation, saved, state) in rows {
+            let sender = saved
+                .or_else(|| self.peer_name(&peer, title.as_deref(), incarnation.as_deref()?))
+                .unwrap_or(peer);
+            let content = serde_json::from_value(self.stores.payload(&digest)?)?;
+            notices.push(session_messages::PeerNotice {
+                id,
+                created_at,
+                sender,
+                state,
+                content,
+            });
+        }
+        if claim && !notices.is_empty() {
+            let _guard = self.stores.key_lock(&self.key, false, false)?;
+            self.check_directory()?;
+            return self.stores.global().write("claim inbox notices", &self.id, false, |tx| {
+                let mut claimed = Vec::new();
+                for notice in &notices {
+                    if tx.execute("UPDATE deepseek_code_session_inbox SET notified=1,notice_sender=?2,notice_state=?3
+                                   WHERE id=?1 AND recipient=?4 AND notified=0",
+                                  params![notice.id,notice.sender,notice.state,self.id])? == 1 {
+                        claimed.push(notice.clone());
+                    }
+                }
+                Ok(claimed)
+            });
+        }
+        Ok(notices)
     }
     pub fn inbox(&self, unread_only: bool) -> Result<Vec<session_messages::Message>> {
         self.peer_view(true, unread_only)

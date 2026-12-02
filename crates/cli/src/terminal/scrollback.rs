@@ -57,7 +57,7 @@ struct Flow {
 #[derive(Clone)]
 struct Block {
     copy: Option<(String, String)>,
-    background: Option<(std::path::PathBuf, String, String)>,
+    background: Option<(std::path::PathBuf, String, super::tool_view::ShellReceipt)>,
     prompt: Option<String>,
     review: Option<super::file_review::Review>,
     short: Vec<Line>,
@@ -71,10 +71,7 @@ struct Block {
 
 impl Block {
     fn full_header(&self) -> &[Line] {
-        let end = self.full.iter().skip(1).position(|line| {
-            !matches!(line.0.as_slice(), [span] if matches!(span.style, change_view::Style::CommandContinuation))
-        });
-        &self.full[..end.map_or(self.full.len(), |index| index + 1)]
+        super::tool_view::full_header(&self.full)
     }
 
     fn rows_at_width(&self, width: usize) -> Vec<String> {
@@ -468,8 +465,14 @@ impl Scrollback {
         None
     }
 
-    pub(super) fn bind_background(&mut self, root: std::path::PathBuf, session: String, task: String) {
-        if let Some(block) = self.blocks.last_mut() {
+    pub(crate) fn bind_background(
+        &mut self,
+        id: usize,
+        root: std::path::PathBuf,
+        session: String,
+        task: super::tool_view::ShellReceipt,
+    ) {
+        if let Some(block) = self.blocks.get_mut(id) {
             block.background = Some((root, session, task));
             block.whole = true;
         }
@@ -536,40 +539,7 @@ impl Scrollback {
     fn refresh_background(&mut self, id: usize) {
         let entry = &mut self.blocks[id];
         let Some((root, session, task)) = &entry.background else { return; };
-        // Use the session-owned task API, never paths supplied by tool output.
-        let result = deepseek_code_core::tools::tasks::execute_for_session(
-            "TaskGet", serde_json::json!({"task_id": task, "block": false}), root, session,
-        );
-        let mut full = entry.full_header().to_vec();
-        match result {
-            Ok(value) => {
-                let status = value["status"].as_str().unwrap_or("unknown");
-                // A shell task's result is model-facing text (a failure names its
-                // code); an older structured record still carries `exit_code`.
-                let exit_code = value["result"]["exit_code"].as_i64().or_else(|| {
-                    value["result"]
-                        .as_str()
-                        .and_then(|text| text.lines().next())
-                        .and_then(|line| line.strip_prefix("Exit code: "))
-                        .and_then(|code| code.trim().parse().ok())
-                });
-                let exit = exit_code.map(|code| format!(" · exit {code}")).unwrap_or_default();
-                full.push(change_view::muted(&format!("  Background task {task} · {status}{exit} (click to collapse)")));
-                let output = super::tool_view::result_text(&value.to_string());
-                if output.is_empty() {
-                    full.push(change_view::muted("  (No output yet)"));
-                } else {
-                    full.extend(output.lines().map(|line| {
-                        change_view::styled(
-                            &format!("  {line}"),
-                            change_view::Style::TranscriptBody,
-                        )
-                    }));
-                }
-            }
-            Err(error) => full.push(change_view::muted(&format!("  Output unavailable: {} (click to collapse)", super::tool_view::plain_terminal_text(&error.to_string())))),
-        }
-        entry.full = full;
+        entry.full = task.details(entry.full_header(), root, session, true);
     }
     /// Keep prompt text and its disclosure target together across turns.
     pub(crate) fn prompt(&mut self, text: &str) -> (usize, Vec<String>) {
@@ -690,6 +660,45 @@ impl Scrollback {
     pub(crate) fn all(&self) -> Vec<String> {
         self.logged.iter().map(|line| line.text.clone()).collect()
     }
+    pub(super) fn detail_block(&self, id: usize, width: usize, color: bool) -> Vec<String> {
+        let block = &self.blocks[id];
+        let fresh;
+        let lines = if let Some((root, session, task)) = &block.background {
+            fresh = task.details(block.full_header(), root, session, false);
+            &fresh[..]
+        } else {
+            let mut full = &block.full[..];
+            if full.last().is_some_and(|line| {
+                change_view::plain(std::slice::from_ref(line)) == super::tool_view::COLLAPSE_HINT
+            }) {
+                full = &full[..full.len() - 1];
+                // Elapsed time belongs to the inline disclosure. Saved tool rows
+                // do not carry it when reopening the detailed transcript.
+                if full.last().is_some_and(|row| matches!(row.0.as_slice(), [span] if matches!(span.style, change_view::Style::Muted) && span.text.starts_with("  • "))) {
+                    full = &full[..full.len()-1];
+                }
+            }
+            full
+        };
+        super::transcript_pager::styled_rows(lines, width, color)
+    }
+
+    pub(crate) fn detailed_rows(&self, width: usize, color: bool) -> Vec<String> {
+        let mut rows = Vec::new();
+        let mut previous = None;
+        for line in &self.logged {
+            match line.block {
+                Some(id) if previous != Some(id) => {
+                    rows.extend(self.detail_block(id, width, color))
+                }
+                Some(_) => {}
+                None => rows.push(line.text.clone()),
+            }
+            previous = line.block;
+        }
+        rows
+    }
+
     /// A group owns its disclosure state and click target. Plain blocks (for
     /// example reasoning) are never counted as unnamed tools.
     fn compact_layout(&self, width: usize, generation: usize) -> Vec<CompactRow> {
@@ -1479,8 +1488,20 @@ mod tests {
             change_view::EXPAND_HINT,
         )];
         let (id, rows) = history.block(short, vec![header]);
-        for row in rows { history.push(row, Some(id)); }
-        history.bind_background(root.path().to_owned(), session, task);
+        for row in rows {
+            history.push(row, Some(id));
+        }
+        history.bind_background(
+            id,
+            root.path().to_owned(),
+            session,
+            super::super::tool_view::shell_receipt(
+                "Bash",
+                &serde_json::json!({"task_id":task,"status":"running"}).to_string(),
+                false,
+            )
+            .unwrap(),
+        );
         history.push("AFTER".into(), None);
         assert!(history.toggle_history(0));
         assert!(history.all().iter().any(|line| line.contains("FIRST")));

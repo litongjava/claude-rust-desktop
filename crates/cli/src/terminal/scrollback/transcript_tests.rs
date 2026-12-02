@@ -149,7 +149,12 @@ fn expanded_background_foregrounds_in_all_six_themes() {
     for row in rows {
         history.push(row, Some(id));
     }
-    history.bind_background(root.path().to_owned(), session, task.clone());
+    history.bind_background(
+        id,
+        root.path().to_owned(),
+        session,
+        tool_view::shell_receipt("Bash", &receipt, false).unwrap(),
+    );
     assert!(history.toggle_history(0));
     let rows = &history.blocks[id].full;
     assert_eq!(
@@ -296,6 +301,8 @@ fn incoming_message_formats_sender_status_and_literal_multiline_content() {
     use deepseek_code_core::services::session_messages::PeerNotice;
     for sender in ["分层系统提示词", "session-42"] {
         let notice = PeerNotice {
+            id: "peer-id".into(),
+            created_at: String::new(),
             sender: sender.into(),
             state: "queued".into(),
             content: "Confirmed I'll pass lifecycle op.id\n\n  保留缩进\n\x1b[97mlast line\x1b[0m"
@@ -424,4 +431,127 @@ fn other_tools_start_with_one_header_and_click_discloses_their_result() {
     );
     assert!(history.toggle_history(0));
     assert!(history.all().join("\n").contains("changed content"));
+}
+
+#[test]
+fn failed_and_denied_todos_show_the_recorded_outcome_in_both_views() {
+    let input = json!({"todos":[{"content":"unsaved proposal","status":"made_up"}]});
+    let denial = format!(
+        "Permission denied: {} To tell you how to proceed, the user said:\nkeep the list",
+        tool_view::REJECTED
+    );
+    for (output, expected) in [
+        (
+            "Task failed: Invalid todo content or status",
+            "Invalid todo content or status",
+        ),
+        (denial.as_str(), "Rejected: keep the list"),
+    ] {
+        let short = tool_view::finished("TodoWrite", &input, output, true, None, None);
+        let header = change_view::plain(&short);
+        assert_eq!(short.len(), 1);
+        assert!(
+            header.contains(expected) && !header.contains("unsaved proposal"),
+            "{header}"
+        );
+        for full in [
+            tool_view::expanded("TodoWrite", &input, output, true, None),
+            tool_view::expanded_block("TodoWrite", &input, output, true, None, None),
+        ] {
+            let text = change_view::plain(&full);
+            assert!(
+                text.contains(expected)
+                    && !text.contains("☐")
+                    && !text.contains("unsaved proposal"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn successful_read_keeps_rejection_prose_and_an_error_only_matches_at_its_boundary() {
+    let output = format!("FIRST\n{}\nLAST", tool_view::REJECTED);
+    for failed in [false, true] {
+        let lines = tool_view::expanded_block(
+            "Read",
+            &json!({"file_path":"notes"}),
+            &output,
+            failed,
+            None,
+            None,
+        );
+        let text = change_view::plain(&lines);
+        assert!(
+            text.contains(tool_view::REJECTED) && text.contains("FIRST") && text.contains("LAST")
+        );
+    }
+}
+
+#[test]
+fn approved_plan_keeps_its_last_line_in_both_views() {
+    let plan = (1..=405)
+        .map(|n| format!("plan step {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let output =
+        json!({"approved":true,"planFilePath":"plan.md","message":"Plan approved.","plan":plan})
+            .to_string();
+    for lines in [
+        tool_view::expanded("ExitPlanMode", &json!({}), &output, false, None),
+        tool_view::expanded_block("ExitPlanMode", &json!({}), &output, false, None, None),
+    ] {
+        let text = change_view::plain(&lines);
+        assert_eq!(text.matches("plan step ").count(), 405);
+        assert!(text.contains("plan step 405") && !text.contains("/history"));
+    }
+}
+
+#[test]
+fn shell_inspection_keeps_the_handoff_and_leaves_the_notification_available() {
+    let root = tempfile::tempdir().unwrap();
+    let (session, task, logs) = super::tests::completed_shell_task(root.path());
+    std::fs::write(logs.join("stdout.log"), "later output\n").unwrap();
+    let receipt = json!({"task_id":task,"timed_out_to_background":true,"stdout":"handoff output\n","stderr":"first warning"});
+    let shell = tool_view::shell_receipt("Bash", &receipt.to_string(), false).unwrap();
+    let header = change_view::tool_call("Bash(script)", "", false);
+    for clickable in [true, false] {
+        let lines = shell.details(
+            std::slice::from_ref(&header),
+            root.path(),
+            &session,
+            clickable,
+        );
+        let text = change_view::plain(&lines);
+        assert!(
+            text.contains("completed")
+                && text.contains("handoff output")
+                && text.contains("later output")
+                && text.contains("first warning"),
+            "{text}"
+        );
+        assert_eq!(text.contains("(click to collapse)"), clickable);
+    }
+    let missing = shell.details(
+        &[header],
+        root.path(),
+        &uuid::Uuid::new_v4().to_string(),
+        false,
+    );
+    let text = change_view::plain(&missing);
+    assert!(
+        text.contains("Output unavailable")
+            && text.contains("handoff output")
+            && text.contains("first warning")
+            && !text.contains("later output"),
+        "{text}"
+    );
+    let notices =
+        deepseek_code_core::tools::background_shell::collect_finished(root.path(), &session)
+            .unwrap();
+    assert_eq!(
+        notices.len(),
+        1,
+        "inspection must leave the task notification available"
+    );
 }

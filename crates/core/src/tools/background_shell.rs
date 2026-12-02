@@ -1423,29 +1423,7 @@ pub(super) fn control(
                 json!({"task_id":id,"status":status,"cancellation_requested":true,"message":"Monitor stop requested; you will get a final 'stopped' notification."}),
             ));
         }
-        let (stdout, size) = crate::performance::command_output::SnapshotSize::read_log(
-            &directory.join("stdout.log"),
-            64 * 1024,
-            true,
-        )?;
-        super::bash_process::publish_snapshot(
-            [size, Default::default()],
-            [stdout.len(), 0],
-        );
-        let events = std::fs::File::open(directory.join("events.jsonl"))
-            .ok()
-            .map(|file| {
-                std::io::BufRead::lines(std::io::BufReader::new(file))
-                    .filter(|line| line.is_ok())
-                    .count()
-            })
-            .unwrap_or(0);
-        let mut snapshot = task;
-        snapshot["task_id"] = json!(id);
-        snapshot["status"] = status;
-        snapshot["stdout"] = json!(stdout);
-        snapshot["events"] = json!(events);
-        return Ok(Some(snapshot));
+        return monitor_snapshot(task, &id, &directory, &status).map(Some);
     }
     if name == "TaskStop" {
         let active = task["status"] == "running";
@@ -1467,6 +1445,55 @@ pub(super) fn control(
         claim_finished(root, &session.to_string(), &id, &status);
         return Ok(Some(value));
     }
+    let mut snapshot = shell_snapshot(task, &id, &directory, &status)?;
+    if let Some(facts) = owner_loss {
+        snapshot["owner_loss"] = facts;
+    }
+    claim_finished(root, &session.to_string(), &id, &status);
+    Ok(Some(snapshot))
+}
+
+/// Inspect a session-owned shell without acknowledging its completion notification.
+pub fn inspect(root: &Path, session: &str, id: &str) -> Result<Value> {
+    let task = super::tasks::read_for_session(id, root, session)?;
+    let monitor = task["metadata"]["monitor"] == true;
+    anyhow::ensure!(
+        monitor || task["metadata"]["managed_shell"] == true,
+        "Not a managed shell or monitor"
+    );
+    let path = directory(root, session, &task)?;
+    let status = json!(task_status(root, session, &task)?);
+    if monitor {
+        monitor_snapshot(task, id, &path, &status)
+    } else {
+        shell_snapshot(task, id, &path, &status)
+    }
+}
+
+fn monitor_snapshot(task: Value, id: &str, directory: &Path, status: &Value) -> Result<Value> {
+    let (stdout, size) = crate::performance::command_output::SnapshotSize::read_log(
+        &directory.join("stdout.log"),
+        64 * 1024,
+        true,
+    )?;
+    super::bash_process::publish_snapshot([size, Default::default()], [stdout.len(), 0]);
+    let events = std::fs::File::open(directory.join("events.jsonl"))
+        .ok()
+        .map(|file| {
+            std::io::BufRead::lines(std::io::BufReader::new(file))
+                .filter(|line| line.is_ok())
+                .count()
+        })
+        .unwrap_or(0);
+    let mut snapshot = task;
+    snapshot["task_id"] = json!(id);
+    snapshot["status"] = status.clone();
+    snapshot["stdout"] = json!(stdout);
+    snapshot["events"] = json!(events);
+    Ok(snapshot)
+}
+
+fn shell_snapshot(task: Value, id: &str, directory: &Path, status: &Value) -> Result<Value> {
     let read = |name| {
         crate::performance::command_output::SnapshotSize::read_log(
             &directory.join(name),
@@ -1506,16 +1533,12 @@ pub(super) fn control(
         }
     }
     snapshot["block"] = json!(false);
-    snapshot["retrieval_status"] = json!(if terminal(&status) {
+    snapshot["retrieval_status"] = json!(if terminal(status) {
         "success"
     } else {
         "not_ready"
     });
-    if let Some(facts) = owner_loss {
-        snapshot["owner_loss"] = facts;
-    }
-    claim_finished(root, &session.to_string(), &id, &status);
-    Ok(Some(snapshot))
+    Ok(snapshot)
 }
 
 /// A final snapshot returned by TaskGet is the completion report itself. Mark

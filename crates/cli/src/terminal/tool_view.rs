@@ -327,12 +327,122 @@ pub fn plain_terminal_text(text: &str) -> String {
     plain.0
 }
 
-pub(super) fn background_shell_id(name: &str, output: &str, failed: bool) -> Option<String> {
+pub(crate) fn full_header(lines: &[Line]) -> &[Line] {
+    let end = lines.iter().skip(1).position(|line| {
+        !matches!(line.0.as_slice(), [span] if matches!(span.style, change_view::Style::CommandContinuation))
+    });
+    &lines[..end.map_or(lines.len(), |index| index + 1)]
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ShellReceipt {
+    pub id: String,
+    stdout: String,
+    stderr: String,
+}
+
+pub(crate) fn shell_receipt(name: &str, output: &str, failed: bool) -> Option<ShellReceipt> {
     if failed || !matches!(name, "Bash" | "PowerShell" | "Python") { return None; }
     let value: Value = serde_json::from_str(output).ok()?;
-    if value["status"] != "running" && value["backgrounded"] != true { return None; }
-    let id = value["task_id"].as_str()?;
-    uuid::Uuid::parse_str(id).ok().map(|id| id.to_string())
+    if value["status"] != "running"
+        && value["backgrounded"] != true
+        && value["timed_out_to_background"] != true
+    {
+        return None;
+    }
+    Some(ShellReceipt {
+        id: uuid::Uuid::parse_str(value["task_id"].as_str()?)
+            .ok()?
+            .to_string(),
+        stdout: value["stdout"].as_str().unwrap_or_default().into(),
+        stderr: value["stderr"].as_str().unwrap_or_default().into(),
+    })
+}
+
+impl ShellReceipt {
+    pub(crate) fn details(
+        &self,
+        header: &[Line],
+        root: &std::path::Path,
+        session: &str,
+        clickable: bool,
+    ) -> Vec<Line> {
+        let mut lines = header.to_vec();
+        let hint = if clickable {
+            " (click to collapse)"
+        } else {
+            ""
+        };
+        let mut snapshot =
+            match deepseek_code_core::tools::background_shell::inspect(root, session, &self.id) {
+                Ok(value) => {
+                    let status = value["status"].as_str().unwrap_or("unknown");
+                    let code = value["result"]["exit_code"].as_i64().or_else(|| {
+                        value["result"]
+                            .as_str()?
+                            .lines()
+                            .next()?
+                            .strip_prefix("Exit code: ")?
+                            .trim()
+                            .parse()
+                            .ok()
+                    });
+                    let exit = code.map(|n| format!(" · exit {n}")).unwrap_or_default();
+                    lines.push(change_view::muted(&format!(
+                        "  Background task {} · {status}{exit}{hint}",
+                        self.id
+                    )));
+                    value
+                }
+                Err(error) => {
+                    lines.push(change_view::muted(&format!(
+                        "  Output unavailable: {}{hint}",
+                        plain_terminal_text(&error.to_string())
+                    )));
+                    serde_json::json!({"stdout":"","stderr":""})
+                }
+            };
+        for (stream, saved) in [
+            ("stdout", self.stdout.as_str()),
+            ("stderr", self.stderr.as_str()),
+        ] {
+            let current = snapshot[stream].as_str().unwrap_or_default();
+            if !saved.is_empty() && !current.contains(saved) {
+                snapshot[stream] = if saved.contains(current) {
+                    saved.into()
+                } else {
+                    format!("{}\n{current}", saved.trim_end_matches('\n')).into()
+                };
+            }
+        }
+        let text = result_text(&snapshot.to_string());
+        if text.is_empty() {
+            lines.push(change_view::muted("  (No output yet)"));
+        } else {
+            lines.extend(text.lines().map(|row| {
+                change_view::styled(&format!("  {row}"), change_view::Style::TranscriptBody)
+            }));
+        }
+        lines
+    }
+}
+
+pub(crate) fn display_receipt<'a>(
+    name: &str,
+    output: &'a str,
+    viewer: Option<&deepseek_code_core::db::session_store::SessionDb>,
+) -> std::borrow::Cow<'a, str> {
+    if name == "SendMessage" {
+        if let (Some(viewer), Ok(mut receipt)) = (viewer, serde_json::from_str::<Value>(output)) {
+            if let Some(peer) = receipt["message"]["recipient"].as_str() {
+                if let Some(display) = viewer.peer_display_name(peer) {
+                    receipt["recipient_name"] = display.into();
+                    return receipt.to_string().into();
+                }
+            }
+        }
+    }
+    output.into()
 }
 
 fn raw_result_text(output: &str) -> String {
@@ -508,13 +618,21 @@ fn timeout_label(ms: u64) -> String {
 
 /// Special result text shown when opening a background handoff or a denied call.
 fn result_note(name: &str, output: &str, failed: bool) -> Option<String> {
-    if !failed {
+    if !failed && matches!(name, "Bash" | "PowerShell" | "Python" | "Agent") {
         if let Ok(value) = serde_json::from_str::<Value>(output) {
             if value["timed_out_to_background"] == true {
                 let timeout = timeout_label(value["timeout_ms"].as_u64().unwrap_or(0));
-                return Some(format!("Still running after {timeout}; moved to the background (click to show output · /tasks to view)"));
+                let mut note = format!("Still running after {timeout}; moved to the background (click to show output · /tasks to view)");
+                if value["stdout"].is_string() || value["stderr"].is_string() {
+                    let captured = result_text(output);
+                    if !captured.is_empty() {
+                        note.push('\n');
+                        note.push_str(&captured);
+                    }
+                }
+                return Some(note);
             }
-            if matches!(name, "Bash" | "Python")
+            if matches!(name, "Bash" | "PowerShell" | "Python")
                 && value["task_id"].is_string()
                 && value["status"] == "running"
             {
@@ -534,7 +652,14 @@ fn result_note(name: &str, output: &str, failed: bool) -> Option<String> {
             }
         }
     }
-    let (_, rejection) = output.split_once(REJECTED)?;
+    if !failed {
+        return None;
+    }
+    let reason = output
+        .strip_prefix("Permission denied: ")
+        .or_else(|| output.strip_prefix("Tool approval failed: "))
+        .unwrap_or(output);
+    let rejection = reason.strip_prefix(REJECTED)?;
     Some(match rejection.split_once("the user said:\n") {
         Some((_, note)) => format!("Rejected: {}", printable(note.trim())),
         None => "Rejected".into(),
@@ -555,12 +680,18 @@ fn message_lines(header: &str, content: &str) -> Vec<Line> {
 pub(crate) fn incoming_message(
     notice: &deepseek_code_core::services::session_messages::PeerNotice,
 ) -> String {
+    change_view::plain(&incoming_rows(notice))
+}
+
+pub(crate) fn incoming_rows(
+    notice: &deepseek_code_core::services::session_messages::PeerNotice,
+) -> Vec<Line> {
     let sender = printable(&plain_terminal_text(&notice.sender));
     let state = printable(&notice.state);
-    change_view::plain(&message_lines(
+    message_lines(
         &format!("Message from Agent ({sender}) · {state}"),
         &notice.content,
-    ))
+    )
 }
 
 fn sent_message(name: &str, input: &Value, output: &str, failed: bool) -> Option<Vec<Line>> {
@@ -678,7 +809,7 @@ pub fn finished(
     if let Some(lines) = sent_message(name, input, output, failed) {
         return lines;
     }
-    let label = if name == "TodoWrite" && input["todos"].is_array() {
+    let label = if !failed && name == "TodoWrite" && input["todos"].is_array() {
         "Update Todos".to_owned()
     } else {
         result_label(name, input, output, workspace)
@@ -688,8 +819,19 @@ pub fn finished(
     } else {
         change_view::EXPAND_HINT
     };
+    let detail = if failed && name == "TodoWrite" {
+        let outcome = result_note(name, output, failed).unwrap_or_else(|| result_text(output));
+        printable(
+            outcome
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("error"),
+        )
+    } else {
+        String::new()
+    };
     vec![change_view::disclosure_header(
-        change_view::tool_call(&label, "", failed),
+        change_view::tool_call(&label, &detail, failed),
         hint,
     )]
 }
@@ -743,7 +885,16 @@ pub fn expanded(
     failed: bool,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    expanded_result(name, input, output, failed, workspace, None)
+    file_change(name, output, failed, workspace).unwrap_or_else(|| {
+        expanded_result(
+            name,
+            input,
+            output,
+            failed,
+            workspace,
+            result_note(name, output, failed),
+        )
+    })
 }
 
 fn expanded_result(
@@ -757,7 +908,7 @@ fn expanded_result(
     if let Some(lines) = sent_message(name, input, output, failed) {
         return lines;
     }
-    if name == "TodoWrite" {
+    if !failed && name == "TodoWrite" {
         if let Some(lines) = todo_lines(input, failed) {
             return lines;
         }
@@ -781,7 +932,7 @@ fn expanded_result(
     if rows.is_empty() {
         lines.push(change_view::tool_output("(No output)", true, false));
     }
-    let limit = if name == "Read" {
+    let limit = if matches!(name, "Read" | "ExitPlanMode") {
         rows.len()
     } else {
         EXPANDED_LINES
@@ -1199,11 +1350,27 @@ mod tests {
     fn background_shell_binding_rejects_non_shell_and_invalid_ids() {
         let id = uuid::Uuid::new_v4().to_string();
         let output = json!({"task_id":id,"status":"running"}).to_string();
-        assert_eq!(background_shell_id("Bash", &output, false), Some(id.clone()));
-        assert_eq!(background_shell_id("Bash", &json!({"task_id":id,"backgrounded":true}).to_string(), false), Some(id));
-        assert!(background_shell_id("Agent", &output, false).is_none());
-        assert!(background_shell_id("Bash", &output, true).is_none());
-        assert!(background_shell_id("Bash", r#"{"task_id":"../other","status":"running"}"#, false).is_none());
+        assert_eq!(
+            shell_receipt("Bash", &output, false).map(|r| r.id),
+            Some(id.clone())
+        );
+        assert_eq!(
+            shell_receipt(
+                "Bash",
+                &json!({"task_id":id,"backgrounded":true}).to_string(),
+                false
+            )
+            .map(|r| r.id),
+            Some(id)
+        );
+        assert!(shell_receipt("Agent", &output, false).is_none());
+        assert!(shell_receipt("Bash", &output, true).is_none());
+        assert!(shell_receipt(
+            "Bash",
+            r#"{"task_id":"../other","status":"running"}"#,
+            false
+        )
+        .is_none());
     }
 
     #[test]
@@ -1212,7 +1379,10 @@ mod tests {
         let output = json!({"task_id":id,"status":"running","backgrounded":true,"timed_out_to_background":true,"timeout_ms":120000}).to_string();
         let shown = result_note("Bash", &output, false).unwrap();
         assert!(shown.starts_with("Still running after 2m"), "{shown:?}");
-        assert_eq!(background_shell_id("Bash", &output, false), Some(id));
+        assert_eq!(
+            shell_receipt("Bash", &output, false).map(|r| r.id),
+            Some(id)
+        );
     }
 
     fn text(lines: &[Line]) -> Vec<String> {

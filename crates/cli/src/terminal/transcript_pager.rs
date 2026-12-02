@@ -9,7 +9,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
-use unicode_segmentation::UnicodeSegmentation;
+
 use unicode_width::UnicodeWidthStr;
 
 pub enum Outcome {
@@ -43,7 +43,6 @@ fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
             rows.push(Row { styled: change_view::render(line, width, color), plain: plain.to_owned() });
             continue;
         }
-        let style = line.0.first().map(|span| span.style).unwrap_or(change_view::Style::Body);
         // Continuation rows keep the line's indent: two cells after a `●` or
         // `❯` marker, otherwise its leading spaces.
         let indent = if plain.starts_with('\u{25cf}') || plain.starts_with(crate::terminal::prompt_glyph()) {
@@ -52,21 +51,20 @@ fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
             plain.chars().take_while(|ch| *ch == ' ').count()
         }
         .min(width / 2);
-        let mut current = String::new();
-        let mut used = 0;
-        for grapheme in plain.graphemes(true) {
-            let size = grapheme.width();
-            if used + size > width {
-                rows.push(Row { styled: change_view::render(&change_view::styled(&current, style), width, color), plain: std::mem::take(&mut current) });
-                current = " ".repeat(indent);
-                used = indent;
-            }
-            current.push_str(grapheme);
-            used += size;
+        let styled = change_view::render(line, usize::MAX, color);
+        for styled in super::markdown::wrap_styled(&styled, "", &" ".repeat(indent), width) {
+            let plain = super::markdown::plain_rendered(&styled);
+            rows.push(Row { styled, plain });
         }
-        rows.push(Row { styled: change_view::render(&change_view::styled(&current, style), width, color), plain: current });
     }
     rows
+}
+
+pub(crate) fn styled_rows(lines: &[Line], width: usize, color: bool) -> Vec<String> {
+    rows(lines, width, color)
+        .into_iter()
+        .map(|row| row.styled)
+        .collect()
 }
 
 fn append_rows(rows: &mut Vec<Row>, text: &str, width: usize) {

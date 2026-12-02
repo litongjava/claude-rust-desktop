@@ -31,8 +31,10 @@ pub struct Message {
     pub blocked_reason: Option<String>,
 }
 /// A claimed UI notification. Reading it never acknowledges delivery to the model.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerNotice {
+    pub id: String,
+    pub created_at: String,
     pub sender: String,
     pub state: String,
     pub content: String,
@@ -403,6 +405,8 @@ impl ServiceContext<crate::db::DbManager> {
         Ok(rows
             .into_iter()
             .map(|(message, title)| PeerNotice {
+                id: message.id,
+                created_at: message.created_at,
                 sender: sender_display_name(
                     &self.paths.data_dir,
                     recipient,
@@ -855,11 +859,13 @@ mod tests {
                 context.set_child_description(&sender, "前台代理").unwrap();
             }
             context.db.rename_session(&sender, title).unwrap();
-            send(&context, &sender, &recipient, "line one\n\nlast line").unwrap();
+            let sent = send(&context, &sender, &recipient, "line one\n\nlast line").unwrap();
             let notices = context.peer_notices(&recipient).unwrap();
             assert_eq!(
                 notices,
                 [PeerNotice {
+                    id: sent.id,
+                    created_at: sent.created_at,
                     sender: expected.to_owned(),
                     state: "queued".into(),
                     content: "line one\n\nlast line".into()
@@ -867,6 +873,36 @@ mod tests {
             );
             assert!(super::notices(&context, &recipient).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn transcript_peer_history_preserves_identity_without_claiming_delivery() {
+        let (_tmp, context, _store, sender, recipient) = fixture();
+        context
+            .db
+            .rename_session(&sender, "Agent: First name")
+            .unwrap();
+        let receipt = crate::tools::agent_messages::execute_live(
+            &context,
+            &sender,
+            serde_json::json!({"operation":"send","to":recipient,"content":"line one\nline two"}),
+        )
+        .unwrap();
+        assert_eq!(receipt["recipient_name"], "Agent");
+        let owner = context.db.open_session(&recipient).unwrap();
+        assert_eq!(
+            owner.peer_display_name(&sender).as_deref(),
+            Some("First name")
+        );
+        assert!(owner.peer_notice_history().unwrap().is_empty());
+        let claimed = context.peer_notices(&recipient).unwrap();
+        assert_eq!(claimed[0].id, receipt["message"]["id"]);
+        assert_eq!(claimed[0].state, "queued");
+        assert_eq!(claimed[0].content, "line one\nline two");
+        context.db.rename_session(&sender, "Renamed later").unwrap();
+        assert_eq!(owner.peer_notice_history().unwrap(), claimed);
+        assert!(context.peer_notices(&recipient).unwrap().is_empty());
+        assert_eq!(owner.inbox(false).unwrap()[0].state, "queued");
     }
 
     #[test]
