@@ -900,7 +900,7 @@ pub enum ConfigCommands {
     ImportLegacy { source: PathBuf },
     /// Show memory prompt switches, or set one scope on or off.
     Memory {
-        #[arg(value_parser = ["global", "project", "team", "session"])]
+        #[arg(value_parser = ["global", "project", "team", "session", "profile"])]
         scope: Option<String>,
         #[arg(requires = "scope", value_parser = ["on", "off"])]
         state: Option<String>,

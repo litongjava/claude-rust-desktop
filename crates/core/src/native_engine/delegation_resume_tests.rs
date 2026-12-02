@@ -528,6 +528,33 @@ async fn unchanged_mode_keeps_resume_but_mode_away_and_back_invalidates_snapshot
 }
 
 #[tokio::test]
+async fn memory_maintenance_child_obeys_agent_denial_and_has_no_tools() {
+    use crate::permissions::{rules::PermissionAction, PermissionMode};
+    let (_temp, context, store, parent, cwd) = fixture();
+    let (url, api, server) = endpoint().await;
+    api.json_mode.store(true, Ordering::Relaxed);
+    let registry: OwnedChildren = Default::default();
+    let permissions = crate::runtime::default_permissions();
+    permissions.set_mode(PermissionMode::BypassPermissions);
+    let executor = owner(&context, &parent, &cwd, &url, registry.clone())
+        .with_permission_manager(permissions.clone());
+    let input = json!({"agent_type":"memory-review","description":"Review memory","prompt":"Memory archive review: fixture"});
+    let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false});
+    permissions.set_launch_rules(&parent, HashMap::from([("Agent".into(), PermissionAction::Deny)])).unwrap();
+    assert!(executor.memory_review_child(&input, schema.clone()).await.is_err());
+    assert!(api.requests.lock().unwrap().is_empty());
+    permissions.set_launch_rules(&parent, HashMap::new()).unwrap();
+    let result = executor.memory_review_child(&input, schema).await.unwrap();
+    assert_eq!(result["result"], r#"{"ok":true}"#);
+    assert!(!store.history(result["session_id"].as_str().unwrap()).unwrap().is_empty());
+    let requests = api.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(registry.lock().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
 async fn launch_rule_changes_block_retained_child_resume_without_consuming_its_inbox() {
     use crate::permissions::{
         rules::PermissionAction, PermissionContext, PermissionMode, PermissionResult,

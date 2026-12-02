@@ -6,6 +6,8 @@ mod auto_permission_tests;
 mod deep_research;
 #[path = "delegation.rs"]
 pub(crate) mod delegation;
+#[path = "memory_maintenance.rs"]
+mod memory_maintenance;
 #[path = "history_replay.rs"]
 mod history_replay;
 #[cfg(test)]
@@ -4890,6 +4892,7 @@ impl ToolLoopExecutor {
         });
         self.openai_client.request_options = options.clone();
         self.anthropic_client.request_options = options;
+        let main_turn = self.delegation_depth == 0 && parent_session.is_none();
         let identity =
             super::request_identity::TurnIdentity::new(self.conv_id.clone(), parent_session);
         let result = identity
@@ -4899,7 +4902,7 @@ impl ToolLoopExecutor {
                     context,
                     crate::tools::path_scope::with_permissions(
                         self.permission_manager.clone(),
-                        crate::tools::path_scope::scope(directories, self.execute_scoped()),
+                        crate::tools::path_scope::scope(directories, self.execute_scoped(main_turn)),
                     ),
                 ),
             ))
@@ -5153,7 +5156,7 @@ impl ToolLoopExecutor {
         }
     }
 
-    async fn execute_scoped(&mut self) -> Result<(String, Option<String>)> {
+    async fn execute_scoped(&mut self, main_turn: bool) -> Result<(String, Option<String>)> {
         let conv_id = self.conv_id.clone().unwrap_or_default();
         tracing::info!(
             module = "ToolLoop",
@@ -5303,6 +5306,16 @@ impl ToolLoopExecutor {
             }
             Ok((text, stop_reason))
         });
+        // Once per writable main turn, after all tool writes but before the host
+        // can close the stream on MessageStop. Children never schedule children.
+        let completed = loop_result.as_ref().is_ok_and(|(_, reason)| {
+            matches!(reason.as_deref(), None | Some("stop" | "end_turn" | "stop_sequence" | "completed"))
+        });
+        if main_turn && completed && !self.event_tx.is_closed() && self.ensure_permission_continuation().is_ok() {
+            if let Err(error) = Box::pin(self.maintain_memory()).await {
+                tracing::warn!(%error, "Automatic memory maintenance skipped");
+            }
+        }
         match &loop_result {
             Ok((full_text, stop_reason)) => {
                 tracing::info!(
@@ -6408,12 +6421,7 @@ impl ToolLoopExecutor {
             if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
                 self.publish_input_segment_rollover(&mut full_text).await?;
             }
-            let memory_changed =
-                if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
-                    crate::services::memory_files::prompt::Admission::refresh(shard)?
-                } else {
-                    false
-                };
+            let memory_changed = self.refresh_memory(&mut conversation_messages)?;
             if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_anthropic_messages()?;
@@ -7302,12 +7310,7 @@ impl ToolLoopExecutor {
             if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
                 self.publish_input_segment_rollover(&mut full_text).await?;
             }
-            let memory_changed =
-                if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
-                    crate::services::memory_files::prompt::Admission::refresh(shard)?
-                } else {
-                    false
-                };
+            let memory_changed = self.refresh_memory(&mut conversation_messages)?;
             if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_openai_messages()?;

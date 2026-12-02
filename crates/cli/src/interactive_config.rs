@@ -4267,9 +4267,11 @@ mod tests {
         let mut session = config_test_session(&paths).await;
         let mut input = answers(&["memory global off", "memory team on", "done"]);
         handle("/config", &paths, &mut session, &mut input).await.unwrap();
+        handle("/config memory profile off", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(memory_status(&paths, &session.id, Some("profile")).unwrap(), "profile: false");
         assert!(handle("/config memory team invalid", &paths, &mut session, &mut input).await.is_err());
         assert_eq!(config::memory_switches(&paths).unwrap(), serde_json::json!({
-            "global_enabled": false, "project_enabled": true, "team_enabled": true, "session_enabled": true,
+            "global_enabled": false, "project_enabled": true, "team_enabled": true, "session_enabled": true, "profile_enabled": false,
         }));
         assert!(memory_status(&paths, &session.id, None).unwrap().contains("no bound team"));
         session.close().await.unwrap();
@@ -4381,7 +4383,7 @@ async fn settings_menu(
             let saved = paths.read_config()?;
             command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
             command_eprintln!("Assistant name: {}\n{} [NAME|clear]", assistant_name::load(&paths.data_dir)?, assistant_name::KEY);
-            command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session [on|off]]", memory_status(paths, &session.id, None)?);
+            command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session|profile [on|off]]", memory_status(paths, &session.id, None)?);
             ask(input, "Setting").await?
         };
         if matches!(choice.as_str(), "" | "done" | "exit") {
@@ -4436,13 +4438,13 @@ async fn settings_menu(
             let words = value.split_whitespace().collect::<Vec<_>>();
             match words.as_slice() {
                 [] => command_eprintln!("{}", memory_status(paths, &session.id, None)?),
-                [scope] | [scope, "on" | "off"] if matches!(*scope, "global" | "project" | "team" | "session") => {
+                [scope] | [scope, "on" | "off"] if matches!(*scope, "global" | "project" | "team" | "session" | "profile") => {
                     if let Some(state) = words.get(1) {
                         config::set_memory_switch(paths, scope, *state == "on")?;
                     }
                     command_eprintln!("{}", memory_status(paths, &session.id, Some(scope))?);
                 }
-                _ => bail!("Usage: /config memory [global|project|team|session [on|off]]"),
+                _ => bail!("Usage: /config memory [global|project|team|session|profile [on|off]]"),
             }
         } else if setting == assistant_name::KEY {
             let argument = (!interactive || !value.is_empty()).then_some(value.as_str());

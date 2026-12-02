@@ -166,7 +166,8 @@ mod tests {
             Utc::now(),
         )
         .join("\n");
-        assert!(text.contains("120/121 entries listed"));
+        let limit = experience::MAX_ENTRIES;
+        assert!(text.contains(&format!("{limit}/{} entries listed", limit + 1)));
         assert_eq!(text.matches("omitted (index limit)").count(), 1);
     }
 }

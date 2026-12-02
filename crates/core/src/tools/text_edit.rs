@@ -1,7 +1,7 @@
 //! Match LF/CRLF equivalently while keeping untouched bytes and local line endings.
 use anyhow::{ensure, Result};
 
-pub(super) fn replace(content: &str, old: &str, new: &str, all: bool) -> Result<(String, usize)> {
+pub(crate) fn replace(content: &str, old: &str, new: &str, all: bool) -> Result<(String, usize)> {
     ensure!(!old.is_empty(), "old_string must not be empty");
     let bytes = content.as_bytes();
     let mut normalized = Vec::with_capacity(bytes.len());

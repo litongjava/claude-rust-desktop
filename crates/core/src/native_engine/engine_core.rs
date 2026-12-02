@@ -1272,7 +1272,7 @@ impl QueryEngine {
             Ok(config) => config,
             Err(error) => {
                 tracing::warn!(module = "Prompt", error = %error, "Memory settings unavailable; using default prompt scopes");
-                Default::default()
+                crate::memory::MemoryConfig { profile_enabled: false, ..Default::default() }
             }
         };
         let standalone_frontend = request.standalone_frontend;
@@ -1787,6 +1787,10 @@ impl QueryEngine {
             environment: Some(environment),
             project_instructions,
             resident_indexes,
+            profile_memory: crate::services::memory_files::prompt::profile_reminder(
+                &selected,
+                memory.profile_enabled,
+            )?,
             experience,
             standalone_frontend,
             loadable_tools,

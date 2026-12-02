@@ -150,6 +150,14 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 用独立数据目录和本地模拟提供商启动 `dcl`。输入 `/effort high` 后退出，不带参数重开新会话：`/effort` 和状态栏都应显示 `high`，主请求也应携带该档位。另起 `dcl --effort low` 只覆盖本次；下一次普通启动仍为 `high`。用快捷键或 `/model` 调整强度后，新会话应沿用确认的档位。执行 `/effort default` 后再新开会话，应回到模型默认；恢复之前设为 `high` 的会话应仍是 `high`。
 
+### Profile 画像：写入、冻结和关闭
+
+在隔离的 `--data-dir ROOT` 中准备 `memory/profile/MEMORY.md`，正文使用测试标记，末尾链接到含不同标记的 `extra.md`。使用本地模拟提供商与 `--record-requests`，核对记录的请求正文，而不是从模型回复推断：首次请求在 Session memory 说明之后有 Profile memory 说明，首条用户消息在日期提醒正前方有画像正文，不包含 `extra.md` 正文。模型用 Read、Edit 修改画像后，同一会话的工具续请求及重启后 `--resume` 仍带旧快照，新会话带新正文。`/config memory profile off` 后下一次请求不再带画像提醒，但文件不被删除。用多字节字符验证 2000 个字符及 200 行的等号边界，两类超限都不能覆盖原文。
+
+### 100 条记忆和经验的整理边界
+
+在两个不同作用域各放 100 条有效条目，普通可写回合不应产生整理请求。仅给其中一个作用域添加第 101 条：用 `--record-requests` 和本地提供商验证新子代理收到的是该目录的候选而不是条目正文，不能调用工具；主会话仍只返回用户任务的答案。让子代理选中一条，核对原目录剩 100 条、归档的文件与原文逐字节相同，另一目录不变。分别让子代理返回重复或越界编号、在它回复前更新被选文件：宿主不得归档错误版本，也不得删除原文。关闭作用域或进入计划模式后不应触发整理。Profile 不参加计数。
+
 ### `/config` 助手名称与实际系统提示词
 
 在独立数据目录启动 CLI，使用本地模拟提供商检查请求，而不是根据模型回答的名字判断。首次请求的内置提示词以 `You are deepseek code,` 开头；打开 `/config`，输入完整键 `assistant_name`，应只剩 **Assistant name**。选中后输入 `星河 助手`，下一轮应以 `You are 星河 助手,` 开头。追加提示词时保留该名称和追加文本；完整替换时只使用用户提供的提示词，不额外添加身份段。用 `/config assistant_name` 查看，`/config assistant_name clear` 清除，再打开面板应显示默认名；其他设置保留。

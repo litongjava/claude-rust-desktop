@@ -171,6 +171,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("memory.project", "Project memory", on_off(memory.project_enabled)),
         ("memory.team", team_label, on_off(memory.team_enabled)),
         ("memory.session", "Session memory", on_off(memory.session_enabled)),
+        ("memory.profile", "Profile memory", on_off(memory.profile_enabled)),
         ("experience", "Experience", if experience { "on" } else { "off" }.into()),
         ("theme", "Theme", display.theme.clone()),
         // As in the reference CLI; /vim toggles the same setting.
