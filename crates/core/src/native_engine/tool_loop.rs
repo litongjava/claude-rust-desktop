@@ -6399,13 +6399,25 @@ impl ToolLoopExecutor {
                 } else {
                     false
                 };
-            if memory_changed
-                || !queued.is_empty()
-                || !peers.is_empty()
-                || (iteration > 0 && self.boundary_changed()?)
-            {
+            if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_anthropic_messages()?;
+            } else if !queued.is_empty() || !peers.is_empty() {
+                // Append queued/background notifications and peer messages in place
+                // so the in-flight prefix stays byte-identical for prompt caching.
+                for input in &queued {
+                    let content = multimodal::anthropic_content(&input.content)?;
+                    conversation_messages.push(AnthropicMessage {
+                        role: "user".into(),
+                        content,
+                    });
+                }
+                for peer in &peers {
+                    conversation_messages.push(AnthropicMessage {
+                        role: "user".into(),
+                        content: AnthropicContent::Text(peer.clone()),
+                    });
+                }
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
@@ -7281,13 +7293,33 @@ impl ToolLoopExecutor {
                 } else {
                     false
                 };
-            if memory_changed
-                || !queued.is_empty()
-                || !peers.is_empty()
-                || (iteration > 0 && self.boundary_changed()?)
-            {
+            if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_openai_messages()?;
+            } else if !queued.is_empty() || !peers.is_empty() {
+                // Append queued/background notifications and peer messages in place
+                // so native Responses items and prompt cache prefixes stay intact.
+                for input in &queued {
+                    let content = multimodal::openai_content(&input.content)?;
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
+                for peer in &peers {
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content: OpenAIContent::Text(peer.clone()),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {

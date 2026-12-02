@@ -1927,6 +1927,7 @@ impl QueryEngine {
                 anyhow::bail!("Invalid effort");
             }
         }
+        provider.ensure_current()?;
         provider.model.effort = request.effort.clone();
         validate_model_input(&provider.model, &request.messages)?;
         let configured_max = match provider.model.max_tokens {
