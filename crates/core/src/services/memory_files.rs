@@ -943,11 +943,14 @@ fn resolve_memory_target(path: &Path, links: usize) -> Result<PathBuf> {
             return Ok(real.join(tail));
         }
         if let Ok(link) = std::fs::read_link(ancestor) {
-            let destination = ancestor
+            let mut destination = ancestor
                 .parent()
                 .context("Invalid symbolic link")?
-                .join(link)
-                .join(tail);
+                .join(link);
+            // An empty component adds a trailing separator and makes a file link look like a directory.
+            if !tail.as_os_str().is_empty() {
+                destination.push(tail);
+            }
             return resolve_memory_target(&destination, links + 1);
         }
     }
