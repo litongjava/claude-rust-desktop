@@ -121,6 +121,9 @@ pub struct Cli {
     /// Original user text when a worker receives expanded model-facing content.
     #[arg(long, hide = true, requires = "resume", allow_hyphen_values = true)]
     pub original_user_input: Option<String>,
+    /// Run /continue once in the replacement interactive frontend.
+    #[arg(long, hide = true, requires = "resume")]
+    pub restart_continue: bool,
     /// The generation observed by the terminal requesting a process transfer.
     #[arg(long, hide = true, requires = "resume")]
     pub binding_generation: Option<u64>,

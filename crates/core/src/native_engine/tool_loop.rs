@@ -5712,6 +5712,7 @@ impl ToolLoopExecutor {
                         .context("Restart storage unavailable")?,
                     self.conv_id.as_deref().unwrap(),
                     reason,
+                    tool_input.get("auto_continue").map(|v| v.as_bool().context("auto_continue must be a boolean")).transpose()?.unwrap_or(false),
                 )
             })();
             let failed = result.is_err();

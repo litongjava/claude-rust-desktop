@@ -1333,6 +1333,16 @@ async fn run(cli: &mut Cli) -> Result<()> {
             command_eprintln!("{}", session.missing_workspace_notice("the prompt"));
             prompt.clear();
         }
+        if !single && cli.restart_continue {
+            if session.is_missing_workspace() {
+                command_eprintln!("{}", session.missing_workspace_notice("/continue"));
+            } else {
+                command_eprintln!("Restart complete; continuing this session.");
+                if let Err(error) = Box::pin(background_commands::handle(cli, "/continue", "", TurnOrigin::Continuation, &paths, &mut session, &mut input)).await {
+                    report_error(error)?;
+                }
+            }
+        }
         let mut ran_turn = false;
         if !sdk_stream {
             let initial = session.initial_hook_message.take();
@@ -1514,15 +1524,20 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 // a turn while another process owns the session, or while the
                 // saved directory is read-only.
                 session.hold_automatic_wake();
-            } else if let Ok(Some(reason)) =
+            } else if let Ok(Some(request)) =
                 deepseek_code_core::services::restart_requests::take(&session.store.db, &session.id)
             {
+                use deepseek_code_core::services::restart_requests::Request;
+                let (reason, auto_continue) = match request {
+                    Request::Wait(reason) => (reason, false),
+                    Request::Continue { reason } => (reason, true),
+                };
                 if reason.is_empty() {
                     command_eprintln!("Restarting dcl and resuming this session...");
                 } else {
                     command_eprintln!("Restarting dcl ({reason})...");
                 }
-                restart_launch = Some(restart::resume(cli, &session)?);
+                restart_launch = Some(restart::resume(cli, &session)?.with_auto_continue(auto_continue));
                 break 'repl;
             }
             if observing && !observe_announced {
@@ -2316,14 +2331,15 @@ async fn run(cli: &mut Cli) -> Result<()> {
             // Match the exact command so a skill such as /restart-notes still runs.
             let restart_line = line.trim();
             if restart_line == "/restart" || restart_line.starts_with("/restart ") {
-                if restart_line != "/restart" {
-                    command_eprintln!("Usage: /restart");
+                let argument = restart_line.trim_start_matches("/restart").trim();
+                if !matches!(argument, "" | "--continue") {
+                    command_eprintln!("Usage: /restart [--continue]");
                     continue;
                 }
                 if let Err(error) = worker_binding::retain_for_transfer(&session).await { command_eprintln!("Relaunch did not apply: {error:#}"); continue; }
                 observing_exit |= leaving_observing_session(&session, observe_announced, observe_state);
                 let launch = restart::resume(cli, &session)?;
-                restart_launch = Some(launch);
+                restart_launch = Some(launch.with_auto_continue(argument == "--continue"));
                 break;
             }
             match line.trim() {
