@@ -792,7 +792,9 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 1. 输入 `/doctor errors`：输出列出该文件的 `skill definition:` 与 `definition skipped`，末尾说明可以用 `/doctor` 让模型协助；期间不产生新的模型请求。
 2. 输入 `/doctor skills`：输出与 `/skills` 的 Stats 选项卡相同（每个技能的上下文开销、7 天 token、使用次数、最近使用），同样不产生模型请求；MCP 状态与开销已移到 `/tools` 的 Mcp 标签。
-3. 输入 `/doctor skills now` 或 `/doctor prompt-audit`：仍交给 `doctor` skill 并调用模型，确认只有精确的 `/doctor skills` 和 `/doctor errors` 走本地路径。
+3. 输入 `/skill-doctor`、`/doctor skill`：两次都进入 `/skills` 的 Stats 标签；左右切换标签、Esc 返回。历史会话不可读时仍显示可读会话的统计，并提示统计不完整。
+4. 在工作区放一条有效经验和一份缺少 frontmatter 的 `.md` 文件，分别输入 `/experience-doctor`、`/doctor experience`：两次都显示相同的索引开销、近 7 天读取 token 估算、读取次数和最近读取，以及跳过文件的原因；关闭 Experience 后，新会话的索引开销应为 0，不抹去历史读取。用 `-p` 执行这两组别名则直接打印统计，不调用模型。
+5. 输入 `/doctor skills now` 或 `/doctor prompt-audit`：仍交给 `doctor` skill，不应被本地统计命令截获。
 
 ### 第十一轮：SDK 回合内引导（mid-turn steering）
 

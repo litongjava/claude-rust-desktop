@@ -1,6 +1,7 @@
 //! Invoked explicitly; never called during discovery or startup.
 //!
-//! `/doctor skills` and `/doctor errors` answer locally, without a model call.
+//! Exact local doctor commands answer without a model call.
+mod experience;
 use crate::mcp_menu;
 use crate::plugins_panel;
 use crate::session::Session;
@@ -11,8 +12,41 @@ use deepseek_code_core::{
 };
 use std::path::Path;
 
-/// `Some("skills")` or `Some("errors")` only for the exact words, so every
-/// other `/doctor` form keeps going to the bundled skill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatsDoctor {
+    Skill,
+    Experience,
+}
+
+impl StatsDoctor {
+    pub(crate) fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next(), words.next()) {
+            (Some("/skill-doctor"), None, None) | (Some("/doctor"), Some("skill"), None) => {
+                Some(Self::Skill)
+            }
+            (Some("/experience-doctor"), None, None) | (Some("/doctor"), Some("experience"), None) => {
+                Some(Self::Experience)
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn rows(self, session: &Session) -> Result<Vec<String>> {
+        match self {
+            Self::Skill => skill_rows(&session.paths, session, true).await,
+            Self::Experience => experience::rows(session),
+        }
+    }
+}
+
+async fn skill_rows(paths: &RuntimePaths, session: &Session, notice: bool) -> Result<Vec<String>> {
+    let scope = plugins_panel::Scope::Skills;
+    let model = plugins_panel::load(paths, session, scope).await?;
+    Ok(plugins_panel::stats_rows(scope, &model, chrono::Utc::now(), notice))
+}
+
+/// The existing plain-text subcommands, distinct from the Stats panels.
 pub(crate) fn subcommand(line: &str) -> Option<&'static str> {
     let mut words = line.split_whitespace();
     match (words.next(), words.next(), words.next()) {
@@ -51,11 +85,7 @@ pub(crate) fn errors_text(checks: &[DoctorCheck], failed_mcp: &[(String, String)
 /// initialization is reported as a failed server instead.
 pub(crate) async fn run(name: &str, paths: &RuntimePaths, session: &Session) -> Result<String> {
     match name {
-        "skills" => {
-            let scope = plugins_panel::Scope::Skills;
-            let model = plugins_panel::load(paths, session, scope).await?;
-            Ok(plugins_panel::stats_rows(scope, &model, chrono::Utc::now(), false).join("\n"))
-        }
+        "skills" => Ok(skill_rows(paths, session, false).await?.join("\n")),
         "errors" => {
             let mut failed_mcp = Vec::new();
             use deepseek_code_core::services::session_worker::{McpOp, McpResult};
@@ -125,6 +155,22 @@ mod tests {
             name: name.to_owned(),
             status: status.to_owned(),
             detail: detail.to_owned(),
+        }
+    }
+
+    #[test]
+    fn stats_doctor_aliases_match_only_exact_commands() {
+        for (alias, command, expected) in [
+            ("/skill-doctor", " /doctor   skill ", StatsDoctor::Skill),
+            ("/experience-doctor", "/doctor experience", StatsDoctor::Experience),
+        ] {
+            assert_eq!(StatsDoctor::parse(alias), Some(expected));
+            assert_eq!(StatsDoctor::parse(command), Some(expected));
+            assert_eq!(StatsDoctor::parse(&format!("{alias} now")), None);
+            assert_eq!(StatsDoctor::parse(&format!("{command} now")), None);
+        }
+        for other in ["/doctor", "/doctor skills", "/doctor errors", "/doctor prompt-audit"] {
+            assert_eq!(StatsDoctor::parse(other), None);
         }
     }
 

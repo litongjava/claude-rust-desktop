@@ -2134,8 +2134,22 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 }
                 continue;
             }
-            if line.trim() == "/plugins" || line.trim() == "/skill-doctor" {
-                let (scope, start) = if line.trim() == "/skill-doctor" {
+            use doctor_commands::StatsDoctor;
+            let doctor = StatsDoctor::parse(&line);
+            if doctor == Some(StatsDoctor::Experience) {
+                match StatsDoctor::Experience.rows(&session).await {
+                    Ok(rows) if terminal::picker::available() => {
+                        if let Err(error) = plugins_panel::show_stats_page("Experience  [Stats]", &rows) {
+                            command_eprintln!("Error: {error:#}");
+                        }
+                    }
+                    Ok(rows) => command_eprintln!("{}", rows.join("\n")),
+                    Err(error) => command_eprintln!("Error: {error:#}"),
+                }
+                continue;
+            }
+            if line.trim() == "/plugins" || doctor == Some(StatsDoctor::Skill) {
+                let (scope, start) = if doctor == Some(StatsDoctor::Skill) {
                     (plugins_panel::Scope::Skills, "skill-doctor")
                 } else {
                     (plugins_panel::Scope::Plugins, "installed")
