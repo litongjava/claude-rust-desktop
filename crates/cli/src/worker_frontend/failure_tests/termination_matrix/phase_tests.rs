@@ -338,11 +338,16 @@ async fn check_released_worker(root: &Path, data: &Path, session: &str) {
     session_worker::shutdown_worker(&worker).await.unwrap();
 }
 
+enum ReplRedirect<'a> {
+    Stdout(&'a Path),
+    Stderr(&'a Path),
+}
+
 fn start_repl(
     root: &Path,
     session: &str,
     endpoint: &str,
-    stderr_pipe: Option<&Path>,
+    redirect: Option<ReplRedirect<'_>>,
 ) -> (StartupGate, Terminal) {
     let data = root.join("data");
     let workspace = root.join("work");
@@ -354,10 +359,14 @@ fn start_repl(
     )
     .unwrap();
     let exe = std::env::current_exe().unwrap();
-    let mut cmd = if let Some(pipe) = stderr_pipe {
+    let mut cmd = if let Some(redirect) = redirect {
+        let (script, path) = match redirect {
+            ReplRedirect::Stdout(path) => (r#"exec "$@" >"$0""#, path),
+            ReplRedirect::Stderr(path) => (r#"exec "$@" 2>"$0""#, path),
+        };
         let mut shell = CommandBuilder::new("/bin/sh");
-        shell.args(["-c", r#"exec "$@" 2>"$0""#]);
-        shell.arg(pipe);
+        shell.args(["-c", script]);
+        shell.arg(path);
         shell.arg(&exe);
         shell
     } else {
@@ -484,7 +493,12 @@ async fn repl_blocked_stderr(stage: ReplWriter) {
     );
     tokio::spawn(async move { axum::serve(server, model).await.unwrap() });
     fs::write(root.join("release"), "").unwrap();
-    let (_gate, mut tty) = start_repl(root, &session, &endpoint, Some(&pipe_path));
+    let (_gate, mut tty) = start_repl(
+        root,
+        &session,
+        &endpoint,
+        Some(ReplRedirect::Stderr(&pipe_path)),
+    );
 
     // Plain stdin is canonical. This line stays available until the editor reads it.
     tty.send(b"Hold this foreground worker open\n");

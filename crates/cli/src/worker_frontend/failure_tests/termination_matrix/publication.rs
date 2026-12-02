@@ -56,8 +56,15 @@ async fn submit_with_publication_held(stop: bool) {
     let provider = tokio::spawn(async move { axum::serve(server, model).await.unwrap() });
 
     fs::write(root.join("release"), "").unwrap();
-    let (_gate, mut tty) = start_repl(root, &session, &endpoint, None);
-    tty.wait_output(crate::linux_terminal::PROMPT, true).await;
+    // Redirect stdout to disable the frontend's independent terminal title
+    // request. Count every call to the provider, including non-streaming ones.
+    let stdout = root.join("stdout");
+    let (_gate, mut tty) = start_repl(
+        root,
+        &session,
+        &endpoint,
+        Some(ReplRedirect::Stdout(&stdout)),
+    );
     let path = deepseek_code_core::data_layout::DataLayout::from_root(&data).publication_lock();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let lock = OpenOptions::new()
@@ -68,7 +75,7 @@ async fn submit_with_publication_held(stop: bool) {
         .open(path)
         .unwrap();
     lock.lock().unwrap();
-    tty.submit("Answer the publication fixture", false).await;
+    tty.send(b"Answer the publication fixture\n");
     until("worker waiting for shared publication lock", || {
         tty.pump(true);
         session_worker::current(&data, &session)
@@ -112,11 +119,7 @@ async fn submit_with_publication_held(stop: bool) {
     if stop {
         assert!(no_jobs(&data));
         assert!(!generation.join("active.json").try_exists().unwrap());
-        session_worker::shutdown_worker(&worker).await.unwrap();
-        assert!(requests.lock().unwrap().is_empty());
     } else {
-        tty.wait_output(b"publication control completed", true)
-            .await;
         until("completed job", || {
             jobs::list(&data, Some(&session))
                 .unwrap()
@@ -125,10 +128,22 @@ async fn submit_with_publication_held(stop: bool) {
         });
         let jobs = jobs::list(&data, Some(&session)).unwrap();
         assert_eq!(jobs.len(), 1);
-        tty.submit("/exit", false).await;
-        tty.wait_success().await;
+        let output = data
+            .join("tasks/background")
+            .join(&jobs[0].id)
+            .join("output.jsonl");
+        assert!(fs::read_to_string(output)
+            .unwrap()
+            .contains("publication control completed"));
     }
+    session_worker::shutdown_worker(&worker).await.unwrap();
     let requests = requests.lock().unwrap();
+    if stop {
+        assert!(
+            requests.is_empty(),
+            "provider requests (stream flags): {requests:?}"
+        );
+    }
     let streams = requests.iter().filter(|stream| **stream).count();
     assert_eq!(streams, usize::from(!stop));
     println!(
