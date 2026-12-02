@@ -1877,7 +1877,11 @@ impl Frame {
             return;
         }
         if super::tool_view::is_mcp_header(&header) {
-            let short = change_view::disclosure_header(header.clone(), change_view::EXPAND_HINT);
+            let short = if super::presentation::current().compact {
+                change_view::disclosure_header(header.clone(), change_view::EXPAND_HINT)
+            } else {
+                header.clone()
+            };
             let block = self.log_block(vec![short], vec![header.clone()]);
             self.tool_blocks.insert(id.clone(), block);
         }
@@ -4318,6 +4322,7 @@ mod tests {
 
     #[test]
     fn detailed_transcript_renders_completed_blocks_once_with_wrapped_diff_colors() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use super::super::tool_view;
         let mut state = State::new("ask".into());
         let mut frame = Frame::default();
@@ -5779,6 +5784,7 @@ mod mcp_started_tests {
 
     #[test]
     fn started_mcp_call_reaches_scrollback_without_expansion_or_frame_clipping() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let temp = tempfile::tempdir().unwrap();
         let mut display =
             TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();

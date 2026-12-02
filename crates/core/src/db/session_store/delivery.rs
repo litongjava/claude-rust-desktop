@@ -527,6 +527,11 @@ impl SessionDb {
 
     /// Presentation names are scoped to the viewer and the recorded peer incarnation.
     pub fn peer_display_name(&self, peer: &str) -> Option<String> {
+        self.peer_labels(peer)?.0
+    }
+
+    /// Both labels used to reconstruct a notice when only the model envelope survived.
+    pub fn peer_labels(&self, peer: &str) -> Option<(Option<String>, String)> {
         let (title, incarnation): (Option<String>, String) = self
             .stores
             .global()
@@ -538,7 +543,10 @@ impl SessionDb {
                 )?)
             })
             .ok()?;
-        self.peer_name(peer, title.as_deref(), &incarnation)
+        Some((
+            self.peer_name(peer, title.as_deref(), &incarnation),
+            session_messages::PeerNotice::title_label(title.as_deref()),
+        ))
     }
 
     fn peer_name(&self, peer: &str, title: Option<&str>, incarnation: &str) -> Option<String> {
@@ -589,7 +597,7 @@ impl SessionDb {
             };
             let mut query = conn.prepare_cached(&format!(
                 "SELECT i.id,i.created_at,i.sender,i.payload,c.title,c.incarnation,i.notice_sender,
-                        coalesce(i.notice_state,CASE WHEN i.notified=1 AND i.state='context_committed' THEN 'queued' ELSE i.state END)
+                        coalesce(i.notice_state,CASE WHEN i.notified=1 AND i.state='context_committed' THEN 'queued' ELSE i.state END), i.notice_title
                    FROM deepseek_code_session_inbox i
                    LEFT JOIN deepseek_code_conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation
                    WHERE i.recipient=?1 AND {filter}"))?;
@@ -597,13 +605,13 @@ impl SessionDb {
             let rows = query.query_map(bindings, |r| {
                 Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
                     r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,
-                    r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?))
+                    r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?,r.get::<_,Option<String>>(8)?))
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(rows)
         })?;
         drop(guard);
         let mut notices = Vec::with_capacity(rows.len());
-        for (id, created_at, peer, digest, title, incarnation, saved, state) in rows {
+        for (id, created_at, peer, digest, title, incarnation, saved, state, notice_title) in rows {
             let sender = saved
                 .or_else(|| self.peer_name(&peer, title.as_deref(), incarnation.as_deref()?))
                 .unwrap_or(peer);
@@ -612,6 +620,9 @@ impl SessionDb {
                 id,
                 created_at,
                 sender,
+                sender_title: session_messages::PeerNotice::title_label(
+                    notice_title.as_deref().or(title.as_deref()),
+                ),
                 state,
                 content,
             });
@@ -622,9 +633,9 @@ impl SessionDb {
             return self.stores.global().write("claim inbox notices", &self.id, false, |tx| {
                 let mut claimed = Vec::new();
                 for notice in &notices {
-                    if tx.execute("UPDATE deepseek_code_session_inbox SET notified=1,notice_sender=?2,notice_state=?3
+                    if tx.execute("UPDATE deepseek_code_session_inbox SET notified=1,notice_sender=?2,notice_state=?3,notice_title=?5
                                    WHERE id=?1 AND recipient=?4 AND notified=0",
-                                  params![notice.id,notice.sender,notice.state,self.id])? == 1 {
+                                  params![notice.id,notice.sender,notice.state,self.id,notice.sender_title])? == 1 {
                         claimed.push(notice.clone());
                     }
                 }

@@ -223,6 +223,17 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 ### C. 点击展开和合并
 
+在独立数据目录中打开 `/config` 的 Config 页。**Color scheme** 和 **Tool display** 初始均为 `default`。输入名称筛选条目，检查说明和两个可选值，按 Enter 或空格循环切换。也可以执行 `/config color-scheme default|e-ink` 和 `/config tool-display default|compact`。分别设置后检查 `<data>/config/settings.json` 的顶层 `colorScheme`、`toolDisplay`，保留另一项和已有设置。退出面板时，观察已有工具块是否立即重绘。重启后用 `--resume` 再次检查。
+
+| Color scheme | Tool display | 应看到的结果 |
+|---|---|---|
+| default | default | 对照 `0df5fabd` 检查 Todo 的清单、Edit 的 diff 预览，以及 Read 等工具最多四行的结果预览。发送消息显示 To 和 Delivery，收信使用原来的标题和正文。 |
+| e-ink | default | 预览和消息布局相同。在 dark 和 dark-daltonized 主题下，Todo、Edit 标题和后台输出中的近白文字使用终端前景色。逐一核对六个主题的文字颜色和 diff 底色。 |
+| default | compact | 保留主题前景色，使用下面的单行工具标题、点击展开和消息格式。 |
+| e-ink | compact | 同时启用上述白底配色和单行布局。 |
+
+按每个组合在回合中和空闲时分别打开 `Ctrl+O`，重启后再用 `--resume` 检查同一份记录。每次核对已完成的调用均只出现一次。对每个组合另读一次 SDK stream-json 的 SendMessage 回执，核对原生的收件人字段和正文。自动用例为 `presentation_matrix`、`presentation_settings_round_trip`、`saved_send_resolves_the_recipient`。以下单行布局场景先选 `Tool display = compact`，第 8 项另选 `Color scheme = e-ink`。Alt+M 仍独立控制工具分组。
+
 1. 编辑文件后，修改行显示 `● #N Updated 路径 (+x -y) (click to expand)`，默认只有一行。
 2. 点击后显示完整 diff，末尾有 `(click to collapse)`；再点击回到折叠状态。
 3. Bash、Python、PowerShell 的结果默认只留带 `(click to expand)` 的标题。点击显示完整多行命令和输出，收起后恢复一行。
@@ -287,7 +298,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 `--print` 和 `--output-format json` 直接执行时，回合以执行租约标为“运行中”，并按秒发布已生成的公开文本和工具行（每个回合只有消息行和工具行，不写逐 token 文件）。恢复时必须按租约和 `execution_turns` 判断真实状态，不能只查 worker 任务；部分回答不能显示成已完成的 `Previous turn`。
 
-1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、单行工具标题、Read 的 `(click to preview)`、点击后的结果和编辑 diff、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
+1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、默认的结果预览或 compact 设置下的单行标题和 Read 的 `(click to preview)`、点击后的结果和编辑 diff、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
 2. **观察期间的新进度**：只有观察开始之后发布的内容才算增量。助手文本按完整行经 Markdown 流提交；没有换行且超过约 200 字符的文本先显示一段并以 `…` 结尾，不能无限缓冲。`output` 为空（仍在执行）的工具只出现在输入框上方的常驻活动提示（如 `Running Bash(...)`），有结果后才一次性提交富文本块；回合结束或中断时仍未完成的工具按历史规则提交 `No result recorded`。
 3. **每段独立游标**：一个回合因恢复或压缩包含多个 assistant 段时，每段各自记住已显示位置；重复轮询不重放任何一段。`--resume`/`/resume` 已由 `show_resumed` 渲染的文本和已完成工具通过 `ResumedView` 移交给观察器，后续工具继续按会话中真实的 `#N` 编号，不重复显示。切换到别的会话（`/resume`）会清空状态，空闲会话不显示上一会话的完成信息。
 4. **占用期间输入 `/continue`**：只提示继续观察（`Progress appears here as it is published`），不提交新回合。

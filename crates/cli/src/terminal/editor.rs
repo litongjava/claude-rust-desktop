@@ -3917,6 +3917,7 @@ mod tests {
 
     #[test]
     fn observed_completed_tool_uses_the_rich_numbered_block_once() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use crate::observe::ToolUpdate;
         let mut above = crate::terminal::scrollback::Scrollback::default();
         let mut out = Vec::new();
@@ -3946,6 +3947,7 @@ mod tests {
 
     #[test]
     fn observed_edit_preview_uses_the_same_collapsed_change() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use crate::observe::ToolUpdate;
         let mut above = crate::terminal::scrollback::Scrollback::default();
         let mut out = Vec::new();
@@ -4014,6 +4016,7 @@ mod tests {
 
     #[test]
     fn observed_text_after_a_tool_keeps_the_single_answer_prefix() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use crate::observe::{ToolUpdate, Update};
         let mut editor = PromptEditor::default();
         let mut above = crate::terminal::scrollback::Scrollback::default();

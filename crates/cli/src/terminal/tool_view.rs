@@ -367,6 +367,17 @@ impl ShellReceipt {
         session: &str,
         clickable: bool,
     ) -> Vec<Line> {
+        self.snapshot(header, root, session, clickable).0
+    }
+
+    pub(super) fn snapshot(
+        &self,
+        header: &[Line],
+        root: &std::path::Path,
+        session: &str,
+        clickable: bool,
+    ) -> (Vec<Line>, Option<Line>) {
+        let mut completed = None;
         let mut lines = header.to_vec();
         let hint = if clickable {
             " (click to collapse)"
@@ -388,6 +399,11 @@ impl ShellReceipt {
                             .ok()
                     });
                     let exit = code.map(|n| format!(" · exit {n}")).unwrap_or_default();
+                    if matches!(status, "completed" | "failed" | "cancelled") {
+                        completed = Some(change_view::muted(&format!(
+                            "  Background task {status}{exit} (click to show output)"
+                        )));
+                    }
                     lines.push(change_view::muted(&format!(
                         "  Background task {} · {status}{exit}{hint}",
                         self.id
@@ -423,7 +439,7 @@ impl ShellReceipt {
                 change_view::styled(&format!("  {row}"), change_view::Style::TranscriptBody)
             }));
         }
-        lines
+        (lines, completed)
     }
 }
 
@@ -432,7 +448,7 @@ pub(crate) fn display_receipt<'a>(
     output: &'a str,
     viewer: Option<&deepseek_code_core::db::session_store::SessionDb>,
 ) -> std::borrow::Cow<'a, str> {
-    if name == "SendMessage" {
+    if name == "SendMessage" && super::presentation::current().compact {
         if let (Some(viewer), Ok(mut receipt)) = (viewer, serde_json::from_str::<Value>(output)) {
             if let Some(peer) = receipt["message"]["recipient"].as_str() {
                 if let Some(display) = viewer.peer_display_name(peer) {
@@ -493,7 +509,24 @@ fn raw_result_text(output: &str) -> String {
     }
     if let Some(message) = fields.get("message").filter(|message| message.is_object()) {
         if let Some(content) = message["content"].as_str() {
-            return content.to_owned();
+            if super::presentation::current().compact {
+                return content.to_owned();
+            }
+            let to = fields
+                .get("recipient_name")
+                .or_else(|| fields.get("to"))
+                .and_then(Value::as_str)
+                .unwrap_or("agent");
+            let state = fields
+                .get("state")
+                .and_then(Value::as_str)
+                .unwrap_or("queued");
+            let mut text = format!("To: {to}\nDelivery: {state}\n{content}");
+            if let Some(note) = fields.get("note").and_then(Value::as_str) {
+                text.push('\n');
+                text.push_str(note);
+            }
+            return text;
         }
     }
     if fields.contains_key("stdout") || fields.contains_key("stderr") {
@@ -686,6 +719,17 @@ pub(crate) fn incoming_message(
 pub(crate) fn incoming_rows(
     notice: &deepseek_code_core::services::session_messages::PeerNotice,
 ) -> Vec<Line> {
+    if !super::presentation::current().compact {
+        return plain_terminal_text(&notice.default_text())
+            .split('\n')
+            .map(|row| {
+                change_view::styled(
+                    &change_view::expand_tabs(row.trim_end_matches('\r')),
+                    change_view::Style::TerminalDefault,
+                )
+            })
+            .collect();
+    }
     let sender = printable(&plain_terminal_text(&notice.sender));
     let state = printable(&notice.state);
     message_lines(
@@ -695,7 +739,7 @@ pub(crate) fn incoming_rows(
 }
 
 fn sent_message(name: &str, input: &Value, output: &str, failed: bool) -> Option<Vec<Line>> {
-    if name != "SendMessage" || failed {
+    if name != "SendMessage" || failed || !super::presentation::current().compact {
         return None;
     }
     let receipt: Value = serde_json::from_str(output).ok()?;
@@ -794,7 +838,69 @@ fn file_change(
         .flatten()
 }
 
-/// The normal transcript shows a single clickable header, except for sent messages.
+/// The default transcript shows the first four result rows below the tool.
+fn result_preview(
+    name: &str,
+    input: &Value,
+    output: &str,
+    failed: bool,
+    workspace: Option<&std::path::Path>,
+) -> Vec<Line> {
+    if name == "TodoWrite" && !failed {
+        if let Some(lines) = todo_lines(input, false) {
+            return lines;
+        }
+    }
+    let plan = name == "ExitPlanMode" && !failed;
+    let text = if let Some(note) = result_note(name, output, failed) {
+        // Handoff output is available in the bound background task.
+        note.lines().next().unwrap_or_default().to_owned()
+    } else if plan {
+        serde_json::from_str::<Value>(output)
+            .ok()
+            .and_then(|value| value["message"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| named_result_text(name, output))
+    } else {
+        named_result_text(name, output)
+    };
+    let mut lines = vec![change_view::tool_call(
+        &result_label(name, input, output, workspace),
+        "",
+        failed,
+    )];
+    if let Some(cwd) = reported_cwd(name, output) {
+        lines.push(change_view::muted(&format!("  cwd: {cwd}")));
+    }
+    let mut rows = text.lines().peekable();
+    if rows.peek().is_none() {
+        let empty = if failed {
+            "Failed without output"
+        } else {
+            "(No output)"
+        };
+        lines.push(change_view::tool_output(empty, true, failed));
+    }
+    for (index, row) in rows
+        .by_ref()
+        .take(if plan { usize::MAX } else { 4 })
+        .enumerate()
+    {
+        lines.push(change_view::tool_output(
+            &printable(row),
+            index == 0,
+            failed,
+        ));
+    }
+    let hidden = rows.count();
+    if hidden > 0 {
+        lines.push(change_view::muted(&format!(
+            "     +{hidden} lines (click to expand)"
+        )));
+    }
+    lines
+}
+
+/// Build the closed inline block in the user's tool display mode.
 pub fn finished(
     name: &str,
     input: &Value,
@@ -804,7 +910,13 @@ pub fn finished(
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
     if let Some(change) = file_change(name, output, failed, workspace) {
+        if change.len() == 1 && !super::presentation::current().compact {
+            return change;
+        }
         return change_view::collapsed_change(&change);
+    }
+    if !super::presentation::current().compact {
+        return result_preview(name, input, output, failed, workspace);
     }
     if let Some(lines) = sent_message(name, input, output, failed) {
         return lines;
@@ -837,7 +949,8 @@ pub fn finished(
 }
 
 pub(super) fn is_message_block(lines: &[Line]) -> bool {
-    lines.len() > 1
+    super::presentation::current().compact
+        && lines.len() > 1
         && lines[0]
             .0
             .iter()
@@ -848,6 +961,17 @@ pub(super) fn is_message_block(lines: &[Line]) -> bool {
 /// Keep a shell header as logical lines, so wrapping and background refreshes
 /// retain the original command up to the start of the result.
 fn expanded_shell_header(name: &str, input: &Value, failed: bool) -> Option<Vec<Line>> {
+    if !super::presentation::current().compact {
+        if !matches!(name, "Bash" | "PowerShell") {
+            return None;
+        }
+        let command = super::progress::single_line(input["command"].as_str()?);
+        return Some(vec![change_view::tool_call(
+            &format!("{name}({command})"),
+            if failed { "error" } else { "" },
+            failed,
+        )]);
+    }
     let command = match name {
         "Bash" | "PowerShell" => input["command"].as_str(),
         "Python" => input["code"].as_str(),
@@ -908,7 +1032,7 @@ fn expanded_result(
     if let Some(lines) = sent_message(name, input, output, failed) {
         return lines;
     }
-    if !failed && name == "TodoWrite" {
+    if !failed && name == "TodoWrite" && super::presentation::current().compact {
         if let Some(lines) = todo_lines(input, failed) {
             return lines;
         }
@@ -926,17 +1050,18 @@ fn expanded_result(
     }
     let diff = change_view::details(name, output, failed);
     let text = diff
-        .or(note)
+        .or_else(|| note.filter(|_| failed || super::presentation::current().compact))
         .unwrap_or_else(|| named_result_text(name, output));
     let rows: Vec<&str> = text.lines().collect();
     if rows.is_empty() {
         lines.push(change_view::tool_output("(No output)", true, false));
     }
-    let limit = if matches!(name, "Read" | "ExitPlanMode") {
-        rows.len()
-    } else {
-        EXPANDED_LINES
-    };
+    let limit =
+        if name == "ExitPlanMode" || (name == "Read" && super::presentation::current().compact) {
+            rows.len()
+        } else {
+            EXPANDED_LINES
+        };
     for (index, row) in rows.iter().take(limit).enumerate() {
         lines.push(change_view::tool_output(&printable(row), index == 0, failed));
     }
@@ -1321,6 +1446,7 @@ pub fn approval(
 mod tests {
     #[test]
     fn git_add_starts_collapsed_and_keeps_full_file_list_and_failures() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let files: Vec<_> = (0..12).map(|index| format!("src/file-{index}.rs")).collect();
         let output = serde_json::json!({"success":true,"files":files,"output":""}).to_string();
         let short = super::finished("git_add", &Value::Null, &output, false, None, None);
@@ -1460,6 +1586,7 @@ mod tests {
 
     #[test]
     fn finished_calls_show_one_header_and_open_the_result() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let bash = json!({"exit_code":0,"stdout":"a\nb\nc\nd\ne\n","stderr":""}).to_string();
         let lines = text(&finished("Bash", &json!({"command":"ls -la"}), &bash, false, Some(Duration::from_millis(120)), None));
         assert_eq!(lines, ["● Bash(ls -la) (click to expand)"]);
@@ -1492,6 +1619,7 @@ mod tests {
 
     #[test]
     fn bash_changed_directory_is_shown_under_the_header() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let output = json!({
             "exit_code": 0,
             "cwd": "/Users/ping/code/project/project-harness/deepseek-code-data-layout",
@@ -1509,6 +1637,7 @@ mod tests {
 
     #[test]
     fn ansi_output_is_clean_in_both_views() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let output = json!({
             "exit_code": 2,
             "stdout": "\u{1b}[2m2026-10-31\u{1b}[0m app \u{1b}[32msin\u{1b}[0m [\u{1b}[34minfo\u{1b}[0m]\n\u{1b}]8;;https://example.com\u{1b}\\链接\u{1b}]8;;\u{1b}\\\t正常 [text]\n",
@@ -1745,6 +1874,7 @@ mod tests {
 
     #[test]
     fn todo_lists_render_as_checkboxes() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let input = json!({"todos":[
             {"content":"Read the code","status":"completed"},
             {"content":"Fix the bug","status":"in_progress"},
@@ -1779,6 +1909,7 @@ mod mcp_display_tests {
 
     #[test]
     fn rejected_tool_load_headers_fit_without_splitting_names() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         for grapheme in ["界", "✈️", "👩🏽‍💻", "e\u{301}"] {
             let name = grapheme.repeat(90);
             let input = json!({"names": [name]});

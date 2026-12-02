@@ -491,7 +491,7 @@ CREATE TABLE deepseek_code_session_inbox (
     payload TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'queued', generation INTEGER,
     read INTEGER NOT NULL DEFAULT 0, blocked_reason TEXT, committed_at TEXT
-, recipient_source TEXT, notified INTEGER NOT NULL DEFAULT 0, notice_sender TEXT, notice_state TEXT);
+, recipient_source TEXT, notified INTEGER NOT NULL DEFAULT 0, notice_sender TEXT, notice_state TEXT, notice_title TEXT);
 
 CREATE TABLE deepseek_code_session_inbox_consumers(session_id TEXT PRIMARY KEY REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE,generation INTEGER NOT NULL);
 

@@ -2131,6 +2131,7 @@ pub(crate) fn agent_transcript(
 mod live_agent_tail_tests {
     #[test]
     fn live_tail_uses_complete_records_and_does_not_duplicate_sdk_tool_results() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let output = [
             "truncated prefix",
             r#"{"type":"assistant","session_id":"child","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"a"}}]}}"#,

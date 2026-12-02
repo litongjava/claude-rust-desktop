@@ -213,14 +213,14 @@ fn codes(style: Style, theme: u8) -> &'static str {
     }
     match style {
         Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
-        Style::Body => "38;2;248;248;242",
-        Style::TranscriptBody => "39",
+        Style::TranscriptBody if super::presentation::current().e_ink => "39",
+        Style::Body | Style::TranscriptBody => "38;2;248;248;242",
         Style::Muted => "38;2;153;153;153",
         Style::Success => "38;2;78;186;101",
         Style::Failure => "38;2;255;107;128",
         Style::Done => "38;2;153;153;153;9",
-        Style::Current => "38;2;248;248;242;1",
-        Style::CurrentTodo => "39;1",
+        Style::CurrentTodo if super::presentation::current().e_ink => "39;1",
+        Style::Current | Style::CurrentTodo => "38;2;248;248;242;1",
         Style::Removed => "38;2;248;248;242;48;2;61;1;0",
         Style::Added => "38;2;248;248;242;48;2;2;40;0",
         Style::RemovedWord => "38;2;248;248;242;48;2;92;2;0",
@@ -546,6 +546,21 @@ pub fn details(name: &str, output: &str, failed: bool) -> Option<String> {
         .map(|lines| plain(&lines))
 }
 
+/// Tabs as a terminal shows them, to the next multiple of eight columns, so
+/// a tab-indented preview keeps its shape.
+pub(super) fn expand_tabs(line: &str) -> String {
+    let mut out = String::new();
+    for ch in line.chars() {
+        if ch == '\t' {
+            let width = unicode_width::UnicodeWidthStr::width(out.as_str());
+            out.push_str(&" ".repeat(8 - width % 8));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub fn plain(lines: &[Line]) -> String {
     lines
         .iter()
@@ -684,6 +699,7 @@ mod tests {
     }
     #[test]
     fn collapsed_change_says_a_click_expands_it() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let lines = vec![success("Updated a.rs (+6 -0)"), muted("note")];
         let collapsed = collapsed_change(&lines);
         assert!(plain(&collapsed[..1]).ends_with("Updated a.rs (+6 -0) (click to expand)"));
@@ -702,6 +718,9 @@ pub(super) const EXPAND_HINT: &str = " (click to expand)";
 pub(super) const PREVIEW_HINT: &str = " (click to preview)";
 
 pub(super) fn disclosure_hint(line: &Line) -> Option<&str> {
+    if !super::presentation::current().compact {
+        return None;
+    }
     let last = line.0.last()?;
     match last.text.as_str() {
         EXPAND_HINT | PREVIEW_HINT if matches!(last.style, Style::Muted) => Some(&last.text),
@@ -714,12 +733,27 @@ pub(super) fn disclosure_header(mut line: Line, hint: &str) -> Line {
     line
 }
 
-/// A file change starts as a single line; the full block owns the diff rows.
+/// Show up to four changed rows in the default preview.
 pub fn collapsed_change(lines: &[Line]) -> Vec<Line> {
-    lines
+    let mut preview: Vec<_> = lines
         .first()
         .cloned()
         .map(|line| disclosure_header(line, EXPAND_HINT))
         .into_iter()
-        .collect()
+        .collect();
+    if !super::presentation::current().compact {
+        preview.extend(
+            lines
+                .iter()
+                .skip(1)
+                .filter(|line| {
+                    line.0
+                        .iter()
+                        .any(|span| matches!(span.style, Style::AddedGutter | Style::RemovedGutter))
+                })
+                .take(4)
+                .cloned(),
+        );
+    }
+    preview
 }

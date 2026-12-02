@@ -36,20 +36,32 @@ pub struct PeerNotice {
     pub id: String,
     pub created_at: String,
     pub sender: String,
+    pub sender_title: String,
     pub state: String,
     pub content: String,
+}
+
+impl PeerNotice {
+    pub(crate) fn title_label(title: Option<&str>) -> String {
+        title
+            .filter(|title| !title.trim().is_empty() && !title.eq_ignore_ascii_case("CLI session"))
+            .unwrap_or("Agent")
+            .into()
+    }
+
+    pub fn default_text(&self) -> String {
+        format!(
+            "Agent message from {} · {}\n{}",
+            self.sender_title, self.state, self.content
+        )
+    }
 }
 
 // Keep the string-based mailbox API available for clients without a transcript renderer.
 fn notice_texts(notices: Vec<PeerNotice>) -> Vec<String> {
     notices
         .into_iter()
-        .map(|notice| {
-            format!(
-                "Agent message from {} · {}\n{}",
-                notice.sender, notice.state, notice.content
-            )
-        })
+        .map(|notice| notice.default_text())
         .collect()
 }
 
@@ -407,6 +419,7 @@ impl ServiceContext<crate::db::DbManager> {
             .map(|(message, title)| PeerNotice {
                 id: message.id,
                 created_at: message.created_at,
+                sender_title: PeerNotice::title_label(title.as_deref()),
                 sender: sender_display_name(
                     &self.paths.data_dir,
                     recipient,
@@ -867,12 +880,41 @@ mod tests {
                     id: sent.id,
                     created_at: sent.created_at,
                     sender: expected.to_owned(),
+                    sender_title: PeerNotice::title_label(Some(title)),
                     state: "queued".into(),
                     content: "line one\n\nlast line".into()
                 }]
             );
             assert!(super::notices(&context, &recipient).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn presentation_upgrades_a_claimed_v19_notice_with_its_default_title() {
+        let (_temp, context, store, sender, recipient) = fixture();
+        context
+            .db
+            .rename_session(&sender, "Agent: First name")
+            .unwrap();
+        send(&context, &sender, &recipient, "old receipt").unwrap();
+        let claimed = context.peer_notices(&recipient).unwrap();
+        let paths = context.paths.clone();
+        drop(store);
+        drop(context);
+        let db = rusqlite::Connection::open(paths.layout().global_db()).unwrap();
+        db.execute_batch(
+            "ALTER TABLE deepseek_code_session_inbox DROP COLUMN notice_title;
+                          PRAGMA user_version=19;",
+        )
+        .unwrap();
+        drop(db);
+        let stores = paths.open_stores().unwrap();
+        let owner = stores.open_session(&recipient).unwrap();
+        stores
+            .rename_session(&sender, "Renamed after migration")
+            .unwrap();
+        assert_eq!(owner.peer_notice_history().unwrap(), claimed);
+        assert!(owner.peer_notices().unwrap().is_empty());
     }
 
     #[test]
@@ -899,6 +941,10 @@ mod tests {
         assert_eq!(claimed[0].id, receipt["message"]["id"]);
         assert_eq!(claimed[0].state, "queued");
         assert_eq!(claimed[0].content, "line one\nline two");
+        assert_eq!(
+            claimed[0].default_text(),
+            "Agent message from Agent: First name · queued\nline one\nline two"
+        );
         context.db.rename_session(&sender, "Renamed later").unwrap();
         assert_eq!(owner.peer_notice_history().unwrap(), claimed);
         assert!(context.peer_notices(&recipient).unwrap().is_empty());

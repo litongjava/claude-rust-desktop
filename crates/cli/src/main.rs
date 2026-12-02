@@ -1272,6 +1272,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         session.activate_coordination(prepared).await;
         if !single {
+            terminal::presentation::Presentation::load(&paths)?.apply();
+            let display = display_commands::load(&session)?;
+            terminal::style::configure(&display.theme, &display.color);
             if std::env::var_os(remote_host::HANDOFF_ENV).is_none() {
                 let banner = terminal::banner(&session.binding_state().model, &session.workspace);
                 let search_reminder = terminal::web_search_startup_reminder(
@@ -1309,8 +1312,6 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         if !sdk_stream && !prompt.trim().is_empty() {
             if !single {
-                let display = display_commands::load(&session)?;
-                terminal::style::configure(&display.theme, &display.color);
                 if io::stderr().is_terminal() && !terminal::screen_reader() {
                     let mut history = terminal::scrollback::Scrollback::take();
                     terminal::prompt_display::write_recorded(
@@ -2239,7 +2240,20 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 Err(error) => { command_eprintln!("Error: {error:#}"); continue; },
                 Ok(false) => {},
             }
-            match interactive_config::handle(line.trim(), &paths, &mut session, input.as_mut().unwrap()).await {
+            let previous_presentation = terminal::presentation::current();
+            let config_result = interactive_config::handle(line.trim(), &paths, &mut session, input.as_mut().unwrap()).await;
+            if terminal::presentation::current() != previous_presentation {
+                terminal::release_handoff();
+                match repl::refresh_transcript(&session) {
+                    Ok(()) => {
+                        if let Some(view) = repl::take_resumed_view(&session.id) {
+                            execution_observer.seed_from_resumed(view);
+                        }
+                    }
+                    Err(error) => command_eprintln!("Could not redraw the transcript: {error:#}"),
+                }
+            }
+            match config_result {
                 Ok(true) => {
                     if let Some(input) = &input {
                         input.set_provider_ids(interactive_config::provider_ids(&paths));

@@ -214,6 +214,7 @@ mod tests {
 
     #[test]
     fn worker_events_share_tool_blocks_merge_text_and_ignore_sdk_duplicates() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let events = [
             json!({"type":"text","delta":"Hello "}),
             json!({"type":"text","delta":"world"}),

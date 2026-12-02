@@ -60,6 +60,14 @@ pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
     *crate::terminal::TURN_COMPLETION
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
+    draw_history(session, clear, true)
+}
+
+pub(crate) fn refresh_transcript(session: &Session) -> Result<()> {
+    draw_history(session, true, false)
+}
+
+fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
     use std::io::IsTerminal;
     if !std::io::stderr().is_terminal() {
         return Ok(());
@@ -122,8 +130,10 @@ pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
         .unwrap_or_else(|e| e.into_inner()) = std::mem::take(&mut view.incoming);
     *RESUMED_VIEW
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) =
-        Some((session.id.clone(), view));
+        .unwrap_or_else(|error| error.into_inner()) = Some((session.id.clone(), view));
+    if !restoring {
+        return Ok(());
+    }
     if let Some(notice) = session.missing_workspace_banner_notice() {
         command_eprintln!("{notice}");
         return Ok(());
@@ -234,7 +244,10 @@ pub(crate) struct TranscriptSource {
 
 struct TranscriptEntry {
     message: deepseek_code_core::db::message_repo::MessageRow,
-    tools: Vec<deepseek_code_core::db::message_repo::ToolCallRow>,
+    tools: Vec<(
+        deepseek_code_core::db::message_repo::ToolCallRow,
+        Option<std::time::Duration>,
+    )>,
     turn: Option<deepseek_code_core::db::turn_repo::TurnRecord>,
     peer: bool,
 }
@@ -251,7 +264,7 @@ impl TranscriptSource {
 
     // Release the session transaction before rendering consults the global inbox,
     // recipient directory or background task state.
-    fn entries(&self) -> Result<Vec<TranscriptEntry>> {
+    fn entries(&self, inline: bool) -> Result<Vec<TranscriptEntry>> {
         self.owner.read(|history| {
             let mut entries = Vec::new();
             for message in history.messages()? {
@@ -259,7 +272,20 @@ impl TranscriptSource {
                     && history.message_origin(&message.id)?.as_deref() == Some("peer");
                 let (tools, turn) = if message.role != "user" && !message.is_compact_boundary {
                     (
-                        history.tools(&message.id)?,
+                        history
+                            .tools(&message.id)?
+                            .into_iter()
+                            .map(|tool| {
+                                let elapsed = if inline {
+                                    history
+                                        .tool_duration(&tool.id)?
+                                        .map(std::time::Duration::from_millis)
+                                } else {
+                                    None
+                                };
+                                Ok((tool, elapsed))
+                            })
+                            .collect::<Result<Vec<_>>>()?,
                         history.message_turn(&message.id)?,
                     )
                 } else {
@@ -311,7 +337,7 @@ fn read_conversation(
     use crate::terminal::{change_view, tool_view};
     let width = crate::terminal::size().0.saturating_sub(1) as usize;
     let owner = &source.owner;
-    let rows = source.entries()?;
+    let rows = source.entries(recorded.is_some())?;
     let notices = owner.peer_notice_history()?;
     let committed: std::collections::HashSet<_> = rows
         .iter()
@@ -349,12 +375,14 @@ fn read_conversation(
                     let (_, envelope) = message.content.split_once('\n')?;
                     let envelope: serde_json::Value = serde_json::from_str(envelope).ok()?;
                     let peer = envelope["from_session"].as_str()?;
+                    let (display_name, sender_title) = owner
+                        .peer_labels(peer)
+                        .unwrap_or_else(|| (None, "Agent".into()));
                     Some(deepseek_code_core::services::session_messages::PeerNotice {
                         id: envelope["message_id"].as_str()?.to_owned(),
                         created_at: message.created_at.clone(),
-                        sender: owner
-                            .peer_display_name(peer)
-                            .unwrap_or_else(|| peer.to_owned()),
+                        sender_title,
+                        sender: display_name.unwrap_or_else(|| peer.to_owned()),
                         state: "queued".into(),
                         content: envelope["content"].as_str()?.to_owned(),
                     })
@@ -464,7 +492,7 @@ fn read_conversation(
                     .as_ref()
                     .is_some_and(|record| record.turn_id == turn)
             });
-        for tool in &entry.tools {
+        for (tool, elapsed) in &entry.tools {
             tool_number += 1;
             let number = Some(tool_number);
             let input = tool
@@ -504,7 +532,7 @@ fn read_conversation(
                     &input,
                     output,
                     tool.is_error,
-                    None,
+                    *elapsed,
                     Some(&source.workspace),
                 );
                 if recorded.needs_separator() {
@@ -1316,12 +1344,27 @@ mod tests {
             workspace: dir.path().to_owned(),
             model: "model".into(),
         };
-        let rendered = crate::terminal::change_view::plain(&source.details().unwrap());
-        assert!(
-            rendered.contains("● #1 SendMessage(Recipient,queued)"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("⎿  saved message"), "{rendered}");
+        for compact in [false, true] {
+            for e_ink in [false, true] {
+                let _settings = crate::terminal::presentation::scoped(e_ink, compact);
+                let mut replay = crate::terminal::scrollback::Scrollback::default();
+                read_conversation(&source, false, Some(&mut replay), false, None, None).unwrap();
+                let idle = crate::terminal::change_view::plain(&source.details().unwrap());
+                let active = crate::terminal::tool_view::plain_terminal_text(
+                    &replay.detailed_rows(120, false).join("\n"),
+                );
+                let inline =
+                    crate::terminal::tool_view::plain_terminal_text(&replay.all().join("\n"));
+                let block = if compact {
+                    "● #1 SendMessage(Recipient,queued)\n  ⎿  saved message"
+                } else {
+                    "● #1 SendMessage(send)\n  ⎿  To: Agent\n     Delivery: queued\n     saved message"
+                };
+                for text in [&idle, &active, &inline] {
+                    assert_eq!(text.matches(block).count(), 1, "{text}");
+                }
+            }
+        }
     }
 
     #[test]

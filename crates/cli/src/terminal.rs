@@ -260,6 +260,7 @@ pub(crate) mod scrollback;
 mod corner_badge;
 mod mouse_selection;
 mod pinned_prompt;
+pub(crate) mod presentation;
 pub mod style;
 pub mod status_bar;
 pub mod statusline_picker;

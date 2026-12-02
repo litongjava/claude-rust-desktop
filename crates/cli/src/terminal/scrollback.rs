@@ -539,7 +539,12 @@ impl Scrollback {
     fn refresh_background(&mut self, id: usize) {
         let entry = &mut self.blocks[id];
         let Some((root, session, task)) = &entry.background else { return; };
-        entry.full = task.details(entry.full_header(), root, session, true);
+        let (full, completed) = task.snapshot(entry.full_header(), root, session, true);
+        entry.full = full;
+        if let Some(status) = completed.filter(|_| !super::presentation::current().compact) {
+            entry.short.truncate(1);
+            entry.short.push(status);
+        }
     }
     /// Keep prompt text and its disclosure target together across turns.
     pub(crate) fn prompt(&mut self, text: &str) -> (usize, Vec<String>) {
@@ -1024,7 +1029,16 @@ impl Scrollback {
         let start = (bottom as usize).saturating_sub(above) as u16;
         if !self.blocks[block].body_open { self.refresh_background(block); }
         let entry = &mut self.blocks[block];
-        if entry.review.is_some() || super::tool_view::is_message_block(&entry.short) {
+        let inline_todos = !super::presentation::current().compact
+            && entry
+                .tool
+                .as_ref()
+                .is_some_and(|(name, failed)| name == "TodoWrite" && !failed)
+            && entry.short.len() > 1;
+        if inline_todos
+            || entry.review.is_some()
+            || super::tool_view::is_message_block(&entry.short)
+        {
             return None;
         }
         let header_rows = if entry.header_open {
@@ -1183,6 +1197,8 @@ pub(crate) fn screen_rows(text: &str, columns: usize) -> usize {
         .sum()
 }
 
+#[cfg(test)]
+mod presentation_tests;
 #[cfg(test)]
 mod transcript_tests;
 
@@ -1396,6 +1412,7 @@ mod tests {
 
     #[test]
     fn shell_headers_use_available_width_and_keep_full_commands_for_wrapped_disclosure() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use super::super::tool_view;
         let command = format!(
             "cat {}bootstrap.yml | sed -n '1,160p'",
@@ -1477,6 +1494,7 @@ mod tests {
 
     #[test]
     fn background_click_refreshes_owned_logs_and_survives_prompt_handoff() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let root = tempfile::tempdir().unwrap();
         let (session, task, logs) = completed_shell_task(root.path());
         std::fs::write(logs.join("stdout.log"), "FIRST\n").unwrap();
@@ -1911,6 +1929,7 @@ mod mcp_wrapping_tests {
 
     #[test]
     fn numbered_mcp_headers_fit_one_line_and_expand_to_all_parameters() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let name = "mcp__codegraph__codegraph_explore";
         let input = serde_json::json!({"query": "中文🦀".repeat(150), "maxFiles": 12, "z": "secondary-tail"});
         let lines = super::super::tool_view::numbered(

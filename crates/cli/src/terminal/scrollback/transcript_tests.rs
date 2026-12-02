@@ -46,6 +46,7 @@ fn numbered_tool(name: &str, input: &Value, output: &str, number: usize) -> (Vec
 
 #[test]
 fn todo_foregrounds_in_all_six_themes() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let input = json!({"todos": [
         {"content": "item one", "status": "pending"},
         {"content": "item two", "status": "in_progress"},
@@ -85,6 +86,7 @@ fn todo_foregrounds_in_all_six_themes() {
 
 #[test]
 fn edit_header_foregrounds_in_all_six_themes() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let path = "crates/cli/src/background_commands.rs";
     let change = json!({"verified": true, "version": 1, "path": path, "added": 12, "removed": 1,
         "rows": [{"kind": "added", "new_line": 1, "text": "new text"}]});
@@ -112,6 +114,7 @@ fn edit_header_foregrounds_in_all_six_themes() {
 
 #[test]
 fn collapsed_python_foregrounds_in_all_six_themes() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let input = json!({"description": "验证全屏任务详情使用终端默认颜色", "code": "import importlib.util\nprint(2)"});
     let output = (1..=43)
         .map(|n| format!("\x1b[97moutput line {n}\x1b[0m"))
@@ -133,6 +136,7 @@ fn collapsed_python_foregrounds_in_all_six_themes() {
 
 #[test]
 fn expanded_background_foregrounds_in_all_six_themes() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let root = tempfile::tempdir().unwrap();
     let (session, task, logs) = super::tests::completed_shell_task(root.path());
     std::fs::write(
@@ -184,6 +188,7 @@ fn expanded_background_foregrounds_in_all_six_themes() {
 
 #[test]
 fn shell_header_click_shows_every_command_line_before_output_and_collapses() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let prefix = "x".repeat(130);
     let script = format!("{prefix}\r\n\r\n    second  line\n\tlast_line()");
     let output = "first output\n2\n3\n4\nlast output";
@@ -230,6 +235,7 @@ fn history_for(name: &str, short: Vec<Line>, full: Vec<Line>) -> Scrollback {
 
 #[test]
 fn send_message_keeps_full_content_visible_in_normal_and_compact_history() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let long = "Defaults global-memory.md ".repeat(18);
     let body =
         format!("Use exact filenames global-memory.md, local-memory.md.\n\n{long}\n最后一行");
@@ -255,6 +261,7 @@ fn send_message_keeps_full_content_visible_in_normal_and_compact_history() {
 
 #[test]
 fn team_broadcast_legacy_and_failed_sends_use_their_actual_receipts() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     for (receipt, name) in [
         (
             json!({"delivered":[{"name":"reviewer"}],"message":{"content":"whole body","state":"delivered"}}),
@@ -298,12 +305,14 @@ fn team_broadcast_legacy_and_failed_sends_use_their_actual_receipts() {
 
 #[test]
 fn incoming_message_formats_sender_status_and_literal_multiline_content() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     use deepseek_code_core::services::session_messages::PeerNotice;
     for sender in ["分层系统提示词", "session-42"] {
         let notice = PeerNotice {
             id: "peer-id".into(),
             created_at: String::new(),
             sender: sender.into(),
+            sender_title: "Agent".into(),
             state: "queued".into(),
             content: "Confirmed I'll pass lifecycle op.id\n\n  保留缩进\n\x1b[97mlast line\x1b[0m"
                 .into(),
@@ -314,6 +323,7 @@ fn incoming_message_formats_sender_status_and_literal_multiline_content() {
 
 #[test]
 fn read_preview_fits_ascii_and_cjk_paths_and_opens_all_returned_rows() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     use unicode_width::UnicodeWidthStr;
     let content = (1..=430)
         .map(|n| format!("file line {n}"))
@@ -363,6 +373,7 @@ fn read_preview_fits_ascii_and_cjk_paths_and_opens_all_returned_rows() {
 
 #[test]
 fn other_tools_start_with_one_header_and_click_discloses_their_result() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     for (name, input, label, body) in [
         (
             "Bash",
@@ -435,6 +446,7 @@ fn other_tools_start_with_one_header_and_click_discloses_their_result() {
 
 #[test]
 fn failed_and_denied_todos_show_the_recorded_outcome_in_both_views() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let input = json!({"todos":[{"content":"unsaved proposal","status":"made_up"}]});
     let denial = format!(
         "Permission denied: {} To tell you how to proceed, the user said:\nkeep the list",
@@ -471,6 +483,7 @@ fn failed_and_denied_todos_show_the_recorded_outcome_in_both_views() {
 
 #[test]
 fn successful_read_keeps_rejection_prose_and_an_error_only_matches_at_its_boundary() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let output = format!("FIRST\n{}\nLAST", tool_view::REJECTED);
     for failed in [false, true] {
         let lines = tool_view::expanded_block(
@@ -490,6 +503,7 @@ fn successful_read_keeps_rejection_prose_and_an_error_only_matches_at_its_bounda
 
 #[test]
 fn approved_plan_keeps_its_last_line_in_both_views() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let plan = (1..=405)
         .map(|n| format!("plan step {n}"))
         .collect::<Vec<_>>()
@@ -509,6 +523,7 @@ fn approved_plan_keeps_its_last_line_in_both_views() {
 
 #[test]
 fn shell_inspection_keeps_the_handoff_and_leaves_the_notification_available() {
+    let _presentation = crate::terminal::presentation::scoped(true, true);
     let root = tempfile::tempdir().unwrap();
     let (session, task, logs) = super::tests::completed_shell_task(root.path());
     std::fs::write(logs.join("stdout.log"), "later output\n").unwrap();
