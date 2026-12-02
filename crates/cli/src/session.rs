@@ -921,6 +921,13 @@ impl Session {
                 )
                 .context("Creating CLI session")?
         };
+        if resumed_id.is_none() && cli.effort.is_none() {
+            use deepseek_code_core::db::session_store::settings::{Preferences, PREFERENCES};
+            if let Some(effort) = crate::config::default_effort(paths)? {
+                let prefs = Preferences { effort: Some(effort), ..Default::default() };
+                store.db.open_session(&id)?.repository().set_preference(PREFERENCES, Some(&prefs))?;
+            }
+        }
         let id = if cli.fork_session {
             store.fork(&id)?
         } else {

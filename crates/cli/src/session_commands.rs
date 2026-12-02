@@ -92,12 +92,17 @@ pub fn set_effort(session: &Session, effort: Option<&str>) -> Result<()> {
     save(&session.store.db, &session.id, &settings)
 }
 
+fn remember_effort(session: &Session, level: &str) -> Result<()> {
+    set_effort(session, Some(level))?;
+    crate::config::save_default_effort(&session.paths, (level != "default").then_some(level))
+}
+
 /// Adjust the persisted effort for subsequent model requests.
 pub async fn step_effort(session: &Session, up: bool) -> Result<String> {
     let current = effective_effort(session, session.selected_provider().await?.model.effort.as_deref())?;
     let index = EFFORTS.iter().position(|level| Some(*level) == current.as_deref()).unwrap_or(0);
     let index = if up { (index + 1).min(EFFORTS.len() - 1) } else { index.saturating_sub(1) };
-    set_effort(session, Some(EFFORTS[index]))?;
+    remember_effort(session, EFFORTS[index])?;
     Ok(format!("Reasoning effort: {} (next turn)", EFFORTS[index]))
 }
 
@@ -118,7 +123,7 @@ pub fn copy_settings(db: &Stores, from: &str, to: &str) -> Result<()> {
 }
 
 /// The levels /effort and the model picker offer, in order.
-pub(crate) const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORTS: [&str; 7] = ["default", "off", "low", "medium", "high", "xhigh", "max"];
 
 /// The session's effort setting, None for the model default.
 pub(crate) fn session_effort(session: &Session) -> Result<Option<String>> {
@@ -370,7 +375,7 @@ pub(crate) fn compact_reminder_label(session: &Session) -> Result<String> {
 
 fn parse_effort(argument: &str) -> Result<Option<String>> {
     ensure!(
-        ["default", "off", "low", "medium", "high", "xhigh", "max"].contains(&argument),
+        EFFORTS.contains(&argument),
         "Usage: /effort default|off|low|medium|high|xhigh|max (model support varies)"
     );
     Ok((argument != "default").then(|| argument.to_owned()))
@@ -481,15 +486,14 @@ pub async fn handle(
                 command_eprintln!("{}", step_effort(session, argument == "+").await?);
                 return Ok(true);
             }
-            let mut settings = load(&session.store.db, &session.id)?;
-            if !argument.is_empty() {
-                settings.effort = parse_effort(argument)?;
-                save(&session.store.db, &session.id, &settings)?;
+            if argument.is_empty() {
+                let fallback = session.selected_provider().await?.model.effort;
+                let effort = effective_effort(session, fallback.as_deref())?;
+                command_eprintln!("Session effort: {}", effort.as_deref().unwrap_or("default"));
+            } else {
+                remember_effort(session, argument)?;
+                command_eprintln!("Session effort: {argument} (also saved for new sessions)");
             }
-            command_eprintln!(
-                "Session effort: {} (default follows --effort or the model default)",
-                settings.effort.as_deref().unwrap_or("default")
-            );
         }
         "/autocompact" => {
             let mut settings = load(&session.store.db, &session.id)?;

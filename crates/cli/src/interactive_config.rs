@@ -2337,7 +2337,8 @@ pub async fn handle(
                                 .await?;
                         }
                         if let Some(level) = effort_change {
-                            command_eprintln!("Session effort: {}", level.unwrap_or("default"));
+                            config::save_default_effort(paths, level)?;
+                            command_eprintln!("Session effort: {} (also saved for new sessions)", level.unwrap_or("default"));
                         }
                         if change_model {
                             config::save_default_model(

@@ -10,7 +10,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/powerup", "Explore feature lessons and track completion: [TOPIC|done TOPIC]"),
     ("/add-dir", "Add an additional working directory: PATH"),
     ("/cd", "Change this session's working directory: PATH"),
-    ("/effort", "Set thinking effort: default|off|low|medium|high|xhigh|max"),
+    ("/effort", "Set thinking effort for this and new sessions: default|off|low|medium|high|xhigh|max"),
     ("/role", "Show or set this session's Super Agent role: agent|router"),
     ("/autocompact", "Set automatic context compaction: default|off|10..95%"),
     ("/compact-reminder", "Set the CompactContext reminder: default|30..95%"),
