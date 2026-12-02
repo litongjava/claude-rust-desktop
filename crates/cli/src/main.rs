@@ -168,6 +168,34 @@ fn report_error(error: anyhow::Error) -> Result<()> {
 /// the turn can report anything. Run the runtime on a thread with room.
 const MAIN_STACK_SIZE: usize = 16 * 1024 * 1024;
 
+enum MainEvent {
+    ExitBy(std::time::Instant),
+    Finished(std::process::ExitCode),
+}
+
+tokio::task_local! {
+    static MAIN_EVENTS: std::sync::mpsc::Sender<MainEvent>;
+}
+
+fn wait_for_main(events: std::sync::mpsc::Receiver<MainEvent>) -> std::process::ExitCode {
+    let mut deadline: Option<std::time::Instant> = None;
+    loop {
+        let event = match deadline {
+            Some(end) => events
+                .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                .ok(),
+            None => events.recv().ok(),
+        };
+        match event {
+            Some(MainEvent::Finished(status)) => return status,
+            Some(MainEvent::ExitBy(end)) => {
+                deadline.get_or_insert(end);
+            }
+            None => return std::process::ExitCode::FAILURE,
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
     cli_main(Cli::parse_with_mode_source)
 }
@@ -217,17 +245,26 @@ fn cli_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
             .enable_all()
             .build()
     };
+    let (events, receive) = std::sync::mpsc::channel();
     match std::thread::Builder::new()
         .name("dcl-main".into())
         .stack_size(MAIN_STACK_SIZE)
-        .spawn(move || match build() {
-            Ok(runtime) => runtime.block_on(async_main(parse_cli)),
-            Err(error) => {
-                eprintln!("Starting the runtime: {error}");
-                std::process::ExitCode::FAILURE
-            }
+        .spawn(move || {
+            let status = std::panic::catch_unwind(|| match build() {
+                Ok(runtime) => {
+                    runtime.block_on(MAIN_EVENTS.scope(events.clone(), async_main(parse_cli)))
+                }
+                Err(error) => {
+                    eprintln!("Starting the runtime: {error}");
+                    std::process::ExitCode::FAILURE
+                }
+            })
+            .unwrap_or(std::process::ExitCode::FAILURE);
+            let _ = events.send(MainEvent::Finished(status));
         }) {
-        Ok(handle) => handle.join().unwrap_or(std::process::ExitCode::FAILURE),
+        // Runtime teardown and final terminal writes take place on dcl-main.
+        // A foreground stop can bound them even if that thread cannot wake.
+        Ok(_thread) => wait_for_main(receive),
         Err(error) => {
             eprintln!("Starting the main thread: {error}");
             std::process::ExitCode::FAILURE

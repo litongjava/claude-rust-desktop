@@ -88,11 +88,17 @@ impl Request {
 }
 
 #[derive(Clone)]
-pub(super) struct Shutdown(watch::Sender<Request>);
+pub(super) struct Shutdown {
+    request: watch::Sender<Request>,
+    process: Option<std::sync::mpsc::Sender<crate::MainEvent>>,
+}
 
 impl Shutdown {
     pub(super) fn listen() -> Result<(Self, impl Drop)> {
-        let this = Self(watch::channel(Request::default()).0);
+        let this = Self {
+            request: watch::channel(Request::default()).0,
+            process: crate::MAIN_EVENTS.try_with(Clone::clone).ok(),
+        };
         let signals = this.clone();
         let guard = crate::signals::observe_signals(move |at, terminate| {
             signals.request(at, |state| {
@@ -107,11 +113,17 @@ impl Shutdown {
     }
 
     fn request(&self, at: Instant, update: impl FnOnce(&mut Request)) {
-        self.0.send_modify(|state| {
-            state
+        self.request.send_modify(|state| {
+            let deadline = *state
                 .deadline
                 .get_or_insert_with(|| Deadline::from_request(at));
+            let was_exiting = state.terminate || state.stdout.is_some();
             update(state);
+            if !was_exiting && (state.terminate || state.stdout.is_some()) {
+                if let Some(process) = &self.process {
+                    let _ = process.send(crate::MainEvent::ExitBy(deadline.0.into_std()));
+                }
+            }
         });
     }
 
@@ -135,17 +147,17 @@ impl Shutdown {
     }
 
     pub(super) async fn requested(&self) {
-        let mut rx = self.0.subscribe();
+        let mut rx = self.request.subscribe();
         let _ = rx.wait_for(|s| s.deadline.is_some()).await;
     }
 
     pub(super) fn started(&self) -> bool {
-        self.0.borrow().deadline.is_some()
+        self.request.borrow().deadline.is_some()
     }
 
     /// Called only for nonblocking queue sends under the latch's read lock.
     pub(super) fn enqueue<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
-        let request = self.0.borrow();
+        let request = self.request.borrow();
         request.deadline.is_none().then(send)
     }
 
@@ -154,7 +166,7 @@ impl Shutdown {
     pub(super) async fn running<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         tokio::select! {
             biased;
-            _ = self.requested() => Err(PresentedFailure(self.0.borrow().reason()).into()),
+            _ = self.requested() => Err(PresentedFailure(self.request.borrow().reason()).into()),
             result = work => result,
         }
     }
@@ -164,7 +176,7 @@ impl Shutdown {
     pub(super) async fn submit<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
         tokio::pin!(work);
         self.running(std::future::poll_fn(|cx| {
-            let request = self.0.borrow();
+            let request = self.request.borrow();
             if request.deadline.is_some() {
                 return std::task::Poll::Ready(Err(PresentedFailure(request.reason()).into()));
             }
@@ -180,7 +192,11 @@ impl Shutdown {
         session: &Session,
         id: String,
     ) -> Result<Option<Arc<Attachment>>> {
-        let deadline = self.0.borrow().deadline.expect("shutdown was requested");
+        let deadline = self
+            .request
+            .borrow()
+            .deadline
+            .expect("shutdown was requested");
         let root = session.paths.data_dir.clone();
         let selected = session.selected_session()?;
         let find = off_thread(move || loop {
@@ -207,7 +223,7 @@ impl Shutdown {
         input: &mut Option<TerminalInput>,
         proposal: Option<Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
     ) -> Result<()> {
-        let first = self.0.borrow().clone();
+        let first = self.request.borrow().clone();
         let deadline = first.deadline.expect("shutdown was requested");
         if let Some(reader) = input.as_mut() {
             reader.abandon_answer();
@@ -246,7 +262,7 @@ impl Shutdown {
 
         // A view-only exit may be promoted while an output operation is
         // pending. Once promoted, cancellation and rendering run independently.
-        let mut rx = self.0.subscribe();
+        let mut rx = self.request.subscribe();
         let mut actions = None;
         if !first.cancelling() {
             tokio::select! {
@@ -259,7 +275,7 @@ impl Shutdown {
         }
         let cancellation = async {
             match &attachment {
-                Some(attachment) if self.0.borrow().cancelling() => {
+                Some(attachment) if self.request.borrow().cancelling() => {
                     Some(self.finish_cancel(attachment.clone(), deadline).await)
                 }
                 _ => None,
@@ -341,7 +357,7 @@ impl Shutdown {
                 let mut state = jobs::get(&attachment.root, &attachment.job.id)?;
                 if active(&state) {
                     attachment.cancel(deadline)?;
-                    let goal = stop.0.borrow().pause_goal.clone();
+                    let goal = stop.request.borrow().pause_goal.clone();
                     if let Some(goal) = goal {
                         deepseek_code_core::services::session_goals::pause(
                             &attachment.selected,
@@ -361,7 +377,7 @@ impl Shutdown {
                         state = jobs::get(&attachment.root, &attachment.job.id)?;
                     }
                 }
-                if !stop.0.borrow().terminate
+                if !stop.request.borrow().terminate
                     && state.session_id == state.parent_session_id
                     && matches!(state.status.as_str(), "completed" | "failed" | "cancelled")
                 {
@@ -417,7 +433,7 @@ impl Attachment {
         tokio::select! {
             biased;
             _ = shutdown.requested() => {
-                let deadline = shutdown.0.borrow().deadline.expect("shutdown was requested");
+                let deadline = shutdown.request.borrow().deadline.expect("shutdown was requested");
                 deadline.wait(work).await?
             }
             admission = &mut work => admission,
@@ -457,7 +473,11 @@ impl Attachment {
 pub(crate) async fn cancel_job(session: &Session, id: &str) -> Result<()> {
     let (shutdown, _signals) = Shutdown::listen()?;
     shutdown.cancel("task stop");
-    let deadline = shutdown.0.borrow().deadline.expect("task stop requested");
+    let deadline = shutdown
+        .request
+        .borrow()
+        .deadline
+        .expect("task stop requested");
     let selected = session.selected_session()?;
     let root = session.paths.data_dir.clone();
     let id = id.to_owned();
