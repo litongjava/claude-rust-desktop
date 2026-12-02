@@ -1385,8 +1385,7 @@ fn write_observed_answer_row(
 }
 
 /// A finished observed call becomes the same clickable block a foreground turn
-/// writes: numbered header, diff preview or `⎿` summary, full form for Ctrl+O,
-/// and copy bindings.
+/// writes, including its numbered header, disclosure and copy bindings.
 fn write_observed_tool(
     out: &mut impl Write,
     above: &mut crate::terminal::scrollback::Scrollback,
@@ -3921,20 +3920,16 @@ mod tests {
         write_observed_tool(&mut out, &mut above, &tool, None).unwrap();
         let text = String::from_utf8(out).unwrap();
         let text = crate::terminal::tool_view::plain_terminal_text(&text);
-        assert!(text.contains("\u{25cf} #3 Read(src/main.rs)"), "{text:?}");
-        assert!(text.contains("\u{23bf}"), "fixture result summary: {text:?}");
-        assert!(!text.contains("\u{2713} Read"), "old plain result: {text:?}");
-        assert!(
-            !text.contains("\r\n\r\n"),
-            "a completed block must not insert double spacing: {text:?}"
+        assert_eq!(text.trim_end(), "● #3 Read(src/main.rs) (click to preview)");
+        assert_eq!(above.all().len(), 1);
+        assert!(above.toggle_history(0));
+        let expanded = crate::terminal::tool_view::plain_terminal_text(&above.all().join("\n"));
+        assert_eq!(
+            expanded,
+            "● #3 Read(src/main.rs)\n  ⎿  1 line one\n  • 2.05s\n     (click to collapse)"
         );
-        let rows: Vec<String> = above
-            .all()
-            .iter()
-            .map(|line| crate::terminal::tool_view::plain_terminal_text(line))
-            .collect();
-        assert!(rows.iter().any(|row| row.contains("#3 Read(src/main.rs)")));
-        assert!(rows.iter().any(|row| row.contains("line one")));
+        assert!(above.toggle_history(0));
+        assert_eq!(above.all().len(), 1);
     }
 
     #[test]

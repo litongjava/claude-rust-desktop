@@ -166,11 +166,21 @@ pub fn execute_live(
                 let open = context.db.session_present(to)?;
                 let mut result = json!({"message":message,"state":"queued","processed":false,
                     "to":to,"delivered":[delivered(None,to)]});
+                let title = context
+                    .db
+                    .global()
+                    .conversation(to)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| row.title);
                 let name = jobs
                     .iter()
                     .find(|job| job.session_id == to)
-                    .map(|job| job.title.as_str())
-                    .unwrap_or("Agent");
+                    .and_then(|job| live::agent_display_name(&job.title))
+                    .or_else(|| title.as_deref().and_then(live::agent_display_name))
+                    .map(str::to_owned)
+                    .or_else(|| context.child_description(to).ok().flatten())
+                    .unwrap_or_else(|| to.to_owned());
                 result["recipient_name"] = json!(name);
                 delivery(&mut result, active, open);
                 return Ok(result);
@@ -224,6 +234,9 @@ pub fn execute_live(
             let open = context.db.session_present(&recipient)?;
             let mut result = json!({"message":message,"state":"queued","processed":false,
                 "to":recipient,"delivered":[delivered(Some(to),&recipient)]});
+            if let Some(member) = teams::member_for_session(&team, &recipient) {
+                result["recipient_name"] = json!(member.name);
+            }
             delivery(&mut result, active, open);
             Ok(result)
         }

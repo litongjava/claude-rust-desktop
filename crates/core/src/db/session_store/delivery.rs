@@ -525,7 +525,7 @@ impl SessionDb {
             [&self.id], |r|r.get(0))?))
     }
 
-    pub(crate) fn peer_notices(&self) -> Result<Vec<String>> {
+    pub(crate) fn peer_notices(&self) -> Result<Vec<session_messages::PeerNotice>> {
         let _locks = self.stores.key_lock(&self.key, false, false)?;
         self.check_directory()?;
         let pending: bool = self.stores.global().read(|c| {
@@ -543,7 +543,7 @@ impl SessionDb {
             .global()
             .write("claim inbox notices", &self.id, false, |tx| {
                 let mut q = tx.prepare_cached(
-                    "SELECT i.id,c.title,i.payload,i.state FROM deepseek_code_session_inbox i
+                    "SELECT i.id,c.title,i.payload,i.state,i.sender,c.incarnation FROM deepseek_code_session_inbox i
                 LEFT JOIN deepseek_code_conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation
                 WHERE i.recipient=?1 AND i.notified=0 ORDER BY i.rowid LIMIT 16",
                 )?;
@@ -554,6 +554,8 @@ impl SessionDb {
                             r.get::<_, Option<String>>(1)?,
                             r.get::<_, String>(2)?,
                             r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, Option<String>>(5)?,
                         ))
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -562,14 +564,34 @@ impl SessionDb {
                 }
                 Ok(rows)
             })?;
+        drop(_locks);
         notices
             .into_iter()
-            .map(|(_, title, digest, state)| {
-                let content: String = serde_json::from_value(self.stores.payload(&digest)?)?;
-                let sender = title
-                    .filter(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("CLI session"))
-                    .unwrap_or_else(|| "Agent".into());
-                Ok(format!("Agent message from {sender} · {state}\n{content}"))
+            .map(|(_, title, digest, state, sender, current)| {
+                let content = serde_json::from_value(self.stores.payload(&digest)?)?;
+                let display_name = current.and_then(|incarnation| {
+                    session_messages::sender_display_name(
+                        self.stores.data_dir(),
+                        &self.id,
+                        &sender,
+                        title.as_deref(),
+                    )
+                    .or_else(|| {
+                        self.stores
+                            .open_recorded(&sender, &incarnation)
+                            .ok()?
+                            .repository()
+                            .preference(super::settings::AGENT_DESCRIPTION)
+                            .ok()
+                            .flatten()
+                    })
+                });
+                let sender = display_name.unwrap_or(sender);
+                Ok(session_messages::PeerNotice {
+                    sender,
+                    state,
+                    content,
+                })
             })
             .collect()
     }

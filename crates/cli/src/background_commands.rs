@@ -1350,9 +1350,32 @@ pub fn collect_completed(session: &Session) -> Result<Vec<String>> {
     static MESSAGE_WARNING: AtomicBool = AtomicBool::new(false);
     static MONITOR_WARNING: AtomicBool = AtomicBool::new(false);
     let mut notices = Vec::new();
+    let context = deepseek_code_core::services::ServiceContext {
+        paths: session.paths.clone(),
+        db: session.store.db.clone(),
+        credentials: std::sync::Arc::new(deepseek_code_core::services::EnvironmentCredentials),
+    };
     for (source, warning, result) in [
-        ("messages", &MESSAGE_WARNING, deepseek_code_core::services::session_messages::notices(&deepseek_code_core::services::ServiceContext { paths: session.paths.clone(), db: session.store.db.clone(), credentials: std::sync::Arc::new(deepseek_code_core::services::EnvironmentCredentials) },&session.id)),
-        ("workers", &WORKER_WARNING, background_sessions::collect_completed(&session.store, &session.paths.data_dir, &session.id).map(|notices| notices.into_iter().map(|text| safe_output(&text)).collect())),
+        (
+            "messages",
+            &MESSAGE_WARNING,
+            context.peer_notices(&session.id).map(|notices| {
+                notices
+                    .iter()
+                    .map(crate::terminal::tool_view::incoming_message)
+                    .collect()
+            }),
+        ),
+        (
+            "workers",
+            &WORKER_WARNING,
+            background_sessions::collect_completed(
+                &session.store,
+                &session.paths.data_dir,
+                &session.id,
+            )
+            .map(|notices| notices.into_iter().map(|text| safe_output(&text)).collect()),
+        ),
         ("shells", &SHELL_WARNING, shell_notifications(session)),
         ("monitors", &MONITOR_WARNING, monitor_notifications(session)),
     ] {
@@ -2056,13 +2079,6 @@ pub(crate) fn agent_transcript(
 }
 
 #[cfg(test)]
-fn agent_event_tail(output: &str, session: &str) -> Vec<String> {
-    let mut transcript = crate::terminal::agent_transcript::Transcript::default();
-    transcript.events(output, session);
-    transcript.history.all()
-}
-
-#[cfg(test)]
 mod live_agent_tail_tests {
     #[test]
     fn live_tail_uses_complete_records_and_does_not_duplicate_sdk_tool_results() {
@@ -2073,8 +2089,17 @@ mod live_agent_tail_tests {
             r#"{"type":"user","session_id":"child","message":{"content":[{"type":"tool_result","content":"LIVE_RESULT"}]}}"#,
             r#"{"type":"assistant","session_id":"other","message":{"content":[{"type":"text","text":"OTHER_SESSION"}]}}"#,
         ].join("\n");
-        let text = super::agent_event_tail(&output, "child").join("\n");
-        assert!(text.contains("Read("));
+        let mut transcript = crate::terminal::agent_transcript::Transcript::default();
+        transcript.events(&output, "child");
+        let mut history = transcript.history;
+        let rows = history.all();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            crate::terminal::tool_view::plain_terminal_text(&rows[0]),
+            "● #1 Read(a) (click to preview)"
+        );
+        assert!(history.click_presentation(0, 100));
+        let text = history.all().join("\n");
         assert_eq!(text.matches("LIVE_RESULT").count(), 1);
         assert!(!text.contains("OTHER_SESSION"));
     }

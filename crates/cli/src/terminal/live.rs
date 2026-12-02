@@ -1854,7 +1854,8 @@ impl Frame {
             return;
         }
         if super::tool_view::is_mcp_header(&header) {
-            let block = self.log_block(vec![header.clone()], vec![header.clone()]);
+            let short = change_view::disclosure_header(header.clone(), change_view::EXPAND_HINT);
+            let block = self.log_block(vec![short], vec![header.clone()]);
             self.tool_blocks.insert(id.clone(), block);
         }
         state.running.push(Running { id, header, started: Instant::now(), shell });
@@ -3757,7 +3758,7 @@ mod tests {
         );
         display.queued_delivered("APPENDED_MESSAGE_SENTINEL");
         display.tool_finished("plan", "ExitPlanMode", &serde_json::json!({}), &serde_json::json!({"approved":true,"planFilePath":"plan.md","message":"Plan approved.","plan":"# PLAN_TITLE_SENTINEL\n\nPLAN_BODY_SENTINEL"}).to_string(), false);
-        display.notice("Agent message from child · queued · message-id\nMESSAGE_BODY_SENTINEL");
+        display.notice("● Message from Agent (child) · queued\n  ⎿  MESSAGE_BODY_SENTINEL");
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             loop {
@@ -5173,16 +5174,11 @@ impl TurnDisplay {
                 let display_lines = super::tool_view::numbered(
                     change_view::change_in_workspace(output, failed, self.workspace.as_deref())
                         .unwrap_or_else(|| lines.clone()), self.numbers.get(id).copied());
-                // Summary plus four diff rows; a click, where the terminal reports one,
-                // shows the diff. Ctrl+O has the full text regardless.
-                if display_lines.len() > 1 {
-                    let short = change_view::collapsed_change(&display_lines);
-                    let mut full = display_lines;
-                    full.push(change_view::muted(super::tool_view::COLLAPSE_HINT));
-                    live.finished(id, name, failed, short, Some(full));
-                } else {
-                    live.finished(id, name, failed, display_lines, None);
-                }
+                // The header opens the full diff in place.
+                let short = change_view::collapsed_change(&display_lines);
+                let mut full = display_lines;
+                full.push(change_view::muted(super::tool_view::COLLAPSE_HINT));
+                live.finished(id, name, failed, short, Some(full));
             } else {
                 let label_input = &effective_input;
                 let number = self.numbers.get(id).copied();
@@ -5195,39 +5191,34 @@ impl TurnDisplay {
                     elapsed,
                     self.workspace.as_deref(),
                 ), name, title, failed), number);
-                if name != "TodoWrite" {
-                    let full = super::tool_view::numbered(
-                        super::tool_view::titled(
-                            super::tool_view::expanded_block(
-                                name,
-                                label_input,
-                                output,
-                                failed,
-                                elapsed,
-                                self.workspace.as_deref(),
-                            ),
+                let full = super::tool_view::numbered(
+                    super::tool_view::titled(
+                        super::tool_view::expanded_block(
                             name,
-                            title,
+                            label_input,
+                            output,
                             failed,
+                            elapsed,
+                            self.workspace.as_deref(),
                         ),
-                        number,
-                    );
-                    if let Some(task) = super::tool_view::background_shell_id(name, output, failed)
-                    {
-                        let _ = live.updates.send(Update::BackgroundFinished(
-                            id.into(),
-                            name.into(),
-                            failed,
-                            short,
-                            full,
-                            task,
-                        ));
-                    } else {
-                        let compact = super::tool_view::compact_label(name, label_input);
-                        live.finished(id, &compact, failed, short, Some(full));
-                    }
+                        name,
+                        title,
+                        failed,
+                    ),
+                    number,
+                );
+                if let Some(task) = super::tool_view::background_shell_id(name, output, failed) {
+                    let _ = live.updates.send(Update::BackgroundFinished(
+                        id.into(),
+                        name.into(),
+                        failed,
+                        short,
+                        full,
+                        task,
+                    ));
                 } else {
-                    live.finished(id, name, failed, short, None);
+                    let compact = super::tool_view::compact_label(name, label_input);
+                    live.finished(id, &compact, failed, short, Some(full));
                 }
             }
             let _ = live.updates.send(Update::Copy(
@@ -5235,14 +5226,6 @@ impl TurnDisplay {
                 super::tool_view::copy_command(name, &effective_input),
                 super::tool_view::named_result_text(name, output),
             ));
-            if name == "ExitPlanMode" && !failed {
-                if let Ok(value) = serde_json::from_str::<Value>(output) {
-                    if let Some(plan) = value["plan"].as_str().filter(|_| value["approved"] == true)
-                    {
-                        live.notice(&format!("Approved plan:\n\n{plan}"));
-                    }
-                }
-            }
             live.activity("Working");
         } else {
             self.fallback.tool_finished(id, name, &effective_input, output, failed);
@@ -5746,17 +5729,13 @@ mod mcp_started_tests {
             .unwrap();
         assert!(super::super::tool_view::is_mcp_header(&header));
         let mut screen = Frame::default();
-        let block = screen.log_block(vec![header.clone()], vec![header.clone()]);
-        screen.tool_blocks.insert("one".into(), block);
-        let text = super::super::tool_view::plain_terminal_text(&screen.logged.concat());
-        assert!(text.contains(&format!("{name}({input})")));
         let mut state = State::new("ask".into());
-        state.running.push(Running {
-            id: "one".into(),
-            header,
-            started: Instant::now(),
-            shell: false,
-        });
+        screen.start_call(&mut state, "one".into(), header, false);
+        let rows = screen.scrollback.all();
+        assert_eq!(rows.len(), 1);
+        let text = super::super::tool_view::plain_terminal_text(&rows[0]);
+        assert!(text.contains(name));
+        assert!(text.ends_with("(click to expand)"));
         let (rows, _) = running_lines(&state, 30, 2, false, 2, screen.first_running_header_logged(&state));
         assert_eq!(rows.len(), 1);
         assert!(rows[0].contains("Running"));
@@ -5768,7 +5747,12 @@ mod mcp_started_tests {
         let text =
             super::super::tool_view::plain_terminal_text(&screen.scrollback.all().join("\n"));
         assert_eq!(text.matches(name).count(), 1);
+        assert!(!text.contains("MCP body"));
+        assert!(screen.scrollback.toggle_history(0));
+        let text =
+            super::super::tool_view::plain_terminal_text(&screen.scrollback.all().join("\n"));
         assert!(text.contains("MCP body"));
+        assert!(text.contains("second line"));
         assert!(!text.contains("Exploration:"));
         assert!(!text.contains("\"type\""));
     }

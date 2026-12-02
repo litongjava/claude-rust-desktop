@@ -237,7 +237,9 @@ pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u
     let mut result = String::new();
     let mut cells = 0;
     let tool_load = super::tool_view::is_tool_load_header(line);
-    for segment in &line.0 {
+    let hint = disclosure_hint(line);
+    for (index, segment) in line.0.iter().enumerate() {
+        let is_hint = hint.is_some() && index + 1 == line.0.len();
         let printable: String = segment
             .text
             .chars()
@@ -245,13 +247,31 @@ pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u
                 !ch.is_control() && !matches!(*ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
             })
             .collect();
-        let remaining = width.saturating_sub(cells);
-        let fitted = tool_load
-            .then(|| super::tool_view::fit_tool_load_label(&printable, remaining))
-            .flatten();
+        let mut remaining = width.saturating_sub(cells);
+        let mut printable = printable.as_str();
+        if !is_hint {
+            remaining = remaining.saturating_sub(hint.map_or(0, UnicodeWidthStr::width));
+        } else if cells == 0 {
+            printable = printable.trim_start();
+        }
+        let fitted = if tool_load {
+            super::tool_view::fit_tool_load_label(printable, remaining)
+        } else if hint.is_some() && !is_hint && printable.width() > remaining {
+            let ending = if printable.ends_with(')') {
+                "...)"
+            } else {
+                "..."
+            };
+            (remaining >= ending.len()).then(|| {
+                let prefix = super::input::editor::clip_cells(printable, remaining - ending.len());
+                format!("{prefix}{ending}")
+            })
+        } else {
+            None
+        };
         let text = fitted
             .as_deref()
-            .unwrap_or_else(|| super::input::editor::clip_cells(&printable, remaining));
+            .unwrap_or_else(|| super::input::editor::clip_cells(printable, remaining));
         cells += text.width();
         if !text.is_empty() {
             if color {
@@ -267,7 +287,7 @@ pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u
                 result.push_str("\x1b[0m");
             }
         }
-        if text != printable || cells >= width {
+        if cells >= width || (text != printable && hint.is_none()) {
             break;
         }
     }
@@ -678,12 +698,28 @@ mod tests {
     }
 }
 
-/// Keep the heading and four actual diff rows in the collapsed result.
-pub fn collapsed_change(lines: &[Line]) -> Vec<Line> {
-    let mut preview: Vec<Line> = lines.first().cloned().into_iter().collect();
-    if let Some(heading) = preview.first_mut() {
-        heading.0.push(span(" (click to expand)", Style::Muted));
+pub(super) const EXPAND_HINT: &str = " (click to expand)";
+pub(super) const PREVIEW_HINT: &str = " (click to preview)";
+
+pub(super) fn disclosure_hint(line: &Line) -> Option<&str> {
+    let last = line.0.last()?;
+    match last.text.as_str() {
+        EXPAND_HINT | PREVIEW_HINT if matches!(last.style, Style::Muted) => Some(&last.text),
+        _ => None,
     }
-    preview.extend(lines.iter().skip(1).filter(|line| line.0.iter().any(|span| matches!(span.style, Style::AddedGutter | Style::RemovedGutter))).take(4).cloned());
-    preview
+}
+
+pub(super) fn disclosure_header(mut line: Line, hint: &str) -> Line {
+    line.0.push(span(hint, Style::Muted));
+    line
+}
+
+/// A file change starts as a single line; the full block owns the diff rows.
+pub fn collapsed_change(lines: &[Line]) -> Vec<Line> {
+    lines
+        .first()
+        .cloned()
+        .map(|line| disclosure_header(line, EXPAND_HINT))
+        .into_iter()
+        .collect()
 }

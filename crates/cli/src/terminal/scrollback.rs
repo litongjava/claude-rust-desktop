@@ -78,6 +78,9 @@ impl Block {
     }
 
     fn rows_at_width(&self, width: usize) -> Vec<String> {
+        if super::tool_view::is_message_block(&self.short) {
+            return rendered_at_width(&self.short, width);
+        }
         let header = self.full_header();
         let (short_header, short_body) = self.short.split_at(self.short.len().min(1));
         let mut rows = if self.header_open {
@@ -233,10 +236,12 @@ impl Scrollback {
                     .prompt
                     .as_ref()
                     .is_some_and(|text| !crate::background_commands::is_notification(text))
-                    || entry
-                        .short
-                        .first()
-                        .is_some_and(super::tool_view::is_shell_header)
+                    || entry.tool.is_some()
+                    || super::tool_view::is_message_block(&entry.short)
+                    || entry.short.first().is_some_and(|line| {
+                        change_view::disclosure_hint(line).is_some()
+                            || super::tool_view::is_shell_header(line)
+                    })
             }) {
                 if previous_block == Some(id) {
                     continue;
@@ -351,7 +356,10 @@ impl Scrollback {
 
     /// Store semantic identity independently of a shortened or custom title.
     pub(crate) fn bind_tool(&mut self, id: usize, name: &str, failed: bool) {
-        self.blocks[id].tool = Some((name.to_owned(), failed));
+        // Messages stay visible between tool groups in compact mode as well.
+        if !super::tool_view::is_message_block(&self.blocks[id].short) {
+            self.blocks[id].tool = Some((name.to_owned(), failed));
+        }
     }
     pub(crate) fn tool_block(
         &mut self,
@@ -547,10 +555,6 @@ impl Scrollback {
                 });
                 let exit = exit_code.map(|code| format!(" · exit {code}")).unwrap_or_default();
                 full.push(change_view::muted(&format!("  Background task {task} · {status}{exit} (click to collapse)")));
-                if matches!(status, "completed" | "failed" | "cancelled") {
-                    entry.short.truncate(1);
-                    entry.short.push(change_view::muted(&format!("  Background task {status}{exit} (click to show output)")));
-                }
                 let output = super::tool_view::result_text(&value.to_string());
                 if output.is_empty() {
                     full.push(change_view::muted("  (No output yet)"));
@@ -736,9 +740,9 @@ impl Scrollback {
                     }
                     let block = &self.blocks[id];
                     let rows = if block.compact_level == 2 {
-                        rendered(&block.full)
+                        rendered_at_width(&block.full, width)
                     } else {
-                        collapsed(&block.short)
+                        collapsed_at_width(&block.short, width)
                     };
                     result.extend(rows.into_iter().map(|row| CompactRow::block(row, Some(id))));
                 }
@@ -1011,20 +1015,21 @@ impl Scrollback {
         let start = (bottom as usize).saturating_sub(above) as u16;
         if !self.blocks[block].body_open { self.refresh_background(block); }
         let entry = &mut self.blocks[block];
-        if entry.review.is_some() { return None; }
+        if entry.review.is_some() || super::tool_view::is_message_block(&entry.short) {
+            return None;
+        }
         let header_rows = if entry.header_open {
             rendered(entry.full_header()).len()
         } else {
             collapsed(&entry.short[..1]).len()
         };
         let header_clicked = index - first < header_rows;
-        let shell = entry
+        let disclosure = entry
             .short
             .first()
-            .is_some_and(super::tool_view::is_shell_header);
-        // A shell header opens both parts. The collapsed output hint still
-        // discloses just the result, even for commands spanning several rows.
-        if entry.whole || shell && (header_clicked || entry.header_open) {
+            .and_then(change_view::disclosure_hint)
+            .is_some();
+        if entry.whole || disclosure {
             entry.header_open = !entry.header_open;
             entry.body_open = entry.header_open;
         } else if header_clicked {
@@ -1093,10 +1098,16 @@ fn collapsed(lines: &[Line]) -> Vec<String> {
 }
 
 fn collapsed_at_width(lines: &[Line], width: usize) -> Vec<String> {
+    if super::tool_view::is_message_block(lines) {
+        return rendered_at_width(lines, width);
+    }
     lines
         .iter()
         .flat_map(|line| {
             let color = std::env::var_os("NO_COLOR").is_none();
+            if change_view::disclosure_hint(line).is_some() {
+                return vec![change_view::render(line, width, color)];
+            }
             if super::tool_view::is_mcp_header(line) {
                 let text = change_view::render(line, usize::MAX, color);
                 return super::tool_view::wrap_call(&text, width);
@@ -1396,7 +1407,7 @@ mod tests {
                 let rows = collapsed_at_width(&short[..1], width);
                 assert_eq!(rows.len(), 1);
                 let line = super::super::markdown::plain_rendered(&rows[0]);
-                assert!(line.ends_with("...)"));
+                assert!(line.ends_with("...) (click to expand)"));
                 assert_eq!(unicode_width::UnicodeWidthStr::width(line.as_str()), width);
                 let rows = rendered_at_width(&full[..1], width);
                 assert!(rows.len() > 1);
@@ -1422,8 +1433,9 @@ mod tests {
             assert_eq!(history.copy_logged(0).as_deref(), Some(command.as_str()));
             assert!(history.toggle_history(0));
             history.reflow(180);
-            assert_eq!(history.all().len(), 2);
-            assert!(super::super::markdown::plain_rendered(&history.all()[0]).ends_with("...)"));
+            assert_eq!(history.all().len(), 1);
+            assert!(super::super::markdown::plain_rendered(&history.all()[0])
+                .ends_with("...) (click to expand)"));
         }
     }
     pub(super) fn completed_shell_task(
@@ -1461,12 +1473,16 @@ mod tests {
         std::fs::write(logs.join("stdout.log"), "FIRST\n").unwrap();
         std::fs::write(logs.join("stderr.log"), "\x1b[31mERROR\x1b[0m\n").unwrap();
         let mut history = super::Scrollback::default();
-        let short = vec![super::change_view::body("Bash(fixture)"), super::change_view::body("Running in background (click to show output)")];
-        let (id, rows) = history.block(short.clone(), short);
+        let header = change_view::tool_call("Bash(fixture)", "", false);
+        let short = vec![change_view::disclosure_header(
+            header.clone(),
+            change_view::EXPAND_HINT,
+        )];
+        let (id, rows) = history.block(short, vec![header]);
         for row in rows { history.push(row, Some(id)); }
         history.bind_background(root.path().to_owned(), session, task);
         history.push("AFTER".into(), None);
-        assert!(history.toggle_history(1));
+        assert!(history.toggle_history(0));
         assert!(history.all().iter().any(|line| line.contains("FIRST")));
         assert!(history.all().iter().any(|line| line.contains("ERROR")));
         assert_eq!(history.all().last().unwrap(), "AFTER");
@@ -1475,11 +1491,11 @@ mod tests {
         std::fs::write(logs.join("stdout.log"), "FIRST\nLATEST\n").unwrap();
         // The same retained blocks are used by the live turn and idle prompt.
         let mut restored = history.clone();
-        assert!(restored.toggle_history(1));
+        assert!(restored.toggle_history(0));
         assert!(restored.all().iter().any(|line| line.contains("LATEST")));
-        restored.toggle_history(1);
+        restored.toggle_history(0);
         restored.blocks[id].background.as_mut().unwrap().1 = uuid::Uuid::new_v4().to_string();
-        restored.toggle_history(1);
+        restored.toggle_history(0);
         assert!(restored.all().iter().any(|line| line.contains("Output unavailable")));
         assert!(!restored.all().iter().any(|line| line.contains("LATEST")));
         assert!(!logs.join("cancel").exists());
@@ -1830,13 +1846,13 @@ mod tests {
         let mut history = Scrollback::default();
         let mut full = vec![change_view::success("Updated test.rs (+12 -0)")];
         full.extend((0..12).map(|i| change_view::body(&format!("line {i}"))));
-        let (id, rows) = history.block(full[..5].to_vec(), full);
+        let (id, rows) = history.block(change_view::collapsed_change(&full), full);
         for row in rows { history.push(row, Some(id)); }
-        assert_eq!(history.all().len(), 5);
+        assert_eq!(history.all().len(), 1);
         assert!(history.toggle_history(0));
         assert_eq!(history.all().len(), 13);
         assert!(history.toggle_history(3));
-        assert_eq!(history.all().len(), 5);
+        assert_eq!(history.all().len(), 1);
     }
 
     #[test]
@@ -1873,7 +1889,7 @@ mod mcp_wrapping_tests {
     use super::*;
 
     #[test]
-    fn collapsed_numbered_mcp_headers_keep_all_parameters() {
+    fn numbered_mcp_headers_fit_one_line_and_expand_to_all_parameters() {
         let name = "mcp__codegraph__codegraph_explore";
         let input = serde_json::json!({"query": "中文🦀".repeat(150), "maxFiles": 12, "z": "secondary-tail"});
         let lines = super::super::tool_view::numbered(
@@ -1882,8 +1898,11 @@ mod mcp_wrapping_tests {
         );
         let rows = collapsed(&lines);
         let text = super::super::tool_view::plain_terminal_text(&rows.concat());
-        assert!(rows.len() > 3);
-        assert!(text.contains(&format!("{name}({input})")));
+        assert_eq!(rows.len(), 1);
+        assert!(text.ends_with("...) (click to expand)"));
         assert!(text.contains("#4"));
+        let full = super::super::tool_view::expanded(name, &input, "ok", false, None);
+        let expanded = rendered(&full[..1]).concat();
+        assert!(expanded.contains(&format!("{name}({input})")));
     }
 }

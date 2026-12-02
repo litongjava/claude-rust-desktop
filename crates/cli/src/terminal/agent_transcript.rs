@@ -215,10 +215,22 @@ mod tests {
         transcript.events(&events, "child");
         let body = markdown::plain_rendered(&transcript.history.all().join("\n"));
         assert_eq!(body.matches("Hello world").count(), 1);
-        assert_eq!(body.matches("READ_RESULT").count(), 1);
-        assert!(body.contains("#1 Read(fixture.md)"), "{body}");
+        assert!(!body.contains("READ_RESULT"));
+        assert!(
+            body.contains("#1 Read(fixture.md) (click to preview)"),
+            "{body}"
+        );
         assert!(body.contains("#2 Read(pending.md) · running"), "{body}");
         assert!(!body.contains("OTHER_SESSION"));
         assert!(body.contains("world\n\n"));
+        let index = transcript
+            .history
+            .all()
+            .iter()
+            .position(|row| row.contains("Read(fixture.md)"))
+            .unwrap();
+        assert!(transcript.history.toggle_history(index));
+        let expanded = markdown::plain_rendered(&transcript.history.all().join("\n"));
+        assert_eq!(expanded.matches("READ_RESULT").count(), 1);
     }
 }

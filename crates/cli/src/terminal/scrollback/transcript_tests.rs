@@ -51,9 +51,14 @@ fn todo_foregrounds_in_all_six_themes() {
         {"content": "item two", "status": "in_progress"},
         {"content": "item three", "status": "completed"}
     ]});
-    let (rows, _) = numbered_tool("TodoWrite", &input, "", 35);
+    let (short, rows) = numbered_tool("TodoWrite", &input, "", 35);
     assert_eq!(
-        change_view::plain(&rows),
+        change_view::plain(&short),
+        "● #35 Update Todos (click to expand)"
+    );
+    assert_palette(&short[0], &[DEFAULT, MUTED, DEFAULT, MUTED]);
+    assert_eq!(
+        change_view::plain(&rows[..4]),
         "● #35 Update Todos\n  ⎿  ☐ item one\n     ☐ item two\n     ☒ item three"
     );
     let current = [
@@ -112,13 +117,18 @@ fn collapsed_python_foregrounds_in_all_six_themes() {
         .map(|n| format!("\x1b[97moutput line {n}\x1b[0m"))
         .collect::<Vec<_>>()
         .join("\n");
-    let (rows, _) = numbered_tool("Python", &input, &output, 72);
-    assert_eq!(change_view::plain(&rows), "● #72 Python(验证全屏任务详情使用终端默认颜色 | import importlib.util)\n  ⎿  output line 1\n     output line 2\n     output line 3\n     output line 4\n     +39 lines (click to expand)");
-    assert_palette(&rows[0], &[DEFAULT, MUTED, DEFAULT]);
-    for row in &rows[1..5] {
+    let (short, full) = numbered_tool("Python", &input, &output, 72);
+    assert_eq!(
+        change_view::plain(&short),
+        "● #72 Python(验证全屏任务详情使用终端默认颜色 | import importlib.util) (click to expand)"
+    );
+    assert_palette(&short[0], &[DEFAULT, MUTED, DEFAULT, MUTED]);
+    assert_palette(&full[0], &[DEFAULT, MUTED, DEFAULT]);
+    assert_palette(&full[1], &[DEFAULT]);
+    for row in &full[2..full.len() - 1] {
         assert_palette(row, &[DEFAULT, DEFAULT]);
     }
-    assert_palette(&rows[5], &[MUTED]);
+    assert_palette(full.last().unwrap(), &[MUTED]);
 }
 
 #[test]
@@ -133,6 +143,7 @@ fn expanded_background_foregrounds_in_all_six_themes() {
     let input = json!({"command": "set -euo pipefail\ndcl --version"});
     let receipt = json!({"task_id": task, "status": "running"}).to_string();
     let (short, full) = numbered_tool("Bash", &input, &receipt, 80);
+    let original_header = change_view::plain(&short);
     let mut history = Scrollback::default();
     let (id, rows) = history.tool_block("Bash", false, short, full);
     for row in rows {
@@ -159,6 +170,11 @@ fn expanded_background_foregrounds_in_all_six_themes() {
     for row in &rows[3..] {
         assert_palette(row, &[BODY]);
     }
+    assert!(history.toggle_history(2));
+    assert_eq!(
+        tool_view::plain_terminal_text(&history.all().join("\n")),
+        original_header
+    );
 }
 
 #[test]
@@ -182,13 +198,8 @@ fn shell_header_click_shows_every_command_line_before_output_and_collapses() {
             history.push(row, Some(id));
         }
         let collapsed = history.all();
-        assert_eq!(collapsed.len(), 6);
+        assert_eq!(collapsed.len(), 1);
         assert!(!collapsed.concat().contains("last output"));
-        assert!(history.toggle_history(collapsed.len() - 1));
-        assert!(history.all().concat().contains("last output"));
-        assert!(!history.all().concat().contains("last_line()"));
-        assert!(history.toggle_history(history.all().len() - 1));
-        assert_eq!(history.all(), collapsed);
         // Exercise the same screen-coordinate hit test as a mouse click.
         let bottom = collapsed.len() as u16;
         let (_, expanded) = history.toggle(bottom, 0).unwrap();
@@ -201,4 +212,216 @@ fn shell_header_click_shows_every_command_line_before_output_and_collapses() {
         assert!(history.toggle_history(0));
         assert_eq!(history.all(), collapsed);
     }
+}
+
+fn history_for(name: &str, short: Vec<Line>, full: Vec<Line>) -> Scrollback {
+    let mut history = Scrollback::default();
+    let (id, rows) = history.tool_block(name, false, short, full);
+    for row in rows {
+        history.push(row, Some(id));
+    }
+    history
+}
+
+#[test]
+fn send_message_keeps_full_content_visible_in_normal_and_compact_history() {
+    let long = "Defaults global-memory.md ".repeat(18);
+    let body =
+        format!("Use exact filenames global-memory.md, local-memory.md.\n\n{long}\n最后一行");
+    let input = json!({"operation":"send","to":"session-id","content":"before hook edit"});
+    let receipt = json!({"recipient_name":"Agent: 分层系统提示词","state":"queued",
+        "message":{"recipient":"session-id","content":body},"note":"routing metadata"});
+    let (short, full) = numbered_tool("SendMessage", &input, &receipt.to_string(), 88);
+    let expected = format!("● #88 SendMessage(分层系统提示词,queued)\n  ⎿  Use exact filenames global-memory.md, local-memory.md.\n     \n     {long}\n     最后一行");
+    assert_eq!(change_view::plain(&short), expected);
+    assert_eq!(change_view::plain(&full), expected);
+    assert_palette(&short[0], &[DEFAULT, MUTED, DEFAULT]);
+    assert_palette(&short[1], &[DEFAULT, DEFAULT]);
+    let mut history = history_for("SendMessage", short, full);
+    history.reflow(37);
+    let all = history.all();
+    assert!(all.len() > 6);
+    assert!(all.last().unwrap().contains("最后一行"));
+    let text = tool_view::plain_terminal_text(&all.join("\n"));
+    assert_eq!(text.matches("Defaults").count(), 18);
+    assert!(!history.toggle_history(0));
+    assert_eq!(history.compact_layout(36, 0).len(), all.len());
+}
+
+#[test]
+fn team_broadcast_legacy_and_failed_sends_use_their_actual_receipts() {
+    for (receipt, name) in [
+        (
+            json!({"delivered":[{"name":"reviewer"}],"message":{"content":"whole body","state":"delivered"}}),
+            "reviewer,delivered",
+        ),
+        (
+            json!({"broadcast":true,"delivered":[{"name":"甲"},{"name":"乙"}],"messages":[{"content":"whole body"}]}),
+            "甲, 乙,queued",
+        ),
+        (
+            json!({"id":"legacy","to":"peer-id","content":"whole body"}),
+            "peer-id,queued",
+        ),
+        (
+            json!({"to":"target-id","state":"queued"}),
+            "target-id,queued",
+        ),
+    ] {
+        let (rows, _) = numbered_tool(
+            "SendMessage",
+            &json!({"operation":"send","content":"whole body"}),
+            &receipt.to_string(),
+            88,
+        );
+        assert_eq!(
+            change_view::plain(&rows),
+            format!("● #88 SendMessage({name})\n  ⎿  whole body")
+        );
+    }
+    let failed = tool_view::finished(
+        "SendMessage",
+        &json!({"operation":"send","to":"peer","content":"never delivered"}),
+        "unknown recipient",
+        true,
+        None,
+        None,
+    );
+    assert_eq!(failed.len(), 1);
+    assert!(!change_view::plain(&failed).contains("queued"));
+}
+
+#[test]
+fn incoming_message_formats_sender_status_and_literal_multiline_content() {
+    use deepseek_code_core::services::session_messages::PeerNotice;
+    for sender in ["分层系统提示词", "session-42"] {
+        let notice = PeerNotice {
+            sender: sender.into(),
+            state: "queued".into(),
+            content: "Confirmed I'll pass lifecycle op.id\n\n  保留缩进\n\x1b[97mlast line\x1b[0m"
+                .into(),
+        };
+        assert_eq!(tool_view::incoming_message(&notice), format!("● Message from Agent ({sender}) · queued\n  ⎿  Confirmed I'll pass lifecycle op.id\n     \n       保留缩进\n     last line"));
+    }
+}
+
+#[test]
+fn read_preview_fits_ascii_and_cjk_paths_and_opens_all_returned_rows() {
+    use unicode_width::UnicodeWidthStr;
+    let content = (1..=430)
+        .map(|n| format!("file line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let output = json!({"content":content,"lines":430,"message":"430 lines read"}).to_string();
+    for (path, prefix) in [
+        (
+            "crates/core/src/services/memory_files.rs",
+            "crates/core/src/services/memory_files",
+        ),
+        ("项目/服务/记忆管理文件.rs", "项目/服务/记忆"),
+    ] {
+        let (short, full) = numbered_tool("Read", &json!({"file_path":path}), &output, 102);
+        let expected = format!("● #102 Read({path}) (click to preview)");
+        assert_eq!(change_view::plain(&short), expected);
+        let mut history = history_for("Read", short, full);
+        let narrow = format!("● #102 Read({prefix}...) (click to preview)");
+        // Force shortening even when the ASCII extension has only three cells.
+        let path = if expected.width() <= narrow.width() {
+            let longer = format!("{path}.backup");
+            let (short, full) = numbered_tool("Read", &json!({"file_path":longer}), &output, 102);
+            history = history_for("Read", short, full);
+            longer
+        } else {
+            path.to_owned()
+        };
+        history.reflow(narrow.width() + 1);
+        assert_eq!(
+            tool_view::plain_terminal_text(&history.all().join("\n")),
+            narrow
+        );
+        history.reflow(180);
+        let collapsed = history.all();
+        assert_eq!(
+            tool_view::plain_terminal_text(&collapsed.join("\n")),
+            format!("● #102 Read({path}) (click to preview)")
+        );
+        assert!(history.click_presentation(0, 180));
+        let open = tool_view::plain_terminal_text(&history.all().join("\n"));
+        assert!(open.contains("  ⎿  file line 1\n     file line 2"));
+        assert!(open.ends_with(&format!("     file line 430\n{}", tool_view::COLLAPSE_HINT)));
+        assert!(history.toggle_history(0));
+        assert_eq!(history.all(), collapsed);
+    }
+}
+
+#[test]
+fn other_tools_start_with_one_header_and_click_discloses_their_result() {
+    for (name, input, label, body) in [
+        (
+            "Bash",
+            json!({"command":"printf x"}),
+            "Bash(printf x)",
+            "result",
+        ),
+        ("Grep", json!({"pattern":"TODO"}), "Grep(TODO)", "result"),
+        ("Glob", json!({"pattern":"*.rs"}), "Glob(*.rs)", "result"),
+        (
+            "WebFetch",
+            json!({"url":"https://example.com"}),
+            "Fetch(https://example.com)",
+            "result",
+        ),
+        (
+            "Agent",
+            json!({"description":"review"}),
+            "Agent(review)",
+            "result",
+        ),
+        (
+            "TodoWrite",
+            json!({"todos":[{"content":"item one","status":"pending"}]}),
+            "Update Todos",
+            "☐ item one",
+        ),
+    ] {
+        let (short, full) = numbered_tool(name, &input, "result", 7);
+        let mut history = history_for(name, short, full);
+        let collapsed = history.all();
+        assert_eq!(
+            tool_view::plain_terminal_text(&collapsed.join("\n")),
+            format!("● #7 {label} (click to expand)")
+        );
+        assert!(history.toggle_history(0));
+        assert!(tool_view::plain_terminal_text(&history.all().join("\n"))
+            .contains(&format!("  ⎿  {body}")));
+        assert!(history.toggle_history(history.all().len() - 1));
+        assert_eq!(history.all(), collapsed);
+    }
+
+    let receipt = json!({"approved":true,"planFilePath":"plan.md","message":"Plan approved.","plan":"line one\nlast plan line"});
+    let (short, full) = numbered_tool("ExitPlanMode", &json!({}), &receipt.to_string(), 8);
+    let mut plan = history_for("ExitPlanMode", short, full);
+    assert_eq!(plan.all().len(), 1);
+    assert!(!plan.all()[0].contains("last plan line"));
+    assert!(plan.toggle_history(0));
+    assert!(plan
+        .all()
+        .last()
+        .is_some_and(|row| row.contains("(click to collapse)")));
+    assert!(plan.all().join("\n").contains("last plan line"));
+
+    let output = json!({"success":true,"file_change":{"verified":true,"version":1,"path":"a.rs","added":1,"removed":0,"rows":[{"kind":"added","new_line":1,"text":"changed content"}]}});
+    let (short, full) = numbered_tool(
+        "Edit",
+        &json!({"file_path":"a.rs"}),
+        &output.to_string(),
+        50,
+    );
+    let mut history = history_for("Edit", short, full);
+    assert_eq!(
+        tool_view::plain_terminal_text(&history.all().join("\n")),
+        "● #50 Updated a.rs (+1 -0) (click to expand)"
+    );
+    assert!(history.toggle_history(0));
+    assert!(history.all().join("\n").contains("changed content"));
 }
