@@ -4219,7 +4219,8 @@ mod tests {
         assert_eq!(rows[0].0, "Todos (1 completed, 1 in progress, 12 to do)");
         assert_eq!(rows[1], ("[~]  #1  修改文档".into(), TextStyle::Selected));
         assert_eq!(rows[2], ("[ ]  #2  item 2".into(), TextStyle::Plain));
-        assert_eq!(pinned_rows(&todos[13..], 80, 2)[1].0, "[x]  #1  done");
+        assert_eq!(pinned_rows(&todos[12..], 80, 3)[2].0, "[x]  #2  done");
+        assert!(pinned_rows(&todos[13..], 80, 2).is_empty());
         assert_eq!(pinned_rows(&todos, 80, 24).len(), 13);
         assert_eq!(pinned_rows(&todos, 12, 2)[1].0, "[~]  #1  修");
         assert!(pinned_rows(&todos, 80, 0).is_empty());
