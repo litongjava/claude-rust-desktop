@@ -4,7 +4,10 @@ use super::{
 };
 use crate::terminal_output::StdoutWriteFailed;
 use anyhow::{Context, Result};
-use deepseek_code_core::db::session_store::SessionDb;
+use deepseek_code_core::{
+    db::session_store::SessionDb,
+    services::session_worker::{self, Worker},
+};
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{oneshot, watch},
@@ -185,13 +188,55 @@ impl Shutdown {
         .await
     }
 
-    /// The server may have received the frame even if the reply was interrupted.
-    /// Look up the preallocated ID without sending a second request.
-    pub(super) async fn reconcile(
+    /// Reconciliation may never see a published job. Record a cancelling stop
+    /// independently, including promotion of a stdout-only stop during cleanup.
+    pub(super) async fn finish_startup(
         &self,
         session: &Session,
+        in_flight: Option<Worker>,
         id: String,
-    ) -> Result<Option<Arc<Attachment>>> {
+        view: Option<&mut WorkerDisplay>,
+        input: &mut Option<TerminalInput>,
+        proposal: Option<Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
+    ) -> Result<()> {
+        let Some(worker) = in_flight else {
+            return self.finish(None, view, input, proposal).await;
+        };
+        let lookup_id = id.clone();
+        let cleanup = async {
+            let attachment = self.reconcile(session, lookup_id).await?;
+            self.finish(attachment, view, input, proposal).await
+        };
+        let mut requests = self.request.subscribe();
+        tokio::pin!(cleanup);
+        let done = tokio::select! {
+            biased;
+            _ = requests.wait_for(Request::cancelling) => None,
+            result = &mut cleanup => Some(result),
+        };
+        // A stdout-only cleanup may itself have observed promotion during its
+        // final poll. Include that stop even when cleanup won the select.
+        if self.request.borrow().cancelling() {
+            let deadline = self
+                .request
+                .borrow()
+                .deadline
+                .expect("shutdown was requested");
+            deadline
+                .wait(off_thread(move || {
+                    session_worker::cancel_pending_submit(&worker, &id)
+                }))
+                .await??;
+        }
+        match done {
+            Some(result) => result,
+            None => cleanup.await,
+        }
+    }
+
+    /// The server may have received the frame even if the reply was interrupted.
+    /// Look up the preallocated ID without sending a second request.
+    async fn reconcile(&self, session: &Session, id: String) -> Result<Option<Arc<Attachment>>> {
         let deadline = self
             .request
             .borrow()

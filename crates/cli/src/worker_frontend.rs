@@ -334,7 +334,7 @@ async fn single_turn(
     let (shutdown, _signal_guard) = Shutdown::listen()?;
     let root = &session.paths.data_dir;
     let id = uuid::Uuid::new_v4().to_string();
-    let mut in_flight = false;
+    let mut in_flight = None;
     let mut display = None;
     let mut proposal = None;
     let startup = shutdown.running(async {
@@ -400,15 +400,21 @@ async fn single_turn(
             if let Some(kind) = kind {
                 environment.push((INPUT_KEY.into(), serde_json::to_string(&kind)?));
             }
-            if shutdown.running(session_worker::call(&worker, &Request::Ping))
-                .await?
-                .generation_supported
-                != Some(true)
-            {
+            let ping = shutdown
+                .running(session_worker::call(&worker, &Request::Ping))
+                .await?;
+            if !ping.supports_foreground_submit() {
                 shutdown.running(session_worker::shutdown_worker(&worker))
                     .await
-                    .context("Provider switch pending; observe the legacy job with /continue")?;
+                    .context("Could not retire the legacy worker; observe its job with /continue")?;
                 worker = shutdown.running(ready()).await?;
+                let ping = shutdown
+                    .running(session_worker::call(&worker, &Request::Ping))
+                    .await?;
+                ensure!(
+                    ping.supports_foreground_submit(),
+                    "Session worker does not support cancellable foreground submissions"
+                );
             }
             let state = session.binding.read().context("Missing session binding")?;
             environment.push((crate::worker_binding::SNAPSHOT_ENV.into(), serde_json::to_string(state.as_ref())?));
@@ -418,8 +424,8 @@ async fn single_turn(
                 arguments,
                 environment,
             };
-            in_flight = true;
-            let response = shutdown.submit(session_worker::call(&worker, &request)).await;
+            let worker = in_flight.insert(worker);
+            let response = shutdown.submit(session_worker::call(worker, &request)).await;
             // Accepted jobs are durable even when the acknowledgement is lost. Never replay.
             match jobs::get(root, &id) {
                 Ok(job) => job,
@@ -433,8 +439,9 @@ async fn single_turn(
         Ok(job)
     }).await;
     if shutdown.started() {
-        let attachment = if in_flight { shutdown.reconcile(session, id).await? } else { None };
-        shutdown.finish(attachment, display.as_mut(), input, proposal.map(std::sync::Arc::new)).await?;
+        shutdown
+            .finish_startup(session, in_flight, id, display.as_mut(), input, proposal.map(std::sync::Arc::new))
+            .await?;
         return Ok(None);
     }
     let job = startup?;

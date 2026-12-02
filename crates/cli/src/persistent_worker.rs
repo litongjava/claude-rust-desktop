@@ -331,6 +331,7 @@ pub async fn run_from_env() -> Result<bool> {
                             let mut response = Reply::ok(None);
                             response.binding_supported = Some(true);
                             response.generation_supported = Some(true);
+                            response.submit_cancel_supported = Some(true);
                             let _ = service::reply(stream, &response).await;
                         },
                         Request::SetPermissionMode { job_id, mode } => {
@@ -440,6 +441,7 @@ async fn execute(
     bash_target: BashTarget,
     mcp_target: WorkerMcp,
 ) -> Result<()> {
+    service::check_turn_start(worker, id)?;
     let dir = worker.root.join("tasks/background").join(id);
     service::set_event_sink(Some(dir.join("output.jsonl")));
     std::env::set_var(jobs::CONTROL_ENV, &dir);
@@ -573,6 +575,7 @@ async fn execute(
                 == deepseek_code_core::permissions::PermissionMode::BypassPermissions,
     );
     use crate::worker_frontend::WorkerInput;
+    service::check_turn_start(worker, id)?;
     let result = match input_kind {
         Some(WorkerInput::Images(paths)) => {
             let content = crate::images::content_from_paths(&session.workspace, prompt, &paths)?;
@@ -580,6 +583,7 @@ async fn execute(
             if matches!(origin, crate::session::TurnOrigin::User(_)) {
                 deepseek_code_core::services::permission_authority::record_user(&session.store.db, &session.id, &content)?;
             }
+            service::check_turn_start(worker, id)?;
             session.sdk_content = Some(content);
             let result = session.turn(&cli, prompt, &mut None, origin).await;
             session.sdk_content = None;
@@ -591,6 +595,7 @@ async fn execute(
             let item = session.store.db.next_desktop_input(&session.id)?
                 .filter(|item| item.request_id == request_id && item.revision == revision)
                 .context("Queued input changed before admission")?;
+            service::check_turn_start(worker, id)?;
             session.execute_queued(&cli, item, &mut None).await
         }
         None => session.turn(&cli, prompt, &mut None, crate::session::TurnOrigin::command_line(&cli, prompt)).await,

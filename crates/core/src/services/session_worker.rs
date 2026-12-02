@@ -203,6 +203,9 @@ pub struct Reply {
     pub binding_supported: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_supported: Option<bool>,
+    /// Ping capability for foreground cancellation before job publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_cancel_supported: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<crate::native_engine::session_binding::BindingSnapshot>,
     pub job_id: Option<String>,
@@ -233,11 +236,16 @@ pub fn mcp_reply(result: Result<McpResult>) -> Reply {
     }
 }
 impl Reply {
+    pub fn supports_foreground_submit(&self) -> bool {
+        self.generation_supported == Some(true) && self.submit_cancel_supported == Some(true)
+    }
+
     pub fn ok(id: Option<String>) -> Self {
         Self {
             ok: true,
             binding_supported: None,
             generation_supported: None,
+            submit_cancel_supported: None,
             snapshot: None,
             job_id: id,
             error: None,
@@ -255,6 +263,7 @@ impl Reply {
             ok: false,
             binding_supported: None,
             generation_supported: None,
+            submit_cancel_supported: None,
             snapshot: None,
             job_id: None,
             error: Some(error.to_string()),
@@ -799,6 +808,32 @@ fn startup_failure(error: Option<&str>, dir: &Path) -> String {
     })
 }
 
+/// The submitting frontend owns a fresh ID even before a Job or its participant
+/// records exist. Keep that intent with the worker generation that received it.
+fn submit_cancel_path(worker: &Worker, id: &str) -> Result<PathBuf> {
+    let id = uuid::Uuid::parse_str(id).context("Invalid foreground submit ID")?;
+    Ok(directory(worker).join(format!("cancel-{id}")))
+}
+
+pub fn cancel_pending_submit(worker: &Worker, id: &str) -> Result<()> {
+    jobs::save(&submit_cancel_path(worker, id)?, &true)
+}
+
+/// A cancellation racing publication uses the same completion path and
+/// supervisor-visible marker as cancellation of an attached job.
+pub fn check_turn_start(worker: &Worker, id: &str) -> Result<()> {
+    let cancel = jobs::directory(&worker.root, id)?.join("cancel");
+    if submit_cancel_path(worker, id)?.try_exists()? {
+        fs::write(&cancel, b"cancel")?;
+        anyhow::bail!("Foreground submit cancelled before turn start");
+    }
+    ensure!(
+        !cancel.try_exists()?,
+        "Foreground turn cancelled before start"
+    );
+    Ok(())
+}
+
 pub fn begin_job(worker: &Worker, id: &str, prompt: &str) -> Result<Job> {
     begin_job_with_target(worker, id, prompt, None)
 }
@@ -810,6 +845,11 @@ pub fn begin_job_with_target(
     child: Option<&crate::db::session_store::SessionDb>,
 ) -> Result<Job> {
     let _publication = jobs::job_publication_fence(&worker.root, false)?;
+    // A stop can arrive during an arbitrarily long wait for the publication fence.
+    ensure!(
+        !submit_cancel_path(worker, id)?.try_exists()?,
+        "Foreground submit cancelled before job publication"
+    );
     let active = directory(worker).join("active.json");
     if active.exists() {
         // A finished job's marker is stale: its owner is only about to remove it.
@@ -1705,6 +1745,24 @@ mod active_marker_tests {
     }
     fn active(worker: &Worker) -> String {
         serde_json::from_slice(&fs::read(directory(worker).join("active.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn cancellation_after_publication_stops_dispatch_of_only_that_submit() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let worker = prepare(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        cancel_pending_submit(&worker, &other)?;
+        begin_job(&worker, &id, "prompt")?;
+        check_turn_start(&worker, &id)?;
+        cancel_pending_submit(&worker, &id)?;
+        assert!(check_turn_start(&worker, &id).is_err());
+        assert_eq!(
+            fs::read(jobs::directory(root.path(), &id)?.join("cancel"))?,
+            b"cancel"
+        );
+        Ok(())
     }
 
     #[test]
