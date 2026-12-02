@@ -1,0 +1,149 @@
+//! SIGTERM after the persistent worker received Submit, before it can publish.
+use super::*;
+use axum::{
+    extract::State,
+    response::{IntoResponse, Response},
+    Json,
+};
+use deepseek_code_core::services::background_sessions as jobs;
+use serde_json::{json, Value};
+use std::os::unix::fs::MetadataExt;
+use std::sync::{Arc, Mutex};
+
+async fn model_reply(
+    State(requests): State<Arc<Mutex<Vec<bool>>>>,
+    Json(body): Json<Value>,
+) -> Response {
+    let stream = body["stream"] == true;
+    requests.lock().unwrap().push(stream);
+    if stream {
+        let chunk = json!({"choices":[{"index":0,"delta":{"content":"publication control completed"},"finish_reason":"stop"}]});
+        (
+            [("content-type", "text/event-stream")],
+            format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+        )
+            .into_response()
+    } else {
+        Json(json!({"choices":[{"message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"}]})).into_response()
+    }
+}
+
+fn worker_waits_for_publication(pid: u32, lock: &fs::File) -> bool {
+    let inode = lock.metadata().unwrap().ino().to_string();
+    fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .any(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            matches!(fields.as_slice(), [_, "->", "FLOCK", _, "READ", tid, file, _, _]
+            if file.rsplit(':').next() == Some(inode.as_str())
+                && Path::new(&format!("/proc/{pid}/task/{tid}")).exists())
+        })
+}
+
+async fn submit_with_publication_held(stop: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let data = root.join("data");
+    let session = uuid::Uuid::new_v4().to_string();
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let model = axum::Router::new()
+        .route("/v1/chat/completions", axum::routing::post(model_reply))
+        .with_state(requests.clone());
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let provider = tokio::spawn(async move { axum::serve(server, model).await.unwrap() });
+
+    fs::write(root.join("release"), "").unwrap();
+    let (_gate, mut tty) = start_repl(root, &session, &endpoint, None);
+    tty.wait_output(crate::linux_terminal::PROMPT, true).await;
+    let path = deepseek_code_core::data_layout::DataLayout::from_root(&data).publication_lock();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    lock.lock().unwrap();
+    tty.submit("Answer the publication fixture", false).await;
+    until("worker waiting for shared publication lock", || {
+        tty.pump(true);
+        session_worker::current(&data, &session)
+            .unwrap()
+            .and_then(|w| w.child_pid)
+            .is_some_and(|pid| worker_waits_for_publication(pid, &lock))
+    });
+    let worker = session_worker::current(&data, &session).unwrap().unwrap();
+    let generation = session_worker::directory(&worker);
+    assert!(no_jobs(&data));
+
+    if stop {
+        let start = Instant::now();
+        assert_eq!(unsafe { libc::kill(tty.pid() as i32, libc::SIGTERM) }, 0);
+        let status = tty.wait_exit_for(GRACE + MARGIN).await;
+        let elapsed = start.elapsed();
+        assert_eq!(status.code(), Some(1));
+        assert!(elapsed < GRACE + MARGIN, "{elapsed:?}");
+        let intents = fs::read_dir(&generation)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .and_then(|s| s.strip_prefix("cancel-"))
+                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+            })
+            .count();
+        assert_eq!(
+            intents, 1,
+            "missing durable submit cancellation at frontend exit"
+        );
+        println!("phase=publication SIGTERM exit={elapsed:?} durable_intents={intents}");
+    }
+    drop(lock);
+    // This same worker processes IPC frames serially. Its response establishes
+    // that it finished handling the Submit that was blocked on our lock.
+    session_worker::call(&worker, &session_worker::Request::Ping)
+        .await
+        .unwrap();
+    if stop {
+        assert!(no_jobs(&data));
+        assert!(!generation.join("active.json").try_exists().unwrap());
+        session_worker::shutdown_worker(&worker).await.unwrap();
+        assert!(requests.lock().unwrap().is_empty());
+    } else {
+        tty.wait_output(b"publication control completed", true)
+            .await;
+        until("completed job", || {
+            jobs::list(&data, Some(&session))
+                .unwrap()
+                .iter()
+                .any(|job| job.status == "completed")
+        });
+        let jobs = jobs::list(&data, Some(&session)).unwrap();
+        assert_eq!(jobs.len(), 1);
+        tty.submit("/exit", false).await;
+        tty.wait_success().await;
+    }
+    let requests = requests.lock().unwrap();
+    let streams = requests.iter().filter(|stream| **stream).count();
+    assert_eq!(streams, usize::from(!stop));
+    println!(
+        "phase=publication stopped={stop} requests={} streaming={streams}",
+        requests.len()
+    );
+    provider.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigterm_while_submit_waits_for_publication() {
+    submit_with_publication_held(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn normal_submit_after_publication_lock_releases() {
+    submit_with_publication_held(false).await;
+}

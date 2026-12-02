@@ -435,6 +435,9 @@ async fn repl_exit_during_startup_held() {
     repl_startup(true).await;
 }
 
+#[path = "publication.rs"]
+mod publication;
+
 // An actual REPL must also exit when its resume hint or final diagnostic
 // encounters the same full stderr pipe as the foreground renderer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
