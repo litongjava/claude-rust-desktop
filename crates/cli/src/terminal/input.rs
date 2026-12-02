@@ -801,6 +801,26 @@ mod tests {
         assert!(!TerminalInput::new().is_fixture());
     }
 
+    #[test]
+    fn a_stopped_turn_releases_only_its_answer_before_the_reader_replies() {
+        for repl in [false, true] {
+            let mut input = TerminalInput::from(mpsc::unbounded_channel().1);
+            let (reply, receive) = oneshot::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            input.pending = Some(PendingRead {
+                receive,
+                cancelled: cancelled.clone(),
+                repl,
+            });
+
+            input.abandon_answer();
+
+            assert_eq!(input.pending.is_some(), repl);
+            assert_eq!(cancelled.load(Ordering::Acquire), !repl);
+            assert_eq!(reply.send(Ok(None)).is_ok(), repl);
+        }
+    }
+
     #[tokio::test]
     async fn effort_shortcuts_keep_the_same_pending_editor_read() {
         let (requests, receive) = std::sync::mpsc::channel();
