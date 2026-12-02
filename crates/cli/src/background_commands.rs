@@ -390,12 +390,19 @@ pub(crate) enum Task {
     Job(background_sessions::Job),
 }
 
-/// `/tasks` as in the reference CLI: background shells and detached work;
-/// a single task opens its details directly, `x` stops it.
+/// Both explicit output commands accept exactly one task ID.
+pub(crate) fn task_output_id(prompt: &str) -> Option<&str> {
+    prompt
+        .strip_prefix("/tasks show ")
+        .or_else(|| prompt.strip_prefix("/tasks logs "))
+        .map(str::trim)
+        .filter(|id| id.split_whitespace().count() == 1)
+}
+
 pub(crate) async fn live_tasks(session: &Session, prompt: &str) -> Result<String> {
     let paths = &session.paths;
     let shells = managed_shell_records(paths, &session.id)?;
-    if let Some(id) = prompt.strip_prefix("/tasks show ").map(str::trim) {
+    if let Some(id) = task_output_id(prompt) {
         if shells.iter().any(|task| task["id"] == id) {
             let output = shell_control(paths, &session.id, id, false).await?;
             return Ok(safe_output(&format!("Shell {id} · {}\n{}\n{}", output["status"].as_str().unwrap_or("unknown"), output["stdout"].as_str().unwrap_or_default(), output["stderr"].as_str().unwrap_or_default())));
@@ -427,18 +434,20 @@ async fn tasks_menu(paths: &RuntimePaths, session: &Session) -> Result<()> {
     use crate::terminal::input::editor::Screen;
     let mut panel = panel::Panel::default();
     let mut screen = Screen::default();
-    if !panel.apply(panel::Request::List.execute(paths, session).await?) {
+    let owner = session.selected_session()?;
+    if !panel.apply(
+        panel::Request::View(panel::View::List)
+            .execute(paths, session)
+            .await?,
+    ) {
         command_eprintln!("No background tasks.");
         return Ok(());
     }
     let _mode = crate::terminal::picker::PickerMode::enter()?;
     let mut reader = crate::terminal::paste_input::Reader::new()?;
     let result = async {
-        while let Some((request, refresh)) = panel.read(&mut screen, &mut reader)? {
-            let response = match request.execute(paths, session).await {
-                Err(_) if refresh => continue,
-                result => result?,
-            };
+        while let Some(request) = panel.read(&mut screen, &mut reader, paths, &owner)? {
+            let response = request.execute(paths, session).await?;
             if let panel::Response::Transcript(lines) = &response {
                 screen.suspend()?;
                 crate::terminal::transcript_pager::view(lines)?;
@@ -455,10 +464,13 @@ async fn tasks_menu(paths: &RuntimePaths, session: &Session) -> Result<()> {
 }
 
 /// Current and earlier work are both scoped to the selected session.
-fn session_tasks(paths: &RuntimePaths, session: &Session) -> Result<Vec<Task>> {
-    let mut tasks = managed_tasks(paths, &session.id)?;
+fn session_tasks(
+    paths: &RuntimePaths,
+    owner: &deepseek_code_core::db::session_store::SessionDb,
+) -> Result<Vec<Task>> {
+    let mut tasks = managed_tasks(paths, owner.id())?;
     tasks.extend(
-        background_sessions::owned_by_session(&paths.data_dir, &session.selected_session()?)?
+        background_sessions::owned_by_session(&paths.data_dir, owner)?
             .into_iter()
             .filter(|job| !job.foreground)
             .map(Task::Job),
@@ -481,7 +493,7 @@ async fn stop_task(paths: &RuntimePaths, session: &Session, task: &Task) -> Resu
     };
     // Allow the owner to publish its terminal status before returning to the list.
     for _ in 0..40 {
-        let gone = !session_tasks(paths, session)?
+        let gone = !session_tasks(paths, &session.selected_session()?)?
             .iter()
             .any(|task| task.active() && task.id() == id);
         if gone {
@@ -1024,6 +1036,7 @@ pub(crate) async fn shell_control(paths: &RuntimePaths, session: &str, id: &str,
             &paths.data_dir,
             session,
             id,
+            deepseek_code_core::tools::background_shell::LogWindow::Explicit,
         );
     }
     deepseek_code_core::tools::tasks::execute_for_session_async(

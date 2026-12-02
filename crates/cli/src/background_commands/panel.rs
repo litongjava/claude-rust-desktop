@@ -10,14 +10,38 @@ use crate::terminal::{
 };
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use deepseek_code_core::runtime::RuntimePaths;
+use deepseek_code_core::{db::session_store::SessionDb, runtime::RuntimePaths, tools::background_shell};
+use tokio::sync::oneshot;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-pub(crate) enum Request {
+pub(crate) enum View {
     List,
     Detail(String),
+}
+
+impl View {
+    fn read(self, paths: &RuntimePaths, owner: &SessionDb) -> Result<Response> {
+        let tasks = session_tasks(paths, owner)?;
+        match self {
+            Self::List => Ok(Response::List(tasks)),
+            Self::Detail(id) => read_detail(paths, owner.id(), tasks, &id),
+        }
+    }
+
+    fn load(self, paths: &RuntimePaths, owner: &SessionDb) -> oneshot::Receiver<Result<Response>> {
+        let (send, receive) = oneshot::channel();
+        let (paths, owner) = (paths.clone(), owner.clone());
+        tokio::task::spawn_blocking(move || {
+            let _ = send.send(self.read(&paths, &owner));
+        });
+        receive
+    }
+}
+
+pub(crate) enum Request {
+    View(View),
     Stop { id: String, from_detail: bool },
     Transcript(background_sessions::Job),
 }
@@ -31,24 +55,23 @@ pub(crate) enum Response {
 
 impl Request {
     pub(super) async fn execute(self, paths: &RuntimePaths, session: &Session) -> Result<Response> {
+        let owner = session.selected_session()?;
         match self {
-            Self::List => Ok(Response::List(session_tasks(paths, session)?)),
-            Self::Detail(id) => read_detail(paths, session, session_tasks(paths, session)?, &id),
+            Self::View(view) => view.load(paths, &owner).await?,
             Self::Stop { id, from_detail } => {
                 // The last paint may predate a natural exit. Check the same
                 // session and ID again before issuing any cancellation.
-                let tasks = session_tasks(paths, session)?;
+                let tasks = session_tasks(paths, &owner)?;
                 if let Some(task) = tasks.iter().find(|t| t.id() == id && t.active()) {
                     stop_task(paths, session, task).await?;
-                    Ok(Response::Stopped(session_tasks(paths, session)?))
+                    Ok(Response::Stopped(session_tasks(paths, &owner)?))
                 } else if from_detail {
-                    read_detail(paths, session, tasks, &id)
+                    read_detail(paths, owner.id(), tasks, &id)
                 } else {
                     Ok(Response::List(tasks))
                 }
             }
             Self::Transcript(job) => {
-                let owner = session.selected_session()?;
                 let child = background_sessions::owned_execution(&paths.data_dir, &owner, &job)?;
                 let _selected = child.hold_incarnation()?;
                 let _participants =
@@ -64,7 +87,7 @@ impl Request {
 
 fn read_detail(
     paths: &RuntimePaths,
-    session: &Session,
+    session: &str,
     tasks: Vec<Task>,
     id: &str,
 ) -> Result<Response> {
@@ -73,10 +96,11 @@ fn read_detail(
     };
     match task {
         Task::Shell(_) | Task::Monitor(_) => {
-            let mut record = deepseek_code_core::tools::background_shell::display_snapshot(
+            let mut record = background_shell::display_snapshot(
                 &paths.data_dir,
-                &session.id,
+                session,
                 id,
+                background_shell::LogWindow::Preview,
             )?;
             let output = serde_json::json!({"stdout": record["stdout"].take(), "stderr": record["stderr"].take()});
             let task = if matches!(task, Task::Monitor(_)) {
@@ -175,7 +199,7 @@ impl Panel {
         true
     }
 
-    pub(crate) fn refresh_due(&mut self) -> Option<Request> {
+    pub(crate) fn refresh_due(&mut self) -> Option<View> {
         let now = Instant::now();
         if self.transcript.is_some()
             || !self.opened()
@@ -185,8 +209,8 @@ impl Panel {
         }
         self.next_refresh = Some(now + Duration::from_millis(500));
         Some(match &self.detail {
-            Some((task, _)) => Request::Detail(task.id().to_owned()),
-            None => Request::List,
+            Some((task, _)) => View::Detail(task.id().to_owned()),
+            None => View::List,
         })
     }
 
@@ -333,7 +357,7 @@ impl Panel {
         if self.detail.is_some() || self.transcript.is_some() {
             return match key.code {
                 KeyCode::Enter | KeyCode::Char(' ') => Step::Close,
-                KeyCode::Left => Step::Request(Request::List),
+                KeyCode::Left => Step::Request(Request::View(View::List)),
                 KeyCode::Char('x') => match &self.detail {
                     Some((task, _)) if task.active() => Step::Request(Request::Stop {
                         id: task.id().to_owned(),
@@ -385,7 +409,7 @@ impl Panel {
         {
             PickerStep::Cancel => Step::Close,
             PickerStep::Chosen(_) => match self.selected_task() {
-                Some(task) => Step::Request(Request::Detail(task.id().to_owned())),
+                Some(task) => Step::Request(Request::View(View::Detail(task.id().to_owned()))),
                 None => {
                     self.earlier_open = !self.earlier_open;
                     Step::Stay
@@ -399,7 +423,11 @@ impl Panel {
         &mut self,
         screen: &mut Screen,
         reader: &mut crate::terminal::paste_input::Reader,
-    ) -> std::io::Result<Option<(Request, bool)>> {
+        paths: &RuntimePaths,
+        owner: &SessionDb,
+    ) -> std::io::Result<Option<Request>> {
+        let mut pending: Option<oneshot::Receiver<Result<Response>>> = None;
+        let mut navigated = false;
         loop {
             let (cols, height) = crate::terminal::size();
             let (lines, cursor) = self.render(cols.into(), height.into());
@@ -408,14 +436,31 @@ impl Panel {
                 match reader.next(std::time::Duration::from_millis(100))? {
                     Some(Event::Key(key)) => match self.key(key, cols.into()) {
                         Step::Close => return Ok(None),
-                        Step::Request(request) => return Ok(Some((request, false))),
-                        Step::Stay => break,
+                        Step::Request(request) => return Ok(Some(request)),
+                        Step::Stay => {
+                            navigated = pending.is_some();
+                            break;
+                        }
                     },
                     Some(Event::Resize(..)) => break,
                     _ => {}
                 }
-                if let Some(request) = self.refresh_due() {
-                    return Ok(Some((request, true)));
+                if let Some(reply) = pending.as_mut() {
+                    match reply.try_recv() {
+                        Err(oneshot::error::TryRecvError::Empty) => continue,
+                        Ok(Ok(response)) if !navigated => {
+                            pending = None;
+                            if !self.apply(response) {
+                                return Ok(None);
+                            }
+                            break;
+                        }
+                        _ => pending = None,
+                    }
+                }
+                if let Some(view) = self.refresh_due() {
+                    navigated = false;
+                    pending = Some(view.load(paths, owner));
                 }
             }
         }
@@ -440,16 +485,20 @@ fn detail_rows(task: &Task, output: &Value, width: usize) -> (&'static str, Vec<
     let heading = match task {
         Task::Shell(record) | Task::Monitor(record) => {
             if let Some(started) = record["metadata"]["started_ms"].as_u64() {
-                let finished = record["metadata"]["finished_ms"].as_u64().or_else(|| {
-                    if !matches!(task.status(), "completed" | "failed" | "cancelled") {
-                        return None;
-                    }
-                    chrono::DateTime::parse_from_rfc3339(record["updatedAt"].as_str()?)
+                let timestamp = |field: &str| {
+                    chrono::DateTime::parse_from_rfc3339(record[field].as_str()?)
                         .ok()?
                         .timestamp_millis()
                         .try_into()
                         .ok()
-                });
+                };
+                let finished = matches!(task.status(), "completed" | "failed" | "cancelled")
+                    .then(|| {
+                        timestamp("finishedAt")
+                            .or_else(|| record["metadata"]["finished_ms"].as_u64())
+                            .or_else(|| timestamp("updatedAt"))
+                    })
+                    .flatten();
                 if task.active() || finished.is_some() {
                     rows.push(format!("Runtime:  {}", runtime(started, finished)));
                 }

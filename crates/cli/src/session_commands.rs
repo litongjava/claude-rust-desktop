@@ -641,9 +641,7 @@ pub(crate) fn is_live_inspection(line: &str) -> bool {
             | "/effort -"
             | "/tasks"
             | "/tasks list"
-    ) || line
-        .strip_prefix("/tasks show ")
-        .is_some_and(|id| id.split_whitespace().count() == 1)
+    ) || crate::background_commands::task_output_id(line).is_some()
 }
 
 /// The answer for `is_live_inspection`, or None for every other command.
@@ -1142,6 +1140,8 @@ mod tests {
         assert!(is_live_inspection("/tasks"));
         assert!(is_live_inspection("/tasks list"));
         assert!(is_live_inspection("/tasks show example"));
+        assert!(is_live_inspection("/tasks logs example"));
+        assert!(!is_live_inspection("/tasks logs example extra"));
         assert!(!is_live_inspection("/tasks cancel example"));
         assert!(!is_live_inspection("/tasks show example extra"));
         for queued in [

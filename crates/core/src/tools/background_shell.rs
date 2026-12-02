@@ -428,6 +428,13 @@ fn lease_held(_file: &std::fs::File) -> std::io::Result<bool> {
 /// Shared status presentation without loading process logs.
 pub fn task_status(root: &Path, session: &str, task: &Value) -> Result<String> {
     let directory = directory(root, session, task)?;
+    if verified_owner_loss(&directory, task)?.is_some() {
+        return Ok("failed".into());
+    }
+    Ok(heartbeat_status(&directory, task))
+}
+
+fn heartbeat_status(directory: &Path, task: &Value) -> String {
     let fresh = std::fs::metadata(directory.join("heartbeat"))
         .and_then(|metadata| metadata.modified())
         .ok()
@@ -437,13 +444,12 @@ pub fn task_status(root: &Path, session: &str, task: &Value) -> Result<String> {
     // that is released, or whose recorded original process is gone, proves that
     // nothing can consume the task's input any more. Unknown identities keep the
     // historical heartbeat rule so old records stay readable.
-    let owner_gone = OwnerProbe::open(&directory)
-        .is_ok_and(|probe| matches!(probe.state(), OwnerState::Gone(_)));
-    Ok(if task["status"] == "running" && (owner_gone || !fresh) {
+    let owner_gone = owner_proven_gone(directory);
+    if task["status"] == "running" && (owner_gone || !fresh) {
         "unresponsive".into()
     } else {
         task["status"].as_str().unwrap_or("unknown").to_owned()
-    })
+    }
 }
 
 /// Runs a task with its owning session; used by the Monitor tool and the CLI
@@ -1408,7 +1414,7 @@ pub(super) fn control(
         Some(reconcile) => (reconcile.task, reconcile.facts),
         None => (task, None),
     };
-    let mut status = json!(task_status(root, &session.to_string(), &task)?);
+    let mut status = json!(heartbeat_status(&directory, &task));
     if owner_loss.is_some() {
         // A verified owner death is a failed task even when the record update
         // could not be persisted; that failure is reported separately.
@@ -1467,13 +1473,7 @@ pub(super) fn control(
         claim_finished(root, &session.to_string(), &id, &status);
         return Ok(Some(value));
     }
-    let read = |name| {
-        crate::performance::command_output::SnapshotSize::read_log(
-            &directory.join(name),
-            1024 * 1024,
-            false,
-        )
-    };
+    let read = |name| LogWindow::Explicit.read(&directory.join(name));
     let (stdout, out_size) = read("stdout.log")?;
     let (stderr, err_size) = read("stderr.log")?;
     super::bash_process::publish_snapshot(
@@ -1518,9 +1518,29 @@ pub(super) fn control(
     Ok(Some(snapshot))
 }
 
-/// Read the task record and recent log output for a human observer. Reading
-/// this view neither reconciles the owner nor acknowledges a model notification.
-pub fn display_snapshot(root: &Path, session: &str, id: &str) -> Result<Value> {
+#[derive(Clone, Copy)]
+pub enum LogWindow {
+    /// The most recent 64 KiB of each stream in the interactive panel.
+    Preview,
+    /// The first MiB of each stream in a full snapshot or explicit log command.
+    Explicit,
+}
+
+impl LogWindow {
+    fn read(
+        self,
+        path: &Path,
+    ) -> std::io::Result<(String, crate::performance::command_output::SnapshotSize)> {
+        let (limit, tail) = match self {
+            Self::Preview => (64 * 1024, true),
+            Self::Explicit => (1024 * 1024, false),
+        };
+        crate::performance::command_output::SnapshotSize::read_log(path, limit, tail)
+    }
+}
+
+/// Observe a managed task without reconciling its record or claiming its notification.
+pub fn display_snapshot(root: &Path, session: &str, id: &str, window: LogWindow) -> Result<Value> {
     let mut task = super::tasks::read_for_session(id, root, session)?;
     let monitor = task["metadata"]["monitor"] == true;
     anyhow::ensure!(
@@ -1531,8 +1551,9 @@ pub fn display_snapshot(root: &Path, session: &str, id: &str) -> Result<Value> {
     if !monitor {
         task["status"] = json!(task_status(root, session, &task)?);
     }
-    task["stdout"] = json!(read_tail(&logs.join("stdout.log"), 64 * 1024)?);
-    task["stderr"] = json!(read_tail(&logs.join("stderr.log"), 64 * 1024)?);
+    for stream in ["stdout", "stderr"] {
+        task[stream] = json!(window.read(&logs.join(format!("{stream}.log")))?.0);
+    }
     Ok(task)
 }
 
@@ -1651,6 +1672,36 @@ fn owner_proven_gone(directory: &Path) -> bool {
     OwnerProbe::open(directory).is_ok_and(|probe| matches!(probe.state(), OwnerState::Gone(_)))
 }
 
+/// Read the evidence shared by observers and the owner-loss reconciler.
+fn verified_owner_loss(directory: &Path, task: &Value) -> Result<Option<Value>> {
+    // A managed shell is not necessarily a PTY task; only this task's own PTY
+    // supervisor record may describe it.
+    #[cfg(target_os = "linux")]
+    if task["metadata"]["interaction"].as_str() != Some(super::pty_owner::INTERACTION) {
+        return Ok(None);
+    }
+    // Stable reporting comes first: once the durable record states the verified
+    // owner loss, every later query returns those persisted facts without
+    // depending on the supervisor file, which may since have been removed or
+    // damaged. No second write happens.
+    if let Some(facts) = stored_owner_loss(task) {
+        return Ok(Some(facts));
+    }
+    let Some(state) = supervisor_owner_loss(directory)? else {
+        return Ok(None);
+    };
+    let stored = task["status"].as_str().unwrap_or("unknown");
+    if matches!(stored, "completed" | "failed" | "cancelled" | "deleted") {
+        return Ok(None);
+    }
+    // A live owner still owns its own lifecycle; the record is advisory only
+    // once the exact recorded owner process is gone.
+    if !owner_proven_gone(directory) {
+        return Ok(None);
+    }
+    Ok(Some(owner_loss_facts(&state)))
+}
+
 /// Reconcile a recorded owner death into the durable task record.
 ///
 /// Only a verified owner-loss record for this task's own directory, combined
@@ -1666,35 +1717,16 @@ fn reconcile_owner_loss(
     directory: &Path,
     task: &Value,
 ) -> Result<Option<OwnerLoss>> {
-    // A managed shell is not necessarily a PTY task; only this task's own PTY
-    // supervisor record may describe it.
-    #[cfg(target_os = "linux")]
-    if task["metadata"]["interaction"].as_str() != Some(super::pty_owner::INTERACTION) {
+    let Some(mut facts) = verified_owner_loss(directory, task)? else {
         return Ok(None);
-    }
-    // Stable reporting comes first: once the durable record states the verified
-    // owner loss, every later query returns those persisted facts without
-    // depending on the supervisor file, which may since have been removed or
-    // damaged. No second write happens.
-    if let Some(facts) = stored_owner_loss(task) {
+    };
+    let stored = task["status"].as_str().unwrap_or("unknown");
+    if stored == "failed" {
         return Ok(Some(OwnerLoss {
             task: task.clone(),
             facts: Some(facts),
         }));
     }
-    let Some(state) = supervisor_owner_loss(directory)? else {
-        return Ok(None);
-    };
-    let stored = task["status"].as_str().unwrap_or("unknown");
-    if matches!(stored, "completed" | "failed" | "cancelled" | "deleted") {
-        return Ok(None);
-    }
-    // A live owner still owns its own lifecycle; the record is advisory only
-    // once the exact recorded owner process is gone.
-    if !owner_proven_gone(directory) {
-        return Ok(None);
-    }
-    let mut facts = owner_loss_facts(&state);
     let id = task["id"].as_str().context("Task ID missing")?;
     #[cfg(test)]
     reconcile_probe::before_update();
@@ -2334,6 +2366,58 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    fn human_log_windows_preserve_both_explicit_streams_and_bound_the_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let task = super::super::tasks::execute_for_shell_owner(
+            "TaskCreate",
+            json!({"subject":"log windows","metadata":{"managed_shell":true}}),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        let id = task["id"].as_str().unwrap();
+        let logs = directory(root.path(), &session, &task).unwrap();
+        std::fs::create_dir_all(&logs).unwrap();
+        super::super::tasks::execute_for_shell_owner(
+            "TaskUpdate",
+            json!({"taskId": id, "status": "completed"}),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        for length in [113_618, 1024 * 1024 + 32] {
+            for stream in ["stdout", "stderr"] {
+                let mut bytes = format!("first-{stream}").into_bytes();
+                let end = format!("last-{stream}");
+                bytes.resize(length - end.len(), b'x');
+                bytes.extend(end.as_bytes());
+                std::fs::write(logs.join(format!("{stream}.log")), bytes).unwrap();
+            }
+            let explicit =
+                display_snapshot(root.path(), &session, id, LogWindow::Explicit).unwrap();
+            let preview = display_snapshot(root.path(), &session, id, LogWindow::Preview).unwrap();
+            for stream in ["stdout", "stderr"] {
+                let head = explicit[stream].as_str().unwrap();
+                let tail = preview[stream].as_str().unwrap();
+                assert_eq!(head.len(), length.min(1024 * 1024));
+                assert!(head.starts_with(&format!("first-{stream}")));
+                assert_eq!(
+                    head.ends_with(&format!("last-{stream}")),
+                    length <= 1024 * 1024
+                );
+                assert_eq!(tail.len(), 64 * 1024);
+                assert!(!tail.contains(&format!("first-{stream}")));
+                assert!(tail.ends_with(&format!("last-{stream}")));
+            }
+        }
+        let notices = collect_finished(root.path(), &session).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].id, id);
+        assert_eq!(notices[0].status, "completed");
+    }
+
     /// A managed PTY task whose owner is proven gone by a released lease, with
     /// the independent supervisor's verified owner-loss record in its own task
     /// directory. Both facts are local files, so the fixture is deterministic.
@@ -2393,6 +2477,14 @@ mod tests {
     #[test]
     fn a_verified_owner_loss_reconciles_once_and_reports_stable_facts() {
         let (root, session, id) = owner_loss_fixture(super::super::pty_owner::INTERACTION);
+        let stored = || super::super::tasks::read_for_session(&id, root.path(), &session).unwrap();
+        let before = stored();
+        assert_eq!(before["status"], "running");
+        for window in [LogWindow::Preview, LogWindow::Explicit] {
+            let human = display_snapshot(root.path(), &session, &id, window).unwrap();
+            assert_eq!(human["status"], "failed");
+            assert_eq!(stored(), before);
+        }
         let first = control(
             "TaskGet",
             &json!({"task_id":&id,"block":false}),
@@ -2404,6 +2496,7 @@ mod tests {
         assert_eq!(first["status"], "failed", "{first}");
         assert_eq!(first["owner_loss"]["owner_lost"], true, "{first}");
         assert_eq!(first["owner_loss"]["reason"], "owner_lost", "{first}");
+        assert!(stored()["finishedAt"].is_string());
         assert_eq!(first["owner_loss"]["success"], false, "{first}");
         assert_eq!(first["owner_loss"]["exit_code"], Value::Null, "{first}");
         assert_eq!(first["owner_loss"]["os_cleanup_complete"], true, "{first}");

@@ -537,6 +537,19 @@ fn terminal_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
+/// A task's last edit and its first completion serve different readers.
+fn stamp_update(task: &mut Value, was_terminal: bool) {
+    let now = json!(chrono::Utc::now().to_rfc3339());
+    if !was_terminal
+        && (task["metadata"]["managed_shell"] == true || task["metadata"]["monitor"] == true)
+        && task["status"].as_str().is_some_and(terminal_status)
+        && task["finishedAt"].is_null()
+    {
+        task["finishedAt"] = now.clone();
+    }
+    task["updatedAt"] = now;
+}
+
 /// Read one stored session task without dispatching background controls.
 /// Callers that own a managed shell use this to avoid re-entering `control`.
 pub(crate) fn read_for_session(id: &str, root: &Path, session: &str) -> Result<Value> {
@@ -651,7 +664,7 @@ pub(crate) fn update_if_unchanged(
     }
     current["status"] = json!(status);
     current["output"] = json!(output);
-    current["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+    stamp_update(&mut current, false);
     tx.execute(
         "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
         params![id, current.to_string()],
@@ -822,6 +835,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
         "TaskUpdate" => {
             let id = input["taskId"].as_str().context("taskId is required")?;
             let mut task = get(id)?;
+            let was_terminal = task["status"].as_str().is_some_and(terminal_status);
             // Replacing dependencies and appending or deleting are mutually
             // exclusive: combining them would make the result depend on the
             // order they happened to be applied in.
@@ -1059,7 +1073,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                         }
                     }
                 }
-                task["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+                stamp_update(&mut task, was_terminal);
                 tx.execute(
                     "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                     params![id, task.to_string()],

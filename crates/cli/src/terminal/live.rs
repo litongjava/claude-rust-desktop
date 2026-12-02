@@ -921,7 +921,7 @@ impl State {
 
     fn open_tasks(&mut self, actions: &async_mpsc::UnboundedSender<Action>) {
         self.task_panel = Some(tasks_panel::Panel::default());
-        self.request_tasks(tasks_panel::Request::List, actions);
+        self.request_tasks(tasks_panel::Request::View(tasks_panel::View::List), actions);
     }
 
     fn task_panel_key(
@@ -2360,11 +2360,20 @@ impl Frame {
         let choice_cursor = choice_rows
             .as_ref()
             .map(|(_, selected, column)| (*selected, *column));
+        let rows = (size.1 as usize).max(1);
+        let compact = super::scrollback::compact();
+        // The inline frame leaves a physical row for the terminal cursor.
+        // The alternate-screen history viewport owns the entire height.
+        let limit = if compact || self.history_view.active() {
+            rows
+        } else {
+            rows.saturating_sub(1).max(1)
+        };
         let menu_rows = if let Some(tasks) =
             state.task_panel.as_mut().filter(|_| choice_rows.is_none())
         {
             content.clear();
-            let (lines, cursor) = tasks.render(size.0.into(), size.1.into());
+            let (lines, cursor) = tasks.render(size.0.into(), limit);
             let from_end = lines.len() - cursor;
             let rows = lines
                 .iter()
@@ -2396,7 +2405,7 @@ impl Frame {
         self.input_box = panel_cursor.is_none();
         self.box_height = 2 + draft_height + footer_rows.len();
         self.composer_height = lines.len();
-        if super::scrollback::compact() && !self.history_view.active() {
+        if compact && !self.history_view.active() {
             self.refresh_history(state, width, size.1);
             self.history_view.show_compact((size.1 as usize).saturating_sub(lines.len()))?;
         }
@@ -2415,8 +2424,6 @@ impl Frame {
         let mut content_rows = content.len();
         content.extend(lines);
         let mut lines = content;
-        let rows = (size.1 as usize).max(1);
-        let limit = rows.saturating_sub(1).max(1);
         let mut input_row = lines.len().saturating_sub(panel_cursor.map_or(cursor_from_end, |(row, _)| row));
         if lines.len() > limit {
             let viewport = super::prompt_display::viewport(lines.len(), input_row, limit);
@@ -2955,7 +2962,7 @@ fn run(
                 .as_mut()
                 .and_then(tasks_panel::Panel::refresh_due)
             {
-                state.request_tasks(request, actions);
+                state.request_tasks(tasks_panel::Request::View(request), actions);
                 state.refreshing_tasks = true;
             }
         }
