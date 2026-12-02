@@ -149,6 +149,13 @@ fn resumed_notice(
 /// Save presentation metadata against the final message, so rewind and session
 /// switching cannot accidentally display a different turn's completion status.
 pub fn save_completion(session: &Session) -> Result<()> {
+    save_completion_with(&session.paths.data_dir, || session.selected_session())
+}
+
+pub(crate) fn save_completion_with(
+    root: &std::path::Path,
+    selected: impl FnOnce() -> Result<deepseek_code_core::db::session_store::SessionDb>,
+) -> Result<()> {
     let status = crate::terminal::TURN_COMPLETION
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -156,9 +163,9 @@ pub fn save_completion(session: &Session) -> Result<()> {
     let Some(status) = status else {
         return Ok(());
     };
-    let messages = session.selected_session()?.repository().messages()?;
+    let messages = selected()?.repository().messages()?;
     if let Some(message) = messages.last().filter(|m| m.role == "assistant") {
-        let directory = session.paths.data_dir.join("state/turn-completions");
+        let directory = root.join("state/turn-completions");
         std::fs::create_dir_all(&directory)?;
         let key = hex_message_id(&message.id);
         std::fs::write(directory.join(key), status)?;

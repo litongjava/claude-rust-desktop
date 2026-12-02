@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::future::Future;
 #[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::watch;
 
 /// The process-wide listener. Installed once, from inside the runtime.
@@ -69,6 +69,8 @@ pub(crate) async fn capture_turn_interrupt<F: Future>(turn: F) -> (F::Output, Op
         .await
 }
 
+type SignalObserver = dyn Fn(tokio::time::Instant, bool) + Send + Sync;
+
 /// Broadcast state shared by the signal listener and its waiters. Kept free of
 /// OS signals so the notification semantics can be tested on any platform.
 #[derive(Debug)]
@@ -81,6 +83,7 @@ struct SignalState {
     _receiver: watch::Receiver<u64>,
     /// SIGTERM, SIGHUP and terminal loss stop the process after turn cleanup.
     termination_started: OnceLock<tokio::time::Instant>,
+    observers: Mutex<Vec<Weak<SignalObserver>>>,
 }
 
 impl SignalState {
@@ -90,16 +93,26 @@ impl SignalState {
             sender,
             _receiver: receiver,
             termination_started: OnceLock::new(),
+            observers: Mutex::new(Vec::new()),
         }
     }
 
     /// Publishes one signal. `terminating` also remembers that the process
     /// should exit after cleanup, including when no waiter exists yet.
     fn notify(&self, terminating: bool) {
+        let mut observers = self.observers.lock().unwrap_or_else(|e| e.into_inner());
+        let now = tokio::time::Instant::now();
         if terminating {
-            self.termination_started
-                .get_or_init(tokio::time::Instant::now);
+            self.termination_started.get_or_init(|| now);
         }
+        observers.retain(|weak| {
+            if let Some(observer) = weak.upgrade() {
+                observer(now, terminating);
+                true
+            } else {
+                false
+            }
+        });
         self.sender
             .send_modify(|count| *count = count.wrapping_add(1));
     }
@@ -321,6 +334,22 @@ fn spawn_ctrl_c_listener(state: Arc<SignalState>) {
 /// stop startup if it fails.
 pub fn install() -> Result<(), &'static str> {
     try_listener().map(|_| ())
+}
+
+/// A scoped foreground observer latches the arrival time even during an output
+/// write. A later view inherits only process termination, never a prior Ctrl-C.
+pub(crate) fn observe_signals(
+    observer: impl Fn(tokio::time::Instant, bool) + Send + Sync + 'static,
+) -> anyhow::Result<impl Drop> {
+    let state = try_listener().map_err(anyhow::Error::msg)?;
+    let observer: Arc<SignalObserver> = Arc::new(observer);
+    let mut observers = state.observers.lock().unwrap_or_else(|e| e.into_inner());
+    observers.retain(|weak| weak.strong_count() != 0);
+    observers.push(Arc::downgrade(&observer));
+    if let Some(start) = state.termination_started.get() {
+        observer(*start, true);
+    }
+    Ok(observer)
 }
 
 /// Resolves on Ctrl-C, SIGTERM or SIGHUP.
@@ -641,6 +670,7 @@ mod tests {
             sender,
             _receiver: receiver,
             termination_started: OnceLock::new(),
+            observers: Mutex::new(Vec::new()),
         })
     }
 
