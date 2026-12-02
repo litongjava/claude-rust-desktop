@@ -546,6 +546,7 @@ async fn present(
     shutdown: &Shutdown,
 ) -> Result<()> {
     let job = &attachment.job;
+    let mut remote_interrupts = session.remote_interrupts();
     let mut proposal = proposal.map(std::sync::Arc::new);
     let normal = async {
         let result = observe(
@@ -567,6 +568,7 @@ async fn present(
     let result = tokio::select! {
         biased;
         _ = shutdown.requested() => Ok(()),
+        _ = remote_interrupts.next() => { shutdown.cancel("Remote Control"); Ok(()) }
         result = normal => result,
     };
     if shutdown.started() {
@@ -701,7 +703,6 @@ async fn observe(
     let mut proposal_reacquired = false;
     let relay = session.remote_relay();
     let mut remote_request: Option<deepseek_code_core::services::remote_control::PermissionRequest> = None;
-    let mut remote_interrupts = session.remote_interrupts();
     let mut local_hooks = deepseek_code_core::services::hook_progress::subscribe(&session.id);
     let mut local_hook_ids = Vec::new();
     for (id, message) in local_hooks.snapshot() {
@@ -940,10 +941,6 @@ async fn observe(
                 display.notice(if allowed { "Remote Control allowed the tool request." } else { "Remote Control denied the tool request." });
                 display.update(|view| view.set_activity("Working"));
             },
-            _ = remote_interrupts.next() => {
-                shutdown.cancel("Remote Control");
-                return Ok(false);
-            },
             answer = async { match agent_pending.as_mut() { Some((_, _, answer)) => answer.await, None => std::future::pending().await } } => {
                 let (job, request, _) = agent_pending.take().unwrap();
                 if let Ok(answer) = answer {
@@ -978,7 +975,8 @@ async fn observe(
             },
             answer = async {
                 if let (Some((_, question)), Some(reader)) = (plain_pending.as_ref(), input.as_mut()) {
-                    reader.read_answer(question).await
+                    let stop = shutdown.clone();
+                    reader.read_answer_with_interrupt(question, Some(Box::new(move || stop.cancel("Ctrl+C")))).await
                 } else { std::future::pending().await }
             } => {
                 let (request, _) = plain_pending.take().unwrap();

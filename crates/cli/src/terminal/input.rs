@@ -161,6 +161,7 @@ enum Message {
 
 struct Request {
     cancelled: Arc<AtomicBool>,
+    on_interrupt: Option<Box<dyn FnOnce() + Send>>,
     prompt: String,
     repl: bool,
     /// Echo typed text as dots (API keys).
@@ -318,6 +319,11 @@ impl TerminalInput {
                     read_plain(&mut plain, &request.prompt)
                         .map(|value| value.map(PromptEvent::Line))
                 };
+                if result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+                    && !request.cancelled.load(Ordering::Acquire)
+                {
+                    if let Some(publish) = request.on_interrupt { publish(); }
+                }
                 let _ = request.response.send(result);
             }
         });
@@ -610,7 +616,7 @@ impl TerminalInput {
 
     /// Like `read_answer`, but typed text is shown as dots.
     pub async fn read_secret(&mut self, prompt: &str) -> io::Result<Option<String>> {
-        match self.read_with(prompt, false, true).await? {
+        match self.read_with(prompt, false, true, None).await? {
             Some(PromptEvent::Line(line)) => Ok(Some(line)),
             None => Ok(None),
             Some(
@@ -622,7 +628,15 @@ impl TerminalInput {
     }
 
     pub async fn read_answer(&mut self, prompt: &str) -> io::Result<Option<String>> {
-        match self.read(prompt, false).await? {
+        self.read_answer_with_interrupt(prompt, None).await
+    }
+
+    pub(crate) async fn read_answer_with_interrupt(
+        &mut self,
+        prompt: &str,
+        on_interrupt: Option<Box<dyn FnOnce() + Send>>,
+    ) -> io::Result<Option<String>> {
+        match self.read_with(prompt, false, false, on_interrupt).await? {
             Some(PromptEvent::Line(line)) => Ok(Some(line)),
             None => Ok(None),
             Some(
@@ -641,7 +655,7 @@ impl TerminalInput {
     }
 
     async fn read(&mut self, prompt: &str, repl: bool) -> io::Result<Option<PromptEvent>> {
-        self.read_with(prompt, repl, false).await
+        self.read_with(prompt, repl, false, None).await
     }
 
     async fn read_with(
@@ -649,6 +663,7 @@ impl TerminalInput {
         prompt: &str,
         repl: bool,
         secret: bool,
+        on_interrupt: Option<Box<dyn FnOnce() + Send>>,
     ) -> io::Result<Option<PromptEvent>> {
         if let Some(fixture) = self.fixture.as_mut() {
             return Ok(fixture.recv().await.map(PromptEvent::Line));
@@ -658,6 +673,7 @@ impl TerminalInput {
             let cancelled = Arc::new(AtomicBool::new(false));
             self.requests
                 .send(Message::Read(Request {
+                    on_interrupt,
                     cancelled: cancelled.clone(),
                     prompt: prompt.into(),
                     repl,
