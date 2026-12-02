@@ -612,23 +612,26 @@ async fn lifecycle_model(
             "tool_calls",
         );
     }
-    let reply = if main && last_user.contains("<task-notification>") {
-        // Record only newly delivered user messages, excluding earlier history.
-        let mut delivered = notices.lock().unwrap();
-        for msg in messages
-            .iter()
-            .rev()
-            .take_while(|msg| msg["role"] == "user")
-        {
-            delivered.push(msg["content"].to_string());
-        }
-        if last_user.contains("<status>exited</status>") {
+    // A resource warning can arrive after a shell or monitor in the same turn.
+    // Inspect the whole new batch, without counting notices from earlier turns.
+    let delivered: Vec<_> = messages
+        .iter()
+        .rev()
+        .take_while(|msg| msg["role"] == "user")
+        .map(|msg| msg["content"].to_string())
+        .filter(|content| content.contains("<task-notification>"))
+        .collect();
+    let reply = if main && !delivered.is_empty() {
+        let has_status = |status: &str| delivered.iter().any(|notice| notice.contains(status));
+        let reply = if has_status("<status>exited</status>") {
             "MONITOR_NOTICE_RECEIVED"
-        } else if last_user.contains("<status>completed</status>") {
+        } else if has_status("<status>completed</status>") {
             "SHELL_NOTICE_RECEIVED"
         } else {
             "OTHER_NOTICE_RECEIVED"
-        }
+        };
+        notices.lock().unwrap().extend(delivered);
+        reply
     } else {
         "LIFECYCLE_READY"
     };

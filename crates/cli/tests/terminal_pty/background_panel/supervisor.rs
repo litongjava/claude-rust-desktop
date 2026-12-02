@@ -48,6 +48,10 @@ fn seed_pty(data: &Path, session: &str, status: &str, verified_loss: bool) -> (S
     let tx = db.transaction().unwrap();
     if status == "completed" {
         record["finishedAt"] = json!(start.to_rfc3339());
+        tx.execute_batch(
+            deepseek_code_core::db::peripheral_schemas::SHELL_NOTIFICATION_CLAIMS_SCHEMA_SQL,
+        )
+        .unwrap();
         tx.execute(
             "INSERT INTO deepseek_code_shell_notification_claims(task_id) VALUES(?1)",
             [&id],
