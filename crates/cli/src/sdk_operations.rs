@@ -92,7 +92,7 @@ async fn stop_task(session: &Session, request: &Value) -> Result<Value> {
     let job = deepseek_code_core::services::background_sessions::get(&paths.data_dir, id)
         .with_context(|| format!("Task not found: {id}"))?;
     ensure!(job.parent_session_id == session.id, "Task belongs to another session");
-    crate::worker_frontend::cancel_job(session, id).await?;
+    crate::worker_frontend::cancel_job(session, id)?;
     Ok(json!({}))
 }
 

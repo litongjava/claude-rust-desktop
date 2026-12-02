@@ -161,7 +161,6 @@ enum Message {
 
 struct Request {
     cancelled: Arc<AtomicBool>,
-    on_interrupt: Option<Box<dyn FnOnce() + Send>>,
     prompt: String,
     repl: bool,
     /// Echo typed text as dots (API keys).
@@ -319,15 +318,6 @@ impl TerminalInput {
                     read_plain(&mut plain, &request.prompt)
                         .map(|value| value.map(PromptEvent::Line))
                 };
-                if result
-                    .as_ref()
-                    .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
-                    && !request.cancelled.load(Ordering::Acquire)
-                {
-                    if let Some(publish) = request.on_interrupt {
-                        publish();
-                    }
-                }
                 let _ = request.response.send(result);
             }
         });
@@ -603,18 +593,6 @@ impl TerminalInput {
         self.read(prompt, true).await
     }
 
-    fn take_cancelled_answer(&mut self) -> Option<PendingRead> {
-        let pending = self.pending.take_if(|pending| !pending.repl)?;
-        pending.cancelled.store(true, Ordering::Release);
-        Some(pending)
-    }
-
-    /// A stopped turn no longer owns an answer. The sole input thread finishes
-    /// this read before servicing the next prompt, even without waiting for it.
-    pub(crate) fn abandon_answer(&mut self) {
-        drop(self.take_cancelled_answer());
-    }
-
     /// Dismiss only the outstanding answer generation and wait until the sole OS
     /// reader acknowledges it. A new prompt can never inherit its response.
     pub async fn dismiss_answer(&mut self) -> io::Result<()> {
@@ -623,15 +601,16 @@ impl TerminalInput {
                 "Cannot dismiss an ordinary prompt as an approval",
             ));
         }
-        if let Some(pending) = self.take_cancelled_answer() {
-            let _ = pending.receive.await;
+        if let Some(mut pending) = self.pending.take() {
+            pending.cancelled.store(true, Ordering::Release);
+            let _ = (&mut pending.receive).await;
         }
         Ok(())
     }
 
     /// Like `read_answer`, but typed text is shown as dots.
     pub async fn read_secret(&mut self, prompt: &str) -> io::Result<Option<String>> {
-        match self.read_with(prompt, false, true, None).await? {
+        match self.read_with(prompt, false, true).await? {
             Some(PromptEvent::Line(line)) => Ok(Some(line)),
             None => Ok(None),
             Some(
@@ -643,15 +622,7 @@ impl TerminalInput {
     }
 
     pub async fn read_answer(&mut self, prompt: &str) -> io::Result<Option<String>> {
-        self.read_answer_with_interrupt(prompt, None).await
-    }
-
-    pub(crate) async fn read_answer_with_interrupt(
-        &mut self,
-        prompt: &str,
-        on_interrupt: Option<Box<dyn FnOnce() + Send>>,
-    ) -> io::Result<Option<String>> {
-        match self.read_with(prompt, false, false, on_interrupt).await? {
+        match self.read(prompt, false).await? {
             Some(PromptEvent::Line(line)) => Ok(Some(line)),
             None => Ok(None),
             Some(
@@ -670,7 +641,7 @@ impl TerminalInput {
     }
 
     async fn read(&mut self, prompt: &str, repl: bool) -> io::Result<Option<PromptEvent>> {
-        self.read_with(prompt, repl, false, None).await
+        self.read_with(prompt, repl, false).await
     }
 
     async fn read_with(
@@ -678,7 +649,6 @@ impl TerminalInput {
         prompt: &str,
         repl: bool,
         secret: bool,
-        on_interrupt: Option<Box<dyn FnOnce() + Send>>,
     ) -> io::Result<Option<PromptEvent>> {
         if let Some(fixture) = self.fixture.as_mut() {
             return Ok(fixture.recv().await.map(PromptEvent::Line));
@@ -688,7 +658,6 @@ impl TerminalInput {
             let cancelled = Arc::new(AtomicBool::new(false));
             self.requests
                 .send(Message::Read(Request {
-                    on_interrupt,
                     cancelled: cancelled.clone(),
                     prompt: prompt.into(),
                     repl,
@@ -799,26 +768,6 @@ mod tests {
         let (_, fixture) = mpsc::unbounded_channel();
         assert!(TerminalInput::from(fixture).is_fixture());
         assert!(!TerminalInput::new().is_fixture());
-    }
-
-    #[test]
-    fn a_stopped_turn_releases_only_its_answer_before_the_reader_replies() {
-        for repl in [false, true] {
-            let mut input = TerminalInput::from(mpsc::unbounded_channel().1);
-            let (reply, receive) = oneshot::channel();
-            let cancelled = Arc::new(AtomicBool::new(false));
-            input.pending = Some(PendingRead {
-                receive,
-                cancelled: cancelled.clone(),
-                repl,
-            });
-
-            input.abandon_answer();
-
-            assert_eq!(input.pending.is_some(), repl);
-            assert_eq!(cancelled.load(Ordering::Acquire), !repl);
-            assert_eq!(reply.send(Ok(None)).is_ok(), repl);
-        }
     }
 
     #[tokio::test]

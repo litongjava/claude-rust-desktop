@@ -20,7 +20,8 @@ use std::{
     process::ExitCode,
 };
 
-use crate::linux_terminal;
+#[path = "../../tests/support/linux_terminal.rs"]
+mod linux_terminal;
 use linux_terminal::{Terminal, Trigger, PROMPT};
 
 const VISIBLE: &str = "visible-assistant-token";

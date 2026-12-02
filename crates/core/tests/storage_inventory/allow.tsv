@@ -5,7 +5,6 @@ crates/cli/src/session_origin_tests.rs	peripheral_settings	1	52fab50d09af17108b5
 crates/cli/src/startup_contention_tests.rs	Connection::open	1	556ec7ec48a423d89404683a7813e63e3d33aa93bfbaf326bd5e396c47294afa	Colocated test setup or SQL fault injection for startup_contention_tests
 crates/cli/src/terminal/scrollback.rs	with_conn	1	abccba0e9d55777ced6c325a470957c4ed21d4e4b3fc3ff5ea5d99c7a7fb38bc	Standalone task database fixture
 crates/cli/src/worker_frontend.rs	peripheral_settings	4	a4911b8542b2abcf7b4fa0c50a632ff2f778ef498b6115612472522facf7bac8	Colocated test setup or SQL fault injection for worker_frontend
-crates/cli/src/worker_frontend/failure_tests/termination_matrix/phase_tests.rs	Connection::open	1	1795a1b306893272bb52ae6d84133df80bdeb0a0bc619623055841dd5df88701	Seed a monitor event in the disposable task database and verify its durable claim before blocking stderr.
 crates/cli/tests/diagnostics/usage_accounting.rs	Connection::open	2	1e04f6f0c201af9bfdbaf6bb08914a8f0c7e5134cf40a8d2d4a413cb71df8548	Integration test reads stored usage rows
 crates/cli/tests/sessions_misc/sdk/apply_patch_permissions.rs	peripheral_settings	2	c8292c0f977fe1ffa4a06796850fd3f8d9a43399c2bd65e44fe240ee3316eee2	apply_patch_permissions integration or repository fixture
 crates/cli/tests/sessions_misc/session_export.rs	Connection::open	4	720e9f74cf04be76f828863a6631e6d49f2a089ac458f352b7624e7b0606b20f	Request body corruption and lifecycle state in disposable export fixtures

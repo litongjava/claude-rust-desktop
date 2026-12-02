@@ -57,7 +57,7 @@ fn mock_turn(count: usize, height: u16) {
     let (updates, receive) = mpsc::channel();
     let (_, actions) = async_mpsc::unbounded_channel();
     display.live = Some(LiveTurn {
-        controls: LiveControls { updates },
+        updates,
         actions,
         worker: None,
     });
@@ -193,7 +193,7 @@ impl CompactTurn {
         let (updates, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            controls: LiveControls { updates },
+            updates,
             actions,
             worker: None,
         });

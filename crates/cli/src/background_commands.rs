@@ -316,7 +316,7 @@ pub async fn handle(
                             == session.id,
                         "Task belongs to another session"
                     );
-                    crate::worker_frontend::cancel_job(session, id).await?;
+                    crate::worker_frontend::cancel_job(session, id)?;
                     command_eprintln!("Cancellation requested for {id}; /tasks shows the confirmed terminal state.");
                 }
                 _ => anyhow::bail!(
@@ -559,7 +559,7 @@ async fn stop_task(paths: &RuntimePaths, session: &Session, task: &Task) -> Resu
             id
         }
         Task::Job(job) => {
-            crate::worker_frontend::cancel_job(session, &job.id).await?;
+            crate::worker_frontend::cancel_job(session, &job.id)?;
             job.id.clone()
         }
     };
@@ -1286,14 +1286,13 @@ pub(crate) fn notification_text(text: &str) -> Option<String> {
 
 /// Finished background shells: each is queued for the model as a task
 /// notification, as in the reference CLI, and announced once.
-fn shell_notifications(
-    root: &std::path::Path,
-    id: &str,
-    binding: &deepseek_code_core::native_engine::session_binding::ActiveBinding,
-) -> Result<Vec<String>> {
+fn shell_notifications(session: &Session) -> Result<Vec<String>> {
     let mut notices = Vec::new();
-    for task in deepseek_code_core::tools::background_shell::collect_finished(root, id)? {
-        binding.selected_session(id)?.enqueue_cli_input(
+    for task in deepseek_code_core::tools::background_shell::collect_finished(
+        &session.paths.data_dir,
+        &session.id,
+    )? {
+        session.selected_session()?.enqueue_cli_input(
             deepseek_code_core::services::input_queue::QueueOrigin::TaskNotification,
             &task.notification(),
         )?;
@@ -1304,14 +1303,12 @@ fn shell_notifications(
 
 /// Monitor events: each is queued for the model as a task notification and
 /// announced once.
-fn monitor_notifications(
-    root: &std::path::Path,
-    id: &str,
-    binding: &deepseek_code_core::native_engine::session_binding::ActiveBinding,
-) -> Result<Vec<String>> {
+fn monitor_notifications(session: &Session) -> Result<Vec<String>> {
     let mut notices = Vec::new();
-    for event in deepseek_code_core::tools::monitor::collect_events(root, id)? {
-        binding.selected_session(id)?.enqueue_cli_input(
+    for event in
+        deepseek_code_core::tools::monitor::collect_events(&session.paths.data_dir, &session.id)?
+    {
+        session.selected_session()?.enqueue_cli_input(
             deepseek_code_core::services::input_queue::QueueOrigin::TaskNotification,
             &event.notification(),
         )?;
@@ -1347,20 +1344,6 @@ pub(crate) async fn wake_for_notifications(cli: &crate::args::Cli, session: &mut
 }
 
 pub fn collect_completed(session: &Session) -> Result<Vec<String>> {
-    collect_completed_for(
-        &session.paths,
-        &session.store,
-        &session.id,
-        &session.binding,
-    )
-}
-
-pub(crate) fn collect_completed_for(
-    paths: &RuntimePaths,
-    store: &deepseek_code_core::runtime::SessionStore,
-    id: &str,
-    binding: &deepseek_code_core::native_engine::session_binding::ActiveBinding,
-) -> Result<Vec<String>> {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WORKER_WARNING: AtomicBool = AtomicBool::new(false);
     static SHELL_WARNING: AtomicBool = AtomicBool::new(false);
@@ -1368,36 +1351,10 @@ pub(crate) fn collect_completed_for(
     static MONITOR_WARNING: AtomicBool = AtomicBool::new(false);
     let mut notices = Vec::new();
     for (source, warning, result) in [
-        (
-            "messages",
-            &MESSAGE_WARNING,
-            deepseek_code_core::services::session_messages::notices(
-                &deepseek_code_core::services::ServiceContext {
-                    paths: paths.clone(),
-                    db: store.db.clone(),
-                    credentials: std::sync::Arc::new(
-                        deepseek_code_core::services::EnvironmentCredentials,
-                    ),
-                },
-                id,
-            ),
-        ),
-        (
-            "workers",
-            &WORKER_WARNING,
-            background_sessions::collect_completed(store, &paths.data_dir, id)
-                .map(|notices| notices.into_iter().map(|text| safe_output(&text)).collect()),
-        ),
-        (
-            "shells",
-            &SHELL_WARNING,
-            shell_notifications(&paths.data_dir, id, binding),
-        ),
-        (
-            "monitors",
-            &MONITOR_WARNING,
-            monitor_notifications(&paths.data_dir, id, binding),
-        ),
+        ("messages", &MESSAGE_WARNING, deepseek_code_core::services::session_messages::notices(&deepseek_code_core::services::ServiceContext { paths: session.paths.clone(), db: session.store.db.clone(), credentials: std::sync::Arc::new(deepseek_code_core::services::EnvironmentCredentials) },&session.id)),
+        ("workers", &WORKER_WARNING, background_sessions::collect_completed(&session.store, &session.paths.data_dir, &session.id).map(|notices| notices.into_iter().map(|text| safe_output(&text)).collect())),
+        ("shells", &SHELL_WARNING, shell_notifications(session)),
+        ("monitors", &MONITOR_WARNING, monitor_notifications(session)),
     ] {
         match result {
             Ok(mut messages) => notices.append(&mut messages),

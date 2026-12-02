@@ -1,9 +1,6 @@
 #[cfg(test)]
 #[path = "../../core/tests/support/session_sql.rs"]
 mod fixture_sql;
-#[cfg(all(test, target_os = "linux"))]
-#[path = "../tests/support/linux_terminal.rs"]
-mod linux_terminal;
 #[macro_use]
 mod terminal_output;
 mod request_attempts;
@@ -168,34 +165,6 @@ fn report_error(error: anyhow::Error) -> Result<()> {
 /// the turn can report anything. Run the runtime on a thread with room.
 const MAIN_STACK_SIZE: usize = 16 * 1024 * 1024;
 
-enum MainEvent {
-    ExitBy(std::time::Instant),
-    Finished(std::process::ExitCode),
-}
-
-tokio::task_local! {
-    static MAIN_EVENTS: std::sync::mpsc::Sender<MainEvent>;
-}
-
-fn wait_for_main(events: std::sync::mpsc::Receiver<MainEvent>) -> std::process::ExitCode {
-    let mut deadline: Option<std::time::Instant> = None;
-    loop {
-        let event = match deadline {
-            Some(end) => events
-                .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
-                .ok(),
-            None => events.recv().ok(),
-        };
-        match event {
-            Some(MainEvent::Finished(status)) => return status,
-            Some(MainEvent::ExitBy(end)) => {
-                deadline.get_or_insert(end);
-            }
-            None => return std::process::ExitCode::FAILURE,
-        }
-    }
-}
-
 fn main() -> std::process::ExitCode {
     cli_main(Cli::parse_with_mode_source)
 }
@@ -245,26 +214,17 @@ fn cli_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
             .enable_all()
             .build()
     };
-    let (events, receive) = std::sync::mpsc::channel();
     match std::thread::Builder::new()
         .name("dcl-main".into())
         .stack_size(MAIN_STACK_SIZE)
-        .spawn(move || {
-            let status = std::panic::catch_unwind(|| match build() {
-                Ok(runtime) => {
-                    runtime.block_on(MAIN_EVENTS.scope(events.clone(), async_main(parse_cli)))
-                }
-                Err(error) => {
-                    eprintln!("Starting the runtime: {error}");
-                    std::process::ExitCode::FAILURE
-                }
-            })
-            .unwrap_or(std::process::ExitCode::FAILURE);
-            let _ = events.send(MainEvent::Finished(status));
+        .spawn(move || match build() {
+            Ok(runtime) => runtime.block_on(async_main(parse_cli)),
+            Err(error) => {
+                eprintln!("Starting the runtime: {error}");
+                std::process::ExitCode::FAILURE
+            }
         }) {
-        // Runtime teardown and final terminal writes take place on dcl-main.
-        // A foreground stop can bound them even if that thread cannot wake.
-        Ok(_thread) => wait_for_main(receive),
+        Ok(handle) => handle.join().unwrap_or(std::process::ExitCode::FAILURE),
         Err(error) => {
             eprintln!("Starting the main thread: {error}");
             std::process::ExitCode::FAILURE
@@ -427,18 +387,7 @@ fn leaving_observing_session(
     announced: bool,
     state: observe::State,
 ) -> bool {
-    !matches!(exit_occupancy(session, announced, state), Ok(false))
-}
-
-/// Exit only decides who owns cleanup. Recovery can retire a supervisor
-/// between spawn and its lifetime lock, so it belongs to admission alone.
-fn exit_occupancy(session: &session::Session, announced: bool, state: observe::State) -> Result<bool> {
-    use deepseek_code_core::services::{background_sessions, session_worker};
-    let root = &session.paths.data_dir;
-    Ok((announced && state == observe::State::Running)
-        || session_worker::current(root, &session.id)?.is_some_and(|worker| worker.status == "starting")
-        || background_sessions::active_session_ids(root)?.contains(&session.id)
-        || observe::execution_lease_active(session)?)
+    !matches!(observing_session(session, announced, state), Ok(false))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2338,7 +2287,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 "" => continue,
                 "/exit" | "/quit" | "exit" | "quit" | ".exit" | ":q" => {
                     if !session.is_missing_workspace() {
-                        match exit_action(exit_occupancy(&session, observe_announced, observe_state)) {
+                        match exit_action(observing_session(&session, observe_announced, observe_state)) {
                             ExitAction::LeaveObserver => {
                                 command_eprintln!("Leaving read-only view; the session continues running in another worker.");
                                 observing_exit = true;
