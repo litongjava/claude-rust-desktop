@@ -224,12 +224,17 @@ impl LiveTurn {
             };
             // Publish terminal loss before dropping the action and answer senders.
             let result = run(&mut state, &mut screen, &receiver, &actions, on_cancel.as_deref());
-            #[cfg(unix)]
             if result.is_err() {
-                crate::signals::check_terminal_hangup();
+                #[cfg(unix)]
+                let lost = crate::signals::check_terminal_hangup();
+                #[cfg(not(unix))]
+                let lost = false;
+                if !lost {
+                    if let Some(publish) = &on_cancel {
+                        publish("terminal input");
+                    }
+                }
             }
-            #[cfg(not(unix))]
-            let _ = result;
             let _ = screen.clear();
             // The prompt that follows starts right below these lines.
             std::mem::take(&mut screen.scrollback).save();
@@ -3144,7 +3149,7 @@ fn run(
                         && key.modifiers.contains(KeyModifiers::CONTROL))
                         || key.code == KeyCode::Esc
                     {
-                        cancel(if control { "Ctrl+C" } else { "terminal input" });
+                        cancel(if key.code == KeyCode::Char('c') { "Ctrl+C" } else { "terminal input" });
                         state.activity = "Cancelling".into();
                     } else if state.answer.is_none() && edit_draft(state, screen, key)? {
                         // The prompt's editing shortcuts, during the turn too.

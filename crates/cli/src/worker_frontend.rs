@@ -464,11 +464,11 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
             match acquire_proposal_frontend(session).await {
                 Ok(frontend) => Some(frontend),
                 Err(error) => {
-                log_job_observation(
-                    &session.paths.data_dir,
-                    id,
-                    &format!("Goal proposal frontend unavailable: {error:#}"),
-                );
+                    log_job_observation(
+                        &session.paths.data_dir,
+                        id,
+                        &format!("Goal proposal frontend unavailable: {error:#}"),
+                    );
                     view.notice("Goal proposal controls are unavailable; task output continues.");
                     None
                 }
@@ -617,7 +617,7 @@ async fn finish_observation(
             eprintln!("Could not save turn completion status: {error}");
         }
         (actions, error_text.map(PresentedFailure))
-    }).await.context("Worker output stopped")?.context("Worker view already finished")?;
+    })?.await.context("Worker output stopped")?.context("Worker view already finished")?;
     for action in actions.into_iter().chain(display.pending_actions()) {
         restore(input, action);
     }
@@ -721,7 +721,7 @@ async fn observe(
             _ = tick.tick() => {
                 if proposal_retry.due(std::time::Instant::now()) {
                   let polled = match proposal_frontend.clone() {
-                    Some(frontend) => Some(display.dispatch(move || frontend.poll()).await.context("Worker view stopped")?),
+                    Some(frontend) => Some(display.dispatch(move || frontend.poll())?.await.context("Worker view stopped")?),
                     None => None,
                   };
                   match polled {
@@ -752,7 +752,7 @@ async fn observe(
                             use deepseek_code_core::services::goal_proposals::Frontend;
                             let db = session.store.db.clone();
                             let owner = session.id.clone();
-                            match display.dispatch(move || Frontend::try_acquire(db, &owner)).await.context("Worker view stopped")? {
+                            match display.dispatch(move || Frontend::try_acquire(db, &owner))?.await.context("Worker view stopped")? {
                                 Ok(frontend) => {
                                     log_job_observation(root, id, "Goal proposal frontend reacquired");
                                     Some(std::sync::Arc::new(frontend))
@@ -780,7 +780,7 @@ async fn observe(
                 let observation = {
                     let root = root.clone();
                     let (id, owner) = (id.to_owned(), owner.to_owned());
-                    display.dispatch(move || jobs::events_since(&root, &id, &owner, cursor)).await.context("Worker view stopped")?
+                    display.dispatch(move || jobs::events_since(&root, &id, &owner, cursor))?.await.context("Worker view stopped")?
                 };
                 let (job, next, events) = match observation {
                     Ok(observed) => {
@@ -911,7 +911,7 @@ async fn observe(
                     let store = deepseek_code_core::runtime::SessionStore::new(session.store.db.clone());
                     let owner = session.id.clone();
                     let binding = session.binding.clone();
-                    match display.dispatch(move || crate::background_commands::collect_completed_for(&paths, &store, &owner, &binding)).await.context("Worker view stopped")? {
+                    match display.dispatch(move || crate::background_commands::collect_completed_for(&paths, &store, &owner, &binding))?.await.context("Worker view stopped")? {
                         Ok(notices) => {
                             notification_error = None;
                             for notice in notices { display.notice(&notice); }
@@ -1000,7 +1000,7 @@ async fn observe(
                             let root = root.clone();
                             let workspace = session.workspace.clone();
                             let permissions = session.permissions.clone();
-                            match display.dispatch(move || frontend.decide(&id, approved, &root, &workspace, &permissions)).await.context("Worker view stopped")? {
+                            match display.dispatch(move || frontend.decide(&id, approved, &root, &workspace, &permissions))?.await.context("Worker view stopped")? {
                                 Ok(true) => display.notice(if approved { "Goal approved. It will start after the current turn finishes." } else { "Goal proposal declined. Current work continues." }),
                                 Ok(false) => display.notice("That goal proposal is no longer current."),
                                 Err(error) => display.notice(&format!("Goal proposal not approved: {error:#}")),

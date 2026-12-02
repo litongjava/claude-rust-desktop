@@ -73,8 +73,10 @@ impl WorkerDisplay {
     pub(super) fn dispatch<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
-    ) -> oneshot::Receiver<T> {
-        self.run(move |_| work())
+    ) -> Result<oneshot::Receiver<T>> {
+        self.shutdown
+            .enqueue(|| self.run(move |_| work()))
+            .context("Worker observation stopped")
     }
 
     pub(super) fn update(&self, work: impl FnOnce(&mut TurnDisplay) + Send + 'static) {
@@ -126,29 +128,32 @@ impl WorkerDisplay {
             return Ok(());
         }
         let mut streaming = *streamed;
-        *streamed = self
-            .run(move |view| {
-                let view = view.as_mut().context("Worker view already finished")?;
-                for event in &events {
-                    if event["type"] == "text" {
-                        streaming = true;
-                    } else if event["type"] == "result" {
-                        if let Some(text) = result_text(event, streaming) {
-                            render_text(view, text)?;
-                        }
-                        streaming = false;
+        let render_batch = move |view: &mut Option<TurnDisplay>| {
+            let view = view.as_mut().context("Worker view already finished")?;
+            for event in &events {
+                if event["type"] == "text" {
+                    streaming = true;
+                } else if event["type"] == "result" {
+                    if let Some(text) = result_text(event, streaming) {
+                        render_text(view, text)?;
                     }
-                    render(view, event)?;
+                    streaming = false;
                 }
-                Ok::<_, anyhow::Error>(streaming)
-            })
+                render(view, event)?;
+            }
+            Ok::<_, anyhow::Error>(streaming)
+        };
+        *streamed = self
+            .shutdown
+            .enqueue(|| self.run(render_batch))
+            .context("Worker observation stopped")?
             .await
             .context("Worker output stopped")??;
         Ok(())
     }
 
     pub(super) fn drain(&self, reason: String) -> oneshot::Receiver<Option<Vec<Action>>> {
-        self.finish_with(move |view| {
+        self.finalize(move |view| {
             if !view.is_live() {
                 view.notice(&reason);
             }
@@ -157,6 +162,15 @@ impl WorkerDisplay {
     }
 
     pub(super) fn finish_with<T: Send + 'static>(
+        &self,
+        finish: impl FnOnce(&mut TurnDisplay) -> T + Send + 'static,
+    ) -> Result<oneshot::Receiver<Option<T>>> {
+        self.shutdown
+            .enqueue(|| self.finalize(finish))
+            .context("Worker observation stopped")
+    }
+
+    fn finalize<T: Send + 'static>(
         &self,
         finish: impl FnOnce(&mut TurnDisplay) -> T + Send + 'static,
     ) -> oneshot::Receiver<Option<T>> {

@@ -144,11 +144,9 @@ impl Shutdown {
     }
 
     /// Called only for nonblocking queue sends under the latch's read lock.
-    pub(super) fn enqueue(&self, send: impl FnOnce()) {
+    pub(super) fn enqueue<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
         let request = self.0.borrow();
-        if request.deadline.is_none() {
-            send();
-        }
+        request.deadline.is_none().then(send)
     }
 
     /// Both entry and wakeup are stop-biased, including a stop already latched
@@ -312,7 +310,14 @@ impl Shutdown {
                 continue;
             }
             if let Some(error) = state.stdout {
-                return Err(error.into());
+                let error = anyhow::Error::new(error);
+                return Err(
+                    if settled.is_some() || state.terminate || !state.cancel.is_empty() {
+                        error.context(diagnostic)
+                    } else {
+                        error
+                    },
+                );
             }
             if completed && !state.terminate {
                 return Ok(());
