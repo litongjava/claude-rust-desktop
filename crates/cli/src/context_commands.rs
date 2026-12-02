@@ -128,7 +128,14 @@ fn estimate(session: &Session, window: Option<u64>) -> Result<deepseek_code_core
     let memory = crate::services::context(&session.paths)
         .and_then(|context| deepseek_code_core::services::memory_files::config(&context))
         .unwrap_or_default();
-    let system = deepseek_code_core::prompt::compose_system_prompt_with_memory(None, deepseek_code_core::prompt::PromptProfile::Code, &memory);
+    let customization = deepseek_code_core::services::customization::load(&session.paths.data_dir)?;
+    let system = deepseek_code_core::prompt::compose_customized(
+        None,
+        deepseek_code_core::prompt::PromptProfile::Code,
+        &customization.system_prompt,
+        &memory,
+        &deepseek_code_core::prompt::runtime_assistant_name(&session.paths.data_dir),
+    );
     let mut history = session.store.model_history(&session.id, &deepseek_code_core::native_engine::provider_manager::ApiFormat::Anthropic)?;
     // The engine puts instructions at the start of the first user message.
     let reminders = deepseek_code_core::project_instructions::load_all(

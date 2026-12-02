@@ -146,6 +146,10 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 ## 场景
 
+### `/config` 助手名称与实际系统提示词
+
+在独立数据目录启动 CLI，使用本地模拟提供商检查请求，而不是根据模型回答的名字判断。首次请求的内置提示词以 `You are deepseek code,` 开头；打开 `/config`，输入完整键 `assistant_name`，应只剩 **Assistant name**。选中后输入 `星河 助手`，下一轮应以 `You are 星河 助手,` 开头。追加提示词时保留该名称和追加文本；完整替换时只使用用户提供的提示词，不额外添加身份段。用 `/config assistant_name` 查看，`/config assistant_name clear` 清除，再打开面板应显示默认名；其他设置保留。
+
 ### I50：父轮次转入后台后的子代理树
 
 - `cargo test --locked -p deepseek-code-cli --bin dcl -- idle_panel_`：同一父会话下的前台、后台子代理各占一行；没有独立后台任务的前台子代理也按子会话身份区分，重复的启动事件不增加行，失去执行租约后移除对应行。

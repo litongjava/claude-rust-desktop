@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use deepseek_code_core::{
-    config::{ConfigManager, ModelConfig, ProviderConfig},
+    config::{assistant_name, ConfigManager, ModelConfig, ProviderConfig},
     native_engine::provider_manager::{ApiFormat, Provider},
     runtime::{provider_from_config, RuntimePaths},
 };
@@ -496,10 +496,16 @@ pub fn run(paths: &RuntimePaths, action: &ConfigCommands) -> Result<()> {
                     Some(&paths.data_dir),
                     &std::env::current_dir()?,
                 ));
+            value[assistant_name::KEY] = json!(assistant_name::load(&paths.data_dir)?);
             redact(&mut value);
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
         ConfigCommands::Set { key, value } => {
+            if key == assistant_name::KEY {
+                assistant_name::set(&paths.data_dir, value)?;
+                eprintln!("Updated {key}");
+                return Ok(());
+            }
             if let Some(field) = key.strip_prefix("shell.") {
                 deepseek_code_core::services::shell_settings::set(&paths.data_dir, field, value)?;
                 eprintln!("Updated {key}; applies to the next command or new terminal");

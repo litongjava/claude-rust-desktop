@@ -1281,6 +1281,7 @@ impl QueryEngine {
             prompt_profile,
             &customization.system_prompt,
             &memory,
+            &crate::prompt::runtime_assistant_name(&plugin_context.paths.data_dir),
         ));
         let snapshot_root = plugin_context.paths.data_dir.clone();
         let snapshot_session = conv_id.clone();

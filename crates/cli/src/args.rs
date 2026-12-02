@@ -886,7 +886,8 @@ pub enum ConfigCommands {
     Show,
     /// Set model, base_url, api_format, api_key, max_tokens, tools.<name>.enabled|on_demand, or permissions.auto for the CLI provider;
     /// search.api_key, search.base_url, search.model and search.provider configure web search (provider: deepseek, openai, anthropic);
-    /// fetch.proxy (alias web_fetch.proxy) sets or clears the WebFetch HTTP proxy.
+    /// fetch.proxy (alias web_fetch.proxy) sets or clears the WebFetch HTTP proxy;
+    /// assistant_name sets the assistant's name (an empty value restores the default).
     Set { key: String, value: String },
     /// Review or revoke saved plaintext HTTP origin approvals for this user.
     HttpGrants {

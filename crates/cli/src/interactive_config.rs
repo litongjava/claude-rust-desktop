@@ -7,7 +7,7 @@ use crate::{args::Cli, config, session::Session};
 use anyhow::{bail, ensure, Context, Result};
 use clap::Parser;
 use deepseek_code_core::{
-    config::{ConfigManager, DeepSeekSearchConfig, ProviderConfig, WebFetchConfig},
+    config::{assistant_name, ConfigManager, DeepSeekSearchConfig, ProviderConfig, WebFetchConfig},
     runtime::RuntimePaths,
 };
 use serde_json::{json, Value};
@@ -1982,6 +1982,27 @@ pub(crate) async fn search_config(
     let summary = search_summary(&search);
     manager.update_config(|c| c.deepseek_search = search)?;
     command_eprintln!("Saved {summary}");
+    Ok(())
+}
+
+pub(crate) async fn configure_assistant_name(
+    paths: &RuntimePaths,
+    input: &mut TerminalInput,
+    argument: Option<&str>,
+) -> Result<()> {
+    let value = match argument {
+        Some(value) => value.to_owned(),
+        None => {
+            let current = assistant_name::load(&paths.data_dir)?;
+            let prompt = format!("Assistant name [{current}] (blank keeps current, clear restores default)");
+            ask(input, &prompt).await?
+        }
+    };
+    if !value.is_empty() {
+        let name = if value.eq_ignore_ascii_case("clear") { "" } else { &value };
+        assistant_name::set(&paths.data_dir, name)?;
+    }
+    command_eprintln!("Assistant name: {}", assistant_name::load(&paths.data_dir)?);
     Ok(())
 }
 
@@ -4219,6 +4240,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assistant_name_quick_and_menu_forms_share_the_saved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
+        let mut session = config_test_session(&paths).await;
+        let mut input = answers(&[]);
+        let name = || assistant_name::load(&paths.data_dir).unwrap();
+        handle("/config assistant-name 编程  助手", &paths, &mut session, &mut input).await.unwrap();
+        handle("/config assistant_name", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(name(), "编程  助手");
+        handle("/config assistant_name Test_Name", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(name(), "Test_Name");
+        let mut menu = answers(&["assistant_name", "我的 助手", "assistant-name", "", "done"]);
+        handle("/config", &paths, &mut session, &mut menu).await.unwrap();
+        assert_eq!(name(), "我的 助手");
+        handle("/config assistant_name clear", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(name(), assistant_name::DEFAULT);
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn memory_switches_in_text_settings_use_the_saved_config() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
@@ -4338,6 +4379,7 @@ async fn settings_menu(
             let display = crate::display_commands::load(session)?;
             let saved = paths.read_config()?;
             command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
+            command_eprintln!("Assistant name: {}\n{} [NAME|clear]", assistant_name::load(&paths.data_dir)?, assistant_name::KEY);
             command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session [on|off]]", memory_status(paths, &session.id, None)?);
             ask(input, "Setting").await?
         };
@@ -4347,6 +4389,7 @@ async fn settings_menu(
         let (setting, value) = choice
             .split_once(char::is_whitespace)
             .unwrap_or((&choice, ""));
+        let setting = if setting == "assistant-name" { assistant_name::KEY } else { setting };
         ensure!(
             [
                 "provider",
@@ -4363,13 +4406,14 @@ async fn settings_menu(
                 "compact-reminder",
                 "search",
                 "fetch-proxy",
+                assistant_name::KEY,
                 "memory",
             ]
             .contains(&setting),
             "Unknown setting"
         );
         let value = if value.trim().is_empty()
-            && !matches!(setting, "provider" | "model" | "search" | "fetch-proxy" | "memory")
+            && !matches!(setting, "provider" | "model" | "search" | "fetch-proxy" | "memory" | assistant_name::KEY)
         {
             ask(
                 input,
@@ -4399,6 +4443,9 @@ async fn settings_menu(
                 }
                 _ => bail!("Usage: /config memory [global|project|team|session [on|off]]"),
             }
+        } else if setting == assistant_name::KEY {
+            let argument = (!interactive || !value.is_empty()).then_some(value.as_str());
+            configure_assistant_name(paths, input, argument).await?;
         } else if setting == "search" {
             search_config(&value, paths, input).await?;
         } else if setting == "fetch-proxy" {
