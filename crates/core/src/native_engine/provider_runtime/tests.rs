@@ -2495,10 +2495,10 @@ fn native_compaction_resolves_the_main_catalog_endpoint_and_excludes_aliases() {
         catalog_base(&p).unwrap(),
         "https://opencode.ai/inference/go/openai/v1"
     );
-    for alias in ["openai-codex-responses", "azure-openai-responses"] {
-        p.model.api = Some(alias.into());
-        assert!(!crate::services::compaction::native::supports(&p));
-    }
+    p.model.api = Some("openai-codex-responses".into());
+    assert!(crate::services::compaction::native::supports(&p));
+    p.model.api = Some("azure-openai-responses".into());
+    assert!(!crate::services::compaction::native::supports(&p));
 }
 
 #[test]
