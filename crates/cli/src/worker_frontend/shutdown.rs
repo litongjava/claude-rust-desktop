@@ -216,7 +216,7 @@ impl Shutdown {
         };
         // A stdout-only cleanup may itself have observed promotion during its
         // final poll. Include that stop even when cleanup won the select.
-        if self.request.borrow().cancelling() {
+        let saved = if self.request.borrow().cancelling() {
             let deadline = self
                 .request
                 .borrow()
@@ -226,12 +226,21 @@ impl Shutdown {
                 .wait(off_thread(move || {
                     session_worker::cancel_pending_submit(&worker, &id)
                 }))
-                .await??;
-        }
-        match done {
+                .await
+                .and_then(|result| result)
+                .context("Could not persist foreground submit cancellation")
+        } else {
+            Ok(())
+        };
+        let result = match done {
             Some(result) => result,
             None => cleanup.await,
+        };
+        if let Err(error) = saved {
+            result.with_context(|| format!("{error:#}"))?;
+            return Err(error);
         }
+        result
     }
 
     /// The server may have received the frame even if the reply was interrupted.
