@@ -3,6 +3,7 @@
 //! magic numbers live here now.
 
 pub mod api_endpoints;
+pub mod assistant_name;
 pub mod command_output;
 mod deepseek_search;
 pub mod ui_language;

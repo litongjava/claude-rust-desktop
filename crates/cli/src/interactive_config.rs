@@ -7,7 +7,7 @@ use crate::{args::Cli, config, session::Session};
 use anyhow::{bail, ensure, Context, Result};
 use clap::Parser;
 use deepseek_code_core::{
-    config::{ConfigManager, DeepSeekSearchConfig, ProviderConfig, WebFetchConfig},
+    config::{assistant_name, ConfigManager, DeepSeekSearchConfig, ProviderConfig, WebFetchConfig},
     runtime::RuntimePaths,
 };
 use serde_json::{json, Value};
@@ -184,22 +184,109 @@ pub(crate) fn opencode_base_url(protocol: &str, url: &str) -> Option<String> {
     Some(format!("https://opencode.ai{suffix}"))
 }
 
-/// The protocols the wizard offers, in prompt order.
-const PROTOCOLS: &[(&str, &str)] = &[
-    ("openai", "OpenAI Chat Completions-compatible endpoints"),
-    ("anthropic", "Claude and Anthropic-compatible endpoints"),
-    ("gemini", "Google Gemini"),
-    ("responses", "OpenAI Responses-compatible endpoints"),
+/// The transport APIs the wizard offers, in prompt order (default: openai-responses).
+const APIS: &[(&str, &str)] = &[
+    ("openai-responses", "OpenAI Responses API"),
+    ("openai-completions", "OpenAI Chat Completions API"),
+    ("anthropic-messages", "Anthropic Messages API"),
+    ("google-generative-ai", "Google Gemini API"),
 ];
 
-/// Accepts the numbered choice, or the protocol name for convenience.
-fn parse_protocol(value: &str) -> std::result::Result<String, String> {
+/// Valid protocols for each transport API, in prompt order.
+fn protocols_for_api(api: &str) -> &'static [(&'static str, &'static str)] {
+    match api {
+        "openai-responses" => &[
+            ("openai-responses", "Standard OpenAI Responses protocol"),
+            (
+                "openai-codex-responses",
+                "Codex Responses (developer input for prompt cache reuse)",
+            ),
+            ("azure-openai-responses", "Azure OpenAI Responses protocol"),
+        ],
+        "openai-completions" => &[
+            (
+                "openai-completions",
+                "OpenAI Chat Completions-compatible protocol",
+            ),
+            ("mistral-conversations", "Mistral Conversations protocol"),
+        ],
+        "anthropic-messages" => &[("anthropic-messages", "Anthropic Messages protocol")],
+        "google-generative-ai" => &[
+            ("google-generative-ai", "Google Gemini protocol"),
+            ("google-vertex", "Google Vertex AI protocol"),
+        ],
+        _ => &[("openai-responses", "Standard OpenAI Responses protocol")],
+    }
+}
+
+/// Accepts the numbered choice or API name (defaults to openai-responses).
+fn parse_api(value: &str) -> std::result::Result<String, String> {
     match value.trim().to_ascii_lowercase().as_str() {
-        "" | "1" | "openai" => Ok("openai".into()),
-        "2" | "anthropic" | "claude" => Ok("anthropic".into()),
-        "3" | "gemini" => Ok("gemini".into()),
-        "4" | "responses" | "openai-responses" => Ok("responses".into()),
-        _ => Err("Enter 1, 2, 3 or 4 (openai, anthropic, gemini or responses).".into()),
+        "" | "1" | "responses" | "openai-responses" => Ok("openai-responses".into()),
+        "2" | "openai" | "completions" | "openai-completions" => Ok("openai-completions".into()),
+        "3" | "anthropic" | "claude" | "anthropic-messages" => Ok("anthropic-messages".into()),
+        "4" | "gemini" | "google-generative-ai" => Ok("google-generative-ai".into()),
+        _ => Err(
+            "Enter 1-4 (openai-responses, openai-completions, anthropic-messages or google-generative-ai)."
+                .into(),
+        ),
+    }
+}
+
+/// Accepts the numbered choice or protocol name for the selected API.
+fn parse_protocol_for_api(api: &str, value: &str) -> std::result::Result<String, String> {
+    let options = protocols_for_api(api);
+    let trimmed = value.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Ok(options[0].0.into());
+    }
+    if let Ok(index) = trimmed.parse::<usize>() {
+        if (1..=options.len()).contains(&index) {
+            return Ok(options[index - 1].0.into());
+        }
+    }
+    if let Some((name, _)) = options.iter().find(|(name, _)| *name == trimmed) {
+        return Ok((*name).into());
+    }
+    let names = options
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!("Enter 1-{} ({names}).", options.len()))
+}
+
+fn infer_provider_api_and_protocol(provider: Option<&ProviderConfig>) -> (&'static str, Option<&str>) {
+    let Some(provider) = provider else {
+        return ("openai-responses", Some("openai-responses"));
+    };
+    let existing = provider
+        .models
+        .first()
+        .and_then(|m| m.api.as_deref());
+    let api = match existing {
+        Some("openai-responses" | "openai-codex-responses" | "azure-openai-responses") => {
+            "openai-responses"
+        }
+        Some("openai-completions" | "mistral-conversations") => "openai-completions",
+        Some("anthropic-messages") => "anthropic-messages",
+        Some("google-generative-ai" | "google-vertex") => "google-generative-ai",
+        _ => match provider.provider_type.as_str() {
+            "anthropic" | "claude" => "anthropic-messages",
+            "gemini" => "google-generative-ai",
+            "responses" => "openai-responses",
+            _ => "openai-completions",
+        },
+    };
+    (api, existing)
+}
+
+fn list_protocol_for_api(api: &str) -> &'static str {
+    match api {
+        "openai-responses" => "responses",
+        "anthropic-messages" => "anthropic",
+        "google-generative-ai" => "gemini",
+        _ => "openai",
     }
 }
 
@@ -376,11 +463,39 @@ pub async fn wizard(
         "Provider exists; use /provider edit {id}"
     );
     ensure!(edit.is_none() || previous.is_some(), "Provider not found");
-    command_eprintln!("Protocol:");
-    for (index, (name, description)) in PROTOCOLS.iter().enumerate() {
+    let (default_api, existing_protocol) = infer_provider_api_and_protocol(previous.as_ref());
+    let default_api_choice = APIS
+        .iter()
+        .position(|(name, _)| *name == default_api)
+        .map(|i| (i + 1).to_string())
+        .unwrap_or_else(|| "1".into());
+    command_eprintln!("API:");
+    for (index, (name, description)) in APIS.iter().enumerate() {
         command_eprintln!("  {}. {name} — {description}", index + 1);
     }
-    let protocol = ask_valid(input, "Protocol (1-4)", Some("1"), parse_protocol).await?;
+    let api = ask_valid(input, "API (1-4)", Some(&default_api_choice), parse_api).await?;
+    let protocol_options = protocols_for_api(&api);
+    let default_protocol_choice = existing_protocol
+        .and_then(|p| protocol_options.iter().position(|(name, _)| *name == p))
+        .map(|i| (i + 1).to_string())
+        .unwrap_or_else(|| "1".into());
+    command_eprintln!("Protocol:");
+    for (index, (name, description)) in protocol_options.iter().enumerate() {
+        command_eprintln!("  {}. {name} — {description}", index + 1);
+    }
+    let protocol_prompt = if protocol_options.len() == 1 {
+        "Protocol (1)".to_owned()
+    } else {
+        format!("Protocol (1-{})", protocol_options.len())
+    };
+    let protocol = ask_valid(
+        input,
+        &protocol_prompt,
+        Some(&default_protocol_choice),
+        |value| parse_protocol_for_api(&api, value),
+    )
+    .await?;
+    let list_protocol = list_protocol_for_api(&api);
     let url = ask_valid(input, "Base URL", None, |url| {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             Err("The URL must start with http:// or https:// (e.g. https://api.deepseek.com).".into())
@@ -391,7 +506,7 @@ pub async fn wizard(
         }
     })
     .await?;
-    let url = match deepseek_base_url(&protocol, &url) {
+    let url = match deepseek_base_url(list_protocol, &url) {
         Some(corrected) => {
             command_eprintln!(
                 "  DeepSeek serves the Anthropic protocol at {corrected}; using that URL."
@@ -400,7 +515,7 @@ pub async fn wizard(
         }
         None => url,
     };
-    let url = match opencode_base_url(&protocol, &url) {
+    let url = match opencode_base_url(list_protocol, &url) {
         Some(corrected) => {
             command_eprintln!("  OpenCode Go serves this protocol at {corrected}; using that URL.");
             command_eprintln!(
@@ -441,16 +556,15 @@ pub async fn wizard(
         (None, Some(name)) => std::env::var(name).ok(),
         (None, None) => None,
     };
-    let models = choose_models(input, &protocol, &url, key_for_listing.as_deref()).await?;
+    let models = choose_models(input, list_protocol, &url, key_for_listing.as_deref()).await?;
     let mut provider = previous.unwrap_or_else(|| config::provider_template(&models[0]));
     provider.id = id.clone();
     provider.name = id.clone();
-    provider.provider_type = if protocol == "responses" {
-        "openai".into()
-    } else if protocol == "claude" {
-        "anthropic".into()
-    } else {
-        protocol.clone()
+    provider.provider_type = match api.as_str() {
+        "openai-responses" | "openai-completions" => "openai".into(),
+        "anthropic-messages" => "anthropic".into(),
+        "google-generative-ai" => "gemini".into(),
+        _ => "openai".into(),
     };
     provider.base_url = url;
     provider.api_key = stored_key.clone();
@@ -466,27 +580,25 @@ pub async fn wizard(
             let mut model = config::provider_template(id).models.remove(0);
             model.id = id.clone();
             model.name = id.clone();
-            if protocol == "responses" {
-                model.api = Some("openai-responses".into());
-            }
-            if protocol == "gemini" {
-                model.api = Some("google-generative-ai".into());
-            }
+            model.api = Some(protocol.clone());
             model
         })
         .collect();
-    if protocol == "responses" {
+    if api == "openai-responses" {
         let builtin = if is_opencode_url(&provider.base_url) {
             "opencode-go"
         } else {
             "openai"
         };
         provider.settings.insert("builtinId".into(), json!(builtin));
-    }
-    if protocol == "gemini" {
+    } else if api == "google-generative-ai" {
         provider
             .settings
             .insert("builtinId".into(), json!("google"));
+    } else if protocol == "mistral-conversations" {
+        provider
+            .settings
+            .insert("builtinId".into(), json!("mistral"));
     }
     manager.update_config(|c| {
         c.providers.retain(|p| p.id != id);
@@ -1873,6 +1985,27 @@ pub(crate) async fn search_config(
     Ok(())
 }
 
+pub(crate) async fn configure_assistant_name(
+    paths: &RuntimePaths,
+    input: &mut TerminalInput,
+    argument: Option<&str>,
+) -> Result<()> {
+    let value = match argument {
+        Some(value) => value.to_owned(),
+        None => {
+            let current = assistant_name::load(&paths.data_dir)?;
+            let prompt = format!("Assistant name [{current}] (blank keeps current, clear restores default)");
+            ask(input, &prompt).await?
+        }
+    };
+    if !value.is_empty() {
+        let name = if value.eq_ignore_ascii_case("clear") { "" } else { &value };
+        assistant_name::set(&paths.data_dir, name)?;
+    }
+    command_eprintln!("Assistant name: {}", assistant_name::load(&paths.data_dir)?);
+    Ok(())
+}
+
 /// `/config fetch-proxy`: set or clear the WebFetch proxy, or ask for it.
 pub(crate) async fn fetch_proxy(
     argument: &str,
@@ -2204,7 +2337,8 @@ pub async fn handle(
                                 .await?;
                         }
                         if let Some(level) = effort_change {
-                            command_eprintln!("Session effort: {}", level.unwrap_or("default"));
+                            config::save_default_effort(paths, level)?;
+                            command_eprintln!("Session effort: {} (also saved for new sessions)", level.unwrap_or("default"));
                         }
                         if change_model {
                             config::save_default_model(
@@ -2401,14 +2535,33 @@ mod tests {
 
     #[test]
     fn numbered_protocol_and_model_choices_are_parsed() {
-        assert_eq!(parse_protocol("").unwrap(), "openai");
-        assert_eq!(parse_protocol("1").unwrap(), "openai");
-        assert_eq!(parse_protocol("2").unwrap(), "anthropic");
-        assert_eq!(parse_protocol("Claude").unwrap(), "anthropic");
-        assert_eq!(parse_protocol("3").unwrap(), "gemini");
-        assert_eq!(parse_protocol("4").unwrap(), "responses");
-        assert_eq!(parse_protocol("OpenAI-Responses").unwrap(), "responses");
-        assert!(parse_protocol("5").is_err());
+        assert_eq!(parse_api("").unwrap(), "openai-responses");
+        assert_eq!(parse_api("1").unwrap(), "openai-responses");
+        assert_eq!(parse_api("2").unwrap(), "openai-completions");
+        assert_eq!(parse_api("openai").unwrap(), "openai-completions");
+        assert_eq!(parse_api("3").unwrap(), "anthropic-messages");
+        assert_eq!(parse_api("Claude").unwrap(), "anthropic-messages");
+        assert_eq!(parse_api("4").unwrap(), "google-generative-ai");
+        assert_eq!(parse_api("OpenAI-Responses").unwrap(), "openai-responses");
+        assert!(parse_api("5").is_err());
+
+        assert_eq!(
+            parse_protocol_for_api("openai-responses", "").unwrap(),
+            "openai-responses"
+        );
+        assert_eq!(
+            parse_protocol_for_api("openai-responses", "2").unwrap(),
+            "openai-codex-responses"
+        );
+        assert_eq!(
+            parse_protocol_for_api("openai-responses", "openai-codex-responses").unwrap(),
+            "openai-codex-responses"
+        );
+        assert_eq!(
+            parse_protocol_for_api("openai-responses", "3").unwrap(),
+            "azure-openai-responses"
+        );
+        assert!(parse_protocol_for_api("openai-responses", "4").is_err());
         let listed = vec![
             "model-a".to_owned(),
             "model-b".to_owned(),
@@ -2492,12 +2645,13 @@ mod tests {
     async fn wizard_preserves_other_providers_and_stores_environment_references() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
-        for (id, protocol) in [("one", "openai"), ("two", "anthropic"), ("three", "gemini")] {
+        for (id, api) in [("one", "openai"), ("two", "anthropic"), ("three", "gemini")] {
             wizard(
                 &paths,
                 &mut answers(&[
                     id,
-                    protocol,
+                    api,
+                    "1",
                     "http://127.0.0.1:8317",
                     "INTERACTIVE_TEST_UNSET_KEY",
                     "model-a,model-b",
@@ -2530,6 +2684,7 @@ mod tests {
             &paths,
             &mut answers(&[
                 "openai",
+                "1",
                 "http://localhost:9999/v1",
                 "INTERACTIVE_TEST_UNSET_KEY",
                 "new-model",
@@ -2545,11 +2700,13 @@ mod tests {
     async fn wizard_saves_responses_transport_and_edit_clears_it() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
+        // Empty API and protocol choices default to openai-responses + openai-responses.
         wizard(
             &paths,
             &mut answers(&[
                 "responses-test",
-                "4",
+                "",
+                "",
                 "http://localhost:8317/v1",
                 "UNSET_RESPONSES_TEST_KEY",
                 "custom-model",
@@ -2570,9 +2727,38 @@ mod tests {
         let runtime = deepseek_code_core::runtime::provider_from_config(provider);
         assert_eq!(runtime.builtin_id.as_deref(), Some("openai"));
         assert_eq!(runtime.models[0].api.as_deref(), Some("openai-responses"));
+
+        // Edit to select openai-codex-responses protocol.
         wizard(
             &paths,
             &mut answers(&[
+                "1",
+                "2",
+                "http://localhost:8317/tools/codex/v1",
+                "UNSET_RESPONSES_TEST_KEY",
+                "custom-model",
+            ]),
+            Some("responses-test"),
+        )
+        .await
+        .unwrap();
+        let saved = paths.read_config().unwrap();
+        let provider = saved
+            .providers
+            .iter()
+            .find(|p| p.id == "responses-test")
+            .unwrap();
+        assert_eq!(provider.settings["builtinId"], "openai");
+        assert_eq!(
+            provider.models[0].api.as_deref(),
+            Some("openai-codex-responses")
+        );
+
+        // Edit to openai-completions clears builtinId.
+        wizard(
+            &paths,
+            &mut answers(&[
+                "2",
                 "1",
                 "http://localhost:8317/v1",
                 "UNSET_RESPONSES_TEST_KEY",
@@ -2589,7 +2775,7 @@ mod tests {
             .find(|p| p.id == "responses-test")
             .unwrap();
         assert!(!provider.settings.contains_key("builtinId"));
-        assert!(provider.models[0].api.is_none());
+        assert_eq!(provider.models[0].api.as_deref(), Some("openai-completions"));
     }
 
     #[tokio::test]
@@ -2610,7 +2796,7 @@ mod tests {
         let url = format!("{base}/v1");
         wizard(
             &paths,
-            &mut answers(&["listed", "1", &url, "123456", "2"]),
+            &mut answers(&["listed", "2", "1", &url, "123456", "2"]),
             None,
         )
         .await
@@ -2645,7 +2831,7 @@ mod tests {
         let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
         wizard(
             &paths,
-            &mut answers(&["local", "openai", &url, "123456", "model-a"]),
+            &mut answers(&["local", "openai", "1", &url, "123456", "model-a"]),
             None,
         )
         .await
@@ -2656,7 +2842,7 @@ mod tests {
         assert!(!provider.settings.contains_key("apiKeyEnv"));
         wizard(
             &paths,
-            &mut answers(&["openai", &url, "DEEPSEEK_API_KEY", "model-a"]),
+            &mut answers(&["openai", "1", &url, "DEEPSEEK_API_KEY", "model-a"]),
             Some("local"),
         )
         .await
@@ -2667,7 +2853,7 @@ mod tests {
         assert_eq!(provider.settings["apiKeyEnv"], "DEEPSEEK_API_KEY");
         wizard(
             &paths,
-            &mut answers(&["openai", &url, "key:ABC123", "model-a"]),
+            &mut answers(&["openai", "1", &url, "key:ABC123", "model-a"]),
             Some("local"),
         )
         .await
@@ -2707,7 +2893,7 @@ mod tests {
         let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
         let id = wizard(
             &paths,
-            &mut answers(&["broken", "openai", &url, "123456", "model-a"]),
+            &mut answers(&["broken", "openai", "1", &url, "123456", "model-a"]),
             None,
         )
         .await
@@ -4055,6 +4241,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assistant_name_quick_and_menu_forms_share_the_saved_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
+        let mut session = config_test_session(&paths).await;
+        let mut input = answers(&[]);
+        let name = || assistant_name::load(&paths.data_dir).unwrap();
+        handle("/config assistant-name 编程  助手", &paths, &mut session, &mut input).await.unwrap();
+        handle("/config assistant_name", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(name(), "编程  助手");
+        handle("/config assistant_name Test_Name", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(name(), "Test_Name");
+        let mut menu = answers(&["assistant_name", "我的 助手", "assistant-name", "", "done"]);
+        handle("/config", &paths, &mut session, &mut menu).await.unwrap();
+        assert_eq!(name(), "我的 助手");
+        handle("/config assistant_name clear", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(name(), assistant_name::DEFAULT);
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn presentation_settings_round_trip_through_config_and_apply_immediately() {
         use crate::terminal::presentation::{self, Presentation};
         let _settings = presentation::scoped(false, false);
@@ -4098,9 +4304,11 @@ mod tests {
         let mut session = config_test_session(&paths).await;
         let mut input = answers(&["memory global off", "memory team on", "done"]);
         handle("/config", &paths, &mut session, &mut input).await.unwrap();
+        handle("/config memory profile off", &paths, &mut session, &mut input).await.unwrap();
+        assert_eq!(memory_status(&paths, &session.id, Some("profile")).unwrap(), "profile: false");
         assert!(handle("/config memory team invalid", &paths, &mut session, &mut input).await.is_err());
         assert_eq!(config::memory_switches(&paths).unwrap(), serde_json::json!({
-            "global_enabled": false, "project_enabled": true, "team_enabled": true, "session_enabled": true,
+            "global_enabled": false, "project_enabled": true, "team_enabled": true, "session_enabled": true, "profile_enabled": false,
         }));
         assert!(memory_status(&paths, &session.id, None).unwrap().contains("no bound team"));
         session.close().await.unwrap();
@@ -4217,7 +4425,8 @@ async fn settings_menu(
                 presentation.tool_display()
             );
             command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | color-scheme | tool-display | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
-            command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session [on|off]]", memory_status(paths, &session.id, None)?);
+            command_eprintln!("Assistant name: {}\n{} [NAME|clear]", assistant_name::load(&paths.data_dir)?, assistant_name::KEY);
+            command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session|profile [on|off]]", memory_status(paths, &session.id, None)?);
             ask(input, "Setting").await?
         };
         if matches!(choice.as_str(), "" | "done" | "exit") {
@@ -4226,6 +4435,7 @@ async fn settings_menu(
         let (setting, value) = choice
             .split_once(char::is_whitespace)
             .unwrap_or((&choice, ""));
+        let setting = if setting == "assistant-name" { assistant_name::KEY } else { setting };
         ensure!(
             [
                 "provider",
@@ -4244,13 +4454,14 @@ async fn settings_menu(
                 "compact-reminder",
                 "search",
                 "fetch-proxy",
+                assistant_name::KEY,
                 "memory",
             ]
             .contains(&setting),
             "Unknown setting"
         );
         let value = if value.trim().is_empty()
-            && !matches!(setting, "provider" | "model" | "search" | "fetch-proxy" | "memory")
+            && !matches!(setting, "provider" | "model" | "search" | "fetch-proxy" | "memory" | assistant_name::KEY)
         {
             ask(
                 input,
@@ -4274,14 +4485,17 @@ async fn settings_menu(
             let words = value.split_whitespace().collect::<Vec<_>>();
             match words.as_slice() {
                 [] => command_eprintln!("{}", memory_status(paths, &session.id, None)?),
-                [scope] | [scope, "on" | "off"] if matches!(*scope, "global" | "project" | "team" | "session") => {
+                [scope] | [scope, "on" | "off"] if matches!(*scope, "global" | "project" | "team" | "session" | "profile") => {
                     if let Some(state) = words.get(1) {
                         config::set_memory_switch(paths, scope, *state == "on")?;
                     }
                     command_eprintln!("{}", memory_status(paths, &session.id, Some(scope))?);
                 }
-                _ => bail!("Usage: /config memory [global|project|team|session [on|off]]"),
+                _ => bail!("Usage: /config memory [global|project|team|session|profile [on|off]]"),
             }
+        } else if setting == assistant_name::KEY {
+            let argument = (!interactive || !value.is_empty()).then_some(value.as_str());
+            configure_assistant_name(paths, input, argument).await?;
         } else if setting == "search" {
             search_config(&value, paths, input).await?;
         } else if setting == "fetch-proxy" {

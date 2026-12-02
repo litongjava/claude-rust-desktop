@@ -6,6 +6,8 @@ mod auto_permission_tests;
 mod deep_research;
 #[path = "delegation.rs"]
 pub(crate) mod delegation;
+#[path = "memory_maintenance.rs"]
+mod memory_maintenance;
 #[path = "history_replay.rs"]
 mod history_replay;
 #[cfg(test)]
@@ -4899,6 +4901,7 @@ impl ToolLoopExecutor {
         });
         self.openai_client.request_options = options.clone();
         self.anthropic_client.request_options = options;
+        let main_turn = self.delegation_depth == 0 && parent_session.is_none();
         let identity =
             super::request_identity::TurnIdentity::new(self.conv_id.clone(), parent_session);
         let result = identity
@@ -4908,7 +4911,7 @@ impl ToolLoopExecutor {
                     context,
                     crate::tools::path_scope::with_permissions(
                         self.permission_manager.clone(),
-                        crate::tools::path_scope::scope(directories, self.execute_scoped()),
+                        crate::tools::path_scope::scope(directories, self.execute_scoped(main_turn)),
                     ),
                 ),
             ))
@@ -4956,14 +4959,6 @@ impl ToolLoopExecutor {
             .mcp_registry
             .as_ref()
             .map_or(0, |registry| registry.generation());
-        // Read once per turn next to the discovery, so a saved change applies
-        // to this request without another lookup per tool.
-        self.mcp_states = self
-            .search_config_path
-            .as_deref()
-            .and_then(crate::data_layout::data_root_of)
-            .map(crate::mcp::states::load)
-            .unwrap_or_default();
         self.mcp_tools.clear();
         self.mcp_read_only_tools.clear();
         if let Some(registry) = &self.mcp_registry {
@@ -4971,6 +4966,20 @@ impl ToolLoopExecutor {
             self.mcp_tools = tools;
             self.mcp_read_only_tools = read_only;
         }
+        // Read once per turn next to the discovery, so a saved change or active
+        // mode applies to this request without another lookup per tool.
+        self.mcp_states = self
+            .search_config_path
+            .as_deref()
+            .and_then(crate::data_layout::data_root_of)
+            .map(|root| {
+                crate::modes::effective_mcp_states_for_tools_in_workspace(
+                    root,
+                    Some(std::path::Path::new(&self.workspace_cwd)),
+                    self.mcp_tools.iter().map(|tool| tool.name.as_str()),
+                )
+            })
+            .unwrap_or_default();
         Ok(())
     }
 
@@ -5156,7 +5165,7 @@ impl ToolLoopExecutor {
         }
     }
 
-    async fn execute_scoped(&mut self) -> Result<(String, Option<String>)> {
+    async fn execute_scoped(&mut self, main_turn: bool) -> Result<(String, Option<String>)> {
         let conv_id = self.conv_id.clone().unwrap_or_default();
         tracing::info!(
             module = "ToolLoop",
@@ -5306,6 +5315,16 @@ impl ToolLoopExecutor {
             }
             Ok((text, stop_reason))
         });
+        // Once per writable main turn, after all tool writes but before the host
+        // can close the stream on MessageStop. Children never schedule children.
+        let completed = loop_result.as_ref().is_ok_and(|(_, reason)| {
+            matches!(reason.as_deref(), None | Some("stop" | "end_turn" | "stop_sequence" | "completed"))
+        });
+        if main_turn && completed && !self.event_tx.is_closed() && self.ensure_permission_continuation().is_ok() {
+            if let Err(error) = Box::pin(self.maintain_memory()).await {
+                tracing::warn!(%error, "Automatic memory maintenance skipped");
+            }
+        }
         match &loop_result {
             Ok((full_text, stop_reason)) => {
                 tracing::info!(
@@ -5721,6 +5740,7 @@ impl ToolLoopExecutor {
                         .context("Restart storage unavailable")?,
                     self.conv_id.as_deref().unwrap(),
                     reason,
+                    tool_input.get("auto_continue").map(|v| v.as_bool().context("auto_continue must be a boolean")).transpose()?.unwrap_or(false),
                 )
             })();
             let failed = result.is_err();
@@ -5984,13 +6004,21 @@ impl ToolLoopExecutor {
 
         if let Some(ref registry) = self.mcp_registry {
             if let Some(server) = crate::mcp::states::server_of(tool_name) {
-                let live_states = self
+                let state = match self
                     .search_config_path
                     .as_deref()
                     .and_then(crate::data_layout::data_root_of)
-                    .map(crate::mcp::states::load)
-                    .unwrap_or_else(|| self.mcp_states.clone());
-                let state = crate::mcp::states::effective(&live_states, server);
+                {
+                    Some(root) => {
+                        let live_states = crate::mcp::states::load(root);
+                        let active_mode = crate::modes::active_mode_for_workspace(
+                            root,
+                            Some(std::path::Path::new(&self.workspace_cwd)),
+                        );
+                        crate::modes::effective_mcp_state(&active_mode, &live_states, server)
+                    }
+                    None => crate::mcp::states::effective(&self.mcp_states, server),
+                };
                 if matches!(state, McpState::Off | McpState::UserOnly)
                     || !registry.is_server_active(server).await
                 {
@@ -6402,19 +6430,26 @@ impl ToolLoopExecutor {
             if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
                 self.publish_input_segment_rollover(&mut full_text).await?;
             }
-            let memory_changed =
-                if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
-                    crate::services::memory_files::prompt::Admission::refresh(shard)?
-                } else {
-                    false
-                };
-            if memory_changed
-                || !queued.is_empty()
-                || !peers.is_empty()
-                || (iteration > 0 && self.boundary_changed()?)
-            {
+            let memory_changed = self.refresh_memory(&mut conversation_messages)?;
+            if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_anthropic_messages()?;
+            } else if !queued.is_empty() || !peers.is_empty() {
+                // Append queued/background notifications and peer messages in place
+                // so the in-flight prefix stays byte-identical for prompt caching.
+                for input in &queued {
+                    let content = multimodal::anthropic_content(&input.content)?;
+                    conversation_messages.push(AnthropicMessage {
+                        role: "user".into(),
+                        content,
+                    });
+                }
+                for peer in &peers {
+                    conversation_messages.push(AnthropicMessage {
+                        role: "user".into(),
+                        content: AnthropicContent::Text(peer.clone()),
+                    });
+                }
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
@@ -7284,19 +7319,34 @@ impl ToolLoopExecutor {
             if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
                 self.publish_input_segment_rollover(&mut full_text).await?;
             }
-            let memory_changed =
-                if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
-                    crate::services::memory_files::prompt::Admission::refresh(shard)?
-                } else {
-                    false
-                };
-            if memory_changed
-                || !queued.is_empty()
-                || !peers.is_empty()
-                || (iteration > 0 && self.boundary_changed()?)
-            {
+            let memory_changed = self.refresh_memory(&mut conversation_messages)?;
+            if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_openai_messages()?;
+            } else if !queued.is_empty() || !peers.is_empty() {
+                // Append queued/background notifications and peer messages in place
+                // so native Responses items and prompt cache prefixes stay intact.
+                for input in &queued {
+                    let content = multimodal::openai_content(&input.content)?;
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
+                for peer in &peers {
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content: OpenAIContent::Text(peer.clone()),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {

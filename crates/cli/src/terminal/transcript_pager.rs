@@ -368,7 +368,7 @@ impl HistoryView {
         cursor_col: usize,
         size: (u16, u16),
     ) -> io::Result<bool> {
-        self.draw_with_overlay(composer, &[], cursor_row, cursor_col, size)
+        self.draw_with_overlay(composer, &[], 0, cursor_row, cursor_col, size)
     }
 
     /// Draws the history viewport, composer, and optional bottom-aligned menu
@@ -377,12 +377,21 @@ impl HistoryView {
         &mut self,
         composer: &[String],
         overlay: &[String],
+        overlay_anchor: usize,
         cursor_row: usize,
         cursor_col: usize,
         size: (u16, u16),
     ) -> io::Result<bool> {
         let mut frame = Vec::new();
-        self.draw_with_overlay_to(&mut frame, composer, overlay, cursor_row, cursor_col, size)?;
+        self.draw_with_overlay_to(
+            &mut frame,
+            composer,
+            overlay,
+            overlay_anchor,
+            cursor_row,
+            cursor_col,
+            size,
+        )?;
         if frame == self.previous {
             return Ok(false);
         }
@@ -404,7 +413,7 @@ impl HistoryView {
         cursor_col: usize,
         size: (u16, u16),
     ) -> io::Result<()> {
-        self.draw_with_overlay_to(out, composer, &[], cursor_row, cursor_col, size)
+        self.draw_with_overlay_to(out, composer, &[], 0, cursor_row, cursor_col, size)
     }
 
     fn draw_with_overlay_to(
@@ -412,6 +421,7 @@ impl HistoryView {
         out: &mut impl Write,
         composer: &[String],
         overlay: &[String],
+        overlay_anchor: usize,
         cursor_row: usize,
         cursor_col: usize,
         size: (u16, u16),
@@ -427,11 +437,12 @@ impl HistoryView {
             .unwrap_or(0)
             .min(self.all.len().saturating_sub(page - header));
         self.top = Some(top);
-        let shown = overlay.len().min(page);
-        let overlay_top = page.saturating_sub(shown);
+        let overlay_bottom = (page + overlay_anchor.saturating_sub(dropped)).min(height);
+        let shown = overlay.len().min(overlay_bottom);
+        let overlay_top = overlay_bottom.saturating_sub(shown);
         for row in 0..height {
             queue!(out, MoveTo(0, row as u16))?;
-            if row >= overlay_top && row < page {
+            if shown > 0 && row >= overlay_top && row < overlay_bottom {
                 out.write_all(overlay[row - overlay_top].as_bytes())?;
             } else if row < header {
                 out.write_all(self.pinned.as_bytes())?;
@@ -945,7 +956,7 @@ mod tests {
         let overlay = vec!["  ❯ /clear".into(), "    /compact".into()];
         let mut output = Vec::new();
         history
-            .draw_with_overlay_to(&mut output, &composer, &overlay, 1, 4, (40, 10))
+            .draw_with_overlay_to(&mut output, &composer, &overlay, 0, 1, 4, (40, 10))
             .unwrap();
         let output = String::from_utf8(output).unwrap();
         // Rows 0..4 show history 0..4, rows 4..6 show the overlay directly without

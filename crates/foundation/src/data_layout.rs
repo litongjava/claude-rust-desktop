@@ -56,6 +56,7 @@ pub const ROOT_ALLOWLIST: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "skills",
+    "memory", // Only memory/profile is a root anchor; older scopes live under data/memory.
     "mcp-servers.json",
     "mcp-servers.lock",
     // Transient while a migration is running.
@@ -200,6 +201,10 @@ impl DataLayout {
 
     pub fn agent_memory(&self) -> PathBuf {
         self.data_path("agent-memory")
+    }
+
+    pub fn profile_memory(&self) -> PathBuf {
+        self.root.join("memory/profile/MEMORY.md")
     }
 
     pub fn memory_files(&self) -> PathBuf {
@@ -695,6 +700,9 @@ impl DataLayout {
     /// about, without disturbing the journal's ordering for existing entries.
     fn extend_planned(&self, moves: &mut Vec<MoveRecord>) -> Result<()> {
         let planned = self.plan_moves()?;
+        if !planned.iter().any(|m| m.from == "memory") && self.profile_siblings()?.is_some() {
+            moves.retain(|m| m.from != "memory" || m.status == MoveStatus::Done);
+        }
         for move_ in planned {
             if !moves
                 .iter()
@@ -704,6 +712,30 @@ impl DataLayout {
             }
         }
         Ok(())
+    }
+
+    // When the user has already populated the new anchor, migrate its v1 siblings
+    // individually instead of renaming the whole root (including the profile).
+    fn profile_siblings(&self) -> Result<Option<Vec<MoveRecord>>> {
+        let memory = self.root.join("memory");
+        if !memory.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || !memory.join("profile").try_exists()?
+        {
+            return Ok(None);
+        }
+        let mut moves = Vec::new();
+        for entry in fs::read_dir(memory)? {
+            let name = entry?.file_name();
+            if name != "profile" {
+                let name = name.to_str().context("Non-UTF-8 legacy memory filename")?;
+                moves.push(MoveRecord::pending(
+                    format!("memory/{name}"),
+                    format!("data/memory/{name}"),
+                ));
+            }
+        }
+        moves.sort_by(|a, b| a.from.cmp(&b.from));
+        Ok(Some(moves))
     }
 
     fn plan_moves(&self) -> Result<Vec<MoveRecord>> {
@@ -717,6 +749,12 @@ impl DataLayout {
                 }
             } else if !self.root.join(entry.from).try_exists()? {
                 continue;
+            }
+            if entry.from == "memory" {
+                if let Some(siblings) = self.profile_siblings()? {
+                    moves.extend(siblings);
+                    continue;
+                }
             }
             moves.push(MoveRecord::pending(entry.from, entry.to));
         }
@@ -756,6 +794,11 @@ impl DataLayout {
         for entry in STATIC_MOVES {
             let is_legacy = if entry.from == "tasks" {
                 has_legacy_tasks(&self.root)
+            } else if entry.from == "memory" {
+                match self.profile_siblings()? {
+                    Some(siblings) => !siblings.is_empty(),
+                    None => self.root.join("memory").try_exists()?,
+                }
             } else {
                 self.root.join(entry.from).try_exists()?
             };
@@ -1029,7 +1072,7 @@ fn readme() -> String {
          | `diagnostics/` | Request records, logs, debug traces | Yes | As needed |\n\
          | `resources/` | Managed language-server installs | Yes, reinstall | No |\n\n\
          Root anchors: `global.db` (+ SQLite sidecars), `layout.json`, `AGENTS.md`, \
-         `CLAUDE.md`, `skills/`, `mcp-servers.json`, `mcp-servers.lock`.\n\n\
+         `CLAUDE.md`, `skills/`, `memory/profile/`, `mcp-servers.json`, `mcp-servers.lock`.\n\n\
          New entries belong in one of the seven categories and must be registered in \
          `crates/core/src/data_layout.rs`.\n\n\
          To back up, stop every CLI and Desktop instance and copy this whole directory. \
@@ -1703,6 +1746,24 @@ mod tests {
         assert!(dir.path().join("tasks/background/fixture").is_file());
         assert!(dir.path().join("global.db").is_file());
         assert!(dir.path().join("AGENTS.md").is_file());
+    }
+
+    #[test]
+    fn profile_memory_stays_at_root_during_legacy_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        touch(&layout.profile_memory());
+        touch(&dir.path().join("memory/profile/details.md"));
+        touch(&dir.path().join("memory/global/MEMORY.md"));
+        assert_eq!(
+            layout.migrate_if_needed().unwrap().status,
+            LayoutStatus::Migrated
+        );
+        assert!(layout.profile_memory().is_file());
+        assert!(dir.path().join("memory/profile/details.md").is_file());
+        assert!(layout.memory_files().join("global/MEMORY.md").is_file());
+        assert!(!layout.memory_files().join("profile").exists());
+        assert!(layout.migrate_if_needed().unwrap().warnings.is_empty());
     }
 
     #[test]

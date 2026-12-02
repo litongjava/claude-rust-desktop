@@ -156,26 +156,81 @@ impl crate::db::DbManager {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct SkillUsage {
+    pub totals: BTreeMap<String, crate::services::skill_usage::Usage>,
+    pub failures: Vec<(String, String)>,
+}
+
 impl Stores {
+    /// Unlike opening a session, observing statistics must not repair a pending
+    /// edit, publish a projection, or upgrade an old shard on the caller's behalf.
+    pub(crate) fn scan_usage_shards<T>(
+        &self,
+        filter: DirectoryFilter<'_>,
+        cancelled: &impl Fn() -> bool,
+        read: impl Fn(&super::DirectoryEntry, &SessionRead<'_>) -> Result<T>,
+        mut merge: impl FnMut(T),
+    ) -> Result<Vec<(String, String)>> {
+        use super::{conversation_edit, layout, SessionDb};
+        ensure!(!cancelled(), "Usage scan cancelled");
+        let mut failures = Vec::new();
+        let locks = self.layout().lock_path("session");
+        for row in self.global().list_sessions(filter)? {
+            ensure!(!cancelled(), "Usage scan cancelled");
+            let id = &row.conversation.id;
+            let key = layout::storage_key(id)?;
+            let _namespace = self.namespace()?;
+            let result = match layout::lock_existing(&locks.join(&key), false) {
+                Err(e) => Err(e),
+                Ok(_lock) => {
+                    // Directory/namespace failures are global, not skipped shards.
+                    let current = self.global().incarnation(id, &key)?;
+                    let pending = self.pending(&key)?.is_some();
+                    (|| {
+                        ensure!(current.as_ref() == Some(&row.incarnation) && !pending, "Session unavailable");
+                        self.check_selected(id, &row.incarnation)?;
+                        ensure!(!self.sessions().join(&key).join(conversation_edit::PENDING).try_exists()?, "Session edit pending");
+                        let shard = SessionDb { stores: self.clone(), id: id.clone(), key, incarnation: row.incarnation.clone() };
+                        shard.connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
+                            let tx = c.transaction()?;
+                            layout::callback(|| read(&row, &SessionRead(&tx)))
+                        })
+                    })()
+                }
+            };
+            ensure!(!cancelled(), "Usage scan cancelled");
+            match result {
+                Ok(value) => merge(value),
+                Err(error) => failures.push((id.clone(), format!("{error:#}"))),
+            }
+        }
+        ensure!(!cancelled(), "Usage scan cancelled");
+        Ok(failures)
+    }
+
     pub fn skill_usage(
         &self,
         now: chrono::DateTime<chrono::Utc>,
         cancelled: impl Fn() -> bool,
-    ) -> Result<BTreeMap<String, crate::services::skill_usage::Usage>> {
-        let mut totals = BTreeMap::<String, crate::services::skill_usage::Usage>::new();
-        for row in self.global().list_sessions(Default::default())? {
-            ensure!(!cancelled(), "Usage scan cancelled");
-            let session = self.open_listed(&row)?;
-            for (name, current) in session
-                .read(|r| crate::services::skill_usage::skill_snapshot(r.0, now, &cancelled))?
-            {
-                let total = totals.entry(name).or_default();
+    ) -> Result<SkillUsage> {
+        let mut result = SkillUsage::default();
+        let stopped = std::cell::Cell::new(false);
+        let cancelled = || {
+            stopped.set(stopped.get() || cancelled());
+            stopped.get()
+        };
+        result.failures = self.scan_usage_shards(
+            Default::default(), &cancelled,
+            |_, r| crate::services::skill_usage::skill_snapshot(r.0, now, &cancelled),
+            |shard| for (name, current) in shard {
+                let total = result.totals.entry(name).or_default();
                 total.uses = total.uses.saturating_add(current.uses);
                 total.tokens_7d = total.tokens_7d.saturating_add(current.tokens_7d);
                 total.last_used = total.last_used.max(current.last_used);
-            }
-        }
-        Ok(totals)
+            },
+        )?;
+        Ok(result)
     }
 
     pub fn mcp_last_used(
@@ -209,6 +264,89 @@ impl crate::db::DbManager {
         cancelled: impl Fn() -> bool,
     ) -> Result<BTreeMap<String, chrono::DateTime<chrono::Utc>>> {
         self.with_conn(|c| crate::services::skill_usage::mcp_snapshot(c, &cancelled))?
+    }
+}
+
+#[cfg(test)]
+mod usage_shard_tests {
+    use super::*;
+    use crate::db::message_repo::ToolCallRow;
+    use chrono::Utc;
+
+    #[test]
+    fn missing_manifest_retains_healthy_skill_usage() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        stores.create("healthy", Default::default())?.write(|w| {
+            w.tool(&ToolCallRow {
+                id: "t".into(), message_id: w.append("assistant", "using skill")?,
+                name: "Skill".into(), input: Some(r#"{"skill":"example"}"#.into()),
+                output: Some("abcdefgh".into()), is_error: false, sort_order: 0,
+            }, None)
+        })?;
+        stores.create("broken", Default::default())?;
+        stores.fixture_shard("broken", |c| c.execute_batch("DROP TABLE deepseek_code_manifest"))??;
+        let usage = stores.skill_usage(Utc::now(), || false)?;
+        let example = &usage.totals["example"];
+        assert_eq!((example.uses, example.tokens_7d), (1, 2));
+        assert!(example.last_used.is_some());
+        assert_eq!(usage.failures.len(), 1);
+        assert_eq!(usage.failures[0].0, "broken");
+        assert!(usage.failures[0].1.contains("deepseek_code_manifest"));
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_and_directory_errors_are_not_partial_statistics() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        assert!(stores.skill_usage(Utc::now(), || true).unwrap_err().to_string().contains("cancelled"));
+        stores.create("shard", Default::default())?;
+        let stop = std::cell::Cell::new(false);
+        let result = stores.scan_usage_shards(Default::default(), &|| stop.get(), |_, _| {
+            stop.set(true);
+            anyhow::bail!("read interrupted")
+        }, |_: ()| panic!("cancelled shard merged"));
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        stores.fixture_directory(|c| c.execute_batch("PRAGMA user_version=0"))??;
+        assert!(stores.skill_usage(Utc::now(), || false).unwrap_err().to_string().contains("global database format"));
+        Ok(())
+    }
+
+    #[test]
+    fn observing_a_v16_shard_leaves_upgrade_to_normal_admission() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        let shard = stores.create("legacy", Default::default())?;
+        let key = &shard.key;
+        let guard = stores.key_lock(key, false, false)?;
+        stores.fixture_shard(shard.id(), |c| -> Result<()> {
+            let tx = c.unchecked_transaction()?;
+            tx.execute_batch("DROP TABLE deepseek_code_message_trajectory_requests")?;
+            let names = tx.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'deepseek_code_*'")?
+                .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for name in names {
+                let old = name.strip_prefix("deepseek_code_").unwrap();
+                tx.execute_batch(&format!("ALTER TABLE {name} RENAME TO {old}"))?;
+            }
+            tx.execute_batch("CREATE TABLE message_trajectory(message_id TEXT PRIMARY KEY REFERENCES messages(id), requests_json TEXT NOT NULL); PRAGMA user_version=16;")?;
+            tx.execute_batch(include_str!("session_v6.sql"))?;
+            super::super::layout::verify_supported_session(&tx)?;
+            let mismatch = super::super::verify_manifest(&tx, "foreign", shard.id(), shard.incarnation()).unwrap_err();
+            assert!(mismatch.to_string().contains("identity mismatch"));
+            tx.commit()?;
+            Ok(())
+        })??;
+        let usage = stores.skill_usage(Utc::now(), || false)?;
+        assert_eq!(usage.failures.len(), 1);
+        assert!(usage.failures[0].1.contains("requires an upgrade"));
+        drop(guard);
+        let exclusive = stores.key_lock(key, true, false)?;
+        shard.upgrade_locked()?;
+        drop(exclusive);
+        assert_eq!(stores.open_session(shard.id())?.incarnation(), shard.incarnation());
+        assert!(stores.skill_usage(Utc::now(), || false)?.failures.is_empty());
+        Ok(())
     }
 }
 

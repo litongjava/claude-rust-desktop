@@ -17,10 +17,6 @@ pub(super) const FALLBACK_OUTPUT: u32 = 32_768;
 const FRAGMENT_SUMMARY_TARGET: u32 = 2048;
 /// Desired concise length of the final summary.
 const FINAL_SUMMARY_TARGET: u32 = 4096;
-/// A fragment or merge request never carries more estimated input than this, even when
-/// the model window could hold the whole transcript. Splitting first keeps a
-/// single request affordable and its length target reachable.
-const MAX_INPUT_TOKENS: u64 = 64_000;
 /// Each recovery branch may split the failing input at most this deep.
 const MAX_SPLIT_DEPTH: usize = 2;
 /// Recovery generations kept aside for merging, whatever the fragment count.
@@ -588,12 +584,12 @@ impl<'a, 'b> Summarizer<'a, 'b> {
         input_budget_for(self.window, output)
     }
 
-    /// Largest input one initial fragment or merge may carry. The generation
-    /// budget is already the selected model cap, so no raise is reserved.
+    /// Largest input one initial fragment or merge may carry. Uses the model's
+    /// full safe context budget so transcripts that fit the window summarize in
+    /// one request instead of splitting into uncached chunks.
     fn planning_limit(&self, output: u32) -> u64 {
         self.input_budget(output)
             .saturating_sub(self.fallback.as_ref().map_or(0, |f| f.tokens))
-            .min(MAX_INPUT_TOKENS)
     }
 
     /// The full request text for this stage. The length target is fixed, so a
@@ -1152,11 +1148,7 @@ async fn summarize_history(
         } = replay;
         media = rows;
         let limit = input_budget_for(u64::from(window), final_output);
-        let limit = if has_main_turn {
-            limit
-        } else {
-            limit.min(MAX_INPUT_TOKENS)
-        };
+        let _ = has_main_turn;
         let prompt = targets.prompt(Stage::Final);
         let focus = focus.trim();
         let instruction = if focus.is_empty() {
@@ -2029,25 +2021,26 @@ mod tests {
     }
 
     #[test]
-    fn planning_limits_stay_inside_the_single_request_ceiling() {
+    fn planning_limits_use_the_model_context_budget_for_single_request_compaction() {
         let big = summarizer(1_000_000, Some(16_384));
-        assert_eq!(big.planning_limit(16_384), MAX_INPUT_TOKENS);
-        assert_eq!(
-            big.input_budget(16_384).min(MAX_INPUT_TOKENS),
-            MAX_INPUT_TOKENS
-        );
-        // A smaller window is bounded by its own safe line, not by 64K, and the
+        assert_eq!(big.planning_limit(16_384), big.input_budget(16_384));
+        // A smaller window is bounded by its own safe line, and the
         // full configured budget is reserved from the first request.
         let small = summarizer(16_000, Some(4096));
         assert_eq!(small.planning_limit(4096), 9_280);
         let configured = summarizer(16_000, Some(8192));
         assert_eq!(configured.planning_limit(8192), 5_184);
-        // A missing or zero cap uses the fixed documented fallback, bounded by
-        // the single-request ceiling and the window.
+        // A missing or zero cap uses the fixed documented fallback, bounded by the window.
         let absent = summarizer(1_000_000, None);
-        assert_eq!(absent.planning_limit(FALLBACK_OUTPUT), MAX_INPUT_TOKENS);
+        assert_eq!(
+            absent.planning_limit(FALLBACK_OUTPUT),
+            absent.input_budget(FALLBACK_OUTPUT)
+        );
         let zero = summarizer(1_000_000, Some(0));
-        assert_eq!(zero.planning_limit(FALLBACK_OUTPUT), MAX_INPUT_TOKENS);
+        assert_eq!(
+            zero.planning_limit(FALLBACK_OUTPUT),
+            zero.input_budget(FALLBACK_OUTPUT)
+        );
         // The same fallback in a 16k window is rejected by context validation,
         // not turned into an unsafe request.
         let small_absent = summarizer(16_000, None);

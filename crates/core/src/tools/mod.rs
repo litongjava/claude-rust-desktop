@@ -593,7 +593,7 @@ fn default_bash_timeout_secs() -> u64 {
 }
 
 mod dangerous_command;
-mod text_edit;
+pub(crate) mod text_edit;
 pub fn is_dangerous_command(command: &str) -> bool {
     dangerous_command::matches(command)
 }

@@ -1730,10 +1730,10 @@ impl Frame {
         selection: &mut super::mouse_selection::Selection,
         mouse: crossterm::event::MouseEvent,
         up: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let page = (self.size.1 as usize).saturating_sub(self.composer_height);
         if page == 0 {
-            return Ok(());
+            return Ok(false);
         }
         if !selection.document() {
             self.refresh_history(state, self.size.0.saturating_sub(1) as usize, self.size.1);
@@ -1742,7 +1742,7 @@ impl Frame {
                 page,
                 self.history_view.header_rows(page),
             ) else {
-                return Ok(());
+                return Ok(false);
             };
             self.history_view.open_at(top)?;
         }
@@ -1753,7 +1753,8 @@ impl Frame {
             page,
             self.history_view.header_rows(page),
             mouse,
-        )
+        )?;
+        Ok(true)
     }
 
     // MCP starts write the input to scrollback. Reuse it as a live header
@@ -2331,7 +2332,7 @@ impl Frame {
             agent_rows.truncate(limit - 1);
             agent_rows.push(clip(&format!("  … {hidden} more agents"), width));
         } else { agent_rows.truncate(limit); }
-        lines.splice(2..2, agent_rows);
+        lines.splice(3..3, agent_rows);
         let mut notices = Vec::new();
         if !state.notices.is_empty() {
             notices.push(String::new());
@@ -3135,12 +3136,13 @@ fn run(
                         screen.draw(state)?;
                         continue;
                     }
-                    if screen.history_view.active() && !super::scrollback::compact() {
+                    if screen.history_view.active()
+                        && !super::scrollback::compact()
+                        && key.code == KeyCode::Esc
+                    {
                         screen.history_view.close()?;
-                        if key.code == KeyCode::Esc {
-                            screen.draw(state)?;
-                            continue;
-                        }
+                        screen.draw(state)?;
+                        continue;
                     }
                     // With a menu open, shift+tab belongs to the menu.
                     if crate::keybindings::is_cycle_permission(key) && state.choice.is_none() {
@@ -3348,21 +3350,35 @@ fn run(
                         drag_mouse = None;
                     }
                     let page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
-                    if selection.active()
+                    let edge_drag = selection.can_scroll_with(page)
+                        && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1));
+                    if selection.active() && !edge_drag {
+                        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                            copy_click.event(mouse, None);
+                            if selection.drag(mouse)? {
+                                continue;
+                            }
+                        } else if selection.finish_drag(mouse)? {
+                            continue;
+                        }
+                    }
+                    if selection.can_scroll_with(page)
                         && (matches!(
                             mouse.kind,
                             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                         ) || (mouse.kind == MouseEventKind::Drag(MouseButton::Left)
                             && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1))))
                     {
-                        screen.drag_selection(
+                        if screen.drag_selection(
                             state,
                             &mut selection,
                             mouse,
                             mouse.kind == MouseEventKind::ScrollUp || mouse.row == 0,
-                        )?;
-                        last_drag = Instant::now();
-                        continue;
+                        )? {
+                            last_drag = Instant::now();
+                            continue;
+                        }
                     }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && state.choice.is_none()
@@ -3685,10 +3701,11 @@ fn run(
                 _ => {}
             }
         }
-        if selection.active() && last_drag.elapsed() >= Duration::from_millis(80) {
+        let drag_page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
+        if selection.can_scroll_with(drag_page) && last_drag.elapsed() >= Duration::from_millis(80)
+        {
             if let Some(mouse) = drag_mouse {
-                let page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
-                if mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1) {
+                if mouse.row == 0 || mouse.row as usize >= drag_page.saturating_sub(1) {
                     screen.drag_selection(state, &mut selection, mouse, mouse.row == 0)?;
                     last_drag = Instant::now();
                 }

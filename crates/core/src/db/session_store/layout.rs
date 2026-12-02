@@ -548,7 +548,7 @@ fn is_prefixed_version(kind: i32, version: i32) -> bool {
     (kind == GLOBAL && version >= 18) || (kind == SESSION && version >= 17)
 }
 
-fn table_name(kind: i32, version: i32, base: &str) -> String {
+pub(super) fn table_name(kind: i32, version: i32, base: &str) -> String {
     if is_prefixed_version(kind, version) {
         format!("deepseek_code_{base}")
     } else {

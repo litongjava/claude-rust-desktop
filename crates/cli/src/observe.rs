@@ -104,6 +104,18 @@ pub fn execution_lease_active(session: &Session) -> Result<bool> {
     session.selected_session()?.repository().execution_active(&session.paths.data_dir)
 }
 
+/// Formatted local start time (e.g. `12:54 PM`) of a turn owned elsewhere.
+pub fn running_since(session: &Session) -> Option<String> {
+    let turn = session.selected_session().ok()?.repository().running_turn().ok()??;
+    chrono::DateTime::parse_from_rfc3339(&turn.started_at)
+        .ok()
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%-I:%M %p")
+                .to_string()
+        })
+}
+
 /// The truthful resume notice for a turn owned elsewhere.
 pub fn running_notice(session: &Session) -> Result<String> {
     let turn = session.selected_session()?.repository().running_turn()?;
@@ -227,10 +239,13 @@ impl Observer {
                 }
                 self.render(&selected, &turn.turn_id, workspace, &mut updates)?;
             }
+            let activity =
+                deepseek_code_core::services::compaction::active_compaction_notice(root, session_id)
+                    .or_else(|| self.activity.clone());
             return Ok(PollResult {
                 state: State::Running,
                 updates,
-                activity: self.activity.clone(),
+                activity,
             });
         }
         if !self.announced {

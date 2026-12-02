@@ -115,7 +115,11 @@ impl McpToolRegistry {
             .list_servers()
             .await
             .into_iter()
-            .any(|s| (s.id == server_id || normalize_name(&s.id) == server_id) && s.enabled && s.running)
+            .any(|s| {
+                (s.id == server_id || normalize_name(&s.id) == server_id)
+                    && s.running
+                    && (s.enabled || self.manager.is_mode_enabled(&s.id))
+            })
     }
 
     pub async fn get_all_tools(&self) -> Result<Vec<McpToolDefinition>> {
@@ -142,7 +146,9 @@ impl McpToolRegistry {
         ];
 
         for server in servers {
-            if !server.config.enabled || !server.status.running {
+            if (!server.config.enabled && !manager.is_mode_enabled(&server.config.id))
+                || !server.status.running
+            {
                 continue;
             }
 
@@ -279,7 +285,9 @@ impl McpToolRegistry {
         }
 
         for server in servers {
-            if !server.config.enabled || !server.status.running {
+            if (!server.config.enabled && !manager.is_mode_enabled(&server.config.id))
+                || !server.status.running
+            {
                 continue;
             }
 

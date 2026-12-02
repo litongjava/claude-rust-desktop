@@ -11,6 +11,15 @@ pub struct Launch {
     pub resume_terminal: bool,
 }
 
+impl Launch {
+    pub fn with_auto_continue(mut self, enabled: bool) -> Self {
+        if enabled {
+            self.arguments.push("--restart-continue".into());
+        }
+        self
+    }
+}
+
 /// The launcher has already resolved these paths against its original cwd.
 fn workspace_args(arguments: &mut Vec<OsString>, data_dir: &Path, workspace: Option<&Path>) {
     arguments.extend(["--data-dir".into(), data_dir.as_os_str().into()]);
@@ -53,6 +62,7 @@ pub fn resume(cli: &Cli, session: &Session) -> Result<Launch> {
         "coordination_dir",
         "resume",
         "continue_session",
+        "restart_continue",
         "session_id",
         "fork_session",
         "worktree",
@@ -244,6 +254,11 @@ mod tests {
         };
 
         let kept = inspect(resume(&cli, &session).unwrap());
+        assert!(!kept.restart_continue);
+        let continued = inspect(resume(&cli, &session).unwrap().with_auto_continue(true));
+        assert_eq!(continued.resume.as_deref(), Some(session.id.as_str()));
+        assert!(continued.restart_continue);
+        assert!(!inspect(resume(&continued, &session).unwrap()).restart_continue);
         assert!(kept.api_key_env.is_none() && kept.base_url.is_none() && kept.api_format.is_none());
         assert!(kept.model.is_none() && kept.provider.is_none() && kept.max_tokens.is_none());
         assert_eq!(
