@@ -59,9 +59,13 @@ pub struct FunctionCall {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OpenAIResponse {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub object: String,
+    #[serde(default)]
     pub created: u64,
+    #[serde(default)]
     pub model: String,
     pub choices: Vec<OpenAIChoice>,
     #[serde(
@@ -73,6 +77,7 @@ pub struct OpenAIResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OpenAIChoice {
+    #[serde(default)]
     pub index: usize,
     pub message: OpenAIMessage,
     pub finish_reason: Option<String>,
@@ -80,15 +85,20 @@ pub struct OpenAIChoice {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OpenAIStreamChunk {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub object: String,
+    #[serde(default)]
     pub created: u64,
+    #[serde(default)]
     pub model: String,
     pub choices: Vec<OpenAIStreamChoice>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OpenAIStreamChoice {
+    #[serde(default)]
     pub index: usize,
     pub delta: OpenAIDelta,
     pub finish_reason: Option<String>,
@@ -666,5 +676,35 @@ pub fn apply_effort(body: &mut Value, effort: Option<&str>, base_url: &str) {
             body["thinking"] = json!({"type": if effort == "off" { "disabled" } else { "enabled" }});
             if effort != "off" { body["reasoning_effort"] = json!(effort); }
         } else { body["reasoning_effort"] = json!(if effort == "off" { "none" } else { effort }); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openai_response_deserializes_without_created_field() {
+        let raw = r#"{"usage":{"completion_tokens":5,"prompt_tokens":23,"total_tokens":28},"model":"gpt-6.2-astra","id":"resp_0c331349767c4e78016b1007f4792c87d09ebd4cc169e982ab","choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"OK"}}],"object":"chat.completion"}"#;
+        let parsed: OpenAIResponse = serde_json::from_str(raw).expect("response should deserialize");
+        assert_eq!(parsed.created, 0);
+        assert_eq!(parsed.model, "gpt-6.2-astra");
+        assert_eq!(parsed.choices.len(), 1);
+        assert!(matches!(
+            parsed.choices[0].message.content,
+            OpenAIContent::Text(ref text) if text == "OK"
+        ));
+        assert!(parsed.usage.is_some());
+    }
+
+    #[test]
+    fn openai_stream_chunk_deserializes_without_created_field() {
+        let raw = r#"{"id":"chunk-1","object":"chat.completion.chunk","model":"gpt-6.2-astra","choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}"#;
+        let parsed: OpenAIStreamChunk =
+            serde_json::from_str(raw).expect("stream chunk should deserialize");
+        assert_eq!(parsed.created, 0);
+        assert_eq!(parsed.choices.len(), 1);
+        assert_eq!(parsed.choices[0].index, 0);
+        assert_eq!(parsed.choices[0].delta.content.as_deref(), Some("OK"));
     }
 }

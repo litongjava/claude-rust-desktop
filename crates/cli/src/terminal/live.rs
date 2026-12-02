@@ -3190,7 +3190,20 @@ fn run(
                         drag_mouse = None;
                     }
                     let page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
-                    if selection.active()
+                    let edge_drag = selection.can_scroll_with(page)
+                        && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1));
+                    if selection.active() && !edge_drag {
+                        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                            copy_click.event(mouse, None);
+                            if selection.drag(mouse)? {
+                                continue;
+                            }
+                        } else if selection.finish_drag(mouse)? {
+                            continue;
+                        }
+                    }
+                    if selection.can_scroll_with(page)
                         && (matches!(
                             mouse.kind,
                             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -3501,10 +3514,11 @@ fn run(
                 _ => {}
             }
         }
-        if selection.active() && last_drag.elapsed() >= Duration::from_millis(80) {
+        let drag_page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
+        if selection.can_scroll_with(drag_page) && last_drag.elapsed() >= Duration::from_millis(80)
+        {
             if let Some(mouse) = drag_mouse {
-                let page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
-                if mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1) {
+                if mouse.row == 0 || mouse.row as usize >= drag_page.saturating_sub(1) {
                     screen.drag_selection(state, &mut selection, mouse, mouse.row == 0)?;
                     last_drag = Instant::now();
                 }

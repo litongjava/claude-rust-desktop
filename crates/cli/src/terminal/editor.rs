@@ -2694,6 +2694,20 @@ impl PromptEditor {
                     // on the last rows again.
                 }
                 Event::Mouse(mouse) => {
+                    let page = (rows as usize).saturating_sub(lines.len());
+                    let edge_drag = selection.can_scroll_with(page)
+                        && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1));
+                    if selection.active() && !edge_drag {
+                        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                            copy_click.event(mouse, None);
+                            if selection.drag(mouse)? {
+                                continue;
+                            }
+                        } else if selection.finish_drag(mouse)? {
+                            continue;
+                        }
+                    }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         selection_size = Some((cols, rows));
                     }
@@ -2763,8 +2777,7 @@ impl PromptEditor {
                         continue;
                     }
                     let page = (rows as usize).saturating_sub(lines.len());
-                    if selection.active()
-                        && page > 0
+                    if selection.can_scroll_with(page)
                         && (matches!(
                             mouse.kind,
                             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
