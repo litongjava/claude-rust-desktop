@@ -1,0 +1,389 @@
+//! Force the actual blocking operation in each lifecycle phase before delivering a stop.
+use super::*;
+use crate::linux_terminal::Terminal;
+use deepseek_code_core::services::session_worker;
+use portable_pty::CommandBuilder;
+use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+
+fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !ready() {
+        assert!(Instant::now() < end, "did not reach {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn blocked(pid: u32, operation: &str) -> bool {
+    fs::read_dir(format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .any(|task| {
+            let path = task.path();
+            fs::read_to_string(path.join("comm")).is_ok_and(|n| n.trim() == "worker-view")
+                && fs::read_to_string(path.join("wchan")).is_ok_and(|w| w.contains(operation))
+        })
+}
+
+fn lock_writer(data: &Path, session: &str, held: bool) -> Option<rusqlite::Connection> {
+    held.then(|| {
+        let writer = crate::fixture_sql::shard_connection(data, session).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        writer
+    })
+}
+
+fn check_writer(writer: &Option<rusqlite::Connection>) {
+    assert!(writer.as_ref().is_none_or(|conn| !conn.is_autocommit()));
+}
+
+fn assert_causes(text: &str, order: Order, stdout: bool) {
+    assert_eq!(
+        text.contains("interrupted by Ctrl+C"),
+        matches!(order, Order::Int | Order::IntTerm),
+        "{text}"
+    );
+    assert_eq!(
+        text.contains("interrupted by termination"),
+        matches!(order, Order::Term | Order::IntTerm),
+        "{text}"
+    );
+    assert_eq!(text.contains("failed printing to stdout"), stdout, "{text}");
+    if stdout {
+        assert!(text.contains("os error 28"), "{text}");
+    }
+}
+
+fn pipe_phase(final_drain: bool, order: Order, held: bool) {
+    let mut observer = Observer::start(final_drain);
+    let state = observer.state();
+    let session = state["session_id"].as_str().unwrap();
+    let pid = observer.helper.child().id();
+    if final_drain {
+        // Both records must reach the same render batch. Its stdout write
+        // can then fail after the worker acknowledges the stop.
+        let events = [
+            serde_json::json!({"type":"notice","message":"late notice".repeat(24000)}),
+            serde_json::json!({"type":"text","delta":"late stdout\n"}),
+        ];
+        let batch = format!("{}\n{}\n", events[0], events[1]);
+        OpenOptions::new()
+            .append(true)
+            .open(observer.job.join("output.jsonl"))
+            .unwrap()
+            .write_all(batch.as_bytes())
+            .unwrap();
+    } else {
+        observer.fill_stderr();
+        // Seed a persisted monitor event. The claim proves that this is the
+        // periodic notice producer, independent of the job's JSONL renderer.
+        let id = uuid::Uuid::new_v4().to_string();
+        let tasks = observer.data.join("data/session-tasks");
+        fs::create_dir_all(&tasks).unwrap();
+        let db = rusqlite::Connection::open(tasks.join(format!("{session}.sqlite3"))).unwrap();
+        db.execute_batch("CREATE TABLE IF NOT EXISTS deepseek_code_tasks (id TEXT PRIMARY KEY, body TEXT NOT NULL)").unwrap();
+        let directory = observer.data.join("tasks/shell").join(session).join(&id);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("events.jsonl"),
+            "{\"seq\":1,\"kind\":\"output\",\"text\":\"phase notice\"}\n",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO deepseek_code_tasks VALUES(?1,?2)",
+            rusqlite::params![
+                id,
+                r#"{"subject":"phase monitor","metadata":{"monitor":true}}"#
+            ],
+        )
+        .unwrap();
+        until("claimed monitor event", || {
+            db.query_row(
+                "SELECT count(*) FROM deepseek_code_monitor_event_claims WHERE task_id=?1",
+                [&id],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_ok_and(|n| n == 1)
+        });
+    }
+    until("blocked stderr write", || blocked(pid, "pipe_write"));
+    let writer = lock_writer(&observer.data, session, held);
+    let start = Instant::now();
+    observer.send(if order == Order::Term {
+        libc::SIGTERM
+    } else {
+        libc::SIGINT
+    });
+    wait_for(&observer.job.join("cancel"), |s| s == "cancel", start);
+    let marker = start.elapsed();
+    if order == Order::IntTerm {
+        std::thread::sleep(SECOND_SIGNAL.saturating_sub(start.elapsed()));
+        observer.send(libc::SIGTERM);
+    }
+    if final_drain {
+        let mut job = state;
+        job["status"] = "cancelled".into();
+        job["finished_ms"] = chrono::Utc::now().timestamp_millis().into();
+        let saved = observer.job.join("ack.tmp");
+        fs::write(&saved, serde_json::to_vec(&job).unwrap()).unwrap();
+        fs::rename(saved, observer.job.join("state.json")).unwrap();
+        // Keep the output pending across settlement before releasing the fd.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(observer.helper.child().try_wait().unwrap().is_none());
+        let mut pipe = observer.stderr.take().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut pipe, &mut std::io::sink()).unwrap());
+    }
+    let elapsed = observer.exit(start);
+    check_writer(&writer);
+    let result = fs::read_to_string(observer.dir.path().join("observer-result")).unwrap();
+    assert!(
+        result.contains(&format!("stdout_failed={final_drain}")),
+        "{result}"
+    );
+    assert_causes(&result, order, final_drain);
+    let log = fs::read_to_string(observer.job.join("stderr.log")).unwrap();
+    assert_causes(log.lines().last().unwrap(), order, final_drain);
+    if !final_drain {
+        assert_eq!(observer.state()["status"], "running");
+        assert!(
+            log.contains(if held {
+                "database stayed locked"
+            } else {
+                "Timed out waiting"
+            }),
+            "{log}"
+        );
+    }
+    println!(
+        "phase={} order={order:?} writer_held={held} marker={marker:?} exit={elapsed:?}",
+        if final_drain {
+            "final-drain"
+        } else {
+            "monitor-notice"
+        }
+    );
+}
+
+struct StartupGate(PathBuf);
+
+impl Drop for StartupGate {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0.join("release"), "");
+        // The fixture wrapper is the leader of its own supervisor process group.
+        if let Ok(pid) = fs::read_to_string(self.0.join("entered"))
+            .and_then(|s| s.trim().parse::<i32>().map_err(std::io::Error::other))
+        {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+async fn pty_phase(startup: bool, order: Order, held: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = root.join("data");
+    let exe = std::env::current_exe().unwrap();
+    let mut cmd = CommandBuilder::new(&exe);
+    cmd.args([
+        "--ignored",
+        "--exact",
+        "worker_frontend::failure_tests::observer_signal_helper",
+        "--nocapture",
+        "--test-threads=1",
+    ]);
+    cmd.env_clear();
+    cmd.cwd(root);
+    cmd.env("HOME", root);
+    cmd.env("PATH", std::env::var_os("PATH").unwrap());
+    cmd.env("TERM", "xterm-256color");
+    cmd.env(super::super::OBSERVER_HELPER_DIR, root);
+    cmd.set_controlling_tty(true);
+    let _gate = startup.then(|| {
+        fs::write(root.join("startup"), "").unwrap();
+        let wrapper = root.join("supervisor");
+        fs::write(&wrapper, r#"#!/bin/sh
+if [ -n "$DEEPSEEK_CODE_SESSION_SUPERVISOR" ]; then
+    echo "$$" > "$DCL_OBSERVER_HELPER_DIR/entered"
+    while [ ! -f "$DCL_OBSERVER_HELPER_DIR/release" ]; do sleep .02; done
+fi
+DCL_TEST_ARGV_LINES=dcl exec "$DCL_TEST_BINARY" --ignored --exact terminal_output::tests::instrumented_cli --nocapture
+"#).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        cmd.env("DCL_TEST_SELF_EXE", wrapper);
+        cmd.env("DCL_TEST_BINARY", &exe);
+        StartupGate(root.to_owned())
+    });
+    if !startup {
+        fs::write(root.join("live-fifo"), "").unwrap();
+    }
+    let mut tty = Terminal::spawn_with_columns(cmd, 100);
+    let pid = tty.pid();
+    until("live foreground phase", || {
+        tty.pump(true);
+        if root.join("observer-result").exists() {
+            panic!(
+                "exited before stop: {}",
+                fs::read_to_string(root.join("observer-result")).unwrap()
+            );
+        }
+        if startup {
+            root.join("entered").exists()
+        } else {
+            blocked(pid, "partner")
+        }
+    });
+    let tty_fd = fs::File::open(format!("/proc/{pid}/fd/0")).unwrap();
+    let mut attrs = std::mem::MaybeUninit::<libc::termios>::uninit();
+    assert_eq!(
+        unsafe { libc::tcgetattr(tty_fd.as_raw_fd(), attrs.as_mut_ptr()) },
+        0
+    );
+    assert_eq!(
+        unsafe { attrs.assume_init() }.c_lflag & libc::ISIG,
+        0,
+        "Ctrl+C would become an OS signal"
+    );
+    let session = fs::read_to_string(root.join("session-id")).unwrap();
+    let writer = lock_writer(&data, &session, held);
+    let jobs = data.join("tasks/background");
+    let job = (!startup).then(|| jobs.join(fs::read_to_string(root.join("job-id")).unwrap()));
+    let no_jobs = || {
+        !fs::read_dir(&jobs)
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().join("state.json").exists())
+    };
+    if startup {
+        assert!(no_jobs());
+    }
+    let hold_drain = startup && order == Order::IntTerm;
+    if hold_drain {
+        // Stop terminal transmission while the raw reader is in poll. It can
+        // accept the key, but its next paint (or final clear) cannot complete.
+        until("live input poll", || blocked(pid, "poll"));
+        assert_eq!(unsafe { libc::tcflow(tty_fd.as_raw_fd(), libc::TCOOFF) }, 0);
+    }
+    let start = Instant::now();
+    if order == Order::Term {
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    } else {
+        tty.send(b"\x03");
+    }
+    let mut marker = None;
+    if let Some(job) = &job {
+        wait_for(&job.join("cancel"), |s| s == "cancel", start);
+        marker = Some(start.elapsed());
+    }
+    if order == Order::IntTerm {
+        std::thread::sleep(SECOND_SIGNAL.saturating_sub(start.elapsed()));
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+    }
+    if hold_drain {
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(unsafe { libc::tcflow(tty_fd.as_raw_fd(), libc::TCOON) }, 0);
+    }
+    tty.wait_success_for((GRACE + MARGIN).saturating_sub(start.elapsed()))
+        .await;
+    let elapsed = start.elapsed();
+    assert!(elapsed < GRACE + MARGIN);
+    check_writer(&writer);
+    drop(writer);
+    let result = fs::read_to_string(root.join("observer-result")).unwrap();
+    assert_causes(&result, order, false);
+    if let Some(job) = job {
+        let log = fs::read_to_string(job.join("stderr.log")).unwrap();
+        assert_causes(log.lines().last().unwrap(), order, false);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fs::read(job.join("state.json")).unwrap())
+                .unwrap()["status"],
+            "running"
+        );
+    } else {
+        assert!(no_jobs(), "startup submitted after stop");
+        fs::write(root.join("release"), "").unwrap();
+        // The supervisor can publish its PID before the host binds its socket.
+        let worker = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                if let Some(worker) = session_worker::current(&data, &session).unwrap() {
+                    assert_ne!(worker.status, "stopped", "{worker:?}");
+                    if worker.status == "running"
+                        && session_worker::call(&worker, &session_worker::Request::Ping)
+                            .await
+                            .is_ok()
+                    {
+                        break worker;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("released worker never served a ping");
+        assert!(no_jobs(), "late submission after readiness");
+        session_worker::shutdown_worker(&worker).await.unwrap();
+    }
+    println!(
+        "phase={} order={order:?} writer_held={held} marker={marker:?} exit={elapsed:?}",
+        if startup { "startup" } else { "live-output" }
+    );
+}
+
+macro_rules! phase_pair {
+    ($case:ident($phase:expr, $order:ident), $free:ident, $held:ident) => {
+        #[tokio::test]
+        async fn $free() {
+            $case($phase, Order::$order, false).await;
+        }
+        #[tokio::test]
+        async fn $held() {
+            $case($phase, Order::$order, true).await;
+        }
+    };
+}
+
+async fn fallback(drain: bool, order: Order, held: bool) {
+    pipe_phase(drain, order, held);
+}
+phase_pair!(pty_phase(true, Term), startup_term_free, startup_term_held);
+phase_pair!(
+    pty_phase(true, Int),
+    startup_live_ctrl_c_free,
+    startup_live_ctrl_c_held
+);
+phase_pair!(
+    pty_phase(true, IntTerm),
+    startup_live_ctrl_c_then_term_free,
+    startup_live_ctrl_c_then_term_held
+);
+phase_pair!(
+    pty_phase(false, Term),
+    live_blocked_term_free,
+    live_blocked_term_held
+);
+phase_pair!(
+    pty_phase(false, Int),
+    live_blocked_ctrl_c_free,
+    live_blocked_ctrl_c_held
+);
+phase_pair!(
+    pty_phase(false, IntTerm),
+    live_blocked_ctrl_c_then_term_free,
+    live_blocked_ctrl_c_then_term_held
+);
+phase_pair!(fallback(false, Term), monitor_term_free, monitor_term_held);
+phase_pair!(
+    fallback(false, IntTerm),
+    monitor_int_then_term_free,
+    monitor_int_then_term_held
+);
+phase_pair!(
+    fallback(true, Term),
+    final_drain_term_stdout_free,
+    final_drain_term_stdout_held
+);
+phase_pair!(
+    fallback(true, IntTerm),
+    final_drain_int_term_stdout_free,
+    final_drain_int_term_stdout_held
+);

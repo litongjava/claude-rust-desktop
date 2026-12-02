@@ -1,6 +1,9 @@
 #[cfg(test)]
 #[path = "../../core/tests/support/session_sql.rs"]
 mod fixture_sql;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../tests/support/linux_terminal.rs"]
+mod linux_terminal;
 #[macro_use]
 mod terminal_output;
 mod request_attempts;

@@ -151,10 +151,14 @@ impl Terminal {
     }
 
     pub(crate) fn spawn(command: CommandBuilder) -> Self {
+        Self::spawn_with_columns(command, 120)
+    }
+
+    pub(crate) fn spawn_with_columns(command: CommandBuilder, cols: u16) -> Self {
         let pty = native_pty_system()
             .openpty(PtySize {
                 rows: 40,
-                cols: 120,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
@@ -265,7 +269,11 @@ impl Terminal {
     }
 
     pub(crate) async fn wait_success(&mut self) {
-        tokio::time::timeout(EXIT_TIMEOUT, async {
+        self.wait_success_for(EXIT_TIMEOUT).await;
+    }
+
+    pub(crate) async fn wait_success_for(&mut self, remaining: Duration) {
+        tokio::time::timeout(remaining, async {
             loop {
                 if let Some((status, _)) = self.process.try_reap() {
                     assert!(status.success(), "{status}");

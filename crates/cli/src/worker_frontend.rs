@@ -2513,6 +2513,14 @@ mod failure_tests {
         )
         .await
         .unwrap();
+        std::fs::write(dir.join("session-id"), &parent).unwrap();
+        std::fs::write(dir.join("data-dir"), paths.data_dir.display().to_string()).unwrap();
+        if dir.join("startup").exists() {
+            let text = "observe worker startup";
+            let result = turn(&cli, &session, text, &mut None, crate::session::TurnOrigin::User(text), None).await;
+            std::fs::write(dir.join("observer-result"), format!("{result:?}")).unwrap();
+            return;
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let directory = paths.data_dir.join("tasks/background").join(&id);
         std::fs::create_dir_all(&directory).unwrap();
@@ -2544,9 +2552,14 @@ mod failure_tests {
             "type": "notice",
             "message": format!("{}{}", "OBSERVER-NOTICE-", "N".repeat(200_000)),
         });
-        std::fs::write(directory.join("output.jsonl"), format!("{notice}\n")).unwrap();
+        if dir.join("live-fifo").exists() {
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(directory.join("output.jsonl").as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        } else {
+            std::fs::write(directory.join("output.jsonl"), format!("{notice}\n")).unwrap();
+        }
         std::fs::write(dir.join("job-id"), &id).unwrap();
-        std::fs::write(dir.join("data-dir"), paths.data_dir.display().to_string()).unwrap();
         std::fs::write(dir.join("ready"), b"").unwrap();
         // The matrix injects a real redirected stdout failure during attach.
         // Restore the harness output before it prints the child's test result.

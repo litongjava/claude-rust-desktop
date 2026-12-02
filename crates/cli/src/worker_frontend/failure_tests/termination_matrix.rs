@@ -28,7 +28,7 @@ struct Observer {
     job: PathBuf,
     data: PathBuf,
     // Keep the read end open even when the output is deliberately backpressured.
-    _stderr: BufReader<ChildStderr>,
+    stderr: Option<BufReader<ChildStderr>>,
 }
 
 impl Observer {
@@ -64,7 +64,7 @@ impl Observer {
             helper,
             job,
             data,
-            _stderr: stderr,
+            stderr: Some(stderr),
         }
     }
 
@@ -272,3 +272,5 @@ cases!(
     stdout_then_sigterm_free,
     stdout_then_sigterm_held
 );
+
+mod phase_tests;

@@ -507,6 +507,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- signals::
 
 Linux 前台 worker 的五秒期限从本次观察首次收到中断、终止或 stdout 写入失败时计算。运行 `cargo test --locked -p deepseek-code-cli --bin dcl -- worker_frontend::failure_tests::termination_matrix:: --nocapture`。SIGTERM、Ctrl+C 后 SIGTERM、SIGTERM 后 Ctrl+C、仅 Ctrl+C、stdout 写入失败后 SIGTERM 分别配合空闲写锁及持锁直到子进程退出，共十种组合。确认协作取消标记及时出现、后续信号不重置期限、原始诊断保留、任务仍为 running。最后两格保持 stderr 管道满，stdout 单独出错只分离视图。
 
+同一命令还运行 Linux 生命周期矩阵。启动格在 supervisor 就绪前停住它，经 40×100 原始 PTY 输入 Ctrl+C 或发 SIGTERM，前端退出后才放行 supervisor，探活并检查未提交任务。观察格把事件文件换成 FIFO，在读取阻塞时按真实 Ctrl+C，也覆盖随后到达的 SIGTERM。通知格填满 stderr 管道，验证 monitor 事件已持久认领后再发信号。最终排空格在同一批次阻塞通知、确认任务已取消，再允许文本写入 /dev/full；检查返回的 stdout 错误类型、ENOSPC 和持久日志中的全部原因。每种情况都在 SQLite 写锁空闲及持有至观察进程退出两种条件下运行，从第一次输入计时，取消标记限 950 ms，退出限 5.6 秒。
+
 #### Q1. Linux PTY 断开
 
 ```bash
