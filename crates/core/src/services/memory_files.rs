@@ -596,12 +596,16 @@ impl FileMemory {
             // under an outside symlink alias must not bypass managed I/O.
             let resolved = resolve_memory_target(&absolute, 0)?;
             // A leaf link can resolve outside memory even when its parent is a managed alias.
-            let real_parent = absolute.parent().and_then(|parent| parent.canonicalize().ok());
+            let real_parent = absolute
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok());
             let profile_tail = profile_relative(&root, &absolute);
             if profile_tail.is_some()
                 || profile_relative(&root, &normalized).is_some()
                 || profile_relative(&root, &resolved).is_some()
-                || real_parent.as_deref().is_some_and(|p| profile_relative(&root, p).is_some())
+                || real_parent
+                    .as_deref()
+                    .is_some_and(|parent| profile_relative(&root, parent).is_some())
             {
                 ensure!(
                     config(&self.context)?.profile_enabled,
@@ -1466,6 +1470,10 @@ mod tests {
         symlink(dir, &alias)?;
         assert!(memory
             .target("Write", &json!({"file_path":alias.join("new.md")}), "")
+            .is_err());
+        symlink(&outside, dir.join("outbound.md"))?;
+        assert!(memory
+            .target("Write", &json!({"file_path":alias.join("outbound.md")}), "")
             .is_err());
         let moved = tmp.path().join("moved");
         std::fs::rename(dir, &moved)?;
