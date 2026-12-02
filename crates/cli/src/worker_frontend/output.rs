@@ -1,138 +1,167 @@
-//! A blocked terminal write or renderer join must not hold the observation task.
+//! The foreground view and every terminal write belong to one output thread.
 use super::{render, render_text, result_text, Action, Shutdown, TurnDisplay};
+use crate::terminal::live::LiveControls;
 use anyhow::{Context, Result};
 use serde_json::Value;
-use std::ops::{Deref, DerefMut};
 use std::sync::mpsc;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc::UnboundedReceiver, oneshot};
 
-type Batch = (TurnDisplay, bool, Result<()>);
-type Work = Box<dyn FnOnce() + Send>;
+type Work = Box<dyn FnOnce(&mut Option<TurnDisplay>) + Send>;
 
 pub(super) struct WorkerDisplay {
-    view: Option<TurnDisplay>,
+    shutdown: Shutdown,
     output: mpsc::Sender<Work>,
-    pending: Option<oneshot::Receiver<Batch>>,
+    pub(super) live: Option<LiveControls>,
+    actions: Option<UnboundedReceiver<Action>>,
 }
 
 impl WorkerDisplay {
-    pub(super) fn new(display: TurnDisplay) -> Result<Self> {
+    pub(super) async fn start(
+        shutdown: &Shutdown,
+        open: impl FnOnce() -> Result<TurnDisplay> + Send + 'static,
+    ) -> Result<Self> {
         let (output, queue) = mpsc::channel::<Work>();
-        // Unlike a blocking-pool job, a stalled OS write does not keep the
-        // Tokio runtime alive when this frontend exits.
+        let (ready, opened) = oneshot::channel();
+        let stop = shutdown.clone();
         std::thread::Builder::new()
             .name("worker-view".into())
             .spawn(move || {
+                crate::terminal_output::observe_stdout_on_this_thread(move |e| {
+                    stop.stdout_failed(e)
+                });
+                let mut view = match open() {
+                    Ok(view) => view,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                let controls = view.live.as_ref().map(|live| live.controls.clone());
+                let actions = view.live.as_mut().map(|live| {
+                    std::mem::replace(&mut live.actions, tokio::sync::mpsc::unbounded_channel().1)
+                });
+                if ready.send(Ok((controls, actions))).is_err() {
+                    return;
+                }
+                let mut view = Some(view);
                 for work in queue {
-                    work();
+                    work(&mut view);
                 }
             })?;
+        let (live, actions) = opened
+            .await
+            .context("Worker output stopped during startup")??;
         Ok(Self {
-            view: Some(display),
+            shutdown: shutdown.clone(),
             output,
-            pending: None,
+            live,
+            actions,
         })
+    }
+
+    fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Option<TurnDisplay>) -> T + Send + 'static,
+    ) -> oneshot::Receiver<T> {
+        let (send, receive) = oneshot::channel();
+        let _ = self.output.send(Box::new(move |view| {
+            let _ = send.send(work(view));
+        }));
+        receive
     }
 
     pub(super) fn dispatch<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> oneshot::Receiver<T> {
-        let (send, receive) = oneshot::channel();
-        let _ = self.output.send(Box::new(move || {
-            let _ = send.send(work());
-        }));
-        receive
+        self.run(move |_| work())
     }
 
-    pub(super) async fn events(
-        &mut self,
-        events: Vec<Value>,
-        streamed: &mut bool,
-        shutdown: Shutdown,
-    ) -> Result<()> {
+    pub(super) fn update(&self, work: impl FnOnce(&mut TurnDisplay) + Send + 'static) {
+        self.shutdown.enqueue(|| {
+            let _ = self.output.send(Box::new(move |view| {
+                if let Some(view) = view {
+                    work(view);
+                }
+            }));
+        });
+    }
+
+    pub(super) fn notice(&self, text: &str) {
+        let text = text.to_owned();
+        self.update(move |view| view.notice(&text));
+    }
+
+    pub(super) fn hook_progress(&self, id: &str, message: Option<&str>) {
+        let id = id.to_owned();
+        let message = message.map(str::to_owned);
+        self.update(move |view| view.hook_progress(&id, message.as_deref()));
+    }
+
+    pub(super) fn inspection(&self, command: &str, text: &str) {
+        let command = command.to_owned();
+        let text = text.to_owned();
+        self.update(move |view| view.inspection(&command, &text));
+    }
+
+    pub(super) async fn action(&mut self) -> Option<Action> {
+        match &mut self.actions {
+            Some(actions) => actions.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    pub(super) fn pending_actions(&mut self) -> Vec<Action> {
+        let mut pending = Vec::new();
+        if let Some(actions) = &mut self.actions {
+            while let Ok(action) = actions.try_recv() {
+                pending.push(action);
+            }
+        }
+        pending
+    }
+
+    pub(super) async fn events(&self, events: Vec<Value>, streamed: &mut bool) -> Result<()> {
         if events.is_empty() {
             return Ok(());
         }
-        let mut view = self.view.take().expect("observation owns the display");
         let mut streaming = *streamed;
-        self.pending = Some(self.dispatch(move || {
-            let result = events.iter().try_for_each(|event| {
-                if event["type"] == "text" {
-                    streaming = true;
-                } else if event["type"] == "result" {
-                    if let Some(text) = result_text(event, streaming) {
-                        render_text(&mut view, text)?;
+        *streamed = self
+            .run(move |view| {
+                let view = view.as_mut().context("Worker view already finished")?;
+                for event in &events {
+                    if event["type"] == "text" {
+                        streaming = true;
+                    } else if event["type"] == "result" {
+                        if let Some(text) = result_text(event, streaming) {
+                            render_text(view, text)?;
+                        }
+                        streaming = false;
                     }
-                    streaming = false;
+                    render(view, event)?;
                 }
-                render(&mut view, event)
-            });
-            if let Err(error) = &result {
-                if let Some(failure) =
-                    error.downcast_ref::<crate::terminal_output::StdoutWriteFailed>()
-                {
-                    shutdown.stdout_failed(failure.clone());
-                }
-            }
-            (view, streaming, result)
-        }));
-        let (view, streaming, result) = self
-            .pending
-            .as_mut()
-            .unwrap()
+                Ok::<_, anyhow::Error>(streaming)
+            })
             .await
-            .context("Worker output stopped")?;
-        self.pending = None;
-        self.view = Some(view);
-        *streamed = streaming;
-        result
+            .context("Worker output stopped")??;
+        Ok(())
     }
 
-    pub(super) fn drain(
-        &mut self,
-        footer: Option<String>,
-        notice: Option<String>,
-    ) -> oneshot::Receiver<Option<(TurnDisplay, Vec<Action>)>> {
+    pub(super) fn drain(&self, reason: String) -> oneshot::Receiver<Option<Vec<Action>>> {
         self.finish_with(move |view| {
-            view.map(|mut view| {
-                if !view.is_live() {
-                    if let Some(message) = notice {
-                        view.notice(&message);
-                    }
-                }
-                let actions = view.finish(footer.as_deref());
-                (view, actions)
-            })
+            if !view.is_live() {
+                view.notice(&reason);
+            }
+            view.finish(Some(&reason))
         })
     }
 
     pub(super) fn finish_with<T: Send + 'static>(
-        &mut self,
-        finish: impl FnOnce(Option<TurnDisplay>) -> T + Send + 'static,
-    ) -> oneshot::Receiver<T> {
-        let view = self.view.take();
-        let pending = self.pending.take();
-        // The earlier batch has sent its view by the time the queue reaches
-        // this barrier, even if the observing future was interrupted.
-        self.dispatch(move || {
-            finish(view.or_else(|| pending?.blocking_recv().ok().map(|batch| batch.0)))
-        })
-    }
-
-    pub(super) fn restore(&mut self, view: TurnDisplay) {
-        self.view = Some(view);
-    }
-}
-
-impl Deref for WorkerDisplay {
-    type Target = TurnDisplay;
-    fn deref(&self) -> &Self::Target {
-        self.view.as_ref().expect("observation owns the display")
-    }
-}
-impl DerefMut for WorkerDisplay {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.view.as_mut().expect("observation owns the display")
+        &self,
+        finish: impl FnOnce(&mut TurnDisplay) -> T + Send + 'static,
+    ) -> oneshot::Receiver<Option<T>> {
+        // A stop can interrupt a normal finalization. The queue barrier waits
+        // for that work without finishing the same terminal twice.
+        self.run(move |slot| slot.take().map(|mut view| finish(&mut view)))
     }
 }

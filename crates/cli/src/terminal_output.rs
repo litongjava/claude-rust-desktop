@@ -75,6 +75,19 @@ impl Stream {
         if possible_hangup && self.endpoint().notify_if_lost(self) {
             return io::Error::new(error.kind(), Disconnected(error));
         }
+        if matches!(self, Self::Stdout)
+            && !matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock)
+        {
+            STDOUT_LISTENER.with_borrow(|listener| {
+                if let Some(publish) = listener {
+                    let cause = match error.raw_os_error() {
+                        Some(code) => io::Error::from_raw_os_error(code),
+                        None => io::Error::new(error.kind(), error.to_string()),
+                    };
+                    publish(StdoutWriteFailed(cause.into()));
+                }
+            });
+        }
         error
     }
 }
@@ -220,6 +233,17 @@ mod platform {
     }
 }
 
+// Installed only on the thread that owns this foreground view. Publish at
+// the failed write, including writes made after the observer begins draining.
+thread_local! {
+    static STDOUT_LISTENER: std::cell::RefCell<Option<Box<dyn Fn(StdoutWriteFailed)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn observe_stdout_on_this_thread(listener: impl Fn(StdoutWriteFailed) + 'static) {
+    STDOUT_LISTENER.with_borrow_mut(|slot| *slot = Some(Box::new(listener)));
+}
+
 // Screen-reader print failures used to unwind the frontend. Keep that fatal
 // disposition while allowing the turn and SessionEnd hook to finish first.
 #[derive(Clone, Debug)]
@@ -271,7 +295,10 @@ macro_rules! eprintln {
 }
 
 pub(crate) fn print_stdout(args: std::fmt::Arguments<'_>) {
-    if Stream::Stdout.endpoint().is_terminal() {
+    if STDOUT_LISTENER.with_borrow(Option::is_some) {
+        // The foreground coordinator delivers the typed error to its caller.
+        let _ = stdout_locked().write_fmt(args);
+    } else if Stream::Stdout.endpoint().is_terminal() {
         display_result("stdout", stdout_locked().write_fmt(args));
     } else {
         std::print!("{args}");

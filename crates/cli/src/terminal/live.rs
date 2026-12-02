@@ -122,31 +122,51 @@ struct Group {
     /// The latest call, shown under the line while the group grows.
     hint: String,
 }
-pub struct LiveTurn {
+pub(crate) type CancelAtInput = Box<dyn Fn(&'static str) + Send>;
+
+/// The observer can open a prompt without owning the terminal or its join handle.
+#[derive(Clone)]
+pub struct LiveControls {
     updates: mpsc::Sender<Update>,
+}
+
+pub struct LiveTurn {
+    pub(crate) controls: LiveControls,
     pub actions: async_mpsc::UnboundedReceiver<Action>,
     worker: Option<thread::JoinHandle<()>>,
 }
-impl LiveTurn {
+impl std::ops::Deref for LiveTurn {
+    type Target = LiveControls;
+
+    fn deref(&self) -> &LiveControls {
+        &self.controls
+    }
+}
+
+impl LiveControls {
     pub fn goal_proposal(&self, proposal: Option<(String, String)>) {
         let _ = self.updates.send(Update::GoalProposal(proposal));
     }
+}
+
+impl LiveTurn {
     pub fn start(
         mode: &str,
         bindings: crate::keybindings::Keybindings,
         history: Vec<String>,
         tip: Option<String>,
     ) -> Option<Self> {
-        Self::start_with_initial(mode, bindings, history, tip, None, None)
+        Self::start_with_initial(mode, bindings, history, tip, None, None, None)
     }
 
-    pub fn start_with_initial(
+    fn start_with_initial(
         mode: &str,
         bindings: crate::keybindings::Keybindings,
         history: Vec<String>,
         tip: Option<String>,
         model_label: Option<String>,
         pinned_prompt: Option<String>,
+        on_cancel: Option<CancelAtInput>,
     ) -> Option<Self> {
         if crate::terminal::screen_reader()
             || !io::stdin().is_terminal()
@@ -203,7 +223,7 @@ impl LiveTurn {
                 ..Frame::default()
             };
             // Publish terminal loss before dropping the action and answer senders.
-            let result = run(&mut state, &mut screen, &receiver, &actions);
+            let result = run(&mut state, &mut screen, &receiver, &actions, on_cancel.as_deref());
             #[cfg(unix)]
             if result.is_err() {
                 crate::signals::check_terminal_hangup();
@@ -219,7 +239,7 @@ impl LiveTurn {
             return None;
         }
         Some(Self {
-            updates,
+            controls: LiveControls { updates },
             actions: action_receiver,
             worker: Some(worker),
         })
@@ -277,6 +297,9 @@ impl LiveTurn {
     pub fn context_usage(&self, used: u64) {
         let _ = self.updates.send(Update::ContextUsage(used));
     }
+}
+
+impl LiveControls {
     pub fn question(&self, text: String) -> oneshot::Receiver<String> {
         let (send, receive) = oneshot::channel();
         let _ = self.updates.send(Update::Question(text, send));
@@ -305,6 +328,9 @@ impl LiveTurn {
     pub fn mcp_menu_update(&self, update: crate::mcp_menu::McpMenuUpdate) {
         let _ = self.updates.send(Update::McpMenu(update));
     }
+}
+
+impl LiveTurn {
     pub fn finish(mut self, error: Option<&str>) -> Vec<Action> {
         let _ = self.updates.send(Update::Stop(error.map(str::to_owned)));
         if let Some(worker) = self.worker.take() {
@@ -2470,7 +2496,14 @@ fn run(
     screen: &mut Frame,
     updates: &mpsc::Receiver<Update>,
     actions: &async_mpsc::UnboundedSender<Action>,
+    on_cancel: Option<&(dyn Fn(&'static str) + Send)>,
 ) -> io::Result<()> {
+    let cancel = |cause| {
+        if let Some(publish) = on_cancel {
+            publish(cause);
+        }
+        let _ = actions.send(Action::Cancel);
+    };
     let _alternate_cleanup = AlternateCleanup;
     let mut selection = super::mouse_selection::Selection::default();
     let mut last_tick = Instant::now();
@@ -3065,7 +3098,7 @@ fn run(
                         && state.draft.characters.is_empty()
                     {
                         let _ = actions.send(Action::Submit("/exit".into()));
-                        let _ = actions.send(Action::Cancel);
+                        cancel("terminal input");
                     } else if state.details.expanded
                         && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
                     {
@@ -3111,7 +3144,7 @@ fn run(
                         && key.modifiers.contains(KeyModifiers::CONTROL))
                         || key.code == KeyCode::Esc
                     {
-                        let _ = actions.send(Action::Cancel);
+                        cancel(if control { "Ctrl+C" } else { "terminal input" });
                         state.activity = "Cancelling".into();
                     } else if state.answer.is_none() && edit_draft(state, screen, key)? {
                         // The prompt's editing shortcuts, during the turn too.
@@ -4930,6 +4963,19 @@ impl TurnDisplay {
         model_label: Option<String>,
         pinned_prompt: Option<String>,
     ) -> anyhow::Result<Self> {
+        Self::new_with_cancel(interactive, mode, keybindings, history, data_dir, model_label, pinned_prompt, None)
+    }
+
+    pub(crate) fn new_with_cancel(
+        interactive: bool,
+        mode: &str,
+        keybindings: &std::path::Path,
+        history: Vec<String>,
+        data_dir: Option<&std::path::Path>,
+        model_label: Option<String>,
+        pinned_prompt: Option<String>,
+        on_cancel: Option<CancelAtInput>,
+    ) -> anyhow::Result<Self> {
         let live = if interactive {
             LiveTurn::start_with_initial(
                 mode,
@@ -4940,6 +4986,7 @@ impl TurnDisplay {
                     .and_then(super::tips::next),
                 model_label,
                 pinned_prompt,
+                on_cancel,
             )
         } else {
             None
@@ -4964,7 +5011,11 @@ impl TurnDisplay {
         })
     }
     pub fn restore_numbers(&mut self, session: &crate::session::Session) -> anyhow::Result<()> {
-        self.numbers = session.selected_session()?.read(|history| {
+        self.restore_session_numbers(&session.selected_session()?)
+    }
+
+    pub(crate) fn restore_session_numbers(&mut self, selected: &deepseek_code_core::db::session_store::SessionDb) -> anyhow::Result<()> {
+        self.numbers = selected.read(|history| {
             let mut numbers = std::collections::HashMap::new();
             let mut next = 0usize;
             for message in history.messages()? {
@@ -5618,7 +5669,7 @@ mod completion_tests {
         let (send, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates: send,
+            controls: LiveControls { updates: send },
             actions,
             worker: None,
         });
@@ -5730,7 +5781,7 @@ mod mcp_started_tests {
         let (send, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates: send,
+            controls: LiveControls { updates: send },
             actions,
             worker: None,
         });

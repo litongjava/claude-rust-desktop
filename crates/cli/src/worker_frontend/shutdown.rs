@@ -55,19 +55,29 @@ pub(super) fn off_thread<T: Send + 'static>(
 #[derive(Clone, Default)]
 struct Request {
     deadline: Option<Deadline>,
-    cancel: Option<&'static str>,
+    cancel: Vec<&'static str>,
     terminate: bool,
     stdout: Option<StdoutWriteFailed>,
     pause_goal: Option<String>,
 }
 
 impl Request {
+    fn add_cancel(&mut self, cause: &'static str) {
+        if !self.cancel.contains(&cause) {
+            self.cancel.push(cause);
+        }
+    }
+
+    fn cancelling(&self) -> bool {
+        self.terminate || !self.cancel.is_empty()
+    }
+
     fn reason(&self) -> String {
         let mut reasons = Vec::new();
         if let Some(error) = &self.stdout {
             reasons.push(error.to_string());
         }
-        if let Some(cause) = self.cancel {
+        for cause in &self.cancel {
             reasons.push(format!("Worker observation interrupted by {cause}"));
         }
         if self.terminate {
@@ -89,7 +99,7 @@ impl Shutdown {
                 if terminate {
                     state.terminate = true;
                 } else {
-                    state.cancel.get_or_insert("Ctrl+C");
+                    state.add_cancel("Ctrl+C");
                 }
             });
         })?;
@@ -107,13 +117,13 @@ impl Shutdown {
 
     pub(super) fn cancel(&self, cause: &'static str) {
         self.request(Instant::now(), |state| {
-            state.cancel.get_or_insert(cause);
+            state.add_cancel(cause);
         });
     }
 
     pub(super) fn interrupt_goal(&self, goal: String) {
         self.request(Instant::now(), |state| {
-            state.cancel.get_or_insert("new user input");
+            state.add_cancel("new user input");
             state.pause_goal = Some(goal);
         });
     }
@@ -133,67 +143,189 @@ impl Shutdown {
         self.0.borrow().deadline.is_some()
     }
 
+    /// Called only for nonblocking queue sends under the latch's read lock.
+    pub(super) fn enqueue(&self, send: impl FnOnce()) {
+        let request = self.0.borrow();
+        if request.deadline.is_none() {
+            send();
+        }
+    }
+
+    /// Both entry and wakeup are stop-biased, including a stop already latched
+    /// before this phase's future has ever been polled.
+    pub(super) async fn running<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::select! {
+            biased;
+            _ = self.requested() => Err(PresentedFailure(self.0.borrow().reason()).into()),
+            result = work => result,
+        }
+    }
+
+    /// Linearize IPC admission with input publication. Each poll of this
+    /// nonblocking IPC future may advance its write only under a running latch.
+    pub(super) async fn submit<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::pin!(work);
+        self.running(std::future::poll_fn(|cx| {
+            let request = self.0.borrow();
+            if request.deadline.is_some() {
+                return std::task::Poll::Ready(Err(PresentedFailure(request.reason()).into()));
+            }
+            work.as_mut().poll(cx)
+        }))
+        .await
+    }
+
+    /// The server may have received the frame even if the reply was interrupted.
+    /// Look up the preallocated ID without sending a second request.
+    pub(super) async fn reconcile(
+        &self,
+        session: &Session,
+        id: String,
+    ) -> Result<Option<Arc<Attachment>>> {
+        let deadline = self.0.borrow().deadline.expect("shutdown was requested");
+        let root = session.paths.data_dir.clone();
+        let selected = session.selected_session()?;
+        let find = off_thread(move || loop {
+            if let Ok(job) = jobs::get(&root, &id) {
+                return Attachment::open(root, selected, job).map(Some);
+            }
+            let remaining = deadline
+                .cleanup_end()
+                .saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        });
+        tokio::time::timeout_at(deadline.cleanup_end(), find)
+            .await
+            .unwrap_or(Ok(None))
+    }
+
     pub(super) async fn finish(
         &self,
-        attachment: Arc<Attachment>,
-        view: &mut WorkerDisplay,
+        attachment: Option<Arc<Attachment>>,
+        mut view: Option<&mut WorkerDisplay>,
         input: &mut Option<TerminalInput>,
         proposal: Option<Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
     ) -> Result<()> {
         let first = self.0.borrow().clone();
         let deadline = first.deadline.expect("shutdown was requested");
         let reason = first.reason();
+        let output = view.as_ref().map(|view| view.drain(reason.clone()));
         let release = off_thread({
             let attachment = attachment.clone();
-            let reason = reason.clone();
-            let detach = first.stdout.is_some() && !first.terminate && first.cancel.is_none();
+            let detach = !first.cancelling();
             move || {
-                attachment.log(&reason);
-                if detach {
-                    let _ = jobs::detach(
-                        &attachment.root,
-                        &attachment.job.id,
-                        &attachment.job.parent_session_id,
-                    );
+                if let Some(attachment) = attachment {
+                    attachment.log(&reason);
+                    if detach {
+                        let _ = jobs::detach(
+                            &attachment.root,
+                            &attachment.job.id,
+                            &attachment.job.parent_session_id,
+                        );
+                    }
                 }
                 drop(proposal);
                 Ok(())
             }
         });
-        let output = view.drain(Some(reason.clone()), Some(reason));
-        let drain = async move {
-            let (_, output) = tokio::join!(release, output);
-            output
+        let drain = async {
+            let actions = async {
+                match output {
+                    Some(output) => output.await.ok().flatten().unwrap_or_default(),
+                    None => Vec::new(),
+                }
+            };
+            let (_, actions) = tokio::join!(release, actions);
+            actions
         };
         tokio::pin!(drain);
+
+        // A view-only exit may be promoted while an output operation is
+        // pending. Once promoted, cancellation and rendering run independently.
         let mut rx = self.0.subscribe();
-        let mut drained = false;
-        if !first.terminate && first.cancel.is_none() {
-            // A broken output alone detaches. A signal during the drain promotes
-            // this shutdown to cancellation, retaining the original failure.
-            drained = tokio::select! {
+        let mut actions = None;
+        if !first.cancelling() {
+            tokio::select! {
                 biased;
-                _ = rx.wait_for(|s| s.terminate || s.cancel.is_some()) => false,
-                _ = deadline.wait(&mut drain) => true,
-            };
-            let current = self.0.borrow().clone();
-            if drained && !current.terminate && current.cancel.is_none() {
-                return Err(first.stdout.expect("view-only shutdown").into());
-            }
-        }
-        let result = self.finish_cancel(attachment, deadline).await;
-        if !drained {
-            if let Ok(Ok(Some((display, actions)))) = deadline.wait(&mut drain).await {
-                view.restore(display);
-                for action in actions {
-                    restore(input, action);
+                _ = rx.wait_for(Request::cancelling) => {}
+                drained = tokio::time::timeout_at(deadline.cleanup_end(), &mut drain) => {
+                    actions = Some(drained.unwrap_or_default());
                 }
             }
         }
-        result
+        let cancellation = async {
+            match &attachment {
+                Some(attachment) if self.0.borrow().cancelling() => {
+                    Some(self.finish_cancel(attachment.clone(), deadline).await)
+                }
+                _ => None,
+            }
+        };
+        let remaining_output = async {
+            match actions {
+                Some(actions) => actions,
+                None => tokio::time::timeout_at(deadline.cleanup_end(), &mut drain)
+                    .await
+                    .unwrap_or_default(),
+            }
+        };
+        let (settled, actions) = tokio::join!(cancellation, remaining_output);
+        for action in actions
+            .into_iter()
+            .chain(view.as_mut().into_iter().flat_map(|v| v.pending_actions()))
+        {
+            restore(input, action);
+        }
+        // A pending batch can fail on stdout after the worker has acknowledged
+        // cancellation. Select both the durable diagnostic and the result here.
+        let timed_out = matches!(settled, Some(Ok(None)));
+        let completed = matches!(&settled, Some(Ok(Some(job))) if job.status == "completed");
+        loop {
+            let state = rx.borrow_and_update().clone();
+            let reason = state.reason();
+            let diagnostic = match &settled {
+                Some(Err(e)) => format!(
+                    "Could not cancel worker on {}: {e:#}. {reason}",
+                    if state.terminate {
+                        "termination"
+                    } else {
+                        "interrupt"
+                    }
+                ),
+                _ if timed_out => format!("Timed out waiting for worker cancellation. {reason}"),
+                _ => reason,
+            };
+            if let Some(attachment) = attachment.clone() {
+                let log = diagnostic.clone();
+                let _ = deadline
+                    .wait(off_thread(move || {
+                        attachment.log(&log);
+                        Ok(())
+                    }))
+                    .await;
+            }
+            if timed_out && Instant::now() < deadline.0 && deadline.wait(rx.changed()).await.is_ok()
+            {
+                continue;
+            }
+            if let Some(error) = state.stdout {
+                return Err(error.into());
+            }
+            if completed && !state.terminate {
+                return Ok(());
+            }
+            return Err(PresentedFailure(diagnostic).into());
+        }
     }
 
-    async fn finish_cancel(&self, attachment: Arc<Attachment>, deadline: Deadline) -> Result<()> {
+    async fn finish_cancel(
+        &self,
+        attachment: Arc<Attachment>,
+        deadline: Deadline,
+    ) -> Result<Option<jobs::Job>> {
         let stop = self.clone();
         let work = off_thread({
             let attachment = attachment.clone();
@@ -234,40 +366,9 @@ impl Shutdown {
                 Ok(Some(state))
             }
         });
-        let settled = tokio::time::timeout_at(deadline.cleanup_end(), work).await;
-        let state = self.0.borrow().clone();
-        let reason = state.reason();
-        let timed_out = matches!(settled, Ok(Ok(None)) | Err(_));
-        let completed = matches!(&settled, Ok(Ok(Some(job))) if job.status == "completed");
-        let diagnostic = match settled {
-            Ok(Err(e)) => format!(
-                "Could not cancel worker on {}: {e:#}. {reason}",
-                if state.terminate {
-                    "termination"
-                } else {
-                    "interrupt"
-                }
-            ),
-            _ if timed_out => format!("Timed out waiting for worker cancellation. {reason}"),
-            _ => reason,
-        };
-        let log = diagnostic.clone();
-        let _ = deadline
-            .wait(off_thread(move || {
-                attachment.log(&log);
-                Ok(())
-            }))
-            .await;
-        if timed_out {
-            tokio::time::sleep_until(deadline.0).await;
-        }
-        if let Some(error) = state.stdout {
-            return Err(error.into());
-        }
-        if completed && !state.terminate {
-            return Ok(());
-        }
-        Err(PresentedFailure(diagnostic).into())
+        tokio::time::timeout_at(deadline.cleanup_end(), work)
+            .await
+            .unwrap_or(Ok(None))
     }
 }
 
