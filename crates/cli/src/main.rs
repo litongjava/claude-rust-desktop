@@ -785,6 +785,42 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     let store = SessionStore::new(db);
                     serde_json::json!({"session":store.resume(id)?,"messages":store.history(id)?})
                 }
+                SessionCommands::Send { id, message, mode } => {
+                    anyhow::ensure!(!message.trim().is_empty(), "Message must not be empty");
+                    let queue_mode = match mode {
+                        args::SendModeArg::Steer => {
+                            deepseek_code_core::services::input_queue::QueueMode::Steer
+                        }
+                        args::SendModeArg::NextTurn => {
+                            deepseek_code_core::services::input_queue::QueueMode::NextTurn
+                        }
+                    };
+                    let request_id = format!("cli-send:{}", uuid::Uuid::new_v4());
+                    let content = deepseek_code_core::services::input_queue::content_with_images(
+                        &paths.data_dir,
+                        id,
+                        message,
+                    )
+                    .map(serde_json::Value::Array)
+                    .unwrap_or_else(|| serde_json::Value::String(message.clone()));
+                    let admission = db.open_session(id)?.enqueue(
+                        &request_id,
+                        &content,
+                        queue_mode,
+                        deepseek_code_core::services::input_queue::QueueOrigin::User,
+                    )?;
+                    serde_json::json!({
+                        "session_id": id,
+                        "mode": match mode {
+                            args::SendModeArg::Steer => "steer",
+                            args::SendModeArg::NextTurn => "next-turn",
+                        },
+                        "queued": true,
+                        "queue_id": admission.id,
+                        "revision": admission.revision,
+                        "state": admission.state,
+                    })
+                }
             };
             println!("{}", serde_json::to_string_pretty(&value)?);
             return Ok(());

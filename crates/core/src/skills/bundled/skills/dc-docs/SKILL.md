@@ -85,7 +85,21 @@ Get-FileHash -Algorithm SHA256 -Path $ARTIFACT, $DCL
 
 ## 4. 引导正在运行的回合
 
-程序通过 SDK 双向 `stream-json` 引导；启动时同时指定输入和输出格式，并保持 stdin 打开。纯文本重定向启动的回合无法从这个入口追加指示。该能力从提交 `3916975` 开始提供；早期本机验证中旧的未编号构建不支持，编号 2 的候选开始支持。编号只表安装顺序，换构建后用短任务复验。
+### 4.1 向任意已保存/交互会话投递排队或引导消息（`sessions send`）
+
+若目标会话正在交互式终端或持久 Worker 中运行（或处于空闲等待态），可直接通过 `dcl sessions send` 将消息写入该会话的输入队列，无需事先开启 `stream-json` 或 `/remote-control`：
+
+```bash
+# 默认 --mode steer：运行中在当前工具步结束后插队引导；空闲时唤醒交互宿主立即执行
+"$DCL" sessions send "$SESSION_ID" "当前步骤完成后请用 ToolLoad 加载并调用 Restart 工具重启"
+
+# --mode next-turn：等当前回合全部完成后再作为下一轮执行
+"$DCL" sessions send "$SESSION_ID" --mode next-turn "补充验收清单"
+```
+
+### 4.2 用 SDK 双向 `stream-json` 引导
+
+程序也可通过 SDK 双向 `stream-json` 引导；启动时同时指定输入和输出格式，并保持 stdin 打开。纯文本重定向启动的回合无法从这个入口追加指示。该能力从提交 `3916975` 开始提供；早期本机验证中旧的未编号构建不支持，编号 2 的候选开始支持。编号只表安装顺序，换构建后用短任务复验。
 
 ```bash
 "$DCL" -C "$PROJECT" --print --input-format stream-json --output-format stream-json

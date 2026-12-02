@@ -981,6 +981,15 @@ pub enum SkillsCommands {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SendModeArg {
+    /// Deliver after the current tool step (or immediately if idle).
+    Steer,
+    /// Queue for the next turn after the current turn finishes.
+    #[value(name = "next-turn")]
+    NextTurn,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum SessionCommands {
     /// Inspect the live local coordination registry without starting a session.
@@ -1023,6 +1032,14 @@ pub enum SessionCommands {
         id: String,
         #[arg(long, default_value = "")]
         instructions: String,
+    },
+    /// Queue a user message into a saved session (steers a running turn or wakes an idle host).
+    Send {
+        id: String,
+        message: String,
+        /// Delivery mode: steer (default) or next-turn.
+        #[arg(long, value_enum, default_value_t = SendModeArg::Steer)]
+        mode: SendModeArg,
     },
 }
 

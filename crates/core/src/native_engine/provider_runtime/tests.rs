@@ -2655,7 +2655,12 @@ async fn codex_responses_retries_transient_in_stream_overload_with_retry_after()
             let mut buf = [0u8; 4096];
             let _ = socket.read(&mut buf).await;
             let sse = if n == 0 {
-                "data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after-ms\":\"50\"},\"message\":\"overloaded\",\"type\":\"service_unavailable_error\"}}\n\n"
+                concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\",\"output\":[]}}\n\n",
+                    "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\",\"output\":[]}}\n\n",
+                    "data: {\"type\":\"response.metadata\",\"response_id\":\"r1\",\"metadata\":{}}\n\n",
+                    "data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after-ms\":\"50\"},\"message\":\"overloaded\",\"type\":\"service_unavailable_error\"}}\n\n"
+                )
             } else {
                 concat!(
                     "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\",\"model\":\"gpt-5\"}}\n\n",
