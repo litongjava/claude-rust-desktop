@@ -179,6 +179,21 @@ impl Drop for StartupGate {
     }
 }
 
+fn setup_gate(root: &Path, cmd: &mut CommandBuilder, exe: &Path) -> StartupGate {
+    let wrapper = root.join("supervisor");
+    fs::write(&wrapper, r#"#!/bin/sh
+if [ -n "$DEEPSEEK_CODE_SESSION_SUPERVISOR" ]; then
+    echo "$$" > "$DCL_OBSERVER_HELPER_DIR/entered"
+    while [ ! -f "$DCL_OBSERVER_HELPER_DIR/release" ]; do sleep .02; done
+fi
+DCL_TEST_ARGV_LINES=dcl exec "$DCL_TEST_BINARY" --ignored --exact terminal_output::tests::instrumented_cli --nocapture
+"#).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    cmd.env("DCL_TEST_SELF_EXE", wrapper);
+    cmd.env("DCL_TEST_BINARY", &exe);
+    StartupGate(root.to_owned())
+}
+
 async fn pty_phase(startup: bool, order: Order, held: bool) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -201,18 +216,7 @@ async fn pty_phase(startup: bool, order: Order, held: bool) {
     cmd.set_controlling_tty(true);
     let _gate = startup.then(|| {
         fs::write(root.join("startup"), "").unwrap();
-        let wrapper = root.join("supervisor");
-        fs::write(&wrapper, r#"#!/bin/sh
-if [ -n "$DEEPSEEK_CODE_SESSION_SUPERVISOR" ]; then
-    echo "$$" > "$DCL_OBSERVER_HELPER_DIR/entered"
-    while [ ! -f "$DCL_OBSERVER_HELPER_DIR/release" ]; do sleep .02; done
-fi
-DCL_TEST_ARGV_LINES=dcl exec "$DCL_TEST_BINARY" --ignored --exact terminal_output::tests::instrumented_cli --nocapture
-"#).unwrap();
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-        cmd.env("DCL_TEST_SELF_EXE", wrapper);
-        cmd.env("DCL_TEST_BINARY", &exe);
-        StartupGate(root.to_owned())
+        setup_gate(root, &mut cmd, &exe)
     });
     if !startup {
         fs::write(root.join("live-fifo"), "").unwrap();
@@ -248,14 +252,8 @@ DCL_TEST_ARGV_LINES=dcl exec "$DCL_TEST_BINARY" --ignored --exact terminal_outpu
     let writer = lock_writer(&data, &session, held);
     let jobs = data.join("tasks/background");
     let job = (!startup).then(|| jobs.join(fs::read_to_string(root.join("job-id")).unwrap()));
-    let no_jobs = || {
-        !fs::read_dir(&jobs)
-            .unwrap()
-            .flatten()
-            .any(|e| e.path().join("state.json").exists())
-    };
     if startup {
-        assert!(no_jobs());
+        assert!(no_jobs(&data));
     }
     let hold_drain = startup && order == Order::IntTerm;
     if hold_drain {
@@ -300,33 +298,123 @@ DCL_TEST_ARGV_LINES=dcl exec "$DCL_TEST_BINARY" --ignored --exact terminal_outpu
             "running"
         );
     } else {
-        assert!(no_jobs(), "startup submitted after stop");
-        fs::write(root.join("release"), "").unwrap();
-        // The supervisor can publish its PID before the host binds its socket.
-        let worker = tokio::time::timeout(Duration::from_secs(12), async {
-            loop {
-                if let Some(worker) = session_worker::current(&data, &session).unwrap() {
-                    assert_ne!(worker.status, "stopped", "{worker:?}");
-                    if worker.status == "running"
-                        && session_worker::call(&worker, &session_worker::Request::Ping)
-                            .await
-                            .is_ok()
-                    {
-                        break worker;
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("released worker never served a ping");
-        assert!(no_jobs(), "late submission after readiness");
-        session_worker::shutdown_worker(&worker).await.unwrap();
+        check_released_worker(root, &data, &session).await;
     }
     println!(
         "phase={} order={order:?} writer_held={held} marker={marker:?} exit={elapsed:?}",
         if startup { "startup" } else { "live-output" }
     );
+}
+
+fn no_jobs(data: &Path) -> bool {
+    !fs::read_dir(data.join("tasks/background"))
+        .unwrap()
+        .flatten()
+        .any(|entry| entry.path().join("state.json").exists())
+}
+
+async fn check_released_worker(root: &Path, data: &Path, session: &str) {
+    assert!(no_jobs(data), "startup submitted after stop");
+    fs::write(root.join("release"), "").unwrap();
+    // The supervisor can publish its PID before the host binds its socket.
+    let worker = tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            if let Some(worker) = session_worker::current(data, session).unwrap() {
+                assert_ne!(worker.status, "stopped", "{worker:?}");
+                if worker.status == "running"
+                    && session_worker::call(&worker, &session_worker::Request::Ping)
+                        .await
+                        .is_ok()
+                {
+                    break worker;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("released worker never served a ping");
+    assert!(no_jobs(data), "late submission after readiness");
+    session_worker::shutdown_worker(&worker).await.unwrap();
+}
+
+async fn repl_startup(held: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = root.join("data");
+    let workspace = root.join("work");
+    fs::create_dir(&workspace).unwrap();
+    crate::linux_terminal::write_provider(&data, "http://127.0.0.1:1");
+    deepseek_code_core::data_layout::write_config_file(
+        data.join("config/startup-prompts.json"),
+        serde_json::json!({"trusted_folders":[workspace],"bypass_accepted":true}).to_string(),
+    )
+    .unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let session = uuid::Uuid::new_v4().to_string();
+    let mut cmd = CommandBuilder::new(&exe);
+    cmd.env_clear();
+    cmd.cwd(&workspace);
+    cmd.set_controlling_tty(true);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("PATH", std::env::var_os("PATH").unwrap());
+    cmd.env("HOME", root);
+    cmd.env(super::super::OBSERVER_HELPER_DIR, root);
+    cmd.env(
+        "DCL_TEST_ARGV",
+        serde_json::json!([
+            "dcl",
+            "--data-dir",
+            data,
+            "--coordination-dir",
+            root.join("coord"),
+            "--provider",
+            "fixture",
+            "--model",
+            "fixture-model",
+            "--permission-mode",
+            "accept-edits",
+            "--session-id",
+            session
+        ])
+        .to_string(),
+    );
+    cmd.args([
+        "--ignored",
+        "--exact",
+        "terminal_output::tests::instrumented_cli",
+        "--nocapture",
+    ]);
+    let _gate = setup_gate(root, &mut cmd, &exe);
+    let mut tty = Terminal::spawn_with_columns(cmd, 100);
+    tty.wait_output(crate::linux_terminal::PROMPT, true).await;
+    tty.submit("Run the startup fixture", false).await;
+    until("pending REPL supervisor", || {
+        tty.pump(true);
+        root.join("entered").is_file()
+    });
+    assert!(no_jobs(&data));
+    let writer = lock_writer(&data, &session, held);
+    let start = Instant::now();
+    assert_eq!(unsafe { libc::kill(tty.pid() as i32, libc::SIGTERM) }, 0);
+    let status = tty.wait_exit_for(GRACE + MARGIN).await;
+    let elapsed = start.elapsed();
+    assert_eq!(status.code(), Some(1), "{status}");
+    assert!(elapsed < GRACE + MARGIN);
+    check_writer(&writer);
+    drop(writer);
+    check_released_worker(root, &data, &session).await;
+    println!("phase=REPL-startup order=Term writer_held={held} exit={elapsed:?}");
+}
+
+#[tokio::test]
+async fn repl_exit_during_startup_free() {
+    repl_startup(false).await;
+}
+
+#[tokio::test]
+async fn repl_exit_during_startup_held() {
+    repl_startup(true).await;
 }
 
 macro_rules! phase_pair {

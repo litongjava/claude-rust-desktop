@@ -273,18 +273,22 @@ impl Terminal {
     }
 
     pub(crate) async fn wait_success_for(&mut self, remaining: Duration) {
+        let status = self.wait_exit_for(remaining).await;
+        assert!(status.success(), "{status}");
+    }
+
+    pub(crate) async fn wait_exit_for(&mut self, remaining: Duration) -> ExitStatus {
         tokio::time::timeout(remaining, async {
             loop {
                 if let Some((status, _)) = self.process.try_reap() {
-                    assert!(status.success(), "{status}");
-                    return;
+                    return status;
                 }
                 self.pump(true);
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("terminal did not exit");
+        .expect("terminal did not exit")
     }
 
     pub(crate) async fn expect_exit(&mut self, trigger: Trigger) {
