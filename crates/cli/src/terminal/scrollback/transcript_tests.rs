@@ -260,7 +260,7 @@ fn send_message_keeps_full_content_visible_in_normal_and_compact_history() {
 }
 
 #[test]
-fn team_broadcast_legacy_and_failed_sends_use_their_actual_receipts() {
+fn team_broadcast_project_local_and_failed_sends_use_their_actual_receipts() {
     let _presentation = crate::terminal::presentation::scoped(true, true);
     for (receipt, name) in [
         (
@@ -272,12 +272,8 @@ fn team_broadcast_legacy_and_failed_sends_use_their_actual_receipts() {
             "甲, 乙,queued",
         ),
         (
-            json!({"id":"legacy","to":"peer-id","content":"whole body"}),
+            json!({"id":"project-local","to":"peer-id","content":"whole body"}),
             "peer-id,queued",
-        ),
-        (
-            json!({"to":"target-id","state":"queued"}),
-            "target-id,queued",
         ),
     ] {
         let (rows, _) = numbered_tool(
@@ -291,6 +287,16 @@ fn team_broadcast_legacy_and_failed_sends_use_their_actual_receipts() {
             format!("● #88 SendMessage({name})\n  ⎿  whole body")
         );
     }
+    let unsupported = tool_view::finished(
+        "SendMessage",
+        &json!({"operation":"send","content":"whole body"}),
+        r#"{"to":"target-id","state":"queued"}"#,
+        false,
+        None,
+        None,
+    );
+    assert_eq!(unsupported.len(), 1);
+    assert!(!change_view::plain(&unsupported).contains("target-id,queued"));
     let failed = tool_view::finished(
         "SendMessage",
         &json!({"operation":"send","to":"peer","content":"never delivered"}),
@@ -368,6 +374,54 @@ fn read_preview_fits_ascii_and_cjk_paths_and_opens_all_returned_rows() {
         assert!(open.ends_with(&format!("     file line 430\n{}", tool_view::COLLAPSE_HINT)));
         assert!(history.toggle_history(0));
         assert_eq!(history.all(), collapsed);
+    }
+}
+
+#[test]
+fn disclosure_follows_the_call_after_palette_and_layout_changes() {
+    let build = |order: [&str; 2], saved: bool| {
+        let mut history = Scrollback::default();
+        for call in order {
+            let output = (1..=10)
+                .map(|n| format!("{call} line {n}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let (short, full) = numbered_tool(
+                "Read",
+                &json!({"file_path":"same.rs"}),
+                &json!({"content":output}).to_string(),
+                1,
+            );
+            let (id, rows) = history.tool_block("Read", false, short, full);
+            if saved {
+                history.bind_stored_call(id, "segment", &format!("segment:{call}"));
+            } else {
+                history.bind_call(id, call);
+            }
+            for row in rows {
+                history.push(row, Some(id));
+            }
+        }
+        history
+    };
+    let _compact = crate::terminal::presentation::scoped(false, true);
+    let mut open = build(["first", "second"], false);
+    assert!(open.toggle_history(1));
+    {
+        let _palette = crate::terminal::presentation::scoped(true, true);
+        open.reflow(100);
+        assert!(tool_view::plain_terminal_text(&open.all().join("\n")).contains("second line 10"));
+    }
+    for compact in [false, true] {
+        let _layout = crate::terminal::presentation::scoped(true, compact);
+        let mut next = build(["second", "first"], true);
+        next.restore_disclosures(&open);
+        let text = tool_view::plain_terminal_text(&next.all().join("\n"));
+        assert!(
+            text.contains("second line 10") && !text.contains("first line 10"),
+            "{text}"
+        );
+        open = next;
     }
 }
 

@@ -890,34 +890,6 @@ mod tests {
     }
 
     #[test]
-    fn presentation_upgrades_a_claimed_v19_notice_with_its_default_title() {
-        let (_temp, context, store, sender, recipient) = fixture();
-        context
-            .db
-            .rename_session(&sender, "Agent: First name")
-            .unwrap();
-        send(&context, &sender, &recipient, "old receipt").unwrap();
-        let claimed = context.peer_notices(&recipient).unwrap();
-        let paths = context.paths.clone();
-        drop(store);
-        drop(context);
-        let db = rusqlite::Connection::open(paths.layout().global_db()).unwrap();
-        db.execute_batch(
-            "ALTER TABLE deepseek_code_session_inbox DROP COLUMN notice_title;
-                          PRAGMA user_version=19;",
-        )
-        .unwrap();
-        drop(db);
-        let stores = paths.open_stores().unwrap();
-        let owner = stores.open_session(&recipient).unwrap();
-        stores
-            .rename_session(&sender, "Renamed after migration")
-            .unwrap();
-        assert_eq!(owner.peer_notice_history().unwrap(), claimed);
-        assert!(owner.peer_notices().unwrap().is_empty());
-    }
-
-    #[test]
     fn transcript_peer_history_preserves_identity_without_claiming_delivery() {
         let (_tmp, context, _store, sender, recipient) = fixture();
         context
@@ -933,7 +905,10 @@ mod tests {
         assert_eq!(receipt["recipient_name"], "Agent");
         let owner = context.db.open_session(&recipient).unwrap();
         assert_eq!(
-            owner.peer_display_name(&sender).as_deref(),
+            owner
+                .peer_labels(&sender)
+                .and_then(|(name, _)| name)
+                .as_deref(),
             Some("First name")
         );
         assert!(owner.peer_notice_history().unwrap().is_empty());

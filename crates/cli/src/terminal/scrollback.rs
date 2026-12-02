@@ -56,6 +56,7 @@ struct Flow {
 /// A tool result with hidden lines, shown short or in full.
 #[derive(Clone)]
 struct Block {
+    call: Option<String>,
     copy: Option<(String, String)>,
     background: Option<(std::path::PathBuf, String, super::tool_view::ShellReceipt)>,
     prompt: Option<String>,
@@ -71,7 +72,11 @@ struct Block {
 
 impl Block {
     fn full_header(&self) -> &[Line] {
-        super::tool_view::full_header(&self.full)
+        if super::presentation::current().compact {
+            super::tool_view::full_header(&self.full)
+        } else {
+            &self.full[..self.full.len().min(1)]
+        }
     }
 
     fn rows_at_width(&self, width: usize) -> Vec<String> {
@@ -224,6 +229,14 @@ impl Scrollback {
             .unwrap_or_default()
     }
     pub(super) fn reflow(&mut self, columns: usize) {
+        self.reflow_blocks(columns, super::presentation::current().compact);
+    }
+
+    pub(crate) fn rerender_blocks(&mut self, columns: usize) {
+        self.reflow_blocks(columns, true);
+    }
+
+    fn reflow_blocks(&mut self, columns: usize, repaint_tools: bool) {
         let mut previous: Option<std::sync::Arc<Flow>> = None;
         let mut previous_block = None;
         for mut line in std::mem::take(&mut self.logged) {
@@ -233,8 +246,11 @@ impl Scrollback {
                     .prompt
                     .as_ref()
                     .is_some_and(|text| !crate::background_commands::is_notification(text))
-                    || entry.tool.is_some()
-                    || super::tool_view::is_message_block(&entry.short)
+                    || (repaint_tools
+                        && (entry.header_open
+                            || entry.body_open
+                            || entry.tool.is_some()
+                            || super::tool_view::is_message_block(&entry.short)))
                     || entry.short.first().is_some_and(|line| {
                         change_view::disclosure_hint(line).is_some()
                             || super::tool_view::is_shell_header(line)
@@ -336,6 +352,7 @@ impl Scrollback {
         let plain = change_view::plain(&short);
         let whole = plain.trim_start().starts_with("Thought") || plain.contains("Updated ");
         self.blocks.push(Block {
+            call: None,
             copy: None,
             background: None,
             prompt: None,
@@ -349,6 +366,61 @@ impl Scrollback {
             tool: None,
         });
         (self.blocks.len() - 1, lines)
+    }
+
+    pub(crate) fn bind_call(&mut self, block: usize, call: &str) {
+        self.blocks[block].call = Some(call.to_owned());
+    }
+
+    /// The segment writer qualifies live call IDs with the assistant message ID.
+    pub(crate) fn bind_stored_call(&mut self, block: usize, message: &str, occurrence: &str) {
+        let call = occurrence
+            .strip_prefix(message)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .unwrap_or(occurrence);
+        self.bind_call(block, call);
+    }
+
+    /// Transfer disclosure across presenters. Numbering and block indices can change
+    /// when pending peer rows appear, so tools are matched by their stored call IDs.
+    pub(crate) fn restore_disclosures(&mut self, old: &Self) {
+        use std::collections::{HashMap, VecDeque};
+        let key = |b: &Block| {
+            if let Some(call) = &b.call {
+                return (0, call.clone());
+            }
+            if let Some(prompt) = &b.prompt {
+                return (1, prompt.clone());
+            }
+            (2, change_view::plain(&b.short[..b.short.len().min(1)]))
+        };
+        let mut states = HashMap::<_, VecDeque<_>>::new();
+        for b in &old.blocks {
+            states.entry(key(b)).or_default().push_back((
+                b.header_open,
+                b.body_open,
+                b.compact_level,
+            ));
+        }
+        for b in &mut self.blocks {
+            if let Some((header, body, level)) =
+                states.get_mut(&key(b)).and_then(VecDeque::pop_front)
+            {
+                b.header_open = header;
+                b.body_open = body;
+                b.compact_level = level;
+                if b.call.is_some() && super::presentation::current().compact && (header || body) {
+                    b.body_open = true;
+                    b.header_open = true;
+                }
+            }
+        }
+        for id in 0..self.blocks.len() {
+            if self.blocks[id].body_open && self.blocks[id].background.is_some() {
+                self.refresh_background(id);
+            }
+        }
+        self.rerender_blocks(crate::terminal::size().0 as usize);
     }
 
     /// Store semantic identity independently of a shortened or custom title.
@@ -667,6 +739,12 @@ impl Scrollback {
     }
     pub(super) fn detail_block(&self, id: usize, width: usize, color: bool) -> Vec<String> {
         let block = &self.blocks[id];
+        if block.prompt.is_some() {
+            // Prompt disclosure sits inside the two rules. Keep literal prompt text.
+            return block.full.iter().filter(|line| !matches!(line.0.as_slice(), [span]
+                if matches!(span.style,change_view::Style::Muted) && span.text=="  (click to collapse)"))
+                .flat_map(|line|super::transcript_pager::styled_rows(std::slice::from_ref(line),width,color)).collect();
+        }
         let fresh;
         let lines = if let Some((root, session, task)) = &block.background {
             fresh = task.details(block.full_header(), root, session, false);
@@ -1029,16 +1107,7 @@ impl Scrollback {
         let start = (bottom as usize).saturating_sub(above) as u16;
         if !self.blocks[block].body_open { self.refresh_background(block); }
         let entry = &mut self.blocks[block];
-        let inline_todos = !super::presentation::current().compact
-            && entry
-                .tool
-                .as_ref()
-                .is_some_and(|(name, failed)| name == "TodoWrite" && !failed)
-            && entry.short.len() > 1;
-        if inline_todos
-            || entry.review.is_some()
-            || super::tool_view::is_message_block(&entry.short)
-        {
+        if entry.review.is_some() || super::tool_view::is_message_block(&entry.short) {
             return None;
         }
         let header_rows = if entry.header_open {

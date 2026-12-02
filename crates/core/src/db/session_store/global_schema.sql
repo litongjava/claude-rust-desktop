@@ -493,6 +493,13 @@ CREATE TABLE deepseek_code_session_inbox (
     read INTEGER NOT NULL DEFAULT 0, blocked_reason TEXT, committed_at TEXT
 , recipient_source TEXT, notified INTEGER NOT NULL DEFAULT 0, notice_sender TEXT, notice_state TEXT, notice_title TEXT);
 
+-- Send-time TUI label belongs to the sender transcript even if the recipient is removed.
+CREATE TABLE deepseek_code_transcript_recipients (
+    message_id TEXT PRIMARY KEY,
+    sender TEXT NOT NULL REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE,
+    label TEXT NOT NULL
+);
+
 CREATE TABLE deepseek_code_session_inbox_consumers(session_id TEXT PRIMARY KEY REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE,generation INTEGER NOT NULL);
 
 CREATE TABLE deepseek_code_session_inbox_operations(sender TEXT NOT NULL, operation_id TEXT PRIMARY KEY,

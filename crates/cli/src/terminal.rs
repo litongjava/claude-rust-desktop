@@ -78,6 +78,10 @@ fn cursor_position_when(raw: bool) -> std::io::Result<(u16, u16)> {
 /// terminal, so callers get the documented 80×24 defaults instead of a zero
 /// wrapping width.
 pub(crate) fn size() -> (u16, u16) {
+    #[cfg(test)]
+    if std::env::var_os("DCL_TEST_GOLDEN_TRANSCRIPT").is_some() {
+        return (100, 40);
+    }
     match crossterm::terminal::size() {
         Ok((cols, rows)) if cols > 0 && rows > 0 => (cols, rows),
         _ => (80, 24),

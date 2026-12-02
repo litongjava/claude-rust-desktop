@@ -1,4 +1,9 @@
 //! Transcript headers, message bodies and expanded tool results.
+#[cfg(test)]
+use compact::result_note;
+mod default;
+pub(super) mod compact;
+
 use super::change_view::{self, Line};
 use serde_json::Value;
 use std::time::Duration;
@@ -271,15 +276,6 @@ pub fn result_text(output: &str) -> String {
 
 /// Tool-specific presentation; stored history and model results stay structured.
 pub fn named_result_text(name: &str, output: &str) -> String {
-    if name == "Read" {
-        if let Ok(receipt) = serde_json::from_str::<Value>(output) {
-            if receipt["error"].is_null() && receipt["success"] != false {
-                if let Some(content) = receipt["content"].as_str() {
-                    return plain_terminal_text(content);
-                }
-            }
-        }
-    }
     if name == "git_add" {
         if let Ok(value) = serde_json::from_str::<Value>(output.strip_prefix("Error: ").unwrap_or(output)) {
             if value["success"] == true && value["is_error"] != true && value["error"].is_null() && !output.starts_with("Error: ") {
@@ -346,7 +342,7 @@ pub(crate) fn shell_receipt(name: &str, output: &str, failed: bool) -> Option<Sh
     let value: Value = serde_json::from_str(output).ok()?;
     if value["status"] != "running"
         && value["backgrounded"] != true
-        && value["timed_out_to_background"] != true
+        && !(super::presentation::current().compact && value["timed_out_to_background"] == true)
     {
         return None;
     }
@@ -415,6 +411,9 @@ impl ShellReceipt {
                         "  Output unavailable: {}{hint}",
                         plain_terminal_text(&error.to_string())
                     )));
+                    if !super::presentation::current().compact {
+                        return (lines, None);
+                    }
                     serde_json::json!({"stdout":"","stderr":""})
                 }
             };
@@ -423,7 +422,10 @@ impl ShellReceipt {
             ("stderr", self.stderr.as_str()),
         ] {
             let current = snapshot[stream].as_str().unwrap_or_default();
-            if !saved.is_empty() && !current.contains(saved) {
+            if super::presentation::current().compact
+                && !saved.is_empty()
+                && !current.contains(saved)
+            {
                 snapshot[stream] = if saved.contains(current) {
                     saved.into()
                 } else {
@@ -450,8 +452,8 @@ pub(crate) fn display_receipt<'a>(
 ) -> std::borrow::Cow<'a, str> {
     if name == "SendMessage" && super::presentation::current().compact {
         if let (Some(viewer), Ok(mut receipt)) = (viewer, serde_json::from_str::<Value>(output)) {
-            if let Some(peer) = receipt["message"]["recipient"].as_str() {
-                if let Some(display) = viewer.peer_display_name(peer) {
+            if let Some(id) = receipt["message"]["id"].as_str() {
+                if let Ok(Some(display)) = viewer.sent_recipient_label(id) {
                     receipt["recipient_name"] = display.into();
                     return receipt.to_string().into();
                 }
@@ -509,24 +511,24 @@ fn raw_result_text(output: &str) -> String {
     }
     if let Some(message) = fields.get("message").filter(|message| message.is_object()) {
         if let Some(content) = message["content"].as_str() {
-            if super::presentation::current().compact {
-                return content.to_owned();
-            }
-            let to = fields
-                .get("recipient_name")
-                .or_else(|| fields.get("to"))
-                .and_then(Value::as_str)
-                .unwrap_or("agent");
-            let state = fields
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("queued");
-            let mut text = format!("To: {to}\nDelivery: {state}\n{content}");
-            if let Some(note) = fields.get("note").and_then(Value::as_str) {
-                text.push('\n');
-                text.push_str(note);
-            }
-            return text;
+            return format!(
+                "To: {}\nDelivery: {}\n{}{}",
+                fields
+                    .get("recipient_name")
+                    .or_else(|| fields.get("to"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("agent"),
+                fields
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or("queued"),
+                content,
+                fields
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .map(|note| format!("\n{note}"))
+                    .unwrap_or_default()
+            );
         }
     }
     if fields.contains_key("stdout") || fields.contains_key("stderr") {
@@ -649,56 +651,6 @@ fn timeout_label(ms: u64) -> String {
     }
 }
 
-/// Special result text shown when opening a background handoff or a denied call.
-fn result_note(name: &str, output: &str, failed: bool) -> Option<String> {
-    if !failed && matches!(name, "Bash" | "PowerShell" | "Python" | "Agent") {
-        if let Ok(value) = serde_json::from_str::<Value>(output) {
-            if value["timed_out_to_background"] == true {
-                let timeout = timeout_label(value["timeout_ms"].as_u64().unwrap_or(0));
-                let mut note = format!("Still running after {timeout}; moved to the background (click to show output · /tasks to view)");
-                if value["stdout"].is_string() || value["stderr"].is_string() {
-                    let captured = result_text(output);
-                    if !captured.is_empty() {
-                        note.push('\n');
-                        note.push_str(&captured);
-                    }
-                }
-                return Some(note);
-            }
-            if matches!(name, "Bash" | "PowerShell" | "Python")
-                && value["task_id"].is_string()
-                && value["status"] == "running"
-            {
-                return Some(
-                    "Running in background (click to show output · /tasks to view)".into(),
-                );
-            }
-            if value["backgrounded"] == true {
-                return Some(
-                    if name == "Agent" {
-                        "Backgrounded agent (↓ to manage · ctrl+o to expand)"
-                    } else {
-                        "Running in the background (click to show output · ↓ to manage)"
-                    }
-                    .into(),
-                );
-            }
-        }
-    }
-    if !failed {
-        return None;
-    }
-    let reason = output
-        .strip_prefix("Permission denied: ")
-        .or_else(|| output.strip_prefix("Tool approval failed: "))
-        .unwrap_or(output);
-    let rejection = reason.strip_prefix(REJECTED)?;
-    Some(match rejection.split_once("the user said:\n") {
-        Some((_, note)) => format!("Rejected: {}", printable(note.trim())),
-        None => "Rejected".into(),
-    })
-}
-
 fn message_lines(header: &str, content: &str) -> Vec<Line> {
     let mut rows = vec![change_view::tool_call(header, "", false)];
     let content = plain_terminal_text(content)
@@ -713,85 +665,22 @@ fn message_lines(header: &str, content: &str) -> Vec<Line> {
 pub(crate) fn incoming_message(
     notice: &deepseek_code_core::services::session_messages::PeerNotice,
 ) -> String {
-    change_view::plain(&incoming_rows(notice))
+    if super::presentation::current().compact {
+        change_view::plain(&incoming_rows(notice))
+    } else {
+        notice.default_text()
+    }
 }
 
 pub(crate) fn incoming_rows(
     notice: &deepseek_code_core::services::session_messages::PeerNotice,
 ) -> Vec<Line> {
-    if !super::presentation::current().compact {
-        return plain_terminal_text(&notice.default_text())
-            .split('\n')
-            .map(|row| {
-                change_view::styled(
-                    &change_view::expand_tabs(row.trim_end_matches('\r')),
-                    change_view::Style::TerminalDefault,
-                )
-            })
-            .collect();
-    }
     let sender = printable(&plain_terminal_text(&notice.sender));
     let state = printable(&notice.state);
     message_lines(
         &format!("Message from Agent ({sender}) · {state}"),
         &notice.content,
     )
-}
-
-fn sent_message(name: &str, input: &Value, output: &str, failed: bool) -> Option<Vec<Line>> {
-    if name != "SendMessage" || failed || !super::presentation::current().compact {
-        return None;
-    }
-    let receipt: Value = serde_json::from_str(output).ok()?;
-    let message = &receipt["message"];
-    if input["operation"].as_str().is_some_and(|op| op != "send")
-        || receipt["success"] == false
-        || !receipt["error"].is_null()
-        || !(message.is_object()
-            || receipt["broadcast"] == true
-            || receipt["id"].is_string()
-            || (input["operation"] == "send" && receipt["state"].is_string()))
-    {
-        return None;
-    }
-    let content = message["content"]
-        .as_str()
-        .or_else(|| receipt["messages"][0]["content"].as_str())
-        .or_else(|| receipt["content"].as_str())
-        .or_else(|| input["content"].as_str())
-        .or_else(|| input["message"].as_str())?;
-    let names = receipt["delivered"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|target| target["name"].as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let recipient = [
-        receipt["recipient_name"].as_str(),
-        Some(names.as_str()),
-        input["to"].as_str(),
-        receipt["to"].as_str(),
-        message["recipient"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .find(|name| !name.is_empty() && *name != "Agent")
-    .unwrap_or("Agent");
-    let recipient = printable(&plain_terminal_text(
-        recipient.strip_prefix("Agent: ").unwrap_or(recipient),
-    ));
-    let state = printable(
-        receipt["state"]
-            .as_str()
-            .or_else(|| message["state"].as_str())
-            .unwrap_or("queued"),
-    );
-    Some(message_lines(
-        &format!("SendMessage({recipient},{state})"),
-        content,
-    ))
 }
 
 /// The todo list as the reference CLI shows it: `☒` done (struck through),
@@ -827,79 +716,6 @@ fn reported_cwd(name: &str, output: &str) -> Option<String> {
     Some(printable(name))
 }
 
-fn file_change(
-    name: &str,
-    output: &str,
-    failed: bool,
-    workspace: Option<&std::path::Path>,
-) -> Option<Vec<Line>> {
-    matches!(name, "Write" | "Edit" | "MultiEdit" | "ApplyPatch")
-        .then(|| change_view::change_in_workspace(output, failed, workspace))
-        .flatten()
-}
-
-/// The default transcript shows the first four result rows below the tool.
-fn result_preview(
-    name: &str,
-    input: &Value,
-    output: &str,
-    failed: bool,
-    workspace: Option<&std::path::Path>,
-) -> Vec<Line> {
-    if name == "TodoWrite" && !failed {
-        if let Some(lines) = todo_lines(input, false) {
-            return lines;
-        }
-    }
-    let plan = name == "ExitPlanMode" && !failed;
-    let text = if let Some(note) = result_note(name, output, failed) {
-        // Handoff output is available in the bound background task.
-        note.lines().next().unwrap_or_default().to_owned()
-    } else if plan {
-        serde_json::from_str::<Value>(output)
-            .ok()
-            .and_then(|value| value["message"].as_str().map(str::to_owned))
-            .unwrap_or_else(|| named_result_text(name, output))
-    } else {
-        named_result_text(name, output)
-    };
-    let mut lines = vec![change_view::tool_call(
-        &result_label(name, input, output, workspace),
-        "",
-        failed,
-    )];
-    if let Some(cwd) = reported_cwd(name, output) {
-        lines.push(change_view::muted(&format!("  cwd: {cwd}")));
-    }
-    let mut rows = text.lines().peekable();
-    if rows.peek().is_none() {
-        let empty = if failed {
-            "Failed without output"
-        } else {
-            "(No output)"
-        };
-        lines.push(change_view::tool_output(empty, true, failed));
-    }
-    for (index, row) in rows
-        .by_ref()
-        .take(if plan { usize::MAX } else { 4 })
-        .enumerate()
-    {
-        lines.push(change_view::tool_output(
-            &printable(row),
-            index == 0,
-            failed,
-        ));
-    }
-    let hidden = rows.count();
-    if hidden > 0 {
-        lines.push(change_view::muted(&format!(
-            "     +{hidden} lines (click to expand)"
-        )));
-    }
-    lines
-}
-
 /// Build the closed inline block in the user's tool display mode.
 pub fn finished(
     name: &str,
@@ -909,43 +725,11 @@ pub fn finished(
     _elapsed: Option<Duration>,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    if let Some(change) = file_change(name, output, failed, workspace) {
-        if change.len() == 1 && !super::presentation::current().compact {
-            return change;
-        }
-        return change_view::collapsed_change(&change);
-    }
-    if !super::presentation::current().compact {
-        return result_preview(name, input, output, failed, workspace);
-    }
-    if let Some(lines) = sent_message(name, input, output, failed) {
-        return lines;
-    }
-    let label = if !failed && name == "TodoWrite" && input["todos"].is_array() {
-        "Update Todos".to_owned()
+    if super::presentation::current().compact {
+        compact::finished(name, input, output, failed, _elapsed, workspace)
     } else {
-        result_label(name, input, output, workspace)
-    };
-    let hint = if name == "Read" {
-        change_view::PREVIEW_HINT
-    } else {
-        change_view::EXPAND_HINT
-    };
-    let detail = if failed && name == "TodoWrite" {
-        let outcome = result_note(name, output, failed).unwrap_or_else(|| result_text(output));
-        printable(
-            outcome
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("error"),
-        )
-    } else {
-        String::new()
-    };
-    vec![change_view::disclosure_header(
-        change_view::tool_call(&label, &detail, failed),
-        hint,
-    )]
+        default::finished(name, input, output, failed, _elapsed, workspace)
+    }
 }
 
 pub(super) fn is_message_block(lines: &[Line]) -> bool {
@@ -958,49 +742,6 @@ pub(super) fn is_message_block(lines: &[Line]) -> bool {
         && change_view::disclosure_hint(&lines[0]).is_none()
 }
 
-/// Keep a shell header as logical lines, so wrapping and background refreshes
-/// retain the original command up to the start of the result.
-fn expanded_shell_header(name: &str, input: &Value, failed: bool) -> Option<Vec<Line>> {
-    if !super::presentation::current().compact {
-        if !matches!(name, "Bash" | "PowerShell") {
-            return None;
-        }
-        let command = super::progress::single_line(input["command"].as_str()?);
-        return Some(vec![change_view::tool_call(
-            &format!("{name}({command})"),
-            if failed { "error" } else { "" },
-            failed,
-        )]);
-    }
-    let command = match name {
-        "Bash" | "PowerShell" => input["command"].as_str(),
-        "Python" => input["code"].as_str(),
-        _ => None,
-    }?;
-    let mut label = format!("{name}(");
-    if name == "Python" {
-        for value in ["description", "save_name"]
-            .iter()
-            .filter_map(|key| input[*key].as_str())
-        {
-            let text = super::progress::single_line(&plain_terminal_text(value));
-            if !text.is_empty() {
-                label.push_str(&text);
-                label.push_str(" | ");
-            }
-        }
-    }
-    label.push_str(&plain_terminal_text(command).replace('\t', "    "));
-    label.push(')');
-    if failed {
-        label.push_str(" · error");
-    }
-    let mut rows = label.lines();
-    let mut lines = vec![change_view::tool_call(rows.next()?, "", failed)];
-    lines.extend(rows.map(|row| change_view::styled(row, change_view::Style::CommandContinuation)));
-    Some(lines)
-}
-
 /// The full call for the details view: complete command or input and output.
 pub fn expanded(
     name: &str,
@@ -1009,73 +750,11 @@ pub fn expanded(
     failed: bool,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    file_change(name, output, failed, workspace).unwrap_or_else(|| {
-        expanded_result(
-            name,
-            input,
-            output,
-            failed,
-            workspace,
-            result_note(name, output, failed),
-        )
-    })
-}
-
-fn expanded_result(
-    name: &str,
-    input: &Value,
-    output: &str,
-    failed: bool,
-    workspace: Option<&std::path::Path>,
-    note: Option<String>,
-) -> Vec<Line> {
-    if let Some(lines) = sent_message(name, input, output, failed) {
-        return lines;
+    if super::presentation::current().compact {
+        compact::expanded(name, input, output, failed, workspace)
+    } else {
+        default::expanded(name, input, output, failed, workspace)
     }
-    if !failed && name == "TodoWrite" && super::presentation::current().compact {
-        if let Some(lines) = todo_lines(input, failed) {
-            return lines;
-        }
-    }
-    let mut lines = expanded_shell_header(name, input, failed).unwrap_or_else(|| {
-        let header = result_label(name, input, output, workspace);
-        vec![change_view::tool_call(
-            &header,
-            if failed { "error" } else { "" },
-            failed,
-        )]
-    });
-    if let Some(cwd) = reported_cwd(name, output) {
-        lines.push(change_view::muted(&format!("  cwd: {cwd}")));
-    }
-    let diff = change_view::details(name, output, failed);
-    let text = diff
-        .or_else(|| note.filter(|_| failed || super::presentation::current().compact))
-        .unwrap_or_else(|| named_result_text(name, output));
-    let rows: Vec<&str> = text.lines().collect();
-    if rows.is_empty() {
-        lines.push(change_view::tool_output("(No output)", true, false));
-    }
-    let limit =
-        if name == "ExitPlanMode" || (name == "Read" && super::presentation::current().compact) {
-            rows.len()
-        } else {
-            EXPANDED_LINES
-        };
-    for (index, row) in rows.iter().take(limit).enumerate() {
-        lines.push(change_view::tool_output(&printable(row), index == 0, failed));
-    }
-    if rows.len() > limit {
-        lines.push(change_view::tool_output(
-            &format!(
-                "\u{2026} {} more lines; /history shows the full result",
-                rows.len() - limit
-            ),
-            false,
-            false,
-        ));
-    }
-    lines
 }
 
 /// The footer of a block that a click expanded.
@@ -1086,26 +765,11 @@ pub fn expanded_block(
     name: &str, input: &Value, output: &str, failed: bool,
     elapsed: Option<Duration>, workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    if let Some(mut change) = file_change(name, output, failed, workspace) {
-        change.push(change_view::muted(COLLAPSE_HINT));
-        return change;
+    if super::presentation::current().compact {
+        compact::expanded_block(name, input, output, failed, elapsed, workspace)
+    } else {
+        default::expanded_block(name, input, output, failed, elapsed, workspace)
     }
-    let mut lines = expanded_result(
-        name,
-        input,
-        output,
-        failed,
-        workspace,
-        result_note(name, output, failed),
-    );
-    if is_message_block(&lines) {
-        return lines;
-    }
-    if let Some(elapsed) = elapsed {
-        lines.push(change_view::muted(&format!("  • {:.2}s", elapsed.as_secs_f64())));
-    }
-    lines.push(change_view::muted(COLLAPSE_HINT));
-    lines
 }
 
 /// What the second approval choice grants for the rest of the session.
@@ -1680,6 +1344,20 @@ mod tests {
         }
         .rejection()
         .0;
+        let output = format!("Tool approval failed: {denied}");
+        let input = json!({"command":"rm a"});
+        {
+            let _default = crate::terminal::presentation::scoped(false, false);
+            assert_eq!(
+                text(&finished("Bash", &input, &output, true, None, None))[1],
+                "  ⎿  Rejected: keep it"
+            );
+            assert!(
+                text(&expanded_block("Bash", &input, &output, true, None, None))[1]
+                    .contains("Tool approval failed:")
+            );
+        }
+        let _compact = crate::terminal::presentation::scoped(false, true);
         let lines = text(&expanded_block(
             "Bash",
             &json!({"command":"rm a"}),

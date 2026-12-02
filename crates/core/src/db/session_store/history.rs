@@ -1041,6 +1041,9 @@ impl SessionRead<'_> {
 }
 
 pub struct TranscriptExcerpt {
+    pub id: String,
+    pub origin: Option<String>,
+    pub created_at: String,
     pub role: String,
     pub text: String,
     pub tools: Vec<(String, Option<String>, Option<String>, bool)>,
@@ -1096,7 +1099,15 @@ impl SessionRead<'_> {
     }
 
     pub fn transcript_tail(&self) -> Result<Vec<TranscriptExcerpt>> {
-        let mut messages=self.0.prepare("SELECT id,role,substr(content,-65536) FROM (SELECT id,role,content,sort_order,rowid AS sequence FROM deepseek_code_messages ORDER BY sort_order DESC,rowid DESC LIMIT 20) ORDER BY sort_order,sequence")?;
+        self.read_transcript_tail(false)
+    }
+
+    pub fn transcript_tail_with_peer_notices(&self) -> Result<Vec<TranscriptExcerpt>> {
+        self.read_transcript_tail(true)
+    }
+
+    fn read_transcript_tail(&self, peer_notices: bool) -> Result<Vec<TranscriptExcerpt>> {
+        let mut messages=self.0.prepare("SELECT id,role,substr(content,-65536),created_at FROM (SELECT id,role,content,created_at,sort_order,rowid AS sequence FROM deepseek_code_messages ORDER BY sort_order DESC,rowid DESC LIMIT 20) ORDER BY sort_order,sequence")?;
         let mut calls=self.0.prepare("SELECT name,substr(input,1,8192),substr(output,-16384),is_error FROM (SELECT name,input,output,is_error,sort_order,rowid AS sequence FROM deepseek_code_tool_calls WHERE message_id=?1 ORDER BY sort_order DESC,rowid DESC LIMIT 30) ORDER BY sort_order,sequence")?;
         let mut rows = messages.query([])?;
         let mut tail = Vec::new();
@@ -1111,9 +1122,27 @@ impl SessionRead<'_> {
             } else {
                 Vec::new()
             };
+            let id: String = row.get(0)?;
+            let origin = if peer_notices && role == "user" {
+                self.message_origin(&id)?
+            } else {
+                None
+            };
+            let mut text: String = row.get(2)?;
+            if origin.as_deref() == Some("peer") && text.len() >= 65536 {
+                // A fork can retain only the model envelope. Its JSON must be intact.
+                text = self.0.query_row(
+                    "SELECT content FROM deepseek_code_messages WHERE id=?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+            }
             tail.push(TranscriptExcerpt {
+                id,
+                origin,
+                created_at: row.get(3)?,
                 role,
-                text: row.get(2)?,
+                text,
                 tools,
             });
         }

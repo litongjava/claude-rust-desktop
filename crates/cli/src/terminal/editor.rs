@@ -1388,6 +1388,73 @@ fn write_observed_answer_row(
 
 /// A finished observed call becomes the same clickable block a foreground turn
 /// writes, including its numbered header, disclosure and copy bindings.
+fn default_observed_tool(
+    out: &mut impl Write,
+    above: &mut crate::terminal::scrollback::Scrollback,
+    tool: &crate::observe::ToolUpdate,
+    workspace: Option<&std::path::Path>,
+) -> io::Result<()> {
+    use crate::terminal::{change_view, tool_view};
+    let input: serde_json::Value = tool
+        .input
+        .as_deref()
+        .and_then(|input| serde_json::from_str(input).ok())
+        .unwrap_or_default();
+    let change = matches!(
+        tool.name.as_str(),
+        "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
+    )
+    .then(|| change_view::change_in_workspace(&tool.output, tool.is_error, workspace))
+    .flatten()
+    .filter(|lines| lines.len() > 1);
+    let (short, full) = if let Some(lines) = change {
+        let short = change_view::collapsed_change(&lines);
+        let mut full = lines;
+        full.push(change_view::muted(tool_view::COLLAPSE_HINT));
+        (short, full)
+    } else {
+        (
+            tool_view::finished(
+                &tool.name,
+                &input,
+                &tool.output,
+                tool.is_error,
+                None,
+                workspace,
+            ),
+            tool_view::expanded_block(
+                &tool.name,
+                &input,
+                &tool.output,
+                tool.is_error,
+                tool.elapsed,
+                workspace,
+            ),
+        )
+    };
+    if above.needs_separator() {
+        above.push(String::new(), None);
+        write!(out, "\r\n")?;
+    }
+    let (id, rows) = above.tool_block(
+        &tool_view::compact_label(&tool.name, &input),
+        tool.is_error,
+        tool_view::numbered(short, Some(tool.number)),
+        tool_view::numbered(full, Some(tool.number)),
+    );
+    above.bind_stored_call(id, &tool.segment, &tool.id);
+    above.bind_copy(
+        id,
+        tool_view::copy_command(&tool.name, &input),
+        tool_view::result_text(&tool.output),
+    );
+    for row in rows {
+        write!(out, "{row}\r\n")?;
+        above.push(row, Some(id));
+    }
+    Ok(())
+}
+
 fn write_observed_tool(
     out: &mut impl Write,
     above: &mut crate::terminal::scrollback::Scrollback,
@@ -1395,6 +1462,9 @@ fn write_observed_tool(
     viewer: Option<&deepseek_code_core::db::session_store::SessionDb>,
     workspace: Option<&std::path::Path>,
 ) -> io::Result<()> {
+    if !crate::terminal::presentation::current().compact {
+        return default_observed_tool(out, above, tool, workspace);
+    }
     use crate::terminal::tool_view;
     let input: serde_json::Value = tool
         .input
@@ -1432,6 +1502,7 @@ fn write_observed_tool(
             task,
         );
     }
+    above.bind_stored_call(id, &tool.segment, &tool.id);
     above.bind_copy(
         id,
         tool_view::copy_command(&tool.name, &input),
@@ -3205,7 +3276,9 @@ impl PromptEditor {
                     }
                     shortcuts = false;
                     if control && key.code == KeyCode::Char('o') {
-                        if self.details.entries.is_empty() {
+                        if crate::terminal::presentation::current().compact
+                            && self.details.entries.is_empty()
+                        {
                             if let Some(lines) = self
                                 .transcript_source
                                 .as_ref()
@@ -3231,7 +3304,7 @@ impl PromptEditor {
                             let width = crate::terminal::size().0.saturating_sub(1) as usize;
                             let color = std::env::var_os("NO_COLOR").is_none();
                             let mut text = String::from("\x1b[?2026h");
-                            for row in crate::terminal::transcript_pager::styled_rows(
+                            for row in crate::terminal::transcript_pager::printed_rows(
                                 &self.transcript,
                                 width,
                                 color,
@@ -3922,6 +3995,7 @@ mod tests {
         let mut above = crate::terminal::scrollback::Scrollback::default();
         let mut out = Vec::new();
         let tool = ToolUpdate {
+            id: "observed".into(),
             segment: "segment".into(),
             number: 3,
             name: "Read".into(),
@@ -3967,6 +4041,7 @@ mod tests {
         })
         .to_string();
         let tool = ToolUpdate {
+            id: "observed".into(),
             segment: "segment".into(),
             number: 1,
             name: "Edit".into(),
@@ -4024,6 +4099,7 @@ mod tests {
         for message in [
             Update::Text { segment: "segment".into(), lines: vec!["before tool".into()] },
             Update::Tool(ToolUpdate {
+                id: "observed".into(),
                 segment: "segment".into(),
                 number: 1,
                 name: "Read".into(),
@@ -4126,10 +4202,18 @@ mod tests {
     fn observed_todos_refresh_on_writes_not_on_failed_calls_or_activity_labels() {
         use super::super::ObservationMessage;
         use crate::observe::{ToolUpdate, Update};
-        let tool = |name: &str, is_error| Update::Tool(ToolUpdate {
-            segment: "segment".into(), number: 1, name: name.into(), input: None,
-            output: String::new(), is_error, elapsed: None,
-        });
+        let tool = |name: &str, is_error| {
+            Update::Tool(ToolUpdate {
+                id: "observed".into(),
+                segment: "segment".into(),
+                number: 1,
+                name: name.into(),
+                input: None,
+                output: String::new(),
+                is_error,
+                elapsed: None,
+            })
+        };
         assert!(!observations_refresh_todos(&[
             ObservationMessage::Status(Some("Running TodoWrite".into())),
             ObservationMessage::Updates(vec![tool("TodoWrite", true), tool("TodoRead", false)]),

@@ -63,7 +63,18 @@ pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
     draw_history(session, clear, true)
 }
 
-pub(crate) fn refresh_transcript(session: &Session) -> Result<()> {
+pub(crate) fn refresh_transcript(session: &Session, layout_changed: bool) -> Result<()> {
+    if !layout_changed {
+        let mut history = crate::terminal::scrollback::Scrollback::take();
+        history.rerender_blocks(crate::terminal::size().0 as usize);
+        eprint!(
+            "\x1b[2J\x1b[H{}\n{}\n",
+            crate::terminal::banner(&session.binding_state().model, &session.workspace),
+            history.all().join("\n")
+        );
+        history.save();
+        return Ok(());
+    }
     draw_history(session, true, false)
 }
 
@@ -118,6 +129,9 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
         running_turn.as_deref(),
         Some(&mut view),
     )?;
+    if !restoring {
+        recorded.restore_disclosures(&crate::terminal::scrollback::Scrollback::take());
+    }
     for row in recorded.all() {
         out.push_str(&row);
         out.push('\n');
@@ -326,7 +340,24 @@ fn conversation(
     )
 }
 
+mod default_history;
+
 fn read_conversation(
+    source: &TranscriptSource,
+    detailed: bool,
+    recorded: Option<&mut crate::terminal::scrollback::Scrollback>,
+    read_only: bool,
+    running_turn: Option<&str>,
+    resumed: Option<&mut ResumedView>,
+) -> Result<Vec<crate::terminal::change_view::Line>> {
+    if crate::terminal::presentation::current().compact {
+        compact_conversation(source, detailed, recorded, read_only, running_turn, resumed)
+    } else {
+        default_history::render(source, detailed, recorded, read_only, running_turn, resumed)
+    }
+}
+
+fn compact_conversation(
     source: &TranscriptSource,
     detailed: bool,
     mut recorded: Option<&mut crate::terminal::scrollback::Scrollback>,
@@ -370,23 +401,12 @@ fn read_conversation(
             let notice = if let Some(notice) = peer_rows.get(message.id.as_str()) {
                 Some(*notice)
             } else if entry.peer {
-                behind_ack = owner.peer_notice_for_message(&message.id)?.or_else(|| {
-                    // A fork or imported transcript may retain only the model row.
-                    let (_, envelope) = message.content.split_once('\n')?;
-                    let envelope: serde_json::Value = serde_json::from_str(envelope).ok()?;
-                    let peer = envelope["from_session"].as_str()?;
-                    let (display_name, sender_title) = owner
-                        .peer_labels(peer)
-                        .unwrap_or_else(|| (None, "Agent".into()));
-                    Some(deepseek_code_core::services::session_messages::PeerNotice {
-                        id: envelope["message_id"].as_str()?.to_owned(),
-                        created_at: message.created_at.clone(),
-                        sender_title,
-                        sender: display_name.unwrap_or_else(|| peer.to_owned()),
-                        state: "queued".into(),
-                        content: envelope["content"].as_str()?.to_owned(),
-                    })
-                });
+                behind_ack = committed_peer_notice(
+                    owner,
+                    &message.id,
+                    &message.created_at,
+                    &message.content,
+                )?;
                 behind_ack.as_ref()
             } else {
                 None
@@ -544,6 +564,7 @@ fn read_conversation(
                     tool_view::numbered(short, number),
                     tool_view::numbered(full, number),
                 );
+                recorded.bind_stored_call(id, &message.id, &tool.id);
                 if let Some(task) = &receipt {
                     recorded.bind_background(
                         id,
@@ -668,6 +689,32 @@ fn read_conversation(
         );
     }
     Ok(lines)
+}
+
+/// A current fork can contain the committed model envelope without the source session's inbox.
+pub(crate) fn committed_peer_notice(
+    owner: &deepseek_code_core::db::session_store::SessionDb,
+    id: &str,
+    created_at: &str,
+    text: &str,
+) -> Result<Option<deepseek_code_core::services::session_messages::PeerNotice>> {
+    Ok(owner.peer_notice_for_message(id)?.or_else(|| {
+        let (_, envelope) = text.split_once('\n')?;
+        let envelope: serde_json::Value = serde_json::from_str(envelope).ok()?;
+        // A branch assigns a new local row ID and preserves the original envelope.
+        let peer = envelope["from_session"].as_str()?;
+        let (display_name, sender_title) = owner
+            .peer_labels(peer)
+            .unwrap_or_else(|| (None, "Agent".into()));
+        Some(deepseek_code_core::services::session_messages::PeerNotice {
+            id: envelope["message_id"].as_str()?.to_owned(),
+            created_at: created_at.to_owned(),
+            sender_title,
+            sender: display_name.unwrap_or_else(|| peer.to_owned()),
+            state: "context_committed".into(),
+            content: envelope["content"].as_str()?.to_owned(),
+        })
+    }))
 }
 
 fn record_incoming(
@@ -1316,8 +1363,16 @@ mod tests {
         let peer = store.create(dir.path(), "model", "provider").unwrap();
         store.db.rename_session(&peer, "Recipient").unwrap();
         let owner = store.db.open_session(&sender).unwrap();
-        let receipt = json!({"recipient_name":"Agent", "state":"queued",
-            "message":{"recipient":peer,"content":"saved message"}});
+        let context = crate::services::context(&paths).unwrap();
+        let sent = deepseek_code_core::services::session_messages::send(
+            &context,
+            &sender,
+            &peer,
+            "saved message",
+        )
+        .unwrap();
+        let receipt = json!({"recipient_name":"Agent", "state":"queued", "message":sent});
+        store.db.rename_session(&peer, "After").unwrap();
         owner
             .write(|history| {
                 let message_id = history.append("assistant", "")?;
@@ -1604,4 +1659,20 @@ mod block_spacing_tests {
             .trim()
             .is_empty());
     }
+}
+
+#[cfg(test)]
+pub(crate) fn golden_resumed_rows(session: &Session) -> Vec<String> {
+    let mut history = crate::terminal::scrollback::Scrollback::default();
+    conversation(
+        session,
+        &session.id,
+        false,
+        Some(&mut history),
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    history.all()
 }

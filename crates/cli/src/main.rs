@@ -2242,9 +2242,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
             let previous_presentation = terminal::presentation::current();
             let config_result = interactive_config::handle(line.trim(), &paths, &mut session, input.as_mut().unwrap()).await;
-            if terminal::presentation::current() != previous_presentation {
+            let presentation = terminal::presentation::current();
+            if presentation != previous_presentation {
                 terminal::release_handoff();
-                match repl::refresh_transcript(&session) {
+                let layout_changed = presentation.compact != previous_presentation.compact;
+                match repl::refresh_transcript(&session, layout_changed) {
                     Ok(()) => {
                         if let Some(view) = repl::take_resumed_view(&session.id) {
                             execution_observer.seed_from_resumed(view);

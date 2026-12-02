@@ -12,7 +12,7 @@ pub(super) struct InvalidFormat(pub(super) String);
 
 pub(super) const GLOBAL: i32 = 0x4443_4c47; // DCLG
 pub(super) const SESSION: i32 = 0x4443_4c53; // DCLS
-pub(super) const GLOBAL_VERSION: i32 = 20;
+pub(super) const GLOBAL_VERSION: i32 = 18;
 pub(super) const SESSION_VERSION: i32 = 17;
 
 pub(super) fn canonical_uuid(id: &str) -> bool {
@@ -352,20 +352,11 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             if kind == GLOBAL && version < 18 {
                 migrate_global_to_v18(tx)?;
             }
-            if kind == GLOBAL && version < 19 {
-                tx.execute_batch("ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_sender TEXT;
-                                  ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_state TEXT;")?;
-            }
-            if kind == GLOBAL && version < 20 {
-                tx.execute_batch(
-                    "ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_title TEXT;
-                    UPDATE deepseek_code_session_inbox AS i SET notice_title=coalesce((
-                        SELECT c.title FROM deepseek_code_conversations c
-                        WHERE c.id=i.sender AND c.incarnation=i.sender_incarnation
-                    ), 'Agent') WHERE notified=1;",
-                )?;
-            }
             tx.pragma_update(None, "user_version", schema_version(kind))?;
+            // Roll back an upgrade that cannot produce the current store layout.
+            if kind == GLOBAL {
+                verify_version(tx, kind, GLOBAL_VERSION)?;
+            }
             Ok(())
         },
     )
@@ -798,17 +789,22 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     } else {
         &[]
     };
-    let parents:&[(&str,&str)]=if kind==GLOBAL && expected>=9 { &[("session_execution_parents","child_id parent_id parent_incarnation")] } else { &[] };
-    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected >= 20 {
+    let parents: &[(&str, &str)] = if kind == GLOBAL && expected >= 9 {
         &[(
-            "session_inbox",
-            "recipient_source notified notice_sender notice_state notice_title",
+            "session_execution_parents",
+            "child_id parent_id parent_incarnation",
         )]
-    } else if kind == GLOBAL && expected >= 19 {
-        &[(
-            "session_inbox",
-            "recipient_source notified notice_sender notice_state",
-        )]
+    } else {
+        &[]
+    };
+    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected == GLOBAL_VERSION {
+        &[
+            (
+                "session_inbox",
+                "recipient_source notified notice_sender notice_state notice_title",
+            ),
+            ("transcript_recipients", "sender message_id label"),
+        ]
     } else if kind == GLOBAL && expected >= 11 {
         &[("session_inbox", "recipient_source notified")]
     } else {

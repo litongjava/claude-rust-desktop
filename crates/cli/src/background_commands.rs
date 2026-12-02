@@ -1989,6 +1989,38 @@ mod agent_row_tests {
     }
 
     #[test]
+    fn compact_child_panel_presents_only_peer_origin_as_incoming_mail() {
+        let _settings = crate::terminal::presentation::scoped(false, true);
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(tmp.path().into()).unwrap();
+        let context = crate::services::context(&paths).unwrap();
+        let child = context.db.create("child", Default::default()).unwrap();
+        context.db.shard_sql("child",|conn| -> anyhow::Result<()> {
+            for (id,origin,body) in [("one","peer","first\nlast"),("two","typed","literal")] {
+                let envelope=format!("Peer session message:\n{}",serde_json::json!({"from_session":"sender-id","message_id":id,"content":body}));
+                deepseek_code_core::db::message_repo::insert_message(conn,id,"child","user",&envelope,None,"fixed",false,if id=="one" {0} else {1})?;
+                conn.execute("INSERT INTO deepseek_code_message_metadata VALUES(?1,?2)",rusqlite::params![id,serde_json::json!({"promptOrigin":origin}).to_string()])?;
+            }
+            conn.execute("UPDATE deepseek_code_manifest SET message_count=2,content_revision=content_revision+1",[])?;
+            Ok(())
+        }).unwrap().unwrap();
+        let fork = child
+            .branch("fork", deepseek_code_core::db::session_store::Branch::Full)
+            .unwrap();
+        for session in [&child, &fork] {
+            let panel = agent_execution(&context, &session.address());
+            assert!(
+                panel.contains(
+                    "● Message from Agent (sender-id) · context_committed\n  ⎿  first\n     last"
+                ),
+                "{panel}"
+            );
+            assert_eq!(panel.matches("Message from Agent").count(), 1);
+            assert!(panel.contains("literal"), "{panel}");
+        }
+    }
+
+    #[test]
     fn foreground_panel_reads_only_child_usage_and_description() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().to_owned()).unwrap();
@@ -2074,11 +2106,13 @@ pub(crate) fn agent_execution(
     context: &deepseek_code_core::services::ServiceContext,
     address: &HistoryAddress,
 ) -> String {
-    crate::terminal::markdown::plain_rendered(
-        &agent_transcript(context, address)
-            .detailed_rows(usize::MAX, false)
-            .join("\n"),
-    )
+    let history = agent_transcript(context, address);
+    let rows = if crate::terminal::presentation::current().compact {
+        history.detailed_rows(usize::MAX, false)
+    } else {
+        history.all()
+    };
+    crate::terminal::markdown::plain_rendered(&rows.join("\n"))
 }
 
 pub(crate) fn agent_transcript(
@@ -2086,11 +2120,21 @@ pub(crate) fn agent_transcript(
     address: &HistoryAddress,
 ) -> crate::terminal::scrollback::Scrollback {
     let mut transcript = crate::terminal::agent_transcript::Transcript::default();
-    let Ok(child) = context.db.resume_history(address) else { return transcript.history; };
-    let Ok(_guard) = child.hold_incarnation() else { return transcript.history; };
-    transcript.viewer = Some(child.clone());
+    let Ok(child) = context.db.resume_history(address) else {
+        return transcript.history;
+    };
+    let Ok(_guard) = child.hold_incarnation() else {
+        return transcript.history;
+    };
+    let compact = crate::terminal::presentation::current().compact;
+    if compact {
+        transcript.viewer = Some(child.clone());
+    }
     let id = child.id();
-    if let Ok(Some(value)) = child.repository().preference(deepseek_code_core::db::session_store::settings::CHILD_PROGRESS) {
+    if let Ok(Some(value)) = child
+        .repository()
+        .preference(deepseek_code_core::db::session_store::settings::CHILD_PROGRESS)
+    {
         transcript.note(&format!(
             "Status: {}",
             value
@@ -2099,17 +2143,63 @@ pub(crate) fn agent_transcript(
                 .unwrap_or("unknown")
         ));
     }
-    match child.read(|r| r.transcript_tail()) {
-        Ok(messages) => for message in messages {
-            if message.role == "user" { transcript.user(&message.text); }
-            if message.role == "assistant" {
-                for (name, input, output, failed) in message.tools {
-                    let input = input.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-                    transcript.tool(&name, &input, &output.unwrap_or_default(), failed);
+    let notices = if compact {
+        child.pending_peer_notices().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    match child.read(|r| {
+        if compact {
+            r.transcript_tail_with_peer_notices()
+        } else {
+            r.transcript_tail()
+        }
+    }) {
+        Ok(messages) => {
+            let committed: std::collections::HashSet<_> =
+                messages.iter().map(|m| m.id.as_str()).collect();
+            let mut pending = notices
+                .iter()
+                .filter(|n| !committed.contains(n.id.as_str()))
+                .peekable();
+            for message in &messages {
+                while let Some(notice) = pending.next_if(|n| n.created_at <= message.created_at) {
+                    transcript.note(&crate::terminal::tool_view::incoming_message(notice));
                 }
-                transcript.assistant(&message.text);
+                if message.role == "user" {
+                    if compact && message.origin.as_deref() == Some("peer") {
+                        if let Ok(Some(notice)) = crate::repl::committed_peer_notice(
+                            &child,
+                            &message.id,
+                            &message.created_at,
+                            &message.text,
+                        ) {
+                            transcript.note(&crate::terminal::tool_view::incoming_message(&notice));
+                            continue;
+                        }
+                    }
+                    transcript.user(&message.text);
+                }
+                if message.role == "assistant" {
+                    for (name, input, output, failed) in &message.tools {
+                        let input = input
+                            .as_ref()
+                            .and_then(|v| serde_json::from_str(&v).ok())
+                            .unwrap_or_default();
+                        transcript.tool(
+                            name,
+                            &input,
+                            output.as_deref().unwrap_or_default(),
+                            *failed,
+                        );
+                    }
+                    transcript.assistant(&message.text);
+                }
             }
-        },
+            for notice in pending {
+                transcript.note(&crate::terminal::tool_view::incoming_message(notice));
+            }
+        }
         Err(error) => transcript.note(&format!("Execution history unavailable: {error}")),
     }
     // A detached worker commits its assistant row at turn completion. Its bounded

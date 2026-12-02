@@ -217,6 +217,13 @@ impl super::SessionRepository<'_> {
         }
     }
 }
+enum NoticeQuery<'a> {
+    Claim,
+    History,
+    Pending,
+    Message(&'a str),
+}
+
 impl SessionDb {
     pub fn enqueue(
         &self,
@@ -450,6 +457,14 @@ impl SessionDb {
             !operation.is_empty() && !text.trim().is_empty() && text.len() <= 65536,
             "Invalid peer message"
         );
+        // File-backed team/worker labels and the child shard must be read outside the global write.
+        let assigned =
+            session_messages::sender_display_name(self.stores.data_dir(), &self.id, &to.id, None);
+        let description = to
+            .repository()
+            .preference(super::settings::AGENT_DESCRIPTION)
+            .ok()
+            .flatten();
         let _guards = self
             .stores
             .group_access(vec![(&self.key, false, false), (&to.key, false, false)])?;
@@ -513,6 +528,11 @@ impl SessionDb {
                     destination
                 ],
             )?;
+            let title: Option<String> = c.query_row("SELECT title FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
+                params![to.id,to.incarnation], |r| r.get(0))?;
+            let label = assigned.as_deref().or_else(|| title.as_deref().and_then(session_messages::agent_display_name))
+                .or(description.as_deref()).unwrap_or(&to.id);
+            c.execute("INSERT INTO deepseek_code_transcript_recipients(message_id,sender,label) VALUES(?1,?2,?3)",params![id,self.id,label])?;
             c.execute("INSERT INTO deepseek_code_session_inbox_operations VALUES(?1,?2,?3)", params![self.id, operation, id])?;
             message(c, &id)
         })
@@ -525,9 +545,11 @@ impl SessionDb {
             [&self.id], |r|r.get(0))?))
     }
 
-    /// Presentation names are scoped to the viewer and the recorded peer incarnation.
-    pub fn peer_display_name(&self, peer: &str) -> Option<String> {
-        self.peer_labels(peer)?.0
+    /// Presentation metadata captured in the same transaction as the native send receipt.
+    pub fn sent_recipient_label(&self, message_id: &str) -> Result<Option<String>> {
+        self.stores.global().read(|c| Ok(c.query_row(
+            "SELECT label FROM deepseek_code_transcript_recipients WHERE sender=?1 AND message_id=?2",
+            params![self.id,message_id], |r| r.get(0)).optional()?))
     }
 
     /// Both labels used to reconstruct a notice when only the model envelope survived.
@@ -565,11 +587,15 @@ impl SessionDb {
     /// UI history is a read-only view. A claim snapshots the label and state shown
     /// to the user, independently of later renames and model delivery transitions.
     pub fn peer_notice_history(&self) -> Result<Vec<session_messages::PeerNotice>> {
-        self.read_peer_notices(false, None)
+        self.read_peer_notices(NoticeQuery::History)
+    }
+
+    pub fn pending_peer_notices(&self) -> Result<Vec<session_messages::PeerNotice>> {
+        self.read_peer_notices(NoticeQuery::Pending)
     }
 
     pub(crate) fn peer_notices(&self) -> Result<Vec<session_messages::PeerNotice>> {
-        self.read_peer_notices(true, None)
+        self.read_peer_notices(NoticeQuery::Claim)
     }
 
     /// A local model row can commit just before its global inbox acknowledgement.
@@ -577,27 +603,25 @@ impl SessionDb {
         &self,
         id: &str,
     ) -> Result<Option<session_messages::PeerNotice>> {
-        Ok(self.read_peer_notices(false, Some(id))?.pop())
+        Ok(self.read_peer_notices(NoticeQuery::Message(id))?.pop())
     }
 
     fn read_peer_notices(
         &self,
-        claim: bool,
-        message: Option<&str>,
+        query_kind: NoticeQuery<'_>,
     ) -> Result<Vec<session_messages::PeerNotice>> {
         let guard = self.stores.key_lock(&self.key, false, false)?;
         self.check_directory()?;
         let rows = self.stores.global().read(|conn| {
-            let filter = if claim {
-                "i.notified=0 ORDER BY i.rowid LIMIT 16"
-            } else if message.is_some() {
-                "i.id=?2"
-            } else {
-                "(i.notified=1 OR i.state='context_committed') ORDER BY i.rowid"
+            let (filter, message) = match query_kind {
+                NoticeQuery::Claim => ("i.notified=0 ORDER BY i.rowid LIMIT 16", None),
+                NoticeQuery::Message(id) => ("i.id=?2", Some(id)),
+                NoticeQuery::History => ("(i.notified=1 OR i.state='context_committed') ORDER BY i.rowid", None),
+                NoticeQuery::Pending => ("i.notified=1 AND i.state!='context_committed' ORDER BY i.rowid", None),
             };
             let mut query = conn.prepare_cached(&format!(
                 "SELECT i.id,i.created_at,i.sender,i.payload,c.title,c.incarnation,i.notice_sender,
-                        coalesce(i.notice_state,CASE WHEN i.notified=1 AND i.state='context_committed' THEN 'queued' ELSE i.state END), i.notice_title
+                        coalesce(i.notice_state,i.state), i.notice_title
                    FROM deepseek_code_session_inbox i
                    LEFT JOIN deepseek_code_conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation
                    WHERE i.recipient=?1 AND {filter}"))?;
@@ -627,7 +651,7 @@ impl SessionDb {
                 content,
             });
         }
-        if claim && !notices.is_empty() {
+        if matches!(query_kind, NoticeQuery::Claim) && !notices.is_empty() {
             let _guard = self.stores.key_lock(&self.key, false, false)?;
             self.check_directory()?;
             return self.stores.global().write("claim inbox notices", &self.id, false, |tx| {

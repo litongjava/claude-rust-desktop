@@ -61,6 +61,18 @@ fn presentation_matrix_matches_main_and_the_opt_in_transcript() {
                     tool_view::expanded_block(name, &input, &output, false, None, None),
                     Some(number),
                 );
+                // Live verified edits are dispatched through the change renderer.
+                let (short, full) = if !compact && name == "Edit" {
+                    let mut diff = tool_view::numbered(
+                        change_view::change(&output, false).unwrap(),
+                        Some(number),
+                    );
+                    let short = change_view::collapsed_change(&diff);
+                    diff.push(change_view::muted(tool_view::COLLAPSE_HINT));
+                    (short, diff)
+                } else {
+                    (short, full)
+                };
                 let closed = change_view::plain(&short);
                 let opened = change_view::plain(&full);
                 if !compact {
@@ -225,7 +237,7 @@ fn presentation_matrix_keeps_current_shell_output_and_independent_colors() {
 }
 
 #[test]
-fn presentation_preserves_incoming_tab_indentation_at_terminal_stops() {
+fn presentation_preserves_native_notice_bytes_and_compact_message_indentation() {
     let _settings = presentation::scoped(false, false);
     let notice = PeerNotice {
         id: "id".into(),
@@ -237,6 +249,11 @@ fn presentation_preserves_incoming_tab_indentation_at_terminal_stops() {
     };
     assert_eq!(
         tool_view::incoming_message(&notice),
-        "Agent message from Agent · queued\n中文    word"
+        "Agent message from Agent · queued\n中文\tword"
+    );
+    let _compact = presentation::scoped(false, true);
+    assert_eq!(
+        tool_view::incoming_message(&notice),
+        "● Message from Agent (sender) · queued\n  ⎿  中文    word"
     );
 }
