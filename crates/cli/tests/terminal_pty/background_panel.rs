@@ -1,4 +1,6 @@
 //! A real managed Bash task in the interactive CLI, observed during and after its turn.
+mod supervisor;
+
 use super::linux_terminal::{write_provider, Terminal, READY_TIMEOUT};
 use axum::{extract::State, response::IntoResponse, routing::post, Json, Router};
 use portable_pty::CommandBuilder;
@@ -112,7 +114,11 @@ async fn submit_idle(tty: &mut Terminal, line: &str) {
     tty.send(format!("\x1b[200~{line}\x1b[201~").as_bytes());
     let draft = format!("❯ {line}");
     screen(tty, "rendered idle draft", |rows| {
-        rows.iter().any(|row| row.trim() == draft)
+        // The same slash command may also appear in the preceding transcript.
+        rows.iter()
+            .rev()
+            .find(|row| row.trim_start().starts_with('❯'))
+            .is_some_and(|row| row.trim() == draft)
     })
     .await;
     tty.send(b"\r");
@@ -542,6 +548,23 @@ async fn lifecycle_model(
         .filter(|m| m["role"] == "tool")
         .count();
     let main = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+    if main && last_user.contains("inspect owner failure ") {
+        if step == 0 {
+            let id = last_user.split("inspect owner failure ").nth(1).unwrap();
+            let id = &id[..36];
+            return stream(
+                json!({"tool_calls":[{"index":0,"id":"inspect-owner","type":"function",
+                "function":{"name":"TaskGet","arguments":json!({"task_id":id}).to_string()}}]}),
+                "tool_calls",
+            );
+        }
+        let result = messages.last().unwrap()["content"].to_string();
+        assert!(
+            result.contains("supervisor_recorded_ms") && result.contains("owner_lost"),
+            "{result}"
+        );
+        return stream(json!({"content":"MODEL_READ_OWNER_FAILURE"}), "stop");
+    }
     let tools = [
         ("ToolLoad", json!({"names":["Monitor"]})),
         (
@@ -697,19 +720,19 @@ async fn idle_reply(tty: &mut Terminal, reply: &str) {
     .await;
 }
 
-async fn lifecycle_run(open_shell: bool) {
-    let temp = tempfile::tempdir().unwrap();
-    let data = temp.path().join("data");
-    let work = temp.path().join("workspace");
-    std::fs::create_dir(&work).unwrap();
+async fn mixed_session(
+    temp: &tempfile::TempDir,
+    work: &Path,
+    data: &Path,
+    notices: Notices,
+) -> (Terminal, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    write_provider(&data, &format!("http://{}", listener.local_addr().unwrap()));
-    let notices = Notices::default();
+    write_provider(data, &format!("http://{}", listener.local_addr().unwrap()));
     let app = Router::new()
         .route("/v1/chat/completions", post(lifecycle_model))
-        .with_state(notices.clone());
+        .with_state(notices);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let mut tty = launch(&temp, &work, &data, 120);
+    let mut tty = launch(temp, work, data, 120);
     screen(&mut tty, "first prompt", |rows| {
         rows.iter().any(|r| r.trim() == "❯")
     })
@@ -721,6 +744,16 @@ async fn lifecycle_run(open_shell: bool) {
             .any(|r| r.trim() == "1 shell, 1 monitor · ↓ to manage")
     })
     .await;
+    (tty, server)
+}
+
+async fn lifecycle_run(open_shell: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let work = temp.path().join("workspace");
+    std::fs::create_dir(&work).unwrap();
+    let notices = Notices::default();
+    let (mut tty, server) = mixed_session(&temp, &work, &data, notices.clone()).await;
     tty.send(b"\x1b[B");
     screen(&mut tty, "mixed opening selection", |rows| {
         rows.iter().any(|r| r.trim() == "2 active shells")
