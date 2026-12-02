@@ -1061,7 +1061,9 @@ export type WebSearchStrategy = 'auto' | 'openai_native' | 'anthropic_native' | 
 export interface Provider {
   defaultModel?: string | null;
   id: string; name: string; apiKey: string; baseUrl: string;
-  format: 'anthropic' | 'openai' | 'harness'; category?: 'builtin' | 'custom'; builtinId?: string; models: ProviderModel[]; enabled: boolean;
+  format: 'anthropic' | 'openai' | 'harness' | 'gemini'; category?: 'builtin' | 'custom'; builtinId?: string;
+  api?: string; protocol?: string;
+  models: ProviderModel[]; enabled: boolean;
   icon?: string;
   supportsWebSearch?: boolean;
   webSearchStrategy?: WebSearchStrategy | null;

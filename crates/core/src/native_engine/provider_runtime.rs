@@ -432,6 +432,27 @@ pub(super) fn request_body(
     }
     if protocol == "openai-codex-responses" {
         body.as_object_mut().unwrap().remove("max_output_tokens");
+        // Place system instructions at input[0] as a developer message with an
+        // empty top-level instructions field so multi-turn prompt caching hits
+        // the stable [tools -> developer -> input...] prefix.
+        if let Some(instructions) = body
+            .get("instructions")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        {
+            body["instructions"] = serde_json::json!("");
+            if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
+                input.insert(
+                    0,
+                    serde_json::json!({
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": instructions}]
+                    }),
+                );
+            }
+        }
     }
     if protocol == "mistral-conversations" {
         body.as_object_mut().unwrap().remove("stream_options");
@@ -607,7 +628,11 @@ fn resolve_endpoint(
             }
         }
         "openai-responses" if protocol == "openai-codex-responses" => {
-            if base.ends_with("/codex") || base.ends_with("/codex/responses") {
+            if base.ends_with("/codex")
+                || base.ends_with("/codex/responses")
+                || (entry["id"] != "openai-codex"
+                    && (base.ends_with("/v1") || base.ends_with("/responses")))
+            {
                 endpoint(base, "/responses")
             } else {
                 endpoint(base, "/codex/responses")
@@ -679,10 +704,14 @@ fn catalog_headers(
         }
     }
     if protocol == "openai-codex-responses" {
-        headers.insert(
-            "chatgpt-account-id",
-            HeaderValue::from_str(&codex_account(key)?)?,
-        );
+        if entry["id"] == "openai-codex" {
+            headers.insert(
+                "chatgpt-account-id",
+                HeaderValue::from_str(&codex_account(key)?)?,
+            );
+        } else if let Ok(account) = codex_account(key) {
+            headers.insert("chatgpt-account-id", HeaderValue::from_str(&account)?);
+        }
         headers.insert(
             "openai-beta",
             HeaderValue::from_static("responses=experimental"),

@@ -1000,6 +1000,9 @@ async fn native_protocol_matrix_uses_correct_endpoints_headers_and_payloads() {
             "openai-codex-responses" => {
                 assert_eq!(headers["chatgpt-account-id"], "fixture-account");
                 assert!(body.get("max_output_tokens").is_none());
+                assert_eq!(body["instructions"], "");
+                assert_eq!(body["input"][0]["role"], "developer");
+                assert_eq!(body["input"][0]["content"][0]["text"], "system");
             }
             "bedrock-converse-stream" => {
                 assert_eq!(headers["authorization"], "Bearer fixture-only");
@@ -2496,6 +2499,71 @@ fn native_compaction_resolves_the_main_catalog_endpoint_and_excludes_aliases() {
         p.model.api = Some(alias.into());
         assert!(!crate::services::compaction::native::supports(&p));
     }
+}
+
+#[test]
+fn codex_responses_moves_instructions_to_developer_input_and_supports_proxy_token() {
+    let custom_codex = provider(
+        "openai",
+        "openai-codex-responses",
+        "http://127.0.0.1:8318/tools/codex/v1",
+    );
+    let (entry, _) = metadata(&custom_codex).unwrap();
+    let (url, _) = resolve_endpoint(
+        &custom_codex,
+        "openai-codex-responses",
+        "openai-responses",
+        "plain-proxy-token",
+    )
+    .unwrap();
+    assert_eq!(url, "http://127.0.0.1:8318/tools/codex/v1/responses");
+    let headers = catalog_headers(
+        entry,
+        "openai-codex-responses",
+        "openai-responses",
+        "plain-proxy-token",
+        "user",
+        false,
+    )
+    .unwrap();
+    assert_eq!(headers["authorization"], "Bearer plain-proxy-token");
+    assert!(!headers.contains_key("chatgpt-account-id"));
+
+    let body = request_body(
+        &custom_codex,
+        vec![user()],
+        Some("system prompt"),
+        vec![],
+        4096,
+        None,
+        None,
+    )
+    .unwrap()
+    .body;
+    assert_eq!(body["instructions"], "");
+    assert_eq!(body["input"][0]["type"], "message");
+    assert_eq!(body["input"][0]["role"], "developer");
+    assert_eq!(body["input"][0]["content"][0]["text"], "system prompt");
+    assert!(body.get("max_output_tokens").is_none());
+
+    let standard = provider(
+        "openai",
+        "openai-responses",
+        "http://127.0.0.1:8318/v1",
+    );
+    let std_body = request_body(
+        &standard,
+        vec![user()],
+        Some("system prompt"),
+        vec![],
+        4096,
+        None,
+        None,
+    )
+    .unwrap()
+    .body;
+    assert_eq!(std_body["instructions"], "system prompt");
+    assert_eq!(std_body["input"][0]["role"], "user");
 }
 
 mod direct_usage {
