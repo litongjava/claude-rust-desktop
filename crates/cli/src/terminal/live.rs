@@ -1310,7 +1310,7 @@ fn running_lines(
         for (index, call) in state.running.iter().enumerate() {
             if state.shell_commands.contains_key(&call.id) {
                 rows.push(compact_running_header(call, width, color));
-            } else {
+            } else if call.shell {
                 if index != 0 || !first_header_logged {
                     rows.push(change_view::render(&call.header, width, color));
                 }
@@ -1695,7 +1695,7 @@ impl Frame {
             }
         }
         for (id, title, body) in &state.detail_entries {
-            if self.completed_calls.contains(id) {
+            if self.completed_calls.contains(id) || self.tool_blocks.contains_key(id) {
                 continue;
             }
             if logged
@@ -1703,6 +1703,12 @@ impl Frame {
                 .is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty())
             {
                 logged.push(String::new());
+            }
+            if let Some(snapshot) = inspected_command(state, id) {
+                for line in snapshot.lines() {
+                    logged.extend(super::markdown::wrap_styled(line, "", "", width));
+                }
+                continue;
             }
             let mut lines = vec![change_view::heading(&format!("● {title}"))];
             lines.extend(
@@ -1962,13 +1968,23 @@ impl Frame {
         if state.running.iter().any(|call| call.id == id) {
             return;
         }
-        if super::tool_view::is_mcp_header(&header) {
-            let short = if super::presentation::current().compact {
-                change_view::disclosure_header(header.clone(), change_view::EXPAND_HINT)
-            } else {
-                header.clone()
-            };
-            let block = self.log_block(vec![short], vec![header.clone()]);
+        if super::presentation::current().compact && !shell {
+            let short = change_view::disclosure_header(header.clone(), change_view::EXPAND_HINT);
+            let mut full = vec![header.clone()];
+            if let Some((_, _, input)) = state.detail_entries.iter().find(|entry| entry.0 == id) {
+                full.extend(
+                    input
+                        .lines()
+                        .map(|line| change_view::tool_output(line, false, false)),
+                );
+            }
+            full.push(change_view::running(""));
+            full.push(change_view::muted(super::tool_view::COLLAPSE_HINT));
+            let block = self.log_block(vec![short], full);
+            self.scrollback.bind_call(block, &id);
+            self.tool_blocks.insert(id.clone(), block);
+        } else if super::tool_view::is_mcp_header(&header) {
+            let block = self.log_block(vec![header.clone()], vec![header.clone()]);
             self.tool_blocks.insert(id.clone(), block);
         }
         state.running.push(Running { id, header, started: Instant::now(), shell });
@@ -2012,6 +2028,25 @@ impl Frame {
                 self.scrollback
                     .replace_block(block, short.clone(), full.clone(), bottom)
             {
+                // A fast call can finish before its pending header is painted. Keep
+                // queued rows preceding it, including other calls completed this tick.
+                if super::presentation::current().compact && start >= self.top.unwrap_or(0) {
+                    let mut prefix = usize::from(start - self.top.unwrap_or(0));
+                    let keep = self
+                        .logs
+                        .iter()
+                        .take_while(|(_, height)| {
+                            if *height > prefix {
+                                return false;
+                            }
+                            prefix -= *height;
+                            true
+                        })
+                        .count();
+                    self.logs.truncate(keep);
+                    self.logs.extend(lines);
+                    return block;
+                }
                 self.logs.clear();
                 self.pending = format!("\x1b[{};1H\x1b[J", start + 1);
                 self.lines.clear();
@@ -3924,6 +3959,119 @@ mod tests {
     }
 
     #[test]
+    fn compact_pending_read_preserves_disclosure_when_it_finishes() {
+        let _settings = super::super::presentation::scoped(false, true);
+        let mut state = State::new("ask".into());
+        let mut frame = Frame::default();
+        let id = "read";
+        let header = change_view::tool_call("Read(notes)", "", false);
+        state.detail(
+            id.into(),
+            "Read".into(),
+            "Input:\n{\"file_path\":\"notes\"}".into(),
+        );
+        frame.start_call(&mut state, id.into(), header.clone(), false);
+        assert_eq!(frame.scrollback.all().len(), 1);
+        assert!(running_lines(&state, 80, 8, false, 8, true).0.is_empty());
+        assert!(frame.scrollback.toggle_history(0));
+        let pending = frame.scrollback.all().join("\n");
+        assert!(
+            pending.contains("file_path") && pending.contains("Running"),
+            "{pending}"
+        );
+        let details = frame.detailed_log(&state, 80, false).join("\n");
+        assert_eq!(details.matches("file_path").count(), 1);
+        frame
+            .finish_call(
+                &mut state,
+                id,
+                "Read",
+                false,
+                vec![change_view::disclosure_header(
+                    header.clone(),
+                    change_view::PREVIEW_HINT,
+                )],
+                Some(vec![
+                    header,
+                    change_view::tool_output("last line", true, false),
+                ]),
+            )
+            .unwrap();
+        let result = frame.scrollback.all().join("\n");
+        assert!(
+            result.contains("last line") && !result.contains("Running"),
+            "{result}"
+        );
+        assert!(frame.scrollback.toggle_history(0));
+        assert_eq!(frame.scrollback.all().len(), 1);
+    }
+
+    #[test]
+    fn compact_pending_calls_finishing_before_paint_keep_earlier_rows() {
+        let _settings = super::super::presentation::scoped(false, true);
+        let mut frame = Frame::default();
+        let mut state = State::new("ask".into());
+        frame.log_rendered("earlier reply");
+        for id in ["first", "second"] {
+            frame.start_call(
+                &mut state,
+                id.into(),
+                change_view::tool_call(id, "", false),
+                false,
+            );
+        }
+        for id in ["first", "second"] {
+            frame
+                .finish_call(
+                    &mut state,
+                    id,
+                    "Read",
+                    false,
+                    vec![change_view::heading(&format!("finished {id}"))],
+                    None,
+                )
+                .unwrap();
+        }
+        let queued: Vec<_> = frame.logs.iter().map(|(text, _)| text.clone()).collect();
+        assert_eq!(queued, frame.scrollback.all());
+        assert_eq!(
+            queued.iter().filter(|row| row.contains("finished")).count(),
+            2
+        );
+    }
+
+    #[test]
+    fn compact_active_shell_pager_matches_each_inspected_stream() {
+        let _settings = super::super::presentation::scoped(false, true);
+        let mut state = State::new("ask".into());
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        state.shell_context = Some((root.path().to_owned(), session.clone()));
+        for id in ["alpha", "beta"] {
+            let dir = root.path().join("tasks/shell").join(&session).join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("foreground-active"), id).unwrap();
+            std::fs::write(dir.join("stdout.log"), format!("output-{id}")).unwrap();
+            let input = serde_json::json!({"command":format!("echo {id}\necho last-{id}")});
+            let command =
+                super::super::tool_view::compact::expanded_shell_header("Bash", &input, false)
+                    .unwrap();
+            state.shell_commands.insert(id.into(), command);
+            state.detail(id.into(), "Bash".into(), format!("Input:\n{input}"));
+        }
+        let snapshots = ["alpha", "beta"].map(|id| {
+            let snapshot = inspected_command(&state, id).unwrap();
+            assert!(
+                snapshot.contains(&format!("echo last-{id})\n\n[stdout]\noutput-{id}")),
+                "{snapshot}"
+            );
+            snapshot.trim_end().to_owned()
+        });
+        let rows = Frame::default().detailed_log(&state, 100, false);
+        assert_eq!(rows.join("\n"), snapshots.join("\n\n"));
+    }
+
+    #[test]
     fn running_tip_is_visible_with_queue_guidance_as_fallback() {
         let mut state = State::new("ask".into());
         let fallback = state.input_hint();
@@ -5408,8 +5556,19 @@ impl TurnDisplay {
             if self.tools.contains_key(id) || self.finished.contains_key(id) {
                 return;
             }
-            self.tools.insert(id.to_owned(), (Instant::now(), input.clone()));
-            live.detail(id, name, &format!("Input:\n{}", input));
+            self.tools
+                .insert(id.to_owned(), (Instant::now(), input.clone()));
+            if super::presentation::current().compact
+                && !matches!(name, "Bash" | "PowerShell" | "Python")
+            {
+                let _ = live.updates.send(Update::Detail(
+                    id.into(),
+                    name.into(),
+                    format!("Input:\n{input:#}"),
+                ));
+            } else {
+                live.detail(id, name, &format!("Input:\n{}", input));
+            }
             // The call is printed once, with its result, when it finishes; the
             // status line names what is running meanwhile.
             let label = super::tool_view::display_label(name, input, self.workspace.as_deref(), title);
@@ -6166,9 +6325,18 @@ mod mcp_started_tests {
         let text = super::super::tool_view::plain_terminal_text(&rows[0]);
         assert!(text.contains(name));
         assert!(text.ends_with("(click to expand)"));
-        let (rows, _) = running_lines(&state, 30, 2, false, 2, screen.first_running_header_logged(&state));
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].contains("Running"));
+        let (rows, _) = running_lines(
+            &state,
+            30,
+            2,
+            false,
+            2,
+            screen.first_running_header_logged(&state),
+        );
+        assert!(
+            rows.is_empty(),
+            "pending status belongs inside the compact disclosure"
+        );
         let output =
             serde_json::json!([{"type":"text","text":"MCP body\nsecond line"}]).to_string();
         let short = super::super::tool_view::finished(name, &input, &output, false, None, None);
