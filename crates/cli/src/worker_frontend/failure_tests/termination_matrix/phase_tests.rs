@@ -338,21 +338,31 @@ async fn check_released_worker(root: &Path, data: &Path, session: &str) {
     session_worker::shutdown_worker(&worker).await.unwrap();
 }
 
-async fn repl_startup(held: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn start_repl(
+    root: &Path,
+    session: &str,
+    endpoint: &str,
+    stderr_pipe: Option<&Path>,
+) -> (StartupGate, Terminal) {
     let data = root.join("data");
     let workspace = root.join("work");
     fs::create_dir(&workspace).unwrap();
-    crate::linux_terminal::write_provider(&data, "http://127.0.0.1:1");
+    crate::linux_terminal::write_provider(&data, endpoint);
     deepseek_code_core::data_layout::write_config_file(
         data.join("config/startup-prompts.json"),
         serde_json::json!({"trusted_folders":[workspace],"bypass_accepted":true}).to_string(),
     )
     .unwrap();
     let exe = std::env::current_exe().unwrap();
-    let session = uuid::Uuid::new_v4().to_string();
-    let mut cmd = CommandBuilder::new(&exe);
+    let mut cmd = if let Some(pipe) = stderr_pipe {
+        let mut shell = CommandBuilder::new("/bin/sh");
+        shell.args(["-c", r#"exec "$@" 2>"$0""#]);
+        shell.arg(pipe);
+        shell.arg(&exe);
+        shell
+    } else {
+        CommandBuilder::new(&exe)
+    };
     cmd.env_clear();
     cmd.cwd(&workspace);
     cmd.set_controlling_tty(true);
@@ -385,8 +395,16 @@ async fn repl_startup(held: bool) {
         "terminal_output::tests::instrumented_cli",
         "--nocapture",
     ]);
-    let _gate = setup_gate(root, &mut cmd, &exe);
-    let mut tty = Terminal::spawn_with_columns(cmd, 100);
+    let gate = setup_gate(root, &mut cmd, &exe);
+    (gate, Terminal::spawn_with_columns(cmd, 100))
+}
+
+async fn repl_startup(held: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = root.join("data");
+    let session = uuid::Uuid::new_v4().to_string();
+    let (_gate, mut tty) = start_repl(root, &session, "http://127.0.0.1:1", None);
     tty.wait_output(crate::linux_terminal::PROMPT, true).await;
     tty.submit("Run the startup fixture", false).await;
     until("pending REPL supervisor", || {
@@ -415,6 +433,88 @@ async fn repl_exit_during_startup_free() {
 #[tokio::test]
 async fn repl_exit_during_startup_held() {
     repl_startup(true).await;
+}
+
+// An actual REPL must also exit when its resume hint or final diagnostic
+// encounters the same full stderr pipe as the foreground renderer.
+async fn repl_blocked_stderr(held: bool) {
+    use deepseek_code_core::services::background_sessions as jobs;
+    use std::{ffi::CString, net::TcpListener, os::unix::ffi::OsStrExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let data = root.join("data");
+    let session = uuid::Uuid::new_v4().to_string();
+    let pipe_path = root.join("stderr.fifo");
+    let name = CString::new(pipe_path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let mut pipe = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe_path)
+        .unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", server.local_addr().unwrap());
+    fs::write(root.join("release"), "").unwrap();
+    let (_gate, mut tty) = start_repl(root, &session, &endpoint, Some(&pipe_path));
+
+    // Plain stdin is canonical. This line stays available until the editor reads it.
+    tty.send(b"Hold this foreground worker open\n");
+    let mut request = None;
+    until("pending real worker request", || {
+        request = server.accept().ok();
+        request.is_some()
+    });
+    let _pending_request = request.unwrap();
+    let worker = session_worker::current(&data, &session).unwrap().unwrap();
+    let jobs = jobs::list(&data, Some(&session)).unwrap();
+    assert_eq!(jobs.len(), 1);
+    let directory = data.join("tasks/background").join(&jobs[0].id);
+    let writer = lock_writer(&data, &session, held);
+    for bytes in [&[b'x'; 4096][..], &[b'x']] {
+        loop {
+            match pipe.write(bytes) {
+                Ok(n) => assert!(n > 0),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("fill frontend stderr: {e}"),
+            }
+        }
+    }
+    let start = Instant::now();
+    assert_eq!(unsafe { libc::kill(tty.pid() as i32, libc::SIGTERM) }, 0);
+    until("REPL cancel marker", || directory.join("cancel").is_file());
+    let marker = start.elapsed();
+    assert!(marker < Duration::from_millis(950), "{marker:?}");
+    let status = tty
+        .wait_exit_for((GRACE + MARGIN).saturating_sub(marker))
+        .await;
+    let elapsed = start.elapsed();
+    assert_eq!(status.code(), Some(1));
+    assert!(elapsed < GRACE + MARGIN);
+    check_writer(&writer);
+    assert_causes(
+        &fs::read_to_string(directory.join("stderr.log")).unwrap(),
+        Order::Term,
+        false,
+    );
+    drop(writer);
+    session_worker::call(&worker, &session_worker::Request::Ping)
+        .await
+        .unwrap();
+    session_worker::shutdown_worker(&worker).await.unwrap();
+    println!("phase=REPL-blocked-stderr order=Term writer_held={held} marker={marker:?} exit={elapsed:?}");
+}
+
+#[tokio::test]
+async fn repl_exit_with_stderr_full_free() {
+    repl_blocked_stderr(false).await;
+}
+
+#[tokio::test]
+async fn repl_exit_with_stderr_full_held() {
+    repl_blocked_stderr(true).await;
 }
 
 macro_rules! phase_pair {
