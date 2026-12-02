@@ -209,6 +209,9 @@ impl Shutdown {
     ) -> Result<()> {
         let first = self.0.borrow().clone();
         let deadline = first.deadline.expect("shutdown was requested");
+        if let Some(reader) = input.as_mut() {
+            reader.abandon_answer();
+        }
         let reason = first.reason();
         let output = view.as_ref().map(|view| view.drain(reason.clone()));
         let release = off_thread({

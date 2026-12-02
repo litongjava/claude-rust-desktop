@@ -319,10 +319,14 @@ impl TerminalInput {
                     read_plain(&mut plain, &request.prompt)
                         .map(|value| value.map(PromptEvent::Line))
                 };
-                if result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+                if result
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
                     && !request.cancelled.load(Ordering::Acquire)
                 {
-                    if let Some(publish) = request.on_interrupt { publish(); }
+                    if let Some(publish) = request.on_interrupt {
+                        publish();
+                    }
                 }
                 let _ = request.response.send(result);
             }
@@ -599,6 +603,18 @@ impl TerminalInput {
         self.read(prompt, true).await
     }
 
+    fn take_cancelled_answer(&mut self) -> Option<PendingRead> {
+        let pending = self.pending.take_if(|pending| !pending.repl)?;
+        pending.cancelled.store(true, Ordering::Release);
+        Some(pending)
+    }
+
+    /// A stopped turn no longer owns an answer. The sole input thread finishes
+    /// this read before servicing the next prompt, even without waiting for it.
+    pub(crate) fn abandon_answer(&mut self) {
+        drop(self.take_cancelled_answer());
+    }
+
     /// Dismiss only the outstanding answer generation and wait until the sole OS
     /// reader acknowledges it. A new prompt can never inherit its response.
     pub async fn dismiss_answer(&mut self) -> io::Result<()> {
@@ -607,9 +623,8 @@ impl TerminalInput {
                 "Cannot dismiss an ordinary prompt as an approval",
             ));
         }
-        if let Some(mut pending) = self.pending.take() {
-            pending.cancelled.store(true, Ordering::Release);
-            let _ = (&mut pending.receive).await;
+        if let Some(pending) = self.take_cancelled_answer() {
+            let _ = pending.receive.await;
         }
         Ok(())
     }
