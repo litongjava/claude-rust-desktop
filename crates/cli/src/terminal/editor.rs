@@ -2950,8 +2950,9 @@ impl PromptEditor {
                     selection.clear()?;
                     buffer.pasted = true;
                     buffer.paste_start = buffer.cursor;
-                    history_view.close()?;
-                    screen.invalidated = true;
+                    if !history_view.active() {
+                        screen.invalidated = true;
+                    }
                     // A dragged or pasted image file shows as `[Image #N]`, as in the reference CLI.
                     match crate::images::pasted_path(&value) {
                         Some(path) => buffer.insert(&format!("{} ", crate::images::attach(path))),
@@ -3022,12 +3023,13 @@ impl PromptEditor {
                         }
                         continue;
                     }
-                    if history_view.active() && !crate::terminal::scrollback::compact() {
+                    if history_view.active()
+                        && !crate::terminal::scrollback::compact()
+                        && key.code == KeyCode::Esc
+                    {
                         history_view.close()?;
                         repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
-                        if key.code == KeyCode::Esc {
-                            continue;
-                        }
+                        continue;
                     }
                     if crate::keybindings::is_cycle_permission(key) {
                         self.preserve_cycle_draft(&buffer);

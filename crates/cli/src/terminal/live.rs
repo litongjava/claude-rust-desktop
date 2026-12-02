@@ -2980,12 +2980,13 @@ fn run(
                         screen.draw(state)?;
                         continue;
                     }
-                    if screen.history_view.active() && !super::scrollback::compact() {
+                    if screen.history_view.active()
+                        && !super::scrollback::compact()
+                        && key.code == KeyCode::Esc
+                    {
                         screen.history_view.close()?;
-                        if key.code == KeyCode::Esc {
-                            screen.draw(state)?;
-                            continue;
-                        }
+                        screen.draw(state)?;
+                        continue;
                     }
                     // With a menu open, shift+tab belongs to the menu.
                     if crate::keybindings::is_cycle_permission(key) && state.choice.is_none() {
