@@ -577,7 +577,7 @@ async fn present(
         error_text.as_deref()
     };
     if display.is_live() {
-        display.set_running_shells(crate::background_commands::running_shells(&session.paths, &session.id));
+        display.set_running_shells(session.closing_shell_count().await);
         display.set_running_agents(crate::background_commands::running_agents(&session.paths, &session.store.db, &session.id).len());
     }
     if !display.is_live() {

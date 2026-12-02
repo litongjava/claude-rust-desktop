@@ -622,16 +622,24 @@ pub(crate) fn wrap_detail(text: &str, width: usize) -> Vec<String> {
             cells = 0;
             continue;
         }
-        let size = grapheme.width();
-        if size > width {
-            continue;
+        let mut append = |part: &str| {
+            let size = part.width();
+            if cells > 0 && cells + size > width {
+                lines.push(String::new());
+                cells = 0;
+            }
+            lines.last_mut().unwrap().push_str(part);
+            cells += size;
+        };
+        if grapheme.width() <= width {
+            append(grapheme);
+        } else {
+            // Some Unicode graphemes contain arbitrarily many full-width
+            // letters. Keep every scalar even when the cluster spans rows.
+            for ch in grapheme.chars() {
+                append(ch.encode_utf8(&mut [0; 4]));
+            }
         }
-        if cells + size > width {
-            lines.push(String::new());
-            cells = 0;
-        }
-        lines.last_mut().unwrap().push_str(grapheme);
-        cells += size;
     }
     lines
 }
@@ -1512,7 +1520,7 @@ pub(crate) fn background_label(shells: usize, monitors: usize) -> Option<String>
 
 /// The background hint occupies its own row immediately below the mode.
 pub(crate) fn composer_footer(
-    status: Vec<String>,
+    (status, mode_row): (Vec<String>, usize),
     style: TextStyle,
     background: Option<String>,
     width: usize,
@@ -1522,9 +1530,12 @@ pub(crate) fn composer_footer(
         .map(|row| (clipped(&row, width), style))
         .collect();
     if let Some(label) = background {
-        rows.insert(
-            1.min(rows.len()),
-            (clipped(&label, width), TextStyle::Plain),
+        let after = (mode_row + 1).min(rows.len());
+        rows.splice(
+            after..after,
+            crate::terminal::picker::wrap_actions(&label, width)
+                .into_iter()
+                .map(|line| (line, TextStyle::Plain)),
         );
     }
     rows
@@ -2139,17 +2150,131 @@ impl PromptEditor {
                 + usize::from(self.observation_status.is_some());
             let first = cursor_row.saturating_sub(max_input - 1);
             let input_height = input_lines.len().saturating_sub(first).min(max_input);
+            let background = background_label(self.shells, self.monitors);
+            let footer = if let Some(query) = search.as_ref() {
+                format!("Search history: {query}  (Ctrl+R next · Enter accept · Esc close)")
+            } else {
+                // As in the reference CLI: the mode label, or "? for shortcuts" in ask mode.
+                let mut parts = vec![if text.starts_with('!') {
+                    "! shell mode: runs in your shell, output joins the conversation".to_owned()
+                } else if text.starts_with("# ") && !text.contains('\n') {
+                    "# memory: saves this line to the project's AGENTS.md or CLAUDE.md".to_owned()
+                } else {
+                    crate::terminal::style::mode_indicator(&self.permission_mode)
+                        .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
+                }];
+                if ghost.is_some() {
+                    parts.push("tab to accept suggestion".into());
+                }
+                if self.details.entries.is_empty()
+                    && !self.transcript.is_empty()
+                    && !self.transcript_printed
+                {
+                    parts.push("ctrl+o transcript".into());
+                }
+                if let Some(note) = &self.context_note {
+                    parts.push(note.clone());
+                }
+                if !agents.is_empty() && self.shells == 0 && self.monitors == 0 {
+                    parts.insert(1, "\u{2193} to manage".into());
+                }
+                parts.push("\u{2190} for agents".into());
+                if left_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["Press \u{2190} again to open agents".into()];
+                }
+                if kill_hint {
+                    parts.push("Ctrl+Y to paste deleted text".into());
+                }
+                if crate::terminal::stash().0.is_some() {
+                    parts.push("\u{203a} stashed".into());
+                }
+                if restored {
+                    parts.push("Draft restored".into());
+                }
+                if buffer.chars.contains(&'\n') {
+                    parts.push(format!("ctrl+g to edit in {}", external_editor()));
+                }
+                if clear_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["Esc again to clear".into()];
+                }
+                if last_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["esc again to rewind".into()];
+                }
+                // As in the reference CLI: `-- INSERT -- ` leads the footer in
+                // insert mode; normal mode has no label.
+                let left = if self.vim && vim_normal.is_none() {
+                    format!("-- INSERT -- {}", parts.join(" \u{b7} "))
+                } else {
+                    parts.join(" \u{b7} ")
+                };
+                match self
+                    .effort
+                    .as_ref()
+                    .filter(|label| left.width() + 2 + label.width() <= width)
+                {
+                    Some(label) => format!(
+                        "{left}{}{label}",
+                        " ".repeat(width - left.width() - label.width())
+                    ),
+                    None => left,
+                }
+            };
+            let status_bar_data = self.status_bar.as_ref().and_then(|shared| {
+                shared
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+            });
+            let use_status_bar = search.is_none()
+                && !text.starts_with('!')
+                && !text.starts_with("# ")
+                && copy_feedback.is_none();
+            let (status_rows, theme_colors) = if use_status_bar {
+                if let Some(data) = status_bar_data {
+                    (
+                        data.render_with_mode_row(&self.permission_mode, None, width),
+                        data.use_theme_colors,
+                    )
+                } else {
+                    let status = crate::terminal::style::status_mode(&self.permission_mode);
+                    (
+                        (
+                            vec![format!(
+                                "{status} {}",
+                                self.effort.as_deref().unwrap_or_default()
+                            )],
+                            0,
+                        ),
+                        true,
+                    )
+                }
+            } else {
+                (
+                    (
+                        vec![copy_feedback.as_deref().unwrap_or(&footer).to_owned()],
+                        0,
+                    ),
+                    search.is_none(),
+                )
+            };
+            let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                Some((_, color)) if theme_colors => TextStyle::Colored(color),
+                _ => TextStyle::Muted,
+            };
+            let footer_lines = composer_footer(status_rows, style, background, width);
+            let footer_rows = footer_lines.len();
             let panel_budget = (rows as usize)
                 .saturating_sub(
-                    input_height + 5 + hint_rows + if items.is_empty() { 0 } else { 4 },
+                    input_height
+                        + 4
+                        + footer_rows
+                        + hint_rows
+                        + if items.is_empty() { 0 } else { 4 },
                 )
                 .min(12);
             let panel = self.details.render(width, panel_budget);
             let panel_height = panel.lines.len();
             let mut lines = panel.lines;
-            let background = background_label(self.shells, self.monitors);
-            let footer_rows = crate::terminal::prompt_display::COMPOSER_FOOTER_ROWS
-                + usize::from(background.is_some());
             // Five one-line entries at a time above the input box, as in the
             // reference CLI.
             let available = (rows as usize)
@@ -2271,111 +2396,6 @@ impl PromptEditor {
                 ),
             }
             lines.push(("\u{2500}".repeat(width), TextStyle::Border));
-            let footer = if let Some(query) = search.as_ref() {
-                format!("Search history: {query}  (Ctrl+R next · Enter accept · Esc close)")
-            } else {
-                // As in the reference CLI: the mode label, or "? for shortcuts" in ask mode.
-                let mut parts = vec![if text.starts_with('!') {
-                    "! shell mode: runs in your shell, output joins the conversation".to_owned()
-                } else if text.starts_with("# ") && !text.contains('\n') {
-                    "# memory: saves this line to the project's AGENTS.md or CLAUDE.md".to_owned()
-                } else {
-                    crate::terminal::style::mode_indicator(&self.permission_mode)
-                        .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
-                }];
-                if ghost.is_some() {
-                    parts.push("tab to accept suggestion".into());
-                }
-                if self.details.entries.is_empty()
-                    && !self.transcript.is_empty()
-                    && !self.transcript_printed
-                {
-                    parts.push("ctrl+o transcript".into());
-                }
-                if let Some(note) = &self.context_note {
-                    parts.push(note.clone());
-                }
-                if !agents.is_empty() && self.shells == 0 && self.monitors == 0 {
-                    parts.insert(1, "\u{2193} to manage".into());
-                }
-                parts.push("\u{2190} for agents".into());
-                if left_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["Press \u{2190} again to open agents".into()];
-                }
-                if kill_hint {
-                    parts.push("Ctrl+Y to paste deleted text".into());
-                }
-                if crate::terminal::stash().0.is_some() {
-                    parts.push("\u{203a} stashed".into());
-                }
-                if restored {
-                    parts.push("Draft restored".into());
-                }
-                if buffer.chars.contains(&'\n') {
-                    parts.push(format!("ctrl+g to edit in {}", external_editor()));
-                }
-                if clear_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["Esc again to clear".into()];
-                }
-                if last_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["esc again to rewind".into()];
-                }
-                // As in the reference CLI: `-- INSERT -- ` leads the footer in
-                // insert mode; normal mode has no label.
-                let left = if self.vim && vim_normal.is_none() {
-                    format!("-- INSERT -- {}", parts.join(" \u{b7} "))
-                } else {
-                    parts.join(" \u{b7} ")
-                };
-                match self
-                    .effort
-                    .as_ref()
-                    .filter(|label| left.width() + 2 + label.width() <= width)
-                {
-                    Some(label) => format!(
-                        "{left}{}{label}",
-                        " ".repeat(width - left.width() - label.width())
-                    ),
-                    None => left,
-                }
-            };
-            let status_bar_data = self.status_bar.as_ref().and_then(|shared| {
-                shared
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone()
-            });
-            let use_status_bar = search.is_none()
-                && !text.starts_with('!')
-                && !text.starts_with("# ")
-                && copy_feedback.is_none();
-            let (status_rows, theme_colors) = if use_status_bar {
-                if let Some(data) = status_bar_data {
-                    (
-                        data.render_lines(&self.permission_mode, None, width),
-                        data.use_theme_colors,
-                    )
-                } else {
-                    let status = crate::terminal::style::status_mode(&self.permission_mode);
-                    (
-                        vec![format!(
-                            "{status} {}",
-                            self.effort.as_deref().unwrap_or_default()
-                        )],
-                        true,
-                    )
-                }
-            } else {
-                (
-                    vec![copy_feedback.as_deref().unwrap_or(&footer).to_owned()],
-                    search.is_none(),
-                )
-            };
-            let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
-                Some((_, color)) if theme_colors => TextStyle::Colored(color),
-                _ => TextStyle::Muted,
-            };
-            let footer_lines = composer_footer(status_rows, style, background, width);
             if shortcuts && items.is_empty() && search.is_none() {
                 lines.extend(
                     crate::terminal::style::shortcut_rows(width)
@@ -3838,7 +3858,7 @@ mod tests {
         ] {
             let status = vec!["bypass permissions on".into(), "Session | usage".into()];
             let rows = composer_footer(
-                status,
+                (status, 0),
                 TextStyle::Muted,
                 background_label(shells, monitors),
                 60,
@@ -3849,6 +3869,41 @@ mod tests {
             }
             expected.push(("Session | usage".into(), TextStyle::Muted));
             assert_eq!(rows, expected);
+        }
+    }
+
+    #[test]
+    fn background_footer_wraps_below_the_configured_mode_row() {
+        let status = crate::terminal::status_bar::StatusBarData {
+            current_dir: "/path/to/a/long/project-directory".into(),
+            thread_name: Some("CLI session".into()),
+            items: ["current-dir", "session-name", "permission-mode"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Default::default()
+        };
+        for width in [36, 27, 20] {
+            let (lines, mode) = status.render_with_mode_row("bypass", None, width);
+            assert_eq!(mode, 1);
+            assert!(lines[mode].contains("bypass"));
+            let rows = composer_footer(
+                (lines, mode),
+                TextStyle::Muted,
+                background_label(1, 1),
+                width,
+            );
+            let hint = &rows[mode + 1..];
+            assert!(hint
+                .iter()
+                .all(|r| r.0.width() <= width && r.1 == TextStyle::Plain));
+            assert_eq!(
+                hint.iter()
+                    .map(|r| r.0.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace(" · ", " "),
+                "1 shell, 1 monitor ↓ to manage"
+            );
         }
     }
 

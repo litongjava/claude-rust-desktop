@@ -80,7 +80,7 @@ enum Update {
         std::path::PathBuf,
         String,
         Option<deepseek_code_core::db::session_store::SessionDb>,
-        String,
+        Option<crate::background_commands::BackgroundCounts>,
     ),
     /// The model and reasoning effort, shown in the footer.
     ModelLabel(String),
@@ -544,8 +544,9 @@ struct State {
     /// A pending menu question; its reply goes through `answer`.
     choice: Option<Choice>,
     mcp_menu: Option<crate::mcp_menu::MenuState>,
-    tasks_session: Option<String>,
+    background_counts: Option<crate::background_commands::BackgroundCounts>,
     task_panel: Option<tasks_panel::Panel>,
+    refreshing_tasks: bool,
     task_reply: Option<oneshot::Receiver<anyhow::Result<tasks_panel::Response>>>,
     monitors: usize,
     partial: String,
@@ -706,8 +707,9 @@ impl State {
             answer: None,
             choice: None,
             mcp_menu: None,
-            tasks_session: None,
+            background_counts: None,
             task_panel: None,
+            refreshing_tasks: false,
             task_reply: None,
             monitors: 0,
             partial: String::new(),
@@ -912,6 +914,7 @@ impl State {
         actions: &async_mpsc::UnboundedSender<Action>,
     ) {
         let (send, receive) = oneshot::channel();
+        self.refreshing_tasks = false;
         self.task_reply = Some(receive);
         let _ = actions.send(Action::Tasks(tasks_panel::Call(request, send)));
     }
@@ -926,18 +929,16 @@ impl State {
         key: crossterm::event::KeyEvent,
         actions: &async_mpsc::UnboundedSender<Action>,
     ) {
-        let (cols, height) = super::size();
-        let step = self
-            .task_panel
-            .as_mut()
-            .unwrap()
-            .key(key, cols.into(), height.into());
+        let (cols, _) = super::size();
+        let step = self.task_panel.as_mut().unwrap().key(key, cols.into());
         match step {
             tasks_panel::Step::Close => {
                 self.task_panel = None;
                 self.task_reply = None;
             }
-            tasks_panel::Step::Request(request) if self.task_reply.is_none() => {
+            tasks_panel::Step::Request(request)
+                if self.task_reply.is_none() || self.refreshing_tasks =>
+            {
                 self.request_tasks(request, actions)
             }
             _ => {}
@@ -961,6 +962,7 @@ impl State {
                 }
                 None
             }
+            Err(_) if self.refreshing_tasks => None,
             Err(error) => {
                 self.task_panel = None;
                 Some(format!("Tasks: {error:#}"))
@@ -1233,7 +1235,7 @@ impl State {
             let _ = actions.send(Action::SideQuestion(question.trim().into()));
             return Some("Side question submitted; main task continues.".into());
         }
-        if text.trim() == "/tasks" && self.tasks_session.is_some() {
+        if text.trim() == "/tasks" && self.background_counts.is_some() {
             self.open_tasks(actions);
             return None;
         }
@@ -2145,10 +2147,10 @@ impl Frame {
         let indicator = crate::terminal::style::mode_indicator(&state.mode);
         let compact_extra = super::scrollback::compact().then_some("Compact · Alt+M");
         let (status_rows, theme_colors) = if let Some(feedback) = state.copy_feedback.as_deref() {
-            (vec![feedback.to_owned()], true)
+            ((vec![feedback.to_owned()], 0), true)
         } else if let Some(bar) = &state.status_bar {
             (
-                bar.render_lines(&state.mode, compact_extra, width),
+                bar.render_with_mode_row(&state.mode, compact_extra, width),
                 bar.use_theme_colors,
             )
         } else {
@@ -2158,9 +2160,11 @@ impl Frame {
                 state.model_label
             );
             (
-                vec![
-                    compact_extra.map_or_else(|| mode.clone(), |extra| format!("{mode} · {extra}"))
-                ],
+                (
+                    vec![compact_extra
+                        .map_or_else(|| mode.clone(), |extra| format!("{mode} · {extra}"))],
+                    0,
+                ),
                 true,
             )
         };
@@ -2691,8 +2695,8 @@ fn run(
                     screen.finish_call(state, &id, &name, failed, short, full)?;
                     dirty = true;
                 }
-                Ok(Update::ShellContext(root, session, owner, selected_id)) => {
-                    state.tasks_session = owner.is_some().then_some(selected_id);
+                Ok(Update::ShellContext(root, session, owner, counts)) => {
+                    state.background_counts = counts;
                     agent_context = owner.and_then(|owner| {
                         let paths = deepseek_code_core::runtime::RuntimePaths::new(root.clone()).ok()?;
                         let mut context = crate::services::context(&paths).ok()?;
@@ -2944,6 +2948,16 @@ fn run(
         if let Some(message) = state.poll_task_panel() {
             screen.log(&message)?;
             dirty = true;
+        }
+        if state.task_reply.is_none() {
+            if let Some(request) = state
+                .task_panel
+                .as_mut()
+                .and_then(tasks_panel::Panel::refresh_due)
+            {
+                state.request_tasks(request, actions);
+                state.refreshing_tasks = true;
+            }
         }
         if state.subagents_open && subagents.is_none() {
             if let Some((root, session)) = &state.shell_context {
@@ -3624,14 +3638,16 @@ fn run(
                 }
             }
         }
+        if let Some(counts) = &state.background_counts {
+            let latest = counts.current();
+            if (state.shells, state.monitors) != latest {
+                (state.shells, state.monitors) = latest;
+                dirty = true;
+            }
+        }
         if last_agents.elapsed() >= Duration::from_secs(1) {
             last_agents = Instant::now();
             if let Some((context, parent)) = &agent_context {
-                if let Some(id) = &state.tasks_session {
-                    state.shells = crate::background_commands::running_shells(&context.paths, id);
-                    state.monitors =
-                        crate::background_commands::running_monitors(&context.paths, id);
-                }
                 let (background, agents) = crate::background_commands::panel_agents(
                     context,
                     parent,
@@ -5121,7 +5137,7 @@ impl TurnDisplay {
                 deepseek_code_core::db::session_store::Stores::open(root)
                     .ok()
                     .and_then(|s| s.open_session(session).ok()),
-                session.into(),
+                None,
             ));
         }
     }
@@ -5135,7 +5151,7 @@ impl TurnDisplay {
                 selected.paths.data_dir.clone(),
                 execution.id().into(),
                 Some(execution),
-                selected.id.clone(),
+                Some(selected.background_counts()),
             ));
         }
     }

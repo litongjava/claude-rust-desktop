@@ -177,6 +177,8 @@ pub struct Session {
     /// wake another turn, so stdout stays one JSON document.
     defer_json_result: std::sync::atomic::AtomicBool,
     pending_json_result: std::sync::Mutex<Option<Value>>,
+    background_counts:
+        std::sync::Mutex<Option<(String, crate::background_commands::BackgroundCounts)>>,
     /// Runtime-only options of the latest worker turn, retained for internal wakes.
     pub(crate) idle_launch: Option<(String, Arc<Cli>)>,
     pub(crate) pending_suggestion: std::sync::Mutex<Option<crate::prompt_suggestion::Pending>>,
@@ -435,6 +437,37 @@ fn merge_attempt_results(previous: Option<Value>, next: Option<Value>) -> Value 
 }
 
 impl Session {
+    pub(crate) fn background_counts(&self) -> crate::background_commands::BackgroundCounts {
+        let mut cached = self
+            .background_counts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some((session, counts)) = cached.as_ref() {
+            if session == &self.id {
+                return counts.clone();
+            }
+        }
+        let counts = crate::background_commands::BackgroundCounts::start(
+            self.paths.clone(),
+            self.id.clone(),
+        );
+        *cached = Some((self.id.clone(), counts.clone()));
+        counts
+    }
+
+    /// At handoff, include a shell that started after the last footer poll.
+    pub(crate) async fn closing_shell_count(&self) -> usize {
+        let (paths, id) = (self.paths.clone(), self.id.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::background_commands::background_counts(&paths, &id)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| self.background_counts().current())
+        .0
+    }
+
     /// Remote Control channel for tool approvals and interrupts during turns.
     pub(crate) fn set_remote_relay(
         &self,
@@ -1239,6 +1272,7 @@ impl Session {
             run_model_requests: Default::default(),
             defer_json_result: Default::default(),
             pending_json_result: Default::default(),
+            background_counts: Default::default(),
             binding,
             idle_launch: None,
             pending_suggestion: Default::default(),
@@ -4151,10 +4185,7 @@ impl Session {
             }
         }
         if progress.is_live() {
-            progress.set_running_shells(crate::background_commands::running_shells(
-                &self.paths,
-                &self.id,
-            ));
+            progress.set_running_shells(self.closing_shell_count().await);
             progress.set_running_agents(
                 crate::background_commands::running_agents(&self.paths, &self.store.db, &self.id)
                     .len(),

@@ -3,7 +3,11 @@ use super::linux_terminal::{write_provider, Terminal, READY_TIMEOUT};
 use axum::{extract::State, response::IntoResponse, routing::post, Json, Router};
 use portable_pty::CommandBuilder;
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 
 const SCRIPT: &str = "label='检查后台任务'; printf '%s' \"$label\" > /dev/null; sleep 90; printf '%s\\n' 'the complete final clause is visible in the background task details'";
@@ -43,6 +47,10 @@ async fn model(
         };
         (json!({"content":reply}), "stop")
     };
+    stream(delta, finish)
+}
+
+fn stream(delta: Value, finish: &str) -> impl IntoResponse {
     let first = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let last = json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
     (
@@ -81,13 +89,15 @@ fn has_footer(rows: &[String]) -> bool {
         .any(|pair| pair[0].contains("bypass") && pair[1].trim() == COUNT)
 }
 
-async fn list(tty: &mut Terminal) {
+async fn list(tty: &mut Terminal, earlier_selected: bool) {
     let rows = screen(tty, "selected running shell", |rows| {
         rows.iter()
             .any(|row| row.trim() == "↑/↓ to select · Esc to close")
-            && rows
-                .iter()
-                .any(|row| row.contains("❯ ●") && row.contains('…') && row.ends_with("running"))
+            && rows.iter().any(|row| {
+                row.contains('…')
+                    && row.ends_with("running")
+                    && (earlier_selected || row.contains("❯ ●"))
+            })
     })
     .await;
     let start = rows
@@ -99,14 +109,17 @@ async fn list(tty: &mut Terminal) {
         .position(|row| row.trim() == "↑/↓ to select · Esc to close")
         .unwrap();
     assert_eq!(rows[start + 1].trim(), "1 active shell");
-    assert!(rows[start..end]
-        .iter()
-        .any(|row| row.trim() == "Earlier in this session (0)"));
+    assert!(rows[start..end].iter().any(|row| row.trim()
+        == if earlier_selected {
+            "❯   Earlier in this session (0)"
+        } else {
+            "Earlier in this session (0)"
+        }));
     eprintln!("LIST\n{}", rows[start.saturating_sub(1)..=end].join("\n"));
 }
 
 async fn detail(tty: &mut Terminal) {
-    tty.send(b"\r");
+    tty.send(b"\x1b[A\r");
     let rows = screen(tty, "complete shell detail", |rows| {
         rows.iter()
             .any(|row| row.contains("Esc/Enter/Space to close · x to stop"))
@@ -146,6 +159,35 @@ async fn detail(tty: &mut Terminal) {
     eprintln!("DETAIL\n{}", rows[start..=end].join("\n"));
 }
 
+fn launch(temp: &tempfile::TempDir, work: &Path, data: &Path) -> Terminal {
+    deepseek_code_core::data_layout::write_config_file(
+        data.join("config/startup-prompts.json"),
+        json!({"trusted_folders":[work],"bypass_accepted":true}).to_string(),
+    )
+    .unwrap();
+    let mut command = Terminal::command_with_permission(
+        CommandBuilder::new(env!("CARGO_BIN_EXE_dcl")),
+        work,
+        data,
+        &temp.path().join("coord"),
+        true,
+        false,
+        "bypass",
+    );
+    command.env_remove("NO_COLOR");
+    Terminal::spawn(command)
+}
+
+fn task_db(data: &Path) -> rusqlite::Connection {
+    let path = std::fs::read_dir(data.join("data/session-tasks"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .unwrap();
+    rusqlite::Connection::open(path).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn down_and_tasks_share_the_full_script_and_navigation() {
     let temp = tempfile::tempdir().unwrap();
@@ -159,22 +201,7 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
         .route("/v1/chat/completions", post(model))
         .with_state(gate);
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    deepseek_code_core::data_layout::write_config_file(
-        data.join("config/startup-prompts.json"),
-        json!({"trusted_folders":[&work],"bypass_accepted":true}).to_string(),
-    )
-    .unwrap();
-    let mut command = Terminal::command_with_permission(
-        CommandBuilder::new(env!("CARGO_BIN_EXE_dcl")),
-        &work,
-        &data,
-        &temp.path().join("coord"),
-        true,
-        false,
-        "bypass",
-    );
-    command.env_remove("NO_COLOR");
-    let mut tty = Terminal::spawn(command);
+    let mut tty = launch(&temp, &work, &data);
     screen(&mut tty, "first prompt", |rows| {
         rows.iter().any(|r| r.trim() == "❯")
     })
@@ -189,11 +216,48 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
     let count = rows.iter().position(|r| r.trim() == COUNT).unwrap();
     eprintln!("FOOTER\n{}\n{}", rows[count - 1], rows[count]);
 
+    // A failed poll crosses SQLite's five-second busy timeout. The same
+    // live composer must retain its previous count and echo input before unlock.
+    let db = task_db(&data);
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let reader = task_db(&data);
+    reader.busy_timeout(Duration::ZERO).unwrap();
+    let blocked = reader
+        .query_row("SELECT count(*) FROM deepseek_code_tasks", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_err();
+    assert!(matches!(
+        blocked.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    ));
+    tokio::time::sleep(Duration::from_millis(6300)).await;
+    let before = Instant::now();
+    tty.send(b"typing under lock");
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        screen(&mut tty, "draft during exclusive lock", |rows| {
+            has_footer(rows) && rows.iter().any(|r| r.ends_with("typing under lock"))
+        }),
+    )
+    .await
+    .expect("task database blocked live input");
+    eprintln!(
+        "LOCK: draft and retained count visible in {:?}",
+        before.elapsed()
+    );
+    db.execute_batch("ROLLBACK").unwrap();
+    tty.send(b"\x15");
+    screen(&mut tty, "cleared locked draft", |rows| {
+        has_footer(rows) && rows.iter().any(|r| r.trim() == "❯")
+    })
+    .await;
+
     tty.send(b"\x1b[B");
-    list(&mut tty).await;
+    list(&mut tty, true).await;
     detail(&mut tty).await;
     tty.send(b"\x1b[D");
-    list(&mut tty).await;
+    list(&mut tty, false).await;
     tty.send(b"\x1b");
     screen(&mut tty, "return to working prompt", has_footer).await;
     release.send(true).unwrap();
@@ -248,14 +312,14 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
         } else {
             tty.send(open);
         }
-        list(&mut tty).await;
+        list(&mut tty, true).await;
         detail(&mut tty).await;
         tty.send(close);
         screen(&mut tty, "closed details", has_footer).await;
     }
 
     tty.send(b"\x1b[B");
-    list(&mut tty).await;
+    list(&mut tty, true).await;
     detail(&mut tty).await;
     tty.send(b"x");
     screen(&mut tty, "last shell stopped", |rows| {
@@ -283,4 +347,251 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
     tty.send(b"\r");
     tty.wait_success().await;
     server.abort();
+}
+
+const LIFECYCLE: &str = "start the shell and monitor lifecycle fixture";
+type Notices = Arc<Mutex<Vec<String>>>;
+
+async fn lifecycle_model(
+    State(notices): State<Notices>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let messages = body["messages"].as_array().unwrap();
+    let user = messages
+        .iter()
+        .rposition(|m| m["role"] == "user")
+        .unwrap_or(0);
+    let last_user = messages[user]["content"].to_string();
+    let step = messages[user + 1..]
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .count();
+    let main = body["tools"].as_array().is_some_and(|t| !t.is_empty());
+    let tools = [
+        ("ToolLoad", json!({"names":["Monitor"]})),
+        (
+            "Bash",
+            json!({"command":"while [ ! -f finish-shell ]; do sleep 0.1; done; echo FINISHED_SHELL",
+          "description":"observed shell","run_in_background":true,"timeout":90000}),
+        ),
+        (
+            "Monitor",
+            json!({"command":"while [ ! -f finish-monitor ]; do sleep 0.1; done",
+          "description":"independent monitor","timeout_ms":90000}),
+        ),
+    ];
+    if main && last_user.contains(LIFECYCLE) && step < tools.len() {
+        let (name, args) = &tools[step];
+        return stream(
+            json!({"tool_calls":[{"index":0,"id":format!("task-{step}"),"type":"function",
+            "function":{"name":name,"arguments":args.to_string()}}]}),
+            "tool_calls",
+        );
+    }
+    let reply = if main && last_user.contains("<task-notification>") {
+        // Record only newly delivered user messages, excluding earlier history.
+        let mut delivered = notices.lock().unwrap();
+        for msg in messages
+            .iter()
+            .rev()
+            .take_while(|msg| msg["role"] == "user")
+        {
+            delivered.push(msg["content"].to_string());
+        }
+        if last_user.contains("<status>exited</status>") {
+            "MONITOR_NOTICE_RECEIVED"
+        } else if last_user.contains("<status>completed</status>") {
+            "SHELL_NOTICE_RECEIVED"
+        } else {
+            "OTHER_NOTICE_RECEIVED"
+        }
+    } else {
+        "LIFECYCLE_READY"
+    };
+    stream(json!({"content":reply}), "stop")
+}
+
+fn task_record(db: &rusqlite::Connection, monitor: bool) -> Value {
+    let body: String = db.query_row("SELECT body FROM deepseek_code_tasks WHERE
+        coalesce(json_extract(body,'$.metadata.monitor'),0)=?1 AND (json_extract(body,'$.metadata.managed_shell')=1 OR json_extract(body,'$.metadata.monitor')=1)",
+        [monitor], |r| r.get(0)).unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+fn assert_unclaimed(db: &rusqlite::Connection, shell: &str) {
+    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='deepseek_code_shell_notification_claims')", [], |r| r.get(0)).unwrap();
+    if exists {
+        let claimed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_shell_notification_claims WHERE task_id=?1)",[shell], |r| r.get(0)).unwrap();
+        assert!(
+            !claimed,
+            "view claimed {shell} before the independent collector ran"
+        );
+    }
+}
+
+async fn completed_details(tty: &mut Terminal, db: &rusqlite::Connection, monitor: bool) {
+    let heading = if monitor {
+        "Monitor details"
+    } else {
+        "Shell details"
+    };
+    let rows = screen(tty, heading, |rows| {
+        rows.iter().any(|r| r.trim() == heading)
+            && rows.iter().any(|r| r.trim() == "Status:   completed")
+            && rows
+                .iter()
+                .any(|r| r.trim() == "← to go back · Esc/Enter/Space to close")
+    })
+    .await;
+    let record = task_record(db, monitor);
+    let end = chrono::DateTime::parse_from_rfc3339(record["updatedAt"].as_str().unwrap())
+        .unwrap()
+        .timestamp_millis() as u64;
+    let elapsed = end.saturating_sub(record["metadata"]["started_ms"].as_u64().unwrap()) / 1000;
+    let duration = if elapsed < 60 {
+        format!("{elapsed}s")
+    } else {
+        format!("{}m {}s", elapsed / 60, elapsed % 60)
+    };
+    assert!(rows
+        .iter()
+        .any(|r| r.trim() == format!("Runtime:  {duration}")));
+    if !monitor {
+        assert!(rows.iter().any(|r| r.trim() == "FINISHED_SHELL"));
+    }
+    eprintln!(
+        "{} {}: stored runtime {duration}\n{}",
+        heading,
+        record["id"],
+        rows.iter()
+            .skip_while(|r| r.trim() != heading)
+            .take_while(|r| !r.contains("Esc/Enter/Space"))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+async fn idle_reply(tty: &mut Terminal, reply: &str) {
+    screen(tty, reply, |rows| {
+        rows.iter()
+            .position(|r| r.contains(reply))
+            .is_some_and(|i| rows[i + 1..].iter().any(|r| r.contains(" · done ")))
+            && rows.iter().rev().take(5).any(|r| r.trim() == "❯")
+    })
+    .await;
+}
+
+async fn lifecycle_run(open_shell: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let work = temp.path().join("workspace");
+    std::fs::create_dir(&work).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    write_provider(&data, &format!("http://{}", listener.local_addr().unwrap()));
+    let notices = Notices::default();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(lifecycle_model))
+        .with_state(notices.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut tty = launch(&temp, &work, &data);
+    screen(&mut tty, "first prompt", |rows| {
+        rows.iter().any(|r| r.trim() == "❯")
+    })
+    .await;
+    tty.submit(LIFECYCLE, false).await;
+    idle_reply(&mut tty, "LIFECYCLE_READY").await;
+    screen(&mut tty, "mixed footer at idle", |rows| {
+        rows.iter()
+            .any(|r| r.trim() == "1 shell, 1 monitor · ↓ to manage")
+    })
+    .await;
+    tty.send(b"\x1b[B");
+    screen(&mut tty, "mixed opening selection", |rows| {
+        rows.iter().any(|r| r.trim() == "2 active shells")
+            && rows
+                .iter()
+                .any(|r| r.trim() == "❯   Earlier in this session (0)")
+    })
+    .await;
+
+    let db = task_db(&data);
+    let shell = task_record(&db, false)["id"].as_str().unwrap().to_owned();
+    let monitor = task_record(&db, true)["id"].as_str().unwrap().to_owned();
+    std::fs::write(work.join("finish-shell"), []).unwrap();
+    screen(&mut tty, "shell automatically moved to Earlier", |rows| {
+        rows.iter().any(|r| r.trim() == "1 active shell")
+            && rows
+                .iter()
+                .any(|r| r.trim() == "❯   Earlier in this session (1)")
+    })
+    .await;
+    assert_unclaimed(&db, &shell);
+    if open_shell {
+        tty.send(b"\r\x1b[B\r");
+        completed_details(&mut tty, &db, false).await;
+        assert_unclaimed(&db, &shell);
+    }
+    tty.send(b"\x1b");
+    idle_reply(&mut tty, "SHELL_NOTICE_RECEIVED").await;
+
+    screen(&mut tty, "monitor-only footer at idle", |rows| {
+        rows.iter().any(|r| r.trim() == "1 monitor · ↓ to manage")
+    })
+    .await;
+    tty.send(b"\x1b[B");
+    screen(&mut tty, "remaining monitor", |rows| {
+        rows.iter()
+            .any(|r| r.trim() == "❯   Earlier in this session (1)")
+    })
+    .await;
+    tty.send(b"\x1b[A\r");
+    screen(&mut tty, "active monitor details", |rows| {
+        rows.iter().any(|r| r.trim() == "Monitor details")
+            && rows
+                .iter()
+                .any(|r| r.contains("Esc/Enter/Space to close · x to stop"))
+    })
+    .await;
+    std::fs::write(work.join("finish-monitor"), []).unwrap();
+    completed_details(&mut tty, &db, true).await;
+    tty.send(b"x\x1b[D");
+    screen(
+        &mut tty,
+        "selection follows the finished monitor into history",
+        |rows| {
+            rows.iter()
+                .any(|r| r.trim() == "Earlier in this session (2)")
+                && rows
+                    .iter()
+                    .any(|r| r.contains("❯ ● independent monitor") && r.ends_with("completed"))
+        },
+    )
+    .await;
+    tty.send(b"\x1b");
+    idle_reply(&mut tty, "MONITOR_NOTICE_RECEIVED").await;
+    {
+        let received = notices.lock().unwrap();
+        for (id, status) in [(&shell, "completed"), (&monitor, "exited")] {
+            let matching = received
+                .iter()
+                .filter(|n| {
+                    n.contains(&format!("<task-id>{id}</task-id>"))
+                        && n.contains(&format!("<status>{status}</status>"))
+                })
+                .count();
+            assert_eq!(matching, 1, "{received:?}");
+            eprintln!("open_shell={open_shell}: model received {id} {status} exactly once");
+        }
+    }
+    // Both owners have exited and the model has acknowledged both notices.
+    // The PTY fixture reaps the frontend when this independent run ends.
+    drop(tty);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reading_a_finished_shell_preserves_the_model_notification_in_both_runs() {
+    lifecycle_run(false).await;
+    lifecycle_run(true).await;
 }

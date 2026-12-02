@@ -434,8 +434,11 @@ async fn tasks_menu(paths: &RuntimePaths, session: &Session) -> Result<()> {
     let _mode = crate::terminal::picker::PickerMode::enter()?;
     let mut reader = crate::terminal::paste_input::Reader::new()?;
     let result = async {
-        while let Some(request) = panel.read(&mut screen, &mut reader)? {
-            let response = request.execute(paths, session).await?;
+        while let Some((request, refresh)) = panel.read(&mut screen, &mut reader)? {
+            let response = match request.execute(paths, session).await {
+                Err(_) if refresh => continue,
+                result => result?,
+            };
             if let panel::Response::Transcript(lines) = &response {
                 screen.suspend()?;
                 crate::terminal::transcript_pager::view(lines)?;
@@ -453,15 +456,7 @@ async fn tasks_menu(paths: &RuntimePaths, session: &Session) -> Result<()> {
 
 /// Current and earlier work are both scoped to the selected session.
 fn session_tasks(paths: &RuntimePaths, session: &Session) -> Result<Vec<Task>> {
-    let mut tasks: Vec<_> = managed_shell_records(paths, &session.id)?
-        .into_iter()
-        .map(Task::Shell)
-        .collect();
-    tasks.extend(
-        monitor_records(paths, &session.id)?
-            .into_iter()
-            .map(Task::Monitor),
-    );
+    let mut tasks = managed_tasks(paths, &session.id)?;
     tasks.extend(
         background_sessions::owned_by_session(&paths.data_dir, &session.selected_session()?)?
             .into_iter()
@@ -484,7 +479,7 @@ async fn stop_task(paths: &RuntimePaths, session: &Session, task: &Task) -> Resu
             job.id.clone()
         }
     };
-    // The list redraws only on a key press, so give the stop a moment to land.
+    // Allow the owner to publish its terminal status before returning to the list.
     for _ in 0..40 {
         let gone = !session_tasks(paths, session)?
             .iter()
@@ -857,28 +852,84 @@ pub(crate) fn agent_rows(agents: &[Agent], width: usize) -> Vec<String> {
     rows
 }
 
-/// Background shells of this session that are still running.
-pub(crate) fn running_shells(paths: &RuntimePaths, session: &str) -> usize {
-    managed_shell_records(paths, session)
-        .map(|shells| shells.iter().filter(|shell| shell["status"] == "running").count())
-        .unwrap_or(0)
-}
-
-/// Monitors of this session, with the status stored in the task record.
-pub(crate) fn monitor_records(paths: &RuntimePaths, session: &str) -> Result<Vec<serde_json::Value>> {
-    let value = deepseek_code_core::tools::tasks::execute_for_session(
-        "TaskList", serde_json::json!({}), &paths.data_dir, session,
+/// Load both managed task kinds from the same session database snapshot.
+fn managed_tasks(paths: &RuntimePaths, session: &str) -> Result<Vec<Task>> {
+    let mut snapshot = deepseek_code_core::tools::tasks::execute_for_session(
+        "TaskList",
+        serde_json::json!({}),
+        &paths.data_dir,
+        session,
     )?;
-    Ok(value["tasks"].as_array().into_iter().flatten()
-        .filter(|task| task["metadata"]["monitor"] == true)
-        .cloned().collect())
+    let mut tasks = Vec::new();
+    for mut task in snapshot["tasks"]
+        .as_array_mut()
+        .into_iter()
+        .flat_map(std::mem::take)
+    {
+        if task["metadata"]["monitor"] == true {
+            tasks.push(Task::Monitor(task));
+        } else if task["metadata"]["managed_shell"] == true {
+            task["status"] =
+                serde_json::json!(deepseek_code_core::tools::background_shell::task_status(
+                    &paths.data_dir,
+                    session,
+                    &task
+                )?);
+            tasks.push(Task::Shell(task));
+        }
+    }
+    Ok(tasks)
 }
 
-/// Monitors of this session that are still running.
-pub(crate) fn running_monitors(paths: &RuntimePaths, session: &str) -> usize {
-    monitor_records(paths, session)
-        .map(|monitors| monitors.iter().filter(|monitor| monitor["status"] == "running").count())
-        .unwrap_or(0)
+pub(crate) fn background_counts(paths: &RuntimePaths, session: &str) -> Result<(usize, usize)> {
+    let mut counts = (0, 0);
+    for task in managed_tasks(paths, session)?
+        .into_iter()
+        .filter(Task::active)
+    {
+        match task {
+            Task::Shell(_) => counts.0 += 1,
+            Task::Monitor(_) => counts.1 += 1,
+            Task::Job(_) => {}
+        }
+    }
+    Ok(counts)
+}
+
+/// A session's idle and live terminal readers share the latest successful
+/// snapshot. A busy database can delay this worker without delaying a key.
+#[derive(Clone)]
+pub(crate) struct BackgroundCounts {
+    latest: tokio::sync::watch::Receiver<(usize, usize)>,
+    _lifetime: std::sync::mpsc::Sender<()>,
+}
+
+impl BackgroundCounts {
+    pub(crate) fn start(paths: RuntimePaths, session: String) -> Self {
+        let (updates, latest) = tokio::sync::watch::channel((0, 0));
+        let (lifetime, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || loop {
+            if let Ok(counts) = background_counts(&paths, &session) {
+                if updates.send(counts).is_err() {
+                    break;
+                }
+            }
+            if !matches!(
+                closed.recv_timeout(std::time::Duration::from_secs(1)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                break;
+            }
+        });
+        Self {
+            latest,
+            _lifetime: lifetime,
+        }
+    }
+
+    pub(crate) fn current(&self) -> (usize, usize) {
+        *self.latest.borrow()
+    }
 }
 
 /// Whether `--max-turns` exhausted this user-submitted run or paused its goal.
@@ -968,9 +1019,16 @@ pub(crate) fn managed_shell_records(paths: &RuntimePaths, session: &str) -> Resu
 }
 
 pub(crate) async fn shell_control(paths: &RuntimePaths, session: &str, id: &str, stop: bool) -> Result<serde_json::Value> {
+    if !stop {
+        return deepseek_code_core::tools::background_shell::display_snapshot(
+            &paths.data_dir,
+            session,
+            id,
+        );
+    }
     deepseek_code_core::tools::tasks::execute_for_session_async(
-        if stop { "TaskStop" } else { "TaskGet" },
-        if stop { serde_json::json!({"task_id":id}) } else { serde_json::json!({"task_id":id,"block":false}) },
+        "TaskStop",
+        serde_json::json!({"task_id":id}),
         &paths.data_dir, session,
     ).await
 }
@@ -1593,6 +1651,29 @@ mod worker_config_tests {
             "{lines:?}"
         );
         assert!(lines.iter().any(|line| line.contains("exited")), "{lines:?}");
+        // A stop key dispatched from the last running frame may arrive after
+        // this event. It must return the completed view without issuing TaskStop.
+        let id = task["task_id"].as_str().unwrap();
+        for from_detail in [true, false] {
+            let reply = panel::Request::Stop {
+                id: id.to_owned(),
+                from_detail,
+            }
+            .execute(&paths, &session)
+            .await
+            .unwrap();
+            match reply {
+                panel::Response::Detail(task, _) if from_detail => {
+                    assert_eq!(task.status(), "completed")
+                }
+                panel::Response::List(tasks) if !from_detail => {
+                    assert!(tasks
+                        .iter()
+                        .any(|t| t.id() == id && t.status() == "completed"));
+                }
+                _ => panic!("a stale stop was dispatched"),
+            }
+        }
         assert!(session.store.db.pending_input(&session.id, is_notification).unwrap());
         let more = collect_completed(&session).unwrap();
         assert!(

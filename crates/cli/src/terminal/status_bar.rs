@@ -167,12 +167,18 @@ impl StatusBarData {
     /// - Segments are separated by ` | `.
     /// - If the single-line representation exceeds `width`, `thread-name` and
     ///   subsequent items wrap onto the second line.
-    pub fn render_lines(
+    pub fn render_lines(&self, mode: &str, extra_tail: Option<&str>, width: usize) -> Vec<String> {
+        self.render_with_mode_row(mode, extra_tail, width).0
+    }
+
+    /// Physical row of the permission segment after fitting both groups.
+    pub(crate) fn render_with_mode_row(
         &self,
         mode: &str,
         extra_tail: Option<&str>,
         width: usize,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, usize) {
+        let mut mode_in_tail = false;
         let items = self.effective_items();
         let has_model_with_reasoning = items.contains(&"model-with-reasoning");
         let has_current_dir = items.contains(&"current-dir");
@@ -188,6 +194,7 @@ impl StatusBarData {
                 "permission-mode" => {
                     let label = crate::terminal::style::status_mode(mode);
                     if !label.is_empty() {
+                        mode_in_tail = after_thread;
                         push_group(&mut line1, &mut tail, after_thread, label.to_owned());
                     }
                 }
@@ -298,26 +305,25 @@ impl StatusBarData {
         line2_parts.extend(tail.iter().cloned());
 
         if line2_parts.is_empty() {
-            return vec![clip_plain(&line1.join(" | "), width)];
+            return (vec![clip_plain(&line1.join(" | "), width)], 0);
         }
         if line1.is_empty() {
-            return vec![fit_line2(
-                thread_name.as_deref(),
-                &tail,
-                width,
-            )];
+            return (vec![fit_line2(thread_name.as_deref(), &tail, width)], 0);
         }
 
         let first_joined = line1.join(" | ");
         let second_joined = line2_parts.join(" | ");
         if first_joined.width() + 3 + second_joined.width() <= width {
-            return vec![format!("{first_joined} | {second_joined}")];
+            return (vec![format!("{first_joined} | {second_joined}")], 0);
         }
 
-        vec![
-            clip_plain(&first_joined, width),
-            fit_line2(thread_name.as_deref(), &tail, width),
-        ]
+        (
+            vec![
+                clip_plain(&first_joined, width),
+                fit_line2(thread_name.as_deref(), &tail, width),
+            ],
+            usize::from(mode_in_tail),
+        )
     }
 
     /// Single-line unclipped rendering (used for previews and legacy string callers).

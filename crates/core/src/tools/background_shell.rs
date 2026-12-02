@@ -1518,6 +1518,24 @@ pub(super) fn control(
     Ok(Some(snapshot))
 }
 
+/// Read the task record and recent log output for a human observer. Reading
+/// this view neither reconciles the owner nor acknowledges a model notification.
+pub fn display_snapshot(root: &Path, session: &str, id: &str) -> Result<Value> {
+    let mut task = super::tasks::read_for_session(id, root, session)?;
+    let monitor = task["metadata"]["monitor"] == true;
+    anyhow::ensure!(
+        monitor || task["metadata"]["managed_shell"] == true,
+        "Not a managed shell or monitor"
+    );
+    let logs = directory(root, session, &task)?;
+    if !monitor {
+        task["status"] = json!(task_status(root, session, &task)?);
+    }
+    task["stdout"] = json!(read_tail(&logs.join("stdout.log"), 64 * 1024)?);
+    task["stderr"] = json!(read_tail(&logs.join("stderr.log"), 64 * 1024)?);
+    Ok(task)
+}
+
 /// A final snapshot returned by TaskGet is the completion report itself. Mark
 /// the task so its queued notice does not wake another turn; a running task is
 /// left alone because a later completion still matters.

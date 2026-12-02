@@ -794,35 +794,47 @@ fn details_window(rows: &[String], room: usize, offset: usize) -> Vec<String> {
 }
 
 /// A paragraph over as many rows as it needs, broken between words.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let width = width.max(1);
     let mut rows = vec![String::new()];
-    for word in text.split(' ') {
+    for word in text.split_whitespace() {
         let row = rows.last_mut().unwrap();
-        if !row.is_empty() && unicode_width::UnicodeWidthStr::width(row.as_str()) + 1 + unicode_width::UnicodeWidthStr::width(word) > width {
-            rows.push(word.to_owned());
-        } else {
-            if !row.is_empty() {
-                row.push(' ');
-            }
+        if !row.is_empty() && row.width() + 1 + word.width() <= width {
+            row.push(' ');
             row.push_str(word);
+        } else {
+            if row.is_empty() {
+                rows.pop();
+            }
+            rows.extend(crate::terminal::input::editor::wrap_detail(word, width));
         }
     }
     rows
 }
 
-/// A key hint over as many rows as it needs, broken between its `·` parts.
-pub(crate) fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
-    let mut rows = vec![String::new()];
-    for part in hint.split(" \u{b7} ") {
-        let row = rows.last_mut().unwrap();
-        let joined = if row.is_empty() { format!(" {part}") } else { format!("{row} \u{b7} {part}") };
-        if row.is_empty() || unicode_width::UnicodeWidthStr::width(joined.as_str()) <= width {
-            *row = joined;
-        } else {
-            rows.push(format!(" {part}"));
+/// Keep an action together when possible, then wrap its words on small screens.
+pub(crate) fn wrap_actions(hint: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let mut rows: Vec<String> = Vec::new();
+    for action in hint.split(" · ") {
+        if let Some(last) = rows.last_mut() {
+            if last.width() + 3 + action.width() <= width {
+                last.push_str(" · ");
+                last.push_str(action);
+                continue;
+            }
         }
+        rows.extend(wrap_words(action, width));
     }
-    rows.into_iter().map(|row| clipped(&row, width)).collect()
+    rows
+}
+
+pub(crate) fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
+    wrap_actions(hint, width.saturating_sub(1))
+        .into_iter()
+        .map(|row| format!(" {row}"))
+        .collect()
 }
 
 #[cfg(test)]
