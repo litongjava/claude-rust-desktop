@@ -1622,10 +1622,10 @@ impl Frame {
         selection: &mut super::mouse_selection::Selection,
         mouse: crossterm::event::MouseEvent,
         up: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let page = (self.size.1 as usize).saturating_sub(self.composer_height);
         if page == 0 {
-            return Ok(());
+            return Ok(false);
         }
         if !selection.document() {
             self.refresh_history(state, self.size.0.saturating_sub(1) as usize, self.size.1);
@@ -1634,7 +1634,7 @@ impl Frame {
                 page,
                 self.history_view.header_rows(page),
             ) else {
-                return Ok(());
+                return Ok(false);
             };
             self.history_view.open_at(top)?;
         }
@@ -1645,7 +1645,8 @@ impl Frame {
             page,
             self.history_view.header_rows(page),
             mouse,
-        )
+        )?;
+        Ok(true)
     }
 
     // MCP starts write the input to scrollback. Reuse it as a live header
@@ -2209,7 +2210,7 @@ impl Frame {
             agent_rows.truncate(limit - 1);
             agent_rows.push(clip(&format!("  … {hidden} more agents"), width));
         } else { agent_rows.truncate(limit); }
-        lines.splice(2..2, agent_rows);
+        lines.splice(3..3, agent_rows);
         let mut notices = Vec::new();
         if !state.notices.is_empty() {
             notices.push(String::new());
@@ -3195,14 +3196,15 @@ fn run(
                         ) || (mouse.kind == MouseEventKind::Drag(MouseButton::Left)
                             && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1))))
                     {
-                        screen.drag_selection(
+                        if screen.drag_selection(
                             state,
                             &mut selection,
                             mouse,
                             mouse.kind == MouseEventKind::ScrollUp || mouse.row == 0,
-                        )?;
-                        last_drag = Instant::now();
-                        continue;
+                        )? {
+                            last_drag = Instant::now();
+                            continue;
+                        }
                     }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && state.choice.is_none()

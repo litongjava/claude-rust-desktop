@@ -2793,8 +2793,8 @@ impl PromptEditor {
                                 history_view.header_rows(page),
                                 mouse,
                             )?;
+                            continue;
                         }
-                        continue;
                     }
                     if matches!(
                         mouse.kind,
