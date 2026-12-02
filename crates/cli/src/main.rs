@@ -390,7 +390,18 @@ fn leaving_observing_session(
     announced: bool,
     state: observe::State,
 ) -> bool {
-    !matches!(observing_session(session, announced, state), Ok(false))
+    !matches!(exit_occupancy(session, announced, state), Ok(false))
+}
+
+/// Exit only decides who owns cleanup. Recovery can retire a supervisor
+/// between spawn and its lifetime lock, so it belongs to admission alone.
+fn exit_occupancy(session: &session::Session, announced: bool, state: observe::State) -> Result<bool> {
+    use deepseek_code_core::services::{background_sessions, session_worker};
+    let root = &session.paths.data_dir;
+    Ok((announced && state == observe::State::Running)
+        || session_worker::current(root, &session.id)?.is_some_and(|worker| worker.status == "starting")
+        || background_sessions::active_session_ids(root)?.contains(&session.id)
+        || observe::execution_lease_active(session)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2290,7 +2301,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 "" => continue,
                 "/exit" | "/quit" | "exit" | "quit" | ".exit" | ":q" => {
                     if !session.is_missing_workspace() {
-                        match exit_action(observing_session(&session, observe_announced, observe_state)) {
+                        match exit_action(exit_occupancy(&session, observe_announced, observe_state)) {
                             ExitAction::LeaveObserver => {
                                 command_eprintln!("Leaving read-only view; the session continues running in another worker.");
                                 observing_exit = true;
