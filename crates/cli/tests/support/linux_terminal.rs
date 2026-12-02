@@ -151,10 +151,14 @@ impl Terminal {
     }
 
     pub(crate) fn spawn(command: CommandBuilder) -> Self {
+        Self::spawn_at(command, 40, 120)
+    }
+
+    pub(crate) fn spawn_at(command: CommandBuilder, rows: u16, cols: u16) -> Self {
         let pty = native_pty_system()
             .openpty(PtySize {
-                rows: 40,
-                cols: 120,
+                rows,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })

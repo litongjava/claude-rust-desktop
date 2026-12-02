@@ -15,7 +15,7 @@ const COUNT: &str = "1 shell · ↓ to manage";
 const PROMPT: &str = "start the panel fixture";
 
 async fn model(
-    State(mut release): State<watch::Receiver<bool>>,
+    State((mut release, script)): State<(watch::Receiver<bool>, String)>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let messages = body["messages"].as_array().unwrap();
@@ -32,7 +32,7 @@ async fn model(
     let (delta, finish) = if main_request && !messages.iter().any(|m| m["role"] == "tool") {
         (
             json!({"tool_calls":[{"index":0,"id":"panel-bash","type":"function","function":{
-                "name":"Bash","arguments":json!({"command":SCRIPT,"description":"Panel shell","run_in_background":true}).to_string()
+                "name":"Bash","arguments":json!({"command":script,"description":"Panel shell","run_in_background":true}).to_string()
             }}]}),
             "tool_calls",
         )
@@ -50,6 +50,19 @@ async fn model(
     stream(delta, finish)
 }
 
+async fn serve_shell(
+    data: &Path,
+    gate: watch::Receiver<bool>,
+    script: &str,
+) -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    write_provider(data, &format!("http://{}", listener.local_addr().unwrap()));
+    let app = Router::new()
+        .route("/v1/chat/completions", post(model))
+        .with_state((gate, script.to_owned()));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
+}
+
 fn stream(delta: Value, finish: &str) -> impl IntoResponse {
     let first = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let last = json!({"choices":[{"index":0,"delta":{},"finish_reason":finish}]});
@@ -64,14 +77,23 @@ async fn screen(
     description: &str,
     matches: impl Fn(&[String]) -> bool,
 ) -> Vec<String> {
+    screen_at(tty, 120, description, matches).await
+}
+
+async fn screen_at(
+    tty: &mut Terminal,
+    cols: u16,
+    description: &str,
+    matches: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
     let deadline = Instant::now() + READY_TIMEOUT;
-    let mut parser = vt100::Parser::new(40, 120, 0);
+    let mut parser = vt100::Parser::new(40, cols, 0);
     let mut consumed = 0;
     loop {
         tty.pump(true);
         parser.process(&tty.transcript[consumed..]);
         consumed = tty.transcript.len();
-        let rows: Vec<_> = parser.screen().rows(0, 120).collect();
+        let rows: Vec<_> = parser.screen().rows(0, cols).collect();
         if matches(&rows) {
             return rows;
         }
@@ -82,6 +104,18 @@ async fn screen(
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+// A completed turn can briefly return its PTY to cooked mode before the next
+// editor paints. Wait for an actual draft and delimit the paste from Enter.
+async fn submit_idle(tty: &mut Terminal, line: &str) {
+    tty.send(format!("\x1b[200~{line}\x1b[201~").as_bytes());
+    let draft = format!("❯ {line}");
+    screen(tty, "rendered idle draft", |rows| {
+        rows.iter().any(|row| row.trim() == draft)
+    })
+    .await;
+    tty.send(b"\r");
 }
 
 fn has_footer(rows: &[String]) -> bool {
@@ -159,7 +193,7 @@ async fn detail(tty: &mut Terminal) {
     eprintln!("DETAIL\n{}", rows[start..=end].join("\n"));
 }
 
-fn launch(temp: &tempfile::TempDir, work: &Path, data: &Path) -> Terminal {
+fn launch(temp: &tempfile::TempDir, work: &Path, data: &Path, cols: u16) -> Terminal {
     deepseek_code_core::data_layout::write_config_file(
         data.join("config/startup-prompts.json"),
         json!({"trusted_folders":[work],"bypass_accepted":true}).to_string(),
@@ -175,7 +209,7 @@ fn launch(temp: &tempfile::TempDir, work: &Path, data: &Path) -> Terminal {
         "bypass",
     );
     command.env_remove("NO_COLOR");
-    Terminal::spawn(command)
+    Terminal::spawn_at(command, 40, cols)
 }
 
 fn task_db(data: &Path) -> rusqlite::Connection {
@@ -195,13 +229,8 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
     let work = temp.path().join("workspace");
     std::fs::create_dir(&work).unwrap();
     let (release, gate) = watch::channel(false);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    write_provider(&data, &format!("http://{}", listener.local_addr().unwrap()));
-    let app = Router::new()
-        .route("/v1/chat/completions", post(model))
-        .with_state(gate);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let mut tty = launch(&temp, &work, &data);
+    let server = serve_shell(&data, gate, SCRIPT).await;
+    let mut tty = launch(&temp, &work, &data, 120);
     screen(&mut tty, "first prompt", |rows| {
         rows.iter().any(|r| r.trim() == "❯")
     })
@@ -339,14 +368,160 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
             && rows.iter().rev().take(5).any(|r| r.trim() == "❯")
     })
     .await;
-    tty.send(b"exit");
-    screen(&mut tty, "idle exit draft", |rows| {
-        rows.iter().rev().take(5).any(|r| r.trim() == "❯ exit")
+    submit_idle(&mut tty, "exit").await;
+    tty.wait_success().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_show_and_logs_keep_the_first_and_last_markers_of_each_stream() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let work = temp.path().join("workspace");
+    std::fs::create_dir(&work).unwrap();
+    let (_release, gate) = watch::channel(true);
+    // Each stream is over 64 KiB and within the explicit command's 1 MiB window.
+    let script = "for stream in stdout stderr; do { echo FIRST-$stream; seq -f 'numbered-output-%06g' 4000; echo LAST-$stream; } > $stream; done; cat stdout; cat stderr >&2";
+    let server = serve_shell(&data, gate, script).await;
+    let mut tty = launch(&temp, &work, &data, 120);
+    screen(&mut tty, "initial prompt", |rows| {
+        rows.iter().any(|r| r.trim() == "❯")
+    })
+    .await;
+    tty.submit(PROMPT, false).await;
+    idle_reply(&mut tty, "PANEL_STOP_HANDLED").await;
+    let record = task_record(&task_db(&data), false);
+    let id = record["id"].as_str().unwrap();
+    for command in ["show", "logs"] {
+        let start = tty.transcript.len();
+        submit_idle(&mut tty, &format!("/tasks {command} {id}")).await;
+        tty.wait_output_since(start, b"LAST-stderr", true).await;
+        let transcript = String::from_utf8_lossy(&tty.transcript[start..]);
+        let (_, output) = transcript
+            .split_once(&format!("Shell {id} · "))
+            .expect("explicit shell output");
+        for stream in ["stdout", "stderr"] {
+            assert!(
+                output.contains(&format!("FIRST-{stream}")),
+                "{command} lost the start of {stream}"
+            );
+            assert!(
+                output.contains(&format!("LAST-{stream}")),
+                "{command} lost the end of {stream}"
+            );
+        }
+        screen(&mut tty, "idle after explicit command", |rows| {
+            rows.iter().rev().take(5).any(|r| r.trim() == "❯")
+        })
+        .await;
+    }
+    server.abort();
+}
+
+// Compare exactly what the PTY painted. The numbered script has no whitespace
+// within the first two pages, so wrapped rows can be joined unambiguously.
+fn compact(rows: &[String]) -> String {
+    rows.iter()
+        .flat_map(|row| row.chars())
+        .filter(|ch| !ch.is_whitespace() && *ch != '·')
+        .collect()
+}
+
+async fn narrow_live_page(cols: u16, alternate: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let work = temp.path().join("workspace");
+    std::fs::create_dir(&work).unwrap();
+    let script = format!(
+        "v={}; sleep 90",
+        (0..500).map(|i| format!("{i:03}中")).collect::<String>()
+    );
+    let (release, gate) = watch::channel(false);
+    let server = serve_shell(&data, gate, &script).await;
+    let mut tty = launch(&temp, &work, &data, cols);
+    screen_at(&mut tty, cols, "initial narrow prompt", |rows| {
+        rows.iter().any(|r| r.trim() == "❯")
+    })
+    .await;
+    tty.send(PROMPT.as_bytes());
+    screen_at(&mut tty, cols, "narrow draft", |rows| {
+        compact(rows).contains("startthepanelfixture")
     })
     .await;
     tty.send(b"\r");
-    tty.wait_success().await;
+    screen_at(&mut tty, cols, "live task count", |rows| {
+        compact(rows).contains("1shell↓tomanage")
+    })
+    .await;
+    if alternate {
+        let start = tty.transcript.len();
+        tty.send(b"\x1bm"); // Alt+M opens the compact alternate screen.
+        tty.wait_output_since(start, b"\x1b[?1049h", true).await;
+    }
+    tty.send(b"\x1b[B");
+    screen_at(&mut tty, cols, "initial list selection", |rows| {
+        compact(rows).contains("❯Earlierinthissession(0)")
+    })
+    .await;
+    tty.send(b"\x1b[A\r");
+    let first = screen_at(&mut tty, cols, "full first script page", |rows| {
+        compact(rows).contains("Script:v=000")
+    })
+    .await;
+    const KEYS: &str = "←togobackEsc/Enter/Spacetoclosextostop";
+    let body = |rows: &[String]| {
+        let page = compact(rows);
+        let (_, content) = page
+            .split_once("Shelldetails")
+            .expect("complete physical heading");
+        content
+            .strip_suffix(KEYS)
+            .expect("all bottom controls")
+            .to_owned()
+    };
+    if alternate {
+        assert_eq!(first[0].trim(), "Shell details");
+        assert_eq!(first[39].trim(), "x to stop");
+    }
+    let first_body = body(&first);
+    let (_, first_script) = first_body.split_once("Script:").unwrap();
+    assert!(script.starts_with(first_script) && first_script.contains('中'));
+    tty.send(b"\x1b[6~");
+    let next = screen_at(&mut tty, cols, "next physical page", |rows| {
+        let page = compact(rows);
+        page.ends_with(KEYS) && !page.contains("Script:v=")
+    })
+    .await;
+    let following = body(&next);
+    assert!(
+        !following.is_empty() && script[first_script.len()..].starts_with(&following),
+        "page break after {first_script:?}, followed by {following:?}"
+    );
+    tty.send(b"\x1b[5~");
+    let back = screen_at(&mut tty, cols, "restored first page", |rows| {
+        compact(rows).contains("Script:v=000")
+    })
+    .await;
+    assert_eq!(body(&back).split_once("Script:").unwrap().1, first_script);
+    eprintln!(
+        "PHYSICAL {cols}x40 alternate={alternate}\n{}\nNEXT PAGE\n{}",
+        first.join("\n"),
+        next.join("\n")
+    );
+    tty.send(b"x");
+    screen_at(&mut tty, cols, "narrow panel closed after stop", |rows| {
+        !compact(rows).contains("Shelldetails") && rows.iter().any(|r| r.trim() == "❯")
+    })
+    .await;
+    release.send(true).unwrap();
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_live_pages_preserve_the_physical_heading_script_and_controls() {
+    narrow_live_page(28, false).await;
+    narrow_live_page(15, false).await;
+    narrow_live_page(28, true).await;
 }
 
 const LIFECYCLE: &str = "start the shell and monitor lifecycle fixture";
@@ -429,7 +604,12 @@ fn assert_unclaimed(db: &rusqlite::Connection, shell: &str) {
     }
 }
 
-async fn completed_details(tty: &mut Terminal, db: &rusqlite::Connection, monitor: bool) {
+async fn completed_details(
+    tty: &mut Terminal,
+    data: &Path,
+    db: &rusqlite::Connection,
+    monitor: bool,
+) {
     let heading = if monitor {
         "Monitor details"
     } else {
@@ -444,7 +624,7 @@ async fn completed_details(tty: &mut Terminal, db: &rusqlite::Connection, monito
     })
     .await;
     let record = task_record(db, monitor);
-    let end = chrono::DateTime::parse_from_rfc3339(record["updatedAt"].as_str().unwrap())
+    let end = chrono::DateTime::parse_from_rfc3339(record["finishedAt"].as_str().unwrap())
         .unwrap()
         .timestamp_millis() as u64;
     let elapsed = end.saturating_sub(record["metadata"]["started_ms"].as_u64().unwrap()) / 1000;
@@ -459,6 +639,41 @@ async fn completed_details(tty: &mut Terminal, db: &rusqlite::Connection, monito
     if !monitor {
         assert!(rows.iter().any(|r| r.trim() == "FINISHED_SHELL"));
     }
+    // Cross a displayed second, then edit through the same TaskUpdate the model calls.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let session = Path::new(db.path().unwrap())
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let renamed = format!("{} renamed", record["subject"].as_str().unwrap());
+    let updated = deepseek_code_core::tools::tasks::execute_for_session(
+        "TaskUpdate",
+        json!({"taskId":record["id"],"subject":renamed}),
+        data,
+        session,
+    )
+    .unwrap();
+    assert_eq!(updated["finishedAt"], record["finishedAt"]);
+    assert_ne!(updated["updatedAt"], record["updatedAt"]);
+    tty.send(b"\x1b[D");
+    let title = if monitor {
+        renamed.as_str()
+    } else {
+        record["metadata"]["command"].as_str().unwrap()
+    };
+    screen(tty, "same selection after rename", |rows| {
+        rows.iter().any(|r| r.contains('❯') && r.contains(title))
+    })
+    .await;
+    tty.send(b"\r");
+    screen(tty, "same runtime after renaming and reopening", |rows| {
+        rows.iter().any(|r| r.trim() == heading)
+            && rows
+                .iter()
+                .any(|r| r.trim() == format!("Runtime:  {duration}"))
+    })
+    .await;
     eprintln!(
         "{} {}: stored runtime {duration}\n{}",
         heading,
@@ -494,7 +709,7 @@ async fn lifecycle_run(open_shell: bool) {
         .route("/v1/chat/completions", post(lifecycle_model))
         .with_state(notices.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let mut tty = launch(&temp, &work, &data);
+    let mut tty = launch(&temp, &work, &data, 120);
     screen(&mut tty, "first prompt", |rows| {
         rows.iter().any(|r| r.trim() == "❯")
     })
@@ -516,6 +731,44 @@ async fn lifecycle_run(open_shell: bool) {
     .await;
 
     let db = task_db(&data);
+    if open_shell {
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        tty.send(b"\x1b[A");
+        tokio::time::timeout(
+            Duration::from_millis(650),
+            screen(&mut tty, "move under lock", |rows| {
+                rows.iter()
+                    .any(|r| r.contains("❯ ●") && r.ends_with("running"))
+            }),
+        )
+        .await
+        .expect("passive idle refresh blocked selection");
+        tty.send(b"\x1b");
+        tokio::time::timeout(
+            Duration::from_millis(650),
+            screen(&mut tty, "close under lock", |rows| {
+                !rows
+                    .iter()
+                    .any(|r| r.contains("Esc to close") || r.trim() == "Background")
+            }),
+        )
+        .await
+        .expect("passive idle refresh blocked Esc");
+        db.execute_batch("ROLLBACK").unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        screen(&mut tty, "discarded refresh after close", |rows| {
+            !rows.iter().any(|r| r.contains("Esc to close"))
+                && rows.iter().rev().take(5).any(|r| r.trim() == "❯")
+        })
+        .await;
+        tty.send(b"\x1b[B");
+        screen(&mut tty, "reopened idle list", |rows| {
+            rows.iter()
+                .any(|r| r.trim() == "❯   Earlier in this session (0)")
+        })
+        .await;
+    }
     let shell = task_record(&db, false)["id"].as_str().unwrap().to_owned();
     let monitor = task_record(&db, true)["id"].as_str().unwrap().to_owned();
     std::fs::write(work.join("finish-shell"), []).unwrap();
@@ -529,7 +782,7 @@ async fn lifecycle_run(open_shell: bool) {
     assert_unclaimed(&db, &shell);
     if open_shell {
         tty.send(b"\r\x1b[B\r");
-        completed_details(&mut tty, &db, false).await;
+        completed_details(&mut tty, &data, &db, false).await;
         assert_unclaimed(&db, &shell);
     }
     tty.send(b"\x1b");
@@ -554,7 +807,7 @@ async fn lifecycle_run(open_shell: bool) {
     })
     .await;
     std::fs::write(work.join("finish-monitor"), []).unwrap();
-    completed_details(&mut tty, &db, true).await;
+    completed_details(&mut tty, &data, &db, true).await;
     tty.send(b"x\x1b[D");
     screen(
         &mut tty,
