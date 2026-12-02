@@ -638,10 +638,9 @@ pub(crate) fn is_live_inspection(line: &str) -> bool {
         line,
         "/agents"
             | "/subagents"
-            | "/list-agents"
-            | "/list-agents list"
-            | "/list-agents inbox"
-            | "/list-agents sent"
+            | "/subagents list"
+            | "/subagents inbox"
+            | "/subagents sent"
             | "/copy-session-id"
             | "/status"
             | "/status --check"
@@ -664,17 +663,16 @@ pub async fn live_inspection(session: &Session, prompt: &str) -> Option<String> 
             .unwrap_or_else(|error| format!("{error:#}")));
     }
     if prompt.trim() == "/agents" {
-        return Some(session.selected_session().and_then(|owner| crate::extended_commands::active_agents_for(&session.paths, &owner))
+        return Some(crate::services::context(&session.paths).and_then(|context| crate::agent_commands::center::text(&context, None))
             .unwrap_or_else(|error| format!("Agents: {error:#}")));
     }
-    if prompt.trim() == "/subagents" {
-        return Some(crate::services::context(&session.paths).and_then(|context| crate::terminal::subagents::entries(&context, &session.id)).map(|entries| entries.into_iter().map(|entry| format!("- {}{}  {}", entry.label, if entry.current { " (current)" } else { "" }, entry.id)).collect::<Vec<_>>().join("\n")).unwrap_or_else(|error| format!("Subagents: {error:#}")));
+    if matches!(prompt.trim(), "/subagents" | "/subagents list") {
+        return Some(crate::services::context(&session.paths)
+            .and_then(|context| crate::agent_commands::center::text(&context, Some(&session.id)))
+            .unwrap_or_else(|error| format!("Subagents: {error:#}")));
     }
-    if prompt.trim().starts_with("/list-agents") {
-        let result = match prompt.split_whitespace().nth(1) {
-            Some("inbox" | "sent") => crate::services::context(&session.paths).and_then(|context| deepseek_code_core::tools::agent_messages::execute_live(&context, &session.id, serde_json::json!({"operation":if prompt.trim().ends_with("sent") { "sent" } else { "receive" },"unread_only":false}))),
-            _ => crate::extended_commands::peer_sessions(&session.store, &session.paths.data_dir, &session.workspace, &session.id).map(|peers| serde_json::json!(peers)),
-        };
+    if matches!(prompt.trim(), "/subagents inbox" | "/subagents sent") {
+        let result = crate::services::context(&session.paths).and_then(|context| deepseek_code_core::tools::agent_messages::execute_live(&context, &session.id, serde_json::json!({"operation":if prompt.trim().ends_with("sent") { "sent" } else { "receive" },"unread_only":false})));
         return Some(
             result
                 .and_then(|value| Ok(serde_json::to_string_pretty(&value)?))
@@ -1141,6 +1139,11 @@ mod tests {
     #[test]
     fn only_status_answers_while_a_turn_runs() {
         assert!(is_live_inspection("/copy-session-id"));
+        for command in ["/subagents", "/subagents list", "/subagents inbox", "/subagents sent"] {
+            assert!(is_live_inspection(command), "{command}");
+        }
+        assert!(!is_live_inspection("/list-agents"));
+        assert!(!is_live_inspection("/subagents message child hello"));
         assert!(!is_live_inspection("/copy-session-id extra"));
         assert!(is_live_inspection("/agents"));
         assert!(!is_live_inspection("/agents definitions"));

@@ -146,6 +146,12 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 ## 场景
 
+### 收藏回复与 Agent 任务中心
+
+用隔离数据目录和本地模拟提供商启动真实终端。还没有回复时输入 `/favorite`，确认不创建文件；让模型返回含代码块的 Markdown，再让标题请求返回与会话标题不同的短语。输入 `/favorite`，对照 `saved to …` 提示逐字核对 `knowledge/favorites/<标题>.md` 的路径和回复正文。再次返回同一标题时，检查两个文件都在且第一个没有被覆盖；重启后收藏仍在原处。
+
+同一数据目录准备两个项目、一个主会话及其直接启动的子代理。分别打开 `/agents` 和 `dcl agents`，核对 `Tasks / Type / Status / Updated`、项目分组、筛选计数及所选任务的详情。切换 Tab、Shift+Tab、上下键及 `g`，用 Esc 退出。打开 `/subagents`，重复检查列、计数与详情：只有该会话的直属子代理，不包含主会话、其他会话的子代理或同项目的无关任务。再从没有子代理的会话确认空列表。
+
 ### `/effort` 跨启动记忆
 
 用独立数据目录和本地模拟提供商启动 `dcl`。输入 `/effort high` 后退出，不带参数重开新会话：`/effort` 和状态栏都应显示 `high`，主请求也应携带该档位。另起 `dcl --effort low` 只覆盖本次；下一次普通启动仍为 `high`。用快捷键或 `/model` 调整强度后，新会话应沿用确认的档位。执行 `/effort default` 后再新开会话，应回到模型默认；恢复之前设为 `high` 的会话应仍是 `high`。

@@ -177,12 +177,8 @@ fn expired_agents_stop_counting_and_heartbeat_recovery_restores_them() {
     fixture.job.heartbeat_ms -= 20_000;
     fixture.save();
     assert!(fixture.agents().is_empty());
-    let report = crate::extended_commands::active_agents_text(
-        &fixture.context.paths,
-        &fixture.job.parent_session_id,
-    )
-    .unwrap();
-    assert!(report.starts_with("No active agents"), "{report}");
+    let report = crate::agent_commands::center::text(&fixture.context, None).unwrap();
+    assert!(report.contains("Working 0"), "{report}");
     let observed =
         background_sessions::get(&fixture.context.paths.data_dir, &fixture.job.id).unwrap();
     assert_eq!(observed.status, "unresponsive");

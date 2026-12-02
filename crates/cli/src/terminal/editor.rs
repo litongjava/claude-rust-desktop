@@ -1922,7 +1922,7 @@ impl PromptEditor {
         let mut agents: Vec<String> = Vec::new();
         let mut agent_records = Vec::<crate::background_commands::Agent>::new();
         let mut agent_click: Option<(crate::background_commands::HistoryAddress, std::time::Instant)> = None;
-        let mut subagents: Option<crate::terminal::subagents::View> = None;
+        let mut subagents: Option<crate::terminal::subagents::Panel> = None;
         let mut agent_detail: Option<crate::background_commands::HistoryAddress> = None;
         let mut agent_preview = String::new();
         let mut agent_scroll = 0usize;
@@ -2586,7 +2586,7 @@ impl PromptEditor {
                     if !view.event(&event) {
                         history_view.close()?;
                         view.enter()?;
-                        subagents = Some(view);
+                        subagents = Some(crate::terminal::subagents::Panel::Family(view));
                     }
                     continue;
                 }
@@ -3370,12 +3370,11 @@ impl PromptEditor {
                             if text.trim() == "/subagents" {
                                 if let Some((context, session)) = &self.subagent_context {
                                     history_view.close()?;
-                                    let mut view = crate::terminal::subagents::View::new(
-                                        context.clone(),
-                                        session.clone(),
-                                    );
+                                    let mut view = crate::agent_commands::center::View::new(
+                                        context.clone(), Some(session.clone()),
+                                    ).map_err(io::Error::other)?;
                                     view.enter()?;
-                                    subagents = Some(view);
+                                    subagents = Some(crate::terminal::subagents::Panel::Center(view));
                                     buffer.set("");
                                     menu_hidden = true;
                                     continue;

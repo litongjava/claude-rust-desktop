@@ -535,9 +535,10 @@ pub enum Commands {
         #[arg(short, long)]
         prompt: String,
     },
+    /// Browse the agent command center, or manage agent definitions.
     Agents {
         #[command(subcommand)]
-        action: AgentCommands,
+        action: Option<AgentCommands>,
     },
     MagicDocs {
         #[command(subcommand)]
