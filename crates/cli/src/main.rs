@@ -1377,6 +1377,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         let mut observe_announced = false;
         let mut observe_state = observe::State::Idle;
         let mut last_observation_status: Option<String> = None;
+        let mut observing_title: Option<terminal::title::RunningTitle> = None;
         let mut last_occupancy_error = String::new();
         terminal::tips::start_session(&paths.data_dir);
         // Lets other sessions see this one is open while it is idle.
@@ -1432,6 +1433,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     reader.set_history(repl::prompt_history(&session)?);
                 }
                 last_observation_status = None;
+                observing_title = None;
                 observe_announced = false;
                 observe_state = observe::State::Idle;
             }
@@ -1489,11 +1491,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
             if observing && !observe_announced {
                 observe_announced = true;
-                if let Some(occupancy) = occupancy.as_ref() {
-                    command_eprintln!(
-                        "{}",
-                        worker_frontend::observation_banner(&session, occupancy)
-                    );
+                if occupancy.is_some() {
                     if let Err(error) = execution_observer.preannounce(&session) {
                         command_eprintln!("Observation: {error:#}");
                     }
@@ -1501,12 +1499,20 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
             if !observing && observe_announced {
                 observe_announced = false;
+                observing_title = None;
                 command_eprintln!("✻ The other turn finished; input is enabled. Nothing queued while observing was submitted.");
             }
-            let status = worker_frontend::observation_status(
+            if observing && observing_title.is_none() {
+                observing_title = Some(terminal::title::RunningTitle::new());
+            } else if !observing && observing_title.is_some() {
+                observing_title = None;
+            }
+            let running_since = observing.then(|| observe::running_since(&session)).flatten();
+            let status = worker_frontend::observation_status_with_since(
                 occupancy.as_ref(),
                 observing,
                 execution_observer.activity(),
+                running_since.as_deref(),
             );
             if status != last_observation_status {
                 if let Some(reader) = input.as_ref() {
@@ -1745,12 +1751,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                     if observing && !observe_announced {
                         observe_announced = true;
-                        if let Some(occupancy) = occupancy.as_ref() {
-                            let reader = input.as_ref().expect("interactive reader");
-                            reader.notice(worker_frontend::observation_banner(&session, occupancy));
+                        if occupancy.is_some() {
                             if let Err(error) = execution_observer.preannounce(&session) {
+                                let reader = input.as_ref().expect("interactive reader");
                                 reader.notice(format!("Observation: {error:#}"));
                             }
+                        }
+                        if observing_title.is_none() {
+                            observing_title = Some(terminal::title::RunningTitle::new());
                         }
                         if input
                             .as_mut()
@@ -1793,6 +1801,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                     if result.state == observe::State::Finished || !occupied {
                                         observe_announced = false;
                                         observe_state = observe::State::Idle;
+                                        observing_title = None;
                                         if let Some(reader) = input.as_ref() {
                                             reader.observe(vec![observe::Update::Notice(
                                                 "✻ The other turn finished; input is enabled. Nothing queued while observing was submitted.".into(),
@@ -1816,10 +1825,18 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                 let observing_now = occupancy.is_some()
                                     || (observe_announced
                                         && observe_state == observe::State::Running);
-                                let status = worker_frontend::observation_status(
+                                if observing_now && observing_title.is_none() {
+                                    observing_title = Some(terminal::title::RunningTitle::new());
+                                } else if !observing_now && observing_title.is_some() {
+                                    observing_title = None;
+                                }
+                                let running_since =
+                                    observing_now.then(|| observe::running_since(&session)).flatten();
+                                let status = worker_frontend::observation_status_with_since(
                                     occupancy.as_ref(),
                                     observing_now,
                                     result.activity.as_deref(),
+                                    running_since.as_deref(),
                                 );
                                 if status != last_observation_status {
                                     if let Some(reader) = input.as_ref() {

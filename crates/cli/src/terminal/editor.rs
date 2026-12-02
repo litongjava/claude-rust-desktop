@@ -2147,7 +2147,10 @@ impl PromptEditor {
             let show_tip = search.is_none() && rows >= 12 && self.history.is_empty();
             let hint_rows = usize::from(show_tip)
                 + usize::from(!self.details.entries.is_empty())
-                + usize::from(self.observation_status.is_some());
+                + self
+                    .observation_status
+                    .as_deref()
+                    .map_or(0, |status| status.lines().count());
             let first = cursor_row.saturating_sub(max_input - 1);
             let input_height = input_lines.len().saturating_sub(first).min(max_input);
             let panel_budget = (rows as usize)
@@ -2259,7 +2262,14 @@ impl PromptEditor {
             // output cannot hide the fact that prompts are disabled.
             let observation_row = lines.len();
             if let Some(status) = &self.observation_status {
-                lines.push((clipped(status, width), TextStyle::Accent));
+                for (idx, line) in status.lines().enumerate() {
+                    let style = if idx == 0 {
+                        TextStyle::Accent
+                    } else {
+                        TextStyle::Muted
+                    };
+                    lines.push((clipped(line, width), style));
+                }
             }
             // Reserved composer spacing, even for new or resumed sessions.
             lines.push((String::new(), TextStyle::Plain));
