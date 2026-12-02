@@ -2566,6 +2566,67 @@ fn codex_responses_moves_instructions_to_developer_input_and_supports_proxy_toke
     assert_eq!(std_body["input"][0]["role"], "user");
 }
 
+#[tokio::test]
+async fn responses_stream_retries_after_http_200_pre_content_drop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_server = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let n = hits_server.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            if n == 0 {
+                // Simulate proxy restart: HTTP 200 chunked headers sent, then EOF before first chunk.
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+                    .await;
+                drop(socket);
+            } else {
+                let sse = concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\"}}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        }
+    });
+
+    let p = provider("openai", "openai-responses", &format!("http://{addr}/v1"));
+    let (mut stream, counter) = stream_with_options_counted(
+        &p,
+        vec![user()],
+        Some("system"),
+        vec![],
+        256,
+        None,
+        None,
+        &super::super::request_options::RequestOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mut collected = String::new();
+    while let Some(chunk) = stream.next().await {
+        collected.push_str(&chunk.unwrap());
+    }
+    server.abort();
+    assert!(collected.contains("recovered"), "body={collected}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(counter.attempts(), Some(2));
+}
+
 mod direct_usage {
     use axum::{extract::Json, routing::post, Router};
     use crate::native_engine::{

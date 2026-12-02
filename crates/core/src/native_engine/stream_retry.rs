@@ -322,6 +322,9 @@ pub(super) fn empty_prelude_value(event: &Value) -> bool {
     }
     match event["type"].as_str() {
         Some("ping") => true,
+        Some("response.created" | "response.in_progress") => event["response"]["output"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
         Some("message_start") => {
             let message = &event["message"];
             message["content"].as_array().is_some_and(Vec::is_empty)
