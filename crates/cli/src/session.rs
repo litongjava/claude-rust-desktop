@@ -4180,6 +4180,9 @@ impl Session {
                     .len(),
             );
         }
+        if error.is_some() {
+            progress.finish_interrupted_calls();
+        }
         let save_completion = progress.is_live();
         for action in progress.finish(error.as_deref()) {
             if let Some(reader) = input.as_mut() {

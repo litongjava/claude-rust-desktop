@@ -4007,6 +4007,75 @@ mod tests {
     }
 
     #[test]
+    fn compact_interrupted_calls_preserve_final_results_and_mark_missing_results_unknown() {
+        use deepseek_code_core::db::message_repo::{ToolCallRow, UNFINISHED_TOOL_RESULT};
+        use deepseek_code_core::db::session_store::Stores;
+
+        let _settings = super::super::presentation::scoped(false, true);
+        let root = tempfile::tempdir().unwrap();
+        let stores = Stores::open(root.path()).unwrap();
+        let session = stores.create("interrupted", Default::default()).unwrap();
+        let input = serde_json::json!({"file_path":"markers.txt"});
+        session
+            .write(|history| {
+                let message = history.append("assistant", "")?;
+                let row = ToolCallRow {
+                    id: "late".into(),
+                    message_id: message.clone(),
+                    name: "Read".into(),
+                    input: Some(input.to_string()),
+                    output: Some("saved while draining".into()),
+                    is_error: false,
+                    sort_order: 0,
+                };
+                history.stream_tools(&message, "", &[row], &Default::default())
+            })
+            .unwrap();
+        let mut display =
+            TurnDisplay::new(false, "ask", &root.path().join("keys.json"), vec![]).unwrap();
+        let (updates, receive) = mpsc::channel();
+        let (_, actions) = async_mpsc::unbounded_channel();
+        display.live = Some(LiveTurn {
+            updates,
+            actions,
+            worker: None,
+        });
+        display.set_session_context(root.path(), session);
+        for id in ["missing", "late", "done"] {
+            display.tool_started(id, "Read", &input);
+        }
+        display.tool_finished("done", "Read", &input, "already shown", false);
+        display.finish_interrupted_calls();
+        display.finish_interrupted_calls();
+        let results: Vec<_> = receive
+            .try_iter()
+            .filter_map(|update| match update {
+                Update::Finished(id, _, failed, short, Some(full)) => Some((
+                    id,
+                    failed,
+                    change_view::plain(&short),
+                    change_view::plain(&full),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].0, "done");
+        assert!(!results[0].1 && results[0].3.contains("already shown"));
+        let (_, failed, short, full) = &results[1];
+        assert!(
+            *failed && short.contains("Read(markers.txt) · error"),
+            "{short}"
+        );
+        assert!(
+            full.contains(UNFINISHED_TOOL_RESULT) && !full.contains("Running"),
+            "{full}"
+        );
+        assert_eq!(results[2].0, "late");
+        assert!(!results[2].1 && results[2].3.contains("saved while draining"));
+    }
+
+    #[test]
     fn compact_pending_calls_finishing_before_paint_keep_earlier_rows() {
         let _settings = super::super::presentation::scoped(false, true);
         let mut frame = Frame::default();
@@ -5342,7 +5411,7 @@ pub struct TurnDisplay {
     pub live: Option<LiveTurn>,
     hooks: std::collections::BTreeMap<String, String>,
     fallback: super::progress::TurnProgress,
-    tools: std::collections::HashMap<String, (Instant, Value)>,
+    tools: std::collections::HashMap<String, (Instant, String)>,
     tool_titles: std::collections::HashMap<String, String>,
     finished: std::collections::HashMap<String, (String, Value, String, bool)>,
     /// The input seen when each call started, kept for the whole turn so a
@@ -5557,7 +5626,7 @@ impl TurnDisplay {
                 return;
             }
             self.tools
-                .insert(id.to_owned(), (Instant::now(), input.clone()));
+                .insert(id.to_owned(), (Instant::now(), name.to_owned()));
             if super::presentation::current().compact
                 && !matches!(name, "Bash" | "PowerShell" | "Python")
             {
@@ -5654,6 +5723,43 @@ impl TurnDisplay {
                 .tool_finished(id, name, &effective_input, output, failed);
         }
     }
+    /// The executor has stopped and drained its events. Reconcile only calls
+    /// still pending in this view, including results saved during cancellation.
+    pub(crate) fn finish_interrupted_calls(&mut self) {
+        if !super::presentation::current().compact || self.tools.is_empty() {
+            return;
+        }
+        let mut pending: Vec<_> = self.tools.keys().cloned().collect();
+        pending.sort_by_key(|id| self.numbers[id]);
+        for id in pending {
+            if let Some(viewer) = &self.viewer {
+                match viewer.read(|history| history.finished_occurrence(&id)) {
+                    Ok(Some(row)) => {
+                        let input = row
+                            .input
+                            .as_deref()
+                            .and_then(|json| serde_json::from_str(json).ok())
+                            .unwrap_or_default();
+                        if let Some(output) = row.output {
+                            self.tool_finished(&id, &row.name, &input, &output, row.is_error);
+                            continue;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.notice(&format!("Could not read the tool outcome: {error}")),
+                }
+            }
+            let name = self.tools[&id].1.clone();
+            self.tool_finished(
+                &id,
+                &name,
+                &Value::Null,
+                deepseek_code_core::db::message_repo::UNFINISHED_TOOL_RESULT,
+                true,
+            );
+        }
+    }
+
     fn default_finished(
         &self,
         live: &LiveTurn,

@@ -898,6 +898,9 @@ async fn observe(
                 }
                 if drained && !matches!(job.status.as_str(), "starting"|"running") {
                     if job.session_id == owner && matches!(job.status.as_str(),"completed"|"failed"|"cancelled") {jobs::acknowledge_foreground(root,id,owner)?;}
+                    if matches!(job.status.as_str(), "failed" | "cancelled") {
+                        display.finish_interrupted_calls();
+                    }
                     ensure!(job.status == "completed", "Worker {}: {}{}", id, job.status, job.error.map(|error|format!(" - {error}")).unwrap_or_default());
                     if side.is_none() && !has_proposal { return Ok(false); }
                     display.set_activity(if has_proposal { "Task complete · goal proposal awaiting your choice" } else { "Main task complete - finishing side question" });

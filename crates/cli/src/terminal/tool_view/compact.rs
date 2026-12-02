@@ -146,6 +146,8 @@ pub(super) fn finished(
                 .find(|line| !line.trim().is_empty())
                 .unwrap_or("error"),
         )
+    } else if failed && output == deepseek_code_core::db::message_repo::UNFINISHED_TOOL_RESULT {
+        "error".into()
     } else {
         String::new()
     };

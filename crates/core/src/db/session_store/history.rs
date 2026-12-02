@@ -326,6 +326,18 @@ impl SessionRead<'_> {
     pub fn tools(&self, id: &str) -> Result<Vec<messages::ToolCallRow>> {
         messages::get_tool_calls_for_message(self.0, id)
     }
+    /// The executor's occurrence id is unique across turns. Its storage key
+    /// also includes the assistant segment that owns the call.
+    pub fn finished_occurrence(&self, occurrence: &str) -> Result<Option<messages::ToolCallRow>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT t.id,t.message_id,t.name,t.input,t.output,t.is_error,t.sort_order
+             FROM deepseek_code_messages m CROSS JOIN deepseek_code_tool_calls t
+             WHERE m.role='assistant' AND t.id=m.id || ':' || ?1 AND t.output IS NOT NULL",
+        )?;
+        Ok(query
+            .query_row([occurrence], messages::read_tool_call)
+            .optional()?)
+    }
     pub fn origins(&self, id: &str) -> Result<Vec<(String, String, i64)>> {
         messages::get_tool_origins_for_message(self.0, id)
     }
