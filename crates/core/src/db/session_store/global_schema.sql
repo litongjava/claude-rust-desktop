@@ -495,9 +495,10 @@ CREATE TABLE deepseek_code_session_inbox (
 
 -- Send-time TUI label belongs to the sender transcript even if the recipient is removed.
 CREATE TABLE deepseek_code_transcript_recipients (
-    message_id TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL,
     sender TEXT NOT NULL REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE,
-    label TEXT NOT NULL
+    label TEXT NOT NULL,
+    PRIMARY KEY (sender, message_id)
 );
 
 CREATE TABLE deepseek_code_session_inbox_consumers(session_id TEXT PRIMARY KEY REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE,generation INTEGER NOT NULL);

@@ -1375,6 +1375,7 @@ mod tests {
         store.db.rename_session(&peer, "After").unwrap();
         owner
             .write(|history| {
+                history.append("user", "send the message")?;
                 let message_id = history.append("assistant", "")?;
                 history.tool(
                     &ToolCallRow {
@@ -1420,6 +1421,34 @@ mod tests {
                 }
             }
         }
+        use deepseek_code_core::db::session_store::Branch;
+        let receipt_id = receipt["message"]["id"].as_str().unwrap();
+        let before_call = source
+            .owner
+            .branch(
+                "before-send",
+                Branch::Through {
+                    message: None,
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        assert_eq!(before_call.sent_recipient_label(receipt_id).unwrap(), None);
+        let fork = source.owner.branch("full-fork", Branch::Full).unwrap();
+        assert_eq!(
+            fork.sent_recipient_label(receipt_id).unwrap().as_deref(),
+            Some("Recipient")
+        );
+        source.owner.delete().unwrap();
+        let descendant = fork.branch("second-fork", Branch::Full).unwrap();
+        fork.delete().unwrap();
+        assert_eq!(
+            descendant
+                .sent_recipient_label(receipt_id)
+                .unwrap()
+                .as_deref(),
+            Some("Recipient")
+        );
     }
 
     #[test]
