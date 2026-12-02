@@ -921,6 +921,13 @@ impl Session {
                 )
                 .context("Creating CLI session")?
         };
+        if resumed_id.is_none() && cli.effort.is_none() {
+            use deepseek_code_core::db::session_store::settings::{Preferences, PREFERENCES};
+            if let Some(effort) = crate::config::default_effort(paths)? {
+                let prefs = Preferences { effort: Some(effort), ..Default::default() };
+                store.db.open_session(&id)?.repository().set_preference(PREFERENCES, Some(&prefs))?;
+            }
+        }
         let id = if cli.fork_session {
             store.fork(&id)?
         } else {
@@ -2239,6 +2246,12 @@ impl Session {
         mut origin: TurnOrigin<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
+        // Verify session credentials before opening a turn timer or persisting
+        // the user prompt into session.db so a rejected launch leaves no orphan
+        // user row behind.
+        if !self.auto_route {
+            self.selected_provider().await?.ensure_current()?;
+        }
         // A new user prompt owns a new `--max-turns` budget; queued notification
         // turns run from `dispatch_input` and keep counting against this run.
         self.begin_run_requests();
@@ -2548,6 +2561,12 @@ impl Session {
         completion: &mut TurnCompletion<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
+        // Verify session credentials before opening a turn timer or persisting
+        // the user prompt into session.db so a rejected launch leaves no orphan
+        // user row behind.
+        if !self.auto_route {
+            self.selected_provider().await?.ensure_current()?;
+        }
         // Own the session before the turn becomes visible, and keep that
         // ownership until the turn is persisted. The engine only borrows a clone
         // while it runs, so a terminal that resumes during compaction, hooks or
@@ -2801,15 +2820,17 @@ impl Session {
             let init = self.sdk_init_message().await?;
             crate::sdk_messages::emit_init_once(|| init)?;
         }
-        if completion.admitted_message.is_none() {
+        let compaction_failed = if completion.admitted_message.is_none() {
             crate::session_commands::prepare_turn(
                 self,
                 self.context_window().await,
                 execution_lease.clone(),
                 compaction_gate,
             )
-            .await?;
-        }
+            .await?
+        } else {
+            false
+        };
         self.permissions
             .set_session_rules(&self.id, crate::permission_commands::load(self)?);
         // Read the history and its compaction boundary in one store view, so the
@@ -2818,13 +2839,26 @@ impl Session {
             &self.id,
             &self.selected_provider().await?.provider.api_format,
         )?;
-        if deepseek_code_core::services::compaction::microcompact(
-            &self.selected_session()?,
-            context_boundary.as_deref(),
-            &mut history,
-            self.context_window().await,
-        )? {
-            crate::compaction::notice("Cleared older tool results to save context.");
+        // Keep normal turns prefix-stable for Prompt Cache: only replay an
+        // already-persisted microcompact cursor here; advancing microcompact is
+        // reserved as a fallback when full/summary compaction fails.
+        if compaction_failed {
+            if deepseek_code_core::services::compaction::microcompact(
+                &self.selected_session()?,
+                context_boundary.as_deref(),
+                &mut history,
+                self.context_window().await,
+            )? {
+                crate::compaction::notice(
+                    "Auto-compact failed; cleared older tool results as fallback to save context.",
+                );
+            }
+        } else {
+            deepseek_code_core::services::compaction::replay_saved_microcompact(
+                &self.selected_session()?,
+                context_boundary.as_deref(),
+                &mut history,
+            )?;
         }
         let mut system = match &self.sdk_overrides.system_prompt {
             Some(prompt) => prompt.clone(),

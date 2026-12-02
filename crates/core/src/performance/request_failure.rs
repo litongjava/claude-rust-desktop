@@ -123,6 +123,30 @@ impl RequestFailure {
         }
     }
 
+    /// A stream stalled mid-body without delivering any new bytes within the
+    /// per-chunk idle timeout.
+    pub fn stream_idle_timeout(
+        idle: std::time::Duration,
+        attempts: Option<u32>,
+        status: Option<u16>,
+        content_started: bool,
+    ) -> Self {
+        Self {
+            stage: RequestStage::Stream,
+            class: ErrorClass::Transient,
+            status,
+            attempts,
+            content_started: Some(content_started),
+            stream_body_timeout: true,
+            terminal_marker: Some(false),
+            cause: format!(
+                "provider stream stalled for {}s without new bytes",
+                idle.as_secs()
+            ),
+            server_request_id: None,
+        }
+    }
+
     /// A stream closed before any content or completion marker after bounded retries.
     pub fn stream_exhausted(attempts: u32, status: Option<u16>) -> Self {
         Self {

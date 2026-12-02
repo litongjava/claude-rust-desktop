@@ -257,12 +257,17 @@ impl Picker<'_> {
     /// the same frame only repaints the lines that changed. The caller must
     /// call `Screen::reflow` after another view has drawn over the frame.
     pub fn run_keys_filling_with(&self, keys: &[Key], screen: &mut Screen) -> io::Result<Picked> {
-        with_raw(|next| self.drive_keys_with(keys, true, screen, next, true))
+        self.run_keys_filling_with_aliases(keys, screen, &[])
+    }
+
+    /// Search `aliases` by entry index without displaying them in the frame.
+    pub fn run_keys_filling_with_aliases(&self, keys: &[Key], screen: &mut Screen, aliases: &[&str]) -> io::Result<Picked> {
+        with_raw(|next| self.drive_keys_with(keys, true, screen, next, true, aliases))
     }
 
     /// Like `run_keys`, drawing onto the caller's `screen`.
     pub fn run_keys_with(&self, keys: &[Key], screen: &mut Screen) -> io::Result<Picked> {
-        with_raw(|next| self.drive_keys_with(keys, false, screen, next, false))
+        with_raw(|next| self.drive_keys_with(keys, false, screen, next, false, &[]))
     }
 
     /// Like `run_keys`, with an initial search query and an optional action
@@ -275,7 +280,7 @@ impl Picker<'_> {
     ) -> io::Result<SearchPicked> {
         with_raw(|next| {
             let mut screen = Screen::default();
-            self.drive_keys_with_search(keys, false, &mut screen, next, false, initial_query, fallback)
+            self.drive_keys_with_search(keys, false, &mut screen, next, false, initial_query, fallback, &[])
         })
     }
 
@@ -288,7 +293,7 @@ impl Picker<'_> {
 
     fn drive_keys(&self, keys: &[Key], fill: bool, next_event: &mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<Picked> {
         let mut screen = Screen::default();
-        self.drive_keys_with(keys, fill, &mut screen, next_event, false)
+        self.drive_keys_with(keys, fill, &mut screen, next_event, false, &[])
     }
 
     /// `keep_frame_on_key` leaves the drawn frame in place when a caller-owned
@@ -302,9 +307,10 @@ impl Picker<'_> {
         screen: &mut Screen,
         next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
         keep_frame_on_key: bool,
+        aliases: &[&str],
     ) -> io::Result<Picked> {
         Ok(
-            match self.drive_keys_with_search(keys, fill, screen, next_event, keep_frame_on_key, "", None)? {
+            match self.drive_keys_with_search(keys, fill, screen, next_event, keep_frame_on_key, "", None, aliases)? {
                 SearchPicked::Entry(index) => Picked::Entry(index),
                 SearchPicked::Key(key, index) => Picked::Key(key, index),
                 SearchPicked::EmptyAction(_) | SearchPicked::Cancel => Picked::Cancel,
@@ -321,11 +327,12 @@ impl Picker<'_> {
         keep_frame_on_key: bool,
         initial_query: &str,
         fallback: Option<SearchFallback<'_>>,
+        aliases: &[&str],
     ) -> io::Result<SearchPicked> {
         let mut query = initial_query.to_owned();
         let mut selected = self.selected;
         loop {
-            let shown = self.matching(&query);
+            let shown = self.matching_with_aliases(&query, aliases);
             selected = selected.min(shown.len().saturating_sub(1));
             let (cols, rows) = crate::terminal::size();
             let (lines, cursor_row, cursor_col) = self.lines_with_cursor(
@@ -419,11 +426,18 @@ impl Picker<'_> {
     }
 
     fn matching(&self, query: &str) -> Vec<usize> {
+        self.matching_with_aliases(query, &[])
+    }
+
+    fn matching_with_aliases(&self, query: &str, aliases: &[&str]) -> Vec<usize> {
         let query = query.to_lowercase();
         (0..self.entries.len())
             .filter(|index| {
                 let entry = &self.entries[*index];
-                query.is_empty() || entry.title.to_lowercase().contains(&query) || entry.detail.to_lowercase().contains(&query)
+                query.is_empty()
+                    || entry.title.to_lowercase().contains(&query)
+                    || entry.detail.to_lowercase().contains(&query)
+                    || aliases.get(*index).is_some_and(|alias| alias.to_lowercase().contains(&query))
             })
             .collect()
     }
@@ -859,6 +873,21 @@ mod tests {
     }
 
     #[test]
+    fn search_alias_selects_the_entry_without_changing_its_label() {
+        let entries = [
+            Entry { title: "Theme".into(), detail: String::new() },
+            Entry { title: "Assistant name    deepseek code".into(), detail: String::new() },
+        ];
+        let picker = Picker { heading: "Config", subtitle: None, entries: &entries, search: true, hint: "", selected: 0 };
+        let aliases = ["theme", "assistant_name"];
+        assert!(picker.matching("assistant_name").is_empty());
+        let shown = picker.matching_with_aliases("ASSISTANT_NAME", &aliases);
+        assert_eq!(shown, [1]);
+        let (lines, _) = picker.lines(&shown, 0, "ASSISTANT_NAME", 80, 24, true);
+        assert!(lines.iter().any(|(text, _)| text.trim() == "❯ Assistant name    deepseek code"));
+    }
+
+    #[test]
     fn typing_filters_and_enter_returns_the_original_index() {
         let entries = entries();
         let picker = Picker { heading: "Resume session", subtitle: None, entries: &entries, search: true, hint: "Esc to cancel", selected: 0 };
@@ -929,6 +958,7 @@ mod tests {
                 false,
                 "needle",
                 Some(fallback),
+                &[],
             )
             .unwrap();
         assert_eq!(picked, SearchPicked::EmptyAction("needle".into()));

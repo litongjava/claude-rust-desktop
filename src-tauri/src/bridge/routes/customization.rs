@@ -2,7 +2,7 @@ use super::super::AppState;
 use axum::{extract::Query, http::StatusCode, routing::get, Json, Router};
 use deepseek_code_core::{
     native_engine::tool_loop::builtin_tool_catalog,
-    prompt::{default_system_prompt, PromptProfile},
+    prompt::{default_system_prompt, runtime_assistant_name, PromptProfile},
     services::customization::{self, Customization},
 };
 use serde::Deserialize;
@@ -33,7 +33,8 @@ fn data_dir() -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
 }
 
 async fn read() -> ApiResult {
-    let saved = customization::load(&data_dir()?).map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let data = data_dir()?;
+    let saved = customization::load(&data).map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     // The effective switches come from core so the settings page never keeps a
     // copy of the core list or of the legacy `disabled_tools` rule.
     let tools: Vec<Value> = builtin_tool_catalog()
@@ -55,7 +56,7 @@ async fn read() -> ApiResult {
         .collect();
     Ok(Json(json!({
         "customization": saved,
-        "default_system_prompt": default_system_prompt(PromptProfile::Code),
+        "default_system_prompt": default_system_prompt(PromptProfile::Code, &runtime_assistant_name(&data)),
         "builtin_tools": tools,
     })))
 }

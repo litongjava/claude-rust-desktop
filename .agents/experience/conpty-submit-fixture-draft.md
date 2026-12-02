@@ -10,7 +10,7 @@ The WebFetch permission integration test timed out waiting for the menu. The las
 Writing `Fetch fixture\r` as one input chunk did not produce a separate submit action.
 
 ## Fix
-Write the draft, wait for the editor row to display it, then send `\r` separately, as in the prompt submission stability tests.
+Write the draft, wait for the editor row to display it, then send `\r` separately, as in the prompt submission stability tests. Match the active input row, not the entire screen: a repeated slash command can match its previous echo. For an unbracketed tmux input stream, send keys at typing speed and leave a pause before Enter so it is not treated as the last character of a paste.
 
 ## Verification
-`cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_stability::web_fetch_http_prompt` passed all three tests on Windows, including six interactive ConPTY selections.
+`cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_stability::web_fetch_http_prompt` passed all three tests on Windows, including six interactive ConPTY selections. On macOS a real tmux session submitted `/favorite` twice, closed `/agents`, and opened `/subagents`; the fixture verified both saved files and the selected child's transcript.

@@ -4,9 +4,12 @@ use crate::performance::{AttemptBudget, AttemptCounter, RequestFailure};
 use anyhow::Result;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
-#[cfg(test)]
-use std::time::Duration;
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Duration};
+
+/// Maximum idle time allowed between consecutive chunks once a response stream
+/// has started emitting content. Prevents hanging for 5+ minutes when an
+/// upstream proxy stalls before sending the terminal completion event.
+const STREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// One decoded response stream, already normalized to SSE text.
 pub(super) type DecodedStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
@@ -54,6 +57,71 @@ impl std::error::Error for NoReplay {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.error)
     }
+}
+
+/// A transient in-stream provider error (e.g. `server_is_overloaded` or
+/// `rate_limit_exceeded`) received before any content was emitted, optionally
+/// carrying a server-specified `Retry-After` delay.
+#[derive(Debug)]
+pub(super) struct RetryableStreamError {
+    pub detail: String,
+    pub retry_after: Option<Duration>,
+}
+
+impl std::fmt::Display for RetryableStreamError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Provider stream error: {}", self.detail)
+    }
+}
+
+impl std::error::Error for RetryableStreamError {}
+
+fn parse_retry_after_ms(headers: &Value) -> Option<Duration> {
+    let parse_num = |value: &Value| -> Option<f64> {
+        value
+            .as_f64()
+            .or_else(|| value.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
+    if let Some(ms) = headers.get("retry-after-ms").and_then(parse_num) {
+        return Some(Duration::from_millis(ms.ceil() as u64));
+    }
+    if let Some(secs) = headers.get("retry-after").and_then(parse_num) {
+        return Some(Duration::from_secs_f64(secs));
+    }
+    None
+}
+
+/// Classifies a raw SSE error payload as retryable before content starts.
+pub(super) fn transient_stream_error(payload: &Value) -> Option<RetryableStreamError> {
+    let retry_after = payload
+        .get("headers")
+        .and_then(parse_retry_after_ms)
+        .or_else(|| parse_retry_after_ms(payload));
+    let code = payload["code"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let kind = payload["type"].as_str().unwrap_or_default().to_ascii_lowercase();
+    let transient = retry_after.is_some()
+        || matches!(
+            code.as_str(),
+            "server_is_overloaded"
+                | "overloaded"
+                | "rate_limit_exceeded"
+                | "service_unavailable"
+                | "server_error"
+                | "internal_error"
+                | "timeout"
+        )
+        || matches!(
+            kind.as_str(),
+            "service_unavailable_error"
+                | "overloaded_error"
+                | "rate_limit_error"
+                | "server_error"
+        );
+    transient.then(|| RetryableStreamError {
+        detail: payload.to_string(),
+        retry_after,
+    })
 }
 
 async fn send<O>(
@@ -139,7 +207,27 @@ where
             let mut unparsed = String::new();
             let mut exposed = false;
             let mut failure = None;
-            while let Some(chunk) = stream.next().await {
+            loop {
+                let next_chunk = if exposed {
+                    match tokio::time::timeout(STREAM_CHUNK_IDLE_TIMEOUT, stream.next()).await {
+                        Ok(item) => item,
+                        Err(_) => {
+                            let detail = RequestFailure::stream_idle_timeout(
+                                STREAM_CHUNK_IDLE_TIMEOUT,
+                                Some(budget.used()),
+                                attempts.status(),
+                                true,
+                            );
+                            failure = Some(anyhow::Error::new(detail));
+                            break;
+                        }
+                    }
+                } else {
+                    stream.next().await
+                };
+                let Some(chunk) = next_chunk else {
+                    break;
+                };
                 let chunk = match chunk {
                     Ok(chunk) => chunk,
                     Err(error) => { failure = Some(error); break; }
@@ -159,8 +247,19 @@ where
                     yield std::mem::take(&mut pending);
                 }
             }
+            let retryable_stream = failure
+                .as_ref()
+                .and_then(|error| error.downcast_ref::<RetryableStreamError>());
             let transport_failure = failure.as_ref().is_none_or(|error| {
-                error.downcast_ref::<reqwest::Error>().is_some_and(|http| http.is_body() || http.is_decode() || http.is_timeout() || http.is_connect())
+                retryable_stream.is_some()
+                    || error
+                        .downcast_ref::<reqwest::Error>()
+                        .is_some_and(|http| {
+                            http.is_body()
+                                || http.is_decode()
+                                || http.is_timeout()
+                                || http.is_connect()
+                        })
             });
             // A decoder that already withheld data refuses a retry regardless
             // of what the transport error alone would allow.
@@ -199,12 +298,13 @@ where
                 crate::performance::retry_events::emit(&budget, "stream_failed", Some(detail.as_json()), None, false, None).await;
                 Err(anyhow::Error::new(detail))?;
             }
-            let delay = crate::performance::retry_events::delay(budget.used(), None);
+            let retry_after = retryable_stream.and_then(|error| error.retry_after);
+            let delay = crate::performance::retry_events::delay(budget.used(), retry_after);
             let detail = match &failure {
                 Some(error) => RequestFailure::stream(error, Some(budget.used()), attempts.status(), false),
                 None => RequestFailure::stream_exhausted(budget.used(), attempts.status()),
             };
-            crate::performance::retry_events::emit(&budget, "retry_wait", Some(detail.as_json()), Some(delay), false, None).await;
+            crate::performance::retry_events::emit(&budget, "retry_wait", Some(detail.as_json()), Some(delay), retry_after.is_some(), None).await;
             // Dropping the consumer cancels this delay and the next attempt.
             tokio::time::sleep(delay).await;
             next = Some(send(&mut open, &identity, &budget, &attempts).await?);
@@ -299,6 +399,10 @@ pub(super) fn empty_prelude_value(event: &Value) -> bool {
     }
     match event["type"].as_str() {
         Some("ping") => true,
+        Some("response.created" | "response.in_progress") => event["response"]["output"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        Some("response.metadata") => true,
         Some("message_start") => {
             let message = &event["message"];
             message["content"].as_array().is_some_and(Vec::is_empty)

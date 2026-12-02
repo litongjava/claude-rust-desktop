@@ -1922,7 +1922,7 @@ impl PromptEditor {
         let mut agents: Vec<String> = Vec::new();
         let mut agent_records = Vec::<crate::background_commands::Agent>::new();
         let mut agent_click: Option<(crate::background_commands::HistoryAddress, std::time::Instant)> = None;
-        let mut subagents: Option<crate::terminal::subagents::View> = None;
+        let mut subagents: Option<crate::terminal::subagents::Panel> = None;
         let mut agent_detail: Option<crate::background_commands::HistoryAddress> = None;
         let mut agent_preview = String::new();
         let mut agent_scroll = 0usize;
@@ -2147,7 +2147,10 @@ impl PromptEditor {
             let show_tip = search.is_none() && rows >= 12 && self.history.is_empty();
             let hint_rows = usize::from(show_tip)
                 + usize::from(!self.details.entries.is_empty())
-                + usize::from(self.observation_status.is_some());
+                + self
+                    .observation_status
+                    .as_deref()
+                    .map_or(0, |status| status.lines().count());
             let first = cursor_row.saturating_sub(max_input - 1);
             let input_height = input_lines.len().saturating_sub(first).min(max_input);
             let panel_budget = (rows as usize)
@@ -2259,7 +2262,14 @@ impl PromptEditor {
             // output cannot hide the fact that prompts are disabled.
             let observation_row = lines.len();
             if let Some(status) = &self.observation_status {
-                lines.push((clipped(status, width), TextStyle::Accent));
+                for (idx, line) in status.lines().enumerate() {
+                    let style = if idx == 0 {
+                        TextStyle::Accent
+                    } else {
+                        TextStyle::Muted
+                    };
+                    lines.push((clipped(line, width), style));
+                }
             }
             // Reserved composer spacing, even for new or resumed sessions.
             lines.push((String::new(), TextStyle::Plain));
@@ -2477,10 +2487,12 @@ impl PromptEditor {
                         }
                     })
                     .collect();
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
                 if !selection.retained() {
                     history_view.draw_with_overlay(
                         &composer,
                         &overlay_rows,
+                        input_box_top,
                         input_row,
                         cursor_col,
                         (cols, rows),
@@ -2515,7 +2527,8 @@ impl PromptEditor {
                         *row = text.clone();
                     }
                 }
-                let bottom = screen.top.unwrap_or(0) as usize;
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
+                let bottom = (screen.top.unwrap_or(0) as usize) + input_box_top;
                 command_overlay.draw_to(
                     &mut crate::terminal_output::stderr_locked(),
                     &command_menu,
@@ -2573,7 +2586,7 @@ impl PromptEditor {
                     if !view.event(&event) {
                         history_view.close()?;
                         view.enter()?;
-                        subagents = Some(view);
+                        subagents = Some(crate::terminal::subagents::Panel::Family(view));
                     }
                     continue;
                 }
@@ -2681,6 +2694,20 @@ impl PromptEditor {
                     // on the last rows again.
                 }
                 Event::Mouse(mouse) => {
+                    let page = (rows as usize).saturating_sub(lines.len());
+                    let edge_drag = selection.can_scroll_with(page)
+                        && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1));
+                    if selection.active() && !edge_drag {
+                        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                            copy_click.event(mouse, None);
+                            if selection.drag(mouse)? {
+                                continue;
+                            }
+                        } else if selection.finish_drag(mouse)? {
+                            continue;
+                        }
+                    }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         selection_size = Some((cols, rows));
                     }
@@ -2750,8 +2777,7 @@ impl PromptEditor {
                         continue;
                     }
                     let page = (rows as usize).saturating_sub(lines.len());
-                    if selection.active()
-                        && page > 0
+                    if selection.can_scroll_with(page)
                         && (matches!(
                             mouse.kind,
                             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -2780,8 +2806,8 @@ impl PromptEditor {
                                 history_view.header_rows(page),
                                 mouse,
                             )?;
+                            continue;
                         }
-                        continue;
                     }
                     if matches!(
                         mouse.kind,
@@ -2937,8 +2963,9 @@ impl PromptEditor {
                     selection.clear()?;
                     buffer.pasted = true;
                     buffer.paste_start = buffer.cursor;
-                    history_view.close()?;
-                    screen.invalidated = true;
+                    if !history_view.active() {
+                        screen.invalidated = true;
+                    }
                     // A dragged or pasted image file shows as `[Image #N]`, as in the reference CLI.
                     match crate::images::pasted_path(&value) {
                         Some(path) => buffer.insert(&format!("{} ", crate::images::attach(path))),
@@ -3009,12 +3036,13 @@ impl PromptEditor {
                         }
                         continue;
                     }
-                    if history_view.active() && !crate::terminal::scrollback::compact() {
+                    if history_view.active()
+                        && !crate::terminal::scrollback::compact()
+                        && key.code == KeyCode::Esc
+                    {
                         history_view.close()?;
                         repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
-                        if key.code == KeyCode::Esc {
-                            continue;
-                        }
+                        continue;
                     }
                     if crate::keybindings::is_cycle_permission(key) {
                         self.preserve_cycle_draft(&buffer);
@@ -3342,12 +3370,11 @@ impl PromptEditor {
                             if text.trim() == "/subagents" {
                                 if let Some((context, session)) = &self.subagent_context {
                                     history_view.close()?;
-                                    let mut view = crate::terminal::subagents::View::new(
-                                        context.clone(),
-                                        session.clone(),
-                                    );
+                                    let mut view = crate::agent_commands::center::View::new(
+                                        context.clone(), Some(session.clone()),
+                                    ).map_err(io::Error::other)?;
                                     view.enter()?;
-                                    subagents = Some(view);
+                                    subagents = Some(crate::terminal::subagents::Panel::Center(view));
                                     buffer.set("");
                                     menu_hidden = true;
                                     continue;

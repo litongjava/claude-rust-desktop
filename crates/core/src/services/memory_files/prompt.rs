@@ -21,6 +21,7 @@ const SCOPES: [&str; 3] = ["global", "team", "project"];
 const INDEX: Setting<IndexState> = Setting::new("memory.prompt.index");
 const NEXT_INPUT: Setting<String> = Setting::new("memory.prompt.next-input");
 const EPOCH: Setting<u64> = Setting::new("memory.prompt.epoch");
+const PROFILE: Setting<String> = Setting::new("memory.prompt.profile");
 const CHANGE: &str = "MEMORY.md changed.\n";
 const TRUNCATED: &str = "[MEMORY.md truncated; read the full index at the path above.]\n";
 
@@ -199,6 +200,36 @@ impl IndexState {
             )
         })
     }
+}
+
+/// Unlike resident indexes, profile edits never refresh the current session's prefix.
+/// Check the switch before looking up even a previously frozen profile.
+pub(crate) fn profile_reminder(shard: &SessionDb, enabled: bool) -> Result<Option<String>> {
+    if !enabled {
+        return Ok(None);
+    }
+    if let Some(block) = shard.read(|r| r.setting(PROFILE))? {
+        return Ok(Some(block));
+    }
+    let stores = shard.scoped_stores();
+    let root = stores.data_dir();
+    let path = xml(&super::profile_path(root).to_string_lossy());
+    let excerpt = match super::read_profile(root) {
+        Ok(text) if text.is_empty() => "[Empty profile]".into(),
+        Ok(text) => xml(&text),
+        Err(error) => {
+            tracing::warn!(%error, "Skipping unreadable profile memory");
+            "[Profile not loaded]".into()
+        }
+    };
+    let block = format!("<system-reminder>\n<profile_memory>\nFile: {path}\n{excerpt}\n</profile_memory>\n</system-reminder>");
+    shard.write(|w| {
+        if let Some(existing) = w.setting(PROFILE)? {
+            return Ok(Some(existing));
+        }
+        w.set_setting(PROFILE, &block)?;
+        Ok(Some(block.clone()))
+    })
 }
 
 pub(crate) fn freeze_empty_boundary(tx: &Connection, id: &str) -> Result<()> {
@@ -431,9 +462,11 @@ impl Admission {
         Ok(())
     }
 
-    pub(crate) fn refresh(shard: &SessionDb) -> Result<bool> {
+    /// Return whether indexes changed and whether the profile is still enabled.
+    pub(crate) fn refresh(shard: &SessionDb) -> Result<(bool, bool)> {
         let indexes = Self::session(shard)?;
-        shard.write(|w| w.refresh_resident_indexes(&indexes))
+        let changed = shard.write(|w| w.refresh_resident_indexes(&indexes))?;
+        Ok((changed, indexes.config.profile_enabled))
     }
 
     pub(crate) fn refresh_request(
@@ -550,6 +583,41 @@ pub(crate) fn replay_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_memory_freezes_on_first_enabled_request_across_resume() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("runtime");
+        let ws = dir.path().join("project");
+        std::fs::create_dir(&ws)?;
+        let ctx = crate::services::session_messages::context(&root)?;
+        let new_session = || {
+            ctx.db
+                .create_code_session(&ws, "m", "p", &uuid::Uuid::new_v4().to_string())
+        };
+        let first = new_session()?;
+        let file = super::super::profile_path(&root);
+        assert_eq!(file, root.join("memory/profile/MEMORY.md"));
+        assert!(profile_reminder(&first, false)?.is_none());
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(&file, "A < B\n[More](extra.md)")?;
+        std::fs::write(file.with_file_name("extra.md"), "private detail")?;
+        let original = profile_reminder(&first, true)?.unwrap();
+        assert!(original.contains("A &lt; B\n[More](extra.md)"));
+        assert!(!original.contains("private detail"));
+        std::fs::write(&file, "edited profile")?;
+        let resumed = crate::db::session_store::Stores::open(&root)?.open_session(first.id())?;
+        assert!(profile_reminder(&resumed, false)?.is_none());
+        assert_eq!(profile_reminder(&resumed, true)?, Some(original));
+        assert!(profile_reminder(&new_session()?, true)?
+            .unwrap()
+            .contains("edited profile"));
+        std::fs::write(&file, "x".repeat(2001))?;
+        assert!(profile_reminder(&new_session()?, true)?
+            .unwrap()
+            .contains("[Profile not loaded]"));
+        Ok(())
+    }
 
     #[test]
     fn memory_index_keeps_exact_limits_and_marks_both_overflows() {

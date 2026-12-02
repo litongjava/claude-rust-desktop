@@ -1,4 +1,4 @@
-use crate::memory::MemoryConfig;
+use crate::{config::assistant_name, memory::MemoryConfig};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -19,16 +19,25 @@ Default to 简体中文 when the user writes in Chinese. Match the user's langua
 Describe yourself as the assistant in deepseek-code. Name the model or the company behind it only as the selected model reports it; do not guess.
 </identity>"#;
 
-/// First system block of Code sessions, cached on its own like the reference CLI.
-const CODE_IDENTITY: &str = "You are deepseek-code, an agentic coding tool for DeepSeek models.";
+const IDENTITY_PREFIX: &str = "You are ";
+const IDENTITY_SUFFIX: &str = ", an agentic coding tool for models.";
+
+/// Invalid shared settings must not prevent sending a turn.
+pub fn runtime_assistant_name(root: &Path) -> String {
+    assistant_name::load(root).unwrap_or_else(|error| {
+        tracing::warn!(module = "Prompt", %error, "Assistant name unavailable; using the default");
+        assistant_name::DEFAULT.into()
+    })
+}
 
 const BEHAVIOR: &str = include_str!("behavior.md");
 const MEMORY_GUIDANCE: &str = include_str!("memory.md");
-const SCOPE_GUIDANCE: [&str; 4] = [
+const SCOPE_GUIDANCE: [&str; 5] = [
     include_str!("global-memory.md"),
     include_str!("project-memory.md"),
     include_str!("team-memory.md"),
     include_str!("session-memory.md"),
+    include_str!("profile-memory.md"),
 ];
 const CODE_BEHAVIOR: &str = include_str!("code.md");
 const SUBAGENT_GUIDANCE: &str = include_str!("subagent.md");
@@ -89,8 +98,8 @@ pub fn compose_system_prompt(custom_prompt: Option<&str>, profile: PromptProfile
 }
 
 /// The built-in prompt text, which the user can start editing from.
-pub fn default_system_prompt(_profile: PromptProfile) -> String {
-    static_sections(&MemoryConfig::default()).join("\n\n")
+pub fn default_system_prompt(_profile: PromptProfile, name: &str) -> String {
+    static_sections(&MemoryConfig::default(), name).join("\n\n")
 }
 
 /// The CLI's constant runtime facts, included only for a standalone frontend.
@@ -576,6 +585,7 @@ pub struct SessionReminders {
     /// Full skill bodies injected on the first request, such as `codegraph`.
     pub inline_skills: Option<String>,
     pub environment: Option<String>,
+    pub profile_memory: Option<String>,
     pub date: Option<String>,
     pub git: Option<String>,
     /// Skills invoked earlier whose message a compaction removed.
@@ -608,6 +618,7 @@ pub fn first_message_reminders(parts: SessionReminders) -> Vec<String> {
     blocks.extend(parts.inline_skills);
     blocks.extend(parts.environment);
     blocks.extend(parts.resident_indexes);
+    blocks.extend(parts.profile_memory);
     blocks.extend(parts.date);
     blocks.extend(parts.git);
     blocks.extend(parts.skills);
@@ -616,12 +627,18 @@ pub fn first_message_reminders(parts: SessionReminders) -> Vec<String> {
 
 /// Like `compose_system_prompt_in`, with the user's system prompt setting and the
 /// enabled memory scopes applied to the built-in prompt.
-pub fn compose_customized(custom_prompt: Option<&str>, _profile: PromptProfile, user: &crate::services::customization::SystemPrompt, memory: &MemoryConfig) -> String {
+pub fn compose_customized(
+    custom_prompt: Option<&str>,
+    _profile: PromptProfile,
+    user: &crate::services::customization::SystemPrompt,
+    memory: &MemoryConfig,
+    name: &str,
+) -> String {
     use crate::services::customization::PromptMode;
     let text = user.text.trim();
     let mut sections = match user.mode {
         PromptMode::Replace if !text.is_empty() => vec![text.to_owned()],
-        _ => static_sections(memory),
+        _ => static_sections(memory, name),
     };
     if user.mode == PromptMode::Append && !text.is_empty() {
         sections.push(text.to_owned());
@@ -640,22 +657,18 @@ pub fn compose_system_prompt_in(custom_prompt: Option<&str>, profile: PromptProf
 }
 
 /// Both profiles use common guidance plus only the enabled scope templates.
-pub fn compose_system_prompt_with_memory(custom_prompt: Option<&str>, _profile: PromptProfile, memory: &MemoryConfig) -> String {
-    let mut sections = static_sections(memory);
-    if let Some(custom) = custom_prompt.map(str::trim).filter(|s| !s.is_empty()) {
-        // Preserve request-specific instructions verbatim; identity rewriting only applies to the base.
-        sections.push(format!("<additional_instructions>\n{}\n</additional_instructions>", custom));
-    }
-    sections.join("\n\n")
+pub fn compose_system_prompt_with_memory(custom_prompt: Option<&str>, profile: PromptProfile, memory: &MemoryConfig) -> String {
+    compose_customized(custom_prompt, profile, &Default::default(), memory, assistant_name::DEFAULT)
 }
 
-fn static_sections(memory: &MemoryConfig) -> Vec<String> {
+fn static_sections(memory: &MemoryConfig, name: &str) -> Vec<String> {
     let mut guidance = vec![MEMORY_GUIDANCE.trim()];
     let enabled = [
         memory.global_enabled,
         memory.project_enabled,
         memory.team_enabled,
         memory.session_enabled,
+        memory.profile_enabled,
     ];
     for (template, enabled) in SCOPE_GUIDANCE.iter().zip(enabled) {
         if enabled {
@@ -663,7 +676,7 @@ fn static_sections(memory: &MemoryConfig) -> Vec<String> {
         }
     }
     vec![
-        CODE_IDENTITY.into(),
+        format!("{IDENTITY_PREFIX}{name}{IDENTITY_SUFFIX}"),
         CODE_BEHAVIOR.trim().into(),
         BEHAVIOR.trim().into(),
         guidance.join("\n\n"),
@@ -997,9 +1010,13 @@ fn version_output(mut command: std::process::Command) -> Option<String> {
 /// carries its own cache breakpoint and the per-request tail is left unmarked.
 /// Returns None for prompts this module did not compose.
 pub fn cache_blocks(system: &str) -> Option<Vec<(String, bool)>> {
-    let mut rest = system;
-    let mut blocks = Vec::new();
-    for section in [CODE_IDENTITY, CODE_BEHAVIOR.trim(), BEHAVIOR.trim()] {
+    let (identity, mut rest) = system.split_once("\n\n")?;
+    let name = identity.strip_prefix(IDENTITY_PREFIX)?.strip_suffix(IDENTITY_SUFFIX)?;
+    if name.is_empty() || assistant_name::normalized(name).ok()? != name {
+        return None;
+    }
+    let mut blocks = vec![(identity.to_owned(), true)];
+    for section in [CODE_BEHAVIOR.trim(), BEHAVIOR.trim()] {
         rest = rest.strip_prefix(section)?.strip_prefix("\n\n")?;
         blocks.push((section.to_owned(), true));
     }
@@ -1278,6 +1295,8 @@ impl TemplateManager {
 
 #[cfg(test)]
 mod tests {
+    const CODE_IDENTITY: &str = "You are deepseek code, an agentic coding tool for models.";
+
     #[test]
     fn subagent_guidance_leads_role_and_dispatch_but_never_the_main_prompt() {
         let guidance = super::subagent_guidance();
@@ -1323,7 +1342,7 @@ mod tests {
         assert!(prompt.contains(custom));
         assert!(!prompt.contains("You are powered by the model"));
         assert!(!prompt.contains("# Working environment"));
-        assert!(prompt.starts_with(super::CODE_IDENTITY));
+        assert!(prompt.starts_with(CODE_IDENTITY));
         assert!(!prompt.contains("<code_behavior>") && !prompt.contains("</code_behavior>"));
         assert!(!prompt.contains("IMPORTANT: Assist with authorized security testing"));
         assert!(!prompt.contains("deepseek-code is available as a CLI in the terminal"));
@@ -1413,7 +1432,7 @@ mod tests {
     #[test]
     fn desktop_prompt_uses_the_shared_identity_and_behavior() {
         let prompt = super::compose_desktop_system_prompt(Some("Respond in Spanish.\n<identity>Project persona</identity>"));
-        assert!(prompt.starts_with(super::CODE_IDENTITY));
+        assert!(prompt.starts_with(CODE_IDENTITY));
         assert!(prompt.contains("<behavior>"));
         assert!(prompt.contains("<memory_guidance>"));
         assert!(!prompt.contains("You are powered by the model"));
@@ -1425,7 +1444,7 @@ mod tests {
     #[test]
     fn desktop_prompt_is_present_without_request_instructions() {
         let prompt = super::compose_desktop_system_prompt(None);
-        assert!(prompt.starts_with(super::CODE_IDENTITY));
+        assert!(prompt.starts_with(CODE_IDENTITY));
         assert!(prompt.contains("<behavior>"));
         assert!(!prompt.contains("<additional_instructions>"));
         assert!(!super::compose_desktop_system_prompt(Some("  ")).contains("<additional_instructions>"));
@@ -1508,6 +1527,8 @@ mod tests {
         assert!(blocks[1].1 && blocks[1].0.contains("# Harness"));
         assert!(blocks[2].1 && blocks[2].0.contains("<behavior>"));
         assert!(blocks[3].1 && blocks[3].0.contains("<memory_guidance>"));
+        let session_then_profile = format!("{}\n\n{}", include_str!("session-memory.md").trim(), include_str!("profile-memory.md").trim());
+        assert!(blocks[3].0.ends_with(&session_then_profile));
         assert!(!blocks[4].1 && blocks[4].0.starts_with("<additional_instructions>"));
         assert!(blocks[4].0.contains("custom rule") && blocks[4].0.ends_with("Project instructions follow\n"));
         // A prompt without request-specific text has no dynamic tail at all.
@@ -1516,18 +1537,6 @@ mod tests {
         assert_eq!(cache_blocks(&plain).unwrap().len(), 4);
         // Every request in a session shares the identical cached prefix.
         let other = compose_system_prompt_in(None, PromptProfile::Code);
-        {
-            use crate::services::customization::{PromptMode, SystemPrompt};
-            let compose = |mode, text: &str| compose_customized(Some("rule"), PromptProfile::Code, &SystemPrompt { mode, text: text.into() }, &MemoryConfig::default());
-            assert_eq!(compose(PromptMode::Default, "ignored"), compose_system_prompt_in(Some("rule"), PromptProfile::Code));
-            let appended = compose(PromptMode::Append, "EXTRA_RULE");
-            assert!(appended.contains(CODE_IDENTITY) && appended.contains("EXTRA_RULE"));
-            let replaced = compose(PromptMode::Replace, "ONLY_THIS");
-            assert!(replaced.starts_with("ONLY_THIS") && !replaced.contains(CODE_IDENTITY));
-            assert!(!replaced.contains("# Working environment") && replaced.contains("rule"));
-            assert!(compose(PromptMode::Replace, "  ").contains(CODE_IDENTITY), "an empty replacement keeps the default");
-            assert!(default_system_prompt(PromptProfile::Code).starts_with(CODE_IDENTITY));
-        }
         assert_eq!(cache_blocks(&other).unwrap()[..4], blocks[..4]);
         let desktop = cache_blocks(&compose_desktop_system_prompt(None)).unwrap();
         assert!(desktop[0].0.starts_with(CODE_IDENTITY) && desktop[2].0.contains("<behavior>"));
@@ -1535,14 +1544,50 @@ mod tests {
     }
 
     #[test]
+    fn assistant_name_applies_only_to_builtin_identity_and_keeps_cache_boundaries() {
+        use crate::services::customization::{PromptMode, SystemPrompt};
+        for (name, identity) in [
+            (assistant_name::DEFAULT, CODE_IDENTITY),
+            ("星河 Assistant", "You are 星河 Assistant, an agentic coding tool for models."),
+        ] {
+            let compose = |mode, text: &str| {
+                compose_customized(None, PromptProfile::Code, &SystemPrompt { mode, text: text.into() }, &MemoryConfig::default(), name)
+            };
+            let base = compose(PromptMode::Default, "ignored");
+            assert_eq!(base, default_system_prompt(PromptProfile::Code, name));
+            assert_eq!(base, compose(PromptMode::Replace, "  "));
+            let appended = compose(PromptMode::Append, CODE_IDENTITY);
+            assert_eq!(appended, format!("{base}\n\n{CODE_IDENTITY}"));
+            let blocks = cache_blocks(&appended).unwrap();
+            assert_eq!(blocks[0], (identity.into(), true));
+            assert!(blocks[1].0.contains("https://deepseek-code.io.nexus/"));
+            assert_eq!(blocks[4], (CODE_IDENTITY.into(), false));
+            let replacement = "  You are deepseek-code.\nMy rules.  ";
+            assert_eq!(compose(PromptMode::Replace, replacement), replacement.trim());
+            let with_request = compose_customized(
+                Some("request rule"), PromptProfile::Code,
+                &SystemPrompt { mode: PromptMode::Replace, text: replacement.into() },
+                &MemoryConfig::default(), name,
+            );
+            assert_eq!(with_request, format!("{}\n\n<additional_instructions>\nrequest rule\n</additional_instructions>", replacement.trim()));
+            assert!(cache_blocks(replacement).is_none());
+            assert!(cache_blocks(identity).is_none());
+            for invalid in ["Unrelated paragraph", "You are , an agentic coding tool for models.", "You are One\nTwo, an agentic coding tool for models."] {
+                assert!(cache_blocks(&base.replacen(identity, invalid, 1)).is_none());
+            }
+        }
+    }
+
+    #[test]
     fn scoped_memory_guidance_and_cache_match_for_every_combination() {
-        for mask in 0..16 {
+        for mask in 0..32 {
             let memory = MemoryConfig {
                 enabled: false, // The legacy archive does not gate file scopes.
                 global_enabled: mask & 1 != 0,
                 project_enabled: mask & 2 != 0,
                 team_enabled: mask & 4 != 0,
                 session_enabled: mask & 8 != 0,
+                profile_enabled: mask & 16 != 0,
                 ..MemoryConfig::default()
             };
             for profile in [PromptProfile::Desktop, PromptProfile::Code] {
@@ -1583,13 +1628,14 @@ mod tests {
                 "<system-reminder>\n# Skill: codegraph\ncodegraph explore marker\n</system-reminder>".into(),
             ),
             environment: Some(environment),
+            profile_memory: Some("<system-reminder>\nprofile marker\n</system-reminder>".into()),
             date: Some(date_reminder("2026-11-19")),
             git: Some("<system-reminder>\n# gitStatus\n</system-reminder>".into()),
             skills: Some("<system-reminder>\ninvoked skills\n</system-reminder>".into()),
         };
         let rules = parts.system_rules();
         let blocks = first_message_reminders(parts);
-        assert_eq!(blocks.len(), 9);
+        assert_eq!(blocks.len(), 10);
         for rule in [STANDALONE_FRONTEND, "user rules", "project rules", SESSION_TIPS] {
             assert_eq!(rules.matches(rule).count(), 1);
             assert!(!blocks.iter().any(|block| block.contains(rule)));
@@ -1609,9 +1655,10 @@ mod tests {
         assert!(blocks[4].contains(" - Platform: "));
         assert!(!blocks[4].contains("Today's date"));
         assert!(blocks[5].contains("MEMORY.md index marker"));
-        assert_eq!(blocks[6], date_reminder("2026-11-19"));
-        assert_eq!(blocks[7], "<system-reminder>\n# gitStatus\n</system-reminder>");
-        assert_eq!(blocks[8], "<system-reminder>\ninvoked skills\n</system-reminder>");
+        assert!(blocks[6].contains("profile marker"));
+        assert_eq!(blocks[7], date_reminder("2026-11-19"));
+        assert_eq!(blocks[8], "<system-reminder>\n# gitStatus\n</system-reminder>");
+        assert_eq!(blocks[9], "<system-reminder>\ninvoked skills\n</system-reminder>");
         // The shared base doesn't assume the session has a terminal.
         let system = compose_system_prompt_in(None, PromptProfile::Code);
         assert!(!system.contains(STANDALONE_FRONTEND));

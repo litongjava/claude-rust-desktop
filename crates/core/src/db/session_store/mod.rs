@@ -81,6 +81,8 @@ mod state;
 pub(crate) use state::message_origin;
 pub(crate) mod suggestions;
 mod usage;
+mod experience_usage;
+pub use experience_usage::ExperienceUsage;
 mod task;
 mod task_state;
 mod task_roles;
@@ -89,7 +91,7 @@ pub use task_state::TaskState;
 pub use delivery::*;
 pub use history::*;
 pub use state::{GlobalPreferences, GlobalSetting};
-pub use usage::{CorpusUsage, DailyUsage};
+pub use usage::{CorpusUsage, DailyUsage, SkillUsage};
 mod layout;
 pub(crate) use layout::without_lifecycle_wait;
 mod lifecycle;
@@ -728,8 +730,10 @@ impl SessionDb {
 }
 
 fn verify_manifest(c: &Connection, store: &str, id: &str, incarnation: &str) -> Result<()> {
+    let version: i32 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let manifest = layout::table_name(SESSION, version, "manifest");
     let matches: bool = c.query_row(
-        "SELECT store_uuid=?1 AND id=?2 AND incarnation=?3 FROM deepseek_code_manifest WHERE singleton=1",
+        &format!("SELECT store_uuid=?1 AND id=?2 AND incarnation=?3 FROM {manifest} WHERE singleton=1"),
         [store, id, incarnation],
         |r| r.get(0),
     )?;

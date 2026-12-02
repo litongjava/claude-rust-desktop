@@ -122,10 +122,33 @@ pub fn skill_commands(
             &bundle.command_paths,
         )?);
     }
-    crate::skills::states::apply(
+    crate::skills::states::apply_in_for_mode(
         &mut skills,
         &crate::skills::states::load(&context.paths.data_dir),
+        None,
+        &crate::modes::active_mode(&context.paths.data_dir),
     );
+    Ok(skills)
+}
+
+/// Discover all plugin skill commands without applying skill states or mode filters.
+pub fn all_skill_commands(
+    context: &ServiceContext<impl PluginCatalog>,
+) -> Result<BTreeMap<String, crate::skills::discovery::SkillCommand>> {
+    let mut skills = BTreeMap::new();
+    for installed in list(context)?.into_iter().filter(|p| p.enabled) {
+        let bundle = enabled_bundle(context, &installed.id)?;
+        if bundle.skill_paths.is_empty() && bundle.command_paths.is_empty() {
+            continue;
+        }
+        let root = materialize(context, &bundle)?;
+        skills.extend(crate::skills::discovery::discover_plugin(
+            &root,
+            &bundle.id,
+            &bundle.skill_paths,
+            &bundle.command_paths,
+        )?);
+    }
     Ok(skills)
 }
 

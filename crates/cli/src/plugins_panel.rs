@@ -45,6 +45,18 @@ impl Drop for PanelScreen {
     }
 }
 
+pub(crate) fn show_stats_page(heading: &str, rows: &[String]) -> std::io::Result<()> {
+    let _screen = PanelScreen::enter()?;
+    details_from_top_with(
+        heading,
+        rows,
+        "↑/↓ to scroll · Esc to close",
+        &[],
+        &mut Screen::top_anchored(),
+    )?;
+    Ok(())
+}
+
 const TABS: [&str; 3] = ["Installed", "Errors", "Stats"];
 const TOOL_TABS: [&str; 4] = ["Built-in", "Skills", "Mcp", "Plugin"];
 const HINT: &str = "\u{2190}/\u{2192} to switch tabs \u{b7} Esc to close";
@@ -115,6 +127,7 @@ pub(crate) struct ToolRow {
 }
 
 pub(crate) struct Model {
+    skipped_sessions: usize,
     pub skills: Vec<SkillRow>,
     pub plugins: Vec<PluginRow>,
     pub mcp: Vec<McpRow>,
@@ -198,6 +211,10 @@ pub(crate) async fn load(
         &context,
     )?);
     let states = states::load(&paths.data_dir);
+    let active_mode = deepseek_code_core::modes::active_mode_for_workspace(
+        &paths.data_dir,
+        Some(&session.workspace),
+    );
     let bundled = deepseek_code_core::skills::discovery::bundled_dir(&paths.data_dir);
     let installed =
         deepseek_code_core::skills::discovery::installed_bundled_skills(&paths.data_dir);
@@ -213,7 +230,12 @@ pub(crate) async fn load(
                 || installed.contains_key(&name),
                 |command| command.path.starts_with(&bundled),
             );
-            let state = states::effective_in(&states, &name, is_bundled);
+            let state = deepseek_code_core::modes::effective_skill_state(
+                &active_mode,
+                &states,
+                &name,
+                is_bundled,
+            );
             let listing_tokens = match state {
                 SkillState::Off => 0,
                 SkillState::Always => {
@@ -229,7 +251,7 @@ pub(crate) async fn load(
                 source: source_label(&name, path, &session.workspace, &paths.data_dir),
                 state,
                 listing_tokens,
-                usage: usages.get(&name).cloned().unwrap_or_default(),
+                usage: usages.totals.get(&name).cloned().unwrap_or_default(),
                 name,
             }
         })
@@ -355,6 +377,7 @@ pub(crate) async fn load(
     };
 
     Ok(Model {
+        skipped_sessions: usages.failures.len(),
         skills,
         plugins,
         mcp,
@@ -417,11 +440,17 @@ pub(crate) fn stats_rows(
     now: DateTime<Utc>,
     notice: bool,
 ) -> Vec<String> {
-    match scope {
+    let mut rows = match scope {
         Scope::Skills => skill_stats_rows(model, now, notice),
         Scope::Plugins => plugin_stats_rows(model, now),
-        Scope::Tools => Vec::new(),
+        Scope::Tools => return Vec::new(),
+    };
+    if model.skipped_sessions > 0 {
+        let n = model.skipped_sessions;
+        let noun = if n == 1 { "session" } else { "sessions" };
+        rows.insert(0, format!("Usage statistics are incomplete: {n} unreadable {noun} skipped. Counts and dates reflect readable sessions only."));
     }
+    rows
 }
 
 fn skill_stats_rows(model: &Model, now: DateTime<Utc>, notice: bool) -> Vec<String> {
@@ -467,7 +496,11 @@ fn skill_stats_rows(model: &Model, now: DateTime<Utc>, notice: bool) -> Vec<Stri
             context,
             token_label(skill.usage.tokens_7d),
             format!("{}\u{d7}", skill.usage.uses),
-            skill_usage::relative_day(skill.usage.last_used, now),
+            if model.skipped_sessions > 0 && skill.usage.last_used.is_none() {
+                "unknown".to_owned()
+            } else {
+                skill_usage::relative_day(skill.usage.last_used, now)
+            },
         ));
     }
     rows.push(String::new());
@@ -483,7 +516,7 @@ fn skill_stats_rows(model: &Model, now: DateTime<Utc>, notice: bool) -> Vec<Stri
         .iter()
         .filter(|skill| skill.listing_tokens > 0 && skill.usage.uses == 0)
         .count();
-    if unused > 0 {
+    if unused > 0 && model.skipped_sessions == 0 {
         let noun = if unused == 1 { "skill" } else { "skills" };
         rows.push(format!(
             "{unused} {noun} loaded but never invoked. Each one adds to the system prompt every turn. Disable it in /skills, or set /skills state NAME off."
@@ -519,7 +552,11 @@ fn plugin_stats_rows(model: &Model, now: DateTime<Utc>) -> Vec<String> {
             fit(&plugin.id, name_width),
             plugin.skills,
             format!("{}\u{d7}", plugin.uses),
-            skill_usage::relative_day(plugin.last_used, now),
+            if model.skipped_sessions > 0 && plugin.last_used.is_none() {
+                "unknown".to_owned()
+            } else {
+                skill_usage::relative_day(plugin.last_used, now)
+            },
         ));
     }
     rows.push(String::new());
@@ -531,7 +568,7 @@ fn plugin_stats_rows(model: &Model, now: DateTime<Utc>) -> Vec<String> {
                 .is_none_or(|last| now - last > chrono::Duration::days(14))
         })
         .count();
-    if stale > 0 {
+    if stale > 0 && model.skipped_sessions == 0 {
         let noun = if stale == 1 { "plugin" } else { "plugins" };
         rows.push(format!(
             "{stale} {noun} not used in 14 days; manage them in the Installed tab."
@@ -1358,15 +1395,40 @@ pub(crate) async fn run(
                     .iter()
                     .find(|skill| skill.name == name)
                     .map_or(SkillState::User, |skill| skill.state);
+                let currently_enabled: Vec<String> = model
+                    .skills
+                    .iter()
+                    .filter(|skill| skill.state != SkillState::Off)
+                    .map(|skill| skill.name.clone())
+                    .collect();
                 match key {
                     Some(Key::Space) => {
-                        states::set(&paths.data_dir, &name, space_state(current))?;
+                        let next = space_state(current);
+                        deepseek_code_core::modes::set_mode_skill_enabled(
+                            &paths.data_dir,
+                            &session.workspace,
+                            &name,
+                            next != SkillState::Off,
+                            &currently_enabled,
+                        )?;
+                        if next != SkillState::Off {
+                            states::set(&paths.data_dir, &name, next)?;
+                        }
                         changed = true;
                         model = load(paths, session, scope).await?;
                     }
                     None => {
                         if let Some(state) = pick_skill_state(&name, current)? {
-                            states::set(&paths.data_dir, &name, state)?;
+                            deepseek_code_core::modes::set_mode_skill_enabled(
+                                &paths.data_dir,
+                                &session.workspace,
+                                &name,
+                                state != SkillState::Off,
+                                &currently_enabled,
+                            )?;
+                            if state != SkillState::Off {
+                                states::set(&paths.data_dir, &name, state)?;
+                            }
                             changed = true;
                             model = load(paths, session, scope).await?;
                         }
@@ -1489,6 +1551,7 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 11, 11, 12, 0, 0).unwrap();
         let five_days = now - chrono::Duration::days(5);
         let model = Model {
+            skipped_sessions: 0,
             skills: vec![
                 skill("a", "user", SkillState::User, 50, Usage::default()),
                 skill(
@@ -1557,6 +1620,21 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_usage_warns_and_does_not_recommend_disabling_skills() {
+        let (mut model, now) = model();
+        model.skipped_sessions = 1;
+        let rows = stats_rows(Scope::Skills, &model, now, true);
+        assert!(rows[0].contains("1 unreadable session skipped"));
+        let text = rows.join("\n");
+        assert!(text.contains("11×"));
+        assert!(text.contains("unknown"));
+        assert!(!text.contains("never"));
+        let text = stats_rows(Scope::Plugins, &model, now, false).join("\n");
+        assert!(text.contains("incomplete"));
+        assert!(!text.contains("not used in 14 days"));
+    }
+
+    #[test]
     fn plugin_stats_measure_bundles_not_skills() {
         let now = Utc.with_ymd_and_hms(2026, 11, 11, 12, 0, 0).unwrap();
         let model = installed_model(now);
@@ -1612,6 +1690,7 @@ mod tests {
             context_tokens: 10,
         };
         let model = Model {
+            skipped_sessions: 0,
             skills: Vec::new(),
             plugins: Vec::new(),
             mcp: Vec::new(),
@@ -1690,6 +1769,7 @@ mod tests {
     fn installed_model(now: DateTime<Utc>) -> Model {
         let five_days = now - chrono::Duration::days(5);
         Model {
+            skipped_sessions: 0,
             skills: vec![
                 skill("dcl", "user", SkillState::User, 39, Usage::default()),
                 skill("pdf", "user", SkillState::UserOnly, 0, Usage::default()),
@@ -1872,6 +1952,7 @@ mod tests {
         let full = "synced:1234-abcd:translate";
         let long = "x".repeat(40);
         let model = Model {
+            skipped_sessions: 0,
             skills: vec![
                 skill(full, "synced", SkillState::User, 20, Usage::default()),
                 skill(&long, "user", SkillState::User, 30, Usage::default()),
@@ -1924,6 +2005,7 @@ mod tests {
     fn skills_sort_by_shown_name() {
         let now = Utc.with_ymd_and_hms(2026, 11, 11, 12, 0, 0).unwrap();
         let model = Model {
+            skipped_sessions: 0,
             skills: vec![
                 skill("bundled:skill-creator", "bundled", SkillState::User, 10, Usage::default()),
                 skill("build", "cli", SkillState::User, 10, Usage::default()),

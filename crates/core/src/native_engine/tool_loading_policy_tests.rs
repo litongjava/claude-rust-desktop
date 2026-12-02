@@ -1207,7 +1207,7 @@ fn context_usage_reminder_respects_disabled_tool_settings() {
 #[tokio::test]
 async fn compact_context_reports_the_validation_cause() {
     let root = tempfile::tempdir().unwrap();
-    let mut executor = context_executor(root.path()).with_context_usage(Some((20, 100)));
+    let mut executor = context_executor(root.path()).with_context_usage(Some((5, 100)));
     executor.loaded_tools.insert("CompactContext".into());
     let (_, output, failed) = executor
         .execute_tool_call(
@@ -1220,7 +1220,7 @@ async fn compact_context_reports_the_validation_cause() {
     assert!(output.contains("queue compaction failed"), "{output}");
     assert!(
         output.contains(
-            "Compaction not needed: the context is 20% of the window (at least 30% is required)."
+            "Compaction not needed: the context is 5% of the window (at least 10% is required)."
         ),
         "{output}"
     );

@@ -675,6 +675,51 @@ pub(crate) fn commit_locked(
     })
 }
 
+/// RAII marker publishing active compaction progress for read-only observers.
+pub struct CompactionActivityGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl CompactionActivityGuard {
+    pub fn start(data_dir: &std::path::Path, session: &str, message: &str) -> Self {
+        if uuid::Uuid::parse_str(session).is_err() {
+            return Self { path: None };
+        }
+        let dir = data_dir.join("cache/compactions").join(session);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return Self { path: None };
+        }
+        let path = dir.join("active.txt");
+        if std::fs::write(&path, message.as_bytes()).is_ok() {
+            Self { path: Some(path) }
+        } else {
+            Self { path: None }
+        }
+    }
+}
+
+impl Drop for CompactionActivityGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Reads an in-flight compaction notice published by the session's active owner.
+pub fn active_compaction_notice(data_dir: &std::path::Path, session: &str) -> Option<String> {
+    if uuid::Uuid::parse_str(session).is_err() {
+        return None;
+    }
+    let path = data_dir
+        .join("cache/compactions")
+        .join(session)
+        .join("active.txt");
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 /// Write the committed summary to its own Markdown file. A name collision from
 /// a same-second or concurrent compaction takes the next suffix, never an
 /// existing file. The temporary file is published only when complete.
@@ -1146,9 +1191,29 @@ pub(crate) use microcompact::clear_tool_results;
 #[cfg(test)]
 use microcompact::{through as microcompact_through, CLEARED_TOOL_RESULT, MICROCOMPACT_MIN_CHARS};
 
-/// As the reference CLI's microcompact: once the conversation passes half the
-/// context window, large tool results older than the last few messages are
-/// replaced with a placeholder. The saved transcript is unchanged.
+/// Replays any previously persisted microcompact cursor without advancing it,
+/// keeping the prompt prefix immutable for normal turns so Prompt Cache stays warm.
+pub fn replay_saved_microcompact(
+    shard: &crate::db::session_store::SessionDb,
+    boundary: Option<&str>,
+    history: &mut [Value],
+) -> Result<()> {
+    use crate::db::session_store::settings::MICROCOMPACT;
+    let boundary = boundary.unwrap_or_default();
+    let Some(state) = shard
+        .repository()
+        .preference(MICROCOMPACT)?
+        .filter(|state| state.boundary == boundary)
+    else {
+        return Ok(());
+    };
+    let mut state = state;
+    let _ = microcompact::replay(history, &mut state, None)?;
+    Ok(())
+}
+
+/// Fallback microcompact: only invoked when full/summary compaction fails,
+/// replacing older large tool results with a placeholder to prevent context overflow.
 pub fn microcompact(
     shard: &crate::db::session_store::SessionDb,
     boundary: Option<&str>,

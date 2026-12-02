@@ -557,7 +557,7 @@ struct State {
     status_page: Option<String>,
     inspection_title: String,
     inspection_scroll: usize,
-    subagents_open: bool,
+    agent_center_command: Option<&'static str>,
     agent_detail: Option<crate::background_commands::HistoryAddress>,
     transcript: Vec<change_view::Line>,
     shells: usize,
@@ -607,7 +607,6 @@ const LIVE_COMMANDS: &[&str] = &[
     "/copy-session-id",
     "/background",
     "/goal",
-    "/list-agents",
     "/mcp",
     "/subagents",
     "/status",
@@ -713,7 +712,7 @@ impl State {
             status_page: None,
             inspection_title: "Status".into(),
             inspection_scroll: 0,
-            subagents_open: false,
+            agent_center_command: None,
             agent_detail: None,
             transcript: Vec::new(),
             shells: 0,
@@ -1154,8 +1153,8 @@ impl State {
             let _ = actions.send(Action::SideQuestion(question.trim().into()));
             return Some("Side question submitted; main task continues.".into());
         }
-        if text.trim() == "/subagents" {
-            self.subagents_open = true;
+        if matches!(text.trim(), "/agents" | "/subagents") {
+            self.agent_center_command = Some(if text.trim() == "/agents" { "/agents" } else { "/subagents" });
             return None;
         }
         if text.trim() == "/mcp" {
@@ -1622,10 +1621,10 @@ impl Frame {
         selection: &mut super::mouse_selection::Selection,
         mouse: crossterm::event::MouseEvent,
         up: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let page = (self.size.1 as usize).saturating_sub(self.composer_height);
         if page == 0 {
-            return Ok(());
+            return Ok(false);
         }
         if !selection.document() {
             self.refresh_history(state, self.size.0.saturating_sub(1) as usize, self.size.1);
@@ -1634,7 +1633,7 @@ impl Frame {
                 page,
                 self.history_view.header_rows(page),
             ) else {
-                return Ok(());
+                return Ok(false);
             };
             self.history_view.open_at(top)?;
         }
@@ -1645,7 +1644,8 @@ impl Frame {
             page,
             self.history_view.header_rows(page),
             mouse,
-        )
+        )?;
+        Ok(true)
     }
 
     // MCP starts write the input to scrollback. Reuse it as a live header
@@ -2209,7 +2209,7 @@ impl Frame {
             agent_rows.truncate(limit - 1);
             agent_rows.push(clip(&format!("  … {hidden} more agents"), width));
         } else { agent_rows.truncate(limit); }
-        lines.splice(2..2, agent_rows);
+        lines.splice(3..3, agent_rows);
         let mut notices = Vec::new();
         if !state.notices.is_empty() {
             notices.push(String::new());
@@ -2475,7 +2475,7 @@ fn run(
     let mut selection = super::mouse_selection::Selection::default();
     let mut last_tick = Instant::now();
     let mut last_agents = Instant::now() - Duration::from_secs(1);
-    let mut subagents: Option<super::subagents::View> = None;
+    let mut subagents: Option<super::subagents::Panel> = None;
     let mut agent_context = None;
     let mut agent_preview = String::new();
     let mut agent_click: Option<(usize, Instant)> = None;
@@ -2764,7 +2764,7 @@ fn run(
                 }
                 Ok(Update::Stop(error)) => {
                     drop(subagents.take());
-                    state.subagents_open = false;
+                    state.agent_center_command = None;
                     state.mcp_menu = None;
                     if state.status_page.take().is_some() {
                         execute!(crate::terminal_output::stderr(), terminal::LeaveAlternateScreen)?;
@@ -2843,16 +2843,16 @@ fn run(
             }
         }
         if !selection.retained() { dirty |= state.dismiss_closed_question(); }
-        if state.subagents_open && subagents.is_none() {
+        if let Some(command) = state.agent_center_command.take() {
             if let Some((root, session)) = &state.shell_context {
                 if let Ok(context) = deepseek_code_core::runtime::RuntimePaths::new(root.clone()).and_then(|paths| crate::services::context(&paths)) {
                     screen.history_view.close()?;
-                    let mut view = super::subagents::View::new(context, session.clone());
+                    let parent = (command == "/subagents").then(|| session.clone());
+                    let mut view = crate::agent_commands::center::View::new(context, parent).map_err(io::Error::other)?;
                     view.enter()?;
-                    subagents = Some(view);
+                    subagents = Some(super::subagents::Panel::Center(view));
                 }
             }
-            state.subagents_open = false;
         }
         if let Some(event) = input_reader.next(Duration::from_millis(25))? {
             if let Some(view) = &mut subagents {
@@ -2872,7 +2872,7 @@ fn run(
                             screen.history_view.close()?;
                             view.enter()?;
                             view.draw()?;
-                            subagents = Some(view);
+                            subagents = Some(super::subagents::Panel::Family(view));
                         }
                     }
                 }
@@ -2979,12 +2979,13 @@ fn run(
                         screen.draw(state)?;
                         continue;
                     }
-                    if screen.history_view.active() && !super::scrollback::compact() {
+                    if screen.history_view.active()
+                        && !super::scrollback::compact()
+                        && key.code == KeyCode::Esc
+                    {
                         screen.history_view.close()?;
-                        if key.code == KeyCode::Esc {
-                            screen.draw(state)?;
-                            continue;
-                        }
+                        screen.draw(state)?;
+                        continue;
                     }
                     // With a menu open, shift+tab belongs to the menu.
                     if crate::keybindings::is_cycle_permission(key) && state.choice.is_none() {
@@ -3188,21 +3189,35 @@ fn run(
                         drag_mouse = None;
                     }
                     let page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
-                    if selection.active()
+                    let edge_drag = selection.can_scroll_with(page)
+                        && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1));
+                    if selection.active() && !edge_drag {
+                        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                            copy_click.event(mouse, None);
+                            if selection.drag(mouse)? {
+                                continue;
+                            }
+                        } else if selection.finish_drag(mouse)? {
+                            continue;
+                        }
+                    }
+                    if selection.can_scroll_with(page)
                         && (matches!(
                             mouse.kind,
                             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                         ) || (mouse.kind == MouseEventKind::Drag(MouseButton::Left)
                             && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1))))
                     {
-                        screen.drag_selection(
+                        if screen.drag_selection(
                             state,
                             &mut selection,
                             mouse,
                             mouse.kind == MouseEventKind::ScrollUp || mouse.row == 0,
-                        )?;
-                        last_drag = Instant::now();
-                        continue;
+                        )? {
+                            last_drag = Instant::now();
+                            continue;
+                        }
                     }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && state.choice.is_none()
@@ -3498,10 +3513,11 @@ fn run(
                 _ => {}
             }
         }
-        if selection.active() && last_drag.elapsed() >= Duration::from_millis(80) {
+        let drag_page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
+        if selection.can_scroll_with(drag_page) && last_drag.elapsed() >= Duration::from_millis(80)
+        {
             if let Some(mouse) = drag_mouse {
-                let page = (screen.size.1 as usize).saturating_sub(screen.composer_height);
-                if mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1) {
+                if mouse.row == 0 || mouse.row as usize >= drag_page.saturating_sub(1) {
                     screen.drag_selection(state, &mut selection, mouse, mouse.row == 0)?;
                     last_drag = Instant::now();
                 }
@@ -4840,7 +4856,6 @@ mod tests {
                 "/btw",
                 "/copy-session-id",
                 "/goal",
-                "/list-agents",
                 "/mcp",
                 "/status",
                 "/subagents",

@@ -281,34 +281,71 @@ pub(crate) fn observation_banner(session: &Session, occupancy: &Occupancy) -> St
     }
 }
 
-/// The pinned status above the composer. It names the owner and the features
-/// that still work, and carries the currently executing tool when one is known.
+/// The pinned status above the composer. Line 1 names the read-only owner;
+/// Line 2 shows the concise running indicator, start time, and live activity.
 pub(crate) fn observation_status(
     occupancy: Option<&Occupancy>,
     observing: bool,
     activity: Option<&str>,
 ) -> Option<String> {
+    observation_status_with_since(occupancy, observing, activity, None)
+}
+
+pub(crate) fn observation_status_with_since(
+    occupancy: Option<&Occupancy>,
+    observing: bool,
+    activity: Option<&str>,
+    since: Option<&str>,
+) -> Option<String> {
     if !observing {
         return None;
     }
-    let base = match occupancy {
-        Some(Occupancy::Job(job)) => format!(
-            "\u{25cf} Read-only · occupied by Task {} (partial features: observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)",
-            job.id
-        ),
-        Some(Occupancy::Lease) | None => "\u{25cf} Read-only · occupied by another worker (partial features: observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)".into(),
-    };
-    Some(match activity.filter(|activity| !activity.trim().is_empty()) {
-        Some(activity) => {
-            // The pinned line is single-line terminal text, never a second layout.
-            let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .collect();
-            format!("{base} · {activity}")
+    let (header, mut detail) = match occupancy {
+        Some(Occupancy::Job(job)) => {
+            let job_since = since.map(str::to_owned).or_else(|| {
+                chrono::DateTime::<chrono::Utc>::from_timestamp_millis(job.started_ms as i64)
+                    .map(|time| {
+                        time.with_timezone(&chrono::Local)
+                            .format("%-I:%M %p")
+                            .to_string()
+                    })
+            });
+            let since_part = job_since
+                .map(|t| format!(" since {t}"))
+                .unwrap_or_default();
+            (
+                format!(
+                    "\u{25cf} Read-only · occupied by Task {} (observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)",
+                    job.id
+                ),
+                format!(
+                    "\u{23f3} Task {} running{since_part} · /continue · /tasks attach {} · /exit to leave",
+                    job.id, job.id
+                ),
+            )
         }
-        None => base,
-    })
+        Some(Occupancy::Lease) | None => {
+            let since_part = since
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| format!(" since {t}"))
+                .unwrap_or_default();
+            (
+                "\u{25cf} Read-only · occupied by another worker (observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)".into(),
+                format!(
+                    "\u{23f3} Running in another process{since_part} · /continue · /exit or Ctrl+C to leave"
+                ),
+            )
+        }
+    };
+    if let Some(activity) = activity.filter(|activity| !activity.trim().is_empty()) {
+        let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .collect();
+        detail.push_str(" · ");
+        detail.push_str(&activity);
+    }
+    Some(format!("{header}\n{detail}"))
 }
 
 async fn single_turn(
@@ -2675,6 +2712,6 @@ mod status_tests {
         };
         let task = observation_status(Some(&Occupancy::Job(job)), true, None).unwrap();
         assert!(task.contains("occupied by Task job-1"), "{task}");
-        assert!(!task.contains("Running"), "{task}");
+        assert!(task.contains("\u{23f3} Task job-1 running"), "{task}");
     }
 }

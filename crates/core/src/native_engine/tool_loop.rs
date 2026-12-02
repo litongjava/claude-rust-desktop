@@ -6,6 +6,8 @@ mod auto_permission_tests;
 mod deep_research;
 #[path = "delegation.rs"]
 pub(crate) mod delegation;
+#[path = "memory_maintenance.rs"]
+mod memory_maintenance;
 #[path = "history_replay.rs"]
 mod history_replay;
 #[cfg(test)]
@@ -360,6 +362,9 @@ pub struct ToolLoopExecutor {
     /// Per-category turn cooldowns for ephemeral `<system-reminder>` Bash
     /// coaching messages injected after tool results. Resets on compaction.
     bash_coaching: BashCoachingState,
+    /// Tracks tool-calling turns since the last `TodoWrite` so an ephemeral
+    /// `<system-reminder>` can prompt the model when saved todos go stale.
+    todo_reminder: TodoReminderState,
     /// True while executing a turn/batch containing 2+ foreground `Bash` calls
     /// so the single call that claims the coaching-hint slot attaches the
     /// multi-Bash batching hint.
@@ -2007,6 +2012,7 @@ impl ToolLoopExecutor {
             shell_cwd_needs_report: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             shell_redundant_cd_cooldown: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             bash_coaching: BashCoachingState::default(),
+            todo_reminder: TodoReminderState::default(),
             shell_batch_bash_hint: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shell_consecutive_single_bash: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             shell_serial_bash_hint: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -2156,6 +2162,7 @@ impl ToolLoopExecutor {
             self.shell_redundant_cd_cooldown
                 .store(0, std::sync::atomic::Ordering::Release);
             self.bash_coaching.reset();
+            self.todo_reminder.reset();
             self.shell_consecutive_single_bash
                 .store(0, std::sync::atomic::Ordering::Release);
         }
@@ -4070,6 +4077,67 @@ impl ToolLoopExecutor {
         loading.enabled || loading.on_demand
     }
 
+    /// Whether `TodoWrite` is currently enabled or loadable via `ToolLoad`.
+    fn todo_write_available_or_loadable(&self) -> bool {
+        if !self.builtin_names().contains("TodoWrite") || !self.tool_is_allowed("TodoWrite") {
+            return false;
+        }
+        let Ok(customization) = self.customization() else {
+            return false;
+        };
+        let loading = customization.loading("TodoWrite");
+        loading.enabled || loading.on_demand
+    }
+
+    async fn read_session_todos(&self) -> Vec<crate::tools::tasks::TodoItem> {
+        let Some(root) = self
+            .search_config_path
+            .as_ref()
+            .and_then(|path| crate::data_layout::data_root_of(path))
+            .map(std::path::Path::to_path_buf)
+        else {
+            return Vec::new();
+        };
+        let Some(session) = self.conv_id.clone() else {
+            return Vec::new();
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            tokio::task::spawn_blocking(move || {
+                crate::tools::tasks::read_session_todos(&root, &session)
+            }),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
+    }
+
+    async fn build_turn_start_todo_reminder(
+        &mut self,
+        last_assistant_called_todo_write: bool,
+    ) -> Option<String> {
+        if last_assistant_called_todo_write || !self.todo_write_available_or_loadable() {
+            return None;
+        }
+        let todos = self.read_session_todos().await;
+        let reminder = format_stale_todo_reminder(&todos, None)?;
+        self.todo_reminder.reset();
+        Some(reminder)
+    }
+
+    async fn build_stale_todo_turn_reminder(
+        &mut self,
+        called_todo_write: bool,
+    ) -> Option<String> {
+        let turns = self.todo_reminder.record_turn(called_todo_write)?;
+        if !self.todo_write_available_or_loadable() {
+            return None;
+        }
+        let todos = self.read_session_todos().await;
+        format_stale_todo_reminder(&todos, Some(turns))
+    }
+
     /// Whether a restricted agent can reach its granted tools without a
     /// discovery entry. The allow list itself is never widened.
     fn restricted_without_discovery(&self) -> bool {
@@ -4824,6 +4892,7 @@ impl ToolLoopExecutor {
         });
         self.openai_client.request_options = options.clone();
         self.anthropic_client.request_options = options;
+        let main_turn = self.delegation_depth == 0 && parent_session.is_none();
         let identity =
             super::request_identity::TurnIdentity::new(self.conv_id.clone(), parent_session);
         let result = identity
@@ -4833,7 +4902,7 @@ impl ToolLoopExecutor {
                     context,
                     crate::tools::path_scope::with_permissions(
                         self.permission_manager.clone(),
-                        crate::tools::path_scope::scope(directories, self.execute_scoped()),
+                        crate::tools::path_scope::scope(directories, self.execute_scoped(main_turn)),
                     ),
                 ),
             ))
@@ -4881,14 +4950,6 @@ impl ToolLoopExecutor {
             .mcp_registry
             .as_ref()
             .map_or(0, |registry| registry.generation());
-        // Read once per turn next to the discovery, so a saved change applies
-        // to this request without another lookup per tool.
-        self.mcp_states = self
-            .search_config_path
-            .as_deref()
-            .and_then(crate::data_layout::data_root_of)
-            .map(crate::mcp::states::load)
-            .unwrap_or_default();
         self.mcp_tools.clear();
         self.mcp_read_only_tools.clear();
         if let Some(registry) = &self.mcp_registry {
@@ -4896,6 +4957,20 @@ impl ToolLoopExecutor {
             self.mcp_tools = tools;
             self.mcp_read_only_tools = read_only;
         }
+        // Read once per turn next to the discovery, so a saved change or active
+        // mode applies to this request without another lookup per tool.
+        self.mcp_states = self
+            .search_config_path
+            .as_deref()
+            .and_then(crate::data_layout::data_root_of)
+            .map(|root| {
+                crate::modes::effective_mcp_states_for_tools_in_workspace(
+                    root,
+                    Some(std::path::Path::new(&self.workspace_cwd)),
+                    self.mcp_tools.iter().map(|tool| tool.name.as_str()),
+                )
+            })
+            .unwrap_or_default();
         Ok(())
     }
 
@@ -5081,7 +5156,7 @@ impl ToolLoopExecutor {
         }
     }
 
-    async fn execute_scoped(&mut self) -> Result<(String, Option<String>)> {
+    async fn execute_scoped(&mut self, main_turn: bool) -> Result<(String, Option<String>)> {
         let conv_id = self.conv_id.clone().unwrap_or_default();
         tracing::info!(
             module = "ToolLoop",
@@ -5231,6 +5306,16 @@ impl ToolLoopExecutor {
             }
             Ok((text, stop_reason))
         });
+        // Once per writable main turn, after all tool writes but before the host
+        // can close the stream on MessageStop. Children never schedule children.
+        let completed = loop_result.as_ref().is_ok_and(|(_, reason)| {
+            matches!(reason.as_deref(), None | Some("stop" | "end_turn" | "stop_sequence" | "completed"))
+        });
+        if main_turn && completed && !self.event_tx.is_closed() && self.ensure_permission_continuation().is_ok() {
+            if let Err(error) = Box::pin(self.maintain_memory()).await {
+                tracing::warn!(%error, "Automatic memory maintenance skipped");
+            }
+        }
         match &loop_result {
             Ok((full_text, stop_reason)) => {
                 tracing::info!(
@@ -5646,6 +5731,7 @@ impl ToolLoopExecutor {
                         .context("Restart storage unavailable")?,
                     self.conv_id.as_deref().unwrap(),
                     reason,
+                    tool_input.get("auto_continue").map(|v| v.as_bool().context("auto_continue must be a boolean")).transpose()?.unwrap_or(false),
                 )
             })();
             let failed = result.is_err();
@@ -5909,13 +5995,21 @@ impl ToolLoopExecutor {
 
         if let Some(ref registry) = self.mcp_registry {
             if let Some(server) = crate::mcp::states::server_of(tool_name) {
-                let live_states = self
+                let state = match self
                     .search_config_path
                     .as_deref()
                     .and_then(crate::data_layout::data_root_of)
-                    .map(crate::mcp::states::load)
-                    .unwrap_or_else(|| self.mcp_states.clone());
-                let state = crate::mcp::states::effective(&live_states, server);
+                {
+                    Some(root) => {
+                        let live_states = crate::mcp::states::load(root);
+                        let active_mode = crate::modes::active_mode_for_workspace(
+                            root,
+                            Some(std::path::Path::new(&self.workspace_cwd)),
+                        );
+                        crate::modes::effective_mcp_state(&active_mode, &live_states, server)
+                    }
+                    None => crate::mcp::states::effective(&self.mcp_states, server),
+                };
                 if matches!(state, McpState::Off | McpState::UserOnly)
                     || !registry.is_server_active(server).await
                 {
@@ -6327,19 +6421,26 @@ impl ToolLoopExecutor {
             if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
                 self.publish_input_segment_rollover(&mut full_text).await?;
             }
-            let memory_changed =
-                if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
-                    crate::services::memory_files::prompt::Admission::refresh(shard)?
-                } else {
-                    false
-                };
-            if memory_changed
-                || !queued.is_empty()
-                || !peers.is_empty()
-                || (iteration > 0 && self.boundary_changed()?)
-            {
+            let memory_changed = self.refresh_memory(&mut conversation_messages)?;
+            if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_anthropic_messages()?;
+            } else if !queued.is_empty() || !peers.is_empty() {
+                // Append queued/background notifications and peer messages in place
+                // so the in-flight prefix stays byte-identical for prompt caching.
+                for input in &queued {
+                    let content = multimodal::anthropic_content(&input.content)?;
+                    conversation_messages.push(AnthropicMessage {
+                        role: "user".into(),
+                        content,
+                    });
+                }
+                for peer in &peers {
+                    conversation_messages.push(AnthropicMessage {
+                        role: "user".into(),
+                        content: AnthropicContent::Text(peer.clone()),
+                    });
+                }
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
@@ -6368,6 +6469,16 @@ impl ToolLoopExecutor {
                     role: "user".into(),
                     content: AnthropicContent::Text(reminder),
                 });
+            }
+            if iteration == 0 {
+                let last_called_todo =
+                    anthropic_last_assistant_called_todo_write(&conversation_messages);
+                if let Some(reminder) = self
+                    .build_turn_start_todo_reminder(last_called_todo)
+                    .await
+                {
+                    append_anthropic_user_reminder(&mut conversation_messages, reminder);
+                }
             }
 
             self.auto_history = conversation_messages
@@ -6910,6 +7021,7 @@ impl ToolLoopExecutor {
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
                 let mut standalone_grep_calls = 0usize;
+                let mut called_todo_write = false;
                 if pending_tool_calls
                     .iter()
                     .any(|t| t.name.as_str() == "ExitPlanMode")
@@ -6970,6 +7082,9 @@ impl ToolLoopExecutor {
                                 is_error
                             )?),
                         };
+                        if !is_error && tc.name == "TodoWrite" {
+                            called_todo_write = true;
+                        }
                         if is_foreground_bash_call(&tc.name, &actual_input) {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
                                 redundant_cd_cwd = Some(cwd);
@@ -7029,6 +7144,12 @@ impl ToolLoopExecutor {
                     standalone_grep_calls,
                     grep_available,
                 ) {
+                    tool_results.push(ContentBlock::Text { text: reminder });
+                }
+                if let Some(reminder) = self
+                    .build_stale_todo_turn_reminder(called_todo_write)
+                    .await
+                {
                     tool_results.push(ContentBlock::Text { text: reminder });
                 }
 
@@ -7189,19 +7310,34 @@ impl ToolLoopExecutor {
             if queued.iter().any(|input| input.message_id.is_some()) || !peers.is_empty() {
                 self.publish_input_segment_rollover(&mut full_text).await?;
             }
-            let memory_changed =
-                if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
-                    crate::services::memory_files::prompt::Admission::refresh(shard)?
-                } else {
-                    false
-                };
-            if memory_changed
-                || !queued.is_empty()
-                || !peers.is_empty()
-                || (iteration > 0 && self.boundary_changed()?)
-            {
+            let memory_changed = self.refresh_memory(&mut conversation_messages)?;
+            if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_openai_messages()?;
+            } else if !queued.is_empty() || !peers.is_empty() {
+                // Append queued/background notifications and peer messages in place
+                // so native Responses items and prompt cache prefixes stay intact.
+                for input in &queued {
+                    let content = multimodal::openai_content(&input.content)?;
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content,
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
+                for peer in &peers {
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content: OpenAIContent::Text(peer.clone()),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
@@ -7246,6 +7382,23 @@ impl ToolLoopExecutor {
                     reasoning_content: None,
                     provider_content: None,
                 });
+            }
+            if iteration == 0 {
+                let last_called_todo =
+                    openai_last_assistant_called_todo_write(&conversation_messages);
+                if let Some(reminder) = self
+                    .build_turn_start_todo_reminder(last_called_todo)
+                    .await
+                {
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content: OpenAIContent::Text(reminder),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
             }
 
             self.auto_history = conversation_messages
@@ -7514,20 +7667,25 @@ impl ToolLoopExecutor {
                             );
                             let diagnostic = failure.diagnostic();
                             // A replay needs a real mid-body stall: transient, typed
-                            // body timeout, content already produced, no terminal
-                            // signal, an unspent application budget and a live
-                            // consumer. Anything else is final.
+                            // body timeout, no terminal signal, an unspent application
+                            // budget and a live consumer. Safe either when staged
+                            // post-content recovery is enabled OR when no answer text
+                            // has been emitted yet (only thinking / uncommitted tool calls).
+                            let effective_recovery_limit = recovery_limit
+                                .unwrap_or_else(|| crate::performance::AttemptBudget::configured().max());
+                            let safe_uncommitted_stall = assistant_content.is_none()
+                                && (request_trace.openai_recovery_content_observed()
+                                    || request_trace.first_content_observed());
                             let recoverable = !recovery_used
                                 && !self.event_tx.is_closed()
                                 && failure.class() == crate::performance::ErrorClass::Transient
                                 && failure.is_stream_body_timeout()
-                                && request_trace.openai_recovery_content_observed()
+                                && ((post_content_recovery
+                                    && request_trace.openai_recovery_content_observed())
+                                    || safe_uncommitted_stall)
                                 && failure.terminal_marker_observed() != Some(true)
                                 && !request_trace.post_content_recovery_blocked()
-                                && http_attempts
-                                    .attempts()
-                                    .zip(recovery_limit)
-                                    .is_some_and(|(used, limit)| used < limit);
+                                && http_attempts.attempts().unwrap_or(1) < effective_recovery_limit;
                             tracing::error!(
                                 module = "OpenAILoop",
                                 "Stream chunk error: {}",
@@ -7947,6 +8105,7 @@ impl ToolLoopExecutor {
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
                 let mut standalone_grep_calls = 0usize;
+                let mut called_todo_write = false;
                 if pending_tool_calls
                     .iter()
                     .any(|t| t.name.as_str() == "ExitPlanMode")
@@ -8004,6 +8163,9 @@ impl ToolLoopExecutor {
                                 self.completed_model_text(tc, &actual_input, &output_str, is_error)?
                             }
                         };
+                        if !is_error && tc.name == "TodoWrite" {
+                            called_todo_write = true;
+                        }
                         if is_foreground_bash_call(&tc.name, &actual_input) {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
                                 redundant_cd_cwd = Some(cwd);
@@ -8083,6 +8245,19 @@ impl ToolLoopExecutor {
                     standalone_grep_calls,
                     grep_available,
                 ) {
+                    conversation_messages.push(OpenAIMessage {
+                        role: "user".into(),
+                        content: OpenAIContent::Text(reminder),
+                        tool_calls: None,
+                        tool_call_id: None,
+                        reasoning_content: None,
+                        provider_content: None,
+                    });
+                }
+                if let Some(reminder) = self
+                    .build_stale_todo_turn_reminder(called_todo_write)
+                    .await
+                {
                     conversation_messages.push(OpenAIMessage {
                         role: "user".into(),
                         content: OpenAIContent::Text(reminder),
@@ -9301,6 +9476,140 @@ impl BashCoachingState {
             ))
         }
     }
+}
+
+const STALE_TODO_TURN_THRESHOLD: usize = 4;
+const STALE_TODO_COOLDOWN_TURNS: usize = 4;
+const MAX_REMINDER_TODO_ITEMS: usize = 8;
+
+#[derive(Debug, Default)]
+struct TodoReminderState {
+    turns_since_update: usize,
+    cooldown: usize,
+}
+
+impl TodoReminderState {
+    fn reset(&mut self) {
+        self.turns_since_update = 0;
+        self.cooldown = 0;
+    }
+
+    fn record_turn(&mut self, updated_todo: bool) -> Option<usize> {
+        if updated_todo {
+            self.reset();
+            return None;
+        }
+        self.turns_since_update = self.turns_since_update.saturating_add(1);
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return None;
+        }
+        if self.turns_since_update >= STALE_TODO_TURN_THRESHOLD {
+            self.cooldown = STALE_TODO_COOLDOWN_TURNS;
+            return Some(self.turns_since_update);
+        }
+        None
+    }
+}
+
+fn format_stale_todo_reminder(
+    todos: &[crate::tools::tasks::TodoItem],
+    turns_since_update: Option<usize>,
+) -> Option<String> {
+    let incomplete: Vec<_> = todos
+        .iter()
+        .filter(|item| item.status != "completed")
+        .collect();
+    if incomplete.is_empty() {
+        return None;
+    }
+    let total = todos.len();
+    let completed = total.saturating_sub(incomplete.len());
+    let mut lines = Vec::new();
+    for item in incomplete.iter().take(MAX_REMINDER_TODO_ITEMS) {
+        let preview: String = item
+            .content
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(160)
+            .collect();
+        lines.push(format!("- [{}] {}", item.status, preview.trim()));
+    }
+    if incomplete.len() > MAX_REMINDER_TODO_ITEMS {
+        lines.push(format!(
+            "- ... and {} more incomplete item(s)",
+            incomplete.len() - MAX_REMINDER_TODO_ITEMS
+        ));
+    }
+    let body = lines.join("\n");
+    let header = match turns_since_update {
+        Some(turns) => format!(
+            "The session todo list still has {} incomplete item(s) ({completed}/{total} completed) and has not been updated for {turns} tool turn(s):",
+            incomplete.len()
+        ),
+        None => format!(
+            "Active session todo list ({completed}/{total} completed, {} remaining):",
+            incomplete.len()
+        ),
+    };
+    let instruction = match turns_since_update {
+        Some(_) => "If you have started, completed, or changed any of these steps, call `TodoWrite` now to keep the todo list synchronized with actual progress.",
+        None => "Keep this list synchronized via `TodoWrite` as you start (`in_progress`) and verify (`completed`) each step.",
+    };
+    Some(format!(
+        "<system-reminder>\n{header}\n{body}\n\n{instruction}\n</system-reminder>"
+    ))
+}
+
+fn append_anthropic_user_reminder(messages: &mut Vec<AnthropicMessage>, reminder: String) {
+    if let Some(last) = messages.last_mut() {
+        if last.role == "user" {
+            match &mut last.content {
+                AnthropicContent::Text(text) => {
+                    let existing = std::mem::take(text);
+                    last.content = AnthropicContent::Blocks(vec![
+                        ContentBlock::Text { text: existing },
+                        ContentBlock::Text { text: reminder },
+                    ]);
+                }
+                AnthropicContent::Blocks(blocks) => {
+                    blocks.push(ContentBlock::Text { text: reminder });
+                }
+            }
+            return;
+        }
+    }
+    messages.push(AnthropicMessage {
+        role: "user".into(),
+        content: AnthropicContent::Text(reminder),
+    });
+}
+
+fn anthropic_last_assistant_called_todo_write(messages: &[AnthropicMessage]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .find(|msg| msg.role == "assistant")
+        .is_some_and(|msg| match &msg.content {
+            AnthropicContent::Blocks(blocks) => blocks.iter().any(|block| {
+                matches!(block, ContentBlock::ToolUse { name, .. } if name == "TodoWrite")
+            }),
+            AnthropicContent::Text(_) => false,
+        })
+}
+
+fn openai_last_assistant_called_todo_write(messages: &[OpenAIMessage]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .find(|msg| msg.role == "assistant")
+        .is_some_and(|msg| {
+            msg.tool_calls.as_ref().is_some_and(|calls| {
+                calls
+                    .iter()
+                    .any(|call| call.function.name == "TodoWrite")
+            })
+        })
 }
 
 /// Detects a **standalone** foreground `grep`/`egrep`/`fgrep`/`rg` command that
@@ -11506,5 +11815,127 @@ mod mcp_live_tests {
         assert!(output.contains("disabled"), "{output}");
 
         manager.shutdown_all().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod todo_reminder_tests {
+    use super::*;
+    use crate::tools::tasks::TodoItem;
+
+    #[test]
+    fn todo_reminder_state_enforces_threshold_cooldown_and_reset() {
+        let mut state = TodoReminderState::default();
+        for _ in 0..(STALE_TODO_TURN_THRESHOLD - 1) {
+            assert_eq!(state.record_turn(false), None);
+        }
+        assert_eq!(state.record_turn(false), Some(STALE_TODO_TURN_THRESHOLD));
+        for _ in 0..STALE_TODO_COOLDOWN_TURNS {
+            assert_eq!(state.record_turn(false), None);
+        }
+        assert_eq!(
+            state.record_turn(false),
+            Some(STALE_TODO_TURN_THRESHOLD + STALE_TODO_COOLDOWN_TURNS + 1)
+        );
+        // Updating todos resets both counter and cooldown.
+        assert_eq!(state.record_turn(true), None);
+        for _ in 0..(STALE_TODO_TURN_THRESHOLD - 1) {
+            assert_eq!(state.record_turn(false), None);
+        }
+        assert_eq!(state.record_turn(false), Some(STALE_TODO_TURN_THRESHOLD));
+    }
+
+    #[test]
+    fn format_stale_todo_reminder_skips_completed_and_formats_remaining() {
+        assert_eq!(format_stale_todo_reminder(&[], Some(4)), None);
+        assert_eq!(
+            format_stale_todo_reminder(
+                &[TodoItem {
+                    content: "Done".into(),
+                    status: "completed".into(),
+                }],
+                None,
+            ),
+            None
+        );
+
+        let todos = vec![
+            TodoItem {
+                content: "Check env".into(),
+                status: "completed".into(),
+            },
+            TodoItem {
+                content: "Build JAR".into(),
+                status: "in_progress".into(),
+            },
+            TodoItem {
+                content: "Verify login".into(),
+                status: "pending".into(),
+            },
+        ];
+
+        let turn_start = format_stale_todo_reminder(&todos, None).unwrap();
+        assert!(turn_start.starts_with("<system-reminder>\n"));
+        assert!(turn_start.contains("1/3 completed, 2 remaining"));
+        assert!(turn_start.contains("- [in_progress] Build JAR"));
+        assert!(turn_start.contains("- [pending] Verify login"));
+        assert!(!turn_start.contains("Check env"));
+
+        let mid_turn = format_stale_todo_reminder(&todos, Some(4)).unwrap();
+        assert!(mid_turn.contains("2 incomplete item(s) (1/3 completed)"));
+        assert!(mid_turn.contains("4 tool turn(s)"));
+        assert!(mid_turn.contains("TodoWrite"));
+    }
+
+    #[test]
+    fn detects_last_assistant_todo_write_and_merges_anthropic_reminder() {
+        let mut anthropic_msgs = vec![
+            AnthropicMessage {
+                role: "assistant".into(),
+                content: AnthropicContent::Blocks(vec![ContentBlock::ToolUse {
+                    id: "1".into(),
+                    name: "TodoWrite".into(),
+                    input: serde_json::json!({"todos": []}),
+                }]),
+            },
+            AnthropicMessage {
+                role: "user".into(),
+                content: AnthropicContent::Text("continue".into()),
+            },
+        ];
+        assert!(anthropic_last_assistant_called_todo_write(&anthropic_msgs));
+        append_anthropic_user_reminder(&mut anthropic_msgs, "<system-reminder>hi</system-reminder>".into());
+        assert_eq!(anthropic_msgs.len(), 2);
+        match &anthropic_msgs[1].content {
+            AnthropicContent::Blocks(blocks) => assert_eq!(blocks.len(), 2),
+            _ => panic!("expected merged user blocks"),
+        }
+
+        let openai_msgs = vec![
+            OpenAIMessage {
+                role: "assistant".into(),
+                content: OpenAIContent::Text(String::new()),
+                tool_calls: Some(vec![crate::native_engine::openai_client::OpenAIToolCall {
+                    id: "call_1".into(),
+                    call_type: "function".into(),
+                    function: crate::native_engine::openai_client::FunctionCall {
+                        name: "Bash".into(),
+                        arguments: "{}".into(),
+                    },
+                }]),
+                tool_call_id: None,
+                reasoning_content: None,
+                provider_content: None,
+            },
+            OpenAIMessage {
+                role: "user".into(),
+                content: OpenAIContent::Text("continue".into()),
+                tool_calls: None,
+                tool_call_id: None,
+                reasoning_content: None,
+                provider_content: None,
+            },
+        ];
+        assert!(!openai_last_assistant_called_todo_write(&openai_msgs));
     }
 }

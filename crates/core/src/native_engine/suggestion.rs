@@ -14,6 +14,23 @@ use std::{
 };
 
 const TTL: Duration = Duration::from_secs(300);
+/// Hard limit for one suggestion request; request recording reports it by name.
+pub(super) const SUGGESTION_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Reads the reasoning effort that is actually on the wire, whatever the
+/// protocol calls it. The configured effort can differ from it.
+fn wire_effort(body: &Value) -> Option<&str> {
+    [
+        &body["reasoning"]["effort"],
+        &body["reasoning_effort"],
+        &body["output_config"]["effort"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+}
+/// Skip background prompt suggestions when context is already large so we do
+/// not burn a slow, timeout-prone side request on heavy sessions.
+const MAX_SUGGESTION_INPUT_TOKENS: u64 = 64_000;
 const INSTRUCTION: &str = "Write the next message this user is likely to type, using their language and style. Return only 2–12 words. Leave the reply empty if their next step is unclear. Omit evaluations, questions, assistant narration, and ideas the user hasn't raised.";
 
 // The transport records the final JSON after protocol-specific changes. Only
@@ -61,8 +78,21 @@ impl SuggestionCapture {
         options: &RequestOptions,
     ) {
         let mut capture = self.0.lock().unwrap();
+        let is_max_effort = snapshot["effort"]
+            .as_str()
+            .is_some_and(|effort| effort.eq_ignore_ascii_case("max"));
+        let input_tokens = snapshot["inputTokens"].as_u64().unwrap_or_default();
+        let high_context = input_tokens >= MAX_SUGGESTION_INPUT_TOKENS
+            || snapshot["contextWindow"]
+                .as_u64()
+                .filter(|&w| w > 0)
+                .is_some_and(|w| input_tokens.saturating_mul(100) / w >= 40);
         let cache_read = snapshot["cacheReadTokens"].as_u64().unwrap_or_default() > 0;
-        if snapshot["status"] == "completed" && (cache_read || capture.automatic_cache) {
+        if snapshot["status"] == "completed"
+            && !is_max_effort
+            && !high_context
+            && (cache_read || capture.automatic_cache)
+        {
             capture.completed = Some(CompletedRequest {
                 provider: provider.clone(),
                 options: options.clone().with_purpose("suggestion"),
@@ -87,6 +117,10 @@ impl SuggestionCapture {
             return Ok(None);
         };
         if finished.elapsed() > TTL || !guard.is_current()? {
+            return Ok(None);
+        }
+        // A max-effort side request is too slow for the time limit and burns quota.
+        if wire_effort(&request.body).is_some_and(|e| e.eq_ignore_ascii_case("max")) {
             return Ok(None);
         }
         options.suggestion_guard = Some((guard.clone(), finished + TTL));
@@ -147,7 +181,8 @@ impl SuggestionCapture {
         };
         tokio::select! {
             result = invalidated => result,
-            result = identity.scope(tokio::time::timeout(Duration::from_secs(15), operation)) => result?,
+            result = identity.scope(tokio::time::timeout(SUGGESTION_TIMEOUT, operation)) => result
+                .map_err(|_| anyhow::anyhow!("suggestion timeout {}s", SUGGESTION_TIMEOUT.as_secs()))?,
         }
     }
 }
@@ -199,6 +234,15 @@ fn automatic_cache(url: &str, model: &str) -> bool {
 mod tests {
     use super::*;
     use crate::native_engine::provider_manager::Provider;
+
+    #[test]
+    fn wire_effort_reads_every_protocol_field_and_timeout_is_45s() {
+        assert_eq!(SUGGESTION_TIMEOUT, Duration::from_secs(45));
+        assert_eq!(wire_effort(&json!({"reasoning":{"effort":"max"}})), Some("max"));
+        assert_eq!(wire_effort(&json!({"reasoning_effort":"high"})), Some("high"));
+        assert_eq!(wire_effort(&json!({"output_config":{"effort":"max"}})), Some("max"));
+        assert_eq!(wire_effort(&json!({"input":[]})), None);
+    }
 
     #[test]
     fn automatic_cache_depends_on_the_service_host_and_model() {

@@ -6,7 +6,28 @@ use crate::native_engine::{
     provider_runtime,
 };
 use rusqlite::OptionalExtension;
-use std::time::Duration;
+use std::{
+    collections::HashSet,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
+
+fn unsupported_compact_endpoints() -> &'static Mutex<HashSet<String>> {
+    static ENDPOINTS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    ENDPOINTS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn is_compact_endpoint_unsupported(url: &str) -> bool {
+    unsupported_compact_endpoints()
+        .lock()
+        .is_ok_and(|set| set.contains(url))
+}
+
+fn mark_compact_endpoint_unsupported(url: &str) {
+    if let Ok(mut set) = unsupported_compact_endpoints().lock() {
+        set.insert(url.to_owned());
+    }
+}
 
 pub(crate) fn key(message: &str) -> String {
     format!("compaction.native.{message}")
@@ -25,20 +46,30 @@ pub(crate) fn load(conn: &rusqlite::Connection, message: &str) -> Result<Option<
 }
 
 pub(crate) fn supports(provider: &ResolvedProvider) -> bool {
-    provider
+    let eligible = provider
         .model
         .id
         .rsplit('/')
         .next()
         .is_some_and(|id| id.starts_with("gpt-") || id.starts_with("chatgpt-"))
-        && compact_transport(provider)
+        && compact_transport(provider);
+    if !eligible {
+        return false;
+    }
+    if let Ok((url, _)) = provider_runtime::compact_endpoint(provider) {
+        if is_compact_endpoint_unsupported(url.as_str()) {
+            return false;
+        }
+    }
+    true
 }
 
 fn compact_transport(provider: &ResolvedProvider) -> bool {
     matches!(provider.provider.api_format, ApiFormat::OpenAI)
         && provider.provider.builtin_id.is_some()
-        && provider_runtime::resolved_transport(provider)
-            .is_ok_and(|(protocol, _)| protocol == "openai-responses")
+        && provider_runtime::resolved_transport(provider).is_ok_and(|(protocol, _)| {
+            matches!(protocol, "openai-responses" | "openai-codex-responses")
+        })
 }
 
 pub(crate) fn matches_provider(native: &Value, provider: &ResolvedProvider) -> bool {
@@ -177,36 +208,48 @@ pub(crate) async fn generate_messages_with_options(
             .and_then(|context| context.parent_session_id.as_deref()),
         options.model_request_id.as_deref(),
     );
+    let url_key = url.as_str().to_owned();
     let request = client
         .post(url)
         .headers(headers)
         .headers(options.headers(provider)?)
         .headers(identity.headers())
         .json(&body);
-    let bytes = crate::performance::retry_with_backoff(|| async {
-        let attempt = request
-            .try_clone()
-            .context("Cannot replay native compaction request")?;
-        let response = crate::native_engine::request_recording::send(
-            attempt,
-            &options,
-            provider,
-            "openai-responses-compact",
-            false,
-        )
-        .await?;
-        let mut response = crate::performance::checked_response(response).await?;
-        const LIMIT: usize = 32 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            ensure!(
-                bytes.len() + chunk.len() <= LIMIT,
-                "Native compaction response exceeds 32 MiB"
-            );
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
-    })
+    // Use a single fast attempt on `/responses/compact` so 404/405/503
+    // immediately fall back to prompt-based summary compaction instead of
+    // hammering an unsupported or degraded compact endpoint.
+    let budget = crate::performance::AttemptBudget::new(1);
+    let bytes = crate::performance::retry_with_backoff_budget(
+        || async {
+            let attempt = request
+                .try_clone()
+                .context("Cannot replay native compaction request")?;
+            let response = crate::native_engine::request_recording::send(
+                attempt,
+                &options,
+                provider,
+                "openai-responses-compact",
+                false,
+            )
+            .await?;
+            let status = response.status().as_u16();
+            if matches!(status, 404 | 405) {
+                mark_compact_endpoint_unsupported(&url_key);
+            }
+            let mut response = crate::performance::checked_response(response).await?;
+            const LIMIT: usize = 32 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                ensure!(
+                    bytes.len() + chunk.len() <= LIMIT,
+                    "Native compaction response exceeds 32 MiB"
+                );
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
+        },
+        &budget,
+    )
     .await
     .context("Native compaction gateway request failed")?;
     let result: Value = serde_json::from_slice(&bytes).context("Invalid native compaction JSON")?;

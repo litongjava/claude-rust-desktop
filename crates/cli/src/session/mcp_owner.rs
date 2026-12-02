@@ -49,8 +49,13 @@ impl Session {
     }
 
     pub(crate) async fn ensure_mcp(&self) -> Result<()> {
-        self.sdk_cancellable(initialize(self.local_mcp()?, &self.mcp_ready))
-            .await
+        self.sdk_cancellable(initialize(
+            &self.paths,
+            &self.workspace,
+            self.local_mcp()?,
+            &self.mcp_ready,
+        ))
+        .await
     }
 
     pub(super) async fn reset_local_mcp(&mut self) -> Result<()> {
@@ -62,19 +67,21 @@ impl Session {
     }
 }
 
-async fn initialize(manager: &McpServerManager, ready: &OnceCell<()>) -> Result<()> {
+async fn initialize(
+    paths: &RuntimePaths,
+    workspace: &Path,
+    manager: &McpServerManager,
+    ready: &OnceCell<()>,
+) -> Result<()> {
     ready
         .get_or_try_init(|| async {
             manager.initialize().await?;
-            for server in manager.list_servers().await {
-                if server.enabled {
-                    if let Err(error) = manager.start_automatically(&server.id).await {
-                        crate::compaction::notice(&format!(
-                            "MCP: {} failed to start: {error:#}",
-                            server.id
-                        ));
-                    }
-                }
+            let active_mode = deepseek_code_core::modes::active_mode_for_workspace(
+                &paths.data_dir,
+                Some(workspace),
+            );
+            for (id, error) in manager.sync_for_mode(&active_mode).await {
+                crate::compaction::notice(&format!("MCP: {id} failed to start: {error}"));
             }
             Ok::<_, anyhow::Error>(())
         })
@@ -99,6 +106,102 @@ pub(crate) async fn local_operation(
     op: McpOp,
 ) -> Result<McpResult> {
     reconcile(manager).await;
+    if matches!(op, McpOp::SyncMode) {
+        let active_mode = deepseek_code_core::modes::active_mode_for_workspace(
+            &paths.data_dir,
+            Some(workspace),
+        );
+        let notices = manager.sync_for_mode(&active_mode).await;
+        return Ok(McpResult::Reloaded { notices });
+    }
+    if matches!(op, McpOp::ListServers) {
+        let active_mode = deepseek_code_core::modes::active_mode_for_workspace(
+            &paths.data_dir,
+            Some(workspace),
+        );
+        let servers = manager
+            .list_servers()
+            .await
+            .into_iter()
+            .map(|mut server| {
+                server.enabled = deepseek_code_core::modes::effective_mcp_enabled(
+                    &active_mode,
+                    &server.id,
+                    server.enabled,
+                );
+                server
+            })
+            .collect();
+        return Ok(McpResult::Servers {
+            servers,
+            tools: manager.get_all_tools().await,
+        });
+    }
+    if let McpOp::State {
+        server: Some(query),
+        state: Some(label),
+    } = &op
+    {
+        let servers = manager.list_servers().await;
+        let found = crate::mcp_states::find(&servers, query)
+            .ok_or_else(|| anyhow::anyhow!("Unknown MCP server {query}"))?
+            .clone();
+        let update: deepseek_code_core::mcp::states::McpState = label.parse()?;
+        let currently_enabled: Vec<String> = servers
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
+        let updated_mode = deepseek_code_core::modes::set_mode_mcp_enabled(
+            &paths.data_dir,
+            workspace,
+            &found.id,
+            update != deepseek_code_core::mcp::states::McpState::Off,
+            &currently_enabled,
+        )?;
+        if update != deepseek_code_core::mcp::states::McpState::Off {
+            deepseek_code_core::mcp::states::set(&paths.data_dir, &found.id, update)?;
+        }
+        let errors = manager.sync_for_mode(&updated_mode).await;
+        let failure = errors
+            .into_iter()
+            .find(|(id, _)| id == &found.id)
+            .map(|(_, err)| err);
+        return Ok(McpResult::State {
+            text: format!("{}  {}", found.name, update.label()),
+            failure,
+        });
+    }
+    if let McpOp::Enable { server } = &op {
+        let servers = manager.list_servers().await;
+        let found = crate::mcp_states::find(&servers, server)
+            .ok_or_else(|| anyhow::anyhow!("Unknown MCP server {server}"))?
+            .clone();
+        let stored = deepseek_code_core::mcp::states::load(&paths.data_dir);
+        let target = crate::mcp_menu::enable_target_state(&stored, &found.id);
+        let currently_enabled: Vec<String> = servers
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
+        let updated_mode = deepseek_code_core::modes::set_mode_mcp_enabled(
+            &paths.data_dir,
+            workspace,
+            &found.id,
+            true,
+            &currently_enabled,
+        )?;
+        deepseek_code_core::mcp::states::set(&paths.data_dir, &found.id, target)?;
+        let errors = manager.sync_for_mode(&updated_mode).await;
+        let failure = errors
+            .into_iter()
+            .find(|(id, _)| id == &found.id)
+            .map(|(_, err)| err);
+        return Ok(McpResult::State {
+            text: format!("{}  {}", found.name, target.label()),
+            failure,
+        });
+    }
     if matches!(op, McpOp::ReloadPlugins | McpOp::SetPluginEnabled { .. }) {
         let context = crate::services::context(paths)?;
         let notices = if let McpOp::SetPluginEnabled { id, enabled } = op {
@@ -163,7 +266,7 @@ impl WorkerMcp {
     }
 
     async fn call(&self, op: McpOp) -> Result<McpResult> {
-        initialize(&self.manager, &self.ready).await?;
+        initialize(&self.paths, &self.workspace, &self.manager, &self.ready).await?;
         local_operation(&self.paths, &self.workspace, &self.manager, op).await
     }
 

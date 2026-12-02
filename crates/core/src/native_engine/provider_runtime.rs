@@ -1,7 +1,7 @@
 //! Native built-in provider transport. No child process or JavaScript runtime is used.
 use super::{openai_client::OpenAIMessage, provider_manager::ResolvedProvider};
 use crate::{
-    performance::{checked_response, retry_with_backoff},
+    performance::checked_response,
     tools::ToolDefinition,
 };
 use anyhow::{bail, Context, Result};
@@ -432,6 +432,27 @@ pub(super) fn request_body(
     }
     if protocol == "openai-codex-responses" {
         body.as_object_mut().unwrap().remove("max_output_tokens");
+        // Place system instructions at input[0] as a developer message with an
+        // empty top-level instructions field so multi-turn prompt caching hits
+        // the stable [tools -> developer -> input...] prefix.
+        if let Some(instructions) = body
+            .get("instructions")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        {
+            body["instructions"] = serde_json::json!("");
+            if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
+                input.insert(
+                    0,
+                    serde_json::json!({
+                        "type": "message",
+                        "role": "developer",
+                        "content": [{"type": "input_text", "text": instructions}]
+                    }),
+                );
+            }
+        }
     }
     if protocol == "mistral-conversations" {
         body.as_object_mut().unwrap().remove("stream_options");
@@ -607,7 +628,11 @@ fn resolve_endpoint(
             }
         }
         "openai-responses" if protocol == "openai-codex-responses" => {
-            if base.ends_with("/codex") || base.ends_with("/codex/responses") {
+            if base.ends_with("/codex")
+                || base.ends_with("/codex/responses")
+                || (entry["id"] != "openai-codex"
+                    && (base.ends_with("/v1") || base.ends_with("/responses")))
+            {
                 endpoint(base, "/responses")
             } else {
                 endpoint(base, "/codex/responses")
@@ -679,10 +704,14 @@ fn catalog_headers(
         }
     }
     if protocol == "openai-codex-responses" {
-        headers.insert(
-            "chatgpt-account-id",
-            HeaderValue::from_str(&codex_account(key)?)?,
-        );
+        if entry["id"] == "openai-codex" {
+            headers.insert(
+                "chatgpt-account-id",
+                HeaderValue::from_str(&codex_account(key)?)?,
+            );
+        } else if let Ok(account) = codex_account(key) {
+            headers.insert("chatgpt-account-id", HeaderValue::from_str(&account)?);
+        }
         headers.insert(
             "openai-beta",
             HeaderValue::from_static("responses=experimental"),
@@ -857,55 +886,33 @@ pub(super) async fn stream_body(
             })
         }
     };
-    if api == "openai-completions" {
-        // A fallible initialization keeps a malformed configuration an error
-        // instead of caching its defaults for the rest of the process.
-        crate::config::OrchestrationConfig::init_global()?;
-        return super::stream_retry::attempts_with_budget(identity, opened, chat_decoder, budget)
-            .await;
-    }
-    let response = retry_with_backoff(|| {
-        let response = opened(&identity);
-        async move { response.await }
-    })
-    .await?;
-    let mut bytes = response.bytes_stream();
-    let stream: ProviderStream = Box::pin(async_stream::try_stream! {
-        let mut pending = Vec::new();
-        let mut state = events::State::default();
-        while let Some(part) = bytes.next().await {
-            pending.extend_from_slice(&part?);
-            if pending.len() > 16 * 1024 * 1024 { Err(anyhow::anyhow!("Provider SSE frame exceeds 16 MiB"))?; }
-            if api == "bedrock-converse-stream" {
-                while let Some(value)=bedrock::next(&mut pending)? {for chunk in state.convert(&api,value)? {yield format!("data: {}\n\n",chunk);}}
-                continue;
-            }
-            while let Some((end, separator)) = frame_end(&pending) {
-                let frame = String::from_utf8(pending[..end].to_vec()).context("Provider returned invalid UTF-8")?;
-                pending.drain(..end + separator);
-                let data = frame.lines().filter_map(|line| line.strip_prefix("data:").map(|v| v.strip_prefix(' ').unwrap_or(v))).collect::<Vec<_>>().join("\n");
-                if data.is_empty() { continue; }
-                if data == "[DONE]" { state.finished = true; continue; }
-                let value: Value = serde_json::from_str(&data).context("Invalid provider SSE JSON")?;
-                for chunk in state.convert(&api, value)? { yield format!("data: {}\n\n", chunk); }
-            }
-        }
-        if !pending.iter().all(u8::is_ascii_whitespace) { Err(anyhow::anyhow!("Provider stream ended inside an SSE frame"))?; }
-        if !state.finished { Err(anyhow::anyhow!("Provider stream ended before completion"))?; }
-        if let Some(chunk)=state.complete(&api) {yield format!("data: {}\n\n",chunk);}
-        yield "data: [DONE]\n\n".to_string();
-    });
-    Ok((stream, crate::performance::AttemptCounter::default()))
+    // A fallible initialization keeps a malformed configuration an error
+    // instead of caching its defaults for the rest of the process.
+    crate::config::OrchestrationConfig::init_global()?;
+    super::stream_retry::attempts_with_budget(
+        identity,
+        opened,
+        move |response| provider_decoder(api.clone(), response),
+        budget,
+    )
+    .await
 }
 
-/// Decode one Chat Completions response. Parser state is rebuilt for every
-/// attempt, and a clean EOF after a wholly empty prelude is left to the shared
-/// prelude gate so it can reopen the request. Raw provider data closes that
-/// window immediately: an unfinished frame, a terminal marker, content of any
-/// kind, an opaque part, unknown data or a provider error.
+/// Decode one Chat Completions response. Kept as a named entry for tests and
+/// callers that specifically exercise Chat Completions framing.
 pub(super) fn chat_decoder(response: reqwest::Response) -> super::stream_retry::DecodedStream {
+    provider_decoder("openai-completions".to_owned(), response)
+}
+
+/// Decode one built-in provider response stream. Parser state is rebuilt for
+/// every attempt, and a body read error or clean EOF before any non-prelude
+/// data is left retryable by `stream_retry::attempts_with_budget`. Raw provider
+/// data closes that window immediately so a retry can never duplicate content.
+fn provider_decoder(
+    api: String,
+    response: reqwest::Response,
+) -> super::stream_retry::DecodedStream {
     Box::pin(async_stream::try_stream! {
-        let api = "openai-completions";
         let mut bytes = response.bytes_stream();
         let mut pending = Vec::new();
         let mut state = events::State::default();
@@ -919,7 +926,12 @@ pub(super) fn chat_decoder(response: reqwest::Response) -> super::stream_retry::
                 Err(error) => {
                     // A read failure is retryable only while nothing received so
                     // far would be duplicated by a new request.
-                    let failure = if barrier || !pending.iter().all(u8::is_ascii_whitespace) {
+                    let has_partial = if api == "bedrock-converse-stream" {
+                        !pending.is_empty()
+                    } else {
+                        !pending.iter().all(u8::is_ascii_whitespace)
+                    };
+                    let failure = if barrier || has_partial {
                         anyhow::Error::new(super::stream_retry::NoReplay::with_terminal_marker(
                             error, terminal,
                         ))
@@ -931,6 +943,16 @@ pub(super) fn chat_decoder(response: reqwest::Response) -> super::stream_retry::
             };
             pending.extend_from_slice(&part);
             if pending.len() > 16 * 1024 * 1024 { Err(anyhow::anyhow!("Provider SSE frame exceeds 16 MiB"))?; }
+            if api == "bedrock-converse-stream" {
+                while let Some(value) = bedrock::next(&mut pending)? {
+                    barrier = true;
+                    for chunk in state.convert(&api, value)? {
+                        yield format!("data: {}\n\n", chunk);
+                    }
+                    if state.finished { barrier = true; }
+                }
+                continue;
+            }
             while let Some((end, separator)) = frame_end(&pending) {
                 let frame = String::from_utf8(pending[..end].to_vec()).context("Provider returned invalid UTF-8")?;
                 pending.drain(..end + separator);
@@ -944,17 +966,30 @@ pub(super) fn chat_decoder(response: reqwest::Response) -> super::stream_retry::
                     continue;
                 }
                 let value: Value = serde_json::from_str(&data).context("Invalid provider SSE JSON")?;
-                if let Some(error) = chat_error(&value) {
-                    // Remote text is reduced here, before any diagnostic exists.
-                    let failure = crate::performance::RequestFailure::remote_event(error, None, None, barrier);
-                    Err(anyhow::Error::new(failure))?;
+                if !barrier && (!value["error"].is_null() || value["type"] == "error") {
+                    let payload = if !value["error"].is_null() {
+                        &value["error"]
+                    } else {
+                        &value
+                    };
+                    if let Some(retryable) = super::stream_retry::transient_stream_error(payload) {
+                        Err(anyhow::Error::new(retryable))?;
+                    }
+                }
+                if api == "openai-completions" {
+                    if let Some(error) = chat_error(&value) {
+                        // Remote text is reduced here, before any diagnostic exists.
+                        let failure = crate::performance::RequestFailure::remote_event(error, None, None, barrier);
+                        Err(anyhow::Error::new(failure))?;
+                    }
                 }
                 // Raw eligibility is decided before normalization can drop data.
                 if !super::stream_retry::empty_prelude_value(&value) { barrier = true; }
-                for chunk in state.convert(api, value)? {
+                for chunk in state.convert(&api, value)? {
+                    barrier = true;
                     yield format!("data: {}\n\n", chunk);
                 }
-                // A finish_reason is as terminal as a raw [DONE] marker.
+                // A finish_reason or response.completed is as terminal as [DONE].
                 if state.finished { barrier = true; }
             }
         }
@@ -964,7 +999,7 @@ pub(super) fn chat_decoder(response: reqwest::Response) -> super::stream_retry::
                 Err(anyhow::anyhow!("Provider stream ended before completion"))?;
             }
         } else {
-            if let Some(chunk)=state.complete(api) {yield format!("data: {}\n\n",chunk);}
+            if let Some(chunk) = state.complete(&api) { yield format!("data: {}\n\n", chunk); }
             yield "data: [DONE]\n\n".to_string();
         }
     })

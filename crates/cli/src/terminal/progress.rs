@@ -651,25 +651,7 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
     } else if name == "Python" {
         python_preview(input)
     } else if matches!(name.as_str(), "Bash" | "PowerShell") {
-        input["command"].as_str().map(|command| {
-            let lower = command.to_ascii_lowercase();
-            if [
-                "password",
-                "token",
-                "secret",
-                "api_key",
-                "api-key",
-                "authorization",
-                "bearer",
-            ]
-            .iter()
-            .any(|key| lower.contains(key))
-            {
-                "[credential-like command; preview hidden]".to_owned()
-            } else {
-                single_line(command)
-            }
-        })
+        input["command"].as_str().map(single_line)
     } else {
         ["file_path", "path", "pattern", "agent_type", "operation", "prompt"]
             .iter()
@@ -1053,7 +1035,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_previews_are_bounded_single_lines_and_hide_credentials() {
+    fn tool_previews_are_bounded_single_lines_and_show_actual_bash_command() {
         assert_eq!(
             tool_preview(
                 "Bash",
@@ -1061,11 +1043,13 @@ mod tests {
             ),
             "Bash: cargo test --locked"
         );
-        assert!(!tool_preview(
-            "Bash",
-            &serde_json::json!({"command": "curl -H 'Authorization: Bearer abc'"})
-        )
-        .contains("abc"));
+        assert_eq!(
+            tool_preview(
+                "Bash",
+                &serde_json::json!({"command": "curl -H 'Authorization: Bearer abc'"})
+            ),
+            "Bash: curl -H 'Authorization: Bearer abc'"
+        );
         let preview = tool_preview(
             "Read",
             &serde_json::json!({"file_path": "你好\u{1b}[2J\nfile"}),
