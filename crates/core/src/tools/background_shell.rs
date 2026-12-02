@@ -427,14 +427,22 @@ fn lease_held(_file: &std::fs::File) -> std::io::Result<bool> {
 
 /// Shared status presentation without loading process logs.
 pub fn task_status(root: &Path, session: &str, task: &Value) -> Result<String> {
+    if terminal(&task["status"]) || task["status"] == "deleted" {
+        return Ok(task["status"].as_str().unwrap_or("unknown").to_owned());
+    }
     let directory = directory(root, session, task)?;
-    if verified_owner_loss(&directory, task)?.is_some() {
+    // Aggregate readers can still establish liveness from the heartbeat and lease
+    // if this one supervisor record is unreadable. Direct reads report its error.
+    if matches!(verified_owner_loss(&directory, task), Ok(Some(_))) {
         return Ok("failed".into());
     }
     Ok(heartbeat_status(&directory, task))
 }
 
 fn heartbeat_status(directory: &Path, task: &Value) -> String {
+    if task["status"] != "running" {
+        return task["status"].as_str().unwrap_or("unknown").to_owned();
+    }
     let fresh = std::fs::metadata(directory.join("heartbeat"))
         .and_then(|metadata| metadata.modified())
         .ok()
@@ -445,11 +453,12 @@ fn heartbeat_status(directory: &Path, task: &Value) -> String {
     // nothing can consume the task's input any more. Unknown identities keep the
     // historical heartbeat rule so old records stay readable.
     let owner_gone = owner_proven_gone(directory);
-    if task["status"] == "running" && (owner_gone || !fresh) {
-        "unresponsive".into()
+    if owner_gone || !fresh {
+        "unresponsive"
     } else {
-        task["status"].as_str().unwrap_or("unknown").to_owned()
+        "running"
     }
+    .into()
 }
 
 /// Runs a task with its owning session; used by the Monitor tool and the CLI
@@ -1549,7 +1558,14 @@ pub fn display_snapshot(root: &Path, session: &str, id: &str, window: LogWindow)
     );
     let logs = directory(root, session, &task)?;
     if !monitor {
-        task["status"] = json!(task_status(root, session, &task)?);
+        if let Some(facts) = verified_owner_loss(&logs, &task)? {
+            task["status"] = json!("failed");
+            if let Some(finished_at) = owner_loss_finished_at(&task, &facts) {
+                task["finishedAt"] = json!(finished_at);
+            }
+        } else {
+            task["status"] = json!(heartbeat_status(&logs, &task));
+        }
     }
     for stream in ["stdout", "stderr"] {
         task[stream] = json!(window.read(&logs.join(format!("{stream}.log")))?.0);
@@ -1668,6 +1684,14 @@ fn owner_loss_facts(state: &Value) -> Value {
     })
 }
 
+fn owner_loss_finished_at(task: &Value, facts: &Value) -> Option<String> {
+    if let Some(finished) = task["finishedAt"].as_str() {
+        return Some(finished.to_owned());
+    }
+    let ms = facts["supervisor_recorded_ms"].as_i64()?;
+    chrono::DateTime::from_timestamp_millis(ms).map(|time| time.to_rfc3339())
+}
+
 fn owner_proven_gone(directory: &Path) -> bool {
     OwnerProbe::open(directory).is_ok_and(|probe| matches!(probe.state(), OwnerState::Gone(_)))
 }
@@ -1684,16 +1708,12 @@ fn verified_owner_loss(directory: &Path, task: &Value) -> Result<Option<Value>> 
     // owner loss, every later query returns those persisted facts without
     // depending on the supervisor file, which may since have been removed or
     // damaged. No second write happens.
-    if let Some(facts) = stored_owner_loss(task) {
-        return Ok(Some(facts));
+    if terminal(&task["status"]) || task["status"] == "deleted" {
+        return Ok(stored_owner_loss(task));
     }
     let Some(state) = supervisor_owner_loss(directory)? else {
         return Ok(None);
     };
-    let stored = task["status"].as_str().unwrap_or("unknown");
-    if matches!(stored, "completed" | "failed" | "cancelled" | "deleted") {
-        return Ok(None);
-    }
     // A live owner still owns its own lifecycle; the record is advisory only
     // once the exact recorded owner process is gone.
     if !owner_proven_gone(directory) {
@@ -1727,15 +1747,14 @@ fn reconcile_owner_loss(
             facts: Some(facts),
         }));
     }
-    let id = task["id"].as_str().context("Task ID missing")?;
+    let finished_at = owner_loss_finished_at(task, &facts);
     #[cfg(test)]
     reconcile_probe::before_update();
     let (current, applied) = match super::tasks::update_if_unchanged(
-        id,
-        stored,
-        task["updatedAt"].as_str(),
+        task,
         "failed",
         &facts.to_string(),
+        finished_at.as_deref(),
         root,
         session,
     ) {
@@ -1745,8 +1764,12 @@ fn reconcile_owner_loss(
             // record could not be written is surfaced separately.
             facts["task_record_updated"] = json!(false);
             facts["task_record_error"] = json!(format!("{error:#}"));
+            let mut observed = task.clone();
+            if let Some(finished_at) = finished_at {
+                observed["finishedAt"] = json!(finished_at);
+            }
             return Ok(Some(OwnerLoss {
-                task: task.clone(),
+                task: observed,
                 facts: Some(facts),
             }));
         }
@@ -2469,6 +2492,58 @@ mod tests {
         std::fs::write(directory.join("stdout.log"), b"captured before death\n").unwrap();
         std::fs::write(directory.join("stderr.log"), b"").unwrap();
         (root, session, id)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn damaged_supervisor_uses_liveness_evidence_and_limits_errors_to_direct_reads() {
+        let (root, session, id) = owner_loss_fixture(super::super::pty_owner::INTERACTION);
+        let task = super::super::tasks::read_for_session(&id, root.path(), &session).unwrap();
+        let dir = directory(root.path(), &session, &task).unwrap();
+        std::fs::write(dir.join("supervisor-state.json"), b"{").unwrap();
+        std::fs::write(dir.join("heartbeat"), b"").unwrap();
+        std::fs::remove_file(dir.join("owner.lock")).unwrap();
+        let lease = take_lease(&dir, &id).unwrap();
+        assert_eq!(
+            task_status(root.path(), &session, &task).unwrap(),
+            "running"
+        );
+        let heartbeat = std::fs::File::open(dir.join("heartbeat")).unwrap();
+        heartbeat
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(30))
+            .unwrap();
+        assert_eq!(
+            task_status(root.path(), &session, &task).unwrap(),
+            "unresponsive"
+        );
+        heartbeat
+            .set_modified(std::time::SystemTime::now())
+            .unwrap();
+        drop(lease);
+        assert_eq!(
+            task_status(root.path(), &session, &task).unwrap(),
+            "unresponsive"
+        );
+        let error = display_snapshot(root.path(), &session, &id, LogWindow::Explicit).unwrap_err();
+        assert!(
+            error.to_string().contains("supervisor-state.json"),
+            "{error}"
+        );
+        let done = super::super::tasks::execute_for_shell_owner(
+            "TaskUpdate",
+            json!({"id":id,"status":"completed"}),
+            root.path(),
+            &session,
+        )
+        .unwrap();
+        assert_eq!(
+            task_status(root.path(), &session, &done).unwrap(),
+            "completed"
+        );
+        assert_eq!(
+            display_snapshot(root.path(), &session, &id, LogWindow::Preview).unwrap()["status"],
+            "completed"
+        );
     }
 
     /// The first query reconciles once; every later query — full snapshot or
