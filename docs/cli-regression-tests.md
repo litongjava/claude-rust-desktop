@@ -505,6 +505,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- signals::
 
 对于一直报告 running 的 worker，运行 `cargo test --locked -p deepseek-code-cli --bin dcl termination_bounds_a_worker_that_never_settles`。确认终止请求写入 cancel，前端在首次终止信号的五秒期限后退出，stderr.log 记录超时。若取消本身出错，日志应同时保留原始观察错误和取消错误。
 
+Linux 前台 worker 的五秒期限从本次观察首次收到中断、终止或 stdout 写入失败时计算。运行 `cargo test --locked -p deepseek-code-cli --bin dcl -- worker_frontend::failure_tests::termination_matrix:: --nocapture`。SIGTERM、Ctrl+C 后 SIGTERM、SIGTERM 后 Ctrl+C、仅 Ctrl+C、stdout 写入失败后 SIGTERM 分别配合空闲写锁及持锁直到子进程退出，共十种组合。确认协作取消标记及时出现、后续信号不重置期限、原始诊断保留、任务仍为 running。最后两格保持 stderr 管道满，stdout 单独出错只分离视图。
+
 #### Q1. Linux PTY 断开
 
 ```bash

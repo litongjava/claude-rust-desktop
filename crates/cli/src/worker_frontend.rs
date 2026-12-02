@@ -2465,7 +2465,7 @@ mod failure_tests {
     /// holds one very large notice, so printing it blocks inside the tick
     /// branch instead of returning to the select.
     ///
-    /// Only a helper for the two signal tests below; without
+    /// Only a helper for the isolated observer tests. Without
     /// `DCL_OBSERVER_HELPER_DIR` it does nothing, so running ignored tests
     /// normally cannot signal this process.
     #[cfg(target_os = "linux")]
@@ -2532,17 +2532,36 @@ mod failure_tests {
         });
         std::fs::write(directory.join("output.jsonl"), format!("{notice}\n")).unwrap();
         std::fs::write(dir.join("job-id"), &id).unwrap();
-        std::fs::write(
-            dir.join("data-dir"),
-            paths.data_dir.display().to_string(),
-        )
-        .unwrap();
+        std::fs::write(dir.join("data-dir"), paths.data_dir.display().to_string()).unwrap();
         std::fs::write(dir.join("ready"), b"").unwrap();
+        // The matrix injects a real redirected stdout failure during attach.
+        // Restore the harness output before it prints the child's test result.
+        use std::os::fd::{AsFd, AsRawFd};
+        let stdout = std::io::stdout();
+        let saved = stdout.as_fd().try_clone_to_owned().unwrap();
+        if dir.join("fail-stdout").exists() {
+            let full = std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            assert!(unsafe { libc::dup2(full.as_raw_fd(), libc::STDOUT_FILENO) } >= 0);
+        }
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(30),
             attach(&cli, &session, &id, &mut None),
         )
         .await;
+        assert!(unsafe { libc::dup2(saved.as_raw_fd(), libc::STDOUT_FILENO) } >= 0);
+        let stdout_failed = result
+            .as_ref()
+            .ok()
+            .and_then(|r| r.as_ref().err())
+            .is_some_and(|e| e.is::<crate::terminal_output::StdoutWriteFailed>());
+        std::fs::write(
+            dir.join("observer-result"),
+            format!("{result:?}\nstdout_failed={stdout_failed}"),
+        )
+        .unwrap();
         println!("observer helper finished: {result:?}");
     }
 
@@ -2652,6 +2671,21 @@ mod failure_tests {
         (id, data)
     }
 
+    #[cfg(target_os = "linux")]
+    mod termination_matrix;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn broken_stdout_alone_detaches_the_running_worker() {
+        termination_matrix::check_stdout_only();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hangup_obeys_the_deadline_with_a_contended_writer() {
+        termination_matrix::check_hangup();
+    }
+
     /// A Ctrl-C delivered while the observer is printing inside a tick (not
     /// polling the select) must still cancel the job. The parent shrinks the
     /// stderr pipe to 4 KiB and stops reading at the notice prefix, so the
@@ -2713,14 +2747,13 @@ mod failure_tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         // SAFETY: sending a signal to the child this test started.
         assert_eq!(unsafe { kill(pid as std::ffi::c_int, SIGINT) }, 0);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let _ = release_tx.send(());
         let cancel = data.join("tasks/background").join(&id).join("cancel");
         assert!(
-            signal_wait_for_path(&cancel, 10),
+            signal_wait_for_path(&cancel, 1),
             "a Ctrl-C received during a tick was lost: no {}",
             cancel.display()
         );
+        let _ = release_tx.send(());
         signal_finish_job(cancel.parent().unwrap());
         assert!(
             signal_wait_exit(helper.child(), 15).is_some(),
