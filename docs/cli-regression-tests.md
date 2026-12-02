@@ -912,7 +912,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 ### N2. 可选的本机 Codex Node REPL
 
-- `python -m unittest discover -s integrations/codex-node-repl -p 'test_*.py'`：检查 Store、macOS 应用包与 Linux 发行包的路径选择，缺组件时拒绝，显式 Sky 开关和子进程环境边界。
+- `python -m unittest discover -s integrations/codex-node-repl -p 'test_*.py'`：检查 Store、macOS 应用包与 Linux 发行包的路径选择，缺少必需组件时报错、可选插件目录拒读时仍能定位 JS、显式 Sky 开关和子进程环境边界。
 - `cargo test --locked -p deepseek-code-core --lib node_repl_does_not_grant_read_only_capability_from_server_hints`：即使服务器声明 JS 只读，也不能据此授予 Plan/Auto 只读能力。保留普通 MCP 的既有行为。
 - [安装与分平台验收](codex-node-repl.md)：在未注册的隔离目录验证普通一轮；注册后用 ToolLoad、`6 * 7` 和受控 PNG 检查**下一次模型请求**。有真正桌面权限的系统才另测指定窗口截图和视觉识别；不以合成图片、目录夹具或 WSL 代替。
 
