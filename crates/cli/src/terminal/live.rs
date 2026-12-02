@@ -1270,12 +1270,14 @@ fn clip(text: &str, width: usize) -> String {
     super::input::editor::clipped(text, width)
 }
 fn terminal_text(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .chars()
+    sanitize_inspection_text(text).replace('\n', "\r\n")
+}
+
+fn sanitize_inspection_text(text: &str) -> String {
+    text.chars()
         .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
         .collect::<String>()
         .replace('\t', "    ")
-        .replace('\n', "\r\n")
 }
 /// One row per waiting message, so several of them and the running calls fit.
 fn queued_rows(queued: &[String], width: usize) -> Vec<String> {
@@ -1395,7 +1397,7 @@ fn inspected_command(state: &State, id: &str) -> Option<String> {
             }
         }
     }
-    Some(text)
+    Some(sanitize_inspection_text(&text))
 }
 
 /// Return complete display rows with their original UTF-8 byte endpoints.
@@ -3769,7 +3771,7 @@ fn run(
             if let Some(text) = inspected_command(state, id) {
                 let page = (text, state.inspection_scroll, crate::terminal::size());
                 if last_shell_page.as_ref() != Some(&page) {
-                    draw_inspection(
+                    draw_sanitized_inspection(
                         "Running command · ↑/↓ scroll · click to collapse · Esc to close",
                         &page.0,
                         false,
@@ -3900,11 +3902,20 @@ pub(super) fn draw_inspection(
     sidebar: bool,
     scroll: usize,
 ) -> io::Result<()> {
+    draw_sanitized_inspection(title, &sanitize_inspection_text(text), sidebar, scroll)
+}
+
+fn draw_sanitized_inspection(
+    title: &str,
+    text: &str,
+    sidebar: bool,
+    scroll: usize,
+) -> io::Result<()> {
     let (columns, rows) = crate::terminal::size();
     let left = if sidebar { columns / 2 } else { 0 };
     let width = columns.saturating_sub(left + 1) as usize;
-    let body = terminal_text(text);
-    let wrapped = body.lines()
+    let wrapped = text
+        .lines()
         .flat_map(|line| super::markdown::wrap_styled(line, "", "", width))
         .collect::<Vec<_>>();
     let body: Vec<_> = wrapped.iter().map(String::as_str).collect();
@@ -4120,7 +4131,11 @@ mod tests {
             let dir = root.path().join("tasks/shell").join(&session).join(id);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("foreground-active"), id).unwrap();
-            std::fs::write(dir.join("stdout.log"), format!("output-{id}")).unwrap();
+            std::fs::write(
+                dir.join("stdout.log"),
+                format!("output-{id}\r\nINITIAL_RECORD\rCOMPLETE\nleft\tright\x07"),
+            )
+            .unwrap();
             let input = serde_json::json!({"command":format!("echo {id}\necho last-{id}")});
             let command =
                 super::super::tool_view::compact::expanded_shell_header("Bash", &input, false)
@@ -4131,7 +4146,7 @@ mod tests {
         let snapshots = ["alpha", "beta"].map(|id| {
             let snapshot = inspected_command(&state, id).unwrap();
             assert!(
-                snapshot.contains(&format!("echo last-{id})\n\n[stdout]\noutput-{id}")),
+                snapshot.contains(&format!("echo last-{id})\n\n[stdout]\noutput-{id}\nINITIAL_RECORDCOMPLETE\nleft    right")),
                 "{snapshot}"
             );
             snapshot.trim_end().to_owned()
