@@ -439,7 +439,7 @@ async fn repl_exit_during_startup_held() {
 // encounters the same full stderr pipe as the foreground renderer.
 async fn repl_blocked_stderr(held: bool) {
     use deepseek_code_core::services::background_sessions as jobs;
-    use std::{ffi::CString, net::TcpListener, os::unix::ffi::OsStrExt};
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -454,20 +454,34 @@ async fn repl_blocked_stderr(held: bool) {
         .custom_flags(libc::O_NONBLOCK)
         .open(&pipe_path)
         .unwrap();
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    server.set_nonblocking(true).unwrap();
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", server.local_addr().unwrap());
+    let (started, mut streaming) = tokio::sync::mpsc::unbounded_channel();
+    let model = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+            let started = started.clone();
+            async move {
+                if body["stream"] == true {
+                    let _ = started.send(());
+                    return std::future::pending().await;
+                }
+                axum::Json(serde_json::json!({"choices":[{
+                    "message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"
+                }]}))
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(server, model).await.unwrap() });
     fs::write(root.join("release"), "").unwrap();
     let (_gate, mut tty) = start_repl(root, &session, &endpoint, Some(&pipe_path));
 
     // Plain stdin is canonical. This line stays available until the editor reads it.
     tty.send(b"Hold this foreground worker open\n");
-    let mut request = None;
-    until("pending real worker request", || {
-        request = server.accept().ok();
-        request.is_some()
-    });
-    let _pending_request = request.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), streaming.recv())
+        .await
+        .expect("real worker never reached the streaming provider")
+        .unwrap();
     let worker = session_worker::current(&data, &session).unwrap().unwrap();
     let jobs = jobs::list(&data, Some(&session)).unwrap();
     assert_eq!(jobs.len(), 1);
