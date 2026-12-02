@@ -12,7 +12,6 @@
 //! Unix interrupt, and the channel is not tied to one signal source.
 use std::cell::Cell;
 use std::future::Future;
-#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
@@ -80,7 +79,7 @@ struct SignalState {
     /// Kept alive so the channel never closes while the process runs.
     _receiver: watch::Receiver<u64>,
     /// SIGTERM, SIGHUP and terminal loss stop the process after turn cleanup.
-    termination_started: OnceLock<tokio::time::Instant>,
+    terminating: AtomicBool,
 }
 
 impl SignalState {
@@ -89,7 +88,7 @@ impl SignalState {
         Self {
             sender,
             _receiver: receiver,
-            termination_started: OnceLock::new(),
+            terminating: AtomicBool::new(false),
         }
     }
 
@@ -97,15 +96,14 @@ impl SignalState {
     /// should exit after cleanup, including when no waiter exists yet.
     fn notify(&self, terminating: bool) {
         if terminating {
-            self.termination_started
-                .get_or_init(tokio::time::Instant::now);
+            self.terminating.store(true, Ordering::SeqCst);
         }
         self.sender
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     fn is_terminating(&self) -> bool {
-        self.termination_started.get().is_some()
+        self.terminating.load(Ordering::SeqCst)
     }
 
     /// Resolves on Ctrl-C, SIGTERM or SIGHUP. Every waiter resolves, so a
@@ -342,17 +340,10 @@ pub(crate) fn received_signal() -> bool {
 /// True once termination is requested. Safe to check from a terminal reader
 /// thread, which must never install the async listener itself.
 pub fn terminating() -> bool {
-    termination_started().is_some()
-}
-
-pub(crate) fn termination_started() -> Option<tokio::time::Instant> {
     LISTENER
-        .get()?
-        .as_ref()
-        .ok()?
-        .termination_started
         .get()
-        .copied()
+        .and_then(|listener| listener.as_ref().ok())
+        .is_some_and(|state| state.is_terminating())
 }
 
 pub(crate) fn notify_terminal_loss() {
@@ -640,7 +631,7 @@ mod tests {
         Arc::new(SignalState {
             sender,
             _receiver: receiver,
-            termination_started: OnceLock::new(),
+            terminating: AtomicBool::new(false),
         })
     }
 

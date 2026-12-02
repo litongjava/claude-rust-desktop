@@ -507,29 +507,14 @@ pub(crate) fn cancel_job(session: &Session, id: &str) -> Result<()> {
         &jobs::get(&session.paths.data_dir, id)?,
         &session.selected_session()?,
     )?;
-    cancel_attached_job(
-        session,
-        id,
-        std::time::Instant::now() + deepseek_code_core::db::STARTUP_WRITE_DEADLINE,
-    )
-}
-
-fn cancel_attached_job(session: &Session, id: &str, deadline: std::time::Instant) -> Result<()> {
     let job = jobs::cancel(&session.paths.data_dir, id)?;
     let execution_session = deepseek_code_core::services::session_worker::job_execution_session(
         &session.paths.data_dir,
         &job,
     )?;
-    deepseek_code_core::services::async_hooks::signal_cancel(
-        &session.paths.data_dir,
-        &execution_session,
-    );
-    if job.session_id == session.id && execution_session == session.id {
-        deepseek_code_core::services::goal_proposals::discard_before(
-            &session.selected_session()?,
-            &session.id,
-            deadline,
-        )?;
+    deepseek_code_core::services::async_hooks::signal_cancel(&session.paths.data_dir, &execution_session);
+    if is_main_execution(&session.paths.data_dir, &job, &session.id)? {
+        deepseek_code_core::services::goal_proposals::discard(&session.store.db, &session.id)?;
     }
     Ok(())
 }
@@ -545,42 +530,8 @@ async fn present(
     let _participants =
         jobs::hold_attachment(&session.paths.data_dir, job, &session.selected_session()?)?;
     let root = &session.paths.data_dir;
-    let mut result = tokio::select! {
-        result = observe(session, &job.id, &job.parent_session_id, input, display, sync_plan_mode, proposal_frontend) => result,
-        _ = crate::signals::termination() => Err(anyhow::anyhow!("Worker observation interrupted by termination")),
-    };
-    let termination = crate::signals::termination_started();
-    if let Some(start) = termination {
-        let deadline = start + std::time::Duration::from_secs(5);
-        let cleanup = async {
-            let running = || -> Result<bool> {
-                Ok(matches!(
-                    jobs::get(root, &job.id)?.status.as_str(),
-                    "starting" | "running"
-                ))
-            };
-            if running()? {
-                cancel_attached_job(session, &job.id, deadline.into_std())
-                    .context("Could not cancel worker on termination")?;
-                while running()? {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            }
-            Ok::<_, anyhow::Error>(())
-        };
-        let cleanup = tokio::time::timeout_at(deadline, cleanup)
-            .await
-            .context("Timed out waiting for worker cancellation")
-            .and_then(|result| result);
-        if let Err(error) = cleanup {
-            result = Err(match result {
-                Err(original) => original.context(format!("{error:#}")),
-                Ok(_) => error,
-            });
-        }
-    }
+    let result = observe(session, &job.id, &job.parent_session_id, input, display, sync_plan_mode, proposal_frontend).await;
     let still_running = result.is_err()
-        && termination.is_none()
         && jobs::get(root, &job.id)
             .is_ok_and(|job| matches!(job.status.as_str(), "starting" | "running"));
     if still_running {
@@ -639,14 +590,7 @@ async fn present(
     }
     match result {
         Ok(_) => Ok(()),
-        Err(error) => {
-            // A broken stdout ends the frontend; the detached worker keeps the task.
-            if let Some(failure) = error
-                .chain()
-                .find_map(|cause| cause.downcast_ref::<crate::terminal_output::StdoutWriteFailed>())
-            {
-                return Err(failure.clone().into());
-            }
+        Err(_) => {
             Err(PresentedFailure(error_text.unwrap_or_else(|| "Request failed".into())).into())
         }
     }
@@ -730,6 +674,7 @@ async fn observe(
     // while a tick or an event is being handled still cancels the worker. The
     // loop keeps watching after cancelling, so the branch rearms.
     let mut interrupt = crate::signals::interrupt_scope();
+    let mut termination_handled = false;
     let mut terminal_actions_open = true;
     loop {
         tokio::select! {
@@ -1145,11 +1090,12 @@ async fn observe(
                     mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(session, next)));
                 }
             },
-            _ = interrupt.interrupted() => {
-                if crate::signals::terminating() {
-                    anyhow::bail!("Worker observation interrupted by termination");
-                }
+            _ = interrupt.interrupted(), if !termination_handled => {
                 if !cancelled { cancel_job(session, id)?; cancelled = true; display.set_activity("Cancelling worker"); }
+                // A termination stays signalled; after cancelling once, keep
+                // observing without selecting it again, or the loop would spin
+                // until the worker ends.
+                termination_handled = crate::signals::terminating();
                 interrupt.rearm();
             },
         }
@@ -1929,7 +1875,8 @@ mod failure_tests {
         assert!(jobs::authorize_attachment(&paths.data_dir, &job, &child).is_err());
     }
 
-    async fn running_job_fixture() -> (tempfile::TempDir, Cli, Session, jobs::Job) {
+    #[tokio::test]
+    async fn failed_observation_preserves_running_job_and_original_diagnostic() {
         use clap::Parser;
         let temp = tempfile::tempdir().unwrap();
         let paths = deepseek_code_core::runtime::RuntimePaths::new(temp.path().join("data")).unwrap();
@@ -1977,114 +1924,6 @@ mod failure_tests {
             serde_json::to_vec(&job).unwrap(),
         )
         .unwrap();
-        (temp, cli, session, job)
-    }
-
-    #[tokio::test]
-    async fn termination_bounds_a_worker_that_never_settles() {
-        check_worker_termination("termination_bounds_a_worker_that_never_settles", false).await;
-    }
-
-    #[tokio::test]
-    async fn termination_bounds_cancellation_with_a_held_sqlite_writer() {
-        check_worker_termination(
-            "termination_bounds_cancellation_with_a_held_sqlite_writer",
-            true,
-        )
-        .await;
-    }
-
-    async fn check_worker_termination(test: &str, hold_writer: bool) {
-        use std::time::Duration;
-
-        // Termination is process-wide and sticky. Give this observer its own process.
-        const CHILD: &str = "DCL_TEST_STUCK_WORKER";
-        if std::env::var_os(CHILD).is_none() {
-            let status = tokio::time::timeout(
-                Duration::from_secs(20),
-                tokio::process::Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        &format!("worker_frontend::failure_tests::{test}"),
-                        "--nocapture",
-                    ])
-                    .env(CHILD, "1")
-                    .kill_on_drop(true)
-                    .status(),
-            )
-            .await
-            .expect("observer did not exit after termination")
-            .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let (temp, cli, session, job) = running_job_fixture().await;
-        let directory = session
-            .paths
-            .data_dir
-            .join("tasks/background")
-            .join(&job.id);
-        crate::signals::install().unwrap();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            crate::signals::notify_terminal_loss();
-            if hold_writer {
-                // Model time spent finishing an observer tick after the signal.
-                std::thread::sleep(Duration::from_millis(1200));
-            }
-        });
-        let writer;
-        let error = if hold_writer {
-            let frontend = acquire_proposal_frontend(&session).await.unwrap();
-            writer =
-                crate::fixture_sql::shard_connection(&session.paths.data_dir, &session.id).unwrap();
-            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-            let mut display =
-                TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();
-            present(
-                &session,
-                &job,
-                &mut None,
-                &mut display,
-                false,
-                Some(frontend),
-            )
-            .await
-            .unwrap_err()
-        } else {
-            attach(&cli, &session, &job.id, &mut None)
-                .await
-                .unwrap_err()
-        };
-        let elapsed = crate::signals::termination_started().unwrap().elapsed();
-        assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
-        assert!(directory.join("cancel").is_file(), "{error:#}");
-        let log = std::fs::read_to_string(directory.join("stderr.log")).unwrap();
-        if hold_writer {
-            assert!(
-                log.contains("Could not cancel worker on termination"),
-                "{log}"
-            );
-            assert!(log.contains("database stayed locked"), "{log}");
-        } else {
-            assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
-            assert!(
-                log.contains("Timed out waiting for worker cancellation"),
-                "{log}"
-            );
-        }
-        assert_eq!(
-            jobs::get(&session.paths.data_dir, &job.id).unwrap().status,
-            "running"
-        );
-    }
-
-    #[tokio::test]
-    async fn failed_observation_preserves_running_job_and_original_diagnostic() {
-        let (_temp, cli, session, job) = running_job_fixture().await;
-        let paths = &session.paths;
-        let id = job.id;
-        let directory = paths.data_dir.join("tasks/background").join(&id);
         std::fs::write(directory.join("output.jsonl"), "broken-json\n").unwrap();
         let error = attach(&cli, &session, &id, &mut None).await.unwrap_err();
         assert!(error.to_string().contains("worker continues"));
