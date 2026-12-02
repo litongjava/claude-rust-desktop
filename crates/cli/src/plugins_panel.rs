@@ -198,6 +198,10 @@ pub(crate) async fn load(
         &context,
     )?);
     let states = states::load(&paths.data_dir);
+    let active_mode = deepseek_code_core::modes::active_mode_for_workspace(
+        &paths.data_dir,
+        Some(&session.workspace),
+    );
     let bundled = deepseek_code_core::skills::discovery::bundled_dir(&paths.data_dir);
     let installed =
         deepseek_code_core::skills::discovery::installed_bundled_skills(&paths.data_dir);
@@ -213,7 +217,12 @@ pub(crate) async fn load(
                 || installed.contains_key(&name),
                 |command| command.path.starts_with(&bundled),
             );
-            let state = states::effective_in(&states, &name, is_bundled);
+            let state = deepseek_code_core::modes::effective_skill_state(
+                &active_mode,
+                &states,
+                &name,
+                is_bundled,
+            );
             let listing_tokens = match state {
                 SkillState::Off => 0,
                 SkillState::Always => {
@@ -1357,15 +1366,40 @@ pub(crate) async fn run(
                     .iter()
                     .find(|skill| skill.name == name)
                     .map_or(SkillState::User, |skill| skill.state);
+                let currently_enabled: Vec<String> = model
+                    .skills
+                    .iter()
+                    .filter(|skill| skill.state != SkillState::Off)
+                    .map(|skill| skill.name.clone())
+                    .collect();
                 match key {
                     Some(Key::Space) => {
-                        states::set(&paths.data_dir, &name, space_state(current))?;
+                        let next = space_state(current);
+                        deepseek_code_core::modes::set_mode_skill_enabled(
+                            &paths.data_dir,
+                            &session.workspace,
+                            &name,
+                            next != SkillState::Off,
+                            &currently_enabled,
+                        )?;
+                        if next != SkillState::Off {
+                            states::set(&paths.data_dir, &name, next)?;
+                        }
                         changed = true;
                         model = load(paths, session, scope).await?;
                     }
                     None => {
                         if let Some(state) = pick_skill_state(&name, current)? {
-                            states::set(&paths.data_dir, &name, state)?;
+                            deepseek_code_core::modes::set_mode_skill_enabled(
+                                &paths.data_dir,
+                                &session.workspace,
+                                &name,
+                                state != SkillState::Off,
+                                &currently_enabled,
+                            )?;
+                            if state != SkillState::Off {
+                                states::set(&paths.data_dir, &name, state)?;
+                            }
                             changed = true;
                             model = load(paths, session, scope).await?;
                         }

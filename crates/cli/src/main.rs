@@ -2191,7 +2191,13 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         {
                             match mode_panel::run(&paths, &mut session).await {
                                 Ok(true) => {
-                                    let active = deepseek_code_core::modes::active_mode(&paths.data_dir);
+                                    let active = deepseek_code_core::modes::active_mode_for_workspace(
+                                        &paths.data_dir,
+                                        Some(&session.workspace),
+                                    );
+                                    let _ = session
+                                        .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                        .await;
                                     if let Some(input_ref) = input.as_mut() {
                                         let updated = session_commands::status_bar(&session).await;
                                         input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
@@ -2219,8 +2225,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         );
                     }
                     Some("use") => match (words.next(), words.next()) {
-                        (Some(id), None) => match deepseek_code_core::modes::set_active_mode(&paths.data_dir, id) {
+                        (Some(id), None) => match deepseek_code_core::modes::set_workspace_mode(&paths.data_dir, &session.workspace, id) {
                             Ok(active) => {
+                                let _ = session
+                                    .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                    .await;
                                 if let Some(input_ref) = input.as_mut() {
                                     let updated = session_commands::status_bar(&session).await;
                                     input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
@@ -2238,21 +2247,33 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     Some("delete") => match (words.next(), words.next()) {
                         (Some(id), None) => match deepseek_code_core::modes::delete_mode(&paths.data_dir, id) {
                             Ok(()) => {
+                                let _ = session
+                                    .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                    .await;
                                 if let Some(input_ref) = input.as_mut() {
                                     let updated = session_commands::status_bar(&session).await;
                                     input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
                                     input_ref.set_status_bar(updated);
                                 }
                                 let _ = reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await;
-                                command_eprintln!("Deleted mode '{id}'. Active mode: {}", deepseek_code_core::modes::active_mode_id(&paths.data_dir));
+                                command_eprintln!(
+                                    "Deleted mode '{id}'. Active mode: {}",
+                                    deepseek_code_core::modes::active_mode_id_for_workspace(
+                                        &paths.data_dir,
+                                        Some(&session.workspace),
+                                    )
+                                );
                             }
                             Err(error) => command_eprintln!("Error: {error:#}"),
                         },
                         _ => command_eprintln!("Usage: /mode [ID|list|use ID|delete ID]"),
                     },
                     Some(id) if words.next().is_none() => {
-                        match deepseek_code_core::modes::set_active_mode(&paths.data_dir, id) {
+                        match deepseek_code_core::modes::set_workspace_mode(&paths.data_dir, &session.workspace, id) {
                             Ok(active) => {
+                                let _ = session
+                                    .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                    .await;
                                 if let Some(input_ref) = input.as_mut() {
                                     let updated = session_commands::status_bar(&session).await;
                                     input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
@@ -2583,7 +2604,10 @@ async fn run_mode_subcommand(
             if terminal::picker::available() {
                 let changed = mode_panel::run_standalone(paths, workspace).await?;
                 if changed {
-                    let active = deepseek_code_core::modes::active_mode(&paths.data_dir);
+                    let active = deepseek_code_core::modes::active_mode_for_workspace(
+                        &paths.data_dir,
+                        Some(workspace),
+                    );
                     eprintln!("Active mode: {} ({})", active.name, active.id);
                 }
             } else {
@@ -2600,14 +2624,18 @@ async fn run_mode_subcommand(
             );
         }
         Some(ModeCommands::Use { id }) => {
-            let active = deepseek_code_core::modes::set_active_mode(&paths.data_dir, id)?;
+            let active =
+                deepseek_code_core::modes::set_workspace_mode(&paths.data_dir, workspace, id)?;
             println!("Active mode: {} ({})", active.name, active.id);
         }
         Some(ModeCommands::Delete { id }) => {
             deepseek_code_core::modes::delete_mode(&paths.data_dir, id)?;
             println!(
                 "Deleted mode '{id}'. Active mode: {}",
-                deepseek_code_core::modes::active_mode_id(&paths.data_dir)
+                deepseek_code_core::modes::active_mode_id_for_workspace(
+                    &paths.data_dir,
+                    Some(workspace),
+                )
             );
         }
     }

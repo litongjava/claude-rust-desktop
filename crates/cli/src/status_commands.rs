@@ -278,7 +278,10 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
                 "Mode",
                 format!(
                     "{} \u{b7} /mode",
-                    deepseek_code_core::modes::active_mode_id(&session.paths.data_dir)
+                    deepseek_code_core::modes::active_mode_id_for_workspace(
+                        &session.paths.data_dir,
+                        Some(&session.workspace),
+                    )
                 ),
             ),
             (

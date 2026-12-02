@@ -210,7 +210,10 @@ pub(crate) async fn status_bar(session: &Session) -> crate::terminal::status_bar
         .flatten()
         .unwrap_or_default();
     crate::terminal::status_bar::StatusBarData {
-        active_mode: deepseek_code_core::modes::active_mode_id(&session.paths.data_dir),
+        active_mode: deepseek_code_core::modes::active_mode_id_for_workspace(
+            &session.paths.data_dir,
+            Some(&session.workspace),
+        ),
         model: session.binding_state().model.clone(),
         effort,
         user_host: crate::terminal::status_bar::current_user_host(),

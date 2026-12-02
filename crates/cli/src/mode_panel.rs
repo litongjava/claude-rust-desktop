@@ -17,7 +17,7 @@ use deepseek_code_core::{
 };
 use std::collections::BTreeSet;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
@@ -290,6 +290,7 @@ enum OverviewItem<'a> {
 }
 
 struct PanelState {
+    workspace: PathBuf,
     store: ModesStore,
     catalog: ResourceCatalog,
     filter: String,
@@ -300,13 +301,15 @@ struct PanelState {
 }
 
 impl PanelState {
-    fn new(store: ModesStore, catalog: ResourceCatalog) -> Self {
+    fn new(workspace: PathBuf, store: ModesStore, catalog: ResourceCatalog) -> Self {
+        let active_id = store.active_id_for_workspace(Some(&workspace)).to_owned();
         let selected = store
             .modes
             .iter()
-            .position(|m| m.id == store.active_mode)
+            .position(|m| m.id == active_id)
             .unwrap_or(0);
         Self {
+            workspace,
             store,
             catalog,
             filter: String::new(),
@@ -315,6 +318,10 @@ impl PanelState {
             view: View::Overview,
             changed: false,
         }
+    }
+
+    fn active_mode_id(&self) -> &str {
+        self.store.active_id_for_workspace(Some(&self.workspace))
     }
 
     fn reload(&mut self, paths: &RuntimePaths) {
@@ -456,12 +463,13 @@ fn render(state: &PanelState, cols: usize, rows: usize) -> (Vec<DisplayLine>, us
     match &state.view {
         View::Overview => render_overview(state, width, height),
         View::Editor(editor) => render_editor(editor, &state.catalog, width, height),
-        View::ConfirmDelete(target) => render_confirm_delete(&state.store.active_mode, target, width),
+        View::ConfirmDelete(target) => render_confirm_delete(state.active_mode_id(), target, width),
     }
 }
 
 fn render_overview(state: &PanelState, width: usize, height: usize) -> (Vec<DisplayLine>, usize, usize) {
-    let mut lines = overview_header_lines(&state.store.active_mode, width);
+    let active_mode = state.active_mode_id();
+    let mut lines = overview_header_lines(active_mode, width);
     let (box_lines, box_row_offset, cursor_col) = search_box_lines(&state.filter, width);
     let cursor_row = lines.len() + box_row_offset;
     lines.extend(box_lines);
@@ -493,7 +501,7 @@ fn render_overview(state: &PanelState, width: usize, height: usize) -> (Vec<Disp
     all_rows.push(RowKind::Header("  modes".into()));
     for (idx, mode) in filtered.iter().enumerate() {
         let is_sel = idx == selected;
-        let is_active = mode.id == state.store.active_mode;
+        let is_active = mode.id == active_mode;
         let prefix = match (is_sel, is_active) {
             (true, true) => "> \u{2022} ",
             (true, false) => ">   ",
@@ -1001,7 +1009,7 @@ fn save_editor(
     match modes::upsert_mode(&paths.data_dir, mode) {
         Ok(saved) => {
             let notice = if activate {
-                match modes::set_active_mode(&paths.data_dir, &saved.id) {
+                match modes::set_workspace_mode(&paths.data_dir, &state.workspace, &saved.id) {
                     Ok(active) => format!("Saved and switched to mode '{}' ({})", active.name, active.id),
                     Err(error) => format!("Saved mode '{}', failed to activate: {error:#}", saved.id),
                 }
@@ -1070,7 +1078,7 @@ fn handle_overview_key(
                 }
             };
             match selected_mode {
-                Some(mode) => match modes::set_active_mode(&paths.data_dir, &mode.id) {
+                Some(mode) => match modes::set_workspace_mode(&paths.data_dir, &state.workspace, &mode.id) {
                     Ok(active) => {
                         state.reload(paths);
                         state.changed = true;
@@ -1494,21 +1502,21 @@ pub(crate) async fn load_catalog(
 /// Returns `Ok(true)` if modes or the active mode changed.
 pub async fn run(paths: &RuntimePaths, session: &mut Session) -> Result<bool> {
     let catalog = load_catalog(paths, &session.workspace, Some(session)).await?;
-    run_with_catalog(paths, catalog)
+    run_with_catalog(paths, session.workspace.clone(), catalog)
 }
 
 /// Run the interactive `dcl mode` panel outside an active REPL session.
 pub async fn run_standalone(paths: &RuntimePaths, workspace: &Path) -> Result<bool> {
     let catalog = load_catalog(paths, workspace, None).await?;
-    run_with_catalog(paths, catalog)
+    run_with_catalog(paths, workspace.to_path_buf(), catalog)
 }
 
-fn run_with_catalog(paths: &RuntimePaths, catalog: ResourceCatalog) -> Result<bool> {
+fn run_with_catalog(paths: &RuntimePaths, workspace: PathBuf, catalog: ResourceCatalog) -> Result<bool> {
     let _guard = PanelScreen::enter()?;
     let mut reader = Reader::new()?;
     let mut screen = Screen::default();
     let store = modes::load(&paths.data_dir);
-    let mut state = PanelState::new(store, catalog);
+    let mut state = PanelState::new(workspace, store, catalog);
 
     loop {
         let (cols, rows) = crate::terminal::size();
@@ -1549,12 +1557,13 @@ pub async fn format_modes_list(
     session: Option<&Session>,
 ) -> String {
     let store = modes::load(&paths.data_dir);
+    let active_id = store.active_id_for_workspace(Some(workspace));
     let catalog = load_catalog(paths, workspace, session)
         .await
         .unwrap_or_default();
     let mut out = Vec::new();
     for mode in &store.modes {
-        let active = if mode.id == store.active_mode { "*" } else { " " };
+        let active = if mode.id == active_id { "*" } else { " " };
         let mcp = mcp_summary(mode, &catalog);
         let skills = skills_summary(mode, &catalog);
         let mut line = format!("{active} {} ({})  {mcp} \u{b7} {skills}", mode.id, mode.name);
@@ -1608,10 +1617,14 @@ mod tests {
     fn panel_creates_configures_and_activates_new_mode() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
-        let mut state = PanelState::new(modes::load(&paths.data_dir), test_catalog());
+        let ws_a = dir.path().join("proj-a");
+        let ws_b = dir.path().join("proj-b");
+        std::fs::create_dir_all(&ws_a).unwrap();
+        std::fs::create_dir_all(&ws_b).unwrap();
+        let mut state = PanelState::new(ws_a.clone(), modes::load(&paths.data_dir), test_catalog());
 
         // Default active mode is code.
-        assert_eq!(state.store.active_mode, "code");
+        assert_eq!(state.active_mode_id(), "code");
 
         // Ctrl+N opens new mode editor.
         handle_key(&paths, &mut state, KeyCode::Char('n'), KeyModifiers::CONTROL);
@@ -1630,13 +1643,14 @@ mod tests {
         handle_key(&paths, &mut state, KeyCode::Down, KeyModifiers::NONE);
         handle_key(&paths, &mut state, KeyCode::Char(' '), KeyModifiers::NONE);
 
-        // Ctrl+U saves and activates immediately.
+        // Ctrl+U saves and activates immediately for proj-a only.
         handle_key(&paths, &mut state, KeyCode::Char('u'), KeyModifiers::CONTROL);
         assert!(matches!(state.view, View::Overview));
         assert!(state.changed);
 
         let reloaded = modes::load(&paths.data_dir);
-        assert_eq!(reloaded.active_mode, "research");
+        assert_eq!(reloaded.active_id_for_workspace(Some(&ws_a)), "research");
+        assert_eq!(reloaded.active_id_for_workspace(Some(&ws_b)), "code");
         let research = reloaded.get("research").unwrap();
         assert_eq!(research.name, "Research");
         assert_eq!(
@@ -1650,7 +1664,11 @@ mod tests {
     fn panel_prevents_deleting_builtin_code_mode() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
-        let mut state = PanelState::new(modes::load(&paths.data_dir), test_catalog());
+        let mut state = PanelState::new(
+            dir.path().to_path_buf(),
+            modes::load(&paths.data_dir),
+            test_catalog(),
+        );
 
         handle_key(&paths, &mut state, KeyCode::Delete, KeyModifiers::NONE);
         assert!(matches!(state.view, View::Overview));
@@ -1665,7 +1683,11 @@ mod tests {
     fn panel_renders_without_panicking_on_narrow_terminals() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
-        let mut state = PanelState::new(modes::load(&paths.data_dir), test_catalog());
+        let mut state = PanelState::new(
+            dir.path().to_path_buf(),
+            modes::load(&paths.data_dir),
+            test_catalog(),
+        );
         let (lines, _, _) = render(&state, 80, 20);
         assert!(lines.iter().any(|(l, _)| l.contains("Code")));
         assert!(

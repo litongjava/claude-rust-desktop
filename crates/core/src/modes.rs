@@ -118,6 +118,8 @@ impl ModeConfig {
 pub struct ModesStore {
     #[serde(default = "default_mode_id")]
     pub active_mode: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub workspace_modes: BTreeMap<String, String>,
     #[serde(default)]
     pub modes: Vec<ModeConfig>,
 }
@@ -126,9 +128,30 @@ impl Default for ModesStore {
     fn default() -> Self {
         Self {
             active_mode: DEFAULT_MODE_ID.to_owned(),
+            workspace_modes: BTreeMap::new(),
             modes: vec![ModeConfig::default_code()],
         }
     }
+}
+
+/// Normalize a workspace path into a stable lookup key across invocations.
+pub fn normalize_workspace_key(workspace: &Path) -> String {
+    let resolved = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let raw = resolved.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let mut normalized = stripped.replace('\\', "/");
+    while normalized.len() > 1 && normalized.ends_with('/') {
+        // Keep Windows drive root like "C:/" intact.
+        if normalized.len() == 3 && normalized.as_bytes()[1] == b':' {
+            break;
+        }
+        normalized.pop();
+    }
+    #[cfg(windows)]
+    {
+        normalized = normalized.to_lowercase();
+    }
+    normalized
 }
 
 impl ModesStore {
@@ -171,6 +194,9 @@ impl ModesStore {
         } else if self.active_mode != active {
             self.active_mode = active.to_owned();
         }
+        let valid_ids: BTreeSet<&str> = self.modes.iter().map(|m| m.id.as_str()).collect();
+        self.workspace_modes
+            .retain(|k, v| !k.trim().is_empty() && valid_ids.contains(v.as_str()));
     }
 
     pub fn active(&self) -> &ModeConfig {
@@ -179,6 +205,22 @@ impl ModesStore {
             .find(|m| m.id == self.active_mode)
             .or_else(|| self.modes.iter().find(|m| m.id == DEFAULT_MODE_ID))
             .expect("ModesStore always contains the built-in code mode")
+    }
+
+    pub fn active_for_workspace(&self, workspace: Option<&Path>) -> &ModeConfig {
+        if let Some(ws) = workspace {
+            let key = normalize_workspace_key(ws);
+            if let Some(mode_id) = self.workspace_modes.get(&key) {
+                if let Some(mode) = self.get(mode_id) {
+                    return mode;
+                }
+            }
+        }
+        self.active()
+    }
+
+    pub fn active_id_for_workspace(&self, workspace: Option<&Path>) -> &str {
+        self.active_for_workspace(workspace).id.as_str()
     }
 
     pub fn get(&self, id: &str) -> Option<&ModeConfig> {
@@ -261,11 +303,19 @@ pub fn save(data_dir: &Path, store: &ModesStore) -> Result<()> {
 }
 
 pub fn active_mode(data_dir: &Path) -> ModeConfig {
-    load(data_dir).active().clone()
+    active_mode_for_workspace(data_dir, None)
 }
 
 pub fn active_mode_id(data_dir: &Path) -> String {
-    load(data_dir).active_mode
+    active_mode_id_for_workspace(data_dir, None)
+}
+
+pub fn active_mode_for_workspace(data_dir: &Path, workspace: Option<&Path>) -> ModeConfig {
+    load(data_dir).active_for_workspace(workspace).clone()
+}
+
+pub fn active_mode_id_for_workspace(data_dir: &Path, workspace: Option<&Path>) -> String {
+    load(data_dir).active_id_for_workspace(workspace).to_owned()
 }
 
 pub fn set_active_mode(data_dir: &Path, query: &str) -> Result<ModeConfig> {
@@ -277,6 +327,91 @@ pub fn set_active_mode(data_dir: &Path, query: &str) -> Result<ModeConfig> {
     store.active_mode = found.id.clone();
     save(data_dir, &store)?;
     Ok(found)
+}
+
+pub fn set_workspace_mode(data_dir: &Path, workspace: &Path, query: &str) -> Result<ModeConfig> {
+    let mut store = load(data_dir);
+    let found = store
+        .find(query)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Unknown mode {query:?}"))?;
+    let key = normalize_workspace_key(workspace);
+    store.workspace_modes.insert(key, found.id.clone());
+    save(data_dir, &store)?;
+    Ok(found)
+}
+
+/// Whether `server_id` is enabled under `mode` given its global `config_enabled` flag.
+pub fn effective_mcp_enabled(mode: &ModeConfig, server_id: &str, config_enabled: bool) -> bool {
+    match &mode.mcp_servers {
+        ResourceFilter::All => config_enabled,
+        ResourceFilter::Selected { .. } => mode.mcp_servers.allows_mcp_server(server_id),
+    }
+}
+
+/// Enable or disable one MCP server strictly within `workspace`'s active mode
+/// (without mutating global `mcp-servers.json` or other modes).
+pub fn set_mode_mcp_enabled(
+    data_dir: &Path,
+    workspace: &Path,
+    server_id: &str,
+    enabled: bool,
+    currently_enabled_servers: &[String],
+) -> Result<ModeConfig> {
+    let mut store = load(data_dir);
+    let active_id = store.active_id_for_workspace(Some(workspace)).to_owned();
+    let mode = store
+        .modes
+        .iter_mut()
+        .find(|m| m.id == active_id)
+        .expect("ModesStore always contains active mode");
+    let mut selected: BTreeSet<String> = match &mode.mcp_servers {
+        ResourceFilter::All => currently_enabled_servers.iter().cloned().collect(),
+        ResourceFilter::Selected { items } => items.iter().cloned().collect(),
+    };
+    let target_norm = normalize_name(server_id);
+    if enabled {
+        if !selected.iter().any(|s| normalize_name(s) == target_norm) {
+            selected.insert(server_id.to_owned());
+        }
+    } else {
+        selected.retain(|s| normalize_name(s) != target_norm);
+    }
+    mode.mcp_servers = ResourceFilter::selected(selected);
+    let updated = mode.clone();
+    save(data_dir, &store)?;
+    Ok(updated)
+}
+
+/// Enable or disable one skill strictly within `workspace`'s active mode
+/// (without affecting other modes).
+pub fn set_mode_skill_enabled(
+    data_dir: &Path,
+    workspace: &Path,
+    skill_name: &str,
+    enabled: bool,
+    currently_enabled_skills: &[String],
+) -> Result<ModeConfig> {
+    let mut store = load(data_dir);
+    let active_id = store.active_id_for_workspace(Some(workspace)).to_owned();
+    let mode = store
+        .modes
+        .iter_mut()
+        .find(|m| m.id == active_id)
+        .expect("ModesStore always contains active mode");
+    let mut selected: BTreeSet<String> = match &mode.skills {
+        ResourceFilter::All => currently_enabled_skills.iter().cloned().collect(),
+        ResourceFilter::Selected { items } => items.iter().cloned().collect(),
+    };
+    if enabled {
+        selected.insert(skill_name.to_owned());
+    } else {
+        selected.remove(skill_name);
+    }
+    mode.skills = ResourceFilter::selected(selected);
+    let updated = mode.clone();
+    save(data_dir, &store)?;
+    Ok(updated)
 }
 
 pub fn upsert_mode(data_dir: &Path, mut mode: ModeConfig) -> Result<ModeConfig> {
@@ -347,8 +482,18 @@ pub fn effective_mcp_states_for_tools<'a>(
     data_dir: &Path,
     tool_names: impl IntoIterator<Item = &'a str>,
 ) -> BTreeMap<String, McpState> {
+    effective_mcp_states_for_tools_in_workspace(data_dir, None, tool_names)
+}
+
+/// Build an effective MCP state map for a set of discovered MCP tool names,
+/// applying the active mode for `workspace` on top of global `mcp-states.json`.
+pub fn effective_mcp_states_for_tools_in_workspace<'a>(
+    data_dir: &Path,
+    workspace: Option<&Path>,
+    tool_names: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<String, McpState> {
     let stored = mcp_states::load(data_dir);
-    let mode = active_mode(data_dir);
+    let mode = active_mode_for_workspace(data_dir, workspace);
     if mode.mcp_servers.is_all() {
         return stored;
     }
@@ -523,6 +668,104 @@ mod tests {
         assert_eq!(
             crate::mcp::states::effective(&mcp_states, "fs"),
             McpState::Off
+        );
+    }
+
+    #[test]
+    fn remembers_mode_independently_per_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let project_a = dir.path().join("project-a");
+        let project_b = dir.path().join("project-b");
+        std::fs::create_dir_all(&project_a).unwrap();
+        std::fs::create_dir_all(&project_b).unwrap();
+
+        upsert_mode(
+            &data,
+            ModeConfig {
+                id: "research".into(),
+                name: "Research".into(),
+                description: String::new(),
+                mcp_servers: ResourceFilter::selected(["gh".into()]),
+                skills: ResourceFilter::selected(["alpha".into()]),
+            },
+        )
+        .unwrap();
+
+        // Both projects default to `code`.
+        assert_eq!(active_mode_id_for_workspace(&data, Some(&project_a)), "code");
+        assert_eq!(active_mode_id_for_workspace(&data, Some(&project_b)), "code");
+
+        // Switch project A to `research`; project B stays `code`.
+        set_workspace_mode(&data, &project_a, "research").unwrap();
+        assert_eq!(
+            active_mode_id_for_workspace(&data, Some(&project_a)),
+            "research"
+        );
+        assert_eq!(active_mode_id_for_workspace(&data, Some(&project_b)), "code");
+
+        // Deleting `research` resets project A cleanly back to `code`.
+        delete_mode(&data, "research").unwrap();
+        assert_eq!(active_mode_id_for_workspace(&data, Some(&project_a)), "code");
+    }
+
+    #[test]
+    fn disabling_mcp_or_skill_in_code_mode_is_isolated_from_android_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let proj_code = dir.path().join("proj-code");
+        let proj_android = dir.path().join("proj-android");
+        std::fs::create_dir_all(&proj_code).unwrap();
+        std::fs::create_dir_all(&proj_android).unwrap();
+
+        upsert_mode(
+            &data,
+            ModeConfig {
+                id: "android".into(),
+                name: "Android".into(),
+                description: "Android dev".into(),
+                mcp_servers: ResourceFilter::selected(["mobile-mcp".into()]),
+                skills: ResourceFilter::selected(["android-skill".into()]),
+            },
+        )
+        .unwrap();
+        set_workspace_mode(&data, &proj_android, "android").unwrap();
+
+        // Disable mobile-mcp and android-skill while in `code` mode.
+        set_mode_mcp_enabled(
+            &data,
+            &proj_code,
+            "mobile-mcp",
+            false,
+            &["mobile-mcp".into(), "github".into()],
+        )
+        .unwrap();
+        set_mode_skill_enabled(
+            &data,
+            &proj_code,
+            "android-skill",
+            false,
+            &["android-skill".into(), "codegraph".into()],
+        )
+        .unwrap();
+
+        let code_mode = active_mode_for_workspace(&data, Some(&proj_code));
+        let android_mode = active_mode_for_workspace(&data, Some(&proj_android));
+
+        assert!(!effective_mcp_enabled(&code_mode, "mobile-mcp", true));
+        assert!(effective_mcp_enabled(&code_mode, "github", true));
+        // Even if global config_enabled were false, android mode still enables mobile-mcp.
+        assert!(effective_mcp_enabled(&android_mode, "mobile-mcp", false));
+        assert!(!effective_mcp_enabled(&android_mode, "github", true));
+
+        let skill_states = BTreeMap::new();
+        assert_eq!(
+            effective_skill_state(&code_mode, &skill_states, "android-skill", false),
+            SkillState::Off
+        );
+        assert_eq!(
+            effective_skill_state(&android_mode, &skill_states, "android-skill", false),
+            SkillState::User
         );
     }
 }

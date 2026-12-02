@@ -159,7 +159,7 @@ pub fn discover_runtime_from(
         &mut commands,
         &super::states::load(data_dir),
         Some(&bundled_root),
-        &crate::modes::active_mode(data_dir),
+        &crate::modes::active_mode_for_workspace(data_dir, Some(workspace)),
     );
     log_invalid(&invalid);
     (commands, invalid)

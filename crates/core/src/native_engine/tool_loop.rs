@@ -4961,8 +4961,9 @@ impl ToolLoopExecutor {
             .as_deref()
             .and_then(crate::data_layout::data_root_of)
             .map(|root| {
-                crate::modes::effective_mcp_states_for_tools(
+                crate::modes::effective_mcp_states_for_tools_in_workspace(
                     root,
+                    Some(std::path::Path::new(&self.workspace_cwd)),
                     self.mcp_tools.iter().map(|tool| tool.name.as_str()),
                 )
             })
@@ -5988,7 +5989,10 @@ impl ToolLoopExecutor {
                 {
                     Some(root) => {
                         let live_states = crate::mcp::states::load(root);
-                        let active_mode = crate::modes::active_mode(root);
+                        let active_mode = crate::modes::active_mode_for_workspace(
+                            root,
+                            Some(std::path::Path::new(&self.workspace_cwd)),
+                        );
                         crate::modes::effective_mcp_state(&active_mode, &live_states, server)
                     }
                     None => crate::mcp::states::effective(&self.mcp_states, server),

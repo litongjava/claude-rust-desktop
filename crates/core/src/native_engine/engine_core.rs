@@ -1443,8 +1443,9 @@ impl QueryEngine {
             }
             None => Vec::new(),
         };
-        let mcp_states = crate::modes::effective_mcp_states_for_tools(
+        let mcp_states = crate::modes::effective_mcp_states_for_tools_in_workspace(
             &plugin_context.paths.data_dir,
+            Some(&workspace),
             mcp_tools.iter().map(|tool| tool.name.as_str()),
         );
         let mcp_revisions = mcp_tools
