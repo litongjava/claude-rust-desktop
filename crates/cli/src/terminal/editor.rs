@@ -2487,10 +2487,12 @@ impl PromptEditor {
                         }
                     })
                     .collect();
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
                 if !selection.retained() {
                     history_view.draw_with_overlay(
                         &composer,
                         &overlay_rows,
+                        input_box_top,
                         input_row,
                         cursor_col,
                         (cols, rows),
@@ -2525,7 +2527,8 @@ impl PromptEditor {
                         *row = text.clone();
                     }
                 }
-                let bottom = screen.top.unwrap_or(0) as usize;
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
+                let bottom = (screen.top.unwrap_or(0) as usize) + input_box_top;
                 command_overlay.draw_to(
                     &mut crate::terminal_output::stderr_locked(),
                     &command_menu,

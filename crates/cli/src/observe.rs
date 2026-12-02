@@ -238,10 +238,13 @@ impl Observer {
                 }
                 self.render(&selected, &turn.turn_id, workspace, &mut updates)?;
             }
+            let activity =
+                deepseek_code_core::services::compaction::active_compaction_notice(root, session_id)
+                    .or_else(|| self.activity.clone());
             return Ok(PollResult {
                 state: State::Running,
                 updates,
-                activity: self.activity.clone(),
+                activity,
             });
         }
         if !self.announced {

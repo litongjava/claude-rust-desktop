@@ -387,7 +387,7 @@ fn render_with_spans(
     }
     if !matches!(
         name,
-        "Bash" | "Python" | "Read" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
+        "Bash" | "Python" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
     ) {
         return output.into();
     }
@@ -418,6 +418,37 @@ fn render_with_spans(
             return output.into();
         }
         return format!("{prefix}{}{suffix}", Value::Object(fields));
+    }
+    if name == "ListDir" {
+        let Some(entries) = fields.get("entries").and_then(Value::as_array) else {
+            return output.into();
+        };
+        let mut items: Vec<(bool, &str, u64)> = entries
+            .iter()
+            .filter_map(|entry| {
+                let name = entry.get("name").and_then(Value::as_str)?;
+                let is_dir = entry.get("is_dir").and_then(Value::as_bool).unwrap_or(false);
+                let size = entry.get("size").and_then(Value::as_u64).unwrap_or(0);
+                Some((is_dir, name, size))
+            })
+            .collect();
+        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        let body = if items.is_empty() {
+            "(empty directory)".to_owned()
+        } else {
+            items
+                .into_iter()
+                .map(|(is_dir, name, size)| {
+                    if is_dir {
+                        format!("{name}/")
+                    } else {
+                        format!("{name} ({size} B)")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        return format!("{prefix}{body}{suffix}");
     }
     let mut parts = Vec::new();
     let mut bodies = Vec::new();

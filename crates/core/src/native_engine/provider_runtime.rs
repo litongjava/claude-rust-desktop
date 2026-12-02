@@ -966,6 +966,16 @@ fn provider_decoder(
                     continue;
                 }
                 let value: Value = serde_json::from_str(&data).context("Invalid provider SSE JSON")?;
+                if !barrier && (!value["error"].is_null() || value["type"] == "error") {
+                    let payload = if !value["error"].is_null() {
+                        &value["error"]
+                    } else {
+                        &value
+                    };
+                    if let Some(retryable) = super::stream_retry::transient_stream_error(payload) {
+                        Err(anyhow::Error::new(retryable))?;
+                    }
+                }
                 if api == "openai-completions" {
                     if let Some(error) = chat_error(&value) {
                         // Remote text is reduced here, before any diagnostic exists.
