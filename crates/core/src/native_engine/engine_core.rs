@@ -1443,7 +1443,10 @@ impl QueryEngine {
             }
             None => Vec::new(),
         };
-        let mcp_states = crate::mcp::states::load(&plugin_context.paths.data_dir);
+        let mcp_states = crate::modes::effective_mcp_states_for_tools(
+            &plugin_context.paths.data_dir,
+            mcp_tools.iter().map(|tool| tool.name.as_str()),
+        );
         let mcp_revisions = mcp_tools
             .iter()
             .filter(|tool| {

@@ -155,13 +155,26 @@ pub fn discover_runtime_from(
         &mut commands,
         Some(&mut invalid),
     );
-    super::states::apply_in(
+    super::states::apply_in_for_mode(
         &mut commands,
         &super::states::load(data_dir),
         Some(&bundled_root),
+        &crate::modes::active_mode(data_dir),
     );
     log_invalid(&invalid);
     (commands, invalid)
+}
+
+/// Discover all skills before applying `skill-states.json` or active mode filtering.
+/// Used by configuration panels (such as `/mode`) to list every available skill.
+pub fn discover_unfiltered(data_dir: &Path, workspace: &Path) -> BTreeMap<String, SkillCommand> {
+    let mut commands = BTreeMap::new();
+    let bundled_root = bundled_dir(data_dir);
+    let _ = scan_bundled_dir(&bundled_root, &mut commands, None);
+    let _ = scan_data_dir(&data_dir.join("skills"), &mut commands, None);
+    let _ = scan_config_impl(&workspace.join(".claude"), &mut commands, None);
+    let _ = scan_config_impl(&workspace.join(".agents"), &mut commands, None);
+    commands
 }
 
 /// Tolerant runtime discovery without a data directory (diagnostics only).

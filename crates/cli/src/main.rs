@@ -63,6 +63,7 @@ mod memory;
 mod memory_shortcut;
 mod mentions;
 mod migration;
+mod mode_panel;
 mod observe;
 mod output;
 mod permission_commands;
@@ -118,7 +119,7 @@ mod workflow_runner;
 mod workflows_view;
 
 use anyhow::{ensure, Context, Result};
-use args::{Cli, Commands, McpCommands, OutputFormat, SessionCommands, SkillsCommands};
+use args::{Cli, Commands, McpCommands, ModeCommands, OutputFormat, SessionCommands, SkillsCommands};
 use deepseek_code_core::{
     mcp::McpServerManager,
     runtime::{RuntimePaths, SessionStore},
@@ -741,6 +742,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         Some(Commands::Config { action }) => return config::run(&paths, action),
         Some(Commands::Mcp { action }) => return mcp(&paths, action).await,
+        Some(Commands::Mode { action }) => {
+            let workspace = cli
+                .path
+                .clone()
+                .or(launch_cwd)
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            return run_mode_subcommand(&paths, &workspace, action.as_ref()).await;
+        }
         Some(Commands::Sessions { action }) => {
             if let SessionCommands::ShutdownWorker { id } = action {
                 return session_trust::shutdown_worker(&paths, id).await;
@@ -2172,6 +2181,95 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 }
                 continue;
             }
+            if line.trim() == "/mode" || line.trim().starts_with("/mode ") {
+                let arg = line.trim().strip_prefix("/mode").unwrap_or("").trim();
+                let mut words = arg.split_whitespace();
+                match words.next() {
+                    None => {
+                        if !input.as_ref().is_some_and(|i| i.is_fixture())
+                            && terminal::picker::available()
+                        {
+                            match mode_panel::run(&paths, &mut session).await {
+                                Ok(true) => {
+                                    let active = deepseek_code_core::modes::active_mode(&paths.data_dir);
+                                    if let Some(input_ref) = input.as_mut() {
+                                        let updated = session_commands::status_bar(&session).await;
+                                        input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                        input_ref.set_status_bar(updated);
+                                    }
+                                    match reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await {
+                                        Ok(count) => command_eprintln!("Active mode: {} ({}) · {count} skill commands loaded.", active.name, active.id),
+                                        Err(error) => command_eprintln!("Active mode: {} ({}) · skill reload error: {error:#}", active.name, active.id),
+                                    }
+                                }
+                                Ok(false) => {}
+                                Err(error) => command_eprintln!("Error: {error:#}"),
+                            }
+                        } else {
+                            command_eprintln!(
+                                "{}",
+                                mode_panel::format_modes_list(&paths, &session.workspace, Some(&session)).await
+                            );
+                        }
+                    }
+                    Some("list") if words.next().is_none() => {
+                        command_eprintln!(
+                            "{}",
+                            mode_panel::format_modes_list(&paths, &session.workspace, Some(&session)).await
+                        );
+                    }
+                    Some("use") => match (words.next(), words.next()) {
+                        (Some(id), None) => match deepseek_code_core::modes::set_active_mode(&paths.data_dir, id) {
+                            Ok(active) => {
+                                if let Some(input_ref) = input.as_mut() {
+                                    let updated = session_commands::status_bar(&session).await;
+                                    input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                    input_ref.set_status_bar(updated);
+                                }
+                                match reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await {
+                                    Ok(count) => command_eprintln!("Switched to mode '{}' ({}) · {count} skill commands loaded.", active.name, active.id),
+                                    Err(error) => command_eprintln!("Switched to mode '{}' ({}) · skill reload error: {error:#}", active.name, active.id),
+                                }
+                            }
+                            Err(error) => command_eprintln!("Error: {error:#}"),
+                        },
+                        _ => command_eprintln!("Usage: /mode [ID|list|use ID|delete ID]"),
+                    },
+                    Some("delete") => match (words.next(), words.next()) {
+                        (Some(id), None) => match deepseek_code_core::modes::delete_mode(&paths.data_dir, id) {
+                            Ok(()) => {
+                                if let Some(input_ref) = input.as_mut() {
+                                    let updated = session_commands::status_bar(&session).await;
+                                    input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                    input_ref.set_status_bar(updated);
+                                }
+                                let _ = reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await;
+                                command_eprintln!("Deleted mode '{id}'. Active mode: {}", deepseek_code_core::modes::active_mode_id(&paths.data_dir));
+                            }
+                            Err(error) => command_eprintln!("Error: {error:#}"),
+                        },
+                        _ => command_eprintln!("Usage: /mode [ID|list|use ID|delete ID]"),
+                    },
+                    Some(id) if words.next().is_none() => {
+                        match deepseek_code_core::modes::set_active_mode(&paths.data_dir, id) {
+                            Ok(active) => {
+                                if let Some(input_ref) = input.as_mut() {
+                                    let updated = session_commands::status_bar(&session).await;
+                                    input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                    input_ref.set_status_bar(updated);
+                                }
+                                match reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await {
+                                    Ok(count) => command_eprintln!("Switched to mode '{}' ({}) · {count} skill commands loaded.", active.name, active.id),
+                                    Err(error) => command_eprintln!("Switched to mode '{}' ({}) · skill reload error: {error:#}", active.name, active.id),
+                                }
+                            }
+                            Err(error) => command_eprintln!("Error: {error:#}"),
+                        }
+                    }
+                    _ => command_eprintln!("Usage: /mode [ID|list|use ID|delete ID]"),
+                }
+                continue;
+            }
             if line.trim() == "/reload-skills" {
                 match reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await {
                     Ok(count) => command_eprintln!("Loaded {count} skill commands."),
@@ -2473,6 +2571,47 @@ async fn run(cli: &mut Cli) -> Result<()> {
         return result;
     }
     result.and(shutdown)
+}
+
+async fn run_mode_subcommand(
+    paths: &RuntimePaths,
+    workspace: &std::path::Path,
+    action: Option<&ModeCommands>,
+) -> Result<()> {
+    match action {
+        None => {
+            if terminal::picker::available() {
+                let changed = mode_panel::run_standalone(paths, workspace).await?;
+                if changed {
+                    let active = deepseek_code_core::modes::active_mode(&paths.data_dir);
+                    eprintln!("Active mode: {} ({})", active.name, active.id);
+                }
+            } else {
+                println!(
+                    "{}",
+                    mode_panel::format_modes_list(paths, workspace, None).await
+                );
+            }
+        }
+        Some(ModeCommands::List) => {
+            println!(
+                "{}",
+                mode_panel::format_modes_list(paths, workspace, None).await
+            );
+        }
+        Some(ModeCommands::Use { id }) => {
+            let active = deepseek_code_core::modes::set_active_mode(&paths.data_dir, id)?;
+            println!("Active mode: {} ({})", active.name, active.id);
+        }
+        Some(ModeCommands::Delete { id }) => {
+            deepseek_code_core::modes::delete_mode(&paths.data_dir, id)?;
+            println!(
+                "Deleted mode '{id}'. Active mode: {}",
+                deepseek_code_core::modes::active_mode_id(&paths.data_dir)
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn mcp(paths: &RuntimePaths, action: &McpCommands) -> Result<()> {

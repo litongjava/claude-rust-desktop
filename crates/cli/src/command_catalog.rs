@@ -84,6 +84,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/plugins", "Installed plugins: Installed, Errors and Stats"),
     ("/skill-doctor", "Skill usage and context costs (Stats tab of /plugins)"),
     ("/mcp", "Configured MCP servers"),
+    ("/mode", "Inspect, create, configure, or switch modes (MCP & skill profiles): [ID|list|use ID|delete ID]"),
     ("/provider", "Inspect/configure providers: [ID|list|refresh [ID]|add|edit ID]"),
     ("/model", "Inspect/switch models: [ID|list|refresh]"),
     ("/test", "Test provider with an isolated request"),

@@ -5,6 +5,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusBarData {
+    pub active_mode: String,
     pub model: String,
     pub effort: String,
     pub user_host: Option<String>,
@@ -188,6 +189,11 @@ impl StatusBarData {
         while index < items.len() {
             let item = items[index];
             match item {
+                "mode" => {
+                    if !self.active_mode.is_empty() {
+                        push_group(&mut line1, &mut tail, after_thread, self.active_mode.clone());
+                    }
+                }
                 "permission-mode" => {
                     let label = crate::terminal::style::status_mode(mode);
                     if !label.is_empty() {
@@ -384,6 +390,7 @@ mod tests {
 
     fn sample() -> StatusBarData {
         StatusBarData {
+            active_mode: String::new(),
             model: "deepseek-v4.1-flash".into(),
             effort: "default".into(),
             user_host: Some("dev@debian".into()),
@@ -410,6 +417,26 @@ mod tests {
         assert_eq!(
             lines,
             vec!["bypass | deepseek-v4.1-flash [default] | /Users/ping [main] | CLI session | 70.2K/512K (14%) | $0.12"]
+        );
+    }
+
+    #[test]
+    fn mode_renders_first_and_can_be_disabled_via_statusline_items() {
+        let mut data = sample();
+        data.active_mode = "code".into();
+        let lines = data.render_lines("bypass", None, None, 200);
+        assert!(
+            lines[0].starts_with("code | bypass | "),
+            "mode should be first in status bar: {:?}",
+            lines
+        );
+
+        data.items.retain(|item| item != "mode");
+        let hidden = data.render_lines("bypass", None, None, 200);
+        assert!(
+            hidden[0].starts_with("bypass | "),
+            "removing mode from items should hide it: {:?}",
+            hidden
         );
     }
 

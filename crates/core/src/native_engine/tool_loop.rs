@@ -4947,14 +4947,6 @@ impl ToolLoopExecutor {
             .mcp_registry
             .as_ref()
             .map_or(0, |registry| registry.generation());
-        // Read once per turn next to the discovery, so a saved change applies
-        // to this request without another lookup per tool.
-        self.mcp_states = self
-            .search_config_path
-            .as_deref()
-            .and_then(crate::data_layout::data_root_of)
-            .map(crate::mcp::states::load)
-            .unwrap_or_default();
         self.mcp_tools.clear();
         self.mcp_read_only_tools.clear();
         if let Some(registry) = &self.mcp_registry {
@@ -4962,6 +4954,19 @@ impl ToolLoopExecutor {
             self.mcp_tools = tools;
             self.mcp_read_only_tools = read_only;
         }
+        // Read once per turn next to the discovery, so a saved change or active
+        // mode applies to this request without another lookup per tool.
+        self.mcp_states = self
+            .search_config_path
+            .as_deref()
+            .and_then(crate::data_layout::data_root_of)
+            .map(|root| {
+                crate::modes::effective_mcp_states_for_tools(
+                    root,
+                    self.mcp_tools.iter().map(|tool| tool.name.as_str()),
+                )
+            })
+            .unwrap_or_default();
         Ok(())
     }
 
@@ -5976,13 +5981,18 @@ impl ToolLoopExecutor {
 
         if let Some(ref registry) = self.mcp_registry {
             if let Some(server) = crate::mcp::states::server_of(tool_name) {
-                let live_states = self
+                let state = match self
                     .search_config_path
                     .as_deref()
                     .and_then(crate::data_layout::data_root_of)
-                    .map(crate::mcp::states::load)
-                    .unwrap_or_else(|| self.mcp_states.clone());
-                let state = crate::mcp::states::effective(&live_states, server);
+                {
+                    Some(root) => {
+                        let live_states = crate::mcp::states::load(root);
+                        let active_mode = crate::modes::active_mode(root);
+                        crate::modes::effective_mcp_state(&active_mode, &live_states, server)
+                    }
+                    None => crate::mcp::states::effective(&self.mcp_states, server),
+                };
                 if matches!(state, McpState::Off | McpState::UserOnly)
                     || !registry.is_server_active(server).await
                 {

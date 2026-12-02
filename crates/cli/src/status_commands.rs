@@ -275,6 +275,13 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
             ("API key", account.to_owned()),
             ("Reachability", reachability),
             (
+                "Mode",
+                format!(
+                    "{} \u{b7} /mode",
+                    deepseek_code_core::modes::active_mode_id(&session.paths.data_dir)
+                ),
+            ),
+            (
                 "Permission mode",
                 format!("{} \u{b7} Shift+Tab to cycle", session.permission_mode()),
             ),

@@ -448,6 +448,7 @@ mod tests {
     fn sample_state() -> PickerState {
         let defaults: Vec<String> = DEFAULT_ITEMS.iter().map(|s| (*s).to_owned()).collect();
         let preview = StatusBarData {
+            active_mode: "code".into(),
             model: "deepseek-v4.1-flash".into(),
             effort: "default".into(),
             user_host: Some("dev@debian".into()),
@@ -478,6 +479,12 @@ mod tests {
         assert!(text.iter().any(|l| l.contains("› [x] Use theme colors")));
         assert!(text.iter().any(|l| l.contains("───────────────────────")));
         assert!(text.iter().any(|l| l.contains("[ ] user-host")));
+        let mode_pos = text.iter().position(|l| l.contains("[x] mode ")).unwrap();
+        let perm_pos = text
+            .iter()
+            .position(|l| l.contains("[x] permission-mode"))
+            .unwrap();
+        assert!(mode_pos < perm_pos, "mode should appear first in /statusline");
         let mwr_pos = text
             .iter()
             .position(|l| l.contains("model-with-reasoning"))

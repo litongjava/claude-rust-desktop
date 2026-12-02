@@ -974,11 +974,15 @@ impl ToolLoopExecutor {
                 Some(registry) => super::discover_mcp_tools(registry).await?.0,
                 None => Vec::new(),
             };
+            let mcp_states = crate::modes::effective_mcp_states_for_tools(
+                root,
+                mcp_tools.iter().map(|tool| tool.name.as_str()),
+            );
             super::loadable_tool_lists(
                 &customization,
                 &catalog,
                 &mcp_tools,
-                &crate::mcp::states::load(root),
+                &mcp_states,
                 self.allowed_tools.as_deref(),
             )
         } else {

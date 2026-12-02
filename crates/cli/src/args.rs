@@ -596,6 +596,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: McpCommands,
     },
+    /// Manage and switch modes (MCP server and skill profiles).
+    Mode {
+        #[command(subcommand)]
+        action: Option<ModeCommands>,
+    },
     Skills {
         #[command(subcommand)]
         action: SkillsCommands,
@@ -907,6 +912,16 @@ pub enum HttpGrantCommands {
     List,
     /// Remove the grant with this ID (from list); other scopes remain unchanged.
     Revoke { id: i64 },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModeCommands {
+    /// List configured modes and highlight the active mode.
+    List,
+    /// Switch the active mode by ID or name.
+    Use { id: String },
+    /// Delete a custom mode by ID.
+    Delete { id: String },
 }
 
 #[derive(Debug, Subcommand)]
