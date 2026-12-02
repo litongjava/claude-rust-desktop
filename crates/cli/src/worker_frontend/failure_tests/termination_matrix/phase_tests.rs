@@ -437,7 +437,14 @@ async fn repl_exit_during_startup_held() {
 
 // An actual REPL must also exit when its resume hint or final diagnostic
 // encounters the same full stderr pipe as the foreground renderer.
-async fn repl_blocked_stderr(held: bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReplWriter {
+    Free,
+    DuringCancellation,
+    AfterAcknowledgement,
+}
+
+async fn repl_blocked_stderr(stage: ReplWriter) {
     use deepseek_code_core::services::background_sessions as jobs;
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
@@ -486,7 +493,7 @@ async fn repl_blocked_stderr(held: bool) {
     let jobs = jobs::list(&data, Some(&session)).unwrap();
     assert_eq!(jobs.len(), 1);
     let directory = data.join("tasks/background").join(&jobs[0].id);
-    let writer = lock_writer(&data, &session, held);
+    let mut writer = lock_writer(&data, &session, stage == ReplWriter::DuringCancellation);
     for bytes in [&[b'x'; 4096][..], &[b'x']] {
         loop {
             match pipe.write(bytes) {
@@ -501,8 +508,15 @@ async fn repl_blocked_stderr(held: bool) {
     until("REPL cancel marker", || directory.join("cancel").is_file());
     let marker = start.elapsed();
     assert!(marker < Duration::from_millis(950), "{marker:?}");
+    if stage == ReplWriter::AfterAcknowledgement {
+        until("cooperative worker acknowledgement", || {
+            directory.join("completion.json").is_file()
+                && jobs::get(&data, &jobs[0].id).unwrap().finished_ms.is_some()
+        });
+        writer = lock_writer(&data, &session, true);
+    }
     let status = tty
-        .wait_exit_for((GRACE + MARGIN).saturating_sub(marker))
+        .wait_exit_for((GRACE + MARGIN).saturating_sub(start.elapsed()))
         .await;
     let elapsed = start.elapsed();
     assert_eq!(status.code(), Some(1));
@@ -514,21 +528,44 @@ async fn repl_blocked_stderr(held: bool) {
         false,
     );
     drop(writer);
-    session_worker::call(&worker, &session_worker::Request::Ping)
-        .await
-        .unwrap();
-    session_worker::shutdown_worker(&worker).await.unwrap();
-    println!("phase=REPL-blocked-stderr order=Term writer_held={held} marker={marker:?} exit={elapsed:?}");
+    if directory.join("completion.json").exists() {
+        session_worker::call(&worker, &session_worker::Request::Ping)
+            .await
+            .unwrap();
+        session_worker::shutdown_worker(&worker).await.unwrap();
+    } else {
+        // The supervisor independently kills a host that cannot persist its
+        // cancellation within two seconds. Verify that explicit outcome.
+        assert_eq!(stage, ReplWriter::DuringCancellation);
+        assert!(elapsed >= Duration::from_secs(2));
+        let state = jobs::get(&data, &jobs[0].id).unwrap();
+        assert_eq!(state.status, "cancelled");
+        assert!(state.finished_ms.is_some());
+        let owner = session_worker::current(&data, &session).unwrap().unwrap();
+        assert_eq!(owner.id, worker.id);
+        assert_eq!(owner.status, "stopped");
+        assert!(!session_worker::directory(&worker)
+            .join("retired.json")
+            .exists());
+    }
+    println!(
+        "phase=REPL-blocked-stderr order=Term writer={stage:?} marker={marker:?} exit={elapsed:?}"
+    );
 }
 
 #[tokio::test]
 async fn repl_exit_with_stderr_full_free() {
-    repl_blocked_stderr(false).await;
+    repl_blocked_stderr(ReplWriter::Free).await;
 }
 
 #[tokio::test]
 async fn repl_exit_with_stderr_full_held() {
-    repl_blocked_stderr(true).await;
+    repl_blocked_stderr(ReplWriter::DuringCancellation).await;
+}
+
+#[tokio::test]
+async fn repl_exit_preserves_the_worker_with_a_writer_held_after_acknowledgement() {
+    repl_blocked_stderr(ReplWriter::AfterAcknowledgement).await;
 }
 
 macro_rules! phase_pair {
