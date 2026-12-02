@@ -26,7 +26,7 @@ impl Session {
         if self.uses_worker() {
             let host = worker::ensure_worker(
                 &self.paths.data_dir,
-                &crate::worker_executable()?,
+                &std::env::current_exe()?,
                 &self.id,
                 &self.workspace,
             )

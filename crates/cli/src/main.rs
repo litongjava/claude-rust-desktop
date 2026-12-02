@@ -169,16 +169,6 @@ fn main() -> std::process::ExitCode {
     cli_main(Cli::parse_with_mode_source)
 }
 
-/// The executable that hosts this session's worker. Unit tests that run the
-/// CLI inside the test binary point it at a wrapper that re-enters that CLI.
-pub(crate) fn worker_executable() -> std::io::Result<std::path::PathBuf> {
-    #[cfg(test)]
-    if let Some(path) = std::env::var_os("DCL_TEST_SELF_EXE") {
-        return Ok(path.into());
-    }
-    std::env::current_exe()
-}
-
 fn cli_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
     terminal_output::capture_terminals();
     // Internal managed-PTY roles are separate execs of this executable and must

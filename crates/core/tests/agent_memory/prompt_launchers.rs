@@ -116,8 +116,6 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             | ("dcd-server.rs", "default_web_dir")
             // Starts the session worker; no prompt or directive is passed.
             | ("mcp_owner.rs", "mcp_call")
-            // Locates the worker host; test builds may point it at a wrapper.
-            | ("main.rs", "worker_executable")
     ) || reviewed_test_lookup(file, function)
 }
 

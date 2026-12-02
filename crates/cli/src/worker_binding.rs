@@ -357,7 +357,7 @@ pub async fn retain_for_transfer(session: &crate::session::Session) -> Result<()
     }
     let worker = session_worker::ensure_worker(
         &session.paths.data_dir,
-        &crate::worker_executable()?,
+        &std::env::current_exe()?,
         &session.id,
         &session.workspace,
     )

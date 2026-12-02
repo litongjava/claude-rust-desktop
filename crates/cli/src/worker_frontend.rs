@@ -330,7 +330,7 @@ async fn single_turn(
         );
     }
     let provider = session.launch_provider().await?;
-    let executable = crate::worker_executable()?;
+    let executable = std::env::current_exe()?;
     // Validate interactive configuration before launching a request that must survive us.
     let history = crate::repl::prompt_history(session)?;
     let status_bar = crate::session_commands::status_bar(session).await;

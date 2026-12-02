@@ -84,9 +84,7 @@ async fn reply(
 #[test]
 #[ignore = "launched by the streaming PTY tests"]
 fn instrumented_cli() {
-    if std::env::var_os("DCL_TEST_ARGV").is_none()
-        && std::env::var_os("DCL_TEST_ARGV_LINES").is_none()
-    {
+    if std::env::var_os("DCL_TEST_ARGV").is_none() {
         return;
     }
     std::panic::set_hook(Box::new(|info| {
@@ -102,11 +100,8 @@ fn instrumented_cli() {
         );
     }
     let status = crate::cli_main(|| {
-        // A worker launched through the self wrapper passes its argv as lines.
-        let args: Vec<String> = match std::env::var("DCL_TEST_ARGV_LINES") {
-            Ok(lines) => lines.lines().map(str::to_owned).collect(),
-            Err(_) => serde_json::from_str(&std::env::var("DCL_TEST_ARGV").unwrap()).unwrap(),
-        };
+        let args: Vec<String> =
+            serde_json::from_str(&std::env::var("DCL_TEST_ARGV").unwrap()).unwrap();
         crate::Cli::try_parse_with_mode_source(args).unwrap()
     });
     if status == ExitCode::FAILURE {
@@ -167,21 +162,6 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
         .collect();
     let args = serde_json::to_string(&args).unwrap();
     command.env("DCL_TEST_ARGV", args);
-    // The session worker re-enters this instrumented CLI rather than libtest.
-    let wrapper = fixture.path().join("dcl-self");
-    fs::write(
-        &wrapper,
-        format!(
-            "#!/bin/sh\nunset DCL_TEST_STDOUT DCL_TEST_ARGV\nDCL_TEST_ARGV_LINES=\"$(printf '%s\\n' \"$0\" \"$@\")\" exec \"$DCL_TEST_BINARY\" --ignored --exact {CHILD} --nocapture\n"
-        ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    command.env("DCL_TEST_BINARY", std::env::current_exe().unwrap());
-    command.env("DCL_TEST_SELF_EXE", &wrapper);
     command.get_argv_mut().truncate(1);
     command.args(["--ignored", "--exact", CHILD, "--nocapture"]);
     let trace = workspace.join("strace.log");
