@@ -436,7 +436,8 @@ async fn single_turn(
             }
         };
         drop(_admission);
-        Ok(job)
+        // Keep ownership of the pending submit until an attachment can cancel it.
+        Attachment::admit(session, &job, &shutdown).await
     }).await;
     if shutdown.started() {
         shutdown
@@ -444,10 +445,9 @@ async fn single_turn(
             .await?;
         return Ok(None);
     }
-    let job = startup?;
-    let attachment = Attachment::admit(session, &job, &shutdown).await?;
+    let attachment = startup?;
     present(session, attachment, input, display.as_mut().expect("startup opened the view"), true, proposal, &shutdown).await?;
-    if !shutdown.started() && jobs::get(root, &job.id)?.status == "completed" { activate_goal_proposal(session, &job.id) } else { Ok(None) }
+    if !shutdown.started() && jobs::get(root, &id)?.status == "completed" { activate_goal_proposal(session, &id) } else { Ok(None) }
 }
 
 fn activate_goal_proposal(session: &Session, job: &str) -> Result<Option<String>> {
