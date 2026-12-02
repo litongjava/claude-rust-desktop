@@ -1000,6 +1000,9 @@ async fn native_protocol_matrix_uses_correct_endpoints_headers_and_payloads() {
             "openai-codex-responses" => {
                 assert_eq!(headers["chatgpt-account-id"], "fixture-account");
                 assert!(body.get("max_output_tokens").is_none());
+                assert_eq!(body["instructions"], "");
+                assert_eq!(body["input"][0]["role"], "developer");
+                assert_eq!(body["input"][0]["content"][0]["text"], "system");
             }
             "bedrock-converse-stream" => {
                 assert_eq!(headers["authorization"], "Bearer fixture-only");
@@ -2492,10 +2495,214 @@ fn native_compaction_resolves_the_main_catalog_endpoint_and_excludes_aliases() {
         catalog_base(&p).unwrap(),
         "https://opencode.ai/inference/go/openai/v1"
     );
-    for alias in ["openai-codex-responses", "azure-openai-responses"] {
-        p.model.api = Some(alias.into());
-        assert!(!crate::services::compaction::native::supports(&p));
+    p.model.api = Some("openai-codex-responses".into());
+    assert!(crate::services::compaction::native::supports(&p));
+    p.model.api = Some("azure-openai-responses".into());
+    assert!(!crate::services::compaction::native::supports(&p));
+}
+
+#[test]
+fn codex_responses_moves_instructions_to_developer_input_and_supports_proxy_token() {
+    let custom_codex = provider(
+        "openai",
+        "openai-codex-responses",
+        "http://127.0.0.1:8318/tools/codex/v1",
+    );
+    let (entry, _) = metadata(&custom_codex).unwrap();
+    let (url, _) = resolve_endpoint(
+        &custom_codex,
+        "openai-codex-responses",
+        "openai-responses",
+        "plain-proxy-token",
+    )
+    .unwrap();
+    assert_eq!(url, "http://127.0.0.1:8318/tools/codex/v1/responses");
+    let headers = catalog_headers(
+        entry,
+        "openai-codex-responses",
+        "openai-responses",
+        "plain-proxy-token",
+        "user",
+        false,
+    )
+    .unwrap();
+    assert_eq!(headers["authorization"], "Bearer plain-proxy-token");
+    assert!(!headers.contains_key("chatgpt-account-id"));
+
+    let body = request_body(
+        &custom_codex,
+        vec![user()],
+        Some("system prompt"),
+        vec![],
+        4096,
+        None,
+        None,
+    )
+    .unwrap()
+    .body;
+    assert_eq!(body["instructions"], "");
+    assert_eq!(body["input"][0]["type"], "message");
+    assert_eq!(body["input"][0]["role"], "developer");
+    assert_eq!(body["input"][0]["content"][0]["text"], "system prompt");
+    assert!(body.get("max_output_tokens").is_none());
+
+    let standard = provider(
+        "openai",
+        "openai-responses",
+        "http://127.0.0.1:8318/v1",
+    );
+    let std_body = request_body(
+        &standard,
+        vec![user()],
+        Some("system prompt"),
+        vec![],
+        4096,
+        None,
+        None,
+    )
+    .unwrap()
+    .body;
+    assert_eq!(std_body["instructions"], "system prompt");
+    assert_eq!(std_body["input"][0]["role"], "user");
+}
+
+#[tokio::test]
+async fn responses_stream_retries_after_http_200_pre_content_drop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_server = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let n = hits_server.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            if n == 0 {
+                // Simulate proxy restart: HTTP 200 chunked headers sent, then EOF before first chunk.
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+                    .await;
+                drop(socket);
+            } else {
+                let sse = concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\"}}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        }
+    });
+
+    let p = provider("openai", "openai-responses", &format!("http://{addr}/v1"));
+    let (mut stream, counter) = stream_with_options_counted(
+        &p,
+        vec![user()],
+        Some("system"),
+        vec![],
+        256,
+        None,
+        None,
+        &super::super::request_options::RequestOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mut collected = String::new();
+    while let Some(chunk) = stream.next().await {
+        collected.push_str(&chunk.unwrap());
     }
+    server.abort();
+    assert!(collected.contains("recovered"), "body={collected}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(counter.attempts(), Some(2));
+}
+
+#[tokio::test]
+async fn codex_responses_retries_transient_in_stream_overload_with_retry_after() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Verify parsing of the exact overload payload shape with retry-after headers.
+    let parsed = super::super::stream_retry::transient_stream_error(&json!({
+        "code": "server_is_overloaded",
+        "headers": {"retry-after": "327", "retry-after-ms": "327000"},
+        "message": "Our servers are currently overloaded. Please try again later.",
+        "param": null,
+        "type": "service_unavailable_error"
+    }))
+    .expect("overload with retry-after must be retryable");
+    assert_eq!(parsed.retry_after, Some(std::time::Duration::from_secs(327)));
+
+    // Live mock: attempt 1 returns HTTP 200 SSE overload with 50ms retry-after-ms; attempt 2 succeeds.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_server = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let n = hits_server.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let sse = if n == 0 {
+                concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\",\"output\":[]}}\n\n",
+                    "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\",\"output\":[]}}\n\n",
+                    "data: {\"type\":\"response.metadata\",\"response_id\":\"r1\",\"metadata\":{}}\n\n",
+                    "data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after-ms\":\"50\"},\"message\":\"overloaded\",\"type\":\"service_unavailable_error\"}}\n\n"
+                )
+            } else {
+                concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\",\"model\":\"gpt-5\"}}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok-after-overload\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n"
+                )
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let p = provider(
+        "openai",
+        "openai-codex-responses",
+        &format!("http://{addr}/tools/codex/v1"),
+    );
+    let (mut stream, counter) = stream_with_options_counted(
+        &p,
+        vec![user()],
+        Some("system"),
+        vec![],
+        256,
+        None,
+        None,
+        &super::super::request_options::RequestOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mut collected = String::new();
+    while let Some(chunk) = stream.next().await {
+        collected.push_str(&chunk.unwrap());
+    }
+    server.abort();
+    assert!(collected.contains("ok-after-overload"), "body={collected}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(counter.attempts(), Some(2));
 }
 
 mod direct_usage {

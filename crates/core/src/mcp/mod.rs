@@ -201,6 +201,9 @@ pub struct McpServerManager {
     control: std::sync::Mutex<Option<control::Host>>,
     lifecycle_lock: Arc<Mutex<()>>,
     generation: Arc<std::sync::atomic::AtomicU64>,
+    /// Server IDs explicitly enabled for this session's active mode (isolated from
+    /// global `mcp-servers.json`).
+    mode_enabled: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
 }
 
 impl McpServerManager {
@@ -214,7 +217,100 @@ impl McpServerManager {
             control: std::sync::Mutex::new(None),
             lifecycle_lock: Arc::new(Mutex::new(())),
             generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            mode_enabled: Arc::new(std::sync::RwLock::new(std::collections::HashSet::new())),
         }
+    }
+
+    pub fn is_mode_enabled(&self, id: &str) -> bool {
+        let target = tool_executor::normalize_name(id);
+        self.mode_enabled
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|s| s == id || tool_executor::normalize_name(s) == target)
+    }
+
+    /// Synchronize running MCP servers with `mode` for this session without
+    /// modifying global `mcp-servers.json`. Returns `(server_id, error)` for
+    /// any server that failed to start or stop.
+    pub async fn sync_for_mode(&self, mode: &crate::modes::ModeConfig) -> Vec<(String, String)> {
+        let servers = self.list_servers().await;
+        {
+            let mut guard = self
+                .mode_enabled
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.clear();
+            if !mode.mcp_servers.is_all() {
+                for server in &servers {
+                    if mode.mcp_servers.allows_mcp_server(&server.id) {
+                        guard.insert(server.id.clone());
+                    }
+                }
+            }
+        }
+        let mut errors = Vec::new();
+        let mut changed = false;
+        for server in servers {
+            let should_run =
+                crate::modes::effective_mcp_enabled(mode, &server.id, server.enabled);
+            if should_run && !server.running {
+                match self.start_for_mode(&server.id).await {
+                    Ok(true) => changed = true,
+                    Ok(false) => {}
+                    Err(error) => errors.push((server.id, format!("{error:#}"))),
+                }
+            } else if !should_run && server.running {
+                match self.stop_for_mode(&server.id).await {
+                    Ok(()) => changed = true,
+                    Err(error) => errors.push((server.id, format!("{error:#}"))),
+                }
+            }
+        }
+        if changed {
+            self.generation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+        errors
+    }
+
+    /// Start one server for the current session's active mode even if its global
+    /// `enabled` flag in `mcp-servers.json` is `false`.
+    pub async fn start_for_mode(&self, id: &str) -> Result<bool> {
+        let _guard = self.lifecycle_lock.lock().await;
+        let state = self
+            .servers
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("Server not found: {id}"))?;
+        state.ensure_unfenced()?;
+        if state.plugin_start_failed {
+            return Ok(false);
+        }
+        if state.status.running {
+            let Some(connector) = state.connector else {
+                return Ok(false);
+            };
+            let mut connector = connector.lock().await;
+            let Some(child) = connector.process.as_mut() else {
+                return Ok(false);
+            };
+            if child.child.try_wait()?.is_none() {
+                return Ok(false);
+            }
+            drop(connector);
+            self.stop_server_inner(id).await?;
+        }
+        self.start_server_inner(id).await?;
+        Ok(true)
+    }
+
+    /// Stop one server in this session without modifying `mcp-servers.json`.
+    pub async fn stop_for_mode(&self, id: &str) -> Result<()> {
+        let _guard = self.lifecycle_lock.lock().await;
+        self.stop_server_inner(id).await
     }
 
     pub fn generation(&self) -> u64 {
@@ -252,6 +348,7 @@ impl McpServerManager {
                 control: std::sync::Mutex::new(None),
                 lifecycle_lock: self.lifecycle_lock.clone(),
                 generation: self.generation.clone(),
+                mode_enabled: self.mode_enabled.clone(),
             };
             *control = Some(control::Host::start(worker)?);
         }

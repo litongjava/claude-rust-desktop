@@ -19,6 +19,7 @@ pub struct Settings {
 
 /// All configurable built-in status line items in display order: `(id, description)`.
 pub const ALL_ITEMS: &[(&str, &str)] = &[
+    ("mode", "Current mode (MCP & skill profile)"),
     ("permission-mode", "Current permission mode"),
     ("model-with-reasoning", "Current model name with reasoning level"),
     ("model", "Current model name"),
@@ -34,6 +35,7 @@ pub const ALL_ITEMS: &[(&str, &str)] = &[
 
 /// Default enabled status line items (`user-host` is off by default).
 pub const DEFAULT_ITEMS: &[&str] = &[
+    "mode",
     "permission-mode",
     "model-with-reasoning",
     "current-dir",

@@ -146,6 +146,22 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 ## 场景
 
+### `/effort` 跨启动记忆
+
+用独立数据目录和本地模拟提供商启动 `dcl`。输入 `/effort high` 后退出，不带参数重开新会话：`/effort` 和状态栏都应显示 `high`，主请求也应携带该档位。另起 `dcl --effort low` 只覆盖本次；下一次普通启动仍为 `high`。用快捷键或 `/model` 调整强度后，新会话应沿用确认的档位。执行 `/effort default` 后再新开会话，应回到模型默认；恢复之前设为 `high` 的会话应仍是 `high`。
+
+### Profile 画像：写入、冻结和关闭
+
+在隔离的 `--data-dir ROOT` 中准备 `memory/profile/MEMORY.md`，正文使用测试标记，末尾链接到含不同标记的 `extra.md`。使用本地模拟提供商与 `--record-requests`，核对记录的请求正文，而不是从模型回复推断：首次请求在 Session memory 说明之后有 Profile memory 说明，首条用户消息在日期提醒正前方有画像正文，不包含 `extra.md` 正文。模型用 Read、Edit 修改画像后，同一会话的工具续请求及重启后 `--resume` 仍带旧快照，新会话带新正文。`/config memory profile off` 后下一次请求不再带画像提醒，但文件不被删除。用多字节字符验证 2000 个字符及 200 行的等号边界，两类超限都不能覆盖原文。
+
+### 100 条记忆和经验的整理边界
+
+在两个不同作用域各放 100 条有效条目，普通可写回合不应产生整理请求。仅给其中一个作用域添加第 101 条：用 `--record-requests` 和本地提供商验证新子代理收到的是该目录的候选而不是条目正文，不能调用工具；主会话仍只返回用户任务的答案。让子代理选中一条，核对原目录剩 100 条、归档的文件与原文逐字节相同，另一目录不变。分别让子代理返回重复或越界编号、在它回复前更新被选文件：宿主不得归档错误版本，也不得删除原文。关闭作用域或进入计划模式后不应触发整理。Profile 不参加计数。
+
+### `/config` 助手名称与实际系统提示词
+
+在独立数据目录启动 CLI，使用本地模拟提供商检查请求，而不是根据模型回答的名字判断。首次请求的内置提示词以 `You are deepseek code,` 开头；打开 `/config`，输入完整键 `assistant_name`，应只剩 **Assistant name**。选中后输入 `星河 助手`，下一轮应以 `You are 星河 助手,` 开头。追加提示词时保留该名称和追加文本；完整替换时只使用用户提供的提示词，不额外添加身份段。用 `/config assistant_name` 查看，`/config assistant_name clear` 清除，再打开面板应显示默认名；其他设置保留。
+
 ### I50：父轮次转入后台后的子代理树
 
 - `cargo test --locked -p deepseek-code-cli --bin dcl -- idle_panel_`：同一父会话下的前台、后台子代理各占一行；没有独立后台任务的前台子代理也按子会话身份区分，重复的启动事件不增加行，失去执行租约后移除对应行。
@@ -191,7 +207,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 3. 首轮流式回复完成并交棒回空闲态、以及第二轮提交并在请求门控期按 `Esc` 取消期间，底部输入框边框与 footer 始终停留在同一组屏幕行，且请求期 `Esc` 可正常中断并返回空闲态。
 4. 满屏状态下提交与接管不会把旧输入框/旧 footer 滚进 transcript。
 
-**普通可写回合的 Todos**：运行中先用 `TodoWrite` 写入一项进行中和一项待办，再把两项都标为完成。不按键时，计数标题和 `[~]` / `[ ]` / `[x]` 编号行须紧挨活动进度行上方；`Ctrl+T` 可临时收起运行中的预览。最终回复之后、`✻ … · done …` 正上方应只保留该回合最后的清单，即使全部完成也不隐藏。`--resume` 后位置、计数不变；下一回合写入 `[]` 后，新页脚不再带清单，旧页脚仍保留原记录。
+**普通可写回合的 Todos**：运行中先用 `TodoWrite` 写入一项进行中和一项待办，再把两项都标为完成。不按键时，计数标题和 `[~]` / `[ ]` / `[x]` 编号行须紧挨活动进度行上方；`Ctrl+T` 可临时收起运行中的预览。只要有一项未完成，清单就保留已完成项。最后一项完成后，无需再写 `[]`：活动行和本回合结束页脚上方均不再显示清单，`TodoRead` 返回空数组。`--resume` 后清单仍为空，历史 `Update Todos` 调用保留原记录。恢复旧版保存的全完成清单也应得到相同结果：旧页脚不显示清单，`TodoRead` 返回空数组，不需要重新写入。
 
 ### A4. 斜杠补全菜单输入不闪烁、不残留
 
@@ -267,6 +283,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 3a. **只有 supervisor 被杀**：worker 主进程约 5 秒内自行退出，之后可以恢复。supervisor 在启动 host 之前就把自己的 PID 写进 worker 记录，并通过内部环境变量把同一个 PID 交给 host，因此即使记录在 host 第一个 tick 之前就损坏，host 仍能识别“owner 已退出”并自行退出；它不会因为记录不可读而永久占用会话。host 读到该变量后立即从自己的环境里移除，不传给子进程。
 4. **worker 长时间无响应但进程还在**：`/continue` 不接回，提示用 `/tasks show ID` 查看，并给出任务 ID。
 5. **会话被占用时发送普通消息**：报错包含任务 ID 和 `/continue`，消息没有提交。已完成但仍在收尾的回合不算占用：发布完成早于 host 释放准入，所以紧跟完成之后的提交会等待真正的释放事件再准入；超过宽限仍未释放时按“未提交”返回 busy，不排队、不重叠。真正运行的回合（含空闲子代理唤醒）立即拒绝。
+- **重启后继续**：在空闲可写会话运行 `/restart --continue`，或让本地 mock 调用 `Restart({"auto_continue":true})` 后正常结束本轮。替换进程应恢复相同会话，不按键便按 `/continue` 继续一次。随后执行无参数 `/restart`，应停在输入框；`Restart({})` 也应等待输入。
 6. **没有活动任务**：显示 `Session restored; waiting for input`，`/continue` 正常继续，通知只在继续后才唤醒模型。
 7. 恢复后的历史里，没有结果的工具调用显示 `No result recorded`。
 
@@ -788,7 +805,9 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 1. 输入 `/doctor errors`：输出列出该文件的 `skill definition:` 与 `definition skipped`，末尾说明可以用 `/doctor` 让模型协助；期间不产生新的模型请求。
 2. 输入 `/doctor skills`：输出与 `/skills` 的 Stats 选项卡相同（每个技能的上下文开销、7 天 token、使用次数、最近使用），同样不产生模型请求；MCP 状态与开销已移到 `/tools` 的 Mcp 标签。
-3. 输入 `/doctor skills now` 或 `/doctor prompt-audit`：仍交给 `doctor` skill 并调用模型，确认只有精确的 `/doctor skills` 和 `/doctor errors` 走本地路径。
+3. 输入 `/skill-doctor`、`/doctor skill`：两次都进入 `/skills` 的 Stats 标签；左右切换标签、Esc 返回。历史会话不可读时仍显示可读会话的统计，并提示统计不完整。
+4. 在工作区放一条有效经验和一份缺少 frontmatter 的 `.md` 文件，分别输入 `/experience-doctor`、`/doctor experience`：两次都显示相同的索引开销、近 7 天读取 token 估算、读取次数和最近读取，以及跳过文件的原因；关闭 Experience 后，新会话的索引开销应为 0，不抹去历史读取。用 `-p` 执行这两组别名则直接打印统计，不调用模型。
+5. 输入 `/doctor skills now` 或 `/doctor prompt-audit`：仍交给 `doctor` skill，不应被本地统计命令截获。
 
 ### 第十一轮：SDK 回合内引导（mid-turn steering）
 

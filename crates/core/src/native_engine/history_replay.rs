@@ -564,11 +564,17 @@ impl ToolLoopExecutor {
         }
 
         let started = std::time::Instant::now();
+        let notice = format!(
+            "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
+        );
+        let _compaction_activity = crate::services::compaction::CompactionActivityGuard::start(
+            shard.scoped_stores().data_dir(),
+            &conv_id,
+            &notice,
+        );
         let _ = self
             .event_tx
-            .send(EngineEvent::CompactionNotice(format!(
-                "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
-            )))
+            .send(EngineEvent::CompactionNotice(notice))
             .await;
 
         let (expected_last, expected_boundary, summarized_count) =

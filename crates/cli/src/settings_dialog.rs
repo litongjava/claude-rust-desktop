@@ -5,7 +5,7 @@ use crate::terminal::input::editor::Screen;
 use crate::terminal::input::TerminalInput;
 use crate::terminal::picker::{details_from_top_with, Entry, Key, Picked, Picker};
 use anyhow::Result;
-use deepseek_code_core::runtime::RuntimePaths;
+use deepseek_code_core::{config::assistant_name, runtime::RuntimePaths};
 
 /// Restore the conversation screen on every exit, including errors.
 struct SettingsScreen;
@@ -162,6 +162,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     let settings: Vec<(&str, &str, String)> = vec![
         ("model", "Model", session.binding_state().model.clone()),
         ("provider", "Provider", session.binding_state().provider_id.clone()),
+        (assistant_name::KEY, "Assistant name", assistant_name::load(&paths.data_dir)?),
         ("permissions", "Permission mode", session.permission_mode().to_owned()),
         ("effort", "Effort", effort),
         ("autocompact", "Auto-compact", autocompact),
@@ -170,6 +171,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("memory.project", "Project memory", on_off(memory.project_enabled)),
         ("memory.team", team_label, on_off(memory.team_enabled)),
         ("memory.session", "Session memory", on_off(memory.session_enabled)),
+        ("memory.profile", "Profile memory", on_off(memory.profile_enabled)),
         ("experience", "Experience", if experience { "on" } else { "off" }.into()),
         ("theme", "Theme", display.theme.clone()),
         // As in the reference CLI; /vim toggles the same setting.
@@ -183,13 +185,13 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("statusline", "Status line", "configure \u{203a}".into()),
     ];
     let width = settings.iter().map(|(_, label, _)| label.len()).max().unwrap_or(0) + 4;
-    let entries: Vec<Entry> = settings
+    let (search_keys, entries): (Vec<_>, Vec<_>) = settings
         .iter()
-        .map(|(_, label, value)| Entry { title: format!("{label:<width$}{value}"), detail: String::new() })
-        .collect();
+        .map(|(key, label, value)| (*key, Entry { title: format!("{label:<width$}{value}"), detail: String::new() }))
+        .unzip();
     let bar = tab_bar(1);
     let picker = Picker { heading: &bar, subtitle: notice, entries: &entries, search: true, hint: "Type to filter \u{b7} Enter/Space to change \u{b7} \u{2190}/\u{2192} to switch tabs \u{b7} Esc to close", selected };
-    let index = match picker.run_keys_filling_with(&[Key::Left, Key::Right, Key::Space], frame)? {
+    let index = match picker.run_keys_filling_with_aliases(&[Key::Left, Key::Right, Key::Space], frame, &search_keys)? {
         Picked::Entry(index) | Picked::Key(Key::Space, Some(index)) => index,
         Picked::Key(Key::Left, _) => return Ok(ConfigOutcome::Switch(-1)),
         Picked::Key(Key::Right, _) => return Ok(ConfigOutcome::Switch(1)),
@@ -219,13 +221,17 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
             crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
             crossterm::cursor::MoveTo(0, 0)
         );
-        let command = match *key {
-            "model" => "/model".to_owned(),
-            "search" => "/search-config".to_owned(),
-            "fetch-proxy" => "/config fetch-proxy".to_owned(),
-            _ => format!("/{key}"),
+        let result = if *key == assistant_name::KEY {
+            crate::interactive_config::configure_assistant_name(paths, input, None).await
+        } else {
+            let command = match *key {
+                "model" => "/model".to_owned(),
+                "search" => "/search-config".to_owned(),
+                "fetch-proxy" => "/config fetch-proxy".to_owned(),
+                _ => format!("/{key}"),
+            };
+            Box::pin(crate::interactive_config::handle(&command, paths, session, input)).await.map(|_| ())
         };
-        let result = Box::pin(crate::interactive_config::handle(&command, paths, session, input)).await.map(|_| ());
         // The line-oriented prompt drew over the alternate screen; repaint this frame.
         frame.reflow();
         result

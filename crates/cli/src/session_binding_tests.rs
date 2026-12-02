@@ -142,9 +142,9 @@ async fn rejected_clear_rolls_back_the_conversation_and_binding() {
         );
         assert_eq!(session.id, original);
         for table in [
-            "conversations",
-            "cli_binding_generations",
-            "cli_binding_revisions",
+            "deepseek_code_conversations",
+            "deepseek_code_cli_binding_generations",
+            "deepseek_code_cli_binding_revisions",
         ] {
             let count: u64 = session
                 .store
@@ -221,6 +221,37 @@ async fn rejected_launch_drops_its_prompt_before_dispatch_in_both_modes() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn interactive_effort_is_remembered_only_for_new_sessions_without_a_flag() {
+    use crate::session_commands::{effective_effort, handle, session_effort, set_effort};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = RuntimePaths::new(dir.path().into()).unwrap();
+    let plain = cli(&[]);
+    let mut first = Session::open(&plain, &paths, selection(137), None).await.unwrap();
+    handle("/effort", "high", &paths, &mut first).await.unwrap();
+    assert!(handle("/effort", "invalid", &paths, &mut first).await.is_err());
+    let id = first.id.clone();
+    first.close().await.unwrap();
+
+    let flag = cli(&["--effort", "low"]);
+    let temporary = Session::open(&flag, &paths, selection(137), None).await.unwrap();
+    assert_eq!(effective_effort(&temporary, flag.effort.as_deref()).unwrap().as_deref(), Some("low"));
+    set_effort(&temporary, Some("medium")).unwrap(); // SDK changes stay local.
+    temporary.close().await.unwrap();
+
+    let mut fresh = Session::open(&plain, &paths, selection(137), None).await.unwrap();
+    assert_eq!(session_effort(&fresh).unwrap().as_deref(), Some("high"));
+    handle("/effort", "default", &paths, &mut fresh).await.unwrap();
+    assert_eq!(session_effort(&fresh).unwrap(), None);
+    fresh.close().await.unwrap();
+    let cleared = Session::open(&plain, &paths, selection(137), None).await.unwrap();
+    assert_eq!(session_effort(&cleared).unwrap(), None);
+    cleared.close().await.unwrap();
+    let resumed = Session::open(&plain, &paths, selection(137), Some(&id)).await.unwrap();
+    assert_eq!(session_effort(&resumed).unwrap().as_deref(), Some("high"));
+    resumed.close().await.unwrap();
 }
 
 #[tokio::test]
