@@ -213,6 +213,7 @@
 1	crates/core/src/services/context_usage.rs	last_request_is_session_local_and_missing_metadata_stays_unknown	open_session(&parent)
 1	crates/core/src/services/context_usage.rs	latest_boundary	select_session(session)
 1	crates/core/src/services/context_usage.rs	matching_request	select_session(session)
+1	crates/core/src/services/goal_proposals.rs	acquire_with_budget	select_session(session)
 1	crates/core/src/services/goal_proposals.rs	activate_at_boundary	select_session(session)
 1	crates/core/src/services/goal_proposals.rs	available	select_session(session)
 1	crates/core/src/services/goal_proposals.rs	bind_proposal_source	authorize_attachment(root,&job,session)

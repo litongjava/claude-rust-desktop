@@ -104,11 +104,24 @@ pub struct Frontend {
 }
 impl Frontend {
     pub fn acquire(db: Arc<impl HookSessions>, session: &str) -> Result<Self> {
+        Self::acquire_with_budget(db, session, crate::db::STARTUP_WRITE_DEADLINE)
+    }
+
+    /// A foreground observer retries lease contention between ticks.
+    pub fn try_acquire(db: Arc<impl HookSessions>, session: &str) -> Result<Self> {
+        Self::acquire_with_budget(db, session, LEASE_WRITE_BUDGET)
+    }
+
+    fn acquire_with_budget(
+        db: Arc<impl HookSessions>,
+        session: &str,
+        budget: std::time::Duration,
+    ) -> Result<Self> {
         let db = db
             .hook_history(session)?
             .context("Goal frontend session is missing")?;
         let id = uuid::Uuid::new_v4().to_string();
-        update(&db, session, |_, state| {
+        db.select_session(session)?.edit_proposal(budget, |_, state| {
             ensure!(
                 !state.frontend.as_ref().is_some_and(live),
                 "Another local frontend owns goal proposals for this session"
