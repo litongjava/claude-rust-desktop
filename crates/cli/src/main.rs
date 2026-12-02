@@ -656,6 +656,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         Some(Commands::Agents { action }) => {
             let context = services::context(&paths)?;
+            let Some(action) = action else {
+                return agent_commands::center::run(&context, None);
+            };
             match action {
                 args::AgentCommands::ImportLegacy {
                     source,

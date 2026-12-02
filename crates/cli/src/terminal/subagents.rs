@@ -11,12 +11,38 @@ use std::{
 #[derive(Clone)]
 pub(crate) struct Entry {
     pub id: String,
+    pub address: crate::background_commands::HistoryAddress,
+    pub label: String,
+}
+
+pub(crate) fn entries(context: &ServiceContext, session: &str) -> anyhow::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    let teams = deepseek_code_core::services::teams::team_session_ids(&context.paths.data_dir)?;
+    for (id, incarnation, owner) in context.db.agent_children(Some(session))? {
+        if teams.contains(&id) {
+            continue;
+        }
+        let child = context.db.open_recorded(&id, &incarnation)?;
+        let _guard = child.hold_incarnation()?;
+        let description = context.child_description(&id)?.unwrap_or(owner.description);
+        let label = format!("{description} [{}]", owner.agent_type);
+        entries.push(Entry {
+            id, address: child.address(),
+            label: label.chars().filter(|ch| !ch.is_control()).collect(),
+        });
+    }
+    Ok(entries)
+}
+
+#[derive(Clone)]
+struct FamilyEntry {
+    pub id: String,
     address: Option<crate::background_commands::HistoryAddress>,
     pub label: String,
     pub current: bool,
 }
 
-pub(crate) fn entries(context: &ServiceContext, session: &str) -> anyhow::Result<Vec<Entry>> {
+fn family_entries(context: &ServiceContext, session: &str) -> anyhow::Result<Vec<FamilyEntry>> {
     let peers = deepseek_code_core::services::session_messages::session_peers(context, session)?;
     let mut background = std::collections::HashMap::new();
     for (_,value) in context.db.background_agents(None,None)? {
@@ -54,7 +80,7 @@ pub(crate) fn entries(context: &ServiceContext, session: &str) -> anyhow::Result
                     .unwrap_or("Agent")
             )
         };
-        entries.push(Entry {
+        entries.push(FamilyEntry {
             address: Some(child.address()),
             id: id.into(),
             label: label.chars().filter(|ch| !ch.is_control()).collect(),
@@ -68,7 +94,7 @@ pub(crate) fn entries(context: &ServiceContext, session: &str) -> anyhow::Result
             .then(a.id.cmp(&b.id))
     });
     if entries.is_empty() {
-        entries.push(Entry {
+        entries.push(FamilyEntry {
             address: None,
             id: session.into(),
             label: "Main [default]".into(),
@@ -78,10 +104,24 @@ pub(crate) fn entries(context: &ServiceContext, session: &str) -> anyhow::Result
     Ok(entries)
 }
 
+pub(crate) enum Panel {
+    Family(View),
+    Center(crate::agent_commands::center::View),
+}
+
+impl Panel {
+    pub(crate) fn draw(&mut self) -> io::Result<()> {
+        match self { Self::Family(v) => v.draw(), Self::Center(v) => v.draw() }
+    }
+    pub(crate) fn event(&mut self, event: &Event) -> bool {
+        match self { Self::Family(v) => v.event(event), Self::Center(v) => v.event(event) }
+    }
+}
+
 pub(crate) struct View {
     context: ServiceContext,
     session: String,
-    entries: Vec<Entry>,
+    entries: Vec<FamilyEntry>,
     selected: usize,
     watching: bool,
     watched: Option<crate::background_commands::HistoryAddress>,
@@ -97,8 +137,8 @@ pub(crate) struct View {
 
 impl View {
     pub(crate) fn new(context: ServiceContext, session: String) -> Self {
-        let entries = entries(&context, &session).unwrap_or_else(|error| {
-            vec![Entry {
+        let entries = family_entries(&context, &session).unwrap_or_else(|error| {
+            vec![FamilyEntry {
                 address: None,
                 id: session.clone(),
                 label: format!("Main · {error}"),
@@ -218,7 +258,7 @@ impl View {
                 .is_empty(),
             );
             let selected = self.entries[self.selected].id.clone();
-            if let Ok(entries) = entries(&self.context, &self.session) {
+            if let Ok(entries) = family_entries(&self.context, &self.session) {
                 self.selected = entries
                     .iter()
                     .position(|entry| entry.id == selected)
@@ -382,6 +422,39 @@ mod tests {
     }
 
     #[test]
+    fn subagents_only_lists_direct_agents_not_relatives_teams_or_plain_execution_children() {
+        let (temp, context, parent, registered) = fixture();
+        let store = SessionStore::new(context.db.clone());
+        let root = context.paths.data_dir.join("data/workspaces");
+        let cwd = store.workspace(&parent, &root).unwrap();
+        let foreground = store.derive_owned_child(&parent, &root, &cwd).unwrap();
+        context.db.seed_preference(&foreground, deepseek_code_core::db::session_store::settings::CHILD_PROGRESS,
+            &serde_json::json!({"session_id":foreground,"parent_session_id":parent,"agent_type":"explore","status":"completed"})).unwrap();
+        let _plain = store.derive_owned_child(&parent, &root, &cwd).unwrap();
+        let grandchild = store.fork(&registered).unwrap();
+        crate::fixture_sql::register_child(&store.db, &registered, &grandchild);
+        let leader = store.fork(&parent).unwrap();
+        let member = store.fork(&parent).unwrap();
+        for id in [&leader, &member] { crate::fixture_sql::register_child(&store.db, &parent, id); }
+        let team = deepseek_code_core::services::teams::team_path(&context.paths.data_dir, "fixture");
+        std::fs::create_dir_all(team.parent().unwrap()).unwrap();
+        std::fs::write(team, serde_json::json!({"name":"fixture","createdAt":0,"leadAgentId":"lead","leadSessionId":leader,
+            "members":[{"agentId":"peer","name":"peer","joinedAt":0,"sessionId":member}]}).to_string()).unwrap();
+        let other_project = temp.path().join("another-project");
+        std::fs::create_dir(&other_project).unwrap();
+        let other = store.create(&other_project, "fixture", "fixture").unwrap();
+        let other_child = store.fork(&other).unwrap();
+        crate::fixture_sql::register_child(&store.db, &other, &other_child);
+
+        let children = |parent| entries(&context, parent).unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>();
+        let mut expected = vec![registered.clone(), foreground.clone()];
+        expected.sort();
+        assert_eq!(children(&parent), expected);
+        assert_eq!(children(&registered), vec![grandchild]);
+        assert!(children(&foreground).is_empty());
+    }
+
+    #[test]
     fn family_picker_preserves_current_session_and_completed_child_messages() {
         let (_temp, context, parent, child) = fixture();
         let mut view = View::new(context.clone(), parent.clone());
@@ -409,7 +482,7 @@ mod tests {
         assert!(!view.watching);
         assert!(view.event(&Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT))));
         assert_eq!(view.session, parent);
-        let child_entries = entries(&context, &child).unwrap();
+        let child_entries = family_entries(&context, &child).unwrap();
         assert!(child_entries[0].current);
         assert!(child_entries
             .iter()

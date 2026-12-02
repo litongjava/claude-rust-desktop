@@ -1225,18 +1225,6 @@ pub async fn handle(
         return Ok(true);
     }
     match command {
-        "/subagents" => {
-            ensure!(argument.trim().is_empty(), "Usage: /subagents");
-            let context = crate::services::context(paths)?;
-            for entry in crate::terminal::subagents::entries(&context, &session.id)? {
-                command_println!(
-                    "- {}{}  {}",
-                    entry.label,
-                    if entry.current { " (current)" } else { "" },
-                    entry.id
-                );
-            }
-        }
         "/status" => crate::status_commands::run(session, argument).await?,
         "/compact" => {
             let watch = match input {
