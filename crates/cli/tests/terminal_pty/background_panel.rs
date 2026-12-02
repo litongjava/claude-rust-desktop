@@ -125,8 +125,9 @@ async fn submit_idle(tty: &mut Terminal, line: &str) {
 }
 
 fn has_footer(rows: &[String]) -> bool {
-    rows.windows(2)
-        .any(|pair| pair[0].contains("bypass") && pair[1].trim() == COUNT)
+    rows.iter()
+        .any(|row| row.trim_end().ends_with(&format!(" | {COUNT}")))
+        && rows.iter().any(|row| row.contains("bypass"))
 }
 
 async fn list(tty: &mut Terminal, earlier_selected: bool) {
@@ -248,8 +249,16 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
         has_footer,
     )
     .await;
-    let count = rows.iter().position(|r| r.trim() == COUNT).unwrap();
-    eprintln!("FOOTER\n{}\n{}", rows[count - 1], rows[count]);
+    let count = rows
+        .iter()
+        .position(|r| r.trim_end().ends_with(COUNT))
+        .unwrap();
+    let mode = rows[..=count]
+        .iter()
+        .rposition(|r| r.contains("bypass"))
+        .unwrap();
+    assert!(count - mode <= 1);
+    eprintln!("FOOTER\n{}", rows[mode..=count].join("\n"));
 
     // A failed poll crosses SQLite's five-second busy timeout. The same
     // live composer must retain its previous count and echo input before unlock.
@@ -444,6 +453,12 @@ async fn narrow_live_page(cols: u16, alternate: bool) {
     );
     let (release, gate) = watch::channel(false);
     let server = serve_shell(&data, gate, &script).await;
+    deepseek_code_core::services::statusline_setup::save_display(
+        &data,
+        true,
+        vec!["permission-mode".into()],
+    )
+    .unwrap();
     let mut tty = launch(&temp, &work, &data, cols);
     screen_at(&mut tty, cols, "initial narrow prompt", |rows| {
         rows.iter().any(|r| r.trim() == "❯")
@@ -455,10 +470,21 @@ async fn narrow_live_page(cols: u16, alternate: bool) {
     })
     .await;
     tty.send(b"\r");
-    screen_at(&mut tty, cols, "live task count", |rows| {
-        compact(rows).contains("1shell↓tomanage")
-    })
+    let visible: String = COUNT.chars().take(usize::from(cols - 1)).collect();
+    let footer = screen_at(
+        &mut tty,
+        cols,
+        "live task count at the available width",
+        |rows| rows.iter().any(|r| r.trim_end() == visible.trim_end()),
+    )
     .await;
+    eprintln!(
+        "STATUS {cols} columns: {}",
+        footer
+            .iter()
+            .find(|r| r.trim_end() == visible.trim_end())
+            .unwrap()
+    );
     if alternate {
         let start = tty.transcript.len();
         tty.send(b"\x1bm"); // Alt+M opens the compact alternate screen.
@@ -740,8 +766,10 @@ async fn mixed_session(
     tty.submit(LIFECYCLE, false).await;
     idle_reply(&mut tty, "LIFECYCLE_READY").await;
     screen(&mut tty, "mixed footer at idle", |rows| {
-        rows.iter()
-            .any(|r| r.trim() == "1 shell, 1 monitor · ↓ to manage")
+        rows.iter().any(|r| {
+            r.trim_end()
+                .ends_with(" | 1 shell, 1 monitor · ↓ to manage")
+        })
     })
     .await;
     (tty, server)
@@ -822,7 +850,8 @@ async fn lifecycle_run(open_shell: bool) {
     idle_reply(&mut tty, "SHELL_NOTICE_RECEIVED").await;
 
     screen(&mut tty, "monitor-only footer at idle", |rows| {
-        rows.iter().any(|r| r.trim() == "1 monitor · ↓ to manage")
+        rows.iter()
+            .any(|r| r.trim_end().ends_with(" | 1 monitor · ↓ to manage"))
     })
     .await;
     tty.send(b"\x1b[B");

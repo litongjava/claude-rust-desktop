@@ -13,7 +13,7 @@ use crossterm::{
 use crate::terminal::todos::pinned_rows;
 use std::io::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Default)]
 struct CommandOverlay {
@@ -1518,27 +1518,33 @@ pub(crate) fn background_label(shells: usize, monitors: usize) -> Option<String>
     }
 }
 
-/// The background hint occupies its own row immediately below the mode.
-pub(crate) fn composer_footer(
-    (status, mode_row): (Vec<String>, usize),
-    style: TextStyle,
-    background: Option<String>,
-    width: usize,
-) -> Vec<DisplayLine> {
-    let mut rows: Vec<_> = status
-        .into_iter()
-        .map(|row| (clipped(&row, width), style))
-        .collect();
-    if let Some(label) = background {
-        let after = (mode_row + 1).min(rows.len());
-        rows.splice(
-            after..after,
-            crate::terminal::picker::wrap_actions(&label, width)
-                .into_iter()
-                .map(|line| (line, TextStyle::Plain)),
-        );
+/// The idle prompt's footer: the permission status, the effort label, and the
+/// background hint. The effort label is shortened so the hint always fits;
+/// without a hint the footer is just the status and the effort.
+pub(crate) fn status_footer(status: &str, effort: &str, label: Option<&str>, width: usize) -> String {
+    let Some(label) = label else {
+        return format!("{status} {effort}");
+    };
+    let suffix = format!(" \u{b7} {label}");
+    if status.width() + 1 + effort.width() + suffix.width() <= width {
+        return format!("{status} {effort}{suffix}");
     }
-    rows
+    // Leave room for the hint and the ellipsis; a sliver of effort is useless.
+    let room = width.saturating_sub(status.width() + 1 + suffix.width());
+    if room < 4 {
+        return format!("{status}{suffix}");
+    }
+    let mut shortened = String::new();
+    let mut used = 0;
+    for c in effort.chars() {
+        let c_width = c.width().unwrap_or(0);
+        if used + c_width + 1 > room {
+            break;
+        }
+        shortened.push(c);
+        used += c_width;
+    }
+    format!("{status} {shortened}\u{2026}{suffix}")
 }
 
 /// Whether applying a batch writes rows above the composer. Status changes,
@@ -1924,7 +1930,7 @@ impl PromptEditor {
         let mut agents: Vec<String> = Vec::new();
         let mut agent_records = Vec::<crate::background_commands::Agent>::new();
         let mut agent_click: Option<(crate::background_commands::HistoryAddress, std::time::Instant)> = None;
-        let mut subagents: Option<crate::terminal::subagents::View> = None;
+        let mut subagents: Option<crate::terminal::subagents::Panel> = None;
         let mut agent_detail: Option<crate::background_commands::HistoryAddress> = None;
         let mut agent_preview = String::new();
         let mut agent_scroll = 0usize;
@@ -2147,7 +2153,10 @@ impl PromptEditor {
             let show_tip = search.is_none() && rows >= 12 && self.history.is_empty();
             let hint_rows = usize::from(show_tip)
                 + usize::from(!self.details.entries.is_empty())
-                + usize::from(self.observation_status.is_some());
+                + self
+                    .observation_status
+                    .as_deref()
+                    .map_or(0, |status| status.lines().count());
             let first = cursor_row.saturating_sub(max_input - 1);
             let input_height = input_lines.len().saturating_sub(first).min(max_input);
             let background = background_label(self.shells, self.monitors);
@@ -2181,6 +2190,9 @@ impl PromptEditor {
                 parts.push("\u{2190} for agents".into());
                 if left_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
                     parts = vec!["Press \u{2190} again to open agents".into()];
+                }
+                if let Some(label) = &background {
+                    parts.insert(1, label.clone());
                 }
                 if kill_hint {
                     parts.push("Ctrl+Y to paste deleted text".into());
@@ -2229,39 +2241,46 @@ impl PromptEditor {
                 && !text.starts_with('!')
                 && !text.starts_with("# ")
                 && copy_feedback.is_none();
-            let (status_rows, theme_colors) = if use_status_bar {
+            let footer_lines: Vec<DisplayLine> = if use_status_bar {
                 if let Some(data) = status_bar_data {
-                    (
-                        data.render_with_mode_row(&self.permission_mode, None, width),
-                        data.use_theme_colors,
+                    let style = if data.use_theme_colors {
+                        match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                            Some((_, color)) => TextStyle::Colored(color),
+                            None => TextStyle::Muted,
+                        }
+                    } else {
+                        TextStyle::Muted
+                    };
+                    data.render_lines(
+                        &self.permission_mode,
+                        background.as_deref(),
+                        None,
+                        width,
                     )
+                    .into_iter()
+                    .map(|row| (clipped(&row, width), style))
+                    .collect()
                 } else {
-                    let status = crate::terminal::style::status_mode(&self.permission_mode);
-                    (
-                        (
-                            vec![format!(
-                                "{status} {}",
-                                self.effort.as_deref().unwrap_or_default()
-                            )],
-                            0,
-                        ),
-                        true,
-                    )
+                    let row = status_footer(
+                        crate::terminal::style::status_mode(&self.permission_mode),
+                        self.effort.as_deref().unwrap_or_default(),
+                        background.as_deref(),
+                        width,
+                    );
+                    let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                        Some((_, color)) => TextStyle::Colored(color),
+                        None => TextStyle::Muted,
+                    };
+                    vec![(clipped(&row, width), style)]
                 }
             } else {
-                (
-                    (
-                        vec![copy_feedback.as_deref().unwrap_or(&footer).to_owned()],
-                        0,
-                    ),
-                    search.is_none(),
-                )
+                let row = copy_feedback.as_deref().unwrap_or(&footer);
+                let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                    Some((_, color)) if search.is_none() => TextStyle::Colored(color),
+                    _ => TextStyle::Muted,
+                };
+                vec![(clipped(row, width), style)]
             };
-            let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
-                Some((_, color)) if theme_colors => TextStyle::Colored(color),
-                _ => TextStyle::Muted,
-            };
-            let footer_lines = composer_footer(status_rows, style, background, width);
             let footer_rows = footer_lines.len();
             let panel_budget = (rows as usize)
                 .saturating_sub(
@@ -2375,7 +2394,14 @@ impl PromptEditor {
             // output cannot hide the fact that prompts are disabled.
             let observation_row = lines.len();
             if let Some(status) = &self.observation_status {
-                lines.push((clipped(status, width), TextStyle::Accent));
+                for (idx, line) in status.lines().enumerate() {
+                    let style = if idx == 0 {
+                        TextStyle::Accent
+                    } else {
+                        TextStyle::Muted
+                    };
+                    lines.push((clipped(line, width), style));
+                }
             }
             // Reserved composer spacing, even for new or resumed sessions.
             lines.push((String::new(), TextStyle::Plain));
@@ -2467,10 +2493,12 @@ impl PromptEditor {
                         }
                     })
                     .collect();
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
                 if !selection.retained() {
                     history_view.draw_with_overlay(
                         &composer,
                         &overlay_rows,
+                        input_box_top,
                         input_row,
                         cursor_col,
                         (cols, rows),
@@ -2505,7 +2533,8 @@ impl PromptEditor {
                         *row = text.clone();
                     }
                 }
-                let bottom = screen.top.unwrap_or(0) as usize;
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
+                let bottom = (screen.top.unwrap_or(0) as usize) + input_box_top;
                 command_overlay.draw_to(
                     &mut crate::terminal_output::stderr_locked(),
                     &command_menu,
@@ -2563,7 +2592,7 @@ impl PromptEditor {
                     if !view.event(&event) {
                         history_view.close()?;
                         view.enter()?;
-                        subagents = Some(view);
+                        subagents = Some(crate::terminal::subagents::Panel::Family(view));
                     }
                     continue;
                 }
@@ -2671,6 +2700,20 @@ impl PromptEditor {
                     // on the last rows again.
                 }
                 Event::Mouse(mouse) => {
+                    let page = (rows as usize).saturating_sub(lines.len());
+                    let edge_drag = selection.can_scroll_with(page)
+                        && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1));
+                    if selection.active() && !edge_drag {
+                        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                            copy_click.event(mouse, None);
+                            if selection.drag(mouse)? {
+                                continue;
+                            }
+                        } else if selection.finish_drag(mouse)? {
+                            continue;
+                        }
+                    }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         selection_size = Some((cols, rows));
                     }
@@ -2740,8 +2783,7 @@ impl PromptEditor {
                         continue;
                     }
                     let page = (rows as usize).saturating_sub(lines.len());
-                    if selection.active()
-                        && page > 0
+                    if selection.can_scroll_with(page)
                         && (matches!(
                             mouse.kind,
                             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -2770,8 +2812,8 @@ impl PromptEditor {
                                 history_view.header_rows(page),
                                 mouse,
                             )?;
+                            continue;
                         }
-                        continue;
                     }
                     if matches!(
                         mouse.kind,
@@ -2927,8 +2969,9 @@ impl PromptEditor {
                     selection.clear()?;
                     buffer.pasted = true;
                     buffer.paste_start = buffer.cursor;
-                    history_view.close()?;
-                    screen.invalidated = true;
+                    if !history_view.active() {
+                        screen.invalidated = true;
+                    }
                     // A dragged or pasted image file shows as `[Image #N]`, as in the reference CLI.
                     match crate::images::pasted_path(&value) {
                         Some(path) => buffer.insert(&format!("{} ", crate::images::attach(path))),
@@ -2999,12 +3042,13 @@ impl PromptEditor {
                         }
                         continue;
                     }
-                    if history_view.active() && !crate::terminal::scrollback::compact() {
+                    if history_view.active()
+                        && !crate::terminal::scrollback::compact()
+                        && key.code == KeyCode::Esc
+                    {
                         history_view.close()?;
                         repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
-                        if key.code == KeyCode::Esc {
-                            continue;
-                        }
+                        continue;
                     }
                     if crate::keybindings::is_cycle_permission(key) {
                         self.preserve_cycle_draft(&buffer);
@@ -3332,12 +3376,11 @@ impl PromptEditor {
                             if text.trim() == "/subagents" {
                                 if let Some((context, session)) = &self.subagent_context {
                                     history_view.close()?;
-                                    let mut view = crate::terminal::subagents::View::new(
-                                        context.clone(),
-                                        session.clone(),
-                                    );
+                                    let mut view = crate::agent_commands::center::View::new(
+                                        context.clone(), Some(session.clone()),
+                                    ).map_err(io::Error::other)?;
                                     view.enter()?;
-                                    subagents = Some(view);
+                                    subagents = Some(crate::terminal::subagents::Panel::Center(view));
                                     buffer.set("");
                                     menu_hidden = true;
                                     continue;
@@ -3849,62 +3892,65 @@ mod tests {
     }
 
     #[test]
-    fn background_footer_is_a_separate_default_color_line_under_the_mode() {
-        for (shells, monitors, label) in [
-            (1, 0, Some("1 shell · ↓ to manage")),
-            (0, 2, Some("2 monitors · ↓ to manage")),
-            (4, 2, Some("4 shells, 2 monitors · ↓ to manage")),
-            (0, 0, None),
-        ] {
-            let status = vec!["bypass permissions on".into(), "Session | usage".into()];
-            let rows = composer_footer(
-                (status, 0),
-                TextStyle::Muted,
-                background_label(shells, monitors),
-                60,
-            );
-            let mut expected = vec![("bypass permissions on".into(), TextStyle::Muted)];
-            if let Some(label) = label {
-                expected.push((label.into(), TextStyle::Plain));
-            }
-            expected.push(("Session | usage".into(), TextStyle::Muted));
-            assert_eq!(rows, expected);
-        }
+    fn status_footer_keeps_the_background_label_visible() {
+        let status = "bypass permissions on";
+        let effort = "deepseek-flash default \u{b7} /home/dev/code/deepseek-code-dev/runs/monitor-tool/proj \u{b7} Monitor tool with a long title";
+        let footer = status_footer(status, effort, Some("1 monitor \u{b7} \u{2193} to manage"), 120);
+        assert!(
+            footer.ends_with("\u{b7} 1 monitor \u{b7} \u{2193} to manage"),
+            "hint is clipped: {footer}"
+        );
+        assert!(footer.width() <= 120, "footer is too wide: {footer:?}");
+        assert!(footer.contains('\u{2026}'), "effort is not shortened: {footer}");
+        assert_eq!(status_footer(status, effort, None, 120), format!("{status} {effort}"));
+        assert_eq!(
+            status_footer(status, "flash", Some("1 shell \u{b7} \u{2193} to manage"), 120),
+            "bypass permissions on flash \u{b7} 1 shell \u{b7} \u{2193} to manage"
+        );
     }
 
     #[test]
-    fn background_footer_wraps_below_the_configured_mode_row() {
+    fn background_footer_appends_counts_after_configured_fields() {
         let status = crate::terminal::status_bar::StatusBarData {
-            current_dir: "/path/to/a/long/project-directory".into(),
-            thread_name: Some("CLI session".into()),
+            current_dir: "/project".into(),
+            thread_name: Some("Session".into()),
             items: ["current-dir", "session-name", "permission-mode"]
                 .map(str::to_owned)
                 .to_vec(),
             ..Default::default()
         };
-        for width in [36, 27, 20] {
-            let (lines, mode) = status.render_with_mode_row("bypass", None, width);
-            assert_eq!(mode, 1);
-            assert!(lines[mode].contains("bypass"));
-            let rows = composer_footer(
-                (lines, mode),
-                TextStyle::Muted,
-                background_label(1, 1),
-                width,
-            );
-            let hint = &rows[mode + 1..];
-            assert!(hint
-                .iter()
-                .all(|r| r.0.width() <= width && r.1 == TextStyle::Plain));
+        for (shells, monitors, expected) in [
+            (0, 0, "/project | Session | bypass"),
+            (1, 0, "/project | Session | bypass | 1 shell · ↓ to manage"),
+            (
+                0,
+                2,
+                "/project | Session | bypass | 2 monitors · ↓ to manage",
+            ),
+            (
+                4,
+                2,
+                "/project | Session | bypass | 4 shells, 2 monitors · ↓ to manage",
+            ),
+        ] {
+            let hint = background_label(shells, monitors);
             assert_eq!(
-                hint.iter()
-                    .map(|r| r.0.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .replace(" · ", " "),
-                "1 shell, 1 monitor ↓ to manage"
+                status.render_lines("bypass", hint.as_deref(), None, 100),
+                [expected]
             );
         }
+        let hint = background_label(1, 1);
+        assert_eq!(
+            status.render_lines("bypass", hint.as_deref(), None, 52),
+            [
+                "/project",
+                "Session | bypass | 1 shell, 1 monitor · ↓ to manage"
+            ]
+        );
+        assert_eq!(
+            status.render_lines("bypass", hint.as_deref(), None, 9),
+            ["/project", "bypass | "]
+        );
     }
 
     #[test]

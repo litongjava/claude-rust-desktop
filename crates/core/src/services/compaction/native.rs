@@ -67,8 +67,9 @@ pub(crate) fn supports(provider: &ResolvedProvider) -> bool {
 fn compact_transport(provider: &ResolvedProvider) -> bool {
     matches!(provider.provider.api_format, ApiFormat::OpenAI)
         && provider.provider.builtin_id.is_some()
-        && provider_runtime::resolved_transport(provider)
-            .is_ok_and(|(protocol, _)| protocol == "openai-responses")
+        && provider_runtime::resolved_transport(provider).is_ok_and(|(protocol, _)| {
+            matches!(protocol, "openai-responses" | "openai-codex-responses")
+        })
 }
 
 pub(crate) fn matches_provider(native: &Value, provider: &ResolvedProvider) -> bool {

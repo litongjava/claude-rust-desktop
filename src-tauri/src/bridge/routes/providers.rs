@@ -16,8 +16,30 @@ fn model_json(m: &ModelConfig) -> Value {
     if sees_images { input.push("image"); }
     json!({"id":m.id,"name":m.name,"enabled":m.enabled,"contextWindow":m.context_window,"maxTokens":m.max_tokens,"inputTypes":input,"api":m.api})
 }
+fn infer_transport_fields(p: &ProviderConfig) -> (&'static str, String) {
+    let model_api = p.models.iter().find_map(|m| m.api.as_deref());
+    let protocol = match model_api {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => match p.provider_type.as_str() {
+            "anthropic" => "anthropic-messages".to_string(),
+            "gemini" => "google-generative-ai".to_string(),
+            _ => "openai-completions".to_string(),
+        },
+    };
+    let api = match protocol.as_str() {
+        "openai-responses" | "openai-codex-responses" | "azure-openai-responses" => {
+            "openai-responses"
+        }
+        "anthropic-messages" => "anthropic-messages",
+        "google-generative-ai" | "google-vertex" => "google-generative-ai",
+        _ => "openai-completions",
+    };
+    (api, protocol)
+}
 fn provider_json(p: &ProviderConfig) -> Value {
+    let (api, protocol) = infer_transport_fields(p);
     json!({"id":p.id,"name":p.name,"baseUrl":p.base_url,"apiKey":p.api_key.clone().unwrap_or_default(),"format":p.provider_type,
+        "api":api,"protocol":protocol,
         "category":p.settings.get("category").unwrap_or(&json!("custom")),"builtinId":p.settings.get("builtinId"),
         "models":p.models.iter().map(model_json).collect::<Vec<_>>(),"enabled":p.enabled,"supportsWebSearch":p.supports_web_search,
         "webSearchStrategy":p.web_search_strategy,"webSearchTestedAt":p.web_search_tested_at,"webSearchTestReason":p.web_search_test_reason})
@@ -57,7 +79,7 @@ fn parse_provider(v: Value, old: Option<&ProviderConfig>) -> Result<ProviderConf
     if p.id.is_empty() || !p.id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) { return Err("Provider ID may contain letters, numbers, dots, underscores and hyphens".into()); }
     if old.is_some_and(|old| old.id != p.id) { return Err("Provider ID cannot be changed after creation".into()); }
     if p.name.is_empty() { return Err("Provider name is required".into()); }
-    if !["openai", "anthropic", "harness"].contains(&p.provider_type.as_str()) { return Err("Unsupported protocol".into()); }
+    if !["openai", "anthropic", "harness", "gemini"].contains(&p.provider_type.as_str()) { return Err("Unsupported protocol".into()); }
     if let Some(key) = v.get("apiKey").and_then(Value::as_str) { p.api_key = Some(key.to_string()); }
     if let Some(enabled) = v.get("enabled").and_then(Value::as_bool) { p.enabled = enabled; }
     if let Some(value) = v.get("webSearchStrategy") {
@@ -97,6 +119,54 @@ fn parse_provider(v: Value, old: Option<&ProviderConfig>) -> Result<ProviderConf
     if !p.base_url.is_empty() { let url = reqwest::Url::parse(&p.base_url).map_err(|_| "Invalid API URL")?; if !["http", "https"].contains(&url.scheme()) { return Err("API URL must use http or https".into()); } }
     else if p.provider_type != "harness" { return Err("API URL is required".into()); }
     if let Some(models) = v.get("models") { p.models = parse_models(models, &p.models)?; }
+    if p.provider_type != "harness" {
+        let selected_protocol = v
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                v.get("api")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(str::to_string);
+        if let Some(protocol) = selected_protocol {
+            if ![
+                "openai-responses",
+                "openai-codex-responses",
+                "azure-openai-responses",
+                "openai-completions",
+                "mistral-conversations",
+                "anthropic-messages",
+                "google-generative-ai",
+                "google-vertex",
+            ]
+            .contains(&protocol.as_str())
+            {
+                return Err("Unsupported protocol".into());
+            }
+            for model in &mut p.models {
+                model.api = Some(protocol.clone());
+            }
+            match protocol.as_str() {
+                "openai-responses" | "openai-codex-responses" | "azure-openai-responses" => {
+                    let builtin = if p.base_url.contains("opencode.ai") { "opencode-go" } else { "openai" };
+                    p.settings.insert("builtinId".into(), json!(builtin));
+                }
+                "google-generative-ai" | "google-vertex" => {
+                    p.settings.insert("builtinId".into(), json!("google"));
+                }
+                "mistral-conversations" => {
+                    p.settings.insert("builtinId".into(), json!("mistral"));
+                }
+                _ => {
+                    p.settings.remove("builtinId");
+                }
+            }
+        }
+    }
     Ok(p)
 }
 async fn providers_list(State(state): State<AppState>) -> ApiResult {

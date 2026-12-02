@@ -113,6 +113,23 @@ fn tidy(reply: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.chars().take(50).collect())
 }
 
+/// Generate a short title without changing the session or window title.
+pub(crate) fn generate(
+    session: &crate::session::Session,
+    text: &str,
+) -> impl std::future::Future<Output = anyhow::Result<String>> + Send + 'static {
+    let engine = session.side_engine();
+    let binding = session.binding_state();
+    let id = session.id.clone();
+    let input: String = text.chars().take(2000).collect();
+    async move {
+        let reply = engine
+            .generate_text_for_purpose(Some(&id), "title", &binding.provider_id, &binding.model, PROMPT, &input)
+            .await?;
+        tidy(&reply).ok_or_else(|| anyhow::anyhow!("Model returned an empty title"))
+    }
+}
+
 /// Names the session's topic from its first prompt, in the background.
 pub fn name_topic(session: &crate::session::Session, prompt: &str) {
     if !std::io::stdout().is_terminal()
@@ -128,21 +145,12 @@ pub fn name_topic(session: &crate::session::Session, prompt: &str) {
         }
         named.push(session.id.clone());
     }
-    let engine = session.side_engine();
     let Ok(shard) = session.selected_session() else { return; };
     let history = deepseek_code_core::db::session_store::ExecutorHistory::Session(shard);
-    let (id, provider, model) = (
-        session.id.clone(),
-        session.binding_state().provider_id.clone(),
-        session.binding_state().model.clone(),
-    );
-    let prompt: String = prompt.chars().take(2000).collect();
+    let id = session.id.clone();
+    let title = generate(session, prompt);
     tokio::spawn(async move {
-        if let Ok(Some(title)) = engine
-            .generate_text_for_purpose(Some(&id), "title", &provider, &model, PROMPT, &prompt)
-            .await
-            .map(|reply| tidy(&reply))
-        {
+        if let Ok(title) = title.await {
             if !matches!(history.publish_title(&title), Ok(true)) { return; }
             *TOPIC.lock().unwrap_or_else(|error| error.into_inner()) = Some((id, title));
         }

@@ -5,6 +5,7 @@
 pub(crate) mod format;
 mod index;
 mod name_fold;
+pub(crate) mod profile;
 mod safe_dir;
 mod scope;
 mod store;
@@ -13,6 +14,7 @@ mod tests;
 
 pub use format::{MemoryDocument, MemoryKind, MAX_FILE_BYTES, MAX_FRONTMATTER_BYTES};
 pub use index::{IndexContext, IndexLimits};
+pub(crate) use safe_dir::SafeDir;
 pub use scope::MemoryScope;
 pub use store::{Diagnostic, Entry, ExpectedVersion, FileMemoryStore, Snapshot, StoreOptions};
 

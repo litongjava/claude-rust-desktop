@@ -14,6 +14,20 @@ use std::{
 };
 
 const TTL: Duration = Duration::from_secs(300);
+/// Hard limit for one suggestion request; request recording reports it by name.
+pub(super) const SUGGESTION_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Reads the reasoning effort that is actually on the wire, whatever the
+/// protocol calls it. The configured effort can differ from it.
+fn wire_effort(body: &Value) -> Option<&str> {
+    [
+        &body["reasoning"]["effort"],
+        &body["reasoning_effort"],
+        &body["output_config"]["effort"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+}
 /// Skip background prompt suggestions when context is already large so we do
 /// not burn a slow, timeout-prone side request on heavy sessions.
 const MAX_SUGGESTION_INPUT_TOKENS: u64 = 64_000;
@@ -105,6 +119,10 @@ impl SuggestionCapture {
         if finished.elapsed() > TTL || !guard.is_current()? {
             return Ok(None);
         }
+        // A max-effort side request is too slow for the time limit and burns quota.
+        if wire_effort(&request.body).is_some_and(|e| e.eq_ignore_ascii_case("max")) {
+            return Ok(None);
+        }
         options.suggestion_guard = Some((guard.clone(), finished + TTL));
         request.append_instruction(INSTRUCTION)?;
         let identity = TurnIdentity::new(options.session_id.clone(), None);
@@ -163,7 +181,8 @@ impl SuggestionCapture {
         };
         tokio::select! {
             result = invalidated => result,
-            result = identity.scope(tokio::time::timeout(Duration::from_secs(15), operation)) => result?,
+            result = identity.scope(tokio::time::timeout(SUGGESTION_TIMEOUT, operation)) => result
+                .map_err(|_| anyhow::anyhow!("suggestion timeout {}s", SUGGESTION_TIMEOUT.as_secs()))?,
         }
     }
 }
@@ -215,6 +234,15 @@ fn automatic_cache(url: &str, model: &str) -> bool {
 mod tests {
     use super::*;
     use crate::native_engine::provider_manager::Provider;
+
+    #[test]
+    fn wire_effort_reads_every_protocol_field_and_timeout_is_45s() {
+        assert_eq!(SUGGESTION_TIMEOUT, Duration::from_secs(45));
+        assert_eq!(wire_effort(&json!({"reasoning":{"effort":"max"}})), Some("max"));
+        assert_eq!(wire_effort(&json!({"reasoning_effort":"high"})), Some("high"));
+        assert_eq!(wire_effort(&json!({"output_config":{"effort":"max"}})), Some("max"));
+        assert_eq!(wire_effort(&json!({"input":[]})), None);
+    }
 
     #[test]
     fn automatic_cache_depends_on_the_service_host_and_model() {

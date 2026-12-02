@@ -230,9 +230,24 @@ pub fn apply_in(
     states: &BTreeMap<String, SkillState>,
     bundled_root: Option<&Path>,
 ) {
+    apply_in_for_mode(
+        commands,
+        states,
+        bundled_root,
+        &crate::modes::ModeConfig::default_code(),
+    );
+}
+
+/// Apply stored states and the active mode's skill filter to the merged command map.
+pub fn apply_in_for_mode(
+    commands: &mut BTreeMap<String, SkillCommand>,
+    states: &BTreeMap<String, SkillState>,
+    bundled_root: Option<&Path>,
+    mode: &crate::modes::ModeConfig,
+) {
     commands.retain(|name, command| {
         let bundled = bundled_root.is_some_and(|root| command.path.starts_with(root));
-        let state = effective_in(states, name, bundled);
+        let state = crate::modes::effective_skill_state(mode, states, name, bundled);
         match state {
             SkillState::User | SkillState::Off => {}
             SkillState::NameOnly => command.listing_name_only = true,

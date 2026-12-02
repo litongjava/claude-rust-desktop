@@ -8,9 +8,11 @@ pub(super) fn is_index(block: &str) -> bool {
         .strip_prefix("<system-reminder>\n")
         .is_some_and(|body| {
             body.starts_with("MEMORY.md changed.")
-                || ["global", "team", "project", "subagent", "session"]
-                    .iter()
-                    .any(|scope| body.starts_with(&format!("<{scope}_memory>\n")))
+                || [
+                    "global", "team", "project", "subagent", "session", "profile",
+                ]
+                .iter()
+                .any(|scope| body.starts_with(&format!("<{scope}_memory>\n")))
         })
 }
 
@@ -64,7 +66,70 @@ pub(super) fn boundary_reminders(
     })
 }
 
+/// Remove the single host attachment from a rendered window, not later user quotes
+/// or tool results. Chat joins the prefix; Anthropic and Responses use text parts.
+fn detach_profile<M: serde::Serialize + serde::de::DeserializeOwned>(
+    rows: &mut [M],
+    block: &str,
+) -> Result<()> {
+    for message in rows {
+        let mut row = serde_json::to_value(&*message)?;
+        if row["role"] != "user" || row["provider_content"]["compaction"] == true {
+            continue;
+        }
+        match &mut row["content"] {
+            Value::String(text) => {
+                let Some(at) = text.find(block) else {
+                    continue;
+                };
+                let end = at + block.len();
+                if (at == 0 || text[..at].ends_with("\n\n")) && text[end..].starts_with("\n\n") {
+                    text.replace_range(at..end + 2, "");
+                } else {
+                    continue;
+                }
+            }
+            Value::Array(parts) => {
+                let Some(at) = parts.iter().position(|p| p["text"].as_str() == Some(block)) else {
+                    continue;
+                };
+                parts.remove(at);
+            }
+            _ => continue,
+        }
+        *message = serde_json::from_value(row)?;
+        break;
+    }
+    Ok(())
+}
+
 impl ToolLoopExecutor {
+    pub(super) fn refresh_memory<M: serde::Serialize + serde::de::DeserializeOwned>(
+        &mut self,
+        rows: &mut [M],
+    ) -> Result<bool> {
+        let Some(ExecutorHistory::Session(shard)) = &self.executor_history else {
+            return Ok(false);
+        };
+        let (changed, enabled) = crate::services::memory_files::prompt::Admission::refresh(shard)?;
+        if !enabled {
+            if let Some(block) = self.session_reminders.profile_memory.take() {
+                self.context_reminders.retain(|s| s != &block);
+                if let Some(system) = &mut self.system_prompt {
+                    let section = include_str!("../prompt/profile-memory.md").trim();
+                    if let Some(at) = system.find(section) {
+                        system.replace_range(at..at + section.len(), "");
+                    }
+                }
+                detach_profile(rows, &block)?;
+                if self.in_flight_window.is_some() {
+                    detach_profile(&mut self.messages, &block)?;
+                }
+            }
+        }
+        Ok(changed)
+    }
+
     pub(super) fn remove_compaction_indexes(&self, messages: &mut Vec<Value>) {
         let indexes: Vec<_> = self
             .context_reminders

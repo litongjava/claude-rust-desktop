@@ -101,6 +101,7 @@ pub enum McpOp {
         state: Option<String>,
     },
     ListServers,
+    SyncMode,
     ListPrompts,
     GetPrompt {
         server: String,
@@ -116,7 +117,11 @@ impl McpOp {
     /// `Restart` / guarded `Reconnect` still obey turn admission.
     pub fn allows_during_turn(&self) -> bool {
         match self {
-            Self::ListServers | Self::List | Self::State { .. } | Self::Enable { .. } => true,
+            Self::ListServers
+            | Self::SyncMode
+            | Self::List
+            | Self::State { .. }
+            | Self::Enable { .. } => true,
             Self::Reconnect {
                 respect_turn_admission,
                 ..

@@ -63,6 +63,7 @@ mod memory;
 mod memory_shortcut;
 mod mentions;
 mod migration;
+mod mode_panel;
 mod observe;
 mod output;
 mod permission_commands;
@@ -118,7 +119,7 @@ mod workflow_runner;
 mod workflows_view;
 
 use anyhow::{ensure, Context, Result};
-use args::{Cli, Commands, McpCommands, OutputFormat, SessionCommands, SkillsCommands};
+use args::{Cli, Commands, McpCommands, ModeCommands, OutputFormat, SessionCommands, SkillsCommands};
 use deepseek_code_core::{
     mcp::McpServerManager,
     runtime::{RuntimePaths, SessionStore},
@@ -655,6 +656,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         Some(Commands::Agents { action }) => {
             let context = services::context(&paths)?;
+            let Some(action) = action else {
+                return agent_commands::center::run(&context, None);
+            };
             match action {
                 args::AgentCommands::ImportLegacy {
                     source,
@@ -741,6 +745,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         Some(Commands::Config { action }) => return config::run(&paths, action),
         Some(Commands::Mcp { action }) => return mcp(&paths, action).await,
+        Some(Commands::Mode { action }) => {
+            let workspace = cli
+                .path
+                .clone()
+                .or(launch_cwd)
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            return run_mode_subcommand(&paths, &workspace, action.as_ref()).await;
+        }
         Some(Commands::Sessions { action }) => {
             if let SessionCommands::ShutdownWorker { id } = action {
                 return session_trust::shutdown_worker(&paths, id).await;
@@ -784,6 +796,42 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 SessionCommands::Show { id } => {
                     let store = SessionStore::new(db);
                     serde_json::json!({"session":store.resume(id)?,"messages":store.history(id)?})
+                }
+                SessionCommands::Send { id, message, mode } => {
+                    anyhow::ensure!(!message.trim().is_empty(), "Message must not be empty");
+                    let queue_mode = match mode {
+                        args::SendModeArg::Steer => {
+                            deepseek_code_core::services::input_queue::QueueMode::Steer
+                        }
+                        args::SendModeArg::NextTurn => {
+                            deepseek_code_core::services::input_queue::QueueMode::NextTurn
+                        }
+                    };
+                    let request_id = format!("cli-send:{}", uuid::Uuid::new_v4());
+                    let content = deepseek_code_core::services::input_queue::content_with_images(
+                        &paths.data_dir,
+                        id,
+                        message,
+                    )
+                    .map(serde_json::Value::Array)
+                    .unwrap_or_else(|| serde_json::Value::String(message.clone()));
+                    let admission = db.open_session(id)?.enqueue(
+                        &request_id,
+                        &content,
+                        queue_mode,
+                        deepseek_code_core::services::input_queue::QueueOrigin::User,
+                    )?;
+                    serde_json::json!({
+                        "session_id": id,
+                        "mode": match mode {
+                            args::SendModeArg::Steer => "steer",
+                            args::SendModeArg::NextTurn => "next-turn",
+                        },
+                        "queued": true,
+                        "queue_id": admission.id,
+                        "revision": admission.revision,
+                        "state": admission.state,
+                    })
                 }
             };
             println!("{}", serde_json::to_string_pretty(&value)?);
@@ -1297,6 +1345,16 @@ async fn run(cli: &mut Cli) -> Result<()> {
             command_eprintln!("{}", session.missing_workspace_notice("the prompt"));
             prompt.clear();
         }
+        if !single && cli.restart_continue {
+            if session.is_missing_workspace() {
+                command_eprintln!("{}", session.missing_workspace_notice("/continue"));
+            } else {
+                command_eprintln!("Restart complete; continuing this session.");
+                if let Err(error) = Box::pin(background_commands::handle(cli, "/continue", "", TurnOrigin::Continuation, &paths, &mut session, &mut input)).await {
+                    report_error(error)?;
+                }
+            }
+        }
         let mut ran_turn = false;
         if !sdk_stream {
             let initial = session.initial_hook_message.take();
@@ -1377,6 +1435,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         let mut observe_announced = false;
         let mut observe_state = observe::State::Idle;
         let mut last_observation_status: Option<String> = None;
+        let mut observing_title: Option<terminal::title::RunningTitle> = None;
         let mut last_occupancy_error = String::new();
         terminal::tips::start_session(&paths.data_dir);
         // Lets other sessions see this one is open while it is idle.
@@ -1432,6 +1491,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     reader.set_history(repl::prompt_history(&session)?);
                 }
                 last_observation_status = None;
+                observing_title = None;
                 observe_announced = false;
                 observe_state = observe::State::Idle;
             }
@@ -1476,24 +1536,25 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 // a turn while another process owns the session, or while the
                 // saved directory is read-only.
                 session.hold_automatic_wake();
-            } else if let Ok(Some(reason)) =
+            } else if let Ok(Some(request)) =
                 deepseek_code_core::services::restart_requests::take(&session.store.db, &session.id)
             {
+                use deepseek_code_core::services::restart_requests::Request;
+                let (reason, auto_continue) = match request {
+                    Request::Wait(reason) => (reason, false),
+                    Request::Continue { reason } => (reason, true),
+                };
                 if reason.is_empty() {
                     command_eprintln!("Restarting dcl and resuming this session...");
                 } else {
                     command_eprintln!("Restarting dcl ({reason})...");
                 }
-                restart_launch = Some(restart::resume(cli, &session)?);
+                restart_launch = Some(restart::resume(cli, &session)?.with_auto_continue(auto_continue));
                 break 'repl;
             }
             if observing && !observe_announced {
                 observe_announced = true;
-                if let Some(occupancy) = occupancy.as_ref() {
-                    command_eprintln!(
-                        "{}",
-                        worker_frontend::observation_banner(&session, occupancy)
-                    );
+                if occupancy.is_some() {
                     if let Err(error) = execution_observer.preannounce(&session) {
                         command_eprintln!("Observation: {error:#}");
                     }
@@ -1501,12 +1562,20 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
             if !observing && observe_announced {
                 observe_announced = false;
+                observing_title = None;
                 command_eprintln!("✻ The other turn finished; input is enabled. Nothing queued while observing was submitted.");
             }
-            let status = worker_frontend::observation_status(
+            if observing && observing_title.is_none() {
+                observing_title = Some(terminal::title::RunningTitle::new());
+            } else if !observing && observing_title.is_some() {
+                observing_title = None;
+            }
+            let running_since = observing.then(|| observe::running_since(&session)).flatten();
+            let status = worker_frontend::observation_status_with_since(
                 occupancy.as_ref(),
                 observing,
                 execution_observer.activity(),
+                running_since.as_deref(),
             );
             if status != last_observation_status {
                 if let Some(reader) = input.as_ref() {
@@ -1740,12 +1809,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                     if observing && !observe_announced {
                         observe_announced = true;
-                        if let Some(occupancy) = occupancy.as_ref() {
-                            let reader = input.as_ref().expect("interactive reader");
-                            reader.notice(worker_frontend::observation_banner(&session, occupancy));
+                        if occupancy.is_some() {
                             if let Err(error) = execution_observer.preannounce(&session) {
+                                let reader = input.as_ref().expect("interactive reader");
                                 reader.notice(format!("Observation: {error:#}"));
                             }
+                        }
+                        if observing_title.is_none() {
+                            observing_title = Some(terminal::title::RunningTitle::new());
                         }
                         if input
                             .as_mut()
@@ -1788,6 +1859,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                     if result.state == observe::State::Finished || !occupied {
                                         observe_announced = false;
                                         observe_state = observe::State::Idle;
+                                        observing_title = None;
                                         if let Some(reader) = input.as_ref() {
                                             reader.observe(vec![observe::Update::Notice(
                                                 "✻ The other turn finished; input is enabled. Nothing queued while observing was submitted.".into(),
@@ -1811,10 +1883,18 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                 let observing_now = occupancy.is_some()
                                     || (observe_announced
                                         && observe_state == observe::State::Running);
-                                let status = worker_frontend::observation_status(
+                                if observing_now && observing_title.is_none() {
+                                    observing_title = Some(terminal::title::RunningTitle::new());
+                                } else if !observing_now && observing_title.is_some() {
+                                    observing_title = None;
+                                }
+                                let running_since =
+                                    observing_now.then(|| observe::running_since(&session)).flatten();
+                                let status = worker_frontend::observation_status_with_since(
                                     occupancy.as_ref(),
                                     observing_now,
                                     result.activity.as_deref(),
+                                    running_since.as_deref(),
                                 );
                                 if status != last_observation_status {
                                     if let Some(reader) = input.as_ref() {
@@ -2052,8 +2132,22 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 }
                 continue;
             }
-            if line.trim() == "/plugins" || line.trim() == "/skill-doctor" {
-                let (scope, start) = if line.trim() == "/skill-doctor" {
+            use doctor_commands::StatsDoctor;
+            let doctor = StatsDoctor::parse(&line);
+            if doctor == Some(StatsDoctor::Experience) {
+                match StatsDoctor::Experience.rows(&session).await {
+                    Ok(rows) if terminal::picker::available() => {
+                        if let Err(error) = plugins_panel::show_stats_page("Experience  [Stats]", &rows) {
+                            command_eprintln!("Error: {error:#}");
+                        }
+                    }
+                    Ok(rows) => command_eprintln!("{}", rows.join("\n")),
+                    Err(error) => command_eprintln!("Error: {error:#}"),
+                }
+                continue;
+            }
+            if line.trim() == "/plugins" || doctor == Some(StatsDoctor::Skill) {
+                let (scope, start) = if doctor == Some(StatsDoctor::Skill) {
                     (plugins_panel::Scope::Skills, "skill-doctor")
                 } else {
                     (plugins_panel::Scope::Plugins, "installed")
@@ -2096,6 +2190,116 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         },
                         Err(error) => command_eprintln!("Error: {error:#}"),
                     }
+                }
+                continue;
+            }
+            if line.trim() == "/mode" || line.trim().starts_with("/mode ") {
+                let arg = line.trim().strip_prefix("/mode").unwrap_or("").trim();
+                let mut words = arg.split_whitespace();
+                match words.next() {
+                    None => {
+                        if !input.as_ref().is_some_and(|i| i.is_fixture())
+                            && terminal::picker::available()
+                        {
+                            match mode_panel::run(&paths, &mut session).await {
+                                Ok(true) => {
+                                    let active = deepseek_code_core::modes::active_mode_for_workspace(
+                                        &paths.data_dir,
+                                        Some(&session.workspace),
+                                    );
+                                    let _ = session
+                                        .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                        .await;
+                                    if let Some(input_ref) = input.as_mut() {
+                                        let updated = session_commands::status_bar(&session).await;
+                                        input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                        input_ref.set_status_bar(updated);
+                                    }
+                                    match reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await {
+                                        Ok(count) => command_eprintln!("Active mode: {} ({}) · {count} skill commands loaded.", active.name, active.id),
+                                        Err(error) => command_eprintln!("Active mode: {} ({}) · skill reload error: {error:#}", active.name, active.id),
+                                    }
+                                }
+                                Ok(false) => {}
+                                Err(error) => command_eprintln!("Error: {error:#}"),
+                            }
+                        } else {
+                            command_eprintln!(
+                                "{}",
+                                mode_panel::format_modes_list(&paths, &session.workspace, Some(&session)).await
+                            );
+                        }
+                    }
+                    Some("list") if words.next().is_none() => {
+                        command_eprintln!(
+                            "{}",
+                            mode_panel::format_modes_list(&paths, &session.workspace, Some(&session)).await
+                        );
+                    }
+                    Some("use") => match (words.next(), words.next()) {
+                        (Some(id), None) => match deepseek_code_core::modes::set_workspace_mode(&paths.data_dir, &session.workspace, id) {
+                            Ok(active) => {
+                                let _ = session
+                                    .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                    .await;
+                                if let Some(input_ref) = input.as_mut() {
+                                    let updated = session_commands::status_bar(&session).await;
+                                    input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                    input_ref.set_status_bar(updated);
+                                }
+                                match reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await {
+                                    Ok(count) => command_eprintln!("Switched to mode '{}' ({}) · {count} skill commands loaded.", active.name, active.id),
+                                    Err(error) => command_eprintln!("Switched to mode '{}' ({}) · skill reload error: {error:#}", active.name, active.id),
+                                }
+                            }
+                            Err(error) => command_eprintln!("Error: {error:#}"),
+                        },
+                        _ => command_eprintln!("Usage: /mode [ID|list|use ID|delete ID]"),
+                    },
+                    Some("delete") => match (words.next(), words.next()) {
+                        (Some(id), None) => match deepseek_code_core::modes::delete_mode(&paths.data_dir, id) {
+                            Ok(()) => {
+                                let _ = session
+                                    .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                    .await;
+                                if let Some(input_ref) = input.as_mut() {
+                                    let updated = session_commands::status_bar(&session).await;
+                                    input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                    input_ref.set_status_bar(updated);
+                                }
+                                let _ = reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await;
+                                command_eprintln!(
+                                    "Deleted mode '{id}'. Active mode: {}",
+                                    deepseek_code_core::modes::active_mode_id_for_workspace(
+                                        &paths.data_dir,
+                                        Some(&session.workspace),
+                                    )
+                                );
+                            }
+                            Err(error) => command_eprintln!("Error: {error:#}"),
+                        },
+                        _ => command_eprintln!("Usage: /mode [ID|list|use ID|delete ID]"),
+                    },
+                    Some(id) if words.next().is_none() => {
+                        match deepseek_code_core::modes::set_workspace_mode(&paths.data_dir, &session.workspace, id) {
+                            Ok(active) => {
+                                let _ = session
+                                    .mcp_call(deepseek_code_core::services::session_worker::McpOp::SyncMode)
+                                    .await;
+                                if let Some(input_ref) = input.as_mut() {
+                                    let updated = session_commands::status_bar(&session).await;
+                                    input_ref.set_effort(Some(updated.render_single_line(session.permission_mode())));
+                                    input_ref.set_status_bar(updated);
+                                }
+                                match reload_skill_commands(&paths, &session.workspace, &mut skills, &mut input).await {
+                                    Ok(count) => command_eprintln!("Switched to mode '{}' ({}) · {count} skill commands loaded.", active.name, active.id),
+                                    Err(error) => command_eprintln!("Switched to mode '{}' ({}) · skill reload error: {error:#}", active.name, active.id),
+                                }
+                            }
+                            Err(error) => command_eprintln!("Error: {error:#}"),
+                        }
+                    }
+                    _ => command_eprintln!("Usage: /mode [ID|list|use ID|delete ID]"),
                 }
                 continue;
             }
@@ -2258,14 +2462,15 @@ async fn run(cli: &mut Cli) -> Result<()> {
             // Match the exact command so a skill such as /restart-notes still runs.
             let restart_line = line.trim();
             if restart_line == "/restart" || restart_line.starts_with("/restart ") {
-                if restart_line != "/restart" {
-                    command_eprintln!("Usage: /restart");
+                let argument = restart_line.trim_start_matches("/restart").trim();
+                if !matches!(argument, "" | "--continue") {
+                    command_eprintln!("Usage: /restart [--continue]");
                     continue;
                 }
                 if let Err(error) = worker_binding::retain_for_transfer(&session).await { command_eprintln!("Relaunch did not apply: {error:#}"); continue; }
                 observing_exit |= leaving_observing_session(&session, observe_announced, observe_state);
                 let launch = restart::resume(cli, &session)?;
-                restart_launch = Some(launch);
+                restart_launch = Some(launch.with_auto_continue(argument == "--continue"));
                 break;
             }
             match line.trim() {
@@ -2399,6 +2604,54 @@ async fn run(cli: &mut Cli) -> Result<()> {
         return result;
     }
     result.and(shutdown)
+}
+
+async fn run_mode_subcommand(
+    paths: &RuntimePaths,
+    workspace: &std::path::Path,
+    action: Option<&ModeCommands>,
+) -> Result<()> {
+    match action {
+        None => {
+            if terminal::picker::available() {
+                let changed = mode_panel::run_standalone(paths, workspace).await?;
+                if changed {
+                    let active = deepseek_code_core::modes::active_mode_for_workspace(
+                        &paths.data_dir,
+                        Some(workspace),
+                    );
+                    eprintln!("Active mode: {} ({})", active.name, active.id);
+                }
+            } else {
+                println!(
+                    "{}",
+                    mode_panel::format_modes_list(paths, workspace, None).await
+                );
+            }
+        }
+        Some(ModeCommands::List) => {
+            println!(
+                "{}",
+                mode_panel::format_modes_list(paths, workspace, None).await
+            );
+        }
+        Some(ModeCommands::Use { id }) => {
+            let active =
+                deepseek_code_core::modes::set_workspace_mode(&paths.data_dir, workspace, id)?;
+            println!("Active mode: {} ({})", active.name, active.id);
+        }
+        Some(ModeCommands::Delete { id }) => {
+            deepseek_code_core::modes::delete_mode(&paths.data_dir, id)?;
+            println!(
+                "Deleted mode '{id}'. Active mode: {}",
+                deepseek_code_core::modes::active_mode_id_for_workspace(
+                    &paths.data_dir,
+                    Some(workspace),
+                )
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn mcp(paths: &RuntimePaths, action: &McpCommands) -> Result<()> {
