@@ -21,6 +21,7 @@ const SCOPES: [&str; 3] = ["global", "team", "project"];
 const INDEX: Setting<IndexState> = Setting::new("memory.prompt.index");
 const NEXT_INPUT: Setting<String> = Setting::new("memory.prompt.next-input");
 const EPOCH: Setting<u64> = Setting::new("memory.prompt.epoch");
+const PROFILE: Setting<String> = Setting::new("memory.prompt.profile");
 const CHANGE: &str = "MEMORY.md changed.\n";
 const TRUNCATED: &str = "[MEMORY.md truncated; read the full index at the path above.]\n";
 
@@ -115,7 +116,7 @@ impl IndexState {
 
     pub(crate) fn seal(&self, c: &Connection, id: Option<&str>) -> Result<()> {
         c.execute(
-            "DELETE FROM peripheral_settings WHERE key='memory.prompt.next-input'",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key='memory.prompt.next-input'",
             [],
         )?;
         let mut frozen = self.clone();
@@ -201,26 +202,56 @@ impl IndexState {
     }
 }
 
+/// Unlike resident indexes, profile edits never refresh the current session's prefix.
+/// Check the switch before looking up even a previously frozen profile.
+pub(crate) fn profile_reminder(shard: &SessionDb, enabled: bool) -> Result<Option<String>> {
+    if !enabled {
+        return Ok(None);
+    }
+    if let Some(block) = shard.read(|r| r.setting(PROFILE))? {
+        return Ok(Some(block));
+    }
+    let stores = shard.scoped_stores();
+    let root = stores.data_dir();
+    let path = xml(&super::profile_path(root).to_string_lossy());
+    let excerpt = match super::read_profile(root) {
+        Ok(text) if text.is_empty() => "[Empty profile]".into(),
+        Ok(text) => xml(&text),
+        Err(error) => {
+            tracing::warn!(%error, "Skipping unreadable profile memory");
+            "[Profile not loaded]".into()
+        }
+    };
+    let block = format!("<system-reminder>\n<profile_memory>\nFile: {path}\n{excerpt}\n</profile_memory>\n</system-reminder>");
+    shard.write(|w| {
+        if let Some(existing) = w.setting(PROFILE)? {
+            return Ok(Some(existing));
+        }
+        w.set_setting(PROFILE, &block)?;
+        Ok(Some(block.clone()))
+    })
+}
+
 pub(crate) fn freeze_empty_boundary(tx: &Connection, id: &str) -> Result<()> {
     index_key(Some(id)).write(tx, &IndexState::default())
 }
 
 pub(crate) const INDEX_HISTORY: &str = "WITH history(id,pos,seq,tool,tool_seq,part,boundary) AS (
-    SELECT m.id,m.sort_order,m.rowid,-1,0,0,m.is_compact_boundary FROM messages m
+    SELECT m.id,m.sort_order,m.rowid,-1,0,0,m.is_compact_boundary FROM deepseek_code_messages m
     WHERE m.role='user'
     UNION ALL
     SELECT json_extract(j.value,'$.message_id'),m.sort_order,m.rowid,t.sort_order,t.rowid,j.key,0
-    FROM messages m JOIN tool_calls t ON t.message_id=m.id
-    JOIN tool_queued_inputs q ON q.tool_call_id=t.id JOIN json_each(q.inputs_json) j
+    FROM deepseek_code_messages m JOIN deepseek_code_tool_calls t ON t.message_id=m.id
+    JOIN deepseek_code_tool_queued_inputs q ON q.tool_call_id=t.id JOIN json_each(q.inputs_json) j
     WHERE m.role='assistant' AND json_extract(j.value,'$.prompt_origin')='typed'
-    AND NOT EXISTS(SELECT 1 FROM tool_call_origins n WHERE n.tool_call_id=t.id)
+    AND NOT EXISTS(SELECT 1 FROM deepseek_code_tool_call_origins n WHERE n.tool_call_id=t.id)
 )";
 
 fn latest(tx: &Connection) -> Result<Option<IndexState>> {
     use rusqlite::OptionalExtension;
     // Retained inputs can sort after a newer partial boundary. Its epoch
     // supersedes all earlier observations even in that retained suffix.
-    let sql = format!("{INDEX_HISTORY} SELECT p.value FROM history h JOIN peripheral_settings p ON
+    let sql = format!("{INDEX_HISTORY} SELECT p.value FROM history h JOIN deepseek_code_peripheral_settings p ON
         p.key=CASE WHEN h.boundary THEN 'memory.prompt.index.boundary.' ELSE 'memory.prompt.change.' END || h.id
         ORDER BY coalesce(json_extract(p.value,'$.epoch'),0) DESC,h.pos DESC,h.seq DESC,h.tool DESC,h.tool_seq DESC,h.part DESC LIMIT 1");
     let value: Option<String> = tx.query_row(&sql, [], |r| r.get(0)).optional()?;
@@ -257,7 +288,7 @@ pub(crate) fn copy_message(
     new: &str,
     session: &std::path::Path,
 ) -> Result<()> {
-    dst.execute("INSERT OR REPLACE INTO peripheral_settings(key,value) SELECT 'prompt.pending.'||?1,'true' WHERE ?2",rusqlite::params![new,src.prepare_cached("SELECT 1 FROM peripheral_settings WHERE key='prompt.pending.'||?1 OR (key='memory.prompt.message.'||?1 AND json_extract(value,'$.pending')=1)")?.exists([old])?])?;
+    dst.execute("INSERT OR REPLACE INTO deepseek_code_peripheral_settings(key,value) SELECT 'prompt.pending.'||?1,'true' WHERE ?2",rusqlite::params![new,src.prepare_cached("SELECT 1 FROM deepseek_code_peripheral_settings WHERE key='prompt.pending.'||?1 OR (key='memory.prompt.message.'||?1 AND json_extract(value,'$.pending')=1)")?.exists([old])?])?;
     for (from, to) in [
         (change(old), change(new)),
         (summary_index(old), summary_index(new)),
@@ -431,9 +462,11 @@ impl Admission {
         Ok(())
     }
 
-    pub(crate) fn refresh(shard: &SessionDb) -> Result<bool> {
+    /// Return whether indexes changed and whether the profile is still enabled.
+    pub(crate) fn refresh(shard: &SessionDb) -> Result<(bool, bool)> {
         let indexes = Self::session(shard)?;
-        shard.write(|w| w.refresh_resident_indexes(&indexes))
+        let changed = shard.write(|w| w.refresh_resident_indexes(&indexes))?;
+        Ok((changed, indexes.config.profile_enabled))
     }
 
     pub(crate) fn refresh_request(
@@ -445,7 +478,7 @@ impl Admission {
         let anchor = NEXT_INPUT.read(tx)?;
         if anchor.is_some() {
             tx.execute(
-                "DELETE FROM peripheral_settings WHERE key='memory.prompt.next-input'",
+                "DELETE FROM deepseek_code_peripheral_settings WHERE key='memory.prompt.next-input'",
                 [],
             )?;
         }
@@ -518,12 +551,16 @@ pub(crate) fn replay_at(
                     .iter()
                     .any(|index| !index.excerpt.is_empty())
         }) {
-            entries.push(Entry {
-                key: format!("before-message:{id}"),
-                occurrence: 0,
-                blocks: summary.render(),
-                skill: None,
-            });
+            // A summary whose indexes render nothing adds no context to replay.
+            let blocks = summary.render();
+            if !blocks.is_empty() {
+                entries.push(Entry {
+                    key: format!("before-message:{id}"),
+                    occurrence: 0,
+                    blocks,
+                    skill: None,
+                });
+            }
         }
         if let Some(next) = r
             .setting(change(id))?
@@ -546,6 +583,41 @@ pub(crate) fn replay_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_memory_freezes_on_first_enabled_request_across_resume() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("runtime");
+        let ws = dir.path().join("project");
+        std::fs::create_dir(&ws)?;
+        let ctx = crate::services::session_messages::context(&root)?;
+        let new_session = || {
+            ctx.db
+                .create_code_session(&ws, "m", "p", &uuid::Uuid::new_v4().to_string())
+        };
+        let first = new_session()?;
+        let file = super::super::profile_path(&root);
+        assert_eq!(file, root.join("memory/profile/MEMORY.md"));
+        assert!(profile_reminder(&first, false)?.is_none());
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(&file, "A < B\n[More](extra.md)")?;
+        std::fs::write(file.with_file_name("extra.md"), "private detail")?;
+        let original = profile_reminder(&first, true)?.unwrap();
+        assert!(original.contains("A &lt; B\n[More](extra.md)"));
+        assert!(!original.contains("private detail"));
+        std::fs::write(&file, "edited profile")?;
+        let resumed = crate::db::session_store::Stores::open(&root)?.open_session(first.id())?;
+        assert!(profile_reminder(&resumed, false)?.is_none());
+        assert_eq!(profile_reminder(&resumed, true)?, Some(original));
+        assert!(profile_reminder(&new_session()?, true)?
+            .unwrap()
+            .contains("edited profile"));
+        std::fs::write(&file, "x".repeat(2001))?;
+        assert!(profile_reminder(&new_session()?, true)?
+            .unwrap()
+            .contains("[Profile not loaded]"));
+        Ok(())
+    }
 
     #[test]
     fn memory_index_keeps_exact_limits_and_marks_both_overflows() {

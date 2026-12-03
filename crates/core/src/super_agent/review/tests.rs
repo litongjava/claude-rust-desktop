@@ -811,7 +811,7 @@ fn base64_review_session_messages_use_collapsed_or_original_output() {
                 .db
                 .fixture_shard(&f.coder, |c| {
                     c.execute(
-                        "UPDATE tool_calls SET model_output='stored review text' WHERE id=?1",
+                        "UPDATE deepseek_code_tool_calls SET model_output='stored review text' WHERE id=?1",
                         [&id],
                     )
                 })

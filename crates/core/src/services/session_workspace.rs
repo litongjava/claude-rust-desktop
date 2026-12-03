@@ -37,7 +37,7 @@ pub(crate) fn change_in(
 ) -> Result<PathBuf> {
     let original = workspace::conversation_project(&tx, id)?.context("Session has no project")?;
     let has_worktree: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversation_worktrees WHERE conversation_id=?1)",
+        "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1)",
         [id],
         |r| r.get(0),
     )?;
@@ -79,18 +79,18 @@ pub(crate) fn change_in(
     project_repo::trust_folders(&tx, &project_id, &folders)?;
     ensure!(
         tx.execute(
-            "UPDATE conversations SET project_id=?1, workspace_path=?2, updated_at=?3 WHERE id=?4",
+            "UPDATE deepseek_code_conversations SET project_id=?1, workspace_path=?2, updated_at=?3 WHERE id=?4",
             rusqlite::params![project_id, folders[0], now, id]
         )? == 1,
         "Session not found"
     );
     if let Some(path) = &managed_workspace {
         tx.execute(
-            "UPDATE conversation_worktrees SET project_id=?1 WHERE conversation_id=?2",
+            "UPDATE deepseek_code_conversation_worktrees SET project_id=?1 WHERE conversation_id=?2",
             rusqlite::params![project_id, id],
         )?;
         tx.execute(
-            "UPDATE conversations SET workspace_path=?1 WHERE id=?2",
+            "UPDATE deepseek_code_conversations SET workspace_path=?1 WHERE id=?2",
             rusqlite::params![path.to_string_lossy(), id],
         )?;
     }

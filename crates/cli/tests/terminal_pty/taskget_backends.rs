@@ -251,7 +251,7 @@ async fn run_cli_with_options(
     output
 }
 
-fn assert_single_success(output: &std::process::Output) -> Vec<Value> {
+fn assert_turn_results(output: &std::process::Output, state: &Fixture) {
     assert!(
         output.status.success(),
         "{}",
@@ -266,9 +266,28 @@ fn assert_single_success(output: &std::process::Output) -> Vec<Value> {
         .iter()
         .filter(|event| event["type"] == "result")
         .collect();
-    assert_eq!(results.len(), 1, "{events:?}");
-    assert_eq!(results[0]["is_error"], false, "{}", results[0]);
-    events
+    let requests = state.state.requests.lock().unwrap();
+    let notifications = requests
+        .iter()
+        .filter(|body| {
+            let last = body["messages"].as_array().unwrap().last().unwrap();
+            last["role"] == "user" && last["content"].to_string().contains("<task-notification>")
+        })
+        .count();
+    assert_eq!(results.len(), 1 + notifications, "unexpected result count");
+    let mut turns = std::collections::HashSet::new();
+    for result in results {
+        assert_eq!(result["is_error"], false, "{result}");
+        let id = result["turn"]["turnId"].as_str().expect("result turn id");
+        assert!(turns.insert(id), "duplicate result for turn {id}");
+    }
+    let timed: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "turn_timing" && event["turn"]["status"] == "completed")
+        .map(|event| event["turn"]["turnId"].as_str().expect("timing turn id"))
+        .collect();
+    assert_eq!(timed.len(), turns.len());
+    assert_eq!(turns, timed.into_iter().collect());
 }
 
 const WORKFLOW_WAITING: &str = r#"export const meta = { name: 'fixture-flow', description: 'TaskGet workflow fixture' }
@@ -339,7 +358,7 @@ async fn check_workflow_model_selection(parent: &str, bare_budget: u32, context_
     let (fixture, state) = start_cli_fixture(post(binding_workflow_response)).await;
     let session = uuid::Uuid::new_v4().to_string();
     let output = run_cli_with_options(&fixture, &session, parent, &["--max-tokens", "211"]).await;
-    assert_single_success(&output);
+    assert_turn_results(&output, &state);
     let completed = state.slot("binding_workflow");
     assert_eq!(completed["status"], "completed", "{completed}");
     let actual: Vec<_> = state
@@ -603,7 +622,7 @@ async fn workflow_task_get_returns_real_output_times_out_and_stops_without_cance
     let (fixture, state) = start_cli_fixture(post(workflow_respond)).await;
     let session = uuid::Uuid::new_v4().to_string();
     let output = run_cli(&fixture, &session).await;
-    assert_single_success(&output);
+    assert_turn_results(&output, &state);
     assert!(
         state.state.requests.lock().unwrap().len() >= 7,
         "the scripted parent turn did not issue every expected call"
@@ -784,7 +803,7 @@ async fn background_agent_task_get_reports_real_child_progress_report_and_comple
     let (fixture, state) = start_cli_fixture(post(agent_respond)).await;
     let session = uuid::Uuid::new_v4().to_string();
     let output = run_cli(&fixture, &session).await;
-    assert_single_success(&output);
+    assert_turn_results(&output, &state);
 
     let started = state.slot("agent_started");
     let job_id = started["agent_id"].as_str().expect("agent job ID");
@@ -895,11 +914,11 @@ fn seed_prior_assistant_turn(data: &std::path::Path, session: &str, text: &str) 
         let result = (|| -> rusqlite::Result<()> {
             let tx = conn.transaction()?;
             tx.execute(
-                "UPDATE messages SET sort_order = sort_order + 1 WHERE conversation_id=?1",
+                "UPDATE deepseek_code_messages SET sort_order = sort_order + 1 WHERE conversation_id=?1",
                 [session],
             )?;
             tx.execute(
-                "INSERT INTO messages (id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order) VALUES (?1,?2,'assistant',?3,NULL,?4,0,0)",
+                "INSERT INTO deepseek_code_messages (id, conversation_id, role, content, thinking, created_at, is_compact_boundary, sort_order) VALUES (?1,?2,'assistant',?3,NULL,?4,0,0)",
                 rusqlite::params![
                     uuid::Uuid::new_v4().to_string(),
                     session,
@@ -1156,7 +1175,7 @@ async fn background_agent_task_get_pages_while_a_prior_assistant_turn_exists() {
     let _gate = GateRelease(gate_path(&fixture.data));
     let session = uuid::Uuid::new_v4().to_string();
     let output = run_cli(&fixture, &session).await;
-    assert_single_success(&output);
+    assert_turn_results(&output, &state);
 
     let started = state.slot("paged_agent");
     let job_id = started["agent_id"].as_str().expect("agent job ID");
@@ -1226,7 +1245,7 @@ async fn background_agent_task_get_pages_while_a_prior_assistant_turn_exists() {
     .unwrap();
     let seeded: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
+            "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
             [child_session],
             |row| row.get(0),
         )
@@ -1234,21 +1253,21 @@ async fn background_agent_task_get_pages_while_a_prior_assistant_turn_exists() {
     assert_eq!(seeded, 1);
     let seeded_order: i64 = conn
         .query_row(
-            "SELECT sort_order FROM messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
+            "SELECT sort_order FROM deepseek_code_messages WHERE conversation_id=?1 AND content='PRIOR-ASSISTANT-HISTORY'",
             [child_session],
             |row| row.get(0),
         )
         .unwrap();
     let current_order: i64 = conn
         .query_row(
-            "SELECT sort_order FROM messages WHERE conversation_id=?1 AND role='assistant' AND content LIKE 'child-progress%'",
+            "SELECT sort_order FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' AND content LIKE 'child-progress%'",
             [child_session],
             |row| row.get(0),
         )
         .unwrap();
     let (newest_order, newest_content): (i64, String) = conn
         .query_row(
-            "SELECT sort_order, content FROM messages WHERE conversation_id=?1 AND role='assistant' AND content<>'' ORDER BY sort_order DESC LIMIT 1",
+            "SELECT sort_order, content FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' AND content<>'' ORDER BY sort_order DESC LIMIT 1",
             [child_session],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )

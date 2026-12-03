@@ -145,7 +145,7 @@ async fn base64_review_ordinary_legacy_image_matches_main() {
         .unwrap();
     f.store.db.shard_sql(&f.id, |conn| {
         deepseek_code_core::db::message_repo::insert_tool_call(conn, &id, &message, "mcp__example__capture", None, Some(&display), false, 0).unwrap();
-        conn.execute_batch("UPDATE tool_calls SET model_checked=0, model_output=NULL, model_preview=NULL, model_recovery=NULL, model_search=NULL; UPDATE mcp_tool_outputs SET model_content_json=NULL").unwrap();
+        conn.execute_batch("UPDATE deepseek_code_tool_calls SET model_checked=0, model_output=NULL, model_preview=NULL, model_recovery=NULL, model_search=NULL; UPDATE deepseek_code_mcp_tool_outputs SET model_content_json=NULL").unwrap();
     }).unwrap();
     f.store.append(&f.id, "user", "continue").unwrap();
     for format in [ApiFormat::Anthropic, ApiFormat::OpenAI] {

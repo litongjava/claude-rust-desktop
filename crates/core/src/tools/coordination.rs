@@ -97,13 +97,17 @@ fn connection(cwd: &str) -> Result<rusqlite::Connection> {
     std::fs::create_dir_all(&directory)?;
     let db = rusqlite::Connection::open(directory.join("coordination.sqlite3"))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS current_plan(singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL);")?;
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &db,
+        crate::db::peripheral_schemas::COORDINATION_LEGACY_TABLES,
+        crate::db::peripheral_schemas::COORDINATION_SCHEMA_SQL,
+    )?;
     Ok(db)
 }
 fn get(db: &rusqlite::Connection, kind: &str, id: &str) -> Result<Value> {
     let body: Option<String> = db
         .query_row(
-            "SELECT body FROM records WHERE kind=?1 AND id=?2",
+            "SELECT body FROM deepseek_code_records WHERE kind=?1 AND id=?2",
             params![kind, id],
             |row| row.get(0),
         )
@@ -113,7 +117,7 @@ fn get(db: &rusqlite::Connection, kind: &str, id: &str) -> Result<Value> {
     )?)
 }
 fn put(db: &rusqlite::Connection, kind: &str, id: &str, body: &Value) -> Result<()> {
-    db.execute("INSERT INTO records(kind,id,body) VALUES(?1,?2,?3) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body",params![kind,id,body.to_string()])?;
+    db.execute("INSERT INTO deepseek_code_records(kind,id,body) VALUES(?1,?2,?3) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body",params![kind,id,body.to_string()])?;
     Ok(())
 }
 fn required<'a>(input: &'a Value, key: &str) -> Result<&'a str> {
@@ -153,7 +157,7 @@ pub fn execute(name: &str, input: Value, cwd: &str) -> Result<Value> {
         }
         "list" => {
             let mut statement =
-                tx.prepare("SELECT body FROM records WHERE kind=?1 ORDER BY rowid")?;
+                tx.prepare("SELECT body FROM deepseek_code_records WHERE kind=?1 ORDER BY rowid")?;
             let rows = statement.query_map([kind], |row| row.get::<_, String>(0))?;
             let mut records = vec![];
             for row in rows {
@@ -174,7 +178,7 @@ pub fn execute(name: &str, input: Value, cwd: &str) -> Result<Value> {
                 bail!("Cannot delete a team with running tasks; cancel execution first");
             }
             tx.execute(
-                "DELETE FROM records WHERE kind=?1 AND id=?2",
+                "DELETE FROM deepseek_code_records WHERE kind=?1 AND id=?2",
                 params![kind, id],
             )?;
             json!({"team_id":id,"deleted":true})

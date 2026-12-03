@@ -10,6 +10,7 @@ use crossterm::{
     style::{Attribute, ResetColor, SetAttribute, SetForegroundColor},
     terminal::{self, Clear, ClearType},
 };
+use crate::terminal::todos::pinned_rows;
 use std::io::{self, Write};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -145,11 +146,56 @@ fn keeps_overlay_in_place(
     }
 }
 
+fn repaint_main_viewport_to(
+    out: &mut impl Write,
+    above: &crate::terminal::scrollback::Scrollback,
+    screen: &mut Screen,
+    composer_lines: usize,
+    cols: u16,
+    rows: u16,
+) -> io::Result<bool> {
+    if crate::terminal::scrollback::compact() || above.is_empty() {
+        return Ok(false);
+    }
+    let origin = screen
+        .top
+        .unwrap_or_else(|| rows.saturating_sub(composer_lines.min(rows as usize) as u16));
+    let limit = screen
+        .transcript_end
+        .unwrap_or(origin as usize)
+        .min(rows as usize) as u16;
+    let bottom = above.repaint_bottom(limit, cols);
+    if bottom == 0 {
+        return Ok(false);
+    }
+    let frame = above.repaint(bottom, rows, cols);
+    out.write_all(b"\x1b[?2026h\x1b[?25l")?;
+    out.write_all(frame.as_bytes())?;
+    out.write_all(b"\x1b[?25h\x1b[?2026l")?;
+    out.flush()?;
+    screen.invalidated = true;
+    Ok(true)
+}
+
+fn repaint_main_viewport(
+    above: &crate::terminal::scrollback::Scrollback,
+    screen: &mut Screen,
+    composer_lines: usize,
+    cols: u16,
+    rows: u16,
+) -> io::Result<()> {
+    let mut out = crate::terminal_output::stderr_locked();
+    let _ = repaint_main_viewport_to(&mut out, above, screen, composer_lines, cols, rows)?;
+    Ok(())
+}
+
 pub struct PromptEditor {
     notices: Option<std::sync::mpsc::Receiver<String>>,
     observations: Option<std::sync::mpsc::Receiver<super::ObservationMessage>>,
     /// Persistent read-only line shown directly above the composer.
     observation_status: Option<String>,
+    /// Ctrl+T in the observer applies only to this stretch of read-only input.
+    observation_todos_collapsed: bool,
     /// One Markdown stream per observed assistant segment, in arrival order.
     observed_text: Vec<ObservedMarkdown>,
     history: Vec<String>,
@@ -163,6 +209,7 @@ pub struct PromptEditor {
     details: DetailsPanel,
     /// The conversation for keyboard scrolling and Ctrl+O.
     transcript: Vec<crate::terminal::change_view::Line>,
+    transcript_source: Option<crate::repl::TranscriptSource>,
     transcript_printed: bool,
     /// Suggested next prompts, generated after a turn; Tab accepts one.
     suggestions: Option<std::sync::mpsc::Receiver<Option<crate::prompt_suggestion::Ghost>>>,
@@ -188,6 +235,9 @@ pub struct PromptEditor {
         std::sync::Arc<std::sync::Mutex<Option<String>>>,
         tokio::sync::mpsc::UnboundedSender<bool>,
     )>,
+    status_bar: Option<
+        std::sync::Arc<std::sync::Mutex<Option<crate::terminal::status_bar::StatusBarData>>>,
+    >,
     /// The todo list that ctrl+t shows above the input.
     todos: Option<Box<dyn Fn() -> Vec<(String, String)> + Send>>,
     /// Vim-style editing (`/vim`).
@@ -200,6 +250,7 @@ impl Default for PromptEditor {
             notices: None,
             observations: None,
             observation_status: None,
+            observation_todos_collapsed: false,
             observed_text: Vec::new(),
             history: Vec::new(),
             pending_draft: String::new(),
@@ -208,6 +259,7 @@ impl Default for PromptEditor {
             permission_mode: "ask".into(),
             details: DetailsPanel::default(),
             transcript: Vec::new(),
+            transcript_source: None,
             transcript_printed: false,
             suggestions: None,
             suggestion: None,
@@ -223,6 +275,7 @@ impl Default for PromptEditor {
             todos: None,
             effort: None,
             effort_control: None,
+            status_bar: None,
             vim: false,
             keybindings: crate::keybindings::Keybindings::default(),
             commands: crate::command_catalog::COMMANDS
@@ -411,7 +464,7 @@ pub(crate) fn matches(commands: &[(String, String)], text: &str) -> Vec<usize> {
                 2
             } else if name.contains(&query) {
                 3
-            } else if name[1..].starts_with(&query[..query.len().min(1)])
+            } else if name[1..].chars().next() == query.chars().next()
                 && query.chars().all(|wanted| letters.any(|ch| ch == wanted))
             {
                 // Letters in order from the first one: `/memory` for `mo`.
@@ -555,7 +608,7 @@ pub(crate) struct PanelFrame {
     pub(crate) viewport: usize,
 }
 /// Display untrusted tool output as text, never terminal escape instructions.
-fn wrap_detail(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_detail(text: &str, width: usize) -> Vec<String> {
     let text: String = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -571,16 +624,24 @@ fn wrap_detail(text: &str, width: usize) -> Vec<String> {
             cells = 0;
             continue;
         }
-        let size = grapheme.width();
-        if size > width {
-            continue;
+        let mut append = |part: &str| {
+            let size = part.width();
+            if cells > 0 && cells + size > width {
+                lines.push(String::new());
+                cells = 0;
+            }
+            lines.last_mut().unwrap().push_str(part);
+            cells += size;
+        };
+        if grapheme.width() <= width {
+            append(grapheme);
+        } else {
+            // Some Unicode graphemes contain arbitrarily many full-width
+            // letters. Keep every scalar even when the cluster spans rows.
+            for ch in grapheme.chars() {
+                append(ch.encode_utf8(&mut [0; 4]));
+            }
         }
-        if cells + size > width {
-            lines.push(String::new());
-            cells = 0;
-        }
-        lines.last_mut().unwrap().push_str(grapheme);
-        cells += size;
     }
     lines
 }
@@ -1095,7 +1156,7 @@ impl Screen {
         &mut self,
         text: &str,
         prompt: &str,
-        footer: &DisplayLine,
+        footer: &[DisplayLine],
         width: usize,
         history: &mut crate::terminal::scrollback::Scrollback,
     ) -> io::Result<()> {
@@ -1122,18 +1183,18 @@ impl Screen {
         out: &mut impl Write,
         text: &str,
         prompt: &str,
-        footer: &DisplayLine,
+        footer: &[DisplayLine],
         width: usize,
         cols: usize,
         rows: usize,
         history: &mut crate::terminal::scrollback::Scrollback,
     ) -> io::Result<Option<u16>> {
-        let box_lines: [DisplayLine; crate::terminal::prompt_display::SINGLE_LINE_BOX_ROWS] = [
-            ("\u{2500}".repeat(width), TextStyle::Border),
+        let mut box_lines = vec![
+            ("─".repeat(width), TextStyle::Border),
             (prompt.to_owned(), TextStyle::Plain),
-            ("\u{2500}".repeat(width), TextStyle::Border),
-            footer.clone(),
+            ("─".repeat(width), TextStyle::Border),
         ];
+        box_lines.extend_from_slice(footer);
         let box_height = box_lines.len();
         if !self.pinned || rows < box_height + 1 || text.trim().is_empty() {
             out.write_all(b"\x1b[?2026h")?;
@@ -1334,9 +1395,8 @@ fn write_observed_answer_row(
 }
 
 /// A finished observed call becomes the same clickable block a foreground turn
-/// writes: numbered header, diff preview or `⎿` summary, full form for Ctrl+O,
-/// and copy bindings.
-fn write_observed_tool(
+/// writes, including its numbered header, disclosure and copy bindings.
+fn default_observed_tool(
     out: &mut impl Write,
     above: &mut crate::terminal::scrollback::Scrollback,
     tool: &crate::observe::ToolUpdate,
@@ -1390,6 +1450,67 @@ fn write_observed_tool(
         tool_view::numbered(short, Some(tool.number)),
         tool_view::numbered(full, Some(tool.number)),
     );
+    above.bind_stored_call(id, &tool.segment, &tool.id);
+    above.bind_copy(
+        id,
+        tool_view::copy_command(&tool.name, &input),
+        tool_view::result_text(&tool.output),
+    );
+    for row in rows {
+        write!(out, "{row}\r\n")?;
+        above.push(row, Some(id));
+    }
+    Ok(())
+}
+
+fn write_observed_tool(
+    out: &mut impl Write,
+    above: &mut crate::terminal::scrollback::Scrollback,
+    tool: &crate::observe::ToolUpdate,
+    viewer: Option<&deepseek_code_core::db::session_store::SessionDb>,
+    workspace: Option<&std::path::Path>,
+) -> io::Result<()> {
+    if !crate::terminal::presentation::current().compact {
+        return default_observed_tool(out, above, tool, workspace);
+    }
+    use crate::terminal::tool_view;
+    let input: serde_json::Value = tool
+        .input
+        .as_deref()
+        .and_then(|input| serde_json::from_str(input).ok())
+        .unwrap_or_default();
+    let display = tool_view::display_receipt(&tool.name, &tool.output, viewer);
+    let short = tool_view::finished(&tool.name, &input, &display, tool.is_error, None, workspace);
+    let full = tool_view::expanded_block(
+        &tool.name,
+        &input,
+        &display,
+        tool.is_error,
+        tool.elapsed,
+        workspace,
+    );
+    if above.needs_separator() {
+        above.push(String::new(), None);
+        write!(out, "\r\n")?;
+    }
+    let (id, rows) = above.tool_block(
+        &tool_view::compact_label(&tool.name, &input),
+        tool.is_error,
+        tool_view::numbered(short, Some(tool.number)),
+        tool_view::numbered(full, Some(tool.number)),
+    );
+    if let (Some(owner), Some(task)) = (
+        viewer,
+        tool_view::shell_receipt(&tool.name, &tool.output, tool.is_error),
+    ) {
+        above.bind_background(
+            id,
+            owner.scoped_stores().data_dir().to_owned(),
+            owner.id().into(),
+            task,
+        );
+    }
+    above.bind_stored_call(id, &tool.segment, &tool.id);
     above.bind_copy(
         id,
         tool_view::copy_command(&tool.name, &input),
@@ -1459,10 +1580,26 @@ pub(crate) fn background_label(shells: usize, monitors: usize) -> Option<String>
     }
 }
 
+pub(crate) fn history_position_label(index: usize, total: usize) -> Option<String> {
+    (total > 0 && index < total).then(|| format!("History {}/{total}", index + 1))
+}
+
+pub(crate) fn top_border_with_label(width: usize, label: Option<&str>) -> String {
+    let Some(label) = label.filter(|s| !s.is_empty()) else {
+        return "\u{2500}".repeat(width);
+    };
+    let tag = format!("\u{2500}\u{2500} {label} ");
+    let tag_width = tag.width();
+    if tag_width >= width {
+        return clipped(&tag, width);
+    }
+    format!("{tag}{}", "\u{2500}".repeat(width - tag_width))
+}
+
 /// The idle prompt's footer: the permission status, the effort label, and the
 /// background hint. The effort label is shortened so the hint always fits;
 /// without a hint the footer is just the status and the effort.
-fn status_footer(status: &str, effort: &str, label: Option<&str>, width: usize) -> String {
+pub(crate) fn status_footer(status: &str, effort: &str, label: Option<&str>, width: usize) -> String {
     let Some(label) = label else {
         return format!("{status} {effort}");
     };
@@ -1494,6 +1631,16 @@ fn status_footer(status: &str, effort: &str, label: Option<&str>, width: usize) 
 fn observations_write_scrollback(messages: &[super::ObservationMessage]) -> bool {
     messages.iter().any(|message| {
         matches!(message, super::ObservationMessage::Updates(updates) if !updates.is_empty())
+    })
+}
+
+/// A tool's historical input isn't necessarily the current list. Re-read the
+/// session store once per batch that may have changed it, not on every frame.
+fn observations_refresh_todos(messages: &[super::ObservationMessage]) -> bool {
+    messages.iter().any(|message| {
+        matches!(message, super::ObservationMessage::Updates(updates) if updates.iter().any(|update| {
+            matches!(update, crate::observe::Update::Tool(tool) if tool.name == "TodoWrite" && !tool.is_error)
+        }))
     })
 }
 
@@ -1567,7 +1714,13 @@ impl PromptEditor {
         use crate::observe::Update;
         let mut out = out;
         match message {
-            super::ObservationMessage::Status(status) => self.observation_status = status,
+            super::ObservationMessage::Status(status) => {
+                if self.observation_status.is_none() {
+                    // Entering a new observation, not just changing its activity label.
+                    self.observation_todos_collapsed = false;
+                }
+                self.observation_status = status;
+            }
             super::ObservationMessage::Reset => {
                 self.observed_text.clear();
                 self.observation_status = None;
@@ -1627,6 +1780,10 @@ impl PromptEditor {
                                 &mut out,
                                 above,
                                 &tool,
+                                self.subagent_context
+                                    .as_ref()
+                                    .and_then(|(context, id)| context.db.open_session(id).ok())
+                                    .as_ref(),
                                 self.workspace.as_deref(),
                             )?;
                         }
@@ -1731,8 +1888,18 @@ impl PromptEditor {
     ) {
         self.effort_control = Some((label, steps));
     }
+
+    pub fn set_status_bar_shared(
+        &mut self,
+        data: std::sync::Arc<std::sync::Mutex<Option<crate::terminal::status_bar::StatusBarData>>>,
+    ) {
+        self.status_bar = Some(data);
+    }
     pub fn set_todos(&mut self, todos: Box<dyn Fn() -> Vec<(String, String)> + Send>) {
         self.todos = Some(todos);
+    }
+    fn read_todos(&self) -> Vec<(String, String)> {
+        self.todos.as_ref().map(|read| read()).unwrap_or_default()
     }
     pub fn set_suggestions(
         &mut self,
@@ -1765,7 +1932,12 @@ impl PromptEditor {
             ..Default::default()
         };
     }
-    pub fn set_transcript(&mut self, lines: Vec<crate::terminal::change_view::Line>) {
+    pub fn set_transcript(
+        &mut self,
+        source: Option<crate::repl::TranscriptSource>,
+        lines: Vec<crate::terminal::change_view::Line>,
+    ) {
+        self.transcript_source = source;
         self.transcript = lines;
         self.transcript_printed = false;
     }
@@ -1812,8 +1984,7 @@ impl PromptEditor {
         let mut selection_copy_at: Option<std::time::Instant> = None;
         let mut badge = crate::terminal::corner_badge::CornerBadge::default();
         let mut clear_esc: Option<std::time::Instant> = None;
-        // Read once per prompt; ctrl+t toggles whether they show.
-        let todo_list = self.todos.as_ref().map(|todos| todos()).unwrap_or_default();
+        let mut todo_list = self.read_todos();
         let mut keybinding_pending = crate::keybindings::Pending::default();
         // A finished turn left its input box on the bottom rows; the first
         // frame below redraws it in place.
@@ -1845,7 +2016,6 @@ impl PromptEditor {
             .unwrap_or_else(std::time::Instant::now);
         let mut agents: Vec<String> = Vec::new();
         let mut agent_records = Vec::<crate::background_commands::Agent>::new();
-        let mut agent_click: Option<(crate::background_commands::HistoryAddress, std::time::Instant)> = None;
         let mut subagents: Option<crate::terminal::subagents::View> = None;
         let mut agent_detail: Option<crate::background_commands::HistoryAddress> = None;
         let mut agent_preview = String::new();
@@ -1887,6 +2057,9 @@ impl PromptEditor {
                 if let Some(event) = read_editor_event(&mut input_reader)? {
                     if view.event(&event) {
                         subagents = None;
+                        let (cols, rows) = crate::terminal::size();
+                        let composer_lines = screen.height.max(5);
+                        repaint_main_viewport(&above, &mut screen, composer_lines, cols, rows)?;
                         screen.invalidated = true;
                         history_view.invalidate();
                     }
@@ -1930,6 +2103,9 @@ impl PromptEditor {
                 })
                 .unwrap_or_default();
             if !observations.is_empty() {
+                if observations_refresh_todos(&observations) {
+                    todo_list = self.read_todos();
+                }
                 let width = crate::terminal::size().0.saturating_sub(1).max(4) as usize;
                 // Only new conversation rows require tearing down the pinned
                 // frame. A status or Ctrl+O refresh must leave the menu, the
@@ -2062,24 +2238,152 @@ impl PromptEditor {
                 buffer.cursor.min(chars.len())
             }];
             let max_input = (rows as usize / 3).max(1);
-            // As in the reference CLI one footer line suffices; a tip helps only
-            // before the first prompt and sits above the input box so the bottom
-            // composer rows match the live turn layout without shifting.
+            // The first tip sits above the box, keeping the idle and live composer aligned.
             let show_tip = search.is_none() && rows >= 12 && self.history.is_empty();
             let hint_rows = usize::from(show_tip)
                 + usize::from(!self.details.entries.is_empty())
-                + usize::from(self.observation_status.is_some());
+                + self
+                    .observation_status
+                    .as_deref()
+                    .map_or(0, |status| status.lines().count());
             let first = cursor_row.saturating_sub(max_input - 1);
             let input_height = input_lines.len().saturating_sub(first).min(max_input);
+            let background = background_label(self.shells, self.monitors);
+            let history_hint = history_position_label(history_pos, self.history.len());
+            let footer = if let Some(query) = search.as_ref() {
+                format!("Search history: {query}  (Ctrl+R next · Enter accept · Esc close)")
+            } else {
+                // As in the reference CLI: the mode label, or "? for shortcuts" in ask mode.
+                let mut parts = vec![if text.starts_with('!') {
+                    "! shell mode: runs in your shell, output joins the conversation".to_owned()
+                } else if text.starts_with("# ") && !text.contains('\n') {
+                    "# memory: saves this line to the project's AGENTS.md or CLAUDE.md".to_owned()
+                } else {
+                    crate::terminal::style::mode_indicator(&self.permission_mode)
+                        .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
+                }];
+                if ghost.is_some() {
+                    parts.push("tab to accept suggestion".into());
+                }
+                if self.details.entries.is_empty()
+                    && !self.transcript.is_empty()
+                    && !self.transcript_printed
+                {
+                    parts.push("ctrl+o transcript".into());
+                }
+                if let Some(note) = &self.context_note {
+                    parts.push(note.clone());
+                }
+                if !agents.is_empty() && self.shells == 0 && self.monitors == 0 {
+                    parts.insert(1, "\u{2193} to manage".into());
+                }
+                parts.push("\u{2190} for agents".into());
+                if left_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["Press \u{2190} again to open agents".into()];
+                }
+                if let Some(label) = &background {
+                    parts.insert(1, label.clone());
+                }
+                if kill_hint {
+                    parts.push("Ctrl+Y to paste deleted text".into());
+                }
+                if crate::terminal::stash().0.is_some() {
+                    parts.push("\u{203a} stashed".into());
+                }
+                if restored {
+                    parts.push("Draft restored".into());
+                }
+                if buffer.chars.contains(&'\n') {
+                    parts.push(format!("ctrl+g to edit in {}", external_editor()));
+                }
+                if clear_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["Esc again to clear".into()];
+                }
+                if last_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["esc again to rewind".into()];
+                }
+                // As in the reference CLI: `-- INSERT -- ` leads the footer in
+                // insert mode; normal mode has no label.
+                let left = if self.vim && vim_normal.is_none() {
+                    format!("-- INSERT -- {}", parts.join(" \u{b7} "))
+                } else {
+                    parts.join(" \u{b7} ")
+                };
+                match self
+                    .effort
+                    .as_ref()
+                    .filter(|label| left.width() + 2 + label.width() <= width)
+                {
+                    Some(label) => format!(
+                        "{left}{}{label}",
+                        " ".repeat(width - left.width() - label.width())
+                    ),
+                    None => left,
+                }
+            };
+            let status_bar_data = self.status_bar.as_ref().and_then(|shared| {
+                shared
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+            });
+            let use_status_bar = search.is_none()
+                && !text.starts_with('!')
+                && !text.starts_with("# ")
+                && copy_feedback.is_none();
+            let footer_lines: Vec<DisplayLine> = if use_status_bar {
+                if let Some(data) = status_bar_data {
+                    let style = if data.use_theme_colors {
+                        match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                            Some((_, color)) => TextStyle::Colored(color),
+                            None => TextStyle::Muted,
+                        }
+                    } else {
+                        TextStyle::Muted
+                    };
+                    data.render_lines(
+                        &self.permission_mode,
+                        background.as_deref(),
+                        None,
+                        width,
+                    )
+                    .into_iter()
+                    .map(|row| (clipped(&row, width), style))
+                    .collect()
+                } else {
+                    let row = status_footer(
+                        crate::terminal::style::status_mode(&self.permission_mode),
+                        self.effort.as_deref().unwrap_or_default(),
+                        background.as_deref(),
+                        width,
+                    );
+                    let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                        Some((_, color)) => TextStyle::Colored(color),
+                        None => TextStyle::Muted,
+                    };
+                    vec![(clipped(&row, width), style)]
+                }
+            } else {
+                let row = copy_feedback.as_deref().unwrap_or(&footer);
+                let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                    Some((_, color)) if search.is_none() => TextStyle::Colored(color),
+                    _ => TextStyle::Muted,
+                };
+                vec![(clipped(row, width), style)]
+            };
+            let footer_rows = footer_lines.len();
             let panel_budget = (rows as usize)
                 .saturating_sub(
-                    input_height + 5 + hint_rows + if items.is_empty() { 0 } else { 4 },
+                    input_height
+                        + 4
+                        + footer_rows
+                        + hint_rows
+                        + if items.is_empty() { 0 } else { 4 },
                 )
                 .min(12);
             let panel = self.details.render(width, panel_budget);
             let panel_height = panel.lines.len();
             let mut lines = panel.lines;
-            let footer_rows = crate::terminal::prompt_display::COMPOSER_FOOTER_ROWS;
             // Five one-line entries at a time above the input box, as in the
             // reference CLI.
             let available = (rows as usize)
@@ -2135,17 +2439,26 @@ impl PromptEditor {
                 ));
             }
             let command_menu: Vec<DisplayLine> = lines.drain(panel_height..).collect();
-            if crate::terminal::TODOS_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
-                for (row, done, current) in crate::terminal::todo_rows(&todo_list, width) {
-                    lines.push((
-                        row,
-                        if done {
-                            TextStyle::Muted
-                        } else if current {
-                            TextStyle::Selected
-                        } else {
-                            TextStyle::Plain
-                        },
+            if self.observation_status.is_none() {
+                if crate::terminal::TODOS_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+                    for (row, done, current) in crate::terminal::todo_rows(&todo_list, width) {
+                        lines.push((
+                            row,
+                            if done {
+                                TextStyle::Muted
+                            } else if current {
+                                TextStyle::Selected
+                            } else {
+                                TextStyle::Plain
+                            },
+                        ));
+                    }
+                } else if !agents.is_empty() {
+                    let todo_budget = (rows as usize).saturating_sub(10).min(13);
+                    lines.extend(crate::terminal::todos::pinned_rows(
+                        &todo_list,
+                        width,
+                        todo_budget,
                     ));
                 }
             }
@@ -2176,13 +2489,24 @@ impl PromptEditor {
             }
             // The read-only owner stays directly above the box, so scrolling
             // output cannot hide the fact that prompts are disabled.
+            let observation_row = lines.len();
             if let Some(status) = &self.observation_status {
-                lines.push((clipped(status, width), TextStyle::Accent));
+                for (idx, line) in status.lines().enumerate() {
+                    let style = if idx == 0 {
+                        TextStyle::Accent
+                    } else {
+                        TextStyle::Muted
+                    };
+                    lines.push((clipped(line, width), style));
+                }
             }
             // Reserved composer spacing, even for new or resumed sessions.
             lines.push((String::new(), TextStyle::Plain));
             let menu_height = lines.len() - panel_height;
-            lines.push(("\u{2500}".repeat(width), TextStyle::Border));
+            lines.push((
+                top_border_with_label(width, history_hint.as_deref()),
+                TextStyle::Border,
+            ));
             match &ghost {
                 // The suggestion is placeholder text: dim, with the cursor before it.
                 Some(suggestion) => lines.push((
@@ -2198,95 +2522,6 @@ impl PromptEditor {
                 ),
             }
             lines.push(("\u{2500}".repeat(width), TextStyle::Border));
-            let footer = if let Some(query) = search.as_ref() {
-                format!("Search history: {query}  (Ctrl+R next · Enter accept · Esc close)")
-            } else {
-                // As in the reference CLI: the mode label, or "? for shortcuts" in ask mode.
-                let mut parts = vec![if text.starts_with('!') {
-                    "! shell mode: runs in your shell, output joins the conversation".to_owned()
-                } else if text.starts_with("# ") && !text.contains('\n') {
-                    "# memory: saves this line to the project's AGENTS.md or CLAUDE.md".to_owned()
-                } else {
-                    crate::terminal::style::mode_indicator(&self.permission_mode)
-                        .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
-                }];
-                if ghost.is_some() {
-                    parts.push("tab to accept suggestion".into());
-                }
-                if self.details.entries.is_empty()
-                    && !self.transcript.is_empty()
-                    && !self.transcript_printed
-                {
-                    parts.push("ctrl+o transcript".into());
-                }
-                if let Some(note) = &self.context_note {
-                    parts.push(note.clone());
-                }
-                if !agents.is_empty() && self.shells == 0 && self.monitors == 0 {
-                    parts.insert(1, "\u{2193} to manage".into());
-                }
-                parts.push("\u{2190} for agents".into());
-                if left_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["Press \u{2190} again to open agents".into()];
-                }
-                if let Some(label) = background_label(self.shells, self.monitors) {
-                    // Right after the mode label, as in the reference CLI.
-                    parts.insert(1, label);
-                }
-                if kill_hint {
-                    parts.push("Ctrl+Y to paste deleted text".into());
-                }
-                if crate::terminal::stash().0.is_some() {
-                    parts.push("\u{203a} stashed".into());
-                }
-                if restored {
-                    parts.push("Draft restored".into());
-                }
-                if buffer.chars.contains(&'\n') {
-                    parts.push(format!("ctrl+g to edit in {}", external_editor()));
-                }
-                if clear_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["Esc again to clear".into()];
-                }
-                if last_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["esc again to rewind".into()];
-                }
-                // As in the reference CLI: `-- INSERT -- ` leads the footer in
-                // insert mode; normal mode has no label.
-                let left = if self.vim && vim_normal.is_none() {
-                    format!("-- INSERT -- {}", parts.join(" \u{b7} "))
-                } else {
-                    parts.join(" \u{b7} ")
-                };
-                match self
-                    .effort
-                    .as_ref()
-                    .filter(|label| left.width() + 2 + label.width() <= width)
-                {
-                    Some(label) => format!(
-                        "{left}{}{label}",
-                        " ".repeat(width - left.width() - label.width())
-                    ),
-                    None => left,
-                }
-            };
-            let footer = if search.is_none() && !text.starts_with('!') && !text.starts_with("# ") {
-                // Keep the background hint: the effort label alone can fill the row.
-                status_footer(
-                    crate::terminal::style::status_mode(&self.permission_mode),
-                    self.effort.as_deref().unwrap_or_default(),
-                    background_label(self.shells, self.monitors).as_deref(),
-                    width,
-                )
-            } else {
-                footer
-            };
-            let footer = copy_feedback.as_deref().unwrap_or(&footer);
-            let footer_style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
-                Some((_, color)) if search.is_none() => TextStyle::Colored(color),
-                _ => TextStyle::Muted,
-            };
-            let footer_line: DisplayLine = (clipped(&footer, width), footer_style);
             if shortcuts && items.is_empty() && search.is_none() {
                 lines.extend(
                     crate::terminal::style::shortcut_rows(width)
@@ -2294,9 +2529,17 @@ impl PromptEditor {
                         .map(|row| (clipped(&row, width), TextStyle::Muted)),
                 );
             } else {
-                lines.push(footer_line.clone());
+                lines.extend_from_slice(&footer_lines);
             }
-            let input_row = panel_height + menu_height + cursor_row - first + 1;
+            let mut input_row = panel_height + menu_height + cursor_row - first + 1;
+            if self.observation_status.is_some() && !self.observation_todos_collapsed {
+                // Reserve the actual composer, footer and menu before sizing the
+                // list. Even in a short terminal the read-only status stays visible.
+                let budget = (rows as usize).saturating_sub(lines.len() + command_menu.len().max(1));
+                let todos = pinned_rows(&todo_list, width, budget);
+                input_row += todos.len();
+                lines.splice(observation_row..observation_row, todos);
+            }
             history_view.set_pinned(&pinned.text, width);
             if crate::terminal::scrollback::compact() && !history_view.active() {
                 command_overlay.clear_to(&mut crate::terminal_output::stderr_locked())?;
@@ -2350,10 +2593,12 @@ impl PromptEditor {
                         }
                     })
                     .collect();
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
                 if !selection.retained() {
                     history_view.draw_with_overlay(
                         &composer,
                         &overlay_rows,
+                        input_box_top,
                         input_row,
                         cursor_col,
                         (cols, rows),
@@ -2388,7 +2633,8 @@ impl PromptEditor {
                         *row = text.clone();
                     }
                 }
-                let bottom = screen.top.unwrap_or(0) as usize;
+                let input_box_top = input_row.saturating_sub(cursor_row - first + 1);
+                let bottom = (screen.top.unwrap_or(0) as usize) + input_box_top;
                 command_overlay.draw_to(
                     &mut crate::terminal_output::stderr_locked(),
                     &command_menu,
@@ -2554,51 +2800,22 @@ impl PromptEditor {
                     // on the last rows again.
                 }
                 Event::Mouse(mouse) => {
-                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                        selection_size = Some((cols, rows));
-                    }
-                    let composer: Vec<String> =
-                        lines.iter().map(|(text, _)| text.clone()).collect();
-                    let snapshot = if history_view.active() {
-                        history_view.screen_rows(rows as usize, &composer)
-                    } else {
-                        let mut snapshot = above.screen(
-                            screen
-                                .transcript_end
-                                .unwrap_or(screen.top.unwrap_or(0) as usize)
-                                as u16,
-                            rows,
-                        );
-                        for (index, text) in composer.iter().enumerate() {
-                            if let Some(row) =
-                                snapshot.get_mut(screen.top.unwrap_or(0) as usize + index)
-                            {
-                                *row = text.clone();
+                    let page = (rows as usize).saturating_sub(lines.len());
+                    let edge_drag = selection.can_scroll_with(page)
+                        && mouse.kind == MouseEventKind::Drag(MouseButton::Left)
+                        && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1));
+                    if selection.active() && !edge_drag {
+                        if mouse.kind == MouseEventKind::Drag(MouseButton::Left) {
+                            copy_click.event(mouse, None);
+                            if selection.drag(mouse)? {
+                                continue;
                             }
-                        }
-                        snapshot
-                    };
-                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                        if let Some(index) = crate::terminal::live::agent_row_at(
-                            &snapshot,
-                            mouse.row as usize,
-                            agent_records.len(),
-                        ) {
-                            let id = agent_records[index].address.clone();
-                            if agent_click.as_ref().is_some_and(|(old, at)| {
-                                old == &id && at.elapsed() < std::time::Duration::from_millis(500)
-                            }) {
-                                if let Some(details) = &self.agent_details {
-                                    agent_preview = details(&id);
-                                }
-                                agent_detail = Some(id);
-                                agent_scroll = 0;
-                                agent_click = None;
-                            } else {
-                                agent_click = Some((id, std::time::Instant::now()));
-                            }
+                        } else if selection.finish_drag(mouse)? {
                             continue;
                         }
+                    }
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        selection_size = Some((cols, rows));
                     }
                     let copy = if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
                         None
@@ -2623,8 +2840,7 @@ impl PromptEditor {
                         continue;
                     }
                     let page = (rows as usize).saturating_sub(lines.len());
-                    if selection.active()
-                        && page > 0
+                    if selection.can_scroll_with(page)
                         && (matches!(
                             mouse.kind,
                             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -2646,6 +2862,8 @@ impl PromptEditor {
                                 mouse.kind == MouseEventKind::ScrollUp || mouse.row == 0,
                                 page,
                             );
+                            let composer: Vec<String> =
+                                lines.iter().map(|(text, _)| text.clone()).collect();
                             history_view.draw(&composer, input_row, cursor_col, (cols, rows))?;
                             selection.scroll_to(
                                 history_view.top(),
@@ -2653,8 +2871,8 @@ impl PromptEditor {
                                 history_view.header_rows(page),
                                 mouse,
                             )?;
+                            continue;
                         }
-                        continue;
                     }
                     if matches!(
                         mouse.kind,
@@ -2696,6 +2914,29 @@ impl PromptEditor {
                         }
                         if let Some(click) = selected {
                             if click.kind == MouseEventKind::Down(MouseButton::Left) {
+                                if let Some(hit) = crate::terminal::live::agent_panel_hit(
+                                    &snapshot,
+                                    click.row as usize,
+                                    agent_records.len(),
+                                ) {
+                                    match hit {
+                                        crate::terminal::live::AgentPanelHit::Main => {
+                                            if agent_detail.take().is_some() {
+                                                history_view.invalidate();
+                                                screen.invalidated = true;
+                                            }
+                                        }
+                                        crate::terminal::live::AgentPanelHit::Agent(index) => {
+                                            let id = agent_records[index].address.clone();
+                                            if let Some(details) = &self.agent_details {
+                                                agent_preview = details(&id);
+                                            }
+                                            agent_detail = Some(id);
+                                            agent_scroll = 0;
+                                        }
+                                    }
+                                    continue;
+                                }
                                 if (click.row as usize) < history_view.header_rows(page) {
                                     let row = above.expand_prompt(&pinned.text, width);
                                     history_view.refresh(&[], &above.presentation(), width, page);
@@ -2739,6 +2980,44 @@ impl PromptEditor {
                     let Some(mouse) = event else {
                         continue;
                     };
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        if let Some(hit) = crate::terminal::live::agent_panel_hit(
+                            &snapshot,
+                            mouse.row as usize,
+                            agent_records.len(),
+                        ) {
+                            match hit {
+                                crate::terminal::live::AgentPanelHit::Main => {
+                                    if agent_detail.take().is_some() {
+                                        history_view.invalidate();
+                                        write!(
+                                            crate::terminal_output::stderr(),
+                                            "{}",
+                                            above.repaint(
+                                                screen
+                                                    .transcript_end
+                                                    .unwrap_or(screen.top.unwrap_or(0) as usize)
+                                                    as u16,
+                                                rows,
+                                                cols
+                                            )
+                                        )?;
+                                        crate::terminal_output::stderr().flush()?;
+                                        screen.invalidated = true;
+                                    }
+                                }
+                                crate::terminal::live::AgentPanelHit::Agent(index) => {
+                                    let id = agent_records[index].address.clone();
+                                    if let Some(details) = &self.agent_details {
+                                        agent_preview = details(&id);
+                                    }
+                                    agent_detail = Some(id);
+                                    agent_scroll = 0;
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && pinned.click(mouse.row)
                     {
@@ -2810,8 +3089,9 @@ impl PromptEditor {
                     selection.clear()?;
                     buffer.pasted = true;
                     buffer.paste_start = buffer.cursor;
-                    history_view.close()?;
-                    screen.invalidated = true;
+                    if !history_view.active() {
+                        screen.invalidated = true;
+                    }
                     // A dragged or pasted image file shows as `[Image #N]`, as in the reference CLI.
                     match crate::images::pasted_path(&value) {
                         Some(path) => buffer.insert(&format!("{} ", crate::images::attach(path))),
@@ -2859,6 +3139,7 @@ impl PromptEditor {
                     if crate::terminal::scrollback::compact_key(key) {
                         crate::terminal::scrollback::toggle_compact();
                         history_view.close()?;
+                        repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
                         continue;
                     }
                     let panel_scroll = self.details.expanded
@@ -2866,6 +3147,9 @@ impl PromptEditor {
                     if !panel_scroll
                         && crate::terminal::transcript_pager::HistoryView::is_navigation(key)
                     {
+                        let was_active = history_view.active();
+                        let ctrl_end = key.modifiers.contains(KeyModifiers::CONTROL)
+                            && key.code == KeyCode::End;
                         history_view.refresh(
                             &[],
                             &above.presentation(),
@@ -2873,13 +3157,18 @@ impl PromptEditor {
                             (rows as usize).saturating_sub(lines.len()),
                         );
                         history_view.navigate(key, (rows as usize).saturating_sub(lines.len()))?;
+                        if !history_view.active() && (was_active || ctrl_end) {
+                            repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
+                        }
                         continue;
                     }
-                    if history_view.active() && !crate::terminal::scrollback::compact() {
+                    if history_view.active()
+                        && !crate::terminal::scrollback::compact()
+                        && key.code == KeyCode::Esc
+                    {
                         history_view.close()?;
-                        if key.code == KeyCode::Esc {
-                            continue;
-                        }
+                        repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
+                        continue;
                     }
                     if crate::keybindings::is_cycle_permission(key) {
                         self.preserve_cycle_draft(&buffer);
@@ -2888,6 +3177,7 @@ impl PromptEditor {
                     }
                     let control = key.modifiers.contains(KeyModifiers::CONTROL);
                     if control && key.code == KeyCode::Char('l') {
+                        repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
                         screen.invalidated = true;
                         continue;
                     }
@@ -2933,9 +3223,12 @@ impl PromptEditor {
                         return Ok(Some(super::PromptEvent::Line(model)));
                     }
                     if control && key.code == KeyCode::Char('t') {
-                        // As in the reference CLI, ctrl+t shows or hides the tasks.
-                        crate::terminal::TODOS_VISIBLE
-                            .fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                        if self.observation_status.is_some() {
+                            self.observation_todos_collapsed = !self.observation_todos_collapsed;
+                        } else {
+                            crate::terminal::TODOS_VISIBLE
+                                .fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         continue;
                     }
                     if control && key.code == KeyCode::Char('y') {
@@ -3066,6 +3359,17 @@ impl PromptEditor {
                     }
                     shortcuts = false;
                     if control && key.code == KeyCode::Char('o') {
+                        if crate::terminal::presentation::current().compact
+                            && self.details.entries.is_empty()
+                        {
+                            if let Some(lines) = self
+                                .transcript_source
+                                .as_ref()
+                                .and_then(|source| source.details().ok())
+                            {
+                                self.transcript = lines;
+                            }
+                        }
                         if self.details.entries.is_empty() && !self.transcript.is_empty() {
                             // As in the reference CLI: a full-screen pager over the
                             // whole conversation; `[` prints it into scrollback.
@@ -3083,10 +3387,12 @@ impl PromptEditor {
                             let width = crate::terminal::size().0.saturating_sub(1) as usize;
                             let color = std::env::var_os("NO_COLOR").is_none();
                             let mut text = String::from("\x1b[?2026h");
-                            for line in &self.transcript {
-                                text.push_str(&crate::terminal::change_view::render(
-                                    line, width, color,
-                                ));
+                            for row in crate::terminal::transcript_pager::printed_rows(
+                                &self.transcript,
+                                width,
+                                color,
+                            ) {
+                                text.push_str(&row);
                                 text.push_str("\r\n");
                             }
                             text.push_str("\x1b[?2026l");
@@ -3200,20 +3506,6 @@ impl PromptEditor {
                                     continue;
                                 }
                             }
-                            if text.trim() == "/subagents" {
-                                if let Some((context, session)) = &self.subagent_context {
-                                    history_view.close()?;
-                                    let mut view = crate::terminal::subagents::View::new(
-                                        context.clone(),
-                                        session.clone(),
-                                    );
-                                    view.enter()?;
-                                    subagents = Some(view);
-                                    buffer.set("");
-                                    menu_hidden = true;
-                                    continue;
-                                }
-                            }
                             if text.trim().is_empty() {
                                 continue;
                             }
@@ -3224,7 +3516,7 @@ impl PromptEditor {
                                 screen.finish_handoff(
                                     &text,
                                     &prompt,
-                                    &footer_line,
+                                    &footer_lines,
                                     width,
                                     &mut above,
                                 )?;
@@ -3278,8 +3570,6 @@ impl PromptEditor {
                                 buffer.set(&self.history[history_pos]);
                             }
                         }
-                        // As in the reference CLI, ↓ past the newest prompt manages
-                        // the running background shells.
                         KeyCode::Left if buffer.chars.is_empty() && items.is_empty() => {
                             if left_press
                                 .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
@@ -3291,7 +3581,8 @@ impl PromptEditor {
                             left_press = Some(std::time::Instant::now());
                         }
                         KeyCode::Down
-                            if (self.shells + self.monitors > 0 || !agents.is_empty())
+                            if key.modifiers.is_empty()
+                                && (self.shells + self.monitors > 0 || !agents.is_empty())
                                 && buffer.chars.is_empty()
                                 && history_pos == self.history.len() =>
                         {
@@ -3384,6 +3675,40 @@ mod mention_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repaint_main_viewport_restores_upper_rows_and_invalidates_screen() {
+        let mut above = crate::terminal::scrollback::Scrollback::default();
+        for i in 0..20 {
+            above.push(format!("HISTORY_LINE_{i:02}"), None);
+        }
+        let mut screen = Screen::pinned();
+        screen.top = Some(15);
+        screen.transcript_end = Some(15);
+        screen.invalidated = false;
+
+        let mut out = Vec::new();
+        let repainted = repaint_main_viewport_to(&mut out, &above, &mut screen, 5, 80, 20).unwrap();
+        assert!(repainted);
+        assert!(screen.invalidated);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("HISTORY_LINE_05"), "upper viewport row missing: {text:?}");
+        assert!(text.contains("HISTORY_LINE_19"), "lower viewport row missing: {text:?}");
+    }
+
+    #[test]
+    fn repaint_main_viewport_is_noop_when_scrollback_is_empty() {
+        let above = crate::terminal::scrollback::Scrollback::default();
+        let mut screen = Screen::pinned();
+        screen.top = Some(15);
+        screen.invalidated = false;
+
+        let mut out = Vec::new();
+        let repainted = repaint_main_viewport_to(&mut out, &above, &mut screen, 5, 80, 20).unwrap();
+        assert!(!repainted);
+        assert!(out.is_empty());
+        assert!(!screen.invalidated);
+    }
+
     #[test]
     #[ignore = "requires an interactive terminal"]
     fn history_submission_terminal_fixture() {
@@ -3705,6 +4030,63 @@ mod tests {
     }
 
     #[test]
+    fn background_footer_appends_counts_after_configured_fields() {
+        let status = crate::terminal::status_bar::StatusBarData {
+            current_dir: "/project".into(),
+            thread_name: Some("Session".into()),
+            items: ["current-dir", "session-name", "permission-mode"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Default::default()
+        };
+        for (shells, monitors, expected) in [
+            (0, 0, "/project | Session | bypass"),
+            (1, 0, "/project | Session | bypass | 1 shell · ↓ to manage"),
+            (
+                0,
+                2,
+                "/project | Session | bypass | 2 monitors · ↓ to manage",
+            ),
+            (
+                4,
+                2,
+                "/project | Session | bypass | 4 shells, 2 monitors · ↓ to manage",
+            ),
+        ] {
+            let hint = background_label(shells, monitors);
+            assert_eq!(
+                status.render_lines("bypass", hint.as_deref(), None, 100),
+                [expected]
+            );
+        }
+        let hint = background_label(1, 1);
+        assert_eq!(
+            status.render_lines("bypass", hint.as_deref(), None, 52),
+            [
+                "/project",
+                "Session | bypass | 1 shell, 1 monitor · ↓ to manage"
+            ]
+        );
+        assert_eq!(
+            status.render_lines("bypass", hint.as_deref(), None, 9),
+            ["/project", "bypass | "]
+        );
+    }
+
+    #[test]
+    fn history_position_label_renders_inside_top_border() {
+        assert_eq!(history_position_label(0, 0), None);
+        assert_eq!(history_position_label(100, 100), None);
+        assert_eq!(history_position_label(0, 100).as_deref(), Some("History 1/100"));
+        assert_eq!(history_position_label(83, 100).as_deref(), Some("History 84/100"));
+        assert_eq!(history_position_label(99, 100).as_deref(), Some("History 100/100"));
+        assert_eq!(top_border_with_label(10, None), "\u{2500}".repeat(10));
+        let border = top_border_with_label(30, history_position_label(83, 100).as_deref());
+        assert!(border.starts_with("\u{2500}\u{2500} History 84/100 "), "{border:?}");
+        assert_eq!(border.width(), 30);
+    }
+
+    #[test]
     fn footer_picks_up_a_monitor_started_after_the_prompt_opened() {
         let mut editor = PromptEditor::default();
         assert_eq!((editor.shells, editor.monitors), (0, 0));
@@ -3733,10 +4115,12 @@ mod tests {
 
     #[test]
     fn observed_completed_tool_uses_the_rich_numbered_block_once() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use crate::observe::ToolUpdate;
         let mut above = crate::terminal::scrollback::Scrollback::default();
         let mut out = Vec::new();
         let tool = ToolUpdate {
+            id: "observed".into(),
             segment: "segment".into(),
             number: 3,
             name: "Read".into(),
@@ -3745,27 +4129,24 @@ mod tests {
             is_error: false,
             elapsed: Some(std::time::Duration::from_millis(2050)),
         };
-        write_observed_tool(&mut out, &mut above, &tool, None).unwrap();
+        write_observed_tool(&mut out, &mut above, &tool, None, None).unwrap();
         let text = String::from_utf8(out).unwrap();
         let text = crate::terminal::tool_view::plain_terminal_text(&text);
-        assert!(text.contains("\u{25cf} #3 Read(src/main.rs)"), "{text:?}");
-        assert!(text.contains("\u{23bf}"), "fixture result summary: {text:?}");
-        assert!(!text.contains("\u{2713} Read"), "old plain result: {text:?}");
-        assert!(
-            !text.contains("\r\n\r\n"),
-            "a completed block must not insert double spacing: {text:?}"
+        assert_eq!(text.trim_end(), "● #3 Read(src/main.rs) (click to preview)");
+        assert_eq!(above.all().len(), 1);
+        assert!(above.toggle_history(0));
+        let expanded = crate::terminal::tool_view::plain_terminal_text(&above.all().join("\n"));
+        assert_eq!(
+            expanded,
+            "● #3 Read(src/main.rs)\n  ⎿  1 line one\n  • 2.05s\n     (click to collapse)"
         );
-        let rows: Vec<String> = above
-            .all()
-            .iter()
-            .map(|line| crate::terminal::tool_view::plain_terminal_text(line))
-            .collect();
-        assert!(rows.iter().any(|row| row.contains("#3 Read(src/main.rs)")));
-        assert!(rows.iter().any(|row| row.contains("line one")));
+        assert!(above.toggle_history(0));
+        assert_eq!(above.all().len(), 1);
     }
 
     #[test]
     fn observed_edit_preview_uses_the_same_collapsed_change() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use crate::observe::ToolUpdate;
         let mut above = crate::terminal::scrollback::Scrollback::default();
         let mut out = Vec::new();
@@ -3785,6 +4166,7 @@ mod tests {
         })
         .to_string();
         let tool = ToolUpdate {
+            id: "observed".into(),
             segment: "segment".into(),
             number: 1,
             name: "Edit".into(),
@@ -3793,7 +4175,7 @@ mod tests {
             is_error: false,
             elapsed: None,
         };
-        write_observed_tool(&mut out, &mut above, &tool, None).unwrap();
+        write_observed_tool(&mut out, &mut above, &tool, None, None).unwrap();
         let text = String::from_utf8(out).unwrap();
         let text = crate::terminal::tool_view::plain_terminal_text(&text);
         assert!(text.contains("#1 Updated src/main.rs (+1 -1)"), "{text:?}");
@@ -3834,6 +4216,7 @@ mod tests {
 
     #[test]
     fn observed_text_after_a_tool_keeps_the_single_answer_prefix() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use crate::observe::{ToolUpdate, Update};
         let mut editor = PromptEditor::default();
         let mut above = crate::terminal::scrollback::Scrollback::default();
@@ -3841,6 +4224,7 @@ mod tests {
         for message in [
             Update::Text { segment: "segment".into(), lines: vec!["before tool".into()] },
             Update::Tool(ToolUpdate {
+                id: "observed".into(),
                 segment: "segment".into(),
                 number: 1,
                 name: "Read".into(),
@@ -3920,6 +4304,49 @@ mod tests {
             rows[body].starts_with("  "),
             "later rows hang under the answer: {rows:?}"
         );
+    }
+
+    #[test]
+    fn observed_todos_count_all_items_but_only_draw_rows_that_fit() {
+        let mut todos = vec![("修改文档\n".into(), "in_progress".into())];
+        todos.extend((2..=13).map(|n| (format!("item {n}"), "pending".into())));
+        todos.push(("done".into(), "completed".into()));
+        let rows = pinned_rows(&todos, 80, 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].0, "Todos (1 completed, 1 in progress, 12 to do)");
+        assert_eq!(rows[1], ("[~]  #1  修改文档".into(), TextStyle::Selected));
+        assert_eq!(rows[2], ("[ ]  #2  item 2".into(), TextStyle::Plain));
+        assert_eq!(pinned_rows(&todos[12..], 80, 3)[2].0, "[x]  #2  done");
+        assert!(pinned_rows(&todos[13..], 80, 2).is_empty());
+        assert_eq!(pinned_rows(&todos, 80, 24).len(), 13);
+        assert_eq!(pinned_rows(&todos, 12, 2)[1].0, "[~]  #1  修");
+        assert!(pinned_rows(&todos, 80, 0).is_empty());
+        assert!(pinned_rows(&[], 80, 8).is_empty());
+    }
+
+    #[test]
+    fn observed_todos_refresh_on_writes_not_on_failed_calls_or_activity_labels() {
+        use super::super::ObservationMessage;
+        use crate::observe::{ToolUpdate, Update};
+        let tool = |name: &str, is_error| {
+            Update::Tool(ToolUpdate {
+                id: "observed".into(),
+                segment: "segment".into(),
+                number: 1,
+                name: name.into(),
+                input: None,
+                output: String::new(),
+                is_error,
+                elapsed: None,
+            })
+        };
+        assert!(!observations_refresh_todos(&[
+            ObservationMessage::Status(Some("Running TodoWrite".into())),
+            ObservationMessage::Updates(vec![tool("TodoWrite", true), tool("TodoRead", false)]),
+        ]));
+        assert!(observations_refresh_todos(&[ObservationMessage::Updates(vec![
+            tool("Read", false), tool("TodoWrite", false),
+        ])]));
     }
 
     #[test]
@@ -4354,7 +4781,7 @@ mod tests {
                 &mut finish_out,
                 "hello",
                 "❯ ",
-                &footer,
+                std::slice::from_ref(&footer),
                 width,
                 80,
                 24,
@@ -4412,7 +4839,7 @@ mod tests {
                 &mut finish_out,
                 "submitted question",
                 "❯ ",
-                &footer,
+                std::slice::from_ref(&footer),
                 width,
                 60,
                 12,

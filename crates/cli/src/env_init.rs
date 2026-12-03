@@ -265,7 +265,7 @@ mod tests {
         .unwrap();
         // Model the installer's suffix check and create a minimal conda stand-in.
         let curl = bin.join("curl");
-        std::fs::write(
+        crate::test_executable::write(
             &curl,
             r##"#!/bin/bash
 while [ "$1" != '-o' ]; do shift; done

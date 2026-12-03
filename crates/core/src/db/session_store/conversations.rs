@@ -143,7 +143,7 @@ impl Stores {
                 .context("Conversation retired")?;
             let (messages, projection) = shard.read(|r| Ok((r.enriched_messages()?, r.projection()?)))?;
             let unchanged = self.global().read(|c| Ok(c.query_row(
-                "SELECT metadata_revision=?2 AND content_revision=?3 FROM conversations WHERE id=?1",
+                "SELECT metadata_revision=?2 AND content_revision=?3 FROM deepseek_code_conversations WHERE id=?1",
                 rusqlite::params![id, row.metadata_revision, row.content_revision], |r| r.get::<_, bool>(0)
             )?))?;
             if !unchanged { continue; }
@@ -168,8 +168,8 @@ impl Stores {
         let session = self.open_session(id)?;
         session.write(|w| {
             let first=match boundary {
-                Rewind::From(m)=>w.0.query_row("SELECT id FROM messages WHERE id=?1",[m],|r|r.get::<_,String>(0)).optional()?,
-                Rewind::Tail(n)=>w.0.query_row("SELECT id FROM (SELECT id,sort_order FROM messages ORDER BY sort_order DESC,rowid DESC LIMIT ?1) ORDER BY sort_order LIMIT 1",[n],|r|r.get::<_,String>(0)).optional()?,
+                Rewind::From(m)=>w.0.query_row("SELECT id FROM deepseek_code_messages WHERE id=?1",[m],|r|r.get::<_,String>(0)).optional()?,
+                Rewind::Tail(n)=>w.0.query_row("SELECT id FROM (SELECT id,sort_order FROM deepseek_code_messages ORDER BY sort_order DESC,rowid DESC LIMIT ?1) ORDER BY sort_order LIMIT 1",[n],|r|r.get::<_,String>(0)).optional()?,
             };
             if let Some(m)=first {w.rewind_from(&m)?;}
             transcript::enriched_messages(w.0,id)
@@ -214,12 +214,12 @@ impl crate::db::DbManager {
                 conversations::insert_conversation(tx,id,None,Some(&binding.model),binding.provider.as_deref(),None,None,false,false,false,&now,&now,0)?;
             }
             if let Some(content)=content.filter(|v|v.as_str()!=Some("")) {
-                let order=tx.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
+                let order=tx.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
                 let message = uuid::Uuid::new_v4().to_string();
                 messages::save_user_message(tx,&message,id,content,&now,order)?;
                 super::state::set_local(tx,&format!("message-origin:{message}"),&serde_json::json!({"promptOrigin":origin}).to_string())?;
             }
-            tx.execute("UPDATE conversations SET message_count=(SELECT count(*) FROM messages WHERE conversation_id=?1),updated_at=?2 WHERE id=?1",[id,&now])?;
+            tx.execute("UPDATE deepseek_code_conversations SET message_count=(SELECT count(*) FROM deepseek_code_messages WHERE conversation_id=?1),updated_at=?2 WHERE id=?1",[id,&now])?;
             Ok(())
         }))?
     }
@@ -355,7 +355,7 @@ impl super::SessionDb {
 
 pub(super) fn edit_metadata(conn: &rusqlite::Connection, id: &str, body: &Value) -> Result<()> {
     let prior: String = conn.query_row(
-        "SELECT updated_at FROM conversations WHERE id=?1",
+        "SELECT updated_at FROM deepseek_code_conversations WHERE id=?1",
         [id],
         |r| r.get(0),
     )?;
@@ -378,40 +378,40 @@ pub(super) fn edit_metadata(conn: &rusqlite::Connection, id: &str, body: &Value)
     if let Some(project_id) = body.get("project_id") {
         if let Some(project_id) = project_id.as_str() {
             let project = crate::db::project_repo::require_trusted(conn, project_id)?;
-            conn.execute("DELETE FROM conversation_worktrees WHERE conversation_id = ?1 AND project_id != ?2", rusqlite::params![id, project_id])?;
-            conn.execute("UPDATE conversations SET project_id = ?1, workspace_path = COALESCE((SELECT path FROM conversation_worktrees WHERE conversation_id = ?4), ?2), updated_at = ?3 WHERE id = ?4",
+            conn.execute("DELETE FROM deepseek_code_conversation_worktrees WHERE conversation_id = ?1 AND project_id != ?2", rusqlite::params![id, project_id])?;
+            conn.execute("UPDATE deepseek_code_conversations SET project_id = ?1, workspace_path = COALESCE((SELECT path FROM deepseek_code_conversation_worktrees WHERE conversation_id = ?4), ?2), updated_at = ?3 WHERE id = ?4",
                         rusqlite::params![project_id, project.workspace_path, chrono::Utc::now().to_rfc3339(), id])?;
         } else if project_id.is_null() {
             conn.execute(
-                "DELETE FROM conversation_worktrees WHERE conversation_id = ?1",
+                "DELETE FROM deepseek_code_conversation_worktrees WHERE conversation_id = ?1",
                 rusqlite::params![id],
             )?;
             conn.execute(
-                "UPDATE conversations SET project_id = NULL, workspace_path = NULL WHERE id = ?1",
+                "UPDATE deepseek_code_conversations SET project_id = NULL, workspace_path = NULL WHERE id = ?1",
                 rusqlite::params![id],
             )?;
         }
     }
     if let Some(title) = body.get("title").and_then(|v| v.as_str()) {
         conn.execute(
-            "UPDATE conversations SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE deepseek_code_conversations SET title = ?1, updated_at = ?2 WHERE id = ?3",
             rusqlite::params![title, chrono::Utc::now().to_rfc3339(), id],
         )?;
     }
     if let Some(model) = body.get("model").and_then(|v| v.as_str()) {
         let binding = StoredBinding::desktop_selection(model)?;
         conn.execute(
-            "UPDATE conversations SET model = ?1, provider = coalesce(?4, provider), updated_at = ?2 WHERE id = ?3",
+            "UPDATE deepseek_code_conversations SET model = ?1, provider = coalesce(?4, provider), updated_at = ?2 WHERE id = ?3",
             rusqlite::params![binding.model, chrono::Utc::now().to_rfc3339(), id, binding.provider],
         )?;
     }
     if let Some(workspace) = body.get("workspace_path").and_then(|v| v.as_str()) {
         conn.execute(
-            "UPDATE conversations SET workspace_path = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE deepseek_code_conversations SET workspace_path = ?1, updated_at = ?2 WHERE id = ?3",
             rusqlite::params![workspace, chrono::Utc::now().to_rfc3339(), id],
         )?;
     }
 
-    conn.execute("UPDATE conversations SET metadata_revision=metadata_revision+1,updated_at=CASE WHEN julianday(updated_at)>=julianday(?2) THEN updated_at ELSE ?2 END WHERE id=?1",rusqlite::params![id,prior])?;
+    conn.execute("UPDATE deepseek_code_conversations SET metadata_revision=metadata_revision+1,updated_at=CASE WHEN julianday(updated_at)>=julianday(?2) THEN updated_at ELSE ?2 END WHERE id=?1",rusqlite::params![id,prior])?;
     Ok(())
 }

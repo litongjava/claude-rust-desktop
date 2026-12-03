@@ -140,7 +140,8 @@ impl SessionRepository<'_> {
         if let Backend::Shared(_, id) = &self.0 {
             let legacy = match name {
                 "cli.display" | "cli.ide" | "cli.permissions" | "cli.session"
-                | "cli.live-requests" | "microcompact" | "agent-description" | "fork-of" => {
+                | "cli.live-requests" | "cli.restart-request" | "microcompact"
+                | "agent-description" | "fork-of" => {
                     format!("{name}.{id}")
                 }
                 "delegation.progress" => format!("delegation.{id}"),
@@ -185,7 +186,7 @@ impl SessionRepository<'_> {
         self.write("save session preference", |c, _| match &value {
             Some(value) => super::state::set_local(c, &name, value),
             None => {
-                c.execute("DELETE FROM peripheral_settings WHERE key=?1", [&name])?;
+                c.execute("DELETE FROM deepseek_code_peripheral_settings WHERE key=?1", [&name])?;
                 Ok(())
             }
         })
@@ -196,21 +197,68 @@ impl SessionRepository<'_> {
     }
 
     pub fn active_history_size(&self) -> Result<(usize, usize)> {
-        self.read(|c,id| {
-            let mut query=c.prepare_cached(
-                "WITH boundary AS (SELECT sort_order,rowid AS sequence FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1)
-                 SELECT length(CAST(m.content AS BLOB)),
-                    (SELECT coalesce(sum(length(CAST(t.name AS BLOB))+coalesce(length(CAST(t.input AS BLOB)),0)+coalesce(length(CAST(t.output AS BLOB)),0)),0)
-                     FROM tool_calls t WHERE t.message_id=m.id)
-                 FROM messages m WHERE m.conversation_id=?1 AND (NOT EXISTS(SELECT 1 FROM boundary) OR
-                     (m.sort_order,m.rowid)>=(SELECT sort_order,sequence FROM boundary))")?;
-            let mut rows=query.query([id])?;
-            let (mut count,mut size)=(0usize,0usize);
-            while let Some(row)=rows.next()? {
-                count+=1;
-                size=size.saturating_add(row.get(0)?).saturating_add(row.get(1)?);
+        use crate::services::compaction::microcompact::{
+            CLEARED_TOOL_RESULT, MICROCOMPACT_MIN_CHARS,
+        };
+        use rusqlite::OptionalExtension;
+
+        let microcompact = self.preference(super::settings::MICROCOMPACT)?;
+        self.read(|c, id| {
+            let boundary: Option<(String, i64, i64)> = c
+                .prepare_cached(
+                    "SELECT id, sort_order, rowid FROM deepseek_code_messages
+                     WHERE conversation_id=?1 AND is_compact_boundary=1
+                     ORDER BY sort_order DESC, rowid DESC LIMIT 1",
+                )?
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .optional()?;
+            let boundary_id = boundary.as_ref().map(|(bid, _, _)| bid.as_str()).unwrap_or("");
+            let cleared_results = microcompact
+                .as_ref()
+                .filter(|state| state.boundary == boundary_id)
+                .map(|state| state.cleared_results)
+                .unwrap_or(0);
+            let cleared_len = CLEARED_TOOL_RESULT.len();
+
+            let mut msg_query = c.prepare_cached(
+                "WITH boundary AS (SELECT sort_order,rowid AS sequence FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1)
+                 SELECT m.id, length(CAST(m.content AS BLOB))
+                 FROM deepseek_code_messages m WHERE m.conversation_id=?1 AND (NOT EXISTS(SELECT 1 FROM boundary) OR
+                     (m.sort_order,m.rowid)>=(SELECT sort_order,sequence FROM boundary))
+                 ORDER BY m.sort_order ASC, m.rowid ASC",
+            )?;
+            let mut tool_query = c.prepare_cached(
+                "SELECT length(CAST(t.name AS BLOB)), coalesce(length(CAST(t.input AS BLOB)),0), coalesce(length(CAST(t.output AS BLOB)),0)
+                 FROM deepseek_code_tool_calls t WHERE t.message_id=?1
+                 ORDER BY t.sort_order ASC, t.rowid ASC",
+            )?;
+
+            let mut msg_rows = msg_query.query([id])?;
+            let (mut count, mut size, mut slot) = (0usize, 0usize, 0usize);
+            while let Some(row) = msg_rows.next()? {
+                let message_id: String = row.get(0)?;
+                let content_len: usize = row.get(1)?;
+                count += 1;
+                size = size.saturating_add(content_len);
+                let mut tool_rows = tool_query.query([&message_id])?;
+                while let Some(trow) = tool_rows.next()? {
+                    let name_len: usize = trow.get(0)?;
+                    let input_len: usize = trow.get(1)?;
+                    let output_len: usize = trow.get(2)?;
+                    let effective_output =
+                        if slot < cleared_results && output_len > MICROCOMPACT_MIN_CHARS {
+                            cleared_len
+                        } else {
+                            output_len
+                        };
+                    size = size
+                        .saturating_add(name_len)
+                        .saturating_add(input_len)
+                        .saturating_add(effective_output);
+                    slot += 1;
+                }
             }
-            Ok((count,size))
+            Ok((count, size))
         })
     }
 }
@@ -273,7 +321,7 @@ impl SessionRepository<'_> {
             Backend::Shared(db,id) => db.with_conn(|c|crate::db::write_tx_with_commit(c,label,super::WRITE_DEADLINE,|tx|{
                 let message=if reset {
                     anyhow::ensure!(crate::db::conversation_repo::conversation_metadata(&tx,id)?.is_some(),"Plan session not found");
-                    let order=tx.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
+                    let order=tx.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
                     let message=super::boundary::create(&tx,id,order,text,super::boundary::Kind::ApprovedPlan,super::boundary::Storage::Shared)?;
                     crate::db::conversation_repo::increment_message_count(&tx,id)?;
                     super::state::set_local(&tx,&format!("plan.context_boundary.{id}"),&serde_json::json!({"boundary_id":message}).to_string())?;
@@ -284,5 +332,68 @@ impl SessionRepository<'_> {
                 Ok(message)
             }))?,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::db::message_repo::ToolCallRow;
+    use crate::db::session_store::settings::{Microcompact, MICROCOMPACT};
+    use crate::runtime::{RuntimePaths, SessionStore};
+    use crate::services::compaction::microcompact::CLEARED_TOOL_RESULT;
+
+    #[test]
+    fn active_history_size_respects_microcompact_cleared_tool_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+        let stores = paths.open_database().unwrap();
+        let session_store = SessionStore::new(stores.clone());
+        let id = session_store.create(&workspace, "test-model", "test-provider").unwrap();
+
+        let big_output = "x".repeat(30_000);
+        let session = stores.open_session(&id).unwrap();
+        session
+            .write(|w| {
+                let _ = w.append("user", "hello")?;
+                let assistant_id = w.append("assistant", "checking")?;
+                for i in 0..3 {
+                    w.tool(
+                        &ToolCallRow {
+                            id: format!("call-{i}"),
+                            message_id: assistant_id.clone(),
+                            name: "Read".into(),
+                            input: Some("{}".into()),
+                            output: Some(big_output.clone()),
+                            is_error: false,
+                            sort_order: i,
+                        },
+                        None,
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let repo = session.repository();
+        let (count_before, bytes_before) = repo.active_history_size().unwrap();
+        assert_eq!(count_before, 2);
+        assert!(bytes_before > 90_000, "raw size should include all 3 big outputs: {bytes_before}");
+
+        repo.set_preference(
+            MICROCOMPACT,
+            Some(&Microcompact {
+                through: 2,
+                cleared_results: 2,
+                boundary: String::new(),
+            }),
+        )
+        .unwrap();
+
+        let (count_after, bytes_after) = repo.active_history_size().unwrap();
+        assert_eq!(count_after, 2);
+        let expected_drop = (big_output.len() - CLEARED_TOOL_RESULT.len()) * 2;
+        assert_eq!(bytes_before - bytes_after, expected_drop);
     }
 }

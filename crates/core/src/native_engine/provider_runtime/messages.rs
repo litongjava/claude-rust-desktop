@@ -17,6 +17,41 @@ fn text(content: &OpenAIContent) -> String {
     }
 }
 
+// A persisted native reply can replace the generic row only while it still
+// describes that row. Edits and legacy calls without a provider ID must keep
+// their current text and their matching call/result IDs.
+fn matches_responses_row(items: &[Value], message: &OpenAIMessage) -> bool {
+    let native_calls = items
+        .iter()
+        .filter(|item| item["type"] == "function_call")
+        .map(|item| (item["call_id"].as_str(), item["name"].as_str()));
+    let row_calls = message
+        .tool_calls
+        .iter()
+        .flatten()
+        .map(|call| (Some(call.id.as_str()), Some(call.function.name.as_str())));
+    let content = text(&message.content);
+    if !native_calls.eq(row_calls) {
+        return false;
+    }
+    let mut remaining = content.as_str();
+    for block in items
+        .iter()
+        .filter(|item| item["type"] == "message")
+        .flat_map(|item| item["content"].as_array().into_iter().flatten())
+        .filter(|block| block["type"] == "output_text")
+    {
+        let Some(tail) = block["text"]
+            .as_str()
+            .and_then(|s| remaining.strip_prefix(s))
+        else {
+            return false;
+        };
+        remaining = tail;
+    }
+    remaining.is_empty()
+}
+
 fn parts(content: &OpenAIContent, api: &str, assistant: bool) -> Result<Vec<Value>> {
     let source = match content {
         OpenAIContent::Text(s) => vec![OpenAIContentPart::Text { text: s.clone() }],
@@ -61,7 +96,13 @@ pub(in crate::native_engine) fn request(
         .into_iter()
         .filter(|m| m.role != "system")
         .collect::<Vec<_>>();
-    let mut input = conversation_input(api, messages, &provider.provider.id, &provider.model.id)?;
+    let mut input = conversation_input(
+        api,
+        messages,
+        &provider.provider.id,
+        &provider.model.id,
+        provider.model.reasoning_replay(),
+    )?;
     let effort = provider.model.effort.as_deref();
     if api == "bedrock-converse-stream" {
         return bedrock(provider, input, &system, tools, max_tokens);
@@ -205,6 +246,7 @@ pub(in crate::native_engine) fn conversation_input(
     messages: Vec<OpenAIMessage>,
     provider_id: &str,
     model_id: &str,
+    reasoning_replay: crate::config::ReasoningReplay,
 ) -> Result<Vec<Value>> {
     if api == "bedrock-converse-stream" {
         return bedrock_input(messages);
@@ -242,35 +284,27 @@ pub(in crate::native_engine) fn conversation_input(
                         let issued_here = native["provider"].as_str() == Some(provider_id)
                             && native["model"].as_str() == Some(model_id);
                         if api == "openai-responses" {
-                            if native["reasoning_only"] == true {
-                                if issued_here {
-                                    input.extend(
-                                        items
-                                            .iter()
-                                            .filter(|item| {
-                                                item["type"] == "reasoning"
-                                                    && has_replayable_responses_reasoning(item)
-                                            })
-                                            .cloned(),
-                                    );
-                                }
+                            // Compact windows have already passed the session boundary issuer check.
+                            if (!issued_here && native["compaction"] != true)
+                                || native["reasoning_only"] == true
+                                || (native["reasoning_only"] == false
+                                    && !matches_responses_row(items, &message))
+                            {
+                                input.extend(items.iter().filter_map(|item| {
+                                    replay_reasoning_item(item, issued_here, reasoning_replay)
+                                }));
                             } else {
                                 // Compact windows are replayed verbatim. Other stateless requests
-                                // replay same-issuer native reasoning carrying opaque encrypted state
-                                // or non-empty plaintext summary/content, while dropping empty shells
-                                // and foreign reasoning items.
+                                // replay same-issuer reasoning verbatim, and foreign reasoning as
+                                // plaintext when the target accepts it.
                                 let window = native["compaction"] == true;
-                                input.extend(
-                                    items
-                                        .iter()
-                                        .filter(|item| {
-                                            window
-                                                || item["type"] != "reasoning"
-                                                || (issued_here
-                                                    && has_replayable_responses_reasoning(item))
-                                        })
-                                        .cloned(),
-                                );
+                                input.extend(items.iter().filter_map(|item| {
+                                    if window || item["type"] != "reasoning" {
+                                        Some(item.clone())
+                                    } else {
+                                        replay_reasoning_item(item, issued_here, reasoning_replay)
+                                    }
+                                }));
                                 if window {
                                     compact_prefix = input.len();
                                 }
@@ -283,6 +317,16 @@ pub(in crate::native_engine) fn conversation_input(
                                 foreign_items(api, items)
                             };
                             if api == "google-generative-ai" {
+                                // A native-only turn has no generic tool_calls: pair its
+                                // later functionResponse with the replayed functionCall.
+                                for item in &items {
+                                    let call = &item["functionCall"];
+                                    if let (Some(id), Some(name)) =
+                                        (call["id"].as_str(), call["name"].as_str())
+                                    {
+                                        names.insert(id.to_owned(), name.to_owned());
+                                    }
+                                }
                                 input.push(json!({"role":"model","parts":items}));
                             } else {
                                 input.push(json!({"role":"assistant","content":items}));
@@ -331,7 +375,11 @@ pub(in crate::native_engine) fn conversation_input(
         if api == "google-generative-ai" {
             input.push(json!({"role":if message.role == "assistant" {"model"} else {"user"},"parts":content}));
         } else if !content.is_empty() && !skip_empty_tool_assistant {
-            input.push(json!({"role":message.role,"content":content}));
+            let mut item = json!({"role":message.role,"content":content});
+            if api == "openai-responses" && message.role == "assistant" {
+                item["type"] = json!("message");
+            }
+            input.push(item);
         }
         if api == "openai-responses" {
             if let Some(calls) = message.tool_calls {
@@ -385,20 +433,27 @@ fn foreign_items(api: &str, items: &[Value]) -> Vec<Value> {
     kept
 }
 
-fn has_replayable_responses_reasoning(item: &Value) -> bool {
-    if item["encrypted_content"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        return true;
+/// Same-issuer reasoning keeps its opaque state. A foreign model receives the
+/// plaintext parts only, and only when it is configured to accept them.
+fn replay_reasoning_item(
+    item: &Value,
+    issued_here: bool,
+    capability: crate::config::ReasoningReplay,
+) -> Option<Value> {
+    use crate::config::ReasoningReplay;
+    if item["type"] != "reasoning" {
+        return None;
     }
-    ["summary", "content"].into_iter().any(|field| {
-        item[field].as_array().is_some_and(|parts| {
-            parts
-                .iter()
-                .any(|part| part["text"].as_str().is_some_and(|s| !s.trim().is_empty()))
-        })
-    })
+    if !issued_here {
+        return capability
+            .allows_foreign_plaintext()
+            .then(|| super::super::reasoning::plaintext_only(item))
+            .flatten();
+    }
+    match capability {
+        ReasoningReplay::None => None,
+        _ => super::super::reasoning::replayable(item).then(|| item.clone()),
+    }
 }
 
 fn bedrock_input(messages: Vec<OpenAIMessage>) -> Result<Vec<Value>> {

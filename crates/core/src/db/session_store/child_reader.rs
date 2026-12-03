@@ -92,7 +92,7 @@ impl DbManager {
 
 impl SessionDb {
     fn saved_invocations(&self) -> Result<Vec<(String, Invocation)>> {
-        self.read_invocations("SELECT attempt_key,child_incarnation,invocation FROM child_invocations ORDER BY rowid")
+        self.read_invocations("SELECT attempt_key,child_incarnation,invocation FROM deepseek_code_child_invocations ORDER BY rowid")
     }
 
     fn read_invocations(&self, query: &str) -> Result<Vec<(String, Invocation)>> {
@@ -113,8 +113,8 @@ impl SessionDb {
     /// per incarnation and confirm its running progress against the execution lease.
     pub fn running_foreground_children(&self) -> Result<Vec<(super::HistoryAddress, String)>> {
         let candidates = self.read_invocations(
-            "SELECT attempt_key,child_incarnation,invocation FROM child_invocations
-             WHERE rowid IN (SELECT max(rowid) FROM child_invocations GROUP BY child_incarnation)
+            "SELECT attempt_key,child_incarnation,invocation FROM deepseek_code_child_invocations
+             WHERE rowid IN (SELECT max(rowid) FROM deepseek_code_child_invocations GROUP BY child_incarnation)
                AND json_extract(invocation,'$.mode')='foreground'
                AND json_extract(invocation,'$.status') IN ('starting','running') ORDER BY rowid",
         )?;
@@ -156,12 +156,13 @@ impl Stores {
         &self,
         id: &str,
         incarnation: &str,
+        turns: &[String],
     ) -> Result<Option<String>> {
         let read = || -> Result<Option<String>> {
             let Some(shard) = self.selected_child(id, incarnation)? else {
                 return Ok(None);
             };
-            shard.read(|r| r.last_assistant_report())
+            shard.read(|r| r.last_assistant_report_in(turns))
         };
         match read() {
             Ok(report) => Ok(report),
@@ -310,8 +311,8 @@ impl super::ExecutorHistory {
     }
     pub(crate) fn review_counts(&self) -> Result<(i64, i64)> {
         self.read(|c,id|{
-            let counts=c.query_row("SELECT (SELECT count(*) FROM messages WHERE conversation_id=?1),
-                (SELECT count(*) FROM tool_calls t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1)",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let counts=c.query_row("SELECT (SELECT count(*) FROM deepseek_code_messages WHERE conversation_id=?1),
+                (SELECT count(*) FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.conversation_id=?1)",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
             Ok(counts)
         })
     }
@@ -330,7 +331,7 @@ impl super::ExecutorHistory {
             let snapshot = if conn.is_autocommit() { Some(conn.unchecked_transaction()?) } else { None };
             let conn = snapshot.as_deref().unwrap_or(conn);
             let mut query = conn.prepare(
-                "SELECT id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order FROM messages
+                "SELECT id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order FROM deepseek_code_messages
                  WHERE conversation_id=?1 AND sort_order>=?2 ORDER BY sort_order,rowid LIMIT ?3")?;
             let mut rows = query.query(rusqlite::params![session, cursor, limit])?;
             let mut found = Vec::new();
@@ -351,7 +352,7 @@ impl Stores {
         id: &str,
     ) -> Result<Option<super::ExecutorHistory>> {
         use rusqlite::OptionalExtension;
-        let inc=self.global().read(|c|Ok(c.query_row("SELECT c.incarnation FROM sa_coder_history h JOIN conversations c ON c.id=h.session_id AND c.incarnation=h.incarnation WHERE h.task_id=?1 AND c.id=?2",[task,id],|r|r.get::<_,String>(0)).optional()?))?;
+        let inc=self.global().read(|c|Ok(c.query_row("SELECT c.incarnation FROM deepseek_code_sa_coder_history h JOIN deepseek_code_conversations c ON c.id=h.session_id AND c.incarnation=h.incarnation WHERE h.task_id=?1 AND c.id=?2",[task,id],|r|r.get::<_,String>(0)).optional()?))?;
         Ok(match inc {
             Some(inc) => self
                 .selected_child(id, &inc)?

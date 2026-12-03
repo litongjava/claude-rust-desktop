@@ -303,12 +303,12 @@ fn literal_candidates(sources: &[Source], query: &str) -> Result<Option<Vec<bool
         return Ok(None);
     }
     conn.execute_batch(
-        "CREATE VIRTUAL TABLE transcript USING fts5(text, content='', tokenize='trigram case_sensitive 1');",
+        "CREATE VIRTUAL TABLE deepseek_code_transcript USING fts5(text, content='', tokenize='trigram case_sensitive 1');",
     )?;
     let mut candidates = vec![false; sources.len()];
     let tx = conn.transaction()?;
     {
-        let mut insert = tx.prepare("INSERT INTO transcript(rowid,text) VALUES(?1,?2)")?;
+        let mut insert = tx.prepare("INSERT INTO deepseek_code_transcript(rowid,text) VALUES(?1,?2)")?;
         for (idx, source) in sources.iter().enumerate() {
             if source.text.contains('\0') {
                 candidates[idx] = true;
@@ -319,7 +319,8 @@ fn literal_candidates(sources: &[Source], query: &str) -> Result<Option<Vec<bool
     }
     tx.commit()?;
     let phrase = format!("\"{}\"", query.replace('"', "\"\""));
-    let mut stmt = conn.prepare("SELECT rowid FROM transcript WHERE transcript MATCH ?1")?;
+    let mut stmt =
+        conn.prepare("SELECT rowid FROM deepseek_code_transcript WHERE deepseek_code_transcript MATCH ?1")?;
     let mut rows = stmt.query([phrase])?;
     while let Some(row) = rows.next()? {
         candidates[row.get::<_, usize>(0)? - 1] = true;
@@ -443,7 +444,7 @@ mod tests {
         }
         let expected = f.db.fixture_shard(&f.session, |c| {
             let rows = message_repo::get_tool_calls_for_message(c, &message).unwrap();
-            let nulls: usize = c.query_row("SELECT count(*) FROM tool_calls
+            let nulls: usize = c.query_row("SELECT count(*) FROM deepseek_code_tool_calls
                 WHERE model_output IS NULL AND model_preview IS NULL AND model_recovery IS NULL AND model_search IS NULL",
                 [], |r| r.get(0)).unwrap();
             assert_eq!(nulls, 4);
@@ -452,7 +453,7 @@ mod tests {
         for legacy in [false, true] {
             if legacy {
                 f.db.fixture_shard(&f.session, |c| {
-                    c.execute("UPDATE tool_calls SET model_checked=0", [])
+                    c.execute("UPDATE deepseek_code_tool_calls SET model_checked=0", [])
                 })
                 .unwrap()
                 .unwrap();
@@ -526,7 +527,7 @@ mod tests {
                 f.tool(&message, &id, "Bash", &display);
             }
             f.db.fixture_shard(&f.session,|conn|{
-                let (raw,model):(String,String)=conn.query_row("SELECT content_json,model_content_json FROM mcp_tool_outputs WHERE tool_use_id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+                let (raw,model):(String,String)=conn.query_row("SELECT content_json,model_content_json FROM deepseek_code_mcp_tool_outputs WHERE tool_use_id=?1",[&id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
                 let blocks:Value=serde_json::from_str(&model).unwrap();
                 assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(),original.content);
                 assert!(blocks[0]["text"].as_str().unwrap().contains("base64 data omitted"));
@@ -535,8 +536,8 @@ mod tests {
                 assert!(matches!(crate::db::model_results::provider_content(conn,&f.session,&id,"Bash",false).unwrap(),crate::db::model_results::StoredContent::Override(view) if view == blocks));
             }).unwrap();
             f.db.fixture_shard(&f.session, |conn| {
-                conn.execute("UPDATE tool_calls SET model_checked=0,model_output=NULL,model_search=NULL,model_recovery=NULL WHERE id=?1", [&id]).unwrap();
-                conn.execute("UPDATE mcp_tool_outputs SET model_content_json=NULL WHERE tool_use_id=?1", [&id]).unwrap();
+                conn.execute("UPDATE deepseek_code_tool_calls SET model_checked=0,model_output=NULL,model_search=NULL,model_recovery=NULL WHERE id=?1", [&id]).unwrap();
+                conn.execute("UPDATE deepseek_code_mcp_tool_outputs SET model_content_json=NULL WHERE tool_use_id=?1", [&id]).unwrap();
             }).unwrap();
             use crate::native_engine::provider_manager::ApiFormat;
             for format in [ApiFormat::OpenAI, ApiFormat::Anthropic] {
@@ -575,7 +576,7 @@ mod tests {
         let stored = || {
             f.db.fixture_shard(&f.session, |c| {
                 c.query_row(
-                    "SELECT output,model_output FROM tool_calls WHERE id='stored'",
+                    "SELECT output,model_output FROM deepseek_code_tool_calls WHERE id='stored'",
                     [],
                     |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
                 )
@@ -586,13 +587,13 @@ mod tests {
         assert_eq!(stored(), (raw.clone(), Some(view.as_str().unwrap().into())));
         // Abort a replacement at the same SQL write. Both representations survive.
         f.db.fixture_shard(&f.session,|c|{
-            c.execute_batch("CREATE TRIGGER reject_replacement BEFORE UPDATE OF output ON tool_calls BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+            c.execute_batch("CREATE TRIGGER reject_replacement BEFORE UPDATE OF output ON deepseek_code_tool_calls BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
             assert!(message_repo::insert_tool_call(c,"stored",&message,"TaskGet",None,Some("replacement"),false,0).is_err());
             c.execute_batch("DROP TRIGGER reject_replacement").unwrap();
         }).unwrap();
         assert_eq!(stored().1.as_deref(), view.as_str());
         // A stored model field must win even if the original would produce different bytes.
-        f.db.fixture_shard(&f.session,|c|c.execute("UPDATE tool_calls SET model_output='stored-model-sentinel',model_search='stored-model-sentinel' WHERE id='stored'",[])).unwrap().unwrap();
+        f.db.fixture_shard(&f.session,|c|c.execute("UPDATE deepseek_code_tool_calls SET model_output='stored-model-sentinel',model_search='stored-model-sentinel' WHERE id='stored'",[])).unwrap().unwrap();
         assert!(read()
             .iter()
             .any(|m| m["content"] == "stored-model-sentinel"));
@@ -604,7 +605,7 @@ mod tests {
             f.search(json!({"query":"stored-model-sentinel"}))["matches"][0]["excerpt"],
             "stored-model-sentinel"
         );
-        f.db.fixture_shard(&f.session,|c|c.execute("UPDATE tool_calls SET model_checked=0,model_output=NULL,model_preview=NULL,model_search=NULL,model_recovery=NULL WHERE id='stored'",[])).unwrap().unwrap();
+        f.db.fixture_shard(&f.session,|c|c.execute("UPDATE deepseek_code_tool_calls SET model_checked=0,model_output=NULL,model_preview=NULL,model_search=NULL,model_recovery=NULL WHERE id='stored'",[])).unwrap().unwrap();
         assert_eq!(
             read().into_iter().find(|m| m["role"] == "tool").unwrap()["content"],
             view
@@ -648,13 +649,13 @@ mod tests {
         }
         f.db.fixture_shard(&f.session, |c| {
             let raw: String = c
-                .query_row("SELECT output FROM tool_calls WHERE id='Bash'", [], |r| {
+                .query_row("SELECT output FROM deepseek_code_tool_calls WHERE id='Bash'", [], |r| {
                     r.get(0)
                 })
                 .unwrap();
             assert!(raw.contains(&payload));
             c.execute(
-                "UPDATE tool_calls SET output=? WHERE id='Bash'",
+                "UPDATE deepseek_code_tool_calls SET output=? WHERE id='Bash'",
                 [raw.replace("QUJD", "QUJE")],
             )
             .unwrap();
@@ -856,7 +857,7 @@ mod tests {
         f.tool(&assistant, "repeat", NAME, "scope-token REPEATED SEARCH");
         f.db.fixture_shard(&f.session, |c| {
             c.execute(
-                "UPDATE messages SET thinking='scope-token REASONING' WHERE id=?1",
+                "UPDATE deepseek_code_messages SET thinking='scope-token REASONING' WHERE id=?1",
                 [&assistant],
             )
             .unwrap();
@@ -897,7 +898,7 @@ mod tests {
         bytes.extend_from_slice(b"\xff needle \xfe");
         bytes.extend(std::iter::repeat_n(b'z', 1_100_000));
         f.db.fixture_shard(&f.session, |c| {
-            c.execute("UPDATE tool_calls SET output=?1 WHERE id='large'", [bytes])
+            c.execute("UPDATE deepseek_code_tool_calls SET output=?1 WHERE id='large'", [bytes])
                 .unwrap();
         })
         .unwrap();
@@ -963,7 +964,7 @@ mod tests {
         f.db.fixture_shard(&f.session, |c| {
             c.execute(
                 "WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<?2)
-             INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order)
+             INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order)
              SELECT 'filler-' || n, ?1, 'user', 'filler', 'now', 100 FROM rows",
                 params![f.session, context_search_repo::MAX_ROWS + 1],
             )

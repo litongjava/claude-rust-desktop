@@ -291,6 +291,7 @@ async fn check_opaque_fallback(window: usize, padding: &str) {
             .finish_compaction(
                 &claim,
                 &compaction::GeneratedSummary {
+                    input: Default::default(),
                     text: "Native Responses compaction completed.".into(),
                     native: Some(
                         json!({"compaction":true,"api":"openai-responses","items":items,
@@ -657,7 +658,7 @@ async fn cache_heavy_requests_preserve_raw_usage_and_charge_only_the_owner() -> 
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
         let (raw, normalized): (String, String) = conn.query_row(
-            "SELECT usage_json,normalized_usage FROM model_requests WHERE message_id=?1",
+            "SELECT usage_json,normalized_usage FROM deepseek_code_model_requests WHERE message_id=?1",
             [&message],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
@@ -1011,7 +1012,7 @@ async fn visual_fixture(
     answer: fn(&Value) -> Option<&'static str>,
 ) -> anyhow::Result<Fixture> {
     let mut f = Fixture::with_answer(128_000, tempfile::tempdir()?, answer).await;
-    f.provider.models[0].supports_vision = true;
+    f.provider.models[0].supports_vision = Some(true);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(filename);

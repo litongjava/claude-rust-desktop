@@ -61,7 +61,7 @@ fn mode_name(mode: QueueMode) -> &'static str {
 }
 fn authorize_queue(c: &Connection, id: &str) -> Result<()> {
     let project: Option<String> = c.query_row(
-        "SELECT project_id FROM conversations WHERE id=?1 AND archived=0",
+        "SELECT project_id FROM deepseek_code_conversations WHERE id=?1 AND archived=0",
         [id],
         |r| r.get(0),
     )?;
@@ -116,7 +116,7 @@ impl Admission {
 }
 fn admission(c: &Connection, id: i64, session: &str) -> Result<Admission> {
     Ok(c.query_row(
-        &format!("SELECT {QUEUE_COLUMNS} FROM session_input_queue WHERE id=?1 AND session_id=?2"),
+        &format!("SELECT {QUEUE_COLUMNS} FROM deepseek_code_session_input_queue WHERE id=?1 AND session_id=?2"),
         params![id, session],
         Admission::read,
     )
@@ -188,7 +188,7 @@ impl super::SessionRepository<'_> {
                 for id in ids {
                     // A claimed row may already have a receipt while its G ack is pending.
                     if tx.execute(
-                        "UPDATE session_input_queue SET state='cancelled',revision=revision+1
+                        "UPDATE deepseek_code_session_input_queue SET state='cancelled',revision=revision+1
                     WHERE session_id=?1 AND id=?2 AND state='queued'",
                         params![s.id, id],
                     )? == 1
@@ -217,6 +217,13 @@ impl super::SessionRepository<'_> {
         }
     }
 }
+enum NoticeQuery<'a> {
+    Claim,
+    History,
+    Pending,
+    Message(&'a str),
+}
+
 impl SessionDb {
     pub fn enqueue(
         &self,
@@ -253,7 +260,7 @@ impl SessionDb {
         let _lock=self.stores.key_lock(&self.key,false,false)?;
         self.check_directory()?;
         let candidates=self.stores.global().read(|c| {
-            let mut query=c.prepare("SELECT id,revision,payload FROM session_input_queue WHERE session_id=?1 AND state='queued' AND request_id GLOB 'internal-cli:prompt:*' ORDER BY id")?;
+            let mut query=c.prepare("SELECT id,revision,payload FROM deepseek_code_session_input_queue WHERE session_id=?1 AND state='queued' AND request_id GLOB 'internal-cli:prompt:*' ORDER BY id")?;
             let rows=query.query_map([self.id()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?)))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
@@ -267,7 +274,7 @@ impl SessionDb {
         self.stores.global().write("recall unsent prompts",self.id(),false,|c|{
             let mut recalled=Vec::new();
             for (id,revision,text) in &texts {
-                if c.execute("UPDATE session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1 AND revision=?2 AND state='queued'",params![id,revision])?==1 {
+                if c.execute("UPDATE deepseek_code_session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1 AND revision=?2 AND state='queued'",params![id,revision])?==1 {
                     recalled.push(text.clone());
                 }
             }
@@ -277,7 +284,7 @@ impl SessionDb {
 
     pub(crate) fn worker_notice_queued(&self, task: &str) -> Result<bool> {
         self.stores.global().read(|c| Ok(c.prepare_cached(
-            "SELECT 1 FROM session_input_queue WHERE session_id=?1 AND request_id=?2",
+            "SELECT 1 FROM deepseek_code_session_input_queue WHERE session_id=?1 AND request_id=?2",
         )?.exists(params![self.id, format!("internal-cli:notice:worker:{task}")])?))
     }
 
@@ -317,7 +324,7 @@ impl SessionDb {
         self.stores.global().write("enqueue", &self.id, false, |c| {
             authorize_queue(c, &self.id)?;
             if let Some((id, prior, prior_origin)) = c
-                .query_row("SELECT id,admission_digest,prompt_origin FROM session_input_queue WHERE session_id=?1 AND request_id=?2", [&self.id, request], |r| {
+                .query_row("SELECT id,admission_digest,prompt_origin FROM deepseek_code_session_input_queue WHERE session_id=?1 AND request_id=?2", [&self.id, request], |r| {
                     Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
                 })
                 .optional()?
@@ -328,7 +335,7 @@ impl SessionDb {
                 return Ok((admission(c, id, &self.id)?, false));
             }
             c.execute(
-                "INSERT INTO session_input_queue(session_id,request_id,admission_digest,payload,mode,delivery_id,prompt_origin) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO deepseek_code_session_input_queue(session_id,request_id,admission_digest,payload,mode,delivery_id,prompt_origin) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![
                     self.id,
                     request,
@@ -346,12 +353,12 @@ impl SessionDb {
         let _guard = self.stores.key_lock(&self.key, false, false)?;
         self.check_directory()?;
         let ready:Option<String>=self.connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,|c|Ok(c.query_row(
-            "SELECT delivery_id FROM delivery_generations WHERE turn_id IS NULL ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional()?))?;
+            "SELECT delivery_id FROM deepseek_code_delivery_generations WHERE turn_id IS NULL ORDER BY rowid LIMIT 1",[],|r|r.get(0)).optional()?))?;
         let item=self.stores.global().read(|c|{
             let query=if ready.is_some(){
-                format!("SELECT {QUEUE_COLUMNS} FROM session_input_queue WHERE session_id=?1 AND delivery_id=?2 AND state IN ('claimed','handoff')")
+                format!("SELECT {QUEUE_COLUMNS} FROM deepseek_code_session_input_queue WHERE session_id=?1 AND delivery_id=?2 AND state IN ('claimed','handoff')")
             } else {
-                format!("SELECT {QUEUE_COLUMNS} FROM session_input_queue WHERE session_id=?1 AND state IN ('claimed','queued') ORDER BY id LIMIT 1")
+                format!("SELECT {QUEUE_COLUMNS} FROM deepseek_code_session_input_queue WHERE session_id=?1 AND state IN ('claimed','queued') ORDER BY id LIMIT 1")
             };
             let mut q=c.prepare_cached(&query)?;
             Ok(if let Some(delivery)=ready.as_deref(){q.query_row([self.id(),delivery],Admission::read).optional()?}
@@ -364,7 +371,7 @@ impl SessionDb {
         self.check_directory()?;
         let envelopes = self.stores.global().read(|c| {
             let mut q = c.prepare(&format!(
-                "SELECT {QUEUE_COLUMNS} FROM session_input_queue WHERE session_id=?1 ORDER BY id"
+                "SELECT {QUEUE_COLUMNS} FROM deepseek_code_session_input_queue WHERE session_id=?1 ORDER BY id"
             ))?;
             let rows = q.query_map([&self.id], Admission::read)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -408,15 +415,15 @@ impl SessionDb {
                 }
                 match edit {
                     QueueEdit::Text(_) => c.execute(
-                        "UPDATE session_input_queue SET payload=?1,revision=revision+1 WHERE id=?2",
+                        "UPDATE deepseek_code_session_input_queue SET payload=?1,revision=revision+1 WHERE id=?2",
                         params![hash.as_ref().ok_or(QueueError::AttachmentsReadOnly)?, id],
                     )?,
-                    QueueEdit::Cancel => c.execute("UPDATE session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1", [id])?,
+                    QueueEdit::Cancel => c.execute("UPDATE deepseek_code_session_input_queue SET state='cancelled',revision=revision+1 WHERE id=?1", [id])?,
                     QueueEdit::Steer => {
                         if paused(c, &self.id)? {
                             return Err(QueueError::Paused.into());
                         }
-                        c.execute("UPDATE session_input_queue SET mode='steer',revision=revision+1 WHERE id=?1", [id])?
+                        c.execute("UPDATE deepseek_code_session_input_queue SET mode='steer',revision=revision+1 WHERE id=?1", [id])?
                     }
                 };
                 admission(c, id, &self.id)
@@ -428,7 +435,7 @@ impl SessionDb {
         self.stores
             .global()
             .write("pause queue", &self.id, false, |c| {
-                c.execute("INSERT INTO session_input_queue_control VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET paused=excluded.paused", params![self.id, value])?;
+                c.execute("INSERT INTO deepseek_code_session_input_queue_control VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET paused=excluded.paused", params![self.id, value])?;
                 Ok(())
             })
     }
@@ -450,6 +457,14 @@ impl SessionDb {
             !operation.is_empty() && !text.trim().is_empty() && text.len() <= 65536,
             "Invalid peer message"
         );
+        // File-backed team/worker labels and the child shard must be read outside the global write.
+        let assigned =
+            session_messages::sender_display_name(self.stores.data_dir(), &self.id, &to.id, None);
+        let description = to
+            .repository()
+            .preference(super::settings::AGENT_DESCRIPTION)
+            .ok()
+            .flatten();
         let _guards = self
             .stores
             .group_access(vec![(&self.key, false, false), (&to.key, false, false)])?;
@@ -457,12 +472,12 @@ impl SessionDb {
         to.check_directory()?;
         let hash = self.stores.put_payload(&Value::String(text.into()))?;
         let message = |c: &Connection, id: &str| -> Result<session_messages::Message> {
-            Ok(c.query_row("SELECT id,sender,recipient,?2,created_at,state,read,blocked_reason FROM session_inbox WHERE id=?1",
+            Ok(c.query_row("SELECT id,sender,recipient,?2,created_at,state,read,blocked_reason FROM deepseek_code_session_inbox WHERE id=?1",
                 [id,text], session_messages::row)?)
         };
         let replay = |c: &Connection| -> Result<Option<session_messages::Message>> {
             if let Some((id, s, r, h)) = c
-                .query_row("SELECT i.id,i.sender_incarnation,i.recipient,i.payload FROM session_inbox_operations o JOIN session_inbox i ON i.id=o.message_id WHERE operation_id=?1", [operation], |r| {
+                .query_row("SELECT i.id,i.sender_incarnation,i.recipient,i.payload FROM deepseek_code_session_inbox_operations o JOIN deepseek_code_session_inbox i ON i.id=o.message_id WHERE operation_id=?1", [operation], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
@@ -493,14 +508,14 @@ impl SessionDb {
             }
             let (source, destination) = peer_projects(c, &self.id, &to.id, &from, &dest)?;
             let (count, bytes): (i64, i64) =
-                c.query_row("SELECT count(*),coalesce(sum(size),0) FROM session_inbox WHERE recipient=?1 AND state IN ('queued','claimed','blocked')", [&to.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                c.query_row("SELECT count(*),coalesce(sum(size),0) FROM deepseek_code_session_inbox WHERE recipient=?1 AND state IN ('queued','claimed','blocked')", [&to.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
             ensure!(
                 count < 256 && bytes + text.len() as i64 <= 1024 * 1024,
                 "Recipient inbox is full"
             );
             let id = to.new_message_id();
             c.execute(
-                "INSERT INTO session_inbox(id,sender,recipient,project_source,payload,size,created_at,sender_incarnation,recipient_source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                "INSERT INTO deepseek_code_session_inbox(id,sender,recipient,project_source,payload,size,created_at,sender_incarnation,recipient_source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
                     id,
                     self.id,
@@ -513,7 +528,12 @@ impl SessionDb {
                     destination
                 ],
             )?;
-            c.execute("INSERT INTO session_inbox_operations VALUES(?1,?2,?3)", params![self.id, operation, id])?;
+            let title: Option<String> = c.query_row("SELECT title FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
+                params![to.id,to.incarnation], |r| r.get(0))?;
+            let label = assigned.as_deref().or_else(|| title.as_deref().and_then(session_messages::agent_display_name))
+                .or(description.as_deref()).unwrap_or(&to.id);
+            c.execute("INSERT INTO deepseek_code_transcript_recipients(message_id,sender,label) VALUES(?1,?2,?3)",params![id,self.id,label])?;
+            c.execute("INSERT INTO deepseek_code_session_inbox_operations VALUES(?1,?2,?3)", params![self.id, operation, id])?;
             message(c, &id)
         })
     }
@@ -521,57 +541,132 @@ impl SessionDb {
         let _locks = self.stores.key_lock(&self.key, false, false)?;
         self.check_directory()?;
         self.stores.global().read(|c| Ok(c.query_row(
-            "SELECT count(*) FROM session_inbox WHERE recipient=?1 AND state IN ('queued','claimed')",
+            "SELECT count(*) FROM deepseek_code_session_inbox WHERE recipient=?1 AND state IN ('queued','claimed')",
             [&self.id], |r|r.get(0))?))
     }
 
-    pub(crate) fn peer_notices(&self) -> Result<Vec<String>> {
-        let _locks = self.stores.key_lock(&self.key, false, false)?;
-        self.check_directory()?;
-        let pending: bool = self.stores.global().read(|c| {
-            Ok(c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_inbox WHERE recipient=?1 AND notified=0)",
-                [&self.id],
-                |r| r.get(0),
-            )?)
-        })?;
-        if !pending {
-            return Ok(Vec::new());
-        }
-        let notices = self
+    /// Presentation metadata captured in the same transaction as the native send receipt.
+    pub fn sent_recipient_label(&self, message_id: &str) -> Result<Option<String>> {
+        self.stores.global().read(|c| Ok(c.query_row(
+            "SELECT label FROM deepseek_code_transcript_recipients WHERE sender=?1 AND message_id=?2",
+            params![self.id,message_id], |r| r.get(0)).optional()?))
+    }
+
+    /// Both labels used to reconstruct a notice when only the model envelope survived.
+    pub fn peer_labels(&self, peer: &str) -> Option<(Option<String>, String)> {
+        let (title, incarnation): (Option<String>, String) = self
             .stores
             .global()
-            .write("claim inbox notices", &self.id, false, |tx| {
-                let mut q = tx.prepare_cached(
-                    "SELECT i.id,c.title,i.payload,i.state FROM session_inbox i
-                LEFT JOIN conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation
-                WHERE i.recipient=?1 AND i.notified=0 ORDER BY i.rowid LIMIT 16",
-                )?;
-                let rows = q
-                    .query_map([&self.id], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, Option<String>>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                for (id, ..) in &rows {
-                    tx.execute("UPDATE session_inbox SET notified=1 WHERE id=?1", [id])?;
-                }
-                Ok(rows)
-            })?;
-        notices
-            .into_iter()
-            .map(|(_, title, digest, state)| {
-                let content: String = serde_json::from_value(self.stores.payload(&digest)?)?;
-                let sender = title
-                    .filter(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("CLI session"))
-                    .unwrap_or_else(|| "Agent".into());
-                Ok(format!("Agent message from {sender} · {state}\n{content}"))
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT title,incarnation FROM deepseek_code_conversations WHERE id=?1",
+                    [peer],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
             })
-            .collect()
+            .ok()?;
+        Some((
+            self.peer_name(peer, title.as_deref(), &incarnation),
+            session_messages::PeerNotice::title_label(title.as_deref()),
+        ))
+    }
+
+    fn peer_name(&self, peer: &str, title: Option<&str>, incarnation: &str) -> Option<String> {
+        session_messages::sender_display_name(self.stores.data_dir(), &self.id, peer, title)
+            .or_else(|| {
+                self.stores
+                    .open_recorded(peer, incarnation)
+                    .ok()?
+                    .repository()
+                    .preference(super::settings::AGENT_DESCRIPTION)
+                    .ok()
+                    .flatten()
+            })
+    }
+
+    /// UI history is a read-only view. A claim snapshots the label and state shown
+    /// to the user, independently of later renames and model delivery transitions.
+    pub fn peer_notice_history(&self) -> Result<Vec<session_messages::PeerNotice>> {
+        self.read_peer_notices(NoticeQuery::History)
+    }
+
+    pub fn pending_peer_notices(&self) -> Result<Vec<session_messages::PeerNotice>> {
+        self.read_peer_notices(NoticeQuery::Pending)
+    }
+
+    pub(crate) fn peer_notices(&self) -> Result<Vec<session_messages::PeerNotice>> {
+        self.read_peer_notices(NoticeQuery::Claim)
+    }
+
+    /// A local model row can commit just before its global inbox acknowledgement.
+    pub fn peer_notice_for_message(
+        &self,
+        id: &str,
+    ) -> Result<Option<session_messages::PeerNotice>> {
+        Ok(self.read_peer_notices(NoticeQuery::Message(id))?.pop())
+    }
+
+    fn read_peer_notices(
+        &self,
+        query_kind: NoticeQuery<'_>,
+    ) -> Result<Vec<session_messages::PeerNotice>> {
+        let guard = self.stores.key_lock(&self.key, false, false)?;
+        self.check_directory()?;
+        let rows = self.stores.global().read(|conn| {
+            let (filter, message) = match query_kind {
+                NoticeQuery::Claim => ("i.notified=0 ORDER BY i.rowid LIMIT 16", None),
+                NoticeQuery::Message(id) => ("i.id=?2", Some(id)),
+                NoticeQuery::History => ("(i.notified=1 OR i.state='context_committed') ORDER BY i.rowid", None),
+                NoticeQuery::Pending => ("i.notified=1 AND i.state!='context_committed' ORDER BY i.rowid", None),
+            };
+            let mut query = conn.prepare_cached(&format!(
+                "SELECT i.id,i.created_at,i.sender,i.payload,c.title,c.incarnation,i.notice_sender,
+                        coalesce(i.notice_state,i.state), i.notice_title
+                   FROM deepseek_code_session_inbox i
+                   LEFT JOIN deepseek_code_conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation
+                   WHERE i.recipient=?1 AND {filter}"))?;
+            let bindings = rusqlite::params_from_iter(std::iter::once(self.id.as_str()).chain(message));
+            let rows = query.query_map(bindings, |r| {
+                Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
+                    r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,
+                    r.get::<_,Option<String>>(6)?,r.get::<_,String>(7)?,r.get::<_,Option<String>>(8)?))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })?;
+        drop(guard);
+        let mut notices = Vec::with_capacity(rows.len());
+        for (id, created_at, peer, digest, title, incarnation, saved, state, notice_title) in rows {
+            let sender = saved
+                .or_else(|| self.peer_name(&peer, title.as_deref(), incarnation.as_deref()?))
+                .unwrap_or(peer);
+            let content = serde_json::from_value(self.stores.payload(&digest)?)?;
+            notices.push(session_messages::PeerNotice {
+                id,
+                created_at,
+                sender,
+                sender_title: session_messages::PeerNotice::title_label(
+                    notice_title.as_deref().or(title.as_deref()),
+                ),
+                state,
+                content,
+            });
+        }
+        if matches!(query_kind, NoticeQuery::Claim) && !notices.is_empty() {
+            let _guard = self.stores.key_lock(&self.key, false, false)?;
+            self.check_directory()?;
+            return self.stores.global().write("claim inbox notices", &self.id, false, |tx| {
+                let mut claimed = Vec::new();
+                for notice in &notices {
+                    if tx.execute("UPDATE deepseek_code_session_inbox SET notified=1,notice_sender=?2,notice_state=?3,notice_title=?5
+                                   WHERE id=?1 AND recipient=?4 AND notified=0",
+                                  params![notice.id,notice.sender,notice.state,self.id,notice.sender_title])? == 1 {
+                        claimed.push(notice.clone());
+                    }
+                }
+                Ok(claimed)
+            });
+        }
+        Ok(notices)
     }
     pub fn inbox(&self, unread_only: bool) -> Result<Vec<session_messages::Message>> {
         self.peer_view(true, unread_only)
@@ -588,7 +683,7 @@ impl SessionDb {
             "sender_incarnation=?1 AND ?2=0 ORDER BY rowid DESC"
         };
         let mut rows = self.stores.global().read(|c| {
-            let mut q = c.prepare(&format!("SELECT id,sender,recipient,payload,created_at,state,read,blocked_reason FROM session_inbox WHERE {filter} LIMIT 1000"))?;
+            let mut q = c.prepare(&format!("SELECT id,sender,recipient,payload,created_at,state,read,blocked_reason FROM deepseek_code_session_inbox WHERE {filter} LIMIT 1000"))?;
             let rows = q
                 .query_map(
                     params![
@@ -613,7 +708,7 @@ impl SessionDb {
             .write("mark inbox read", &self.id, false, |c| {
                 ensure!(
                     c.execute(
-                        "UPDATE session_inbox SET read=1 WHERE recipient=?1 AND id=?2",
+                        "UPDATE deepseek_code_session_inbox SET read=1 WHERE recipient=?1 AND id=?2",
                         [&self.id, id]
                     )? == 1,
                     "Unknown inbox message"
@@ -671,7 +766,7 @@ impl SessionDb {
         let interrupted =
             self.connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
                 Ok(c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM execution_turns WHERE status='running')",
+                    "SELECT EXISTS(SELECT 1 FROM deepseek_code_execution_turns WHERE status='running')",
                     [],
                     |r| r.get::<_, bool>(0),
                 )?)
@@ -690,7 +785,7 @@ impl SessionDb {
 }
 fn paused(c: &Connection, id: &str) -> Result<bool> {
     Ok(c.query_row(
-        "SELECT coalesce((SELECT paused FROM session_input_queue_control WHERE session_id=?1),0)",
+        "SELECT coalesce((SELECT paused FROM deepseek_code_session_input_queue_control WHERE session_id=?1),0)",
         [id],
         |r| r.get(0),
     )?)
@@ -706,10 +801,10 @@ fn peer_projects<'a>(
     let destination = recipient.confirm(c, to)?;
     if source != destination {
         let paired: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sa_member_sessions a
-             JOIN sa_member_sessions b ON b.task_id=a.task_id
-             JOIN conversations ca ON (ca.id,ca.incarnation)=(a.session_id,a.incarnation)
-             JOIN conversations cb ON (cb.id,cb.incarnation)=(b.session_id,b.incarnation)
+            "SELECT EXISTS(SELECT 1 FROM deepseek_code_sa_member_sessions a
+             JOIN deepseek_code_sa_member_sessions b ON b.task_id=a.task_id
+             JOIN deepseek_code_conversations ca ON (ca.id,ca.incarnation)=(a.session_id,a.incarnation)
+             JOIN deepseek_code_conversations cb ON (cb.id,cb.incarnation)=(b.session_id,b.incarnation)
              WHERE ca.id=?1 AND cb.id=?2)",
             [from, to],
             |r| r.get(0),
@@ -832,7 +927,7 @@ impl DeliveryOwner {
         layout::allow_entry()?;
         let s = &self.session;
         let ids = s.connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
-            let mut q = c.prepare("SELECT delivery_id FROM delivery_generations WHERE turn_id IS NULL AND (?1 IS NULL OR delivery_id=?1) AND NOT EXISTS(SELECT 1 FROM execution_turns WHERE status='running') ORDER BY rowid")?;
+            let mut q = c.prepare("SELECT delivery_id FROM deepseek_code_delivery_generations WHERE turn_id IS NULL AND (?1 IS NULL OR delivery_id=?1) AND NOT EXISTS(SELECT 1 FROM deepseek_code_execution_turns WHERE status='running') ORDER BY rowid")?;
             let rows = q
                 .query_map([expected], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -842,12 +937,12 @@ impl DeliveryOwner {
             let ack = s
                 .stores
                 .global()
-                .read(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM session_input_queue WHERE session_id=?1 AND delivery_id=?2 AND state='handoff')", [&s.id, &id], |r| r.get::<_, bool>(0))?))?;
+                .read(|c| Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_session_input_queue WHERE session_id=?1 AND delivery_id=?2 AND state='handoff')", [&s.id, &id], |r| r.get::<_, bool>(0))?))?;
             if ack {
                 return s.write_locked("dispatch delivered generation", |tx| {
                     let turn = tx.start_turn()?;
                     ensure!(
-                        tx.0.execute("UPDATE delivery_generations SET turn_id=?2 WHERE delivery_id=?1 AND turn_id IS NULL", [&id, &turn])? == 1,
+                        tx.0.execute("UPDATE deepseek_code_delivery_generations SET turn_id=?2 WHERE delivery_id=?1 AND turn_id IS NULL", [&id, &turn])? == 1,
                         "Generation already started"
                     );
                     Ok(Some((id.clone(), turn)))
@@ -879,7 +974,7 @@ impl DeliveryOwner {
         let mode = mode_name(mode);
         let pending = |c: &Connection| -> Result<Option<(i64, String)>> {
             Ok(
-                c.query_row("SELECT id,state FROM session_input_queue WHERE session_id=?1 AND mode=?2 AND state IN ('queued','claimed') ORDER BY id LIMIT 1", [&s.id, mode], |r| Ok((r.get(0)?, r.get(1)?)))
+                c.query_row("SELECT id,state FROM deepseek_code_session_input_queue WHERE session_id=?1 AND mode=?2 AND state IN ('queued','claimed') ORDER BY id LIMIT 1", [&s.id, mode], |r| Ok((r.get(0)?, r.get(1)?)))
                     .optional()?,
             )
         };
@@ -899,7 +994,7 @@ impl DeliveryOwner {
                 s.connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
                     ensure!(
                         c.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM tool_calls WHERE id=?1)",
+                            "SELECT EXISTS(SELECT 1 FROM deepseek_code_tool_calls WHERE id=?1)",
                             [tool],
                             |r| r.get::<_, bool>(0)
                         )?,
@@ -922,9 +1017,9 @@ impl DeliveryOwner {
                     return Ok(None);
                 }
                 authorize_queue(c, &s.id)?;
-                c.execute("UPDATE session_input_queue SET state='claimed',revision=revision+1,target=?2 WHERE id=?1", params![id, tool])?;
+                c.execute("UPDATE deepseek_code_session_input_queue SET state='claimed',revision=revision+1,target=?2 WHERE id=?1", params![id, tool])?;
             }
-            Ok(Some(c.query_row("SELECT delivery_id,payload,target,revision,request_id,prompt_origin FROM session_input_queue WHERE id=?1", [id], |r| {
+            Ok(Some(c.query_row("SELECT delivery_id,payload,target,revision,request_id,prompt_origin FROM deepseek_code_session_input_queue WHERE id=?1", [id], |r| {
                 let request: String = r.get(4)?;
                 let prompt_origin: String = r.get(5)?;
                 let origin = if prompt_origin == "task_notification" {
@@ -983,7 +1078,7 @@ impl DeliveryOwner {
         let s = &self.session;
         s.stores.global().read(|c| {
             let mut q = c.prepare(
-                "SELECT id,payload,sender,coalesce(generation,0),size,rowid,state='blocked' FROM session_inbox
+                "SELECT id,payload,sender,coalesce(generation,0),size,rowid,state='blocked' FROM deepseek_code_session_inbox
                 WHERE recipient=?1 AND state IN ('claimed','queued','blocked')
                 ORDER BY CASE state WHEN 'claimed' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END,
                          CASE WHEN state='blocked' AND rowid<=?2 THEN 1 ELSE 0 END,rowid LIMIT ?3",
@@ -1084,12 +1179,12 @@ impl DeliveryOwner {
                 Err(e) => return Err(e),
             };
             let authorized = s.stores.global().write_with_deadline("claim inbox", &s.id, true, budget.discovery_until.saturating_duration_since(std::time::Instant::now()), |c| {
-                let sender_live: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM session_inbox i JOIN conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation WHERE i.id=?1)", [&claim.id], |r| r.get(0))?;
+                let sender_live: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_session_inbox i JOIN deepseek_code_conversations c ON c.id=i.sender AND c.incarnation=i.sender_incarnation WHERE i.id=?1)", [&claim.id], |r| r.get(0))?;
                 if !sender_live {
-                    c.execute("UPDATE session_inbox SET state='undeliverable',blocked_reason='Sender retired before local delivery' WHERE id=?1", [&claim.id])?;
+                    c.execute("UPDATE deepseek_code_session_inbox SET state='undeliverable',blocked_reason='Sender retired before local delivery' WHERE id=?1", [&claim.id])?;
                     return Ok(None);
                 }
-                let expected: (String,String) = c.query_row("SELECT project_source,coalesce(recipient_source,project_source) FROM session_inbox WHERE id=?1", [&claim.id], |r| Ok((r.get(0)?,r.get(1)?)))?;
+                let expected: (String,String) = c.query_row("SELECT project_source,coalesce(recipient_source,project_source) FROM deepseek_code_session_inbox WHERE id=?1", [&claim.id], |r| Ok((r.get(0)?,r.get(1)?)))?;
                 let blocked_reason = match &projects {
                     Some((recipient, sender)) => match peer_projects(c, sender_id, &s.id, sender, recipient) {
                         Ok((from, to)) if from == expected.0 && to == expected.1 => None,
@@ -1100,20 +1195,20 @@ impl DeliveryOwner {
                     None => Some(preflight_reason),
                 };
                 if let Some(reason) = blocked_reason {
-                    c.execute("UPDATE session_inbox SET state='blocked',blocked_reason=?2 WHERE id=?1 AND (state<>'blocked' OR blocked_reason IS NOT ?2)", params![claim.id, reason])?;
+                    c.execute("UPDATE deepseek_code_session_inbox SET state='blocked',blocked_reason=?2 WHERE id=?1 AND (state<>'blocked' OR blocked_reason IS NOT ?2)", params![claim.id, reason])?;
                     return Ok(None);
                 }
                 // The inbox lease excludes other consumers. Revalidate trust above,
                 // then retry an unfinished claim with its original generation.
                 if let Some(generation) = c.query_row(
-                    "SELECT generation FROM session_inbox WHERE id=?1 AND state='claimed'",
+                    "SELECT generation FROM deepseek_code_session_inbox WHERE id=?1 AND state='claimed'",
                     [&claim.id], |r| r.get::<_, i64>(0),
                 ).optional()? {
                     return Ok(Some(generation));
                 }
-                let generation: i64 = c.query_row("INSERT INTO session_inbox_consumers VALUES(?1,1) ON CONFLICT(session_id) DO UPDATE SET generation=generation+1 RETURNING generation", [&s.id], |r| r.get(0))?;
+                let generation: i64 = c.query_row("INSERT INTO deepseek_code_session_inbox_consumers VALUES(?1,1) ON CONFLICT(session_id) DO UPDATE SET generation=generation+1 RETURNING generation", [&s.id], |r| r.get(0))?;
                 ensure!(
-                    c.execute("UPDATE session_inbox SET state='claimed',generation=?2 WHERE id=?1 AND recipient=?3 AND state IN ('queued','claimed','blocked')", params![claim.id, generation, s.id])? == 1,
+                    c.execute("UPDATE deepseek_code_session_inbox SET state='claimed',generation=?2 WHERE id=?1 AND recipient=?3 AND state IN ('queued','claimed','blocked')", params![claim.id, generation, s.id])? == 1,
                     "Stale peer claim"
                 );
                 Ok(Some(generation))
@@ -1235,7 +1330,7 @@ impl DeliveryOwner {
             .connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
                 let existing: Option<String> = c
                     .query_row(
-                        "SELECT digest FROM delivery_receipts WHERE delivery_id=?1",
+                        "SELECT digest FROM deepseek_code_delivery_receipts WHERE delivery_id=?1",
                         [&claim.id],
                         |r| r.get(0),
                     )
@@ -1270,7 +1365,7 @@ impl DeliveryOwner {
                 ensure!(claim.sender.is_none() || !tx.3.retiring_here,"Provider switch pending; inbox retained");
                 if let Some(tool) = &claim.target {
                     let exists: bool = tx.0.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM tool_calls WHERE id=?1)",
+                        "SELECT EXISTS(SELECT 1 FROM deepseek_code_tool_calls WHERE id=?1)",
                         [tool],
                         |r| r.get(0),
                     )?;
@@ -1286,7 +1381,7 @@ impl DeliveryOwner {
                     "message"
                 };
                 tx.0.execute(
-                    "INSERT INTO delivery_receipts VALUES(?1,?2,?3,?4)",
+                    "INSERT INTO deepseek_code_delivery_receipts VALUES(?1,?2,?3,?4)",
                     params![claim.id, claim.hash, claim.target.as_ref().unwrap_or(&claim.id), kind],
                 )?;
                 if let Some(sender) = &claim.sender {
@@ -1321,8 +1416,8 @@ impl DeliveryOwner {
                     tx.append_user(&claim.id, &payload, &claim.prompt_origin, memory.as_ref())?;
                     // The running loop consumes in-turn steers directly.
                     tx.0.execute(
-                        "INSERT INTO delivery_generations(delivery_id)
-                         SELECT ?1 WHERE NOT (?2 AND EXISTS(SELECT 1 FROM execution_turns WHERE status='running'))",
+                        "INSERT INTO deepseek_code_delivery_generations(delivery_id)
+                         SELECT ?1 WHERE NOT (?2 AND EXISTS(SELECT 1 FROM deepseek_code_execution_turns WHERE status='running'))",
                         params![claim.id, claim.steer],
                     )?;
                 }
@@ -1333,7 +1428,7 @@ impl DeliveryOwner {
                     .global()
                     .write_with_deadline("cancel rewound tool delivery", &s.id, true, write_wait(until, live), |c| {
                         ensure!(
-                            c.execute("UPDATE session_input_queue SET state='cancelled', revision=revision+1 WHERE session_id=?1 AND delivery_id=?2 AND revision=?3 AND state='claimed'", params![s.id, claim.id, claim.revision])? == 1,
+                            c.execute("UPDATE deepseek_code_session_input_queue SET state='cancelled', revision=revision+1 WHERE session_id=?1 AND delivery_id=?2 AND revision=?3 AND state='claimed'", params![s.id, claim.id, claim.revision])? == 1,
                             "Stale tool claim"
                         );
                         Ok(())
@@ -1354,9 +1449,9 @@ impl DeliveryOwner {
                 write_wait(until, false),
                 |tx| {
                     tx.0.execute(
-                        "INSERT OR IGNORE INTO delivery_generations(delivery_id)
-                    SELECT ?1 WHERE EXISTS(SELECT 1 FROM messages WHERE id=?1)
-                    AND NOT EXISTS(SELECT 1 FROM execution_turns WHERE status='running')",
+                        "INSERT OR IGNORE INTO deepseek_code_delivery_generations(delivery_id)
+                    SELECT ?1 WHERE EXISTS(SELECT 1 FROM deepseek_code_messages WHERE id=?1)
+                    AND NOT EXISTS(SELECT 1 FROM deepseek_code_execution_turns WHERE status='running')",
                         [&claim.id],
                     )?;
                     Ok(())
@@ -1383,9 +1478,9 @@ impl DeliveryOwner {
             .global()
             .write_with_deadline("acknowledge delivery", &s.id, true, write_wait(until, live), |c| {
                 let changed = if claim.sender.is_some() {
-                    c.execute("UPDATE session_inbox SET state='context_committed',blocked_reason=NULL,committed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND recipient=?2 AND state='claimed' AND generation=?3", params![claim.id, s.id, claim.revision])?
+                    c.execute("UPDATE deepseek_code_session_inbox SET state='context_committed',blocked_reason=NULL,committed_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND recipient=?2 AND state='claimed' AND generation=?3", params![claim.id, s.id, claim.revision])?
                 } else {
-                    c.execute("UPDATE session_input_queue SET state='handoff',revision=revision+1 WHERE delivery_id=?1 AND session_id=?2 AND state='claimed' AND revision=?3", params![claim.id, s.id, claim.revision])?
+                    c.execute("UPDATE deepseek_code_session_input_queue SET state='handoff',revision=revision+1 WHERE delivery_id=?1 AND session_id=?2 AND state='claimed' AND revision=?3", params![claim.id, s.id, claim.revision])?
                 };
                 ensure!(changed == 1, "Stale delivery acknowledgement");
                 Ok(())

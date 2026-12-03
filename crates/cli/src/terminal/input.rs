@@ -141,7 +141,10 @@ enum Message {
     Commands(Vec<(String, String)>),
     ProviderIds(Vec<String>),
     Details(Vec<(String, String)>),
-    Transcript(Vec<super::change_view::Line>),
+    Transcript(
+        Option<crate::repl::TranscriptSource>,
+        Vec<super::change_view::Line>,
+    ),
     Panel(Vec<(String, String)>, bool),
     History(Vec<String>),
     Draft(String),
@@ -183,6 +186,7 @@ pub struct TerminalInput {
     fixture: Option<mpsc::UnboundedReceiver<String>>,
     queued: std::collections::VecDeque<PromptEvent>,
     effort: Arc<std::sync::Mutex<Option<String>>>,
+    status_bar: Arc<std::sync::Mutex<Option<super::status_bar::StatusBarData>>>,
     effort_steps: mpsc::UnboundedReceiver<bool>,
     /// The last rendered transcript, so Ctrl+O works while a command runs.
     transcript: Arc<std::sync::Mutex<Vec<super::change_view::Line>>>,
@@ -196,6 +200,8 @@ impl TerminalInput {
         let (suggestions, suggestion_rx) = std::sync::mpsc::channel();
         let effort = Arc::new(std::sync::Mutex::new(None));
         let editor_effort = effort.clone();
+        let status_bar = Arc::new(std::sync::Mutex::new(None));
+        let editor_status_bar = status_bar.clone();
         let transcript: Arc<std::sync::Mutex<Vec<super::change_view::Line>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let thread_transcript = transcript.clone();
@@ -204,6 +210,7 @@ impl TerminalInput {
             let terminal = interactive_terminal();
             let mut editor = editor::PromptEditor::default();
             editor.set_effort_control(editor_effort, step_tx);
+            editor.set_status_bar_shared(editor_status_bar);
             editor.set_notices(notice_rx);
             editor.set_observations(observation_rx);
             editor.set_suggestions(suggestion_rx);
@@ -244,11 +251,11 @@ impl TerminalInput {
                         editor.set_details(details);
                         continue;
                     }
-                    Message::Transcript(lines) => {
+                    Message::Transcript(source, lines) => {
                         *thread_transcript
                             .lock()
                             .unwrap_or_else(|error| error.into_inner()) = lines.clone();
-                        editor.set_transcript(lines);
+                        editor.set_transcript(source, lines);
                         continue;
                     }
                     Message::Keybindings(bindings) => {
@@ -326,6 +333,7 @@ impl TerminalInput {
             fixture: None,
             queued: Default::default(),
             effort,
+            status_bar,
             effort_steps,
             transcript,
         }
@@ -424,6 +432,14 @@ impl TerminalInput {
             .unwrap_or_else(|error| error.into_inner()) = effort;
     }
 
+    /// Structured status bar data for the 1- or 2-line bottom status bar.
+    pub fn set_status_bar(&self, data: super::status_bar::StatusBarData) {
+        *self
+            .status_bar
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(data);
+    }
+
     /// Rows for running agents, with the background count that drives the
     /// terminal title; both feed the editor's idle panel.
     pub fn set_agent_rows(
@@ -470,8 +486,17 @@ impl TerminalInput {
     }
 
     /// The last turn's tool calls, printed into scrollback on Ctrl+O.
-    pub fn set_transcript(&self, lines: Vec<super::change_view::Line>) {
-        let _ = self.requests.send(Message::Transcript(lines));
+    pub fn set_transcript(
+        &self,
+        source: Option<crate::repl::TranscriptSource>,
+    ) -> anyhow::Result<()> {
+        let lines = source
+            .as_ref()
+            .map(crate::repl::TranscriptSource::details)
+            .transpose()?
+            .unwrap_or_default();
+        let _ = self.requests.send(Message::Transcript(source, lines));
+        Ok(())
     }
 
     pub fn set_history(&self, history: Vec<String>) {
@@ -716,6 +741,7 @@ impl From<mpsc::UnboundedReceiver<String>> for TerminalInput {
             fixture: Some(fixture),
             queued: Default::default(),
             effort: Default::default(),
+            status_bar: Default::default(),
             transcript: Default::default(),
             effort_steps: mpsc::unbounded_channel().1,
         }
@@ -769,6 +795,7 @@ mod tests {
             fixture: None,
             queued: Default::default(),
             effort: Default::default(),
+            status_bar: Default::default(),
             transcript: Default::default(),
             effort_steps,
         };
@@ -879,6 +906,7 @@ mod tests {
             fixture: None,
             queued: Default::default(),
             effort: Default::default(),
+            status_bar: Default::default(),
             transcript: Default::default(),
             effort_steps: mpsc::unbounded_channel().1,
         };

@@ -33,7 +33,7 @@ async fn persistent_worker_refreshes_launch_rules_without_retaining_previous_gra
     } else {
         "launch-worker"
     });
-    std::fs::copy(test_cli_executable(), &executable).unwrap();
+    crate::test_executable::copy(test_cli_executable(), &executable).unwrap();
     let host = worker::ensure_worker(&paths.data_dir, &executable, &session, &workspace)
         .await
         .unwrap();

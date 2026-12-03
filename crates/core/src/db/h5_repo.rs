@@ -34,7 +34,7 @@ pub fn insert_h5_token(
     created_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO h5_access_tokens (id, token, conversation_id, expires_at, is_revoked, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5)"
+        "INSERT INTO deepseek_code_h5_access_tokens (id, token, conversation_id, expires_at, is_revoked, created_at) VALUES (?1, ?2, ?3, ?4, 0, ?5)"
     )?;
     stmt.execute(params![id, token, conversation_id, expires_at, created_at])?;
     tracing::info!(module = "H5Repo", "Token inserted: id={}, conversation_id={}", id, conversation_id);
@@ -43,7 +43,7 @@ pub fn insert_h5_token(
 
 pub fn get_h5_token(conn: &Connection, token: &str) -> Result<Option<H5TokenRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, token, conversation_id, expires_at, is_revoked, created_at, used_at FROM h5_access_tokens WHERE token = ?1"
+        "SELECT id, token, conversation_id, expires_at, is_revoked, created_at, used_at FROM deepseek_code_h5_access_tokens WHERE token = ?1"
     )?;
     let mut rows = stmt.query(params![token])?;
     match rows.next()? {
@@ -54,7 +54,7 @@ pub fn get_h5_token(conn: &Connection, token: &str) -> Result<Option<H5TokenRow>
 
 pub fn get_h5_token_by_id(conn: &Connection, id: &str) -> Result<Option<H5TokenRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, token, conversation_id, expires_at, is_revoked, created_at, used_at FROM h5_access_tokens WHERE id = ?1"
+        "SELECT id, token, conversation_id, expires_at, is_revoked, created_at, used_at FROM deepseek_code_h5_access_tokens WHERE id = ?1"
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -65,7 +65,7 @@ pub fn get_h5_token_by_id(conn: &Connection, id: &str) -> Result<Option<H5TokenR
 
 pub fn revoke_h5_token(conn: &Connection, id: &str) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE h5_access_tokens SET is_revoked = 1 WHERE id = ?1"
+        "UPDATE deepseek_code_h5_access_tokens SET is_revoked = 1 WHERE id = ?1"
     )?;
     stmt.execute(params![id])?;
     tracing::info!(module = "H5Repo", "Token revoked: id={}", id);
@@ -74,7 +74,7 @@ pub fn revoke_h5_token(conn: &Connection, id: &str) -> Result<()> {
 
 pub fn list_h5_tokens_by_conversation(conn: &Connection, conversation_id: &str) -> Result<Vec<H5TokenRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, token, conversation_id, expires_at, is_revoked, created_at, used_at FROM h5_access_tokens WHERE conversation_id = ?1 ORDER BY created_at DESC"
+        "SELECT id, token, conversation_id, expires_at, is_revoked, created_at, used_at FROM deepseek_code_h5_access_tokens WHERE conversation_id = ?1 ORDER BY created_at DESC"
     )?;
     let rows = stmt.query_map(params![conversation_id], |row| row_to_h5_token(row))?;
     let mut result = Vec::new();
@@ -87,7 +87,7 @@ pub fn list_h5_tokens_by_conversation(conn: &Connection, conversation_id: &str) 
 pub fn cleanup_expired_tokens(conn: &Connection) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     let count = conn.execute(
-        "DELETE FROM h5_access_tokens WHERE expires_at < ?1",
+        "DELETE FROM deepseek_code_h5_access_tokens WHERE expires_at < ?1",
         params![now],
     )?;
     tracing::info!(module = "H5Repo", "Cleaned up {} expired tokens", count);
@@ -97,7 +97,7 @@ pub fn cleanup_expired_tokens(conn: &Connection) -> Result<()> {
 pub fn update_h5_token_used_at(conn: &Connection, id: &str) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut stmt = conn.prepare_cached(
-        "UPDATE h5_access_tokens SET used_at = ?1 WHERE id = ?2"
+        "UPDATE deepseek_code_h5_access_tokens SET used_at = ?1 WHERE id = ?2"
     )?;
     stmt.execute(params![now, id])?;
     Ok(())

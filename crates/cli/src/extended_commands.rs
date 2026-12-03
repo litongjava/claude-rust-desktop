@@ -1,4 +1,5 @@
 ﻿//! Local commands backed by the shared conversation store and OS clipboard.
+mod favorite;
 #[cfg(test)]
 use crate::fixture_sql::FixtureSql;
 use crate::session::Session;
@@ -11,6 +12,11 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+
+async fn resume_session(paths: &RuntimePaths, session: &mut Session, target: &str) -> Result<()> {
+    session.resume_saved(paths, target).await?;
+    crate::repl::show_resumed(session, true)
+}
 
 pub async fn handle(
     command: &str,
@@ -35,6 +41,11 @@ pub async fn handle(
             let history = session.store.history(&session.id)?;
             let text = response(&history, number)?;
             command_eprintln!("{}", copy_with_file(text)?);
+        }
+        "/favorite" => {
+            ensure!(argument.is_empty(), "Usage: /favorite");
+            let path = favorite::save(session, &paths.layout().favorites()).await?;
+            command_eprintln!("saved to {}", path.display());
         }
         "/export" => {
             let history = session.store.history(&session.id)?;
@@ -85,57 +96,166 @@ pub async fn handle(
             if argument.is_empty() && crate::terminal::picker::available() {
                 // As in the reference CLI: this project's other sessions in a
                 // searchable picker, newest first; Ctrl+A shows every project,
-                // Space previews and Ctrl+R renames.
-                use crate::terminal::picker::{Entry, Key, Picked, Picker};
+                // Space previews and Ctrl+R renames. When metadata search finds
+                // no match, Enter confirms a deeper conversation-content search;
+                // if that also finds nothing, Enter confirms launching an AI
+                // database search session with table schema instructions.
+                use crate::terminal::picker::{Entry, Key, Picker, SearchFallback, SearchPicked};
                 // Inside a read-only missing-directory session, show every
                 // project first so switching back to a valid session is one step.
                 let mut all = session.is_missing_workspace();
                 let mut this_branch = false;
                 let current_branch = git_branch(&session.workspace);
                 let mut selected = 0;
+                let mut query = String::new();
+                let mut content_results: Option<(String, Vec<(String, Resumable)>)> = None;
+                let mut content_missed_query: Option<String> = None;
                 loop {
-                    let mut found = resumable(session, all)?;
+                    let mut base_found = resumable(session, all)?;
                     if this_branch {
-                        found.retain(|(_, entry)| entry.branch.is_some() && entry.branch == current_branch);
+                        base_found.retain(|(_, entry)| {
+                            entry.branch.is_some() && entry.branch == current_branch
+                        });
                     }
-                    let entries: Vec<_> = found.iter().map(|(_, entry)| Entry { title: entry.title.clone(), detail: entry.detail.clone() }).collect();
-                    let project = format!("{}   {}", if all { "cwd  [all]" } else { "[cwd]  all" }, session.workspace.display());
-                    let rename = if session.is_missing_workspace() { "" } else { "Ctrl+R: rename · " };
-                    let hint = format!("Tab: cwd/all · Ctrl+A: cwd/all · Ctrl+B: {} · Space: preview · {rename}Type to search · Esc: cancel", if this_branch { "all branches" } else { "current branch" });
-                    let picker = Picker { heading: "Resume session", subtitle: Some(&project), entries: &entries, search: true, hint: &hint, selected };
+                    let (found, project) = if let Some((searched, matched)) = &content_results {
+                        (
+                            matched.as_slice(),
+                            format!(
+                                "{}   {}\nContent matches for \"{searched}\" ({}) · Tab/Ctrl+A: reset",
+                                if all { "cwd  [all]" } else { "[cwd]  all" },
+                                session.workspace.display(),
+                                matched.len()
+                            ),
+                        )
+                    } else {
+                        (
+                            base_found.as_slice(),
+                            format!(
+                                "{}   {}",
+                                if all { "cwd  [all]" } else { "[cwd]  all" },
+                                session.workspace.display()
+                            ),
+                        )
+                    };
+                    let entries: Vec<_> = found
+                        .iter()
+                        .map(|(_, entry)| Entry {
+                            title: entry.title.clone(),
+                            detail: entry.detail.clone(),
+                        })
+                        .collect();
+                    let rename = if session.is_missing_workspace() {
+                        ""
+                    } else {
+                        "Ctrl+R: rename · "
+                    };
+                    let hint = format!(
+                        "Tab: cwd/all · Ctrl+A: cwd/all · Ctrl+B: {} · Space: preview · {rename}Type to search · Esc: cancel",
+                        if this_branch { "all branches" } else { "current branch" }
+                    );
+                    let picker = Picker {
+                        heading: "Resume session",
+                        subtitle: Some(&project),
+                        entries: &entries,
+                        search: true,
+                        hint: &hint,
+                        selected,
+                    };
                     let mut keys = vec![Key::Tab, Key::Ctrl('a'), Key::Ctrl('b'), Key::Space];
                     if !session.is_missing_workspace() {
                         keys.push(Key::Ctrl('r'));
                     }
-                    match picker.run_keys(&keys)? {
-                        Picked::Entry(index) => {
-                            session.resume_saved(paths, &found[index].0).await?;
-                            crate::repl::show_resumed(session, true)?;
+                    let fallback = if content_results.is_some() {
+                        None
+                    } else {
+                        Some(SearchFallback {
+                            secondary_query: content_missed_query.as_deref(),
+                            secondary_notice: "No matches in titles or conversation contents",
+                            secondary_action_prefix: "Start AI database search session for ",
+                            default_notice: "No title matches",
+                            default_action_prefix: "Search conversation contents for ",
+                            action_suffix: " (Enter to confirm)",
+                        })
+                    };
+                    match picker.run_keys_with_search(&keys, &query, fallback)? {
+                        SearchPicked::Entry(index) => {
+                            let target_id = found[index].0.clone();
+                            resume_session(paths, session, &target_id).await?;
                             return Ok(true);
                         }
-                        Picked::Key(Key::Ctrl('a') | Key::Tab, _) => {
-                            all = !all;
+                        SearchPicked::EmptyAction(search_query) => {
+                            if content_missed_query.as_deref() == Some(search_query.as_str()) {
+                                let new_id = start_ai_database_search_session(
+                                    paths,
+                                    session,
+                                    all,
+                                    &search_query,
+                                )
+                                .await?;
+                                command_eprintln!(
+                                    "  \u{23bf}  Started AI database search session {new_id} for \"{search_query}\""
+                                );
+                                return Ok(true);
+                            } else {
+                                let matched =
+                                    search_resume_contents(session, &base_found, &search_query)?;
+                                if matched.is_empty() {
+                                    content_missed_query = Some(search_query.clone());
+                                    query = search_query;
+                                    selected = 0;
+                                } else {
+                                    content_missed_query = None;
+                                    content_results = Some((search_query, matched));
+                                    query.clear();
+                                    selected = 0;
+                                }
+                            }
+                        }
+                        SearchPicked::Key(Key::Ctrl('a') | Key::Tab, _) => {
+                            if content_results.take().is_none() {
+                                all = !all;
+                            }
+                            content_missed_query = None;
+                            query.clear();
                             selected = 0;
                         }
-                        Picked::Key(Key::Ctrl('b'), _) => {
+                        SearchPicked::Key(Key::Ctrl('b'), _) => {
                             this_branch = !this_branch;
+                            content_results = None;
+                            content_missed_query = None;
+                            query.clear();
                             selected = 0;
                         }
-                        Picked::Key(Key::Space, Some(index)) => {
+                        SearchPicked::Key(Key::Space, Some(index)) => {
                             selected = index;
-                            crate::terminal::transcript_pager::view(&crate::repl::transcript_of(session, &found[index].0)?)?;
+                            let target_id = found[index].0.clone();
+                            crate::terminal::transcript_pager::view(&crate::repl::transcript_of(
+                                session, &target_id,
+                            )?)?;
                         }
-                        Picked::Key(Key::Ctrl('r'), Some(index))
+                        SearchPicked::Key(Key::Ctrl('r'), Some(index))
                             if !session.is_missing_workspace() =>
                         {
                             selected = index;
-                            if let Some(title) = crate::terminal::picker::text_input("Rename session:", &found[index].1.title)?.filter(|title| !title.is_empty()) {
+                            let target_id = found[index].0.clone();
+                            let current_title = found[index].1.title.clone();
+                            if let Some(title) =
+                                crate::terminal::picker::text_input("Rename session:", &current_title)?
+                                    .filter(|title| !title.is_empty())
+                            {
                                 let title: String = title.chars().take(200).collect();
-                                session.store.db.rename_session(&found[index].0, &title)?;
+                                session.store.db.rename_session(&target_id, &title)?;
+                                content_results = None;
                             }
                         }
-                        Picked::Key(..) => {}
-                        Picked::Cancel => {
+                        SearchPicked::Key(..) => {}
+                        SearchPicked::Cancel => {
+                            if content_results.take().is_some() {
+                                content_missed_query = None;
+                                query.clear();
+                                selected = 0;
+                                continue;
+                            }
                             command_eprintln!("  \u{23bf}  Resume cancelled");
                             return Ok(true);
                         }
@@ -146,8 +266,7 @@ pub async fn handle(
                 command_println!("{}", serde_json::to_string_pretty(&sessions)?);
                 command_eprintln!("Use /resume ID to switch conversations.");
             } else {
-                session.resume_saved(paths, argument).await?;
-                crate::repl::show_resumed(session, true)?;
+                resume_session(paths, session, argument).await?;
             }
         }
         "/plan" => {
@@ -177,16 +296,29 @@ pub async fn handle(
             ensure!(argument.is_empty(), "Usage: /terminal-setup");
             command_eprintln!("{}", terminal_setup());
         }
+        "/init" => {
+            let target = session.workspace.join("AGENTS.md");
+            let extra = argument.trim();
+            if target.exists() && extra.is_empty() {
+                command_eprintln!(
+                    "AGENTS.md already exists here. Skipping /init to avoid overwriting it."
+                );
+            } else {
+                session.set_pending_initial_prompt(init_prompt(target.exists(), extra));
+            }
+        }
+        "/agents" | "/subagents" if argument.is_empty() => {
+            let parent = (command == "/subagents").then_some(session.id.as_str());
+            if let Some(target) = crate::agent_commands::center::run(&crate::services::context(paths)?, parent)? {
+                resume_session(paths, session, &target).await?;
+            }
+        }
         "/agents" => {
             let usage = "Usage: /agents [definitions|model [TYPE [MODEL|default]]]";
             let (verb, rest) = argument
                 .split_once(char::is_whitespace)
                 .unwrap_or((argument, ""));
             match verb {
-                "" => command_eprintln!(
-                    "{}",
-                    active_agents_for(paths, &session.selected_session()?)?
-                ),
                 "definitions" if rest.trim().is_empty() => {
                     for agent in
                         deepseek_code_core::services::agents::list(&crate::services::context(paths)?)?
@@ -207,7 +339,7 @@ pub async fn handle(
                 _ => anyhow::bail!("{usage}"),
             }
         }
-        "/list-agents" => {
+        "/subagents" => {
             if argument == "definitions" {
                 let context = crate::services::context(paths)?;
                 for agent in deepseek_code_core::services::agents::list(&context)? {
@@ -216,33 +348,19 @@ pub async fn handle(
             } else {
                 let owner = session.selected_session()?;
                 let _owner = owner.hold_incarnation()?;
-                let peers = peer_sessions(
-                    &session.store,
-                    &paths.data_dir,
-                    &session.workspace,
-                    &session.id,
-                )?;
+                let context = crate::services::context(paths)?;
                 let (verb, rest) = argument
                     .split_once(char::is_whitespace)
                     .unwrap_or((argument, ""));
                 let request = match verb {
-                    "" | "list" => {
-                        ensure!(rest.trim().is_empty(), "Usage: /list-agents [list]");
-                        let mut observed=peers.clone();
-                        for peer in &mut observed {
-                            let id=peer["id"].as_str().unwrap_or_default();
-                            let peer_session = session.store.db.open_recorded(id,peer["incarnation"].as_str().context("Missing peer incarnation")?)?;
-                            let _peer = peer_session.hold_incarnation()?;
-                            let runtime=deepseek_code_core::services::session_worker::runtime_status(&paths.data_dir,id).await;
-                            peer["worker"]=serde_json::to_value(runtime)?;
-                        }
-                        command_println!("{}", serde_json::to_string_pretty(&observed)?);
-                        command_eprintln!("Current session family, including its parent and child agents. kind distinguishes teammate, team-lead, subagent and independent session; teammates also report team, teammate_name and member_status. receiver_active is an OS-locked model consumer; worker reports a bounded live probe. Saved alone does not mean running. /list-agents message SESSION_ID TEXT queues context; inbox/sent show delivery state, read MESSAGE_ID marks human read only. Idle recipients consume messages on their next explicit turn. /list-agents inbox legacy reads the old project mailbox.");
+                    "list" => {
+                        ensure!(rest.trim().is_empty(), "Usage: /subagents [list]");
+                        command_println!("{}", crate::agent_commands::center::text(&context, Some(&session.id))?);
                         None
                     }
                     "message" => {
-                        let (to, content) = rest.trim().split_once(char::is_whitespace).context("Usage: /list-agents message SESSION_ID TEXT")?;
-                        ensure!(peers.iter().any(|peer| peer["id"] == to), "Recipient must be a listed session in this project");
+                        let (to, content) = rest.trim().split_once(char::is_whitespace).context("Usage: /subagents message SESSION_ID TEXT")?;
+                        ensure!(crate::terminal::subagents::entries(&context, &session.id)?.iter().any(|entry| entry.id == to), "Recipient must be a direct subagent of this session");
                         ensure!(!content.trim().is_empty(), "Message must not be empty");
                         Some(serde_json::json!({"operation":"send","to":to,"content":content.trim()}))
                     }
@@ -253,33 +371,33 @@ pub async fn handle(
                         None
                     }
                     "inbox" => {
-                        ensure!(rest.trim().is_empty(), "Usage: /list-agents inbox [legacy]");
+                        ensure!(rest.trim().is_empty(), "Usage: /subagents inbox [legacy]");
                         Some(serde_json::json!({"operation":"receive","unread_only":false}))
                     }
                     "sent" => {
-                        ensure!(rest.trim().is_empty(), "Usage: /list-agents sent");
+                        ensure!(rest.trim().is_empty(), "Usage: /subagents sent");
                         Some(serde_json::json!({"operation":"sent"}))
                     }
                     "read" if rest.trim().starts_with("legacy ") => {
                         let id=rest.trim().strip_prefix("legacy ").unwrap().trim();
-                        ensure!(!id.is_empty() && !id.contains(char::is_whitespace), "Usage: /list-agents read legacy MESSAGE_ID");
+                        ensure!(!id.is_empty() && !id.contains(char::is_whitespace), "Usage: /subagents read legacy MESSAGE_ID");
                         let result=deepseek_code_core::tools::agent_messages::execute_for_session(serde_json::json!({"operation":"mark_read","message_id":id}),&session.workspace.to_string_lossy(),&session.id)?;
                         command_println!("{}",serde_json::to_string_pretty(&result)?);
                         None
                     }
                     "read" => {
-                        ensure!(!rest.trim().is_empty() && !rest.trim().contains(char::is_whitespace), "Usage: /list-agents read MESSAGE_ID");
+                        ensure!(!rest.trim().is_empty() && !rest.trim().contains(char::is_whitespace), "Usage: /subagents read MESSAGE_ID");
                         Some(serde_json::json!({"operation":"mark_read","message_id":rest.trim()}))
                     }
-                    _ => anyhow::bail!("Usage: /list-agents [list|definitions|message SESSION_ID TEXT|inbox [legacy]|sent|read MESSAGE_ID]"),
+                    _ => anyhow::bail!("Usage: /subagents [list|definitions|message SESSION_ID TEXT|inbox [legacy]|sent|read MESSAGE_ID]"),
                 };
                 if let Some(request) = request {
                     let result = deepseek_code_core::tools::agent_messages::execute_live(
-                        &crate::services::context(paths)?, &session.id, request,
+                        &context, &session.id, request,
                     )?;
                     command_println!("{}", serde_json::to_string_pretty(&result)?);
                     if verb == "message" {
-                        command_eprintln!("Queued durably. Active recipients receive it at the next safe model boundary; idle/offline recipients need their next explicit turn. context_committed means saved context, not proof of model processing. Check /list-agents sent.");
+                        command_eprintln!("Queued durably. Active recipients receive it at the next safe model boundary; idle/offline recipients need their next explicit turn. context_committed means saved context, not proof of model processing. Check /subagents sent.");
                     }
                 }
             }
@@ -287,110 +405,6 @@ pub async fn handle(
         _ => return Ok(false),
     }
     Ok(true)
-}
-
-pub(crate) fn peer_sessions(
-    _store: &deepseek_code_core::runtime::SessionStore,
-    root: &Path,
-    _workspace: &Path,
-    current: &str,
-) -> Result<Vec<Value>> {
-    let context = deepseek_code_core::services::session_messages::context(root)?;
-    let mut peers =
-        deepseek_code_core::services::session_messages::session_peers(&context, current)?;
-    for peer in &mut peers {
-        let id=peer["id"].as_str().unwrap_or_default().to_owned();
-        peer["status"]=serde_json::json!(if id==current {"attached"} else if peer["receiver_active"]==true {"active_receiver"} else {"saved"});
-        peer["kind"]=serde_json::json!("session");
-    }
-    deepseek_code_core::services::teams::classify_peers(root,&context,&mut peers)?;
-    Ok(peers)
-}
-
-/// Show runtime activity, not merely saved agent definitions or old session rows.
-#[cfg(test)]
-pub(crate) fn active_agents_text(paths: &RuntimePaths, current: &str) -> Result<String> {
-    active_agents_for(paths, &paths.open_database()?.open_session(current)?)
-}
-
-pub(crate) fn active_agents_for(
-    paths: &RuntimePaths,
-    owner: &deepseek_code_core::db::session_store::SessionDb,
-) -> Result<String> {
-    let _owner = owner.hold_incarnation()?;
-    let current = owner.id();
-    use deepseek_code_core::services::{background_sessions, session_messages};
-    let context = crate::services::context(paths)?;
-    let peers = session_messages::session_peers(&context, current)?;
-
-    let mut rows = Vec::new();
-    for peer in peers {
-        let id = peer["id"].as_str().unwrap_or_default();
-        let peer_session = context.db.open_recorded(
-            id,
-            peer["incarnation"]
-                .as_str()
-                .context("Missing peer incarnation")?,
-        )?;
-        let _peer = peer_session.hold_incarnation()?;
-        let jobs = background_sessions::executing_in_session(&paths.data_dir, &peer_session)?;
-        let job = jobs.iter().find(|job| {
-            matches!(job.status.as_str(), "starting" | "running")
-        });
-        if peer["receiver_active"] != true && job.is_none() {
-            continue;
-        }
-        let delegation = context
-            .child_progress(&id)?
-            .unwrap_or_default();
-        let title = delegation["description"]
-            .as_str()
-            .or_else(|| peer["title"].as_str().filter(|title| !title.is_empty() && *title != "CLI session"))
-            .or_else(|| job.map(|job| if crate::background_commands::is_notification(&job.title) {
-                "Processing task notifications"
-            } else { job.title.as_str() }))
-            .unwrap_or("Agent");
-        let title: String = title.chars().filter(|ch| !ch.is_control()).collect();
-        let status = job.map_or("running", |job| job.status.as_str());
-        rows.push(format!(
-            "- {title}{}\n  Session: {id}\n  Status: {status}",
-            if id == current { " (current)" } else { "" }
-        ));
-        if let Some(job) = job {
-            rows.last_mut()
-                .unwrap()
-                .push_str(&format!("\n  Task: {} · /tasks show {}", job.id, job.id));
-            if let Some(question) = background_sessions::pending_question(
-                &paths.data_dir,
-                &job.id,
-                &job.parent_session_id,
-            )? {
-                rows.last_mut()
-                    .unwrap()
-                    .push_str(&format!("\n  Waiting for {}", question.kind));
-            }
-        }
-        if let Some(tool) = delegation["current_tool"]
-            .as_str()
-            .filter(|tool| !tool.is_empty())
-        {
-            let tool: String = tool.chars().filter(|ch| !ch.is_control()).collect();
-            rows.last_mut()
-                .unwrap()
-                .push_str(&format!("\n  Tool: {tool}"));
-        }
-    }
-    let mut text = if rows.is_empty() {
-        "No active agents in this session family.".to_owned()
-    } else {
-        format!(
-            "Active agents in this session family: {}\n\n{}",
-            rows.len(),
-            rows.join("\n\n")
-        )
-    };
-    text.push_str("\n\n/agents definitions lists available agent types; /list-agents includes saved sessions and message delivery.");
-    Ok(text)
 }
 
 /// `/plan DESCRIPTION` enables plan mode and returns the task to submit once,
@@ -644,41 +658,6 @@ mod tests {
     }
 
     #[test]
-    fn active_agents_require_live_execution_and_exclude_unrelated_sessions() {
-        use deepseek_code_core::services::session_messages::Consumer;
-        let dir = tempfile::tempdir().unwrap();
-        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
-        let store = deepseek_code_core::runtime::SessionStore::new(paths.open_database().unwrap());
-        let parent = store.create(dir.path(), "test", "cli-runtime").unwrap();
-        let child = store.create(dir.path(), "test", "cli-runtime").unwrap();
-        crate::fixture_sql::register_child(&store.db,&parent,&child);
-        let unrelated = store.create(dir.path(), "test", "cli-runtime").unwrap();
-        crate::services::context(&paths).unwrap().db.seed_preference(&child, deepseek_code_core::db::session_store::settings::CHILD_PROGRESS,
-            &json!({"session_id":child,"parent_session_id":parent,"description":"Inspect resume","current_tool":"Read","status":"running"}),
-        ).unwrap();
-        // Persisted running metadata and an open terminal are not active execution.
-        let _presence = store.db.acquire_presence(&child).unwrap();
-        let _unrelated = Consumer::attach(&paths.data_dir, &unrelated)
-            .unwrap()
-            .unwrap();
-        assert!(active_agents_text(&paths, &parent)
-            .unwrap()
-            .starts_with("No active agents"));
-        let consumer = Consumer::attach(&paths.data_dir, &child).unwrap().unwrap();
-        let report = active_agents_text(&paths, &parent).unwrap();
-        assert!(report.contains("Active agents in this session family: 1"));
-        assert!(report.contains(&child));
-        assert!(report.contains("Inspect resume") && report.contains("Tool: Read"));
-        assert!(!report.contains(&parent) && !report.contains(&unrelated));
-        let self_report = active_agents_text(&paths, &child).unwrap();
-        assert!(self_report.contains("(current)"));
-        drop(consumer);
-        assert!(active_agents_text(&paths, &parent)
-            .unwrap()
-            .starts_with("No active agents"));
-    }
-
-    #[test]
     fn peer_list_scopes_projects_and_mailboxes_do_not_spoof_identity() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
@@ -698,17 +677,11 @@ mod tests {
             )
             .unwrap();
         store.create(&other, "test", "cli-runtime").unwrap();
-        let peers = peer_sessions(&store, &paths.data_dir, &project, &parent).unwrap();
-        assert_eq!(peers.len(), 2);
-        assert!(!peers.iter().any(|peer| peer["id"] == unrelated));
-        assert_eq!(
-            peers.iter().find(|p| p["id"] == parent).unwrap()["status"],
-            "attached"
-        );
-        assert_eq!(
-            peers.iter().find(|p| p["id"] == child).unwrap()["status"],
-            "saved"
-        );
+        let context = crate::services::context(&paths).unwrap();
+        let peers = crate::terminal::subagents::entries(&context, &parent).unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].id, child);
+        assert!(crate::terminal::subagents::entries(&context, &unrelated).unwrap().is_empty());
         let sent = deepseek_code_core::tools::agent_messages::execute_for_session(
             json!({"operation":"send","to":child,"from":"spoof","content":"check"}),
             project.to_str().unwrap(),
@@ -839,6 +812,68 @@ fn resumable(session: &Session, all: bool) -> Result<Vec<(String, Resumable)>> {
         result.push((row.id,Resumable {title,detail,branch:entry.branch}));
     }
     Ok(result)
+}
+
+fn search_resume_contents(
+    session: &Session,
+    found: &[(String, Resumable)],
+    query: &str,
+) -> Result<Vec<(String, Resumable)>> {
+    let ids: Vec<String> = found.iter().map(|(id, _)| id.clone()).collect();
+    let matches = session.store.db.search_session_contents(&ids, query, 50)?;
+    let by_id: std::collections::HashMap<&str, &Resumable> = found
+        .iter()
+        .map(|(id, entry)| (id.as_str(), entry))
+        .collect();
+    let mut results = Vec::with_capacity(matches.len());
+    for matched in matches {
+        if let Some(entry) = by_id.get(matched.session_id.as_str()) {
+            let detail = if matched.snippet.is_empty() {
+                entry.detail.clone()
+            } else {
+                format!(
+                    "match ({}): {} · {}",
+                    matched.source, matched.snippet, entry.detail
+                )
+            };
+            results.push((
+                matched.session_id,
+                Resumable {
+                    title: entry.title.clone(),
+                    detail,
+                    branch: entry.branch.clone(),
+                },
+            ));
+        }
+    }
+    Ok(results)
+}
+
+async fn start_ai_database_search_session(
+    paths: &RuntimePaths,
+    session: &mut Session,
+    all: bool,
+    query: &str,
+) -> Result<String> {
+    let new_id = session.clear().await?;
+    let schema_prompt = deepseek_code_core::db::session_store::session_database_search_prompt(
+        &paths.data_dir,
+        &session.workspace,
+        all,
+        query,
+    );
+    session.set_session_system_prompt(schema_prompt)?;
+    let scope = if all {
+        "all workspaces".to_owned()
+    } else {
+        format!("workspace {}", session.workspace.display())
+    };
+    session.set_pending_initial_prompt(format!(
+        "Search my past DeepSeek Code sessions in {scope} for: \"{query}\". \
+         Use read-only SQLite queries against global.db and the relevant session.db shards, \
+         and list the most likely matching session_id(s) with brief explanations."
+    ));
+    Ok(new_id)
 }
 
 /// The non-TTY JSON list keeps every stored field and adds the same `running`
@@ -1081,6 +1116,155 @@ mod resume_tests {
         assert_eq!(ago(&(now - chrono::Duration::seconds(32)).to_rfc3339()), "32 seconds ago");
         assert_eq!(ago(&(now - chrono::Duration::hours(1)).to_rfc3339()), "1 hour ago");
     }
+
+    #[tokio::test]
+    async fn resume_content_search_and_ai_database_search_session_work() {
+        let (_temp, paths, mut session, other_id, _) = running_fixture().await;
+        // Write a message whose body is not in the title/detail of `other_id`.
+        session
+            .store
+            .append(
+                &other_id,
+                "assistant",
+                "Found the root cause inside CobaltEngine pipeline",
+            )
+            .unwrap();
+        let found = resumable(&session, false).unwrap();
+        assert!(found.iter().any(|(id, _)| id == &other_id));
+
+        let matched = search_resume_contents(&session, &found, "cobaltengine").unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].0, other_id);
+        assert!(matched[0].1.detail.contains("match (assistant):"));
+        assert!(matched[0].1.detail.contains("CobaltEngine"));
+
+        // When nothing matches, starting an AI database search session creates
+        // a new session with DB schema instructions scoped to that session and
+        // queues an initial search prompt.
+        let prev_id = session.id.clone();
+        let new_id = start_ai_database_search_session(&paths, &mut session, false, "unmatched-topic")
+            .await
+            .unwrap();
+        assert_ne!(new_id, prev_id);
+        assert_eq!(session.id, new_id);
+        let schema_prompt = session
+            .session_system_prompt()
+            .unwrap()
+            .expect("AI DB search session has schema system prompt");
+        assert!(schema_prompt.contains("deepseek_code_conversations"));
+        assert!(schema_prompt.contains("deepseek_code_messages"));
+        assert!(schema_prompt.contains("unmatched-topic"));
+        let queued = session
+            .take_pending_initial_prompt()
+            .expect("AI DB search session queues initial prompt");
+        assert!(queued.contains("unmatched-topic"));
+        assert!(session.take_pending_initial_prompt().is_none());
+
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn init_command_queues_prompt_and_skips_existing_agents_md_without_args() {
+        use deepseek_code_core::runtime::SessionStore;
+        assert!(crate::command_catalog::COMMANDS
+            .iter()
+            .any(|(cmd, _)| *cmd == "/init"));
+
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(data.path().to_path_buf()).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store.create(workspace.path(), "fixture", "fixture").unwrap();
+        let provider = serde_json::from_value(serde_json::json!({
+            "id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1",
+            "api_key":"unused","api_format":"openai","enabled":true,
+            "models":[{"id":"fixture","name":"Fixture","enabled":true,
+                "supports_vision":false,"supports_web_search":false}]
+        }))
+        .unwrap();
+        let cli = crate::args::Cli::try_parse_with_mode_source(["dcl"]).unwrap();
+        let mut session = Session::open(
+            &cli,
+            &paths,
+            crate::config::Selection {
+                providers: vec![provider],
+                provider_id: "fixture".into(),
+                model: "fixture".into(),
+            },
+            Some(&id),
+        )
+        .await
+        .unwrap();
+
+        // Fresh directory without AGENTS.md: queues the Codex-style init prompt.
+        handle("/init", "", &paths, &mut session).await.unwrap();
+        let queued = session
+            .take_pending_initial_prompt()
+            .expect("/init queues prompt when AGENTS.md is absent");
+        assert!(queued.contains("Generate a file named AGENTS.md"));
+        assert!(queued.contains("Repository Guidelines"));
+
+        // Existing AGENTS.md with no arguments: skips to avoid overwriting.
+        std::fs::write(workspace.path().join("AGENTS.md"), "# Existing\n").unwrap();
+        handle("/init", "", &paths, &mut session).await.unwrap();
+        assert!(session.take_pending_initial_prompt().is_none());
+
+        // Existing AGENTS.md with explicit instructions: queues update prompt.
+        handle("/init", "document the Rust crates", &paths, &mut session)
+            .await
+            .unwrap();
+        let updated = session
+            .take_pending_initial_prompt()
+            .expect("/init with extra instructions queues update prompt");
+        assert!(updated.contains("already exists"));
+        assert!(updated.contains("document the Rust crates"));
+
+        session.close().await.unwrap();
+    }
+}
+
+const INIT_PROMPT: &str = "\
+Generate a file named AGENTS.md that serves as a contributor guide for this repository.
+Your goal is to produce a clear, concise, and well-structured document with descriptive headings and actionable explanations for each section.
+Follow the outline below, but adapt as needed — add sections if relevant, and omit those that do not apply to this project.
+
+Document Requirements:
+
+- Title the document \"Repository Guidelines\".
+- Use Markdown headings (#, ##, etc.) for structure.
+- Keep it concise. 200-400 words is optimal.
+- Keep explanations short, direct, and specific to this repository.
+- Provide examples where helpful (commands, directory paths, naming patterns).
+- Maintain a professional, instructional tone.
+
+Recommended Sections:
+
+1. Project Structure & Module Organization
+   - Outline the project layout, including where the source code, tests, and assets are located.
+2. Build, Test, and Development Commands
+   - List key commands for building, testing, and running locally (e.g., npm test, make build, cargo test).
+   - Briefly explain what each command does.
+3. Coding Style & Naming Conventions
+   - Specify indentation rules, language-specific style preferences, and naming patterns.
+   - Include any linting or formatting tools used.
+4. Testing Guidelines
+   - Identify testing frameworks and coverage requirements.
+   - State test naming conventions and how to run tests.
+5. Commit & Pull Request Guidelines
+   - Summarize commit message conventions found in git history.
+   - Outline pull request requirements (descriptions, linked issues, screenshots, etc.).
+6. (Optional) Add other sections if relevant, such as Security & Configuration Tips, Architecture Overview, or Agent-Specific Instructions.";
+
+fn init_prompt(exists: bool, extra: &str) -> String {
+    let mut prompt = INIT_PROMPT.to_owned();
+    if exists {
+        prompt.push_str("\n\nAn AGENTS.md file already exists in this repository; read it first and update it according to the user's instructions.");
+    }
+    if !extra.is_empty() {
+        prompt.push_str("\n\nAdditional user instructions:\n");
+        prompt.push_str(extra);
+    }
+    prompt
 }
 
 /// `/terminal-setup` as in the reference CLI: how to add newlines to a

@@ -73,7 +73,7 @@ fn schema_version(connection: &Connection) -> CoordResult<u32> {
 fn domain_row(connection: &Connection) -> CoordResult<Option<String>> {
     connection
         .query_row(
-            "SELECT domain_id FROM domain_meta WHERE singleton=1",
+            "SELECT domain_id FROM deepseek_code_domain_meta WHERE singleton=1",
             [],
             |row| row.get(0),
         )
@@ -149,8 +149,12 @@ impl Store {
     pub fn open_read(paths: &CoordinationPaths) -> CoordResult<Option<Self>> {
         #[cfg(not(unix))]
         {
-            let _ = paths;
-            return Err(CoordinationError::UnsupportedPlatform);
+            // An absent root has an empty snapshot even without a registry adapter.
+            match std::fs::symlink_metadata(&paths.root) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+                Ok(_) => Err(CoordinationError::UnsupportedPlatform),
+            }
         }
         #[cfg(unix)]
         {
@@ -570,7 +574,7 @@ fn bootstrap(root: &File, paths: &CoordinationPaths) -> CoordResult<Store> {
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     transaction.execute_batch(SCHEMA_SQL)?;
     transaction.execute(
-        "INSERT INTO domain_meta(singleton, domain_id, created_ms) VALUES(1, ?1, ?2)",
+        "INSERT INTO deepseek_code_domain_meta(singleton, domain_id, created_ms) VALUES(1, ?1, ?2)",
         rusqlite::params![domain_id, now_ms()],
     )?;
     transaction.commit()?;
@@ -608,7 +612,7 @@ impl Store {
         self.write(|transaction| {
             transaction
                 .execute(
-                    "INSERT INTO instances(
+                    "INSERT INTO deepseek_code_instances(
                         instance_id, data_namespace_id, session_id, kind, role,
                         parent_instance_id, worker_id, job_id, owner_json,
                         workspace_encoding, workspace_path, repo_id, worktree_id,
@@ -673,7 +677,7 @@ impl Store {
                     workspace_encoding, workspace_path, repo_id, worktree_id,
                     branch_ref, activity, activity_since_ms, started_ms,
                     heartbeat_ms, last_git_observed_ms, lifecycle
-             FROM instances WHERE (?2 = 0 OR lifecycle='open')
+             FROM deepseek_code_instances WHERE (?2 = 0 OR lifecycle='open')
              ORDER BY started_ms, instance_id LIMIT ?1",
         )?;
         let mut rows = statement.query(rusqlite::params![
@@ -725,7 +729,7 @@ impl Store {
         }
         self.write(|transaction| {
             let changed = transaction.execute(
-                "UPDATE instances SET heartbeat_ms=?3, activity=?4,
+                "UPDATE deepseek_code_instances SET heartbeat_ms=?3, activity=?4,
                     activity_since_ms=CASE WHEN activity=?4 THEN activity_since_ms ELSE ?3 END
                  WHERE instance_id=?1 AND lifecycle='open' AND owner_json=?2",
                 rusqlite::params![id, owner_json, now_ms, activity.as_str()],
@@ -757,7 +761,7 @@ impl Store {
         }
         self.write(|transaction| {
             let changed = transaction.execute(
-                "UPDATE instances SET lifecycle='closed', heartbeat_ms=?3
+                "UPDATE deepseek_code_instances SET lifecycle='closed', heartbeat_ms=?3
                  WHERE instance_id=?1 AND lifecycle='open' AND owner_json=?2",
                 rusqlite::params![id, owner_json, now_ms],
             )?;
@@ -800,7 +804,7 @@ fn write_workspace(
     workspace: &super::workspace::WorkspaceIdentity,
 ) -> CoordResult<bool> {
     let changed = transaction.execute(
-        "UPDATE instances SET workspace_encoding=?3, workspace_path=?4,
+        "UPDATE deepseek_code_instances SET workspace_encoding=?3, workspace_path=?4,
             repo_id=?5, worktree_id=?6, branch_ref=?7, last_git_observed_ms=?8
          WHERE instance_id=?1 AND lifecycle='open' AND owner_json=?2",
         rusqlite::params![
@@ -821,7 +825,7 @@ fn write_workspace(
 fn open_owner_json(connection: &Connection, id: &str) -> CoordResult<Option<String>> {
     connection
         .query_row(
-            "SELECT owner_json FROM instances WHERE instance_id=?1 AND lifecycle='open'",
+            "SELECT owner_json FROM deepseek_code_instances WHERE instance_id=?1 AND lifecycle='open'",
             [id],
             |row| row.get(0),
         )
@@ -1603,28 +1607,28 @@ mod tests {
         };
         let mutations = [
             (
-                "UPDATE instances SET workspace_encoding='windows_utf16le', workspace_path=x'2f78'"
+                "UPDATE deepseek_code_instances SET workspace_encoding='windows_utf16le', workspace_path=x'2f78'"
                     .to_string(),
-                "UPDATE instances SET workspace_encoding='unix_bytes', workspace_path=x'2f746d70'"
+                "UPDATE deepseek_code_instances SET workspace_encoding='unix_bytes', workspace_path=x'2f746d70'"
                     .to_string(),
             ),
             (
-                "UPDATE instances SET workspace_path=x'2f0061'".to_string(),
-                "UPDATE instances SET workspace_path=x'2f746d70'".to_string(),
+                "UPDATE deepseek_code_instances SET workspace_path=x'2f0061'".to_string(),
+                "UPDATE deepseek_code_instances SET workspace_path=x'2f746d70'".to_string(),
             ),
             (
-                "UPDATE instances SET workspace_path=x''".to_string(),
-                "UPDATE instances SET workspace_path=x'2f746d70'".to_string(),
+                "UPDATE deepseek_code_instances SET workspace_path=x''".to_string(),
+                "UPDATE deepseek_code_instances SET workspace_path=x'2f746d70'".to_string(),
             ),
             (
-                "UPDATE instances SET instance_id='not-a-uuid'".to_string(),
+                "UPDATE deepseek_code_instances SET instance_id='not-a-uuid'".to_string(),
                 format!(
-                    "UPDATE instances SET instance_id='{instance}' WHERE instance_id='not-a-uuid'"
+                    "UPDATE deepseek_code_instances SET instance_id='{instance}' WHERE instance_id='not-a-uuid'"
                 ),
             ),
             (
-                "UPDATE instances SET started_ms=-5".to_string(),
-                "UPDATE instances SET started_ms=1000".to_string(),
+                "UPDATE deepseek_code_instances SET started_ms=-5".to_string(),
+                "UPDATE deepseek_code_instances SET started_ms=1000".to_string(),
             ),
         ];
         for (mutation, restore) in mutations {
@@ -1814,7 +1818,7 @@ mod tests {
             let mut writer = Store::open_rw(&paths)?;
             writer.connection().execute_batch("BEGIN IMMEDIATE")?;
             writer.connection().execute(
-                "UPDATE instances SET activity='active' WHERE lifecycle='open'",
+                "UPDATE deepseek_code_instances SET activity='active' WHERE lifecycle='open'",
                 [],
             )?;
 
@@ -2168,7 +2172,7 @@ mod tests {
         // Only allowlisted columns exist; there is no free-form metadata.
         let columns: Vec<String> = store
             .connection()
-            .prepare("PRAGMA table_info(instances)")?
+            .prepare("PRAGMA table_info(deepseek_code_instances)")?
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<_>>()?;
         let expected = [
@@ -2380,7 +2384,7 @@ mod tests {
         let domains: i64 =
             store
                 .connection()
-                .query_row("SELECT COUNT(*) FROM domain_meta", [], |row| row.get(0))?;
+                .query_row("SELECT COUNT(*) FROM deepseek_code_domain_meta", [], |row| row.get(0))?;
         assert_eq!(domains, 1, "exactly one domain row exists");
         let version: i64 = store
             .connection()

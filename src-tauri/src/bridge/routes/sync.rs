@@ -66,7 +66,7 @@ fn sync_model(m: &serde_json::Value) -> crate::config::ModelConfig {
             .get("maxTokens")
             .and_then(|v| v.as_u64())
             .map(|v| v as u32),
-        supports_vision: supports("image", "supportsVision", vision_default),
+        supports_vision: Some(supports("image", "supportsVision", vision_default)),
         supports_text: supports("text", "supportsText", true),
         api: None,
         supports_tools: true,
@@ -74,6 +74,7 @@ fn sync_model(m: &serde_json::Value) -> crate::config::ModelConfig {
         context_window: None,
         cost_per_1k_input: None,
         cost_per_1k_output: None,
+        reasoning_replay: None,
     }
 }
 
@@ -233,7 +234,10 @@ async fn sync_pull(
                     "models": p.models.iter().map(|m| {
                         let mut input_types = Vec::new();
                         if m.supports_text { input_types.push("text"); }
-                        if m.supports_vision { input_types.push("image"); }
+                        let sees_images = m.supports_vision
+                            .or_else(|| crate::native_engine::opencode_catalog::supports_vision(&m.id))
+                            .unwrap_or_else(|| deepseek_code_core::native_engine::provider_manager::default_supports_vision(&m.id));
+                        if sees_images { input_types.push("image"); }
                         serde_json::json!({
                             "id": m.id,
                             "name": m.name,
@@ -321,26 +325,26 @@ mod tests {
             "inputTypes": ["text"],
             "imageMode": "ocr_text",
         }));
-        assert!(!model.supports_vision);
+        assert_eq!(model.supports_vision, Some(false));
         assert!(model.supports_text);
         assert_eq!(model.image_mode.as_deref(), Some("ocr_text"));
 
         let legacy = sync_model(&serde_json::json!({"id": "unknown"}));
-        assert!(legacy.supports_vision);
+        assert_eq!(legacy.supports_vision, Some(true));
         assert!(legacy.supports_text);
 
         let explicit = sync_model(&serde_json::json!({
             "id": "unknown",
             "supportsVision": false,
         }));
-        assert!(!explicit.supports_vision);
+        assert_eq!(explicit.supports_vision, Some(false));
 
         // A legacy client sends neither field; the known-family rule keeps a
         // text-only model text-only and a catalog vision model on images.
         let legacy_text_only = sync_model(&serde_json::json!({"id": "deepseek-v4-pro"}));
-        assert!(!legacy_text_only.supports_vision);
+        assert_eq!(legacy_text_only.supports_vision, Some(false));
         let legacy_catalog_vision = sync_model(&serde_json::json!({"id": "kimi-k2.5"}));
-        assert!(legacy_catalog_vision.supports_vision);
+        assert_eq!(legacy_catalog_vision.supports_vision, Some(true));
 
         let invalid = sync_model(&serde_json::json!({
             "id": "unknown",

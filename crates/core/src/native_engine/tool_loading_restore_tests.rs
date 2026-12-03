@@ -308,7 +308,7 @@ fn mislabelled_tool_image_is_repaired_when_history_is_replayed() {
         .db
         .fixture_shard(&session, |conn| {
             conn.query_row(
-                "SELECT id FROM tool_calls WHERE message_id=?1",
+                "SELECT id FROM deepseek_code_tool_calls WHERE message_id=?1",
                 [&assistant],
                 |row| row.get(0),
             )
@@ -319,7 +319,7 @@ fn mislabelled_tool_image_is_repaired_when_history_is_replayed() {
         .db
         .fixture_shard(&session, |conn| {
             conn.execute(
-                "INSERT INTO mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) VALUES (?1,?4,?2,'{}',?3,0,?2)",
+                "INSERT INTO deepseek_code_mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) VALUES (?1,?4,?2,'{}',?3,0,?2)",
                 rusqlite::params![session, content, display, tool_id],
             )
         })

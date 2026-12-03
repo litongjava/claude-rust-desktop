@@ -33,13 +33,13 @@ impl LegacySession {
             )?;
             if m.role == "user" {
                 c.execute(
-                    "INSERT INTO message_metadata VALUES(?1,?2)",
+                    "INSERT INTO deepseek_code_message_metadata VALUES(?1,?2)",
                     [&message, r#"{"promptOrigin":"import"}"#],
                 )?;
             }
         }
         c.execute(
-            "UPDATE manifest SET updated_at=?1,message_count=?2,content_revision=?2",
+            "UPDATE deepseek_code_manifest SET updated_at=?1,message_count=?2,content_revision=?2",
             params![self.updated_at, self.messages.len()],
         )?;
         Ok(())
@@ -163,7 +163,7 @@ impl Stores {
     }
     pub(super) fn reconcile_batches(&self) -> Result<()> {
         let batches = self.global().read(|c| {
-            let mut q = c.prepare("SELECT DISTINCT batch FROM import_members")?;
+            let mut q = c.prepare("SELECT DISTINCT batch FROM deepseek_code_import_members")?;
             let values = q
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -173,7 +173,7 @@ impl Stores {
             if let Err(e) = self.recover_batch(&batch) {
                 let pending = self.global().read(|c| {
                     Ok(c.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM import_members WHERE batch=?1)",
+                        "SELECT EXISTS(SELECT 1 FROM deepseek_code_import_members WHERE batch=?1)",
                         [&batch],
                         |r| r.get::<_, bool>(0),
                     )?)
@@ -189,7 +189,7 @@ impl Stores {
     fn batch_for(&self, key: &str) -> Result<Option<String>> {
         self.global().read(|c| {
             Ok(c.query_row(
-                "SELECT batch FROM import_members WHERE storage_key=?1",
+                "SELECT batch FROM deepseek_code_import_members WHERE storage_key=?1",
                 [key],
                 |r| r.get(0),
             )
@@ -199,7 +199,7 @@ impl Stores {
     fn recover_batch(&self, batch: &str) -> Result<()> {
         let keys = self.global().read(|c| {
             let mut q = c.prepare(
-                "SELECT storage_key FROM import_members WHERE batch=?1 ORDER BY storage_key",
+                "SELECT storage_key FROM deepseek_code_import_members WHERE batch=?1 ORDER BY storage_key",
             )?;
             let k = q
                 .query_map([batch], |r| r.get::<_, String>(0))?
@@ -216,7 +216,7 @@ impl Stores {
     fn finish_batch(&self, batch: &str) -> Result<()> {
         let members = self.global().read(|c| {
             let mut q = c.prepare("SELECT l.operation,l.store_uuid,l.id,l.storage_key,l.incarnation,l.kind,l.metadata,m.digest,m.abort_reason
-                FROM import_members m JOIN lifecycle l ON l.operation=m.operation WHERE m.batch=?1 ORDER BY m.storage_key")?;
+                FROM deepseek_code_import_members m JOIN deepseek_code_lifecycle l ON l.operation=m.operation WHERE m.batch=?1 ORDER BY m.storage_key")?;
             let rows = q
                 .query_map([batch], |r| {
                     Ok((
@@ -293,9 +293,9 @@ impl Stores {
                         rejected = e.downcast_ref::<rusqlite::Error>().is_none()
                     })?;
                     self.include_session_workspace(tx, &op.id, &mut admission, None)?;
-                    tx.execute("INSERT INTO legacy_session_imports SELECT id,?2,project_id,incarnation FROM conversations WHERE id=?1", [&op.id, digest])?;
+                    tx.execute("INSERT INTO deepseek_code_legacy_session_imports SELECT id,?2,project_id,incarnation FROM deepseek_code_conversations WHERE id=?1", [&op.id, digest])?;
                 }
-                tx.execute("DELETE FROM import_members WHERE batch=?1", [batch])?;
+                tx.execute("DELETE FROM deepseek_code_import_members WHERE batch=?1", [batch])?;
                 self.step(Phase::BeforePublishCommit)?;
                 Ok(admission)
             })
@@ -320,7 +320,7 @@ impl Stores {
         self.global()
             .write("abort import batch", batch, true, |c| {
                 c.execute(
-                    "UPDATE import_members SET abort_reason=?2 WHERE batch=?1",
+                    "UPDATE deepseek_code_import_members SET abort_reason=?2 WHERE batch=?1",
                     [batch, reason],
                 )?;
                 Ok(())
@@ -345,7 +345,7 @@ impl Stores {
                     let db =
                         layout::open(&live.join("session.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
                     Ok(
-                        db.query_row("SELECT store_uuid=?1 AND incarnation=?2 AND sealed_operation=?3 FROM manifest", [&op.store, &op.incarnation, &op.operation], |r| {
+                        db.query_row("SELECT store_uuid=?1 AND incarnation=?2 AND sealed_operation=?3 FROM deepseek_code_manifest", [&op.store, &op.incarnation, &op.operation], |r| {
                             r.get(0)
                         })?,
                     )
@@ -361,7 +361,7 @@ impl Stores {
         }
         self.global()
             .write("finish aborted import", batch, true, |c| {
-                c.execute("DELETE FROM import_members WHERE batch=?1", [batch])?;
+                c.execute("DELETE FROM deepseek_code_import_members WHERE batch=?1", [batch])?;
                 Ok(())
             })
     }
@@ -428,14 +428,14 @@ impl Stores {
             let plan = Project::select(c, &selection)?;
             if let Project::NewWorkspace(path) = &plan {
                 ensure!(
-                    !c.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE workspace_path=?1 AND is_archived=0)", [path], |r| r.get::<_, bool>(0))?,
+                    !c.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_projects WHERE workspace_path=?1 AND is_archived=0)", [path], |r| r.get::<_, bool>(0))?,
                     "Workspace project selection changed"
                 );
             }
             for (session, digest) in &archive {
                 let previous = c
-                    .query_row("SELECT digest,project_id,EXISTS(SELECT 1 FROM conversations c WHERE c.id=i.id AND c.incarnation=i.incarnation AND c.project_id=i.project_id)
-                    FROM legacy_session_imports i WHERE i.id=?1", [&session.id], |r| {
+                    .query_row("SELECT digest,project_id,EXISTS(SELECT 1 FROM deepseek_code_conversations c WHERE c.id=i.id AND c.incarnation=i.incarnation AND c.project_id=i.project_id)
+                    FROM deepseek_code_legacy_session_imports i WHERE i.id=?1", [&session.id], |r| {
                         Ok((
                             r.get::<_, String>(0)?,
                             r.get::<_, String>(1)?,
@@ -512,7 +512,7 @@ impl Stores {
                     let (op, meta) = self.prepare(tx, &s.id, options, &Seed::Import(s), None)?;
                     ensure!(meta.project.as_ref() == Some(&plan), "Import project selection changed during backup");
                     op.insert(tx, Some(&serde_json::to_string(&meta)?))?;
-                    tx.execute("INSERT INTO import_members(storage_key,batch,operation,digest) VALUES(?1,?2,?3,?4)", params![op.key, batch, op.operation, digest])?;
+                    tx.execute("INSERT INTO deepseek_code_import_members(storage_key,batch,operation,digest) VALUES(?1,?2,?3,?4)", params![op.key, batch, op.operation, digest])?;
                     members.push((op, meta));
                 }
                 let config = crate::services::memory_files::activate_for_creation(tx)?;
@@ -525,7 +525,7 @@ impl Stores {
         self.finish_batch(&batch)?;
         result.project_id = self.global().read(|c| {
             Ok(c.query_row(
-                "SELECT project_id FROM legacy_session_imports WHERE id=?1",
+                "SELECT project_id FROM deepseek_code_legacy_session_imports WHERE id=?1",
                 [&result.imported[0]],
                 |r| r.get(0),
             )?)

@@ -16,7 +16,7 @@ unsafe extern "C" fn row(_: u32, _: *mut c_void, stmt: *mut c_void, _: *mut c_vo
     let ptr = ffi::sqlite3_sql(stmt.cast());
     if !ptr.is_null()
         && CStr::from_ptr(ptr).to_bytes()
-            == b"SELECT content_revision,message_count,updated_at,last_turn_status FROM manifest"
+            == b"SELECT content_revision,message_count,updated_at,last_turn_status FROM deepseek_code_manifest"
     {
         PAUSE.with(|p| {
             if let Some((ready, go)) = p.take() {
@@ -62,7 +62,7 @@ fn project_removal_racing_a_committed_segment() -> Result<()> {
         Ok(m)
     })?;
     let g = rusqlite::Connection::open(dir.path().join("global.db"))?;
-    let project: String = g.query_row("SELECT project_id FROM conversations", [], |r| r.get(0))?;
+    let project: String = g.query_row("SELECT project_id FROM deepseek_code_conversations", [], |r| r.get(0))?;
     let (ready_tx, ready) = mpsc::channel();
     let (go, go_rx) = mpsc::channel();
     let path = dir.path().to_path_buf();
@@ -101,7 +101,7 @@ fn inconsistent_projection_fails_before_the_header() -> Result<()> {
     store.create("ahead", Default::default())?;
     let directory = rusqlite::Connection::open(root.path().join("global.db"))?;
     directory.execute(
-        "UPDATE conversations SET content_revision=content_revision+100 WHERE id='ahead'",
+        "UPDATE deepseek_code_conversations SET content_revision=content_revision+100 WHERE id='ahead'",
         [],
     )?;
     let mut bytes = Vec::new();

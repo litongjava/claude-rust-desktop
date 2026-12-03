@@ -460,7 +460,7 @@ mod tests {
                 name: "Test".into(),
                 enabled: true,
                 max_tokens: None,
-                supports_vision: false,
+                supports_vision: Some(false),
                 image_mode: None,
                 supports_web_search: false,
                 context_window: None,
@@ -468,6 +468,7 @@ mod tests {
                 api: None,
                 effort: None,
                 fast: false,
+                reasoning_replay: None,
             },
         }
     }

@@ -6,6 +6,7 @@ pub mod lifecycle;
 pub mod deep_research;
 pub mod compaction;
 pub mod compaction_requests;
+pub mod restart_requests;
 pub mod plans;
 pub mod plan_approval;
 pub mod permission_authority;
@@ -69,6 +70,7 @@ use std::sync::Arc;
 
 pub mod workspace_files;
 pub mod memory_files;
+pub(crate) mod memory_maintenance;
 pub mod subagents;
 
 pub trait Credentials: Send + Sync {
@@ -109,7 +111,7 @@ impl ServiceContext<DbManager> {
     pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         let value: Option<String> = self.db.with_conn(|c| {
             c.query_row(
-                "SELECT value FROM peripheral_settings WHERE key=?1",
+                "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                 [key],
                 |r| r.get(0),
             )
@@ -128,7 +130,7 @@ impl ServiceContext<DbManager> {
                 crate::db::STARTUP_WRITE_DEADLINE,
                 |tx| {
                     tx.execute(
-                        "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)
+                        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)
             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                         [key, &json],
                     )?;
@@ -179,44 +181,13 @@ pub fn validate_endpoint(endpoint: &str) -> Result<reqwest::Url> {
 
 /// Additive, versioned migrations run inside DbManager's transaction.
 pub fn migrate(conn: &Connection) -> Result<()> {
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS peripheral_migrations(version INTEGER PRIMARY KEY);
-        CREATE TABLE IF NOT EXISTS peripheral_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS service_leases(
-            name TEXT PRIMARY KEY,owner TEXT NOT NULL,pid INTEGER NOT NULL,expires_at INTEGER NOT NULL,
-            stop_requested INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL,error TEXT,completed INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS team_memories(
-            team TEXT NOT NULL,id TEXT NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,tags TEXT NOT NULL,
-            deleted INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 0,dirty INTEGER NOT NULL DEFAULT 1,
-            mutation TEXT NOT NULL,PRIMARY KEY(team,id));
-        CREATE TABLE IF NOT EXISTS team_cursors(team TEXT PRIMARY KEY,cursor INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS team_conflicts(
-            team TEXT NOT NULL,id TEXT NOT NULL,remote TEXT NOT NULL,PRIMARY KEY(team,id));
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(1);
-        CREATE TABLE IF NOT EXISTS team_import_sources(team TEXT NOT NULL,id TEXT NOT NULL,source TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(team,id));
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(2);
-        CREATE TABLE IF NOT EXISTS team_bindings(team TEXT PRIMARY KEY,endpoint TEXT NOT NULL);
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(3);")?;
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS magic_documents(
-        id TEXT PRIMARY KEY, root TEXT NOT NULL, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
-        auto_update INTEGER NOT NULL DEFAULT 0, updated_at TEXT, update_count INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS magic_previews(
-        id TEXT PRIMARY KEY, document_id TEXT NOT NULL, original TEXT NOT NULL, proposed TEXT NOT NULL,
-        created_at TEXT NOT NULL, FOREIGN KEY(document_id) REFERENCES magic_documents(id) ON DELETE CASCADE);
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(4);")?;
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS session_agents(conversation_id TEXT PRIMARY KEY, definition TEXT NOT NULL, FOREIGN KEY(conversation_id) REFERENCES conversations(id) ON DELETE CASCADE);
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(5);")?;
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS installed_plugins(id TEXT PRIMARY KEY, bundle TEXT NOT NULL, source TEXT NOT NULL, enabled INTEGER NOT NULL);
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(6);")?;
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS mcp_hosts(id TEXT PRIMARY KEY,pid INTEGER NOT NULL,expires_at INTEGER NOT NULL,servers TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS mcp_requests(id TEXT PRIMARY KEY,host TEXT NOT NULL,server TEXT NOT NULL,expires_at INTEGER NOT NULL,state TEXT NOT NULL,error TEXT);
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(7);")?;
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS legacy_session_imports(id TEXT PRIMARY KEY,source TEXT NOT NULL,payload TEXT NOT NULL,project_id TEXT NOT NULL);
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(8);")?;
-    conn.execute_batch("CREATE TABLE IF NOT EXISTS magic_auto_inputs(document_id TEXT PRIMARY KEY,input TEXT NOT NULL,FOREIGN KEY(document_id) REFERENCES magic_documents(id) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS legacy_magic_imports(path TEXT PRIMARY KEY,payload TEXT NOT NULL,document_id TEXT NOT NULL,FOREIGN KEY(document_id) REFERENCES magic_documents(id) ON DELETE CASCADE);
-        INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(9);")?;
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        conn,
+        crate::db::peripheral_schemas::PERIPHERAL_SERVICE_LEGACY_TABLES,
+        crate::db::peripheral_schemas::PERIPHERAL_SERVICE_SCHEMA_SQL,
+    )?;
     let applied: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM peripheral_migrations WHERE version=10",
+        "SELECT COUNT(*) FROM deepseek_code_peripheral_migrations WHERE version=10",
         [],
         |row| row.get(0),
     )?;
@@ -224,20 +195,20 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         // Events written before this version keep the schema defaults; the
         // completion gate only trusts events bound to the current contract.
         let _ = conn.execute(
-            "ALTER TABLE sa_events ADD COLUMN spec_version INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE deepseek_code_sa_events ADD COLUMN spec_version INTEGER NOT NULL DEFAULT 1",
             [],
         );
         let _ = conn.execute(
-            "ALTER TABLE sa_events ADD COLUMN review_round INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE deepseek_code_sa_events ADD COLUMN review_round INTEGER NOT NULL DEFAULT 0",
             [],
         );
         conn.execute(
-            "INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(10)",
+            "INSERT OR IGNORE INTO deepseek_code_peripheral_migrations(version) VALUES(10)",
             [],
         )?;
     }
     let applied: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM peripheral_migrations WHERE version=11",
+        "SELECT COUNT(*) FROM deepseek_code_peripheral_migrations WHERE version=11",
         [],
         |row| row.get(0),
     )?;
@@ -245,11 +216,11 @@ pub fn migrate(conn: &Connection) -> Result<()> {
         // Older task rows simply have no pinned non-Git submission; a task that
         // needs one records it on the next submission.
         let _ = conn.execute(
-            "ALTER TABLE sa_non_git_targets ADD COLUMN submission_json TEXT",
+            "ALTER TABLE deepseek_code_sa_non_git_targets ADD COLUMN submission_json TEXT",
             [],
         );
         conn.execute(
-            "INSERT OR IGNORE INTO peripheral_migrations(version) VALUES(11)",
+            "INSERT OR IGNORE INTO deepseek_code_peripheral_migrations(version) VALUES(11)",
             [],
         )?;
     }

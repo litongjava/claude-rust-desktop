@@ -10,11 +10,36 @@ fn io_error(e: impl ToString) -> (StatusCode, Json<Value>) { fail(StatusCode::IN
 fn model_json(m: &ModelConfig) -> Value {
     let mut input = Vec::new();
     if m.supports_text { input.push("text"); }
-    if m.supports_vision { input.push("image"); }
+    let sees_images = m.supports_vision
+        .or_else(|| crate::native_engine::opencode_catalog::supports_vision(&m.id))
+        .unwrap_or(true);
+    if sees_images { input.push("image"); }
     json!({"id":m.id,"name":m.name,"enabled":m.enabled,"contextWindow":m.context_window,"maxTokens":m.max_tokens,"inputTypes":input,"imageMode":m.image_mode,"api":m.api})
 }
+fn infer_transport_fields(p: &ProviderConfig) -> (&'static str, String) {
+    let model_api = p.models.iter().find_map(|m| m.api.as_deref());
+    let protocol = match model_api {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => match p.provider_type.as_str() {
+            "anthropic" => "anthropic-messages".to_string(),
+            "gemini" => "google-generative-ai".to_string(),
+            _ => "openai-completions".to_string(),
+        },
+    };
+    let api = match protocol.as_str() {
+        "openai-responses" | "openai-codex-responses" | "azure-openai-responses" => {
+            "openai-responses"
+        }
+        "anthropic-messages" => "anthropic-messages",
+        "google-generative-ai" | "google-vertex" => "google-generative-ai",
+        _ => "openai-completions",
+    };
+    (api, protocol)
+}
 fn provider_json(p: &ProviderConfig) -> Value {
+    let (api, protocol) = infer_transport_fields(p);
     json!({"id":p.id,"name":p.name,"baseUrl":p.base_url,"apiKey":p.api_key.clone().unwrap_or_default(),"format":p.provider_type,
+        "api":api,"protocol":protocol,
         "category":p.settings.get("category").unwrap_or(&json!("custom")),"builtinId":p.settings.get("builtinId"),
         "models":p.models.iter().map(model_json).collect::<Vec<_>>(),"enabled":p.enabled,"supportsWebSearch":p.supports_web_search,
         "webSearchStrategy":p.web_search_strategy,"webSearchTestedAt":p.web_search_tested_at,"webSearchTestReason":p.web_search_test_reason})
@@ -41,10 +66,7 @@ fn parse_models(value: &Value, old: &[ModelConfig]) -> Result<Vec<ModelConfig>, 
         Ok(ModelConfig { id: id.clone(), name:v["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(&id).to_string(),
             enabled:v["enabled"].as_bool().unwrap_or(true), max_tokens, context_window,
             supports_text:input.map(|a| a.iter().any(|t| t == "text")).unwrap_or_else(|| previous.map_or(true, |m| m.supports_text)),
-            supports_vision:input.map(|a| a.iter().any(|t| t == "image")).unwrap_or_else(|| previous.map_or_else(
-                || deepseek_code_core::native_engine::provider_manager::default_supports_vision(&id),
-                |m| m.supports_vision,
-            )),
+            supports_vision:input.map(|a| a.iter().any(|t| t == "image")).or_else(|| previous.and_then(|m| m.supports_vision)),
             image_mode:match v.get("imageMode") {
                 None => previous.and_then(|m| m.image_mode.clone()),
                 Some(Value::Null) => None,
@@ -53,7 +75,8 @@ fn parse_models(value: &Value, old: &[ModelConfig]) -> Result<Vec<ModelConfig>, 
             },
             api:v["api"].as_str().map(String::from).or_else(|| previous.and_then(|m| m.api.clone())),
             supports_tools:previous.map_or(true, |m| m.supports_tools), supports_streaming:true,
-            cost_per_1k_input:previous.and_then(|m| m.cost_per_1k_input), cost_per_1k_output:previous.and_then(|m| m.cost_per_1k_output) })
+            cost_per_1k_input:previous.and_then(|m| m.cost_per_1k_input), cost_per_1k_output:previous.and_then(|m| m.cost_per_1k_output),
+            reasoning_replay: previous.and_then(|m| m.reasoning_replay) })
     }).collect()
 }
 fn parse_provider(v: Value, old: Option<&ProviderConfig>) -> Result<ProviderConfig, String> {
@@ -62,7 +85,7 @@ fn parse_provider(v: Value, old: Option<&ProviderConfig>) -> Result<ProviderConf
     if p.id.is_empty() || !p.id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) { return Err("Provider ID may contain letters, numbers, dots, underscores and hyphens".into()); }
     if old.is_some_and(|old| old.id != p.id) { return Err("Provider ID cannot be changed after creation".into()); }
     if p.name.is_empty() { return Err("Provider name is required".into()); }
-    if !["openai", "anthropic", "harness"].contains(&p.provider_type.as_str()) { return Err("Unsupported protocol".into()); }
+    if !["openai", "anthropic", "harness", "gemini"].contains(&p.provider_type.as_str()) { return Err("Unsupported protocol".into()); }
     if let Some(key) = v.get("apiKey").and_then(Value::as_str) { p.api_key = Some(key.to_string()); }
     if let Some(enabled) = v.get("enabled").and_then(Value::as_bool) { p.enabled = enabled; }
     if let Some(value) = v.get("webSearchStrategy") {
@@ -102,6 +125,54 @@ fn parse_provider(v: Value, old: Option<&ProviderConfig>) -> Result<ProviderConf
     if !p.base_url.is_empty() { let url = reqwest::Url::parse(&p.base_url).map_err(|_| "Invalid API URL")?; if !["http", "https"].contains(&url.scheme()) { return Err("API URL must use http or https".into()); } }
     else if p.provider_type != "harness" { return Err("API URL is required".into()); }
     if let Some(models) = v.get("models") { p.models = parse_models(models, &p.models)?; }
+    if p.provider_type != "harness" {
+        let selected_protocol = v
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                v.get("api")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(str::to_string);
+        if let Some(protocol) = selected_protocol {
+            if ![
+                "openai-responses",
+                "openai-codex-responses",
+                "azure-openai-responses",
+                "openai-completions",
+                "mistral-conversations",
+                "anthropic-messages",
+                "google-generative-ai",
+                "google-vertex",
+            ]
+            .contains(&protocol.as_str())
+            {
+                return Err("Unsupported protocol".into());
+            }
+            for model in &mut p.models {
+                model.api = Some(protocol.clone());
+            }
+            match protocol.as_str() {
+                "openai-responses" | "openai-codex-responses" | "azure-openai-responses" => {
+                    let builtin = if p.base_url.contains("opencode.ai") { "opencode-go" } else { "openai" };
+                    p.settings.insert("builtinId".into(), json!(builtin));
+                }
+                "google-generative-ai" | "google-vertex" => {
+                    p.settings.insert("builtinId".into(), json!("google"));
+                }
+                "mistral-conversations" => {
+                    p.settings.insert("builtinId".into(), json!("mistral"));
+                }
+                _ => {
+                    p.settings.remove("builtinId");
+                }
+            }
+        }
+    }
     Ok(p)
 }
 async fn providers_list(State(state): State<AppState>) -> ApiResult {
@@ -274,10 +345,10 @@ mod provider_configuration_tests {
         let mut provider = parse_provider(input.clone(), None).unwrap();
         provider = parse_provider(json!({"webSearchStrategy":"deepseek_native"}), Some(&provider)).unwrap();
         assert_eq!(provider.models[0].context_window, Some(1000000));
-        assert!(provider.models[0].supports_vision);
+        assert_eq!(provider.models[0].supports_vision, Some(true));
         let patch = parse_provider(json!({"models":[{"id":"same-model","name":"Renamed"}]}), Some(&provider)).unwrap();
         assert_eq!(patch.models[0].max_tokens, Some(32000));
-        assert!(patch.models[0].supports_vision);
+        assert_eq!(patch.models[0].supports_vision, Some(true));
         for invalid in [json!({"inputTypes":[]}),json!({"inputTypes":"text"}),json!({"maxTokens":0}),json!({"contextWindow":100,"maxTokens":101})] {
             let mut value = input.clone();
             value["models"][0].as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());

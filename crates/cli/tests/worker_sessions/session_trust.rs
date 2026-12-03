@@ -33,7 +33,7 @@ fn startup_explains_and_explicit_command_repairs_without_model_credentials() {
         .db
         .directory_sql(|conn| {
             conn.execute(
-                "UPDATE project_folders SET trusted=0 WHERE project_id=?1",
+                "UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=?1",
                 [&original.id],
             )
         })
@@ -172,7 +172,7 @@ fn standalone_shutdown_refuses_owned_shells_and_explicit_stop_is_scoped() {
     .unwrap();
     conn.with_conn(|c| {
         c.execute(
-            "UPDATE tasks SET body=?1 WHERE id=?2",
+            "UPDATE deepseek_code_tasks SET body=?1 WHERE id=?2",
             [task.to_string(), task_id.to_owned()],
         )
     })

@@ -30,7 +30,7 @@ jobs:
         include:
           - os: windows-latest
             core-filters: '["tools::pty_bash", "tools::conpty", "tools::shell_input"]'
-            cli-tests: '["worker_sessions conpty_worker::"]'
+            cli-tests: '["worker_sessions conpty_worker::", "terminal_pty local_coordination_registry::sessions_live_empty_does_not_create_state"]'
           - os: ubuntu-22.04
             core-filters: '["tools::pty", "tools::background_shell", "tools::shell_input", "tools::tasks", "permissions::manager::session_rule_tests"]'
             cli-tests: '["terminal_pty pty_worker:: task_input:: task_input_worker:: task_input_owner_death:: taskget_backends:: taskget_background::"]'

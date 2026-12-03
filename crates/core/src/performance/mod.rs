@@ -12,6 +12,7 @@ pub use request_failure::{
     find_failure, parse_failure_summary, sanitize_message, sanitize_remote_text, sanitized_chain,
     AttemptBudget, FailureSummary, RequestFailure, RequestStage,
 };
+pub(crate) use request_failure::sanitize_url;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorClass {
     Authentication,
@@ -70,7 +71,9 @@ pub fn is_context_overflow(error: &anyhow::Error) -> bool {
     {
         return false;
     }
-    if find_failure(error).is_some() || error.is::<ApiError>() {
+    if find_failure(error).is_some()
+        || request_failure::find_in_chain::<ApiError>(error).is_some()
+    {
         return classify(error) == ErrorClass::ContextLimit;
     }
     if let Some(summary) = parse_failure_summary(&text) {
@@ -131,6 +134,17 @@ fn is_permanent_quota_error(code: Option<&str>) -> bool {
 /// retried. Authentication, billing, request parameters, redirects, builder
 /// errors and unparseable JSON responses stay permanent.
 fn is_transient_transport(error: &reqwest::Error) -> bool {
+    // Inspect TLS before the broad is_connect fast path: certificate and
+    // protocol failures also arrive as connection errors. Only this specific
+    // peer alert during handshake or request send is replayable, before any
+    // response is exposed.
+    if let Some(tls) = tls_source(error) {
+        return error.is_request()
+            && matches!(
+                tls,
+                rustls::Error::AlertReceived(rustls::AlertDescription::BadRecordMac)
+            );
+    }
     if error.is_timeout() || error.is_connect() {
         return true;
     }
@@ -141,6 +155,26 @@ fn is_transient_transport(error: &reqwest::Error) -> bool {
         return false;
     }
     source_is_recoverable(error)
+}
+
+/// tokio-rustls stores the typed TLS failure inside io::Error(InvalidData).
+/// io::Error::source can skip that inner error, so inspect get_ref as well as
+/// the ordinary source chain. Never infer TLS policy from displayed text.
+fn tls_source<'a>(mut cause: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
+    loop {
+        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+            return Some(tls);
+        }
+        if let Some(inner) = cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(|io| io.get_ref())
+        {
+            if let Some(tls) = tls_source(inner) {
+                return Some(tls);
+            }
+        }
+        cause = cause.source()?;
+    }
 }
 
 /// Hyper and IO causes that mean the exchange was interrupted, not rejected.
@@ -186,6 +220,7 @@ pub async fn checked_response(mut response: reqwest::Response) -> Result<reqwest
         return Ok(response);
     }
     let status = response.status().as_u16();
+    let target_url = response.url().clone();
     let retry_after = response
         .headers()
         .get("retry-after")
@@ -212,14 +247,14 @@ pub async fn checked_response(mut response: reqwest::Response) -> Result<reqwest
             .and_then(|value| body_request_id(value))
     });
     let remote_code = parsed.as_ref().and_then(remote_error_code);
-    Err(ApiError {
+    Err(anyhow::Error::new(ApiError {
         status,
         retry_after,
         message: safe_remote_error(&body, &content_type),
         server_request_id,
         remote_code,
-    }
-    .into())
+    })
+    .context(request_failure::RequestTargetUrl(target_url)))
 }
 
 /// Only a recognized media type may leave this function; parameters and any
@@ -774,22 +809,134 @@ pub fn apply_prompt_cache(body: &mut serde_json::Value) {
     }
 }
 
+/// Locations assigned by the Anthropic conversation request builder. Store only
+/// positions in the request trajectory, never system text or tool results.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AnthropicCacheBreakpoints {
+    system: Vec<usize>,
+    conversation: Vec<(usize, usize)>,
+}
+
+impl AnthropicCacheBreakpoints {
+    pub(crate) fn capture(body: &serde_json::Value) -> Self {
+        let marked = |block: &serde_json::Value| block.get("cache_control").is_some();
+        let system = body["system"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(index, block)| marked(block).then_some(index))
+            .collect();
+        let mut conversation = Vec::new();
+        for (row, message) in body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            for (block, content) in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if marked(content) {
+                    conversation.push((row, block));
+                }
+            }
+        }
+        Self {
+            system,
+            conversation,
+        }
+    }
+
+    pub(crate) fn restore(&self, body: &mut serde_json::Value) {
+        let current = Self::capture(body);
+        if current == *self || self.system.len() + self.conversation.len() > 4 {
+            return;
+        }
+        if self
+            .system
+            .iter()
+            .any(|&i| body["system"][i]["type"] != "text")
+        {
+            return;
+        }
+        for &(row, block) in &self.conversation {
+            let message = &body["messages"][row];
+            let content = &message["content"];
+            if message["role"] != "user"
+                || !(block == 0 && content.as_str().is_some_and(|s| !s.is_empty())
+                    || cacheable_user_block(&content[block]))
+            {
+                // A partial compaction may exclude the marked exchange.
+                return;
+            }
+        }
+        for i in current.system {
+            body["system"][i]
+                .as_object_mut()
+                .unwrap()
+                .remove("cache_control");
+        }
+        for (row, block) in current.conversation {
+            body["messages"][row]["content"][block]
+                .as_object_mut()
+                .unwrap()
+                .remove("cache_control");
+        }
+        let marker = serde_json::json!({"type":"ephemeral"});
+        for &i in &self.system {
+            body["system"][i]["cache_control"] = marker.clone();
+        }
+        for &(row, block) in &self.conversation {
+            let content = &mut body["messages"][row]["content"];
+            if content.is_string() {
+                *content = serde_json::json!([{"type":"text","text":content.take()}]);
+            }
+            content[block]["cache_control"] = marker.clone();
+        }
+    }
+}
+
+fn cacheable_user_block(block: &serde_json::Value) -> bool {
+    match block["type"].as_str() {
+        Some("text") => block["text"].as_str().is_some_and(|text| !text.is_empty()),
+        Some("tool_result" | "image" | "document") => true,
+        _ => false,
+    }
+}
+
 /// For agent conversations: the system breakpoints plus a rolling breakpoint on
 /// the last user block, so the next turn reuses the conversation so far. One-shot
 /// requests skip it because a cache write nobody reads only costs more.
 pub fn apply_conversation_cache(body: &mut serde_json::Value) {
     apply_prompt_cache(body);
     let ephemeral = || serde_json::json!({"type":"ephemeral"});
-    let Some(last) = body.get_mut("messages").and_then(|m| m.as_array_mut()).and_then(|m| m.last_mut()) else { return };
-    if last["role"] != "user" { return; }
-    if let Some(text) = last["content"].as_str().filter(|text| !text.is_empty()).map(str::to_owned) {
-        last["content"] = serde_json::json!([{"type":"text","text":text,"cache_control":ephemeral()}]);
-    } else if let Some(block) = last["content"].as_array_mut().and_then(|blocks| blocks.iter_mut().rev().find(|block| match block["type"].as_str() {
-        // Empty text blocks and thinking blocks reject cache_control.
-        Some("text") => block["text"].as_str().is_some_and(|text| !text.is_empty()),
-        Some("tool_result" | "image" | "document") => true,
-        _ => false,
-    })) {
+    let Some(last) = body
+        .get_mut("messages")
+        .and_then(|m| m.as_array_mut())
+        .and_then(|m| m.last_mut())
+    else {
+        return;
+    };
+    if last["role"] != "user" {
+        return;
+    }
+    if let Some(text) = last["content"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+    {
+        last["content"] =
+            serde_json::json!([{"type":"text","text":text,"cache_control":ephemeral()}]);
+    } else if let Some(block) = last["content"].as_array_mut().and_then(|blocks| {
+        blocks
+            .iter_mut()
+            .rev()
+            .find(|block| cacheable_user_block(block))
+    }) {
         block["cache_control"] = ephemeral();
     } else {
         return;
@@ -980,6 +1127,31 @@ pub fn simple_turn(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn typed_tls_causes_survive_io_wrappers_without_matching_text() {
+        use rustls::{AlertDescription, CertificateError, Error};
+        for tls in [
+            Error::AlertReceived(AlertDescription::BadRecordMac),
+            Error::AlertReceived(AlertDescription::UnknownCA),
+            Error::AlertReceived(AlertDescription::ProtocolVersion),
+            Error::InvalidCertificate(CertificateError::UnknownIssuer),
+            Error::InvalidCertificate(CertificateError::Expired),
+            Error::InvalidCertificate(CertificateError::NotValidForName),
+            Error::InvalidCertificate(CertificateError::BadSignature),
+        ] {
+            let nested = std::io::Error::other(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                tls.clone(),
+            ));
+            assert_eq!(tls_source(&nested), Some(&tls));
+        }
+        let text = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "received fatal alert: BadRecordMac",
+        );
+        assert!(tls_source(&text).is_none());
+    }
+
     #[test]
     fn permanent_errors_containing_five_are_not_retried() {
         for status in [400, 401, 403, 404, 422] {

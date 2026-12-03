@@ -392,7 +392,8 @@ async fn noninteractive_approval_and_api_errors_fail_without_hanging() {
         let data = temp.path().join("data");
         let (url, _, task) = server(Some("Write"), fail).await;
         let mut cli = query(&data, temp.path(), &url);
-        cli.args(["query", "-p", "perform task"]);
+        // Auto is the default; this case needs a write that requires approval.
+        cli.args(["--permission-mode", "ask", "query", "-p", "perform task"]);
         let output = execute(cli).await;
         assert!(!temp.path().join("created.txt").exists());
         let result: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e|panic!("{e}; stderr: {}",String::from_utf8_lossy(&output.stderr)));
@@ -456,9 +457,17 @@ async fn piped_input_stream_json_and_legacy_import_are_scriptable() {
         .and_then(|m| m["content"].as_str())
         .unwrap();
     assert!(first_user.ends_with("piped 中文"));
-    assert!(first_user.contains(
-        "<system-reminder>\nStandalone DeepSeek Code terminal: no Desktop window or Bridge server"
-    ));
+    let rule = "Launched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
+    assert!(requests[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| {
+            message["role"] == "system"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(rule))
+        }));
     task.abort();
     let old = temp.path().join("settings.json");
     let original = json!({"model":"deepseek-chat","api":{"base_url":"https://api.deepseek.com","api_key":"legacy-only-secret","max_tokens":4096}}).to_string();
@@ -602,7 +611,7 @@ async fn legacy_agent_import_preserves_allowlist_in_real_shared_engine() {
     )]);
     db.shard_sql(&id, |conn| {
         conn.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
             [
                 "cli.permissions".to_owned(),
                 serde_json::to_string(&rules).unwrap(),
@@ -799,7 +808,7 @@ async fn a_queued_request_compacts_before_the_next_prompt_with_the_keep_text() {
         .db
         .shard_sql(id, |conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1",
+                "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1",
                 [id],
                 |row| row.get(0),
             )
@@ -1187,11 +1196,11 @@ async fn context_search_resume_preserves_legacy_ties_across_a_compaction_boundar
                 false,
             ),
         ] {
-            db.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,is_compact_boundary,sort_order)
+            db.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,is_compact_boundary,sort_order)
                 VALUES(?1,?2,?3,?4,'2026-01-01T00:00:00Z',?5,50)", rusqlite::params![id,session,role,content,boundary]).unwrap();
         }
         let mut replay = db
-            .prepare("SELECT id FROM messages WHERE conversation_id=? ORDER BY sort_order")
+            .prepare("SELECT id FROM deepseek_code_messages WHERE conversation_id=? ORDER BY sort_order")
             .unwrap();
         let ids = replay
             .query_map([&session], |r| r.get::<_, String>(0))
@@ -1199,7 +1208,7 @@ async fn context_search_resume_preserves_legacy_ties_across_a_compaction_boundar
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
         assert_eq!(ids, ["z-old", "m-boundary", "a-reply"]);
-        db.execute("UPDATE manifest SET message_count=3,content_revision=content_revision+1",[]).unwrap();
+        db.execute("UPDATE deepseek_code_manifest SET message_count=3,content_revision=content_revision+1",[]).unwrap();
         }).unwrap();
     }
 

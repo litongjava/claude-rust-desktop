@@ -44,7 +44,7 @@ pub fn insert_code_diff(
     created_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO code_diffs (id, conversation_id, message_id, file_path, original_content, modified_content, diff_text, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+        "INSERT INTO deepseek_code_code_diffs (id, conversation_id, message_id, file_path, original_content, modified_content, diff_text, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
     )?;
     stmt.execute(params![
         id,
@@ -62,7 +62,7 @@ pub fn insert_code_diff(
 
 pub fn get_diffs_by_conversation(conn: &Connection, conversation_id: &str) -> Result<Vec<CodeDiffRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, conversation_id, message_id, file_path, original_content, modified_content, diff_text, status, applied_at, created_at FROM code_diffs WHERE conversation_id = ?1 ORDER BY created_at DESC"
+        "SELECT id, conversation_id, message_id, file_path, original_content, modified_content, diff_text, status, applied_at, created_at FROM deepseek_code_code_diffs WHERE conversation_id = ?1 ORDER BY created_at DESC"
     )?;
     let rows = stmt.query_map(params![conversation_id], |row| row_to_code_diff(row))?;
     let mut result = Vec::new();
@@ -74,7 +74,7 @@ pub fn get_diffs_by_conversation(conn: &Connection, conversation_id: &str) -> Re
 
 pub fn get_diffs_by_message(conn: &Connection, message_id: &str) -> Result<Vec<CodeDiffRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, conversation_id, message_id, file_path, original_content, modified_content, diff_text, status, applied_at, created_at FROM code_diffs WHERE message_id = ?1 ORDER BY created_at ASC"
+        "SELECT id, conversation_id, message_id, file_path, original_content, modified_content, diff_text, status, applied_at, created_at FROM deepseek_code_code_diffs WHERE message_id = ?1 ORDER BY created_at ASC"
     )?;
     let rows = stmt.query_map(params![message_id], |row| row_to_code_diff(row))?;
     let mut result = Vec::new();
@@ -86,7 +86,7 @@ pub fn get_diffs_by_message(conn: &Connection, message_id: &str) -> Result<Vec<C
 
 pub fn update_diff_status(conn: &Connection, id: &str, status: &str, applied_at: Option<&str>) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE code_diffs SET status = ?1, applied_at = ?2 WHERE id = ?3"
+        "UPDATE deepseek_code_code_diffs SET status = ?1, applied_at = ?2 WHERE id = ?3"
     )?;
     stmt.execute(params![status, applied_at, id])?;
     Ok(())

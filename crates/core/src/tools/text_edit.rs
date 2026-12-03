@@ -1,7 +1,7 @@
 //! Match LF/CRLF equivalently while keeping untouched bytes and local line endings.
 use anyhow::{ensure, Result};
 
-pub(super) fn replace(content: &str, old: &str, new: &str, all: bool) -> Result<(String, usize)> {
+pub(crate) fn replace(content: &str, old: &str, new: &str, all: bool) -> Result<(String, usize)> {
     ensure!(!old.is_empty(), "old_string must not be empty");
     let bytes = content.as_bytes();
     let mut normalized = Vec::with_capacity(bytes.len());
@@ -139,5 +139,46 @@ mod tests {
             replace("one\rtwo", "one\rtwo", "ok", false).unwrap().0,
             "ok"
         );
+    }
+
+    #[test]
+    fn edit_accepts_edits_array_and_folds_multiedit_alias() {
+        use serde_json::json;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("merged.rs");
+        std::fs::write(&path, "fn a() {}\nfn b() {}\n").unwrap();
+
+        // MultiEdit is no longer advertised as a separate definition, but stays aliased to Edit.
+        let defs = super::super::get_tool_definitions();
+        assert!(defs.iter().any(|d| d.name == "Edit"));
+        assert!(!defs.iter().any(|d| d.name == "MultiEdit"));
+        assert_eq!(
+            crate::permissions::patterns::canonical_tool_name("MultiEdit"),
+            "Edit"
+        );
+
+        let batch = json!({
+            "file_path": "merged.rs",
+            "edits": [
+                {"old_string": "fn a()", "new_string": "fn alpha()"},
+                {"old_string": "fn b()", "new_string": "fn beta()"}
+            ]
+        });
+        assert!(super::super::file_change::preview("Edit", &batch, root.path()).is_some());
+        let res = super::super::tool_edit(batch, root.path().to_str().unwrap()).unwrap();
+        assert_eq!(res["success"], true);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "fn alpha() {}\nfn beta() {}\n"
+        );
+
+        // Reject combining edits and old_string/new_string.
+        let both = json!({
+            "file_path": "merged.rs",
+            "old_string": "alpha",
+            "new_string": "x",
+            "edits": [{"old_string": "alpha", "new_string": "y"}]
+        });
+        assert!(super::super::tool_edit(both, root.path().to_str().unwrap()).is_err());
     }
 }

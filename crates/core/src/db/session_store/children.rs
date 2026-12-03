@@ -16,7 +16,7 @@ impl ExecutorHistory {
         use rusqlite::OptionalExtension;
         if let Some(id) = requested {
             return self.read(|c, session| {
-                c.query_row("SELECT id FROM messages WHERE conversation_id=?1 AND id=?2 AND role='assistant'",
+                c.query_row("SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND id=?2 AND role='assistant'",
                     [session,id], |r| r.get(0)).optional()?.context("Invocation parent assistant segment is missing")
             });
         }
@@ -25,7 +25,7 @@ impl ExecutorHistory {
             // a response segment. Give that invocation a durable owner in parent S.
             Self::Session(parent) => parent.write(|w| w.append("assistant","")),
             Self::Shared(..) => self.read(|c, session| Ok(c.query_row(
-                "SELECT id FROM messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC,rowid DESC LIMIT 1",
+                "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC,rowid DESC LIMIT 1",
                 [session],|r|r.get(0)).optional()?.unwrap_or_default())),
         }
     }
@@ -70,7 +70,7 @@ impl ExecutorHistory {
             Self::Shared(_, id) => format!("delegation.{id}"),
         };
         self.child_repo().write("mark child for resume",|c,_|{
-            c.execute("UPDATE peripheral_settings SET value=json_set(value,'$.status','needs_resume','$.error',?3)
+            c.execute("UPDATE deepseek_code_peripheral_settings SET value=json_set(value,'$.status','needs_resume','$.error',?3)
                 WHERE key=?1 AND json_extract(value,'$.parent_session_id')=?2 AND json_extract(value,'$.status')='completed'",
                 params![key,owner,error])?;
             Ok(())
@@ -78,10 +78,10 @@ impl ExecutorHistory {
     }
     pub(crate) fn child_segment(&self, message: &str, text: &str, thinking: &str) -> Result<()> {
         self.child_repo().write("save child segment",|c,id|{
-            let changed=c.execute("INSERT INTO messages(id,conversation_id,role,content,thinking,created_at,sort_order)
-                VALUES(?1,?2,'assistant',?3,?4,?5,(SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?2))
+            let changed=c.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,thinking,created_at,sort_order)
+                VALUES(?1,?2,'assistant',?3,?4,?5,(SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?2))
                 ON CONFLICT(id) DO UPDATE SET content=excluded.content,thinking=excluded.thinking
-                WHERE messages.conversation_id=excluded.conversation_id AND messages.role='assistant'",
+                WHERE deepseek_code_messages.conversation_id=excluded.conversation_id AND deepseek_code_messages.role='assistant'",
                 params![message,id,text,thinking,chrono::Utc::now().to_rfc3339()])?;
             ensure!(changed==1,"Child segment identity changed");
             Ok(())
@@ -123,13 +123,13 @@ impl ExecutorHistory {
         snapshot: &Value,
     ) -> Result<crate::request_usage::UsageTotals> {
         self.child_repo().write("save child request",|c,id|{
-            c.execute("INSERT OR IGNORE INTO messages(id,conversation_id,role,content,created_at,sort_order)
-                VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?2))",
+            c.execute("INSERT OR IGNORE INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order)
+                VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?2))",
                 params![message,id,chrono::Utc::now().to_rfc3339()])?;
-            ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'")?.exists([message,id])?,"Child request message identity changed");
+            ensure!(c.prepare_cached("SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'")?.exists([message,id])?,"Child request message identity changed");
             // The current request may still be streaming. Keep its previously
             // persisted snapshot out of the base for the next cumulative update.
-            let mut q=c.prepare_cached("SELECT normalized_usage FROM model_requests
+            let mut q=c.prepare_cached("SELECT normalized_usage FROM deepseek_code_model_requests
                 WHERE conversation_id=?1 AND origin_session IS NULL AND (?2 IS NULL OR id IS NOT ?2)")?;
             let rows = q.query_map(params![id,snapshot["id"].as_str()], |row| request_repo::tokens(row, 0))?;
             let prior = rows.collect::<rusqlite::Result<crate::request_usage::UsageTotals>>()?;
@@ -239,7 +239,7 @@ fn owner_binding(
     let isolated = if actual != owner && p.project_id == child_row.project_id {
         let saved: Option<(String, String)> = c
             .query_row(
-                "SELECT source_path,path FROM conversation_worktrees WHERE conversation_id=?1",
+                "SELECT source_path,path FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1",
                 [child],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -257,7 +257,7 @@ fn owner_binding(
     );
     let mut binding = json!({"runtime":root.canonicalize()?,"parent_project":p.project_id,"parent_mode":p.workspace_mode,"child_project":child_row.project_id,"child_mode":child_row.workspace_mode,"owner_cwd":owner,"cwd":actual,"provider":child_row.provider,"model":child_row.model});
     if split {
-        let (p,k):(String,String)=c.query_row("SELECT p.incarnation,c.incarnation FROM session_execution_parents e JOIN conversations p ON (p.id,p.incarnation)=(e.parent_id,e.parent_incarnation) JOIN conversations c ON c.id=e.child_id WHERE p.id=?1 AND c.id=?2",[parent,child],|r|Ok((r.get(0)?,r.get(1)?))).context("Child execution parent changed")?;
+        let (p,k):(String,String)=c.query_row("SELECT p.incarnation,c.incarnation FROM deepseek_code_session_execution_parents e JOIN deepseek_code_conversations p ON (p.id,p.incarnation)=(e.parent_id,e.parent_incarnation) JOIN deepseek_code_conversations c ON c.id=e.child_id WHERE p.id=?1 AND c.id=?2",[parent,child],|r|Ok((r.get(0)?,r.get(1)?))).context("Child execution parent changed")?;
         binding["parent_incarnation"] = p.into();
         binding["child_incarnation"] = k.into();
     }
@@ -277,7 +277,7 @@ impl super::Stores {
         })
     }
     pub(crate) fn child_of(&self, parent: &str, child: &str) -> Result<bool> {
-        self.global().read(|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM session_execution_parents e JOIN conversations p ON (p.id,p.incarnation)=(e.parent_id,e.parent_incarnation) WHERE e.child_id=?1 AND p.id=?2)",[child,parent],|r|r.get(0))?))
+        self.global().read(|c|Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_session_execution_parents e JOIN deepseek_code_conversations p ON (p.id,p.incarnation)=(e.parent_id,e.parent_incarnation) WHERE e.child_id=?1 AND p.id=?2)",[child,parent],|r|r.get(0))?))
     }
 }
 impl crate::db::DbManager {
@@ -292,7 +292,7 @@ impl crate::db::DbManager {
     pub(crate) fn child_of(&self, parent: &str, child: &str) -> Result<bool> {
         self.with_conn(|c|{
             if crate::services::subagents::list_invocations(c,parent,None)?.iter().any(|row|row.child_session_id==child){return Ok(true);}
-            Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM conversation_private_workspace_bindings WHERE child_id=?1 AND parent_id=?2)",[child,parent],|r|r.get(0))?)
+            Ok(c.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversation_private_workspace_bindings WHERE child_id=?1 AND parent_id=?2)",[child,parent],|r|r.get(0))?)
         })?
     }
 }
@@ -324,12 +324,12 @@ impl ExecutorHistory {
                     "Child execution parent changed"
                 );
                 let authority=owner.connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,|c| {
-                    let mut query=c.prepare("SELECT source,origin_id,content_json FROM session_permission_authority WHERE conversation_id=?1 ORDER BY id")?;
+                    let mut query=c.prepare("SELECT source,origin_id,content_json FROM deepseek_code_session_permission_authority WHERE conversation_id=?1 ORDER BY id")?;
                     let rows=query.query_map([owner.id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?;
                     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
                 })?;
                 child.write_locked("refresh child authority",|w|{
-                    let mut insert=w.0.prepare_cached("INSERT OR IGNORE INTO session_permission_authority(conversation_id,source,origin_id,content_json) VALUES(?1,?2,?3,?4)")?;
+                    let mut insert=w.0.prepare_cached("INSERT OR IGNORE INTO deepseek_code_session_permission_authority(conversation_id,source,origin_id,content_json) VALUES(?1,?2,?3,?4)")?;
                     for (source,id,content) in &authority{insert.execute(params![child.id(),source,id,content])?;}
                     Ok(())
                 })
@@ -343,7 +343,7 @@ impl SessionRepository<'_> {
     pub(crate) fn has_worker_report(&self, report: &str) -> Result<bool> {
         self.read(|c, id| {
             Ok(
-                c.prepare_cached("SELECT 1 FROM messages WHERE conversation_id=?1 AND id=?2")?
+                c.prepare_cached("SELECT 1 FROM deepseek_code_messages WHERE conversation_id=?1 AND id=?2")?
                     .exists([id, report])?,
             )
         })

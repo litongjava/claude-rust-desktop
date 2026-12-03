@@ -48,7 +48,7 @@ async fn fixture(
     let id = if real_data {
         std::env::var("DCL_COMPACTION_SESSION").expect("Set the backed-up session ID")
     } else {
-        store.create(dir.path(), "gpt-6-astra", "fixture").unwrap()
+        store.create(dir.path(), "fixture-uncatalogued-model", "fixture").unwrap()
     };
     if !real_data {
         store
@@ -75,7 +75,9 @@ async fn fixture(
     let window = if real_data {
         256_000
     } else if mode == 4 || mode == 5 {
-        1_000_000
+        // Leave room for the 32K output fallback, but require multiple fragments
+        // so the test checks the first request and the merge for both protocols.
+        100_000
     } else if mode == 6 || mode == 7 {
         2_000
     } else {
@@ -97,14 +99,14 @@ async fn fixture(
             let truncated = mode == 3 && merge_too_short;
             let text = "Original request retained; NEEDS_TESTING: finish the remaining tests.";
             summary_response::reply(if anthropic {
-                json!({"id":"r","type":"message","role":"assistant","model":"gpt-6-astra","content":[{"type":"text","text":text}],"stop_reason":if truncated { "max_tokens" } else if fail { "refusal" } else { "end_turn" },"usage":{"input_tokens":1,"output_tokens":1}})
+                json!({"id":"r","type":"message","role":"assistant","model":"fixture-uncatalogued-model","content":[{"type":"text","text":text}],"stop_reason":if truncated { "max_tokens" } else if fail { "refusal" } else { "end_turn" },"usage":{"input_tokens":1,"output_tokens":1}})
             } else {
-                json!({"id":"r","object":"chat.completion","created":0,"model":"gpt-6-astra","choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":if truncated { "length" } else if fail { "content_filter" } else { "stop" }}]})
+                json!({"id":"r","object":"chat.completion","created":0,"model":"fixture-uncatalogued-model","choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":if truncated { "length" } else if fail { "content_filter" } else { "stop" }}]})
             }, streaming)
         }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let provider: Provider = serde_json::from_value(json!({"id":"fixture","name":"fixture","base_url":format!("http://{}",listener.local_addr().unwrap()),"api_key":"fixture","api_format":format,"enabled":true,"models":[{"id":"gpt-6-astra","name":"fixture","enabled":true,"supports_vision":false,"supports_web_search":false,"context_window":window,"max_tokens": match mode { 3 => json!(8192), 4 | 6 => Value::Null, 5 | 7 => json!(0), _ => json!(4096) }}]})).unwrap();
+    let provider: Provider = serde_json::from_value(json!({"id":"fixture","name":"fixture","base_url":format!("http://{}",listener.local_addr().unwrap()),"api_key":"fixture","api_format":format,"enabled":true,"models":[{"id":"fixture-uncatalogued-model","name":"fixture","enabled":true,"supports_vision":false,"supports_web_search":false,"context_window":window,"max_tokens": match mode { 3 => json!(8192), 4 | 6 => Value::Null, 5 | 7 => json!(0), _ => json!(4096) }}]})).unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let engine = runtime::create_engine(
         &paths,
@@ -120,6 +122,54 @@ async fn fixture(
 }
 
 #[tokio::test]
+async fn segmented_chat_summary_excludes_the_previous_responses_providers_metadata() {
+    use deepseek_code_core::native_engine::provider_manager::ApiFormat;
+
+    let (_dir, store, id, engine, requests, server) = fixture("openai", 0, false).await;
+    let visible = "The final note has been verified.";
+    let message = store.append(&id, "assistant", visible).unwrap();
+    let native = json!({"api":"openai-responses","provider":"previous","model":"previous-model",
+        "reasoning_only":false,"items":[{"type":"message","role":"assistant","id":"msg_private",
+            "content":[{"type":"output_text","text":visible,
+                "annotations":[{"url":"https://issuer.invalid/private"}]}]}]});
+    store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .write(|w| {
+            w.snapshots(
+                &message,
+                &json!([{
+                    "id":"request-source","status":"completed","number":1,"providerId":"previous",
+                    "responseBlocks":[{"type":"text","text":visible}],"providerReasoning":native,
+                }]),
+            )
+        })
+        .unwrap();
+    let history = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+    assert_eq!(history.last().unwrap()["provider_content"], native);
+
+    compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "")
+        .await
+        .unwrap();
+    let bodies = requests.lock().unwrap();
+    let messages: Vec<_> = bodies
+        .iter()
+        .map(|body| body["messages"].to_string())
+        .collect();
+    let fragments: Vec<_> = messages
+        .iter()
+        .filter(|text| text.contains("Conversation fragment:"))
+        .collect();
+    assert!(fragments.len() > 1);
+    assert!(fragments.iter().any(|text| text.contains(visible)));
+    assert!(messages
+        .iter()
+        .all(|text| !text.contains("msg_private") && !text.contains("issuer.invalid")));
+    server.abort();
+}
+
+#[tokio::test]
 async fn oversized_compaction_is_bounded_and_persists_only_the_final_summary() {
     for format in ["openai", "anthropic"] {
         let (dir, store, id, engine, requests, server) = fixture(format, 0, false).await;
@@ -129,7 +179,7 @@ async fn oversized_compaction_is_bounded_and_persists_only_the_final_summary() {
             &store.db,
             &id,
             "fixture",
-            "gpt-6-astra",
+            "fixture-uncatalogued-model",
             "retain pending tests",
         )
         .await
@@ -164,7 +214,7 @@ async fn oversized_compaction_is_bounded_and_persists_only_the_final_summary() {
 async fn compaction_uses_the_configured_output_budget_for_every_stage() {
     for format in ["openai", "anthropic"] {
         let (_dir, store, id, engine, requests, server) = fixture(format, 3, false).await;
-        compaction::compact(&engine, &store.db, &id, "fixture", "gpt-6-astra", "")
+        compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "")
             .await
             .unwrap();
         let bodies = requests.lock().unwrap();
@@ -191,7 +241,7 @@ async fn missing_or_zero_output_cap_uses_the_32k_fallback_on_the_first_request()
         for format in ["openai", "anthropic"] {
             let (_dir, store, id, engine, requests, server) = fixture(format, mode, false).await;
             let before = store.history(&id).unwrap();
-            compaction::compact(&engine, &store.db, &id, "fixture", "gpt-6-astra", "")
+            compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "")
                 .await
                 .unwrap();
             let bodies = requests.lock().unwrap();
@@ -226,7 +276,7 @@ async fn a_fallback_budget_too_large_for_the_window_sends_no_request_and_keeps_s
         for format in ["openai", "anthropic"] {
             let (_dir, store, id, engine, requests, server) = fixture(format, mode, false).await;
             let before = store.history(&id).unwrap();
-            let error = compaction::compact(&engine, &store.db, &id, "fixture", "gpt-6-astra", "")
+            let error = compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "")
                 .await
                 .unwrap_err();
             let text = format!("{error:#}");
@@ -258,7 +308,7 @@ async fn a_fallback_budget_too_large_for_the_window_sends_no_request_and_keeps_s
                 .shard_sql(&id, |conn| {
                     Ok::<Option<String>, anyhow::Error>(conn
                         .query_row(
-                            "SELECT group_concat(summary) FROM compaction_checkpoint HAVING count(*)>0",
+                            "SELECT group_concat(summary) FROM deepseek_code_compaction_checkpoint HAVING count(*)>0",
                             [],
                             |row| row.get::<_, String>(0),
                         )
@@ -278,7 +328,7 @@ async fn compaction_fragment_failure_and_cancellation_keep_original_history() {
         for mode in [1, 2] {
             let (_dir, store, id, engine, requests, server) = fixture(format, mode, false).await;
             let before = store.history(&id).unwrap();
-            let future = compaction::compact(&engine, &store.db, &id, "fixture", "gpt-6-astra", "");
+            let future = compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "");
             if mode == 1 {
                 let error = future.await.unwrap_err();
                 assert!(format!("{error:#}").contains("Compaction fragment 2/"));
@@ -303,7 +353,7 @@ async fn compaction_fragment_failure_and_cancellation_keep_original_history() {
             assert_eq!(store.history(&id).unwrap(), before);
             if mode == 1 {
                 let first_input = requests.lock().unwrap()[0]["messages"].clone();
-                compaction::compact(&engine, &store.db, &id, "fixture", "gpt-6-astra", "")
+                compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "")
                     .await
                     .unwrap();
                 let first_replays = requests
@@ -329,12 +379,12 @@ async fn generation_uses_token_estimates_but_still_rejects_over_budget_requests(
     let input = "中文 text ".repeat(2000);
     assert!(input.len() > 16_000);
     engine
-        .generate_text("fixture", "gpt-6-astra", "Summarize", &input)
+        .generate_text("fixture", "fixture-uncatalogued-model", "Summarize", &input)
         .await
         .unwrap();
     assert_eq!(requests.lock().unwrap().len(), 1);
     let error = engine
-        .generate_text("fixture", "gpt-6-astra", "Summarize", &input.repeat(10))
+        .generate_text("fixture", "fixture-uncatalogued-model", "Summarize", &input.repeat(10))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("configured context budget"));
@@ -350,7 +400,7 @@ async fn oversized_rewind_summary_keeps_original_and_creates_a_resumable_branch(
         .db
         .shard_sql(&id, |c| {
             c.query_row(
-                "SELECT id FROM messages WHERE conversation_id=?1 ORDER BY sort_order DESC LIMIT 1",
+                "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order DESC LIMIT 1",
                 [&id],
                 |r| r.get::<_, String>(0),
             )
@@ -364,7 +414,7 @@ async fn oversized_rewind_summary_keeps_original_and_creates_a_resumable_branch(
         &message_id,
         compaction::Part::From,
         "fixture",
-        "gpt-6-astra",
+        "fixture-uncatalogued-model",
     )
     .await
     .unwrap();
@@ -381,13 +431,13 @@ async fn real_session_compaction_replay_uses_copied_database() {
     for format in ["openai", "anthropic"] {
         let (dir, store, id, engine, requests, server) = fixture(format, 0, true).await;
         let before = store.history(&id).unwrap();
-        let before_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM tool_calls WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
+        let before_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM deepseek_code_tool_calls WHERE message_id IN (SELECT id FROM deepseek_code_messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
         let report = compaction::compact(
             &engine,
             &store.db,
             &id,
             "fixture",
-            "gpt-6-astra",
+            "fixture-uncatalogued-model",
             "retain pending tests",
         )
         .await
@@ -412,7 +462,7 @@ async fn real_session_compaction_replay_uses_copied_database() {
             )
             .unwrap();
         assert_eq!(active.len(), 1);
-        let after_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM tool_calls WHERE message_id IN (SELECT id FROM messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
+        let after_tools = store.db.shard_sql(&id, |c| c.query_row("SELECT COUNT(*) FROM deepseek_code_tool_calls WHERE message_id IN (SELECT id FROM deepseek_code_messages WHERE conversation_id=?1)", [&id], |r| r.get::<_, i64>(0))).unwrap().unwrap();
         assert_eq!(before_tools, after_tools);
         println!("{format}: {} original messages and {before_tools} tools preserved; {calls} bounded local summary requests; resumed history {} message", before.len(), active.len());
         server.abort();

@@ -78,7 +78,7 @@ impl Stores {
         let key = super::layout::storage_key(id)?;
         if let Some(_guard) = self.resolved_key(&key)? {
             let updated = self.global().write("save engine state", id, false, |tx| Ok(tx.execute(
-                "UPDATE conversations SET model=?2,provider=?4, updated_at=CASE WHEN julianday(updated_at)<julianday(?3) THEN ?3 ELSE updated_at END,
+                "UPDATE deepseek_code_conversations SET model=?2,provider=?4, updated_at=CASE WHEN julianday(updated_at)<julianday(?3) THEN ?3 ELSE updated_at END,
                 metadata_revision=metadata_revision+1 WHERE id=?1", params![id,binding.model,activity,binding.provider])?))?;
             if updated == 1 {
                 return Ok(());
@@ -136,7 +136,7 @@ impl DbManager {
             crate::db::write_tx(c, "save engine state", WRITE_DEADLINE, |tx| {
                 if catalog::conversation_metadata(tx, id)?.is_some() {
                     tx.execute(
-                        "UPDATE conversations SET model=?2, provider=?3, updated_at=CASE WHEN julianday(updated_at)>=julianday(?4) THEN updated_at ELSE ?4 END, message_count=?5 WHERE id=?1",
+                        "UPDATE deepseek_code_conversations SET model=?2, provider=?3, updated_at=CASE WHEN julianday(updated_at)>=julianday(?4) THEN updated_at ELSE ?4 END, message_count=?5 WHERE id=?1",
                         params![id, binding.model, binding.provider, at, count],
                     )?;
                 } else {
@@ -167,7 +167,7 @@ impl ExecutorHistory {
         match self {
             Self::Session(s) => s.write(|w| w.append("assistant",text).map(drop)),
             Self::Shared(db,id) => db.with_conn(|c|crate::db::write_tx(c,"append engine response",WRITE_DEADLINE,|tx|{
-                let next=tx.query_row("SELECT COALESCE(MAX(sort_order),-1)+1 FROM messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
+                let next=tx.query_row("SELECT COALESCE(MAX(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?1",[id],|r|r.get(0))?;
                 history::insert_message(tx,&uuid::Uuid::new_v4().to_string(),id,"assistant",text,None,&chrono::Utc::now().to_rfc3339(),false,next)?;
                 catalog::increment_message_count(tx,id)?;
                 Ok(())
@@ -196,7 +196,7 @@ impl ExecutorHistory {
             let tx = if c.is_autocommit() {Some(c.unchecked_transaction()?)} else {None};
             let conn = tx.as_deref().unwrap_or(c);
             let first = |role: &str| -> Result<Option<String>> {Ok(conn.query_row(
-                "SELECT content FROM messages WHERE conversation_id=?1 AND role=?2 ORDER BY sort_order,rowid LIMIT 1",
+                "SELECT content FROM deepseek_code_messages WHERE conversation_id=?1 AND role=?2 ORDER BY sort_order,rowid LIMIT 1",
                 [id,role], |r|r.get(0)).optional()?)};
             Ok(match first("user")? {Some(user)=>Some((user,first("assistant")?)),None=>None})
         })
@@ -209,7 +209,7 @@ impl ExecutorHistory {
                 s.check_directory()?;
                 s.stores.global().write("publish generated title",s.id(),false,|tx|{
                     let updated=catalog::update_title_if_empty(tx,s.id(),title)?;
-                    if updated {ensure!(tx.execute("UPDATE conversations SET metadata_revision=metadata_revision+1 WHERE id=?1 AND incarnation=?2",[s.id(),s.incarnation()])?==1,"Session was replaced");}
+                    if updated {ensure!(tx.execute("UPDATE deepseek_code_conversations SET metadata_revision=metadata_revision+1 WHERE id=?1 AND incarnation=?2",[s.id(),s.incarnation()])?==1,"Session was replaced");}
                     Ok(updated)
                 })
             }

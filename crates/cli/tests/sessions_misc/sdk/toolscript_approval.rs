@@ -84,12 +84,14 @@ impl ScriptServer {
         std::fs::create_dir_all(root.join("data")).unwrap();
         // Authorize only the outer container. Inner Write must still ask (or
         // deny headlessly); loading/allowing ToolScript grants it no authority.
+        std::fs::create_dir_all(root.join("data/config")).unwrap();
         std::fs::write(
-            root.join("data/settings.json"),
+            root.join("data/config/settings.json"),
             json!({"permissions":{"allow":if stop {vec!["ToolScript", "TaskStop"]} else {vec!["ToolScript"]}}}).to_string(),
         )
         .unwrap();
-        std::fs::write(root.join("data/providers.json"),json!([{"id":"fixture","name":"Fixture","base_url":base,"api_key":"fixture-only","api_format":"openai","enabled":true,"models":[{"id":"fixture-model","name":"Fixture","enabled":true,"context_window":128000,"max_tokens":4096,"supports_web_search":false,"supports_vision":false}]}]).to_string()).unwrap();
+        std::fs::create_dir_all(root.join("data/config")).unwrap();
+        std::fs::write(root.join("data/config/providers.json"),json!([{"id":"fixture","name":"Fixture","base_url":base,"api_key":"fixture-only","api_format":"openai","enabled":true,"models":[{"id":"fixture-model","name":"Fixture","enabled":true,"context_window":128000,"max_tokens":4096,"supports_web_search":false,"supports_vision":false}]}]).to_string()).unwrap();
         Self { task, fixture }
     }
     fn client(&self, root: &Path) -> Client {
@@ -129,7 +131,7 @@ fn origin(pending: &Value) -> (&str, &str) {
     (id, parent)
 }
 fn jobs(root: &Path) -> Vec<std::path::PathBuf> {
-    std::fs::read_dir(root.join("data/toolscript-jobs"))
+    std::fs::read_dir(root.join("data/tasks/toolscript-jobs"))
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect()
@@ -166,7 +168,7 @@ fn rows(root: &Path) -> Vec<Value> {
 
 fn session_rows(root:&Path,session:&str)->Vec<Value> {
     let conn=fixture_sql::shard_connection(&root.join("data"),session).unwrap();
-    let mut stmt=conn.prepare("SELECT t.id,t.name,t.input,t.output,t.is_error,o.parent_tool_call_id FROM tool_calls t LEFT JOIN tool_call_origins o ON o.tool_call_id=t.id ORDER BY t.id").unwrap();
+    let mut stmt=conn.prepare("SELECT t.id,t.name,t.input,t.output,t.is_error,o.parent_tool_call_id FROM deepseek_code_tool_calls t LEFT JOIN deepseek_code_tool_call_origins o ON o.tool_call_id=t.id ORDER BY t.id").unwrap();
     let rows=stmt.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"input":r.get::<_,Option<String>>(2)?,"output":r.get::<_,Option<String>>(3)?,"is_error":r.get::<_,bool>(4)?,"parent":r.get::<_,Option<String>>(5)?}))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
     for row in &rows {
         println!("J4_DB {row}");
@@ -342,8 +344,9 @@ async fn sdk_toolscript_policy_refresh_while_waiting_revokes_allow() {
     let (id, parent) = origin(&pending);
     // The decision is delivered after a durable deny; execution must re-read it
     // even when this races the periodic 500ms refresh.
+    std::fs::create_dir_all(root.path().join("data/config")).unwrap();
     std::fs::write(
-        root.path().join("data/settings.json"),
+        root.path().join("data/config/settings.json"),
         r#"{"permissions":{"deny":["Write"]}}"#,
     )
     .unwrap();
@@ -363,8 +366,9 @@ async fn sdk_toolscript_corrupt_policy_cancels_waiting_prompt() {
     client.send(user("wait for approval")).await;
     let pending = client.frame("control_request").await;
     let (id, parent) = origin(&pending);
+    std::fs::create_dir_all(root.path().join("data/config")).unwrap();
     std::fs::write(
-        root.path().join("data/settings.json"),
+        root.path().join("data/config/settings.json"),
         r#"{"permissions":{"deny":7}}"#,
     )
     .unwrap();
@@ -620,8 +624,9 @@ async fn sdk_toolscript_hook_ask_is_not_bypassed_by_an_allow_rule() {
     let server = ScriptServer::start(root.path(), WRITE, false).await;
     let hook =
         json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask"}});
+    std::fs::create_dir_all(root.path().join("data/config")).unwrap();
     std::fs::write(
-        root.path().join("data/settings.json"),
+        root.path().join("data/config/settings.json"),
         json!({
             "permissions":{"allow":["ToolScript","Write"]},
             "hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{
@@ -657,8 +662,9 @@ async fn sdk_toolscript_hook_still_asks_after_a_session_rule_is_committed() {
     let server = ScriptServer::start(root.path(), source, false).await;
     let hook =
         json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask"}});
+    std::fs::create_dir_all(root.path().join("data/config")).unwrap();
     std::fs::write(
-        root.path().join("data/settings.json"),
+        root.path().join("data/config/settings.json"),
         json!({
             "permissions":{"allow":["ToolScript"]},
             "hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{

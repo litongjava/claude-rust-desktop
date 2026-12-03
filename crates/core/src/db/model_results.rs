@@ -67,6 +67,32 @@ pub(crate) struct ModelCall {
     pub provider_call_id: Option<String>,
 }
 
+impl ModelCall {
+    pub(crate) fn wire_id(&self) -> &str {
+        self.provider_call_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    pub(crate) fn replay_result(&self, mut result: Value) -> Value {
+        if self.wire_id() != self.id {
+            result[OCCURRENCE_ID] = Value::String(self.id.clone());
+        }
+        result
+    }
+}
+
+// Local readers need the unique database occurrence even when multiple steps
+// reuse a provider ID. Strip this provenance before serializing model input.
+pub(crate) const OCCURRENCE_ID: &str = "_tool_occurrence_id";
+
+pub(crate) fn result_occurrence<'a>(result: &'a Value, wire_field: &str) -> Option<&'a str> {
+    result[OCCURRENCE_ID]
+        .as_str()
+        .or_else(|| result[wire_field].as_str())
+}
+
 pub(crate) fn calls(conn: &Connection, message: &str, session: &str) -> Result<Vec<ModelCall>> {
     read_calls(conn, message, session, false)
 }
@@ -91,7 +117,7 @@ fn read_calls(
         "SELECT t.id,t.message_id,t.name,t.input,coalesce(s.display_text,t.model_output,t.output),
                 t.is_error,t.sort_order,t.model_checked=0 AND t.model_output IS NULL AND s.tool_use_id IS NULL,
                 t.request_id,t.provider_call_id
-         FROM tool_calls t LEFT JOIN mcp_tool_outputs s
+         FROM deepseek_code_tool_calls t LEFT JOIN deepseek_code_mcp_tool_outputs s
            ON ?3 AND s.conversation_id=?2 AND s.tool_use_id=t.id AND s.display_text=t.output
          WHERE t.message_id=?1 ORDER BY t.sort_order,t.rowid",
     ) {
@@ -100,7 +126,7 @@ fn read_calls(
             let stmt = conn.prepare_cached(
                 "SELECT t.id,t.message_id,t.name,t.input,coalesce(s.display_text,t.model_output,t.output),
                         t.is_error,t.sort_order,t.model_checked=0 AND t.model_output IS NULL AND s.tool_use_id IS NULL
-                 FROM tool_calls t LEFT JOIN mcp_tool_outputs s
+                 FROM deepseek_code_tool_calls t LEFT JOIN deepseek_code_mcp_tool_outputs s
                    ON ?3 AND s.conversation_id=?2 AND s.tool_use_id=t.id AND s.display_text=t.output
                  WHERE t.message_id=?1 ORDER BY t.sort_order,t.rowid",
             )?;
@@ -165,8 +191,8 @@ pub(crate) fn provider_content(
     let mut query = conn.prepare_cached(
         "SELECT t.model_output, s.content_json, s.model_content_json,
                 CASE WHEN NOT t.model_checked AND t.model_output IS NULL THEN t.output END
-         FROM tool_calls t JOIN messages m ON m.id=t.message_id
-         LEFT JOIN mcp_tool_outputs s ON s.conversation_id=m.conversation_id AND s.tool_use_id=t.id AND s.display_text=t.output
+         FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id
+         LEFT JOIN deepseek_code_mcp_tool_outputs s ON s.conversation_id=m.conversation_id AND s.tool_use_id=t.id AND s.display_text=t.output
          WHERE t.id=?1 AND t.name=?2 AND m.conversation_id=?3 AND t.output IS NOT NULL")?;
     let mut rows = query.query(rusqlite::params![id, name, session])?;
     let Some(row) = rows.next()? else {
@@ -228,7 +254,7 @@ pub(crate) fn message_text(
     if row.role == "user" {
         let text: Option<String> = conn
             .query_row(
-                "SELECT model_content FROM messages WHERE id=?",
+                "SELECT model_content FROM deepseek_code_messages WHERE id=?",
                 [&row.id],
                 |r| r.get(0),
             )
@@ -276,9 +302,9 @@ pub(crate) fn legacy_search(
     notification: bool,
 ) -> Result<Option<Projected>> {
     let query = if notification {
-        "SELECT CAST(content AS BLOB) FROM messages WHERE id=?"
+        "SELECT CAST(content AS BLOB) FROM deepseek_code_messages WHERE id=?"
     } else {
-        "SELECT CAST(output AS BLOB) FROM tool_calls WHERE id=?"
+        "SELECT CAST(output AS BLOB) FROM deepseek_code_tool_calls WHERE id=?"
     };
     let bytes: Vec<u8> = conn.query_row(query, [id], |r| r.get(0))?;
     let raw = String::from_utf8_lossy(&bytes);
@@ -310,7 +336,7 @@ pub(crate) fn read_messages<T>(
     let mut query = conn.prepare_cached(
         "SELECT id,conversation_id,role,coalesce(model_content,content),thinking,created_at,
                 is_compact_boundary,sort_order,model_content IS NULL
-         FROM messages WHERE conversation_id=? ORDER BY sort_order,rowid",
+         FROM deepseek_code_messages WHERE conversation_id=? ORDER BY sort_order,rowid",
     )?;
     let mut rows = query.query([session])?;
     let mut messages = Vec::new();

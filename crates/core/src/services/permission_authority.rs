@@ -49,7 +49,7 @@ pub fn record_conn(
     if texts.iter().all(|text| text.is_empty()) {
         return Ok(());
     }
-    conn.execute("INSERT INTO session_permission_authority(conversation_id,source,origin_id,content_json) VALUES(?1,?2,?3,?4)", params![session,source.name(),uuid::Uuid::new_v4().to_string(),serde_json::to_string(&texts)?])?;
+    conn.execute("INSERT INTO deepseek_code_session_permission_authority(conversation_id,source,origin_id,content_json) VALUES(?1,?2,?3,?4)", params![session,source.name(),uuid::Uuid::new_v4().to_string(),serde_json::to_string(&texts)?])?;
     Ok(())
 }
 pub fn record_user(db:&impl crate::db::session_store::SessionAccess,session:&str,content:&Value)->Result<()>{
@@ -61,7 +61,7 @@ pub fn ensure_user(db:&impl crate::db::session_store::SessionAccess,session:&str
 }
 /// Forks and owned children inherit reviewed human intent; an empty /clear does not.
 pub fn inherit_conn(conn: &Connection, parent: &str, child: &str) -> Result<()> {
-    conn.execute("INSERT OR IGNORE INTO session_permission_authority(conversation_id,source,origin_id,content_json) SELECT ?1,source,origin_id,content_json FROM session_permission_authority WHERE conversation_id=?2 ORDER BY id", params![child,parent])?;
+    conn.execute("INSERT OR IGNORE INTO deepseek_code_session_permission_authority(conversation_id,source,origin_id,content_json) SELECT ?1,source,origin_id,content_json FROM deepseek_code_session_permission_authority WHERE conversation_id=?2 ORDER BY id", params![child,parent])?;
     Ok(())
 }
 pub fn inherit(db: &DbManager, parent: &str, child: &str) -> Result<()> {
@@ -73,9 +73,9 @@ pub fn history(db:&impl crate::db::session_store::SessionAccess,session:&str,max
     db.select_session(session)?.authority_history(max_bytes)
 }
 pub(crate) fn history_conn(conn:&Connection,session:&str,max_bytes:usize)->Result<Vec<Value>> {
-        let total: i64 = conn.query_row("SELECT COALESCE(SUM(length(CAST(content_json AS BLOB))),0) FROM session_permission_authority WHERE conversation_id=?1",[session],|row|row.get(0))?;
+        let total: i64 = conn.query_row("SELECT COALESCE(SUM(length(CAST(content_json AS BLOB))),0) FROM deepseek_code_session_permission_authority WHERE conversation_id=?1",[session],|row|row.get(0))?;
         ensure!(total <= max_bytes as i64,"Verified user authorization exceeds the classifier input limit; start a new session with complete constraints");
-        let mut query=conn.prepare("SELECT source,content_json FROM session_permission_authority WHERE conversation_id=?1 ORDER BY id")?;
+        let mut query=conn.prepare("SELECT source,content_json FROM deepseek_code_session_permission_authority WHERE conversation_id=?1 ORDER BY id")?;
         let mut rows=query.query([session])?;let mut messages=Vec::new();
         while let Some(row)=rows.next()? {
             let source:String=row.get(0)?;ensure!(matches!(source.as_str(),"user"|"approved_plan"),"Unknown authorization provenance");
@@ -260,7 +260,7 @@ mod tests {
         assert!(history(&context.db, &session, 8192).unwrap().is_empty());
         let manager = crate::runtime::default_permissions();
         manager.set_mode(PermissionMode::PlanMode);
-        context.db.fixture_shard(&session, |conn|conn.execute_batch("CREATE TRIGGER reject_authority BEFORE INSERT ON session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).unwrap().unwrap();
+        context.db.fixture_shard(&session, |conn|conn.execute_batch("CREATE TRIGGER reject_authority BEFORE INSERT ON deepseek_code_session_permission_authority BEGIN SELECT RAISE(ABORT,'fixture failure'); END;")).unwrap().unwrap();
         assert!(crate::services::plan_approval::commit_approved_mode(
             &context,
             &session,

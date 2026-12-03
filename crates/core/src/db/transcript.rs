@@ -7,7 +7,7 @@ pub(crate) struct MessageIds(String);
 impl MessageIds {
     pub(crate) fn for_shard(c: &rusqlite::Connection) -> anyhow::Result<Self> {
         Ok(Self(c.query_row(
-            "SELECT incarnation FROM manifest WHERE singleton=1",
+            "SELECT incarnation FROM deepseek_code_manifest WHERE singleton=1",
             [],
             |r| r.get(0),
         )?))
@@ -61,7 +61,7 @@ pub(crate) fn display_usage(
     let mut all = UsageTotals::default();
     let mut local = UsageTotals::default();
     let mut stmt = conn.prepare_cached(
-        "SELECT message_id=?2, normalized_usage FROM model_requests
+        "SELECT message_id=?2, normalized_usage FROM deepseek_code_model_requests
         WHERE conversation_id=?1 AND origin_session IS NULL",
     )?;
     let mut rows = stmt.query([id, message])?;
@@ -85,7 +85,7 @@ pub fn enriched_messages(
     let mut accounting = std::collections::HashMap::<String, Vec<serde_json::Value>>::new();
     let mut query = conn.prepare(
         "SELECT message_id,id,rowid,model,provider_id,normalized_usage,origin_session
-        FROM model_requests WHERE conversation_id=?1",
+        FROM deepseek_code_model_requests WHERE conversation_id=?1",
     )?;
     let mut rows = query.query([id])?;
     while let Some(row) = rows.next()? {
@@ -177,7 +177,7 @@ pub fn replace_messages(
                 msg.get(key).and_then(|v| v.as_str()).is_none_or(|source| source == id)
             })
                 && (previous.is_some() || foreign_key.is_none() || tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM removed_message_owners WHERE id=?1 AND role=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM deepseek_code_removed_message_owners WHERE id=?1 AND role=?2)",
                     rusqlite::params![foreign_key,role], |r|r.get::<_,bool>(0))?),
             "Message ID belongs to a different conversation"
         );
@@ -198,8 +198,8 @@ pub fn replace_messages(
             super::message_repo::save_user_message(tx, &msg_id, id, &content, &now, idx as i64)?;
             if prior_content.as_ref() != Some(&normalized) {
                 tx.execute(
-                    "INSERT INTO message_metadata VALUES(?1,?2) ON CONFLICT(message_id)
-                     DO UPDATE SET value=json_patch(message_metadata.value,excluded.value)",
+                    "INSERT INTO deepseek_code_message_metadata VALUES(?1,?2) ON CONFLICT(message_id)
+                     DO UPDATE SET value=json_patch(deepseek_code_message_metadata.value,excluded.value)",
                     [&msg_id, r#"{"promptOrigin":"transcript"}"#],
                 )?;
             }
@@ -210,7 +210,7 @@ pub fn replace_messages(
                 .unwrap_or_else(|| content.to_string());
             if previous.is_some() {
                 tx.execute(
-                    "UPDATE messages SET content = ?1, sort_order = ?2 WHERE id = ?3",
+                    "UPDATE deepseek_code_messages SET content = ?1, sort_order = ?2 WHERE id = ?3",
                     rusqlite::params![content, idx as i64, msg_id],
                 )?;
             } else {

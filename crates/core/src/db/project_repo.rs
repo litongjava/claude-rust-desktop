@@ -68,7 +68,7 @@ pub fn insert_project(
     updated_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO projects (id, name, description, instructions, workspace_path, is_archived, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
+        "INSERT INTO deepseek_code_projects (id, name, description, instructions, workspace_path, is_archived, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
     )?;
     stmt.execute(params![
         id,
@@ -85,7 +85,7 @@ pub fn insert_project(
 
 pub fn get_project(conn: &Connection, id: &str) -> Result<Option<ProjectRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, description, instructions, workspace_path, is_archived, created_at, updated_at FROM projects WHERE id = ?1"
+        "SELECT id, name, description, instructions, workspace_path, is_archived, created_at, updated_at FROM deepseek_code_projects WHERE id = ?1"
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -100,7 +100,7 @@ pub fn get_project(conn: &Connection, id: &str) -> Result<Option<ProjectRow>> {
 
 pub fn list_projects(conn: &Connection) -> Result<Vec<ProjectRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, name, description, instructions, workspace_path, is_archived, created_at, updated_at FROM projects ORDER BY updated_at DESC"
+        "SELECT id, name, description, instructions, workspace_path, is_archived, created_at, updated_at FROM deepseek_code_projects ORDER BY updated_at DESC"
     )?;
     let rows = stmt.query_map([], |row| row_to_project(row))?;
     let mut result = Vec::new();
@@ -131,7 +131,7 @@ pub fn update_project(
     let is_archived = is_archived.unwrap_or(current.is_archived);
 
     let mut stmt = conn.prepare_cached(
-        "UPDATE projects SET name = ?1, description = ?2, instructions = ?3, workspace_path = ?4, is_archived = ?5, updated_at = ?6 WHERE id = ?7"
+        "UPDATE deepseek_code_projects SET name = ?1, description = ?2, instructions = ?3, workspace_path = ?4, is_archived = ?5, updated_at = ?6 WHERE id = ?7"
     )?;
     let now = chrono::Utc::now().to_rfc3339();
     stmt.execute(params![
@@ -147,16 +147,16 @@ pub fn update_project(
 }
 
 pub fn delete_project(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("UPDATE conversations SET project_id = NULL, workspace_path = NULL WHERE project_id = ?1", params![id])?;
-    conn.execute("DELETE FROM project_folders WHERE project_id = ?1", params![id])?;
-    conn.execute("DELETE FROM project_files WHERE project_id = ?1", params![id])?;
-    let mut stmt = conn.prepare_cached("DELETE FROM projects WHERE id = ?1")?;
+    conn.execute("UPDATE deepseek_code_conversations SET project_id = NULL, workspace_path = NULL WHERE project_id = ?1", params![id])?;
+    conn.execute("DELETE FROM deepseek_code_project_folders WHERE project_id = ?1", params![id])?;
+    conn.execute("DELETE FROM deepseek_code_project_files WHERE project_id = ?1", params![id])?;
+    let mut stmt = conn.prepare_cached("DELETE FROM deepseek_code_projects WHERE id = ?1")?;
     stmt.execute(params![id])?;
     Ok(())
 }
 
 fn get_folders(conn: &Connection, project: &ProjectRow) -> Result<Vec<ProjectFolder>> {
-    let mut stmt = conn.prepare("SELECT path, trusted FROM project_folders WHERE project_id = ?1 ORDER BY sort_order")?;
+    let mut stmt = conn.prepare("SELECT path, trusted FROM deepseek_code_project_folders WHERE project_id = ?1 ORDER BY sort_order")?;
     let rows = stmt.query_map(params![project.id], |row| Ok(ProjectFolder { path: row.get(0)?, trusted: row.get(1)? }))?;
     let mut folders = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     if folders.is_empty() {
@@ -185,13 +185,13 @@ pub fn normalize_folders(paths: &[String]) -> Result<Vec<String>> {
 pub fn set_folders(conn: &Connection, id: &str, paths: &[String]) -> Result<()> {
     let paths = normalize_folders(paths)?;
     let current = get_project(conn, id)?.ok_or_else(|| anyhow::anyhow!("Project not found"))?;
-    conn.execute("DELETE FROM project_folders WHERE project_id = ?1", params![id])?;
+    conn.execute("DELETE FROM deepseek_code_project_folders WHERE project_id = ?1", params![id])?;
     for (index, path) in paths.iter().enumerate() {
         let trusted = current.folders.iter().any(|f| f.path == *path && f.trusted);
-        conn.execute("INSERT INTO project_folders (project_id, path, trusted, sort_order) VALUES (?1, ?2, ?3, ?4)", params![id, path, trusted, index as i64])?;
+        conn.execute("INSERT INTO deepseek_code_project_folders (project_id, path, trusted, sort_order) VALUES (?1, ?2, ?3, ?4)", params![id, path, trusted, index as i64])?;
     }
-    conn.execute("UPDATE projects SET workspace_path = ?1, updated_at = ?2 WHERE id = ?3", params![paths[0], chrono::Utc::now().to_rfc3339(), id])?;
-    conn.execute("UPDATE conversations SET workspace_path = ?1 WHERE project_id = ?2 AND id NOT IN (SELECT conversation_id FROM conversation_worktrees)", params![paths[0], id])?;
+    conn.execute("UPDATE deepseek_code_projects SET workspace_path = ?1, updated_at = ?2 WHERE id = ?3", params![paths[0], chrono::Utc::now().to_rfc3339(), id])?;
+    conn.execute("UPDATE deepseek_code_conversations SET workspace_path = ?1 WHERE project_id = ?2 AND id NOT IN (SELECT conversation_id FROM deepseek_code_conversation_worktrees)", params![paths[0], id])?;
     Ok(())
 }
 
@@ -202,7 +202,7 @@ pub fn trust_folders(conn: &Connection, id: &str, paths: &[String]) -> Result<()
     // Also materialize legacy projects before recording explicit consent.
     set_folders(conn, id, &project.folders.iter().map(|f| f.path.clone()).collect::<Vec<_>>())?;
     for path in paths {
-        conn.execute("UPDATE project_folders SET trusted = 1 WHERE project_id = ?1 AND path = ?2", params![id, path])?;
+        conn.execute("UPDATE deepseek_code_project_folders SET trusted = 1 WHERE project_id = ?1 AND path = ?2", params![id, path])?;
     }
     Ok(())
 }
@@ -240,7 +240,7 @@ pub fn insert_project_file(
     mime_type: Option<&str>,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO project_files (id, project_id, file_name, file_path, file_size, mime_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+        "INSERT INTO deepseek_code_project_files (id, project_id, file_name, file_path, file_size, mime_type) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
     )?;
     stmt.execute(params![id, project_id, file_name, file_path, file_size, mime_type])?;
     Ok(())
@@ -248,7 +248,7 @@ pub fn insert_project_file(
 
 pub fn list_project_files(conn: &Connection, project_id: &str) -> Result<Vec<ProjectFileRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, project_id, file_name, file_path, file_size, mime_type FROM project_files WHERE project_id = ?1"
+        "SELECT id, project_id, file_name, file_path, file_size, mime_type FROM deepseek_code_project_files WHERE project_id = ?1"
     )?;
     let rows = stmt.query_map(params![project_id], |row| row_to_project_file(row))?;
     let mut result = Vec::new();
@@ -259,7 +259,7 @@ pub fn list_project_files(conn: &Connection, project_id: &str) -> Result<Vec<Pro
 }
 
 pub fn delete_project_file(conn: &Connection, id: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM project_files WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("DELETE FROM deepseek_code_project_files WHERE id = ?1")?;
     stmt.execute(params![id])?;
     Ok(())
 }

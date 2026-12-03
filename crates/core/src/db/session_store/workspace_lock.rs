@@ -60,7 +60,7 @@ impl Stores {
         // A stale membership is harmless after owner exit, even after a crash.
         self.global().read(|c| {
             let mut q = c.prepare(
-                "SELECT incarnation, revision FROM execution_workspace_paths WHERE path_key=?1",
+                "SELECT incarnation, revision FROM deepseek_code_execution_workspace_paths WHERE path_key=?1",
             )?;
             for row in q.query_map([key], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
                 let (incarnation, added) = row?;
@@ -127,9 +127,9 @@ impl Stores {
         change: Option<(&str, i64)>,
     ) -> Result<()> {
         let (project, recorded): (Option<String>, Option<String>) = c.query_row(
-            "SELECT coalesce(w.path,p.workspace_path),c.workspace_path FROM conversations c
-             LEFT JOIN projects p ON p.id=c.project_id
-             LEFT JOIN conversation_worktrees w ON w.conversation_id=c.id AND w.project_id=p.id
+            "SELECT coalesce(w.path,p.workspace_path),c.workspace_path FROM deepseek_code_conversations c
+             LEFT JOIN deepseek_code_projects p ON p.id=c.project_id
+             LEFT JOIN deepseek_code_conversation_worktrees w ON w.conversation_id=c.id AND w.project_id=p.id
              WHERE c.id=?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -138,7 +138,7 @@ impl Stores {
             self.include_workspace_path(path, guards, |key| {
                 if let Some((incarnation, revision)) = change {
                     c.execute(
-                        "INSERT INTO execution_workspace_paths(incarnation,path_key,revision) VALUES(?1,?2,?3)
+                        "INSERT INTO deepseek_code_execution_workspace_paths(incarnation,path_key,revision) VALUES(?1,?2,?3)
                          ON CONFLICT(incarnation,path_key) DO UPDATE SET revision=excluded.revision",
                         rusqlite::params![incarnation, key, revision],
                     )?;
@@ -150,7 +150,7 @@ impl Stores {
             include(Path::new(path))?;
         }
         let mut extra = c.prepare(
-            "SELECT f.path FROM conversations c JOIN project_folders f
+            "SELECT f.path FROM deepseek_code_conversations c JOIN deepseek_code_project_folders f
             ON f.project_id=c.project_id WHERE c.id=?1 AND f.sort_order>0",
         )?;
         for path in extra.query_map([id], |r| r.get::<_, String>(0))? {
@@ -198,7 +198,7 @@ impl Stores {
 
 fn workspace_revision(c: &Connection, incarnation: &str) -> Result<i64> {
     Ok(c.query_row(
-        "SELECT coalesce(max(revision),0) FROM execution_workspace_paths WHERE incarnation=?1",
+        "SELECT coalesce(max(revision),0) FROM deepseek_code_execution_workspace_paths WHERE incarnation=?1",
         [incarnation],
         |r| r.get(0),
     )?)

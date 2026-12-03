@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use unicode_width::UnicodeWidthChar;
 
 /// Shared bottom composer contract between the idle editor and the live turn view:
-/// both pin the input box to the bottom with exactly one footer row beneath it.
+/// both reserve at least one status row and grow the box for extra footer rows.
 pub(crate) const COMPOSER_FOOTER_ROWS: usize = 1;
 /// Top border + bottom border + footer row around the editable input rows.
 pub(crate) const COMPOSER_CHROME_ROWS: usize = 2 + COMPOSER_FOOTER_ROWS;
@@ -120,7 +120,7 @@ fn wrapped_lines(prompt: &str, text: &str, width: usize) -> Vec<String> {
 /// The cursor position one row above or below in a wrapped prompt, keeping the
 /// column where it can. `None` at the first or last row, where the caller's own
 /// Up and Down behavior applies.
-pub(super) fn vertical_cursor(prompt: &str, chars: &[char], cursor: usize, limit: usize, down: bool) -> Option<usize> {
+pub(crate) fn vertical_cursor(prompt: &str, chars: &[char], cursor: usize, limit: usize, down: bool) -> Option<usize> {
     let (_, positions) = layout(prompt, chars, limit.max(4));
     let (row, cell) = *positions.get(cursor)?;
     let target = if down { row + 1 } else { row.checked_sub(1)? };

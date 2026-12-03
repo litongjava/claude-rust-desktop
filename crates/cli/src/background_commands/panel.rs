@@ -1,0 +1,894 @@
+//! Shared interactive /tasks list and details for the idle and running prompts.
+use super::{
+    background_sessions, job_runtime, runtime, safe_output, session_tasks, stop_task, task_rows,
+    Session, Task,
+};
+use crate::terminal::{
+    change_view,
+    input::editor::{wrap_detail, DisplayLine, Screen, TextStyle},
+    picker::{self, Entry, Picker, PickerState, PickerStep},
+};
+use anyhow::Result;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use deepseek_code_core::{db::session_store::SessionDb, runtime::RuntimePaths, tools::background_shell};
+use tokio::sync::oneshot;
+use serde_json::Value;
+use std::time::{Duration, Instant};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+pub(crate) enum View {
+    List,
+    Detail(String),
+}
+
+impl View {
+    fn read(self, paths: &RuntimePaths, owner: &SessionDb) -> Result<Response> {
+        let tasks = session_tasks(paths, owner)?;
+        match self {
+            Self::List => Ok(Response::List(tasks)),
+            Self::Detail(id) => read_detail(paths, owner.id(), tasks, &id),
+        }
+    }
+
+    fn load(self, paths: &RuntimePaths, owner: &SessionDb) -> oneshot::Receiver<Result<Response>> {
+        let (send, receive) = oneshot::channel();
+        let (paths, owner) = (paths.clone(), owner.clone());
+        tokio::task::spawn_blocking(move || {
+            let _ = send.send(self.read(&paths, &owner));
+        });
+        receive
+    }
+}
+
+pub(crate) enum Request {
+    View(View),
+    Stop { id: String, from_detail: bool },
+    Transcript(background_sessions::Job),
+}
+
+pub(crate) enum Response {
+    List(Vec<Task>),
+    Stopped(Vec<Task>),
+    Detail(Task, Value),
+    Transcript(Vec<change_view::Line>),
+}
+
+impl Request {
+    pub(super) async fn execute(self, paths: &RuntimePaths, session: &Session) -> Result<Response> {
+        let owner = session.selected_session()?;
+        match self {
+            Self::View(view) => view.load(paths, &owner).await?,
+            Self::Stop { id, from_detail } => {
+                // The last paint may predate a natural exit. Check the same
+                // session and ID again before issuing any cancellation.
+                let tasks = session_tasks(paths, &owner)?;
+                if let Some(task) = tasks.iter().find(|t| t.id() == id && t.active()) {
+                    stop_task(paths, session, task).await?;
+                    Ok(Response::Stopped(session_tasks(paths, &owner)?))
+                } else if from_detail {
+                    read_detail(paths, owner.id(), tasks, &id)
+                } else {
+                    Ok(Response::List(tasks))
+                }
+            }
+            Self::Transcript(job) => {
+                let child = background_sessions::owned_execution(&paths.data_dir, &owner, &job)?;
+                let _selected = child.hold_incarnation()?;
+                let _participants =
+                    background_sessions::hold_owned_attachment(&paths.data_dir, &job, &owner)?;
+                Ok(Response::Transcript(crate::repl::transcript_of(
+                    session,
+                    child.id(),
+                )?))
+            }
+        }
+    }
+}
+
+fn read_detail(
+    paths: &RuntimePaths,
+    session: &str,
+    tasks: Vec<Task>,
+    id: &str,
+) -> Result<Response> {
+    let Some(task) = tasks.iter().find(|task| task.id() == id) else {
+        return Ok(Response::List(tasks));
+    };
+    match task {
+        Task::Shell(_) | Task::Monitor(_) => {
+            let mut record = background_shell::display_snapshot(
+                &paths.data_dir,
+                session,
+                id,
+                background_shell::LogWindow::Preview,
+            )?;
+            let output = serde_json::json!({"stdout": record["stdout"].take(), "stderr": record["stderr"].take()});
+            let task = if matches!(task, Task::Monitor(_)) {
+                Task::Monitor(record)
+            } else {
+                Task::Shell(record)
+            };
+            Ok(Response::Detail(task, output))
+        }
+        Task::Job(_) => Ok(Response::Detail(task.clone(), Value::Null)),
+    }
+}
+
+// Dropping the receiver when the user closes the live panel also discards
+// late replies, even if the panel has since been reopened.
+pub(crate) struct Call(
+    pub Request,
+    pub tokio::sync::oneshot::Sender<Result<Response>>,
+);
+
+impl Call {
+    pub(crate) async fn answer(self, session: &Session) {
+        let _ = self.1.send(self.0.execute(&session.paths, session).await);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Panel {
+    tasks: Vec<Task>,
+    active: usize,
+    earlier_open: bool,
+    picker: PickerState,
+    detail: Option<(Task, Value)>,
+    transcript: Option<String>,
+    offset: usize,
+    body_height: usize,
+    next_refresh: Option<Instant>,
+}
+
+pub(crate) enum Step {
+    Stay,
+    Close,
+    Request(Request),
+}
+
+const LIST_HINT: &str = "↑/↓ to select · Enter to view · x to stop · Esc to close";
+const DETAIL_HINT: &str = "← to go back · Esc/Enter/Space to close";
+
+impl Panel {
+    pub(crate) fn opened(&self) -> bool {
+        !self.tasks.is_empty()
+    }
+
+    pub(crate) fn apply(&mut self, response: Response) -> bool {
+        self.next_refresh = Some(Instant::now() + Duration::from_millis(500));
+        match response {
+            Response::Stopped(tasks) if !tasks.iter().any(Task::active) => return false,
+            Response::List(tasks) | Response::Stopped(tasks) => {
+                let active = tasks.partition_point(Task::active);
+                if tasks.is_empty() || (!self.opened() && active == 0) {
+                    return false;
+                }
+                let selected = self
+                    .detail
+                    .as_ref()
+                    .map(|(task, _)| task)
+                    .or_else(|| self.selected_task())
+                    .and_then(|old| tasks.iter().position(|task| task.id() == old.id()));
+                self.back_to_list();
+                self.active = active;
+                self.tasks = tasks;
+                self.picker.selected = match selected {
+                    Some(i) if i < active => i,
+                    Some(i) => {
+                        self.earlier_open = true;
+                        i + 1
+                    }
+                    None => active,
+                };
+            }
+            Response::Detail(task, output) => {
+                if self
+                    .detail
+                    .as_ref()
+                    .is_none_or(|(old, _)| old.id() != task.id())
+                {
+                    self.offset = 0;
+                }
+                self.detail = Some((task, output));
+            }
+            Response::Transcript(lines) => {
+                self.back_to_list();
+                self.transcript = Some(change_view::plain(&lines));
+            }
+        }
+        true
+    }
+
+    pub(crate) fn refresh_due(&mut self) -> Option<View> {
+        let now = Instant::now();
+        if self.transcript.is_some()
+            || !self.opened()
+            || self.next_refresh.is_some_and(|due| now < due)
+        {
+            return None;
+        }
+        self.next_refresh = Some(now + Duration::from_millis(500));
+        Some(match &self.detail {
+            Some((task, _)) => View::Detail(task.id().to_owned()),
+            None => View::List,
+        })
+    }
+
+    pub(super) fn back_to_list(&mut self) {
+        self.detail = None;
+        self.transcript = None;
+        self.offset = 0;
+    }
+
+    fn selected_task(&self) -> Option<&Task> {
+        let i = self.picker.selected;
+        if i < self.active {
+            self.tasks.get(i)
+        } else if self.earlier_open && i > self.active {
+            self.tasks.get(i - 1)
+        } else {
+            None
+        }
+    }
+
+    fn entries(&self, width: usize) -> (String, Vec<Entry>) {
+        let visible = if self.earlier_open {
+            &self.tasks[..]
+        } else {
+            &self.tasks[..self.active]
+        };
+        let (subtitle, mut entries) = task_rows(visible, width);
+        entries.insert(
+            self.active,
+            Entry {
+                title: format!(
+                    "  Earlier in this session ({})",
+                    self.tasks.len() - self.active
+                ),
+                detail: String::new(),
+            },
+        );
+        (subtitle, entries)
+    }
+
+    pub(crate) fn render(&mut self, cols: usize, height: usize) -> (Vec<DisplayLine>, usize) {
+        let width = cols.saturating_sub(1).max(1);
+        let plain = |text: String| (text, TextStyle::Plain);
+        let rule = plain("─".repeat(width));
+        let detail = if let Some((task, output)) = &self.detail {
+            Some(detail_rows(task, output, width.saturating_sub(2)))
+        } else {
+            self.transcript.as_ref().map(|text| {
+                (
+                    "Task transcript",
+                    wrap_detail(text, width.saturating_sub(2)),
+                    DETAIL_HINT.to_owned(),
+                )
+            })
+        };
+        if let Some((heading, body, hint)) = detail {
+            let hints = picker::wrap_hint(&hint, width.saturating_sub(1));
+            let mut lines: Vec<_> = picker::wrap_words(heading, width.saturating_sub(2))
+                .into_iter()
+                .map(|line| plain(format!("  {line}")))
+                .collect();
+            let room = height.saturating_sub(lines.len() + 2 + hints.len()).max(1);
+            self.body_height = room;
+            self.offset = self.offset.min(body.len().saturating_sub(room));
+            lines.push(plain(String::new()));
+            lines.extend(
+                body.iter()
+                    .skip(self.offset)
+                    .take(room)
+                    .map(|line| plain(format!("  {line}"))),
+            );
+            lines.push(plain(String::new()));
+            lines.extend(hints.into_iter().map(|row| plain(format!(" {row}"))));
+            let cursor = lines.len() - 1;
+            return (lines, cursor);
+        }
+        if !self.opened() {
+            return (
+                vec![
+                    rule,
+                    plain("  Background".into()),
+                    plain("  Loading tasks…".into()),
+                ],
+                1,
+            );
+        }
+        let (subtitle, entries) = self.entries(width.saturating_sub(1));
+        let mut lines = vec![rule, plain("  Background".into())];
+        lines.extend(
+            picker::wrap_words(&subtitle, width.saturating_sub(2))
+                .into_iter()
+                .map(|row| plain(format!("  {row}"))),
+        );
+        lines.push(plain(String::new()));
+        let hints = picker::wrap_actions(LIST_HINT, width.saturating_sub(2));
+        let room = height.saturating_sub(lines.len() + 1 + hints.len()).max(1);
+        let mut rows = Vec::new();
+        let mut cursor = 0;
+        let mut selected_end = 0;
+        for (i, entry) in entries.iter().enumerate() {
+            let selected = i == self.picker.selected;
+            let marker = if selected { "  ❯ " } else { "    " };
+            if i == self.active && i > 0 {
+                rows.push(plain(String::new()));
+            }
+            if selected {
+                cursor = rows.len();
+            }
+            if i == self.active {
+                for (part, text) in
+                    picker::wrap_words(entry.title.trim_start(), width.saturating_sub(6))
+                        .into_iter()
+                        .enumerate()
+                {
+                    rows.push(plain(format!(
+                        "{}  {text}",
+                        if part == 0 { marker } else { "    " }
+                    )));
+                }
+            } else {
+                rows.push(plain(crate::terminal::input::editor::clipped(
+                    &format!("{marker}{}", entry.title),
+                    width,
+                )));
+            }
+            if selected {
+                selected_end = rows.len();
+            }
+        }
+        let start = selected_end.saturating_sub(room).min(cursor);
+        let cursor = lines.len() + cursor - start;
+        lines.extend(rows.into_iter().skip(start).take(room));
+        lines.push(plain(String::new()));
+        lines.extend(hints.into_iter().map(|row| plain(format!("  {row}"))));
+        (lines, cursor)
+    }
+
+    pub(crate) fn key(&mut self, key: KeyEvent, cols: usize) -> Step {
+        if key.kind == KeyEventKind::Release {
+            return Step::Stay;
+        }
+        if key.code == KeyCode::Esc
+            || key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            return Step::Close;
+        }
+        if self.detail.is_some() || self.transcript.is_some() {
+            return match key.code {
+                KeyCode::Enter | KeyCode::Char(' ') => Step::Close,
+                KeyCode::Left => Step::Request(Request::View(View::List)),
+                KeyCode::Char('x') => match &self.detail {
+                    Some((task, _)) if task.active() => Step::Request(Request::Stop {
+                        id: task.id().to_owned(),
+                        from_detail: true,
+                    }),
+                    _ => Step::Stay,
+                },
+                KeyCode::Char('t') => match &self.detail {
+                    Some((Task::Job(job), _)) => Step::Request(Request::Transcript(job.clone())),
+                    _ => Step::Stay,
+                },
+                code => {
+                    match code {
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            self.offset = self.offset.saturating_sub(1)
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            self.offset = self.offset.saturating_add(1)
+                        }
+                        KeyCode::PageUp => {
+                            self.offset = self.offset.saturating_sub(self.body_height.max(1))
+                        }
+                        KeyCode::PageDown => {
+                            self.offset = self.offset.saturating_add(self.body_height.max(1))
+                        }
+                        KeyCode::Home => self.offset = 0,
+                        KeyCode::End => self.offset = usize::MAX,
+                        _ => {}
+                    }
+                    Step::Stay
+                }
+            };
+        }
+        if key.code == KeyCode::Char('x') {
+            return self
+                .selected_task()
+                .filter(|t| t.active())
+                .map_or(Step::Stay, |t| {
+                    Step::Request(Request::Stop {
+                        id: t.id().to_owned(),
+                        from_detail: false,
+                    })
+                });
+        }
+        let (subtitle, entries) = self.entries(cols.saturating_sub(2));
+        match self
+            .picker
+            .handle_key(&list_picker(&subtitle, &entries), key)
+        {
+            PickerStep::Cancel => Step::Close,
+            PickerStep::Chosen(_) => match self.selected_task() {
+                Some(task) => Step::Request(Request::View(View::Detail(task.id().to_owned()))),
+                None => {
+                    self.earlier_open = !self.earlier_open;
+                    Step::Stay
+                }
+            },
+            PickerStep::Continue => Step::Stay,
+        }
+    }
+
+    pub(super) fn read(
+        &mut self,
+        screen: &mut Screen,
+        reader: &mut crate::terminal::paste_input::Reader,
+        paths: &RuntimePaths,
+        owner: &SessionDb,
+    ) -> std::io::Result<Option<Request>> {
+        let mut pending: Option<oneshot::Receiver<Result<Response>>> = None;
+        let mut navigated = false;
+        loop {
+            let (cols, height) = crate::terminal::size();
+            let (lines, cursor) = self.render(cols.into(), height.into());
+            screen.draw(&lines, cursor, 1)?;
+            loop {
+                match reader.next(std::time::Duration::from_millis(100))? {
+                    Some(Event::Key(key)) => match self.key(key, cols.into()) {
+                        Step::Close => return Ok(None),
+                        Step::Request(request) => return Ok(Some(request)),
+                        Step::Stay => {
+                            navigated = pending.is_some();
+                            break;
+                        }
+                    },
+                    Some(Event::Resize(..)) => break,
+                    _ => {}
+                }
+                if let Some(reply) = pending.as_mut() {
+                    match reply.try_recv() {
+                        Err(oneshot::error::TryRecvError::Empty) => continue,
+                        Ok(Ok(response)) if !navigated => {
+                            pending = None;
+                            if !self.apply(response) {
+                                return Ok(None);
+                            }
+                            break;
+                        }
+                        _ => pending = None,
+                    }
+                }
+                if let Some(view) = self.refresh_due() {
+                    navigated = false;
+                    pending = Some(view.load(paths, owner));
+                }
+            }
+        }
+    }
+}
+
+fn list_picker<'a>(subtitle: &'a str, entries: &'a [Entry]) -> Picker<'a> {
+    Picker {
+        heading: "Background",
+        subtitle: Some(subtitle),
+        entries,
+        search: false,
+        hint: LIST_HINT,
+        selected: 0,
+    }
+}
+
+/// Width is the number of display cells available to a body row, including its label.
+fn detail_rows(task: &Task, output: &Value, width: usize) -> (&'static str, Vec<String>, String) {
+    let mut rows = vec![format!("Status:   {}", task.status())];
+    let mut hint = DETAIL_HINT.to_owned();
+    let heading = match task {
+        Task::Shell(record) | Task::Monitor(record) => {
+            if let Some(started) = record["metadata"]["started_ms"].as_u64() {
+                let timestamp = |field: &str| {
+                    chrono::DateTime::parse_from_rfc3339(record[field].as_str()?)
+                        .ok()?
+                        .timestamp_millis()
+                        .try_into()
+                        .ok()
+                };
+                let finished = matches!(task.status(), "completed" | "failed" | "cancelled")
+                    .then(|| {
+                        timestamp("finishedAt")
+                            .or_else(|| record["metadata"]["finished_ms"].as_u64())
+                            .or_else(|| timestamp("updatedAt"))
+                    })
+                    .flatten();
+                if task.active() || finished.is_some() {
+                    rows.push(format!("Runtime:  {}", runtime(started, finished)));
+                }
+            }
+            let script = record["metadata"]["command"]
+                .as_str()
+                .or_else(|| record["subject"].as_str())
+                .unwrap_or_default();
+            let glyph_width = script
+                .chars()
+                .filter_map(UnicodeWidthChar::width)
+                .max()
+                .unwrap_or(1)
+                .max(1);
+            let field = "Script:   ";
+            let field_width = width.saturating_sub(glyph_width).min(field.len());
+            let label = if field_width < "Script: ".len() {
+                rows.extend(wrap_detail("Script:", width));
+                ""
+            } else {
+                &field[..field_width]
+            };
+            let indent = " ".repeat(label.width());
+            for (index, part) in wrap_detail(script, width.saturating_sub(label.width()).max(1))
+                .into_iter()
+                .enumerate()
+            {
+                rows.push(format!(
+                    "{}{part}",
+                    if index == 0 { label } else { &indent }
+                ));
+            }
+            rows.push(String::new());
+            rows.push("Output:".into());
+            let mut output_lines = ["stdout", "stderr"]
+                .into_iter()
+                .filter_map(|stream| output[stream].as_str())
+                .flat_map(str::lines)
+                .rev()
+                .take(12)
+                .collect::<Vec<_>>();
+            output_lines.reverse();
+            if output_lines.is_empty() {
+                rows.push("No output available".into());
+            } else {
+                for line in output_lines {
+                    rows.extend(wrap_detail(line, width.max(2)));
+                }
+            }
+            if matches!(task, Task::Monitor(_)) {
+                "Monitor details"
+            } else {
+                "Shell details"
+            }
+        }
+        Task::Job(job) => {
+            rows.push(format!("Runtime:  {}", job_runtime(job)));
+            rows.extend(wrap_detail(
+                &format!("Task:     {}", safe_output(&job.title)),
+                width.max(2),
+            ));
+            rows.push(format!("Session:  {}", job.session_id));
+            hint = "← to go back · t to view transcript · Esc/Enter/Space to close".into();
+            "Task details"
+        }
+    };
+    if task.active() {
+        hint.push_str(" · x to stop");
+    }
+    if rows.iter().any(|row| row.width() > width) {
+        rows = rows
+            .into_iter()
+            .flat_map(|row| {
+                if row.width() <= width {
+                    vec![row]
+                } else {
+                    picker::wrap_words(&row, width)
+                }
+            })
+            .collect();
+    }
+    (heading, rows, hint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn shell(script: &str, status: &str) -> Task {
+        Task::Shell(json!({"status":status, "metadata":{"command":script}}))
+    }
+
+    #[test]
+    fn background_panel_rows_keep_titles_single_line_and_status_visible() {
+        let mut panel = Panel::default();
+        panel.apply(Response::List(vec![
+            shell("检查日志\nabcdefghijklmnopqrstuvwxyz", "running"),
+            Task::Monitor(json!({"status":"running","subject":"watch log"})),
+            shell("done", "completed"),
+        ]));
+        let (lines, selected) = panel.render(36, 20);
+        let rows: Vec<_> = lines
+            .iter()
+            .map(|(text, style)| {
+                assert_eq!(style, &TextStyle::Plain);
+                assert!(text.width() < 36);
+                text.as_str()
+            })
+            .collect();
+        assert_eq!(rows[2], "  2 active shells");
+        assert_eq!(rows[selected - 3], "    ● 检查日志 abcdefghi…   running");
+        assert_eq!(rows[selected - 2], "    ● watch log             running");
+        assert_eq!(rows[selected - 1], "");
+        assert_eq!(rows[selected], "  ❯   Earlier in this session (1)");
+        assert!(matches!(
+            panel.key(KeyCode::Char('x').into(), 36),
+            Step::Stay
+        ));
+        assert_eq!(
+            rows[selected + 1..],
+            [
+                "",
+                "  ↑/↓ to select · Enter to view",
+                "  x to stop · Esc to close"
+            ]
+        );
+        panel.picker.selected = 2;
+        panel.key(KeyCode::Enter.into(), 36);
+        let (lines, _) = panel.render(36, 20);
+        assert!(lines
+            .iter()
+            .any(|(line, _)| line.contains("done") && line.ends_with("completed")));
+        panel.picker.selected = 3;
+        assert!(matches!(
+            panel.key(KeyCode::Char('x').into(), 36),
+            Step::Stay
+        ));
+    }
+
+    #[test]
+    fn background_panel_list_keeps_the_status_beside_titles_on_a_wide_terminal() {
+        let mut panel = Panel::default();
+        panel.apply(Response::List(vec![
+            Task::Monitor(json!({"status":"running",
+                "subject":"MemAvailable below 1.5 GB while 3 build slots run"})),
+            shell(
+                "/home/dev/code/deepseek-code-dev/runs/dsb-skill-20261101/run.sh --all",
+                "running",
+            ),
+        ]));
+        let (lines, _) = panel.render(170, 40);
+        let rows: Vec<_> = lines.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            rows[1..],
+            [
+                "  Background",
+                "  2 active shells",
+                "",
+                "    ● MemAvailable below 1.5 GB while 3 build slots run    running",
+                "    ● /home/dev/code/deepseek-code-dev/runs/dsb-skill-2…   running",
+                "",
+                "  ❯   Earlier in this session (0)",
+                "",
+                "  ↑/↓ to select · Enter to view · x to stop · Esc to close",
+            ]
+        );
+    }
+
+    #[test]
+    fn background_panel_script_wraps_at_60_and_100_terminal_columns() {
+        let script = r#"low=0; while true; do printf '监控:%s\n' "$low"; check=abcdefghijklmnopqrstuABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789; low=$((low+1)); done"#;
+        let mut panel = Panel::default();
+        for task in [
+            shell(script, "running"),
+            Task::Monitor(json!({"status":"running","metadata":{"command":script}})),
+        ] {
+            panel.apply(Response::Detail(task, Value::Null));
+            for (cols, expected) in [
+                (
+                    60,
+                    vec![
+                        r#"  Script:   low=0; while true; do printf '监控:%s\n' "$low""#,
+                        "            ; check=abcdefghijklmnopqrstuABCDEFGHIJKLMNOPQR",
+                        "            STUVWXYZ0123456789; low=$((low+1)); done",
+                    ],
+                ),
+                (
+                    100,
+                    vec![
+                        r#"  Script:   low=0; while true; do printf '监控:%s\n' "$low"; check=abcdefghijklmnopqrstuABCDEFGHIJK"#,
+                        "            LMNOPQRSTUVWXYZ0123456789; low=$((low+1)); done",
+                    ],
+                ),
+            ] {
+                let (lines, _) = panel.render(cols, 40);
+                let rows: Vec<_> = lines
+                    .iter()
+                    .map(|(text, style)| {
+                        assert_eq!(style, &TextStyle::Plain);
+                        assert!(text.width() < cols, "{text:?}");
+                        text.as_str()
+                    })
+                    .skip_while(|line| !line.starts_with("  Script:"))
+                    .take_while(|line| !line.trim().is_empty())
+                    .collect();
+                assert_eq!(rows, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn background_panel_closes_after_the_last_task_stops() {
+        let mut panel = Panel::default();
+        assert!(!panel.apply(Response::List(vec![shell("previous", "completed")])));
+        assert!(panel.apply(Response::List(vec![shell("sleep 90", "running")])));
+        assert!(!panel.apply(Response::Stopped(vec![shell("sleep 90", "cancelled")])));
+    }
+
+    #[test]
+    fn background_panel_multiline_script_preserves_indentation_and_blank_lines() {
+        let mut panel = Panel::default();
+        panel.apply(Response::Detail(
+            shell("if true; then\n  echo 👩‍💻\n\nfi", "running"),
+            Value::Null,
+        ));
+        let (lines, _) = panel.render(60, 40);
+        let start = lines
+            .iter()
+            .position(|row| row.0.starts_with("  Script:"))
+            .unwrap();
+        assert_eq!(
+            lines[start..start + 4]
+                .iter()
+                .map(|row| row.0.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "  Script:   if true; then",
+                "              echo 👩‍💻",
+                "            ",
+                "            fi"
+            ]
+        );
+    }
+    #[test]
+    fn background_panel_oversized_clusters_survive_resize_losslessly() {
+        let script = format!("START{}៘END", "ᄀ".repeat(40));
+        let mut panel = Panel::default();
+        panel.apply(Response::Detail(shell(&script, "running"), Value::Null));
+        for cols in [120, 60, 28, 15, 100, 120] {
+            let (lines, _) = panel.render(cols, 200);
+            assert!(
+                lines.iter().all(|row| row.0.width() < cols),
+                "{cols}: {lines:?}"
+            );
+            let rows: Vec<_> = lines
+                .iter()
+                .map(|r| r.0.as_str())
+                .skip_while(|r| !r.starts_with("  Script:"))
+                .take_while(|r| !r.trim().is_empty())
+                .collect();
+            assert!(rows.iter().all(|r| r.width() < cols), "{cols}: {rows:?}");
+            let value = rows[0]
+                .strip_prefix("  Script:")
+                .unwrap()
+                .trim_start_matches(' ');
+            let indent = " ".repeat(rows[0].len() - value.len());
+            let mut restored = value.to_owned();
+            for row in &rows[1..] {
+                restored.push_str(row.strip_prefix(&indent).unwrap());
+            }
+            assert_eq!(restored, script, "{cols} columns");
+        }
+    }
+
+    #[test]
+    fn background_panel_complete_detail_frame_uses_stored_completion_time() {
+        let record = json!({"id":"1", "status":"completed", "updatedAt":"2023-11-14T22:17:09Z",
+            "metadata":{"started_ms":1_700_000_000_000_u64,"command":"echo complete"}});
+        for (task, heading) in [
+            (Task::Shell(record.clone()), "  Shell details"),
+            (Task::Monitor(record), "  Monitor details"),
+        ] {
+            let mut panel = Panel::default();
+            panel.apply(Response::Detail(task, json!({"stdout":"complete\n"})));
+            let (lines, _) = panel.render(100, 40);
+            assert_eq!(
+                lines.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
+                [
+                    heading,
+                    "",
+                    "  Status:   completed",
+                    "  Runtime:  3m 49s",
+                    "  Script:   echo complete",
+                    "  ",
+                    "  Output:",
+                    "  complete",
+                    "",
+                    "  ← to go back · Esc/Enter/Space to close",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn background_panel_refresh_preserves_task_and_scroll_through_completion() {
+        let task =
+            |id: &str, status: &str| Task::Shell(json!({"id":id,"subject":id,"status":status}));
+        let mut panel = Panel::default();
+        panel.apply(Response::List(vec![
+            task("a", "running"),
+            task("b", "running"),
+        ]));
+        panel.key(KeyCode::Up.into(), 60);
+        panel.apply(Response::List(vec![
+            task("b", "running"),
+            task("a", "running"),
+        ]));
+        assert_eq!(panel.selected_task().unwrap().id(), "b");
+        let output = json!({"stdout":"one\ntwo\nthree\nfour\nfive\nsix\nseven\neight"});
+        panel.apply(Response::Detail(task("b", "running"), output.clone()));
+        panel.render(60, 9);
+        panel.key(KeyCode::Down.into(), 60);
+        panel.apply(Response::Detail(task("b", "completed"), output));
+        panel.render(60, 9);
+        assert_eq!(panel.offset, 1);
+        assert!(matches!(
+            panel.key(KeyCode::Char('x').into(), 60),
+            Step::Stay
+        ));
+        panel.apply(Response::List(vec![
+            task("a", "running"),
+            task("b", "completed"),
+        ]));
+        assert_eq!(panel.selected_task().unwrap().id(), "b");
+        assert!(panel.earlier_open);
+    }
+
+    #[test]
+    fn background_panel_paging_uses_rendered_height_and_keeps_narrow_controls() {
+        // Even the widest case needs two full pages before the final clamped page.
+        let script: String = (0..1000).map(|n| format!("{n:03}中")).collect();
+        for cols in [21, 28, 60] {
+            let mut panel = Panel::default();
+            panel.apply(Response::List(vec![
+                shell(&script, "running"),
+                shell("done", "completed"),
+            ]));
+            let (list, selected) = panel.render(cols, 40);
+            let history = list[selected..]
+                .iter()
+                .take_while(|r| !r.0.is_empty())
+                .map(|r| r.0.trim().trim_start_matches('❯').trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(history, "Earlier in this session (1)");
+            panel.apply(Response::Detail(shell(&script, "running"), Value::Null));
+            let (_heading, body, _) =
+                detail_rows(&panel.detail.as_ref().unwrap().0, &Value::Null, cols - 3);
+            let (page, _) = panel.render(cols, 40);
+            let controls = page
+                .iter()
+                .skip(3 + panel.body_height)
+                .map(|r| r.0.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace(" · ", " ");
+            assert_eq!(controls, "← to go back Esc/Enter/Space to close x to stop");
+            assert_eq!(page.len(), 40);
+            let count = panel.body_height;
+            assert_eq!(page[1 + count].0.trim_start(), body[count - 1].trim_start());
+            panel.key(KeyCode::PageDown.into(), cols);
+            let (next, _) = panel.render(cols, 40);
+            assert_eq!(next[2].0.trim_start(), body[count].trim_start());
+            panel.key(KeyCode::PageUp.into(), cols);
+            assert_eq!(panel.render(cols, 40).0, page);
+            let mut painted = count;
+            while painted < body.len() {
+                panel.key(KeyCode::PageDown.into(), cols);
+                let (page, _) = panel.render(cols, 40);
+                let start = painted.min(body.len() - count);
+                assert_eq!(panel.offset, start);
+                for (row, expected) in page[2..2 + count].iter().zip(&body[start..]) {
+                    assert_eq!(row.0, format!("  {expected}"));
+                }
+                painted = start + count;
+            }
+        }
+    }
+}

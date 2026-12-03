@@ -35,7 +35,7 @@ async fn idle_park_preserves_history_and_reports_worker_shutdown_honestly() {
     } else {
         "park-test"
     });
-    std::fs::copy(env!("CARGO_BIN_EXE_dcl"), &executable).unwrap();
+    crate::test_executable::copy(env!("CARGO_BIN_EXE_dcl"), &executable).unwrap();
     for target in [&parent, &child] {
         session_parking::park(&context, &parent, target, &executable)
             .await
@@ -48,7 +48,7 @@ async fn idle_park_preserves_history_and_reports_worker_shutdown_honestly() {
         .db
         .directory_sql(|conn| {
             conn.execute(
-                "UPDATE project_folders SET trusted=0 WHERE project_id=?1",
+                "UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=?1",
                 [&project.id],
             )
         })

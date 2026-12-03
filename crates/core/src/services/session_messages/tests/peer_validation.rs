@@ -47,8 +47,8 @@ fn trusted_folder_retargeted_during_preparation_blocks_the_claim() {
         .db
         .fixture_directory(|c| {
             c.execute(
-                "INSERT INTO project_folders(project_id,path,trusted,sort_order)
-            SELECT project_id,?2,1,1 FROM conversations WHERE id=?1",
+                "INSERT INTO deepseek_code_project_folders(project_id,path,trusted,sort_order)
+            SELECT project_id,?2,1,1 FROM deepseek_code_conversations WHERE id=?1",
                 rusqlite::params![sender, folder.canonicalize().unwrap().to_str().unwrap()],
             )
         })
@@ -86,10 +86,10 @@ fn hook_directory_recreated_after_recipient_preparation_blocks_the_claim() {
         .unwrap()
         .as_nanos() as u64;
     context.db.fixture_directory(|c| -> Result<()> {
-        c.execute("INSERT INTO conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch)
-            SELECT id,project_id,workspace_path,workspace_path,?2,'hook' FROM conversations WHERE id=?1",
+        c.execute("INSERT INTO deepseek_code_conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch)
+            SELECT id,project_id,workspace_path,workspace_path,?2,'hook' FROM deepseek_code_conversations WHERE id=?1",
             rusqlite::params![recipient,hook.to_str().unwrap()])?;
-        c.execute("INSERT INTO conversation_worktree_backends VALUES(?1,'hook',?2)",
+        c.execute("INSERT INTO deepseek_code_conversation_worktree_backends VALUES(?1,'hook',?2)",
             rusqlite::params![recipient,serde_json::json!({"canonical_path":hook.canonicalize()?,"created_ns":created}).to_string()])?;
         Ok(())
     }).unwrap().unwrap();
@@ -214,7 +214,7 @@ fn a_lookup_timeout_defers_without_blocking_or_claiming_the_message() {
         .db
         .fixture_directory(|c| {
             c.query_row(
-                "SELECT state,generation,blocked_reason FROM session_inbox WHERE id=?1",
+                "SELECT state,generation,blocked_reason FROM deepseek_code_session_inbox WHERE id=?1",
                 [&message.id],
                 |r| {
                     Ok((
@@ -254,7 +254,7 @@ fn a_cold_receipt_only_recovery_acks_without_resolving_either_endpoint() {
         .db
         .fixture_directory(|c| {
             c.execute_batch(
-                "CREATE TRIGGER fail_peer_ack BEFORE UPDATE OF state ON session_inbox
+                "CREATE TRIGGER fail_peer_ack BEFORE UPDATE OF state ON deepseek_code_session_inbox
         WHEN NEW.state='context_committed' BEGIN SELECT RAISE(ABORT,'stop after receipt'); END;",
             )
         })
@@ -287,7 +287,7 @@ fn a_bounded_poll_revisits_blocked_rows_without_starving_a_recovered_row() {
     let first = send(&context, &sender, &recipient, "unavailable").unwrap();
     let second = send(&context, &sender, &recipient, "recovered").unwrap();
     context.db.fixture_directory(|c| c.execute(
-        "UPDATE session_inbox SET state='blocked', project_source=CASE WHEN id=?1 THEN 'retired' ELSE project_source END",
+        "UPDATE deepseek_code_session_inbox SET state='blocked', project_source=CASE WHEN id=?1 THEN 'retired' ELSE project_source END",
         [&first.id],
     )).unwrap().unwrap();
     let owner = Consumer::attach(&context.paths.data_dir, &recipient)
@@ -396,7 +396,7 @@ fn a_local_worktree_redirect_blocks_prepared_claims_and_new_enqueues() -> Result
     assert_blocked(&ctx, &store, &recipient, &message);
     let generation: Option<i64> = ctx.db.fixture_directory(|c| {
         c.query_row(
-            "SELECT generation FROM session_inbox WHERE id=?1",
+            "SELECT generation FROM deepseek_code_session_inbox WHERE id=?1",
             [&message.id],
             |r| r.get(0),
         )
@@ -491,8 +491,8 @@ fn check_discovery_environment(
             assert!(store.history(&recipient)?.is_empty());
             let (generation, consumers): (Option<i64>, i64) = ctx.db.fixture_directory(|c| {
                 c.query_row(
-                    "SELECT generation, (SELECT count(*) FROM session_inbox_consumers WHERE session_id=?1)
-                     FROM session_inbox WHERE recipient=?1",
+                    "SELECT generation, (SELECT count(*) FROM deepseek_code_session_inbox_consumers WHERE session_id=?1)
+                     FROM deepseek_code_session_inbox WHERE recipient=?1",
                     [&recipient],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -654,14 +654,14 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
         }
         let (rows, owner_generation) = ctx.db.fixture_directory(|c| -> rusqlite::Result<_> {
             let mut query = c.prepare(
-                "SELECT id,state,generation,blocked_reason FROM session_inbox WHERE recipient=?1 ORDER BY rowid",
+                "SELECT id,state,generation,blocked_reason FROM deepseek_code_session_inbox WHERE recipient=?1 ORDER BY rowid",
             )?;
             let rows = query.query_map([&recipient], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
                     r.get::<_, Option<i64>>(2)?, r.get::<_, Option<String>>(3)?))
             })?.collect::<rusqlite::Result<Vec<_>>>()?;
             let generation: i64 = c.query_row(
-                "SELECT generation FROM session_inbox_consumers WHERE session_id=?1",
+                "SELECT generation FROM deepseek_code_session_inbox_consumers WHERE session_id=?1",
                 [&recipient], |r| r.get(0),
             )?;
             Ok((rows, generation))

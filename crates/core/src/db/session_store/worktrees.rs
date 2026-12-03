@@ -23,7 +23,7 @@ impl SessionRepository<'_> {
                 let _guard = s.stores.key_lock(&s.key, false, false)?;
                 s.stores.global().read(|c| {
                 let tx = c.unchecked_transaction()?;
-                ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND incarnation=?2)",[s.id(),s.incarnation()],|r|r.get::<_,bool>(0))?, "Session was replaced");
+                ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2)",[s.id(),s.incarnation()],|r|r.get::<_,bool>(0))?, "Session was replaced");
                 body(&tx,s.id())
             })
             }
@@ -41,7 +41,7 @@ impl SessionRepository<'_> {
             Backend::Admitted(s) => {
                 let _guard = s.stores.key_lock(&s.key, false, false)?;
                 s.stores.global().write_with_deadline(label,s.id(),false,deadline,|tx| {
-                    ensure!(tx.execute("UPDATE conversations SET metadata_revision=metadata_revision+1 WHERE id=?1 AND incarnation=?2",[s.id(),s.incarnation()])?==1,"Session was replaced");
+                    ensure!(tx.execute("UPDATE deepseek_code_conversations SET metadata_revision=metadata_revision+1 WHERE id=?1 AND incarnation=?2",[s.id(),s.incarnation()])?==1,"Session was replaced");
                     let value = body(tx, s.id())?;
                     let mut guards = Default::default();
                     s.stores.admit_workspace_change(tx, s.id(), s.incarnation(), &mut guards)?;
@@ -53,7 +53,7 @@ impl SessionRepository<'_> {
 
     pub fn worktree_status(&self) -> Result<Option<Value>> {
         self.directory_snapshot(|conn,id| Ok(conn.query_row(
-            "SELECT w.source_path,w.path,w.branch,COALESCE(b.backend,'git') FROM conversation_worktrees w LEFT JOIN conversation_worktree_backends b USING(conversation_id) WHERE w.conversation_id=?1",[id],
+            "SELECT w.source_path,w.path,w.branch,COALESCE(b.backend,'git') FROM deepseek_code_conversation_worktrees w LEFT JOIN deepseek_code_conversation_worktree_backends b USING(conversation_id) WHERE w.conversation_id=?1",[id],
             |r|Ok(json!({"source":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"name":r.get::<_,String>(2)?,"backend":r.get::<_,String>(3)?}))).optional()?))
     }
 
@@ -79,10 +79,10 @@ impl SessionRepository<'_> {
     ) -> Result<()> {
         self.update_workspace("worktree binding",|tx,id| {
             let project=validated_source(tx,id,source)?;
-            tx.execute("INSERT INTO conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES(?1,?2,?3,?4,?5,?6)",
+            tx.execute("INSERT INTO deepseek_code_conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES(?1,?2,?3,?4,?5,?6)",
                 params![id,project,source.to_string_lossy(),repository.to_string_lossy(),path.to_string_lossy(),branch])?;
             if let Some(metadata)=hook_metadata {
-                tx.execute("INSERT INTO conversation_worktree_backends(conversation_id,backend,metadata) VALUES(?1,'hook',?2)",params![id,metadata.to_string()])?;
+                tx.execute("INSERT INTO deepseek_code_conversation_worktree_backends(conversation_id,backend,metadata) VALUES(?1,'hook',?2)",params![id,metadata.to_string()])?;
             }
             set_path(tx,id,path)
         })
@@ -97,9 +97,9 @@ impl SessionRepository<'_> {
             let project=validated_source(c,id,source)?;
             let bound=crate::worktree::session::resolve(c,id,&project,source)?.context("Worktree binding missing")?;
             ensure!(bound==path,"Session worktree binding changed");
-            let shared=c.query_row("SELECT COUNT(*) FROM conversation_worktrees WHERE path=?1",[path.to_string_lossy().as_ref()],|r|r.get::<_,i64>(0))?;
+            let shared=c.query_row("SELECT COUNT(*) FROM deepseek_code_conversation_worktrees WHERE path=?1",[path.to_string_lossy().as_ref()],|r|r.get::<_,i64>(0))?;
             ensure!(shared==1,"Other sessions share this worktree; detach those bindings before removal");
-            Ok(c.query_row("SELECT metadata FROM conversation_worktree_backends WHERE conversation_id=?1 AND backend='hook'",[id],|r|r.get::<_,String>(0)).optional()?)
+            Ok(c.query_row("SELECT metadata FROM deepseek_code_conversation_worktree_backends WHERE conversation_id=?1 AND backend='hook'",[id],|r|r.get::<_,String>(0)).optional()?)
         })?;
         raw.map(|s| serde_json::from_str(&s))
             .transpose()
@@ -108,8 +108,8 @@ impl SessionRepository<'_> {
 
     pub(crate) fn detach_worktree(&self, source: &Path, path: &Path) -> Result<()> {
         self.update_workspace("detach worktree",|tx,id| {
-            tx.execute("DELETE FROM conversation_worktree_backends WHERE conversation_id=?1",[id])?;
-            ensure!(tx.execute("DELETE FROM conversation_worktrees WHERE conversation_id=?1 AND source_path=?2 AND path=?3",params![id,source.to_string_lossy(),path.to_string_lossy()])?==1,"Session worktree binding changed");
+            tx.execute("DELETE FROM deepseek_code_conversation_worktree_backends WHERE conversation_id=?1",[id])?;
+            ensure!(tx.execute("DELETE FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1 AND source_path=?2 AND path=?3",params![id,source.to_string_lossy(),path.to_string_lossy()])?==1,"Session worktree binding changed");
             set_path(tx,id,source)
         })
     }
@@ -118,7 +118,7 @@ impl SessionRepository<'_> {
 fn set_path(c: &Connection, id: &str, path: &Path) -> Result<()> {
     ensure!(
         c.execute(
-            "UPDATE conversations SET workspace_path=?1 WHERE id=?2",
+            "UPDATE deepseek_code_conversations SET workspace_path=?1 WHERE id=?2",
             params![path.to_string_lossy(), id]
         )? == 1,
         "Session not found"
@@ -191,7 +191,7 @@ impl SessionRepository<'_> {
         self.update_workspace("initialize child model", |tx, id| {
             ensure!(
                 tx.execute(
-                    "UPDATE conversations SET model=?2,provider=?3 WHERE id=?1",
+                    "UPDATE deepseek_code_conversations SET model=?2,provider=?3 WHERE id=?1",
                     params![id, model, provider]
                 )? == 1,
                 "Child session disappeared"

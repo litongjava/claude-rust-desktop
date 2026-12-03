@@ -113,6 +113,14 @@ fn process_worker() {
             };
             fs::write(root.join(format!("result-{id}")), status).unwrap();
         }
+        "archive-crash" => {
+            let memory = store(&root);
+            let before = memory.read("one.md").unwrap().unwrap();
+            memory
+                .archive_overflow(&[("one.md", &before.hash)], 0, uuid::Uuid::new_v4())
+                .unwrap();
+            panic!("configured archive checkpoint was not reached");
+        }
         "crash" | "crash-delete" => {
             let memory = store(&root);
             let before = memory.read("one.md").unwrap().unwrap();
@@ -1095,6 +1103,86 @@ fn snapshot_observes_external_edits_without_advancing_generation() {
     assert_eq!(before.index, after.index);
     assert_eq!(after.generation, before.generation);
     assert_eq!(memory.snapshot().unwrap().generation, after.generation);
+}
+
+#[test]
+fn archive_crash_recovers_original_bytes_and_only_the_selected_index_row() {
+    let root = tempfile::tempdir().unwrap();
+    let memory = store(root.path());
+    let original = memory
+        .put("one.md", &note("One", "old fact"), ExpectedVersion::Absent)
+        .unwrap();
+    fs::write(
+        memory.index_path(),
+        "Authored\r\n- [One](one.md) — Description\r\nUnchanged.",
+    )
+    .unwrap();
+    let mut worker = child(root.path(), "archive-crash")
+        .env("DCL_MEMORY_TEST_CRASH", "entry")
+        .spawn_owned()
+        .unwrap();
+    assert_eq!(bounded_wait(&mut worker).code(), Some(87));
+    let snapshot = store(root.path()).snapshot().unwrap();
+    assert!(snapshot.entries.is_empty());
+    assert_eq!(snapshot.index, "Authored\r\nUnchanged.");
+    let archives = fs::read_dir(memory.directory().join("archive")).unwrap();
+    let copies = archives
+        .map(|d| fs::read(d.unwrap().path().join("one.md")).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(copies, vec![original.bytes]);
+}
+
+#[test]
+fn archive_competing_selections_cannot_both_take_the_last_excess_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let memory = store(root.path());
+    for i in 0..101 {
+        fs::write(
+            memory.directory().join(format!("{i}.md")),
+            note(&format!("Item {i}"), "body"),
+        )
+        .unwrap();
+    }
+    let start = std::sync::Barrier::new(2);
+    let total = std::thread::scope(|s| {
+        let workers: Vec<_> = ["0.md", "1.md"]
+            .into_iter()
+            .map(|name| {
+                let memory = store(root.path());
+                let start = &start;
+                s.spawn(move || {
+                    let version = memory.read(name).unwrap().unwrap().hash;
+                    start.wait();
+                    memory
+                        .archive_overflow(&[(name, &version)], 100, uuid::Uuid::new_v4())
+                        .unwrap()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap())
+            .sum::<usize>()
+    });
+    assert_eq!(total, 1);
+    assert_eq!(memory.snapshot().unwrap().entries.len(), 100);
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_rejects_a_linked_destination_before_publishing_the_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let memory = store(root.path());
+    let entry = memory
+        .put("one.md", &note("One", "no loss"), ExpectedVersion::Absent)
+        .unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), memory.directory().join("archive")).unwrap();
+    assert!(memory
+        .archive_overflow(&[("one.md", &entry.hash)], 0, uuid::Uuid::new_v4())
+        .is_err());
+    assert_eq!(memory.read("one.md").unwrap().unwrap().bytes, entry.bytes);
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 #[test]

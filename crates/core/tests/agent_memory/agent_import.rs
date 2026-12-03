@@ -46,7 +46,7 @@ fn legacy_mapping_preview_backup_idempotence_conflicts_and_reopen() {
     assert_eq!(
         backup
             .query_row(
-                "SELECT COUNT(*) FROM global_settings WHERE domain='agent' AND name='agent-definitions'",
+                "SELECT COUNT(*) FROM deepseek_code_global_settings WHERE domain='agent' AND name='agent-definitions'",
                 [],
                 |r| r.get::<_, i64>(0)
             )

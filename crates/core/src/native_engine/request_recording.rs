@@ -296,6 +296,7 @@ struct Attempt {
     completed_marker: bool,
     streaming: bool,
     ended: bool,
+    started: std::time::Instant,
 }
 impl Attempt {
     async fn start(
@@ -388,6 +389,7 @@ impl Attempt {
             completed_marker: false,
             streaming,
             ended: false,
+            started: std::time::Instant::now(),
         }))
     }
     fn status(&mut self, response: &reqwest::Response) {
@@ -501,6 +503,16 @@ impl Drop for Attempt {
         if !self.ended {
             if self.completed_marker {
                 self.finish(None, true);
+            } else if self.meta["purpose"] == "suggestion" {
+                // The suggestion future is dropped by its own timeout or when a
+                // newer turn invalidates it; say which instead of a generic drop.
+                let timeout = super::suggestion::SUGGESTION_TIMEOUT;
+                let message = if self.started.elapsed() >= timeout.saturating_sub(Duration::from_secs(2)) {
+                    format!("suggestion timeout {}s", timeout.as_secs())
+                } else {
+                    "suggestion cancelled: superseded by a new turn or expired".to_owned()
+                };
+                self.finish(Some(&message), false);
             } else {
                 self.finish(
                     Some("Response dropped or request cancelled before completion"),
@@ -523,6 +535,9 @@ pub async fn send(
     provider.ensure_current()?;
     let (client, request) = request.build_split();
     let mut request = request?;
+    if let Some(capture) = &options.compaction_wire {
+        capture.observe(api, &request);
+    }
     if options.recording.is_some() {
         // These are reqwest/hyper's defaults for the byte bodies used by model
         // clients. Making them explicit lets the record include wire headers.

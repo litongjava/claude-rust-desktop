@@ -359,7 +359,7 @@ fn completion_requires_the_gate_and_records_the_event() {
     let events = store.events(&record.task_id).unwrap();
     assert_eq!(events.last().unwrap().event_type, EventType::TaskCompleted);
     let captured=store.run_read(|c| Ok(c.query_row(
-        "SELECT content_revision FROM sa_completion_evidence WHERE session_id=?1 AND incarnation=?2",
+        "SELECT content_revision FROM deepseek_code_sa_completion_evidence WHERE session_id=?1 AND incarnation=?2",
         [&coder,member.incarnation()],|r|r.get::<_,i64>(0))?)).unwrap();
     assert_eq!(captured, member.read(|r| r.projection()).unwrap().revision);
     drop(store);
@@ -911,7 +911,7 @@ fn completion_requires_durable_sessions_and_trace() {
         .db()
         .fixture_directory(|conn| {
             conn.execute(
-                "DELETE FROM sa_events WHERE task_id=?1 AND event_type=?2",
+                "DELETE FROM deepseek_code_sa_events WHERE task_id=?1 AND event_type=?2",
                 rusqlite::params![record.task_id, "HARNESS_ANALYSIS_COMPLETED"],
             )
         })
@@ -1099,7 +1099,7 @@ fn record_plan(store: &TaskStore, plan: &crate::super_agent::delivery::DeliveryP
         .db()
         .fixture_directory(|conn| {
             conn.execute(
-                "INSERT INTO sa_delivery_plans(operation_id,task_id,spec_version,review_round,created_at,plan_json) VALUES(?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO deepseek_code_sa_delivery_plans(operation_id,task_id,spec_version,review_round,created_at,plan_json) VALUES(?1,?2,?3,?4,?5,?6)",
                 rusqlite::params![
                     plan.operation_id,
                     plan.task_id,
@@ -1124,7 +1124,7 @@ fn record_observation(
             .db()
             .fixture_directory(|conn| {
                 conn.execute(
-                    "INSERT INTO sa_repository_delivery_observations(task_id,plan_operation_id,repository_id,spec_version,review_round,coder_session_id,old_oid,new_oid,target_ref,attempt,observed_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    "INSERT INTO deepseek_code_sa_repository_delivery_observations(task_id,plan_operation_id,repository_id,spec_version,review_round,coder_session_id,old_oid,new_oid,target_ref,attempt,observed_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                     rusqlite::params![
                         plan.task_id,
                         plan.operation_id,
@@ -1273,7 +1273,7 @@ fn completion_rejects_a_malformed_current_delivery_plan() {
         .db()
         .fixture_directory(|conn| {
             conn.execute(
-                "INSERT INTO sa_delivery_plans(operation_id,task_id,spec_version,review_round,created_at,plan_json) VALUES(?1,?2,?3,?4,?5,?6)",
+                "INSERT INTO deepseek_code_sa_delivery_plans(operation_id,task_id,spec_version,review_round,created_at,plan_json) VALUES(?1,?2,?3,?4,?5,?6)",
                 rusqlite::params![
                     "plan-broken",
                     record.task_id,
@@ -1303,7 +1303,7 @@ fn completion_rejects_a_malformed_current_delivery_plan() {
         .db()
         .fixture_directory(|conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM sa_delivery_plans WHERE task_id=?1",
+                "SELECT COUNT(*) FROM deepseek_code_sa_delivery_plans WHERE task_id=?1",
                 [&record.task_id],
                 |row| row.get(0),
             )
@@ -1879,7 +1879,7 @@ fn completion_rejects_an_empty_session_row_and_historical_round_events() {
         .db()
         .fixture_directory(|conn| {
             conn.execute(
-                "UPDATE sa_tasks SET review_round=1 WHERE task_id=?1",
+                "UPDATE deepseek_code_sa_tasks SET review_round=1 WHERE task_id=?1",
                 [&record.task_id],
             )
         })

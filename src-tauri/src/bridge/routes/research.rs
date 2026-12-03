@@ -58,6 +58,7 @@ async fn research_start_handler(State(state): State<AppState>, Json(req): Json<C
                         image_mode: m.image_mode.clone(),
                         context_window: m.context_window, supports_text: m.supports_text, api: m.api.clone(), effort: None, fast: false,
                         supports_web_search: false,
+                        reasoning_replay: m.reasoning_replay,
                     }).collect(),
                     enabled: p.enabled,
                     web_search_strategy: p.web_search_strategy.clone(),

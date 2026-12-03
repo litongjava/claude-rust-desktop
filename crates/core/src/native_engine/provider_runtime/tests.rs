@@ -76,10 +76,11 @@ fn requests_preserve_protocol_and_reasoning_replay() {
 }
 
 #[test]
-fn foreign_reasoning_drops_the_entire_item() {
+fn foreign_plaintext_reasoning_keeps_only_the_plaintext_part() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"other-account","model":"fixture-model",
         "items":[
@@ -99,15 +100,76 @@ fn foreign_reasoning_drops_the_entire_item() {
     )
     .unwrap();
     let input = body["input"].as_array().unwrap();
-    assert_eq!(input.len(), 2);
-    assert_eq!(input[1]["content"][0]["text"], "answer");
+    assert_eq!(input.len(), 3);
+    assert_eq!(
+        input[1],
+        json!({"type":"reasoning","summary":[{"type":"summary_text","text":"kept"}]})
+    );
+    assert_eq!(input[2]["content"][0]["text"], "normalized answer");
 }
 
 #[test]
-fn legacy_reasoning_without_an_issuer_is_treated_as_foreign() {
+fn gemini_native_only_calls_pair_their_results_by_the_replayed_name() {
+    let p = provider("google", "google-generative-ai", "http://localhost/v1beta");
+    let native = |id: &str, name: &str| {
+        let mut assistant = user();
+        assistant.role = "assistant".into();
+        assistant.provider_content = Some(json!({
+            "api":"google-generative-ai","provider":"test","model":"fixture-model",
+            "items":[{"functionCall":{"id":id,"name":name,"args":{}},"thoughtSignature":"sig-1"}]
+        }));
+        assistant
+    };
+    let result = |id: &str, text: &str| {
+        let mut tool = user();
+        tool.role = "tool".into();
+        tool.tool_call_id = Some(id.into());
+        tool.content = OpenAIContent::Text(text.into());
+        tool
+    };
+    // The same raw ID is reused in a later turn with another function, and
+    // the second turn also carries generic tool_calls for that ID.
+    let mut second = native("call-1", "write");
+    second.tool_calls = Some(vec![serde_json::from_value(
+        json!({"id":"call-1","type":"function","function":{"name":"write","arguments":"{}"}}),
+    )
+    .unwrap()]);
+    let body = messages::request(
+        "google-generative-ai",
+        &p,
+        &Value::Null,
+        vec![
+            native("call-1", "read"),
+            result("call-1", "read result"),
+            second,
+            result("call-1", "write result"),
+        ],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    let contents = body["contents"].as_array().unwrap();
+    assert_eq!(contents.len(), 4, "{body}");
+    assert_eq!(
+        contents[0]["parts"][0],
+        json!({"functionCall":{"id":"call-1","name":"read","args":{}},"thoughtSignature":"sig-1"})
+    );
+    let response = |index: usize| contents[index]["parts"][0]["functionResponse"].clone();
+    assert_eq!(response(1)["id"], "call-1");
+    assert_eq!(response(1)["name"], "read");
+    assert_eq!(response(1)["response"]["result"], "read result");
+    assert_eq!(response(3)["id"], "call-1");
+    assert_eq!(response(3)["name"], "write");
+    assert_eq!(response(3)["response"]["result"], "write result");
+}
+
+#[test]
+fn legacy_reasoning_without_an_issuer_keeps_plaintext_only() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses",
         "items":[
@@ -125,15 +187,21 @@ fn legacy_reasoning_without_an_issuer_is_treated_as_foreign() {
         100,
     )
     .unwrap();
-    assert_eq!(body["input"].as_array().unwrap().len(), 1);
-    assert_eq!(body["input"][0]["content"][0]["text"], "answer");
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"old"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}
+        ])
+    );
 }
 
 #[test]
-fn a_different_model_on_the_same_provider_is_foreign_too() {
+fn a_different_model_on_the_same_provider_keeps_plaintext_only() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"test","model":"older-model",
         "items":[
@@ -151,8 +219,13 @@ fn a_different_model_on_the_same_provider_is_foreign_too() {
         100,
     )
     .unwrap();
-    assert_eq!(body["input"].as_array().unwrap().len(), 1);
-    assert_eq!(body["input"][0]["content"][0]["text"], "answer");
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"kept"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}
+        ])
+    );
 }
 
 #[test]
@@ -254,15 +327,108 @@ fn responses_replays_same_issuer_plaintext_summary_and_content_reasoning_verbati
 }
 
 #[test]
-fn responses_drops_foreign_plaintext_summary_reasoning_on_model_switch() {
+fn responses_replays_foreign_plaintext_summary_reasoning_on_model_switch() {
     let mut p = provider("openai", "openai-responses", "http://localhost/v1");
     p.model.id = "gpt-6.2-astra".into();
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
         "items":[
             {"type":"reasoning","id":"rs_ds","summary":[{"type":"summary_text","text":"prior deepseek plan"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ]
+    }));
+    let body = messages::request(
+        "openai-responses",
+        &p,
+        &Value::Null,
+        vec![assistant],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        body["input"],
+        json!([
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"prior deepseek plan"}]},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}
+        ])
+    );
+}
+
+#[test]
+fn responses_drops_foreign_reasoning_when_the_target_requires_encrypted_state() {
+    let mut p = provider("openai", "openai-responses", "http://localhost/v1");
+    p.model.reasoning_replay = Some(crate::config::ReasoningReplay::Encrypted);
+    let mut assistant = user();
+    assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
+    assistant.provider_content = Some(json!({
+        "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
+        "items":[
+            {"type":"reasoning","id":"rs_ds","summary":[{"type":"summary_text","text":"prior plan"}],"encrypted_content":"opaque"},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ]
+    }));
+    let body = messages::request(
+        "openai-responses",
+        &p,
+        &Value::Null,
+        vec![assistant],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        body["input"],
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}])
+    );
+}
+
+#[test]
+fn responses_drops_encrypted_only_foreign_reasoning() {
+    let mut p = provider("openai", "openai-responses", "http://localhost/v1");
+    p.model.id = "gpt-6.2-astra".into();
+    let mut assistant = user();
+    assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
+    assistant.provider_content = Some(json!({
+        "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
+        "items":[
+            {"type":"reasoning","id":"rs_ds","summary":[],"encrypted_content":"opaque"},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+        ]
+    }));
+    let body = messages::request(
+        "openai-responses",
+        &p,
+        &Value::Null,
+        vec![assistant],
+        None,
+        vec![],
+        100,
+    )
+    .unwrap();
+    assert_eq!(
+        body["input"],
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}])
+    );
+}
+
+#[test]
+fn responses_drops_all_reasoning_when_replay_is_disabled() {
+    let mut p = provider("openai", "openai-responses", "http://localhost/v1");
+    p.model.reasoning_replay = Some(crate::config::ReasoningReplay::None);
+    let mut assistant = user();
+    assistant.role = "assistant".into();
+    assistant.provider_content = Some(json!({
+        "api":"openai-responses","provider":"test","model":"fixture-model",
+        "items":[
+            {"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"plan"}],"encrypted_content":"opaque"},
             {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
         ]
     }));
@@ -332,6 +498,45 @@ fn responses_stream_summary_only_reasoning_round_trips_to_next_request() {
 }
 
 #[test]
+fn responses_replays_native_message_fields_only_for_the_matching_row_and_issuer() {
+    let p = provider("openai", "openai-responses", "http://localhost/v1");
+    let item = json!({"type":"message","id":"msg_saved","status":"completed","role":"assistant",
+        "content":[{"type":"output_text","text":"original","annotations":[]}]});
+    let mut row = user();
+    row.role = "assistant".into();
+    row.content = OpenAIContent::Text("original".into());
+    row.provider_content = Some(json!({"api":"openai-responses","provider":p.provider.id,
+        "model":p.model.id,"reasoning_only":false,"items":[item]}));
+    let render = |row| {
+        messages::request(
+            "openai-responses",
+            &p,
+            &Value::Null,
+            vec![row],
+            None,
+            vec![],
+            100,
+        )
+        .unwrap()["input"]
+            .clone()
+    };
+    assert_eq!(render(row.clone()), json!([item]));
+    let mut foreign = row.clone();
+    foreign.provider_content.as_mut().unwrap()["provider"] = json!("other");
+    assert_eq!(
+        render(foreign),
+        json!([{"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"original"}]}])
+    );
+    row.content = OpenAIContent::Text("edited".into());
+    assert_eq!(
+        render(row),
+        json!([{"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"edited"}]}])
+    );
+}
+
+#[test]
 fn responses_replays_persisted_reasoning_only_before_assistant_and_tool_calls() {
     let mut p = provider("openai", "openai-responses", "http://localhost/v1");
     p.model.id = "gpt-6.2-astra".into();
@@ -392,7 +597,7 @@ fn responses_replays_persisted_reasoning_only_before_assistant_and_tool_calls() 
             {"type":"function_call","call_id":"msg1:call_1","name":"Read","arguments":"{\"path\":\"a.rs\"}"},
             {"type":"function_call_output","call_id":"msg1:call_1","output":"file body"},
             {"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"enc-step-2"},
-            {"role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
         ])
     );
 
@@ -415,7 +620,7 @@ fn responses_replays_persisted_reasoning_only_before_assistant_and_tool_calls() 
             {"role":"user","content":[{"type":"input_text","text":"hello"}]},
             {"type":"function_call","call_id":"msg1:call_1","name":"Read","arguments":"{\"path\":\"a.rs\"}"},
             {"type":"function_call_output","call_id":"msg1:call_1","output":"file body"},
-            {"role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"turn 1 answer"}]}
         ])
     );
 }
@@ -456,7 +661,7 @@ fn responses_and_compact_preserve_mixed_history_without_synthesizing_reasoning()
     let compact = compaction_request(&p, history, "compact", None).unwrap();
     let expected = json!([
         {"role":"user","content":[{"type":"input_text","text":"hello"}]},
-        {"role":"assistant","content":[{"type":"output_text","text":"hello"}]},
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]},
         {"type":"function_call","call_id":"call_1","name":"read","arguments":"{}"},
         {"type":"function_call_output","call_id":"call_1","output":"hello"},
         reasoning
@@ -840,6 +1045,9 @@ async fn native_protocol_matrix_uses_correct_endpoints_headers_and_payloads() {
             "openai-codex-responses" => {
                 assert_eq!(headers["chatgpt-account-id"], "fixture-account");
                 assert!(body.get("max_output_tokens").is_none());
+                assert_eq!(body["instructions"], "");
+                assert_eq!(body["input"][0]["role"], "developer");
+                assert_eq!(body["input"][0]["content"][0]["text"], "system");
             }
             "bedrock-converse-stream" => {
                 assert_eq!(headers["authorization"], "Bearer fixture-only");
@@ -851,6 +1059,24 @@ async fn native_protocol_matrix_uses_correct_endpoints_headers_and_payloads() {
         }
         server.abort();
     }
+}
+
+#[test]
+fn moark_chat_model_resolves_to_openai_completions() {
+    let entry = catalog_entry("moark").expect("the MoArk catalog entry");
+    assert_eq!(entry["name"], "MoArk");
+    let model = entry["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "GLM-5.3")
+        .expect("GLM-5.3 in the MoArk catalog");
+    assert_eq!(model["api"], "openai-completions");
+    assert_eq!(model["reasoning"], true);
+    assert_eq!(
+        format!("{}/chat/completions", resolved_base("", entry, model)),
+        "https://moark.com/v1/chat/completions"
+    );
 }
 
 #[test]
@@ -2314,10 +2540,214 @@ fn native_compaction_resolves_the_main_catalog_endpoint_and_excludes_aliases() {
         catalog_base(&p).unwrap(),
         "https://opencode.ai/inference/go/openai/v1"
     );
-    for alias in ["openai-codex-responses", "azure-openai-responses"] {
-        p.model.api = Some(alias.into());
-        assert!(!crate::services::compaction::native::supports(&p));
+    p.model.api = Some("openai-codex-responses".into());
+    assert!(crate::services::compaction::native::supports(&p));
+    p.model.api = Some("azure-openai-responses".into());
+    assert!(!crate::services::compaction::native::supports(&p));
+}
+
+#[test]
+fn codex_responses_moves_instructions_to_developer_input_and_supports_proxy_token() {
+    let custom_codex = provider(
+        "openai",
+        "openai-codex-responses",
+        "http://127.0.0.1:8318/tools/codex/v1",
+    );
+    let (entry, _) = metadata(&custom_codex).unwrap();
+    let (url, _) = resolve_endpoint(
+        &custom_codex,
+        "openai-codex-responses",
+        "openai-responses",
+        "plain-proxy-token",
+    )
+    .unwrap();
+    assert_eq!(url, "http://127.0.0.1:8318/tools/codex/v1/responses");
+    let headers = catalog_headers(
+        entry,
+        "openai-codex-responses",
+        "openai-responses",
+        "plain-proxy-token",
+        "user",
+        false,
+    )
+    .unwrap();
+    assert_eq!(headers["authorization"], "Bearer plain-proxy-token");
+    assert!(!headers.contains_key("chatgpt-account-id"));
+
+    let body = request_body(
+        &custom_codex,
+        vec![user()],
+        Some("system prompt"),
+        vec![],
+        4096,
+        None,
+        None,
+    )
+    .unwrap()
+    .body;
+    assert_eq!(body["instructions"], "");
+    assert_eq!(body["input"][0]["type"], "message");
+    assert_eq!(body["input"][0]["role"], "developer");
+    assert_eq!(body["input"][0]["content"][0]["text"], "system prompt");
+    assert!(body.get("max_output_tokens").is_none());
+
+    let standard = provider(
+        "openai",
+        "openai-responses",
+        "http://127.0.0.1:8318/v1",
+    );
+    let std_body = request_body(
+        &standard,
+        vec![user()],
+        Some("system prompt"),
+        vec![],
+        4096,
+        None,
+        None,
+    )
+    .unwrap()
+    .body;
+    assert_eq!(std_body["instructions"], "system prompt");
+    assert_eq!(std_body["input"][0]["role"], "user");
+}
+
+#[tokio::test]
+async fn responses_stream_retries_after_http_200_pre_content_drop() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_server = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let n = hits_server.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            if n == 0 {
+                // Simulate proxy restart: HTTP 200 chunked headers sent, then EOF before first chunk.
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+                    .await;
+                drop(socket);
+            } else {
+                let sse = concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\"}}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        }
+    });
+
+    let p = provider("openai", "openai-responses", &format!("http://{addr}/v1"));
+    let (mut stream, counter) = stream_with_options_counted(
+        &p,
+        vec![user()],
+        Some("system"),
+        vec![],
+        256,
+        None,
+        None,
+        &super::super::request_options::RequestOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mut collected = String::new();
+    while let Some(chunk) = stream.next().await {
+        collected.push_str(&chunk.unwrap());
     }
+    server.abort();
+    assert!(collected.contains("recovered"), "body={collected}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(counter.attempts(), Some(2));
+}
+
+#[tokio::test]
+async fn codex_responses_retries_transient_in_stream_overload_with_retry_after() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Verify parsing of the exact overload payload shape with retry-after headers.
+    let parsed = super::super::stream_retry::transient_stream_error(&json!({
+        "code": "server_is_overloaded",
+        "headers": {"retry-after": "327", "retry-after-ms": "327000"},
+        "message": "Our servers are currently overloaded. Please try again later.",
+        "param": null,
+        "type": "service_unavailable_error"
+    }))
+    .expect("overload with retry-after must be retryable");
+    assert_eq!(parsed.retry_after, Some(std::time::Duration::from_secs(327)));
+
+    // Live mock: attempt 1 returns HTTP 200 SSE overload with 50ms retry-after-ms; attempt 2 succeeds.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_server = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let n = hits_server.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let sse = if n == 0 {
+                concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\",\"output\":[]}}\n\n",
+                    "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"r1\",\"model\":\"gpt-5\",\"output\":[]}}\n\n",
+                    "data: {\"type\":\"response.metadata\",\"response_id\":\"r1\",\"metadata\":{}}\n\n",
+                    "data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"headers\":{\"retry-after-ms\":\"50\"},\"message\":\"overloaded\",\"type\":\"service_unavailable_error\"}}\n\n"
+                )
+            } else {
+                concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\",\"model\":\"gpt-5\"}}\n\n",
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok-after-overload\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n"
+                )
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+
+    let p = provider(
+        "openai",
+        "openai-codex-responses",
+        &format!("http://{addr}/tools/codex/v1"),
+    );
+    let (mut stream, counter) = stream_with_options_counted(
+        &p,
+        vec![user()],
+        Some("system"),
+        vec![],
+        256,
+        None,
+        None,
+        &super::super::request_options::RequestOptions::default(),
+    )
+    .await
+    .unwrap();
+    let mut collected = String::new();
+    while let Some(chunk) = stream.next().await {
+        collected.push_str(&chunk.unwrap());
+    }
+    server.abort();
+    assert!(collected.contains("ok-after-overload"), "body={collected}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(counter.attempts(), Some(2));
 }
 
 mod direct_usage {

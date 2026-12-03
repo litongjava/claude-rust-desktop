@@ -663,7 +663,7 @@ fn a_persistence_failure_releases_locks_and_retries_with_a_new_attempt() {
         .db()
         .fixture_directory(|conn| -> rusqlite::Result<()> {
             conn.execute_batch(
-                "CREATE TRIGGER fail_delivery_insert BEFORE INSERT ON sa_delivery_plans BEGIN SELECT RAISE(ABORT, 'injected delivery plan failure'); END;",
+                "CREATE TRIGGER fail_delivery_insert BEFORE INSERT ON deepseek_code_sa_delivery_plans BEGIN SELECT RAISE(ABORT, 'injected delivery plan failure'); END;",
             )
         })
         .unwrap()
@@ -1731,7 +1731,7 @@ fn recording_a_delivery_marks_the_repository_and_is_idempotent() {
         .db()
         .fixture_directory(|conn| -> rusqlite::Result<usize> {
             conn.execute(
-                "UPDATE sa_tasks SET phase='DELIVERY_PENDING', status='RUNNING' WHERE task_id=?1",
+                "UPDATE deepseek_code_sa_tasks SET phase='DELIVERY_PENDING', status='RUNNING' WHERE task_id=?1",
                 [&fixture.task.task_id],
             )
         })
@@ -1884,7 +1884,7 @@ fn run_with_failing_read(
         real = shell_quote(&real)
     );
     let wrapper = bin.join("git");
-    std::fs::write(&wrapper, script).unwrap();
+    crate::test_executable::write(&wrapper, script).unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!(
         "{}:{}",
@@ -1970,7 +1970,7 @@ fn set_delivery_pending(store: &TaskStore, task_id: &str) {
         .db()
         .fixture_directory(|conn| -> rusqlite::Result<usize> {
             conn.execute(
-                "UPDATE sa_tasks SET phase='DELIVERY_PENDING', status='RUNNING' WHERE task_id=?1",
+                "UPDATE deepseek_code_sa_tasks SET phase='DELIVERY_PENDING', status='RUNNING' WHERE task_id=?1",
                 [task_id],
             )
         })
@@ -2288,7 +2288,7 @@ fn a_legacy_single_repository_receipt_binds_only_through_the_plan() {
     let migrated: i64 = reopened
         .db()
         .fixture_directory(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM sa_repository_dispatches", [], |row| {
+            conn.query_row("SELECT COUNT(*) FROM deepseek_code_sa_repository_dispatches", [], |row| {
                 row.get(0)
             })
         })
@@ -2416,7 +2416,7 @@ fn a_legacy_single_repository_receipt_binds_only_through_the_plan() {
         .db()
         .fixture_directory(|conn| {
             conn.query_row(
-                "SELECT COUNT(*) FROM sa_repository_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
+                "SELECT COUNT(*) FROM deepseek_code_sa_repository_dispatches WHERE task_id=?1 AND plan_operation_id=?2",
                 rusqlite::params![
                     recovered_plan.task_id,
                     recovered_plan.operation_id

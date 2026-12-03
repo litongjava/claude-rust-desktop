@@ -191,7 +191,7 @@ fn read_source(source: &Path, selector: &ImportSelector) -> Result<(Value, Strin
             .context("Invalid legacy plan ID")?
             .to_string(),
         ImportSelector::Current => tx
-            .query_row("SELECT id FROM current_plan WHERE singleton=1", [], |row| {
+            .query_row("SELECT id FROM deepseek_code_current_plan WHERE singleton=1", [], |row| {
                 row.get(0)
             })
             .optional()?
@@ -199,7 +199,7 @@ fn read_source(source: &Path, selector: &ImportSelector) -> Result<(Value, Strin
     };
     let body: Option<String> = tx
         .query_row(
-            "SELECT body FROM records WHERE kind='plan' AND id=?1",
+            "SELECT body FROM deepseek_code_records WHERE kind='plan' AND id=?1",
             [&id],
             |row| row.get(0),
         )
@@ -208,7 +208,7 @@ fn read_source(source: &Path, selector: &ImportSelector) -> Result<(Value, Strin
     let record: Value =
         serde_json::from_str(&body).context("Legacy plan record is not valid JSON")?;
     let current: Option<String> = tx
-        .query_row("SELECT id FROM current_plan WHERE singleton=1", [], |row| {
+        .query_row("SELECT id FROM deepseek_code_current_plan WHERE singleton=1", [], |row| {
             row.get(0)
         })
         .optional()?;
@@ -418,11 +418,11 @@ fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
 }
 
 fn read_mapping(conn: &Connection, workspace: &str, plan_id: &str) -> Result<Vec<MappingRow>> {
-    if !table_exists(conn, "import_ids")? {
+    if !table_exists(conn, "deepseek_code_import_ids")? {
         return Ok(Vec::new());
     }
     let mut statement = conn.prepare(
-        "SELECT kind, legacy_id, task_id, source_hash FROM import_ids \
+        "SELECT kind, legacy_id, task_id, source_hash FROM deepseek_code_import_ids \
          WHERE source_workspace=?1 AND plan_key=?2 ORDER BY kind, legacy_id",
     )?;
     let rows = statement.query_map(params![workspace, plan_id], |row| {
@@ -446,11 +446,11 @@ fn stored_root_current(conn: &Connection, root: Option<&str>) -> Result<Option<b
     let Some(root) = root else {
         return Ok(None);
     };
-    if !table_exists(conn, "tasks")? {
+    if !table_exists(conn, "deepseek_code_tasks")? {
         return Ok(None);
     }
     let body: Option<String> = conn
-        .query_row("SELECT body FROM tasks WHERE id=?1", [root], |row| {
+        .query_row("SELECT body FROM deepseek_code_tasks WHERE id=?1", [root], |row| {
             row.get(0)
         })
         .optional()?;
@@ -512,11 +512,11 @@ fn classify(
             ));
         }
     }
-    if table_exists(conn, "tasks")? {
+    if table_exists(conn, "deepseek_code_tasks")? {
         let mut missing = Vec::new();
         for row in &rows {
             let exists: i64 = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1)",
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_tasks WHERE id=?1)",
                 [&row.task_id],
                 |value| value.get(0),
             )?;
@@ -741,12 +741,10 @@ fn apply(
         }
         Decision::Create => {}
     }
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, body TEXT NOT NULL); \
-         CREATE TABLE IF NOT EXISTS todo(singleton INTEGER PRIMARY KEY CHECK(singleton=1), body TEXT NOT NULL); \
-         CREATE TABLE IF NOT EXISTS import_ids(source_workspace TEXT NOT NULL, plan_key TEXT NOT NULL, \
-           kind TEXT NOT NULL, legacy_id TEXT NOT NULL, task_id TEXT NOT NULL, imported_at TEXT NOT NULL, \
-           source_hash TEXT NOT NULL, PRIMARY KEY(source_workspace, plan_key, kind, legacy_id));",
+    crate::db::peripheral_schemas::init_peripheral_schema(
+        &tx,
+        crate::db::peripheral_schemas::PLAN_IMPORT_LEGACY_TABLES,
+        crate::db::peripheral_schemas::PLAN_IMPORT_SCHEMA_SQL,
     )?;
     let created = insert_plan(&tx, workspace, plan, source_hash)?;
     tx.commit()?;
@@ -864,13 +862,13 @@ fn insert_plan(
         insert_task(tx, &body)?;
     }
     tx.execute(
-        "INSERT INTO import_ids(source_workspace, plan_key, kind, legacy_id, task_id, imported_at, source_hash) \
+        "INSERT INTO deepseek_code_import_ids(source_workspace, plan_key, kind, legacy_id, task_id, imported_at, source_hash) \
          VALUES(?1, ?2, 'plan', ?2, ?3, ?4, ?5)",
         params![workspace, plan.plan_id, root_id, now, source_hash],
     )?;
     for (position, step) in plan.steps.iter().enumerate() {
         tx.execute(
-            "INSERT INTO import_ids(source_workspace, plan_key, kind, legacy_id, task_id, imported_at, source_hash) \
+            "INSERT INTO deepseek_code_import_ids(source_workspace, plan_key, kind, legacy_id, task_id, imported_at, source_hash) \
              VALUES(?1, ?2, 'step', ?3, ?4, ?5, ?6)",
             params![
                 workspace,
@@ -885,7 +883,7 @@ fn insert_plan(
     if plan.current {
         // Only this source workspace and this session's imported roots change;
         // unrelated tasks and other workspaces are untouched.
-        let mut statement = tx.prepare("SELECT id, body FROM tasks WHERE id!=?1")?;
+        let mut statement = tx.prepare("SELECT id, body FROM deepseek_code_tasks WHERE id!=?1")?;
         let others = statement
             .query_map([&root_id], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -904,7 +902,7 @@ fn insert_plan(
             if matched {
                 task["metadata"]["plan"]["current"] = json!(false);
                 tx.execute(
-                    "UPDATE tasks SET body=?2 WHERE id=?1",
+                    "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                     params![id, task.to_string()],
                 )?;
             }
@@ -920,7 +918,7 @@ fn insert_plan(
 
 fn insert_task(tx: &Transaction<'_>, task: &Value) -> Result<()> {
     tx.execute(
-        "INSERT INTO tasks(id, body) VALUES(?1, ?2)",
+        "INSERT INTO deepseek_code_tasks(id, body) VALUES(?1, ?2)",
         params![task["id"].as_str(), task.to_string()],
     )?;
     Ok(())
@@ -1004,19 +1002,19 @@ mod tests {
         std::fs::create_dir_all(&claude).unwrap();
         let db = Connection::open(claude.join("coordination.sqlite3")).unwrap();
         db.execute_batch(
-            "CREATE TABLE records(kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(kind,id)); \
-             CREATE TABLE current_plan(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);",
+            "CREATE TABLE deepseek_code_records(kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(kind,id)); \
+             CREATE TABLE deepseek_code_current_plan(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);",
         )
         .unwrap();
         for plan in plans {
             db.execute(
-                "INSERT INTO records(kind,id,body) VALUES('plan',?1,?2)",
+                "INSERT INTO deepseek_code_records(kind,id,body) VALUES('plan',?1,?2)",
                 params![plan["plan_id"].as_str().unwrap(), plan.to_string()],
             )
             .unwrap();
         }
         if let Some(id) = current {
-            db.execute("INSERT INTO current_plan(singleton,id) VALUES(1,?1)", [id])
+            db.execute("INSERT INTO deepseek_code_current_plan(singleton,id) VALUES(1,?1)", [id])
                 .unwrap();
         }
         drop(db);
@@ -1026,7 +1024,7 @@ mod tests {
     fn write_plan(workspace: &Path, plan: &Value) {
         let db = Connection::open(workspace.join(".claude/coordination.sqlite3")).unwrap();
         db.execute(
-            "INSERT INTO records(kind,id,body) VALUES('plan',?1,?2) \
+            "INSERT INTO deepseek_code_records(kind,id,body) VALUES('plan',?1,?2) \
              ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body",
             params![plan["plan_id"].as_str().unwrap(), plan.to_string()],
         )
@@ -1035,9 +1033,9 @@ mod tests {
 
     fn set_current(workspace: &Path, id: Option<&str>) {
         let db = Connection::open(workspace.join(".claude/coordination.sqlite3")).unwrap();
-        db.execute("DELETE FROM current_plan", []).unwrap();
+        db.execute("DELETE FROM deepseek_code_current_plan", []).unwrap();
         if let Some(id) = id {
-            db.execute("INSERT INTO current_plan(singleton,id) VALUES(1,?1)", [id])
+            db.execute("INSERT INTO deepseek_code_current_plan(singleton,id) VALUES(1,?1)", [id])
                 .unwrap();
         }
     }
@@ -1050,7 +1048,7 @@ mod tests {
     fn record_body(workspace: &Path, plan_id: &str) -> String {
         let db = Connection::open(workspace.join(".claude/coordination.sqlite3")).unwrap();
         db.query_row(
-            "SELECT body FROM records WHERE kind='plan' AND id=?1",
+            "SELECT body FROM deepseek_code_records WHERE kind='plan' AND id=?1",
             [plan_id],
             |row| row.get(0),
         )
@@ -1064,12 +1062,12 @@ mod tests {
             return Vec::new();
         }
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        if !table_exists(&db, "import_ids").unwrap() {
+        if !table_exists(&db, "deepseek_code_import_ids").unwrap() {
             return Vec::new();
         }
         let mut statement = db
             .prepare(
-                "SELECT kind, legacy_id, task_id, source_hash FROM import_ids \
+                "SELECT kind, legacy_id, task_id, source_hash FROM deepseek_code_import_ids \
                  ORDER BY source_workspace, plan_key, kind, legacy_id",
             )
             .unwrap();
@@ -1327,8 +1325,8 @@ mod tests {
             std::fs::create_dir_all(&claude).unwrap();
             let db = Connection::open(claude.join("coordination.sqlite3")).unwrap();
             db.execute_batch(
-                "CREATE TABLE records(kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(kind,id)); \
-                 CREATE TABLE current_plan(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);",
+                "CREATE TABLE deepseek_code_records(kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(kind,id)); \
+                 CREATE TABLE deepseek_code_current_plan(singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL);",
             )
             .unwrap();
             drop(db);
@@ -1506,10 +1504,10 @@ mod tests {
         {
             let db = Connection::open(target_path(&data, &session)).unwrap();
             db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS import_ids(source_workspace TEXT NOT NULL, plan_key TEXT NOT NULL, \
+                "CREATE TABLE IF NOT EXISTS deepseek_code_import_ids(source_workspace TEXT NOT NULL, plan_key TEXT NOT NULL, \
                    kind TEXT NOT NULL, legacy_id TEXT NOT NULL, task_id TEXT NOT NULL, imported_at TEXT NOT NULL, \
                    source_hash TEXT NOT NULL, PRIMARY KEY(source_workspace, plan_key, kind, legacy_id)); \
-                 CREATE TRIGGER fail_import BEFORE INSERT ON import_ids WHEN NEW.legacy_id='step-1' \
+                 CREATE TRIGGER fail_import BEFORE INSERT ON deepseek_code_import_ids WHEN NEW.legacy_id='step-1' \
                    BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
             )
             .unwrap();
@@ -1760,7 +1758,7 @@ mod tests {
         {
             // Simulate the round-04 importer's body-only hash.
             let db = Connection::open(target_path(&data, &session)).unwrap();
-            db.execute("UPDATE import_ids SET source_hash=?1", ["a".repeat(64)])
+            db.execute("UPDATE deepseek_code_import_ids SET source_hash=?1", ["a".repeat(64)])
                 .unwrap();
         }
         let before = list_tasks(&data, &session);

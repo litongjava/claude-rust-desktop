@@ -29,7 +29,7 @@ impl SessionRead<'_> {
     pub fn cost(&self, config: &crate::config::AppConfig) -> Result<serde_json::Value> {
         let id: String =
             self.0
-                .query_row("SELECT id FROM manifest WHERE singleton=1", [], |r| {
+                .query_row("SELECT id FROM deepseek_code_manifest WHERE singleton=1", [], |r| {
                     r.get(0)
                 })?;
         crate::services::usage::cost_snapshot(self.0, &id, config)
@@ -67,10 +67,10 @@ fn usage_days(
     let (physical_id, tables) = if sharded {
         (
             "CASE WHEN json_extract(m.value,'$.kind')='compaction' THEN r.id END",
-            "model_requests r LEFT JOIN request_metadata m ON m.request_id=r.id",
+            "deepseek_code_model_requests r LEFT JOIN deepseek_code_request_metadata m ON m.request_id=r.id",
         )
     } else {
-        ("NULL", "model_requests")
+        ("NULL", "deepseek_code_model_requests")
     };
     let mut q = conn.prepare(&format!(
         "SELECT started_at_ms, coalesce(ended_at_ms,started_at_ms), coalesce(model,''), conversation_id,
@@ -156,45 +156,111 @@ impl crate::db::DbManager {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct SkillUsage {
+    pub totals: BTreeMap<String, crate::services::skill_usage::Usage>,
+    pub failures: Vec<(String, String)>,
+}
+
 impl Stores {
+    /// Unlike opening a session, observing statistics must not repair a pending
+    /// edit, publish a projection, or upgrade an old shard on the caller's behalf.
+    pub(crate) fn scan_usage_shards<T>(
+        &self,
+        filter: DirectoryFilter<'_>,
+        cancelled: &impl Fn() -> bool,
+        read: impl Fn(&super::DirectoryEntry, &SessionRead<'_>) -> Result<T>,
+        mut merge: impl FnMut(T),
+    ) -> Result<Vec<(String, String)>> {
+        use super::{conversation_edit, layout, SessionDb};
+        ensure!(!cancelled(), "Usage scan cancelled");
+        let mut failures = Vec::new();
+        let locks = self.layout().lock_path("session");
+        for row in self.global().list_sessions(filter)? {
+            ensure!(!cancelled(), "Usage scan cancelled");
+            let id = &row.conversation.id;
+            let key = layout::storage_key(id)?;
+            let _namespace = self.namespace()?;
+            let result = match layout::lock_existing(&locks.join(&key), false) {
+                Err(e) => Err(e),
+                Ok(_lock) => {
+                    // Directory/namespace failures are global, not skipped shards.
+                    let current = self.global().incarnation(id, &key)?;
+                    let pending = self.pending(&key)?.is_some();
+                    (|| {
+                        ensure!(current.as_ref() == Some(&row.incarnation) && !pending, "Session unavailable");
+                        self.check_selected(id, &row.incarnation)?;
+                        ensure!(!self.sessions().join(&key).join(conversation_edit::PENDING).try_exists()?, "Session edit pending");
+                        let shard = SessionDb { stores: self.clone(), id: id.clone(), key, incarnation: row.incarnation.clone() };
+                        shard.connection_under_lock(rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY, |c| {
+                            let tx = c.transaction()?;
+                            layout::callback(|| read(&row, &SessionRead(&tx)))
+                        })
+                    })()
+                }
+            };
+            ensure!(!cancelled(), "Usage scan cancelled");
+            match result {
+                Ok(value) => merge(value),
+                Err(error) => failures.push((id.clone(), format!("{error:#}"))),
+            }
+        }
+        ensure!(!cancelled(), "Usage scan cancelled");
+        Ok(failures)
+    }
+
     pub fn skill_usage(
         &self,
         now: chrono::DateTime<chrono::Utc>,
         cancelled: impl Fn() -> bool,
-    ) -> Result<BTreeMap<String, crate::services::skill_usage::Usage>> {
-        let mut totals = BTreeMap::<String, crate::services::skill_usage::Usage>::new();
-        for row in self.global().list_sessions(Default::default())? {
-            ensure!(!cancelled(), "Usage scan cancelled");
-            let session = self.open_listed(&row)?;
-            for (name, current) in session
-                .read(|r| crate::services::skill_usage::skill_snapshot(r.0, now, &cancelled))?
-            {
-                let total = totals.entry(name).or_default();
+    ) -> Result<SkillUsage> {
+        let mut result = SkillUsage::default();
+        let stopped = std::cell::Cell::new(false);
+        let cancelled = || {
+            stopped.set(stopped.get() || cancelled());
+            stopped.get()
+        };
+        result.failures = self.scan_usage_shards(
+            Default::default(), &cancelled,
+            |_, r| crate::services::skill_usage::skill_snapshot(r.0, now, &cancelled),
+            |shard| for (name, current) in shard {
+                let total = result.totals.entry(name).or_default();
                 total.uses = total.uses.saturating_add(current.uses);
                 total.tokens_7d = total.tokens_7d.saturating_add(current.tokens_7d);
                 total.last_used = total.last_used.max(current.last_used);
-            }
-        }
-        Ok(totals)
+            },
+        )?;
+        Ok(result)
     }
 
-    pub fn mcp_last_used(
-        &self,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<BTreeMap<String, chrono::DateTime<chrono::Utc>>> {
-        let mut latest = BTreeMap::new();
-        for row in self.global().list_sessions(Default::default())? {
-            ensure!(!cancelled(), "Usage scan cancelled");
-            let session = self.open_listed(&row)?;
-            for (name, at) in
-                session.read(|r| crate::services::skill_usage::mcp_snapshot(r.0, &cancelled))?
-            {
-                let last = latest.entry(name).or_insert(at);
-                *last = (*last).max(at);
-            }
-        }
-        Ok(latest)
+    /// Like `skill_usage`, an unreadable session is skipped and reported
+    /// instead of failing the whole scan.
+    pub fn mcp_last_used(&self, cancelled: impl Fn() -> bool) -> Result<McpUsage> {
+        let mut result = McpUsage::default();
+        let stopped = std::cell::Cell::new(false);
+        let cancelled = || {
+            stopped.set(stopped.get() || cancelled());
+            stopped.get()
+        };
+        result.failures = self.scan_usage_shards(
+            Default::default(),
+            &cancelled,
+            |_, r| crate::services::skill_usage::mcp_snapshot(r.0, &cancelled),
+            |shard| {
+                for (name, at) in shard {
+                    let last = result.latest.entry(name).or_insert(at);
+                    *last = (*last).max(at);
+                }
+            },
+        )?;
+        Ok(result)
     }
+}
+
+#[derive(Debug, Default)]
+pub struct McpUsage {
+    pub latest: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
+    pub failures: Vec<(String, String)>,
 }
 impl crate::db::DbManager {
     pub fn skill_usage(
@@ -212,6 +278,110 @@ impl crate::db::DbManager {
     }
 }
 
+#[cfg(test)]
+mod usage_shard_tests {
+    use super::*;
+    use crate::db::message_repo::ToolCallRow;
+    use chrono::Utc;
+
+    #[test]
+    fn missing_manifest_retains_healthy_mcp_usage() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        stores.create("healthy", Default::default())?.write(|w| {
+            w.tool(&ToolCallRow {
+                id: "t".into(), message_id: w.append("assistant", "searching")?,
+                name: "mcp__github__search".into(), input: Some("{}".into()),
+                output: Some("ok".into()), is_error: false, sort_order: 0,
+            }, None)
+        })?;
+        stores.create("broken", Default::default())?;
+        stores.fixture_shard("broken", |c| c.execute_batch("DROP TABLE deepseek_code_manifest"))??;
+        let usage = stores.mcp_last_used(|| false)?;
+        assert_eq!(usage.latest.keys().collect::<Vec<_>>(), [&"github".to_owned()]);
+        assert_eq!(usage.failures.len(), 1);
+        assert_eq!(usage.failures[0].0, "broken");
+        assert!(stores.mcp_last_used(|| true).is_err(), "cancellation still stops the scan");
+        Ok(())
+    }
+
+    #[test]
+    fn missing_manifest_retains_healthy_skill_usage() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        stores.create("healthy", Default::default())?.write(|w| {
+            w.tool(&ToolCallRow {
+                id: "t".into(), message_id: w.append("assistant", "using skill")?,
+                name: "Skill".into(), input: Some(r#"{"skill":"example"}"#.into()),
+                output: Some("abcdefgh".into()), is_error: false, sort_order: 0,
+            }, None)
+        })?;
+        stores.create("broken", Default::default())?;
+        stores.fixture_shard("broken", |c| c.execute_batch("DROP TABLE deepseek_code_manifest"))??;
+        let usage = stores.skill_usage(Utc::now(), || false)?;
+        let example = &usage.totals["example"];
+        assert_eq!((example.uses, example.tokens_7d), (1, 2));
+        assert!(example.last_used.is_some());
+        assert_eq!(usage.failures.len(), 1);
+        assert_eq!(usage.failures[0].0, "broken");
+        assert!(usage.failures[0].1.contains("deepseek_code_manifest"));
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_and_directory_errors_are_not_partial_statistics() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        assert!(stores.skill_usage(Utc::now(), || true).unwrap_err().to_string().contains("cancelled"));
+        stores.create("shard", Default::default())?;
+        let stop = std::cell::Cell::new(false);
+        let result = stores.scan_usage_shards(Default::default(), &|| stop.get(), |_, _| {
+            stop.set(true);
+            anyhow::bail!("read interrupted")
+        }, |_: ()| panic!("cancelled shard merged"));
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        stores.fixture_directory(|c| c.execute_batch("PRAGMA user_version=0"))??;
+        assert!(stores.skill_usage(Utc::now(), || false).unwrap_err().to_string().contains("global database format"));
+        Ok(())
+    }
+
+    #[test]
+    fn observing_a_v16_shard_leaves_upgrade_to_normal_admission() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        let shard = stores.create("legacy", Default::default())?;
+        let key = &shard.key;
+        let guard = stores.key_lock(key, false, false)?;
+        stores.fixture_shard(shard.id(), |c| -> Result<()> {
+            let tx = c.unchecked_transaction()?;
+            tx.execute_batch("DROP TABLE deepseek_code_message_trajectory_requests")?;
+            let names = tx.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'deepseek_code_*'")?
+                .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for name in names {
+                let old = name.strip_prefix("deepseek_code_").unwrap();
+                tx.execute_batch(&format!("ALTER TABLE {name} RENAME TO {old}"))?;
+            }
+            tx.execute_batch("CREATE TABLE message_trajectory(message_id TEXT PRIMARY KEY REFERENCES messages(id), requests_json TEXT NOT NULL); PRAGMA user_version=16;")?;
+            tx.execute_batch(include_str!("session_v6.sql"))?;
+            super::super::layout::verify_supported_session(&tx)?;
+            let mismatch = super::super::verify_manifest(&tx, "foreign", shard.id(), shard.incarnation()).unwrap_err();
+            assert!(mismatch.to_string().contains("identity mismatch"));
+            tx.commit()?;
+            Ok(())
+        })??;
+        let usage = stores.skill_usage(Utc::now(), || false)?;
+        assert_eq!(usage.failures.len(), 1);
+        assert!(usage.failures[0].1.contains("requires an upgrade"));
+        drop(guard);
+        let exclusive = stores.key_lock(key, true, false)?;
+        shard.upgrade_locked()?;
+        drop(exclusive);
+        assert_eq!(stores.open_session(shard.id())?.incarnation(), shard.incarnation());
+        assert!(stores.skill_usage(Utc::now(), || false)?.failures.is_empty());
+        Ok(())
+    }
+}
+
 use crate::db::message_repo;
 use crate::services::context_usage::Boundary;
 use serde_json::Value;
@@ -221,7 +391,7 @@ impl super::SessionRepository<'_> {
         use rusqlite::OptionalExtension;
         let row: Option<(String, String)> = conn
             .query_row(
-                "SELECT id, created_at FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC, rowid DESC LIMIT 1",
+                "SELECT id, created_at FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC, rowid DESC LIMIT 1",
                 [session],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -239,32 +409,45 @@ impl super::SessionRepository<'_> {
         &self,
         accept: impl Fn(&Value) -> bool,
     ) -> Result<Option<Value>> {
-        self.read(|conn,session| {
-        let mut statement = conn.prepare(
-            "SELECT t.requests_json FROM message_trajectory t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1 ORDER BY m.sort_order DESC, m.created_at DESC, m.rowid DESC",
-        )?;
-        let mut rows = statement.query([session])?;
-        while let Some(row) = rows.next()? {
-            let raw: String = row.get(0)?;
-            let Ok(snapshots) = serde_json::from_str::<Value>(&raw) else {
-                // A corrupt row may hide a newer request. Do not report stale data.
-                return Ok(None);
-            };
-            let Some(items) = snapshots.as_array() else { return Ok(None); };
-            if let Some(snapshot) = items.iter().rev().find(|s| (s["source"] == "native_engine" || s.get("source").is_none()) && accept(s)) {
-                // Preserve unknown metadata on this request; never replace it
-                // with an older request merely because the old one has counts.
-                // Only the selected snapshot is expanded: restoring every row
-                // would multiply the status query's work.
-                let mut snapshot = snapshot.clone();
-                message_repo::load_trajectory_blobs(conn, &mut snapshot)?;
-                return Ok(Some(snapshot));
+        self.read(|conn, session| {
+            let mut statement = conn.prepare(
+                "SELECT t.extra_json, t.system_prompt_ref, t.tools_ref, t.system_messages_ref,
+                        t.provider_reasoning_json, t.has_response_blocks, t.response_blocks_json,
+                        r.response_blocks_json
+                 FROM deepseek_code_message_trajectory_requests t
+                 JOIN deepseek_code_messages m ON m.id = t.message_id
+                 LEFT JOIN deepseek_code_model_requests r ON r.id = t.request_id
+                 WHERE m.conversation_id = ?1
+                   AND coalesce(t.source, 'native_engine') = 'native_engine'
+                 ORDER BY m.sort_order DESC, m.created_at DESC, m.rowid DESC, t.seq DESC",
+            )?;
+            let mut rows = statement.query([session])?;
+            while let Some(row) = rows.next()? {
+                let extra: String = row.get(0)?;
+                let sp: Option<String> = row.get(1)?;
+                let tl: Option<String> = row.get(2)?;
+                let sm: Option<String> = row.get(3)?;
+                let pr: Option<String> = row.get(4)?;
+                let has_rb: i64 = row.get(5)?;
+                let rb: Option<String> = row.get(6)?;
+                let mrb: Option<String> = row.get(7)?;
+                let Ok(mut snapshot) = message_repo::hydrate_trajectory_row(
+                    conn, &extra, sp, tl, sm, pr, has_rb, rb, mrb, false,
+                ) else {
+                    // A corrupt row may hide a newer request. Do not report stale data.
+                    return Ok(None);
+                };
+                if accept(&snapshot) {
+                    // Preserve unknown metadata on this request; never replace it
+                    // with an older request merely because the old one has counts.
+                    // Only the selected snapshot is expanded: restoring every row
+                    // would multiply the status query's work.
+                    message_repo::load_trajectory_blobs(conn, &mut snapshot)?;
+                    return Ok(Some(snapshot));
+                }
             }
-            // Local workflows and failed pre-request turns can persist [].
-            // A row containing only side-query snapshots is not a parent request.
-        }
-        Ok(None)
-    })
+            Ok(None)
+        })
     }
     /// Every physical request belongs to one turn. Compactions can attach to a
     /// history message from an earlier turn, so their explicit turn ID wins.
@@ -275,9 +458,9 @@ impl super::SessionRepository<'_> {
     ) -> Result<Value> {
         self.read(|conn, session| {
             let mut query = conn.prepare_cached(
-                "SELECT r.normalized_usage,r.api_format,r.usage_json FROM model_requests r
-                LEFT JOIN message_turns t ON t.message_id=r.message_id
-                LEFT JOIN request_metadata m ON m.request_id=r.id
+                "SELECT r.normalized_usage,r.api_format,r.usage_json FROM deepseek_code_model_requests r
+                LEFT JOIN deepseek_code_message_turns t ON t.message_id=r.message_id
+                LEFT JOIN deepseek_code_request_metadata m ON m.request_id=r.id
                 WHERE r.conversation_id=?1 AND r.origin_session IS NULL
                 AND CASE WHEN json_extract(m.value,'$.kind')='compaction'
                     THEN json_extract(m.value,'$.turnId') ELSE t.turn_id END=?2 ORDER BY r.started_at_ms,r.rowid",
@@ -311,7 +494,7 @@ impl super::SessionRepository<'_> {
             let tx=if c.is_autocommit() {Some(c.unchecked_transaction()?)} else {None};
             let c=tx.as_deref().unwrap_or(c);
             let mut stmt=c.prepare_cached("SELECT total_duration_ms,normalized_usage
-                FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
+                FROM deepseek_code_model_requests WHERE conversation_id=?1 AND origin_session IS NULL")?;
             let mut rows=stmt.query([id])?;
             let mut sum = UsageTotals::default();
             let mut ms = None::<u64>;
@@ -321,7 +504,7 @@ impl super::SessionRepository<'_> {
                     ms = Some(ms.unwrap_or(0).saturating_add(elapsed));
                 }
             }
-            let mut saved=c.prepare_cached("SELECT 1 FROM model_requests WHERE id=?1 AND conversation_id=?2")?;
+            let mut saved=c.prepare_cached("SELECT 1 FROM deepseek_code_model_requests WHERE id=?1 AND conversation_id=?2")?;
             let mut seen = std::collections::HashSet::new();
             for snapshot in live.iter().rev() {
                 let Some(request) = snapshot["id"].as_str() else { continue };

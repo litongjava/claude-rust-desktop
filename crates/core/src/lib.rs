@@ -18,6 +18,7 @@ pub mod git;
 #[cfg(feature = "desktop")]
 pub mod github;
 pub mod config;
+pub mod modes;
 pub use deepseek_code_foundation::data_layout;
 pub use deepseek_code_foundation::fs;
 pub mod terminal;
@@ -32,6 +33,7 @@ pub mod clipboard;
 pub mod notification;
 pub use deepseek_code_foundation::logger;
 pub mod worktree;
+pub mod cli_commands;
 #[cfg(feature = "desktop")]
 pub mod ide;
 #[cfg(feature = "desktop")]
@@ -90,3 +92,7 @@ pub mod engine;
 
 #[cfg(feature = "desktop")]
 pub mod project;
+
+#[cfg(test)]
+#[path = "../tests/support/executable.rs"]
+mod test_executable;

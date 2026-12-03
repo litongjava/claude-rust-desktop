@@ -29,7 +29,7 @@ impl<'a> GlobalSetting<'a> {
     }
     fn raw(self, c: &Connection) -> Result<Option<String>> {
         Ok(c.query_row(
-            "SELECT value FROM global_settings WHERE domain=?1 AND name=?2",
+            "SELECT value FROM deepseek_code_global_settings WHERE domain=?1 AND name=?2",
             self.parts(),
             |r| r.get(0),
         )
@@ -44,7 +44,7 @@ impl<'a> GlobalSetting<'a> {
 
     pub(crate) fn write_raw(self, c: &Connection, raw: &str) -> Result<()> {
         let [domain, name] = self.parts();
-        c.execute("INSERT INTO global_settings VALUES(?1,?2,?3) ON CONFLICT(domain,name) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
+        c.execute("INSERT INTO deepseek_code_global_settings VALUES(?1,?2,?3) ON CONFLICT(domain,name) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",
             [domain, name, raw])?;
         Ok(())
     }
@@ -72,11 +72,11 @@ impl GlobalDb {
         let raw = serde_json::to_string(initial)?;
         self.write("initialize global setting", name, false, |tx| {
             tx.execute(
-                "INSERT OR IGNORE INTO global_settings(domain,name,value) VALUES(?1,?2,?3)",
+                "INSERT OR IGNORE INTO deepseek_code_global_settings(domain,name,value) VALUES(?1,?2,?3)",
                 [domain, name, &raw],
             )?;
             let chosen: String = tx.query_row(
-                "SELECT value FROM global_settings WHERE domain=?1 AND name=?2",
+                "SELECT value FROM deepseek_code_global_settings WHERE domain=?1 AND name=?2",
                 [domain, name],
                 |r| r.get(0),
             )?;
@@ -87,7 +87,7 @@ impl GlobalDb {
         self.read_directory_row(id, |c| {
             Ok(c.query_row(
                 "SELECT content_revision,message_count,updated_at,last_turn_status,first_prompt,latest_prompt,
-                 transcript_bytes,git_branch,request_count,input_tokens,output_tokens,total_tokens FROM conversations WHERE id=?1",
+                 transcript_bytes,git_branch,request_count,input_tokens,output_tokens,total_tokens FROM deepseek_code_conversations WHERE id=?1",
                 [id], Projection::from_row,
             ).optional()?)
         })
@@ -96,18 +96,18 @@ impl GlobalDb {
 
 pub(super) fn local(c: &Connection, key: &str) -> Result<Option<String>> {
     Ok(c.query_row(
-        "SELECT value FROM peripheral_settings WHERE key=?1",
+        "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
         [key],
         |r| r.get(0),
     )
     .optional()?)
 }
 pub(super) fn set_local(c: &Connection, key: &str, value: &str) -> Result<()> {
-    c.execute("INSERT INTO peripheral_settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",[key,value])?;
+    c.execute("INSERT INTO deepseek_code_peripheral_settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value",[key,value])?;
     Ok(())
 }
 fn session_id(c: &Connection) -> Result<String> {
-    Ok(c.query_row("SELECT id FROM manifest", [], |r| r.get(0))?)
+    Ok(c.query_row("SELECT id FROM deepseek_code_manifest", [], |r| r.get(0))?)
 }
 
 impl SessionRead<'_> {
@@ -138,17 +138,73 @@ impl SessionRead<'_> {
     pub fn git_branch(&self) -> Result<Option<String>> {
         local(self.0, "git.branch")
     }
+    pub fn edit_tool_profile(&self) -> Result<Option<crate::services::customization::EditToolProfile>> {
+        Ok(local(self.0, "session.edit_tool_profile")?
+            .as_deref()
+            .and_then(crate::services::customization::EditToolProfile::parse))
+    }
     pub fn approved_plan_boundary(&self) -> Result<Option<String>> {
-        Ok(self.0.query_row("SELECT m.id FROM messages m JOIN approved_plan_boundaries b ON b.message_id=m.id ORDER BY sort_order DESC,m.rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?)
+        Ok(self.0.query_row("SELECT m.id FROM deepseek_code_messages m JOIN deepseek_code_approved_plan_boundaries b ON b.message_id=m.id ORDER BY sort_order DESC,m.rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?)
     }
     pub fn message_metadata(&self, id: &str) -> Result<Option<Value>> {
-        read_metadata(self.0, "message_metadata", "message_id", id)
+        read_metadata(self.0, "deepseek_code_message_metadata", "message_id", id)
     }
     pub fn request_metadata(&self, id: &str) -> Result<Option<Value>> {
-        read_metadata(self.0, "request_metadata", "request_id", id)
+        read_metadata(self.0, "deepseek_code_request_metadata", "request_id", id)
     }
 }
 impl SessionDb {
+    /// Returns this session's locked edit tool profile.
+    ///
+    /// - If already stored in `deepseek_code_peripheral_settings`, returns it unchanged
+    ///   (preserving behavior across resume, model switches, and forks).
+    /// - If absent and the session already has prior model requests or assistant
+    ///   messages, treats it as a resumed legacy session (`Legacy`) without changing it.
+    /// - If absent on a fresh session, locks `EditToolProfile::from_model(model)`.
+    pub fn resolve_edit_tool_profile(
+        &self,
+        model: &str,
+        current_assistant_id: Option<&str>,
+    ) -> Result<crate::services::customization::EditToolProfile> {
+        use crate::services::customization::EditToolProfile;
+        if let Some(existing) = self.read(|r| r.edit_tool_profile())? {
+            return Ok(existing);
+        }
+        let has_prior_turn = self.read(|r| {
+            let has_req: bool = r
+                .0
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deepseek_code_model_requests LIMIT 1)",
+                    [],
+                    |row| row.get(0),
+                )?;
+            if has_req {
+                return Ok(true);
+            }
+            // Exclude the current turn's own placeholder assistant message (inserted
+            // before `prepare_turn` runs on fresh CLI/Desktop turns).
+            let has_assistant: bool = r.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_messages WHERE role='assistant' AND (?1 IS NULL OR id != ?1) LIMIT 1)",
+                [current_assistant_id],
+                |row| row.get(0),
+            )?;
+            Ok(has_assistant)
+        })?;
+        if has_prior_turn {
+            return Ok(EditToolProfile::Legacy);
+        }
+        let profile = EditToolProfile::from_model(model);
+        self.write_named("save edit tool profile", |w| {
+            if local(w.0, "session.edit_tool_profile")?.is_none() {
+                set_local(w.0, "session.edit_tool_profile", profile.as_str())?;
+            }
+            Ok(())
+        })?;
+        Ok(self
+            .read(|r| r.edit_tool_profile())?
+            .unwrap_or(profile))
+    }
+
     pub fn approve_plan(&self, content: &str) -> Result<String> {
         let _locks = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
@@ -200,7 +256,7 @@ impl SessionWrite<'_> {
             Some(name) => set_local(self.0, "git.branch", name)?,
             None => {
                 self.0
-                    .execute("DELETE FROM peripheral_settings WHERE key='git.branch'", [])?;
+                    .execute("DELETE FROM deepseek_code_peripheral_settings WHERE key='git.branch'", [])?;
             }
         }
         self.2.set(true);
@@ -211,7 +267,7 @@ impl SessionWrite<'_> {
         content: &str,
         memory: &crate::services::memory_files::prompt::Admission,
     ) -> Result<String> {
-        self.0.execute("DELETE FROM approved_plan_boundaries", [])?;
+        self.0.execute("DELETE FROM deepseek_code_approved_plan_boundaries", [])?;
         let message = boundary::create(
             self.0,
             self.1,
@@ -222,7 +278,7 @@ impl SessionWrite<'_> {
         )?;
         self.2.set(true);
         self.0.execute(
-            "INSERT INTO approved_plan_boundaries VALUES(?1)",
+            "INSERT INTO deepseek_code_approved_plan_boundaries VALUES(?1)",
             [&message],
         )?;
         Ok(message)
@@ -236,14 +292,14 @@ impl SessionWrite<'_> {
                 }
             }
         }
-        save_metadata(self.0, "message_metadata", "message_id", id, &value)
+        save_metadata(self.0, "deepseek_code_message_metadata", "message_id", id, &value)
     }
     pub fn set_request_metadata(&self, id: &str, value: &Value) -> Result<()> {
-        save_metadata(self.0, "request_metadata", "request_id", id, value)
+        save_metadata(self.0, "deepseek_code_request_metadata", "request_id", id, value)
     }
 }
 pub(crate) fn message_origin(c: &Connection, id: &str) -> Result<Option<String>> {
-    let meta = read_metadata(c, "message_metadata", "message_id", id)?;
+    let meta = read_metadata(c, "deepseek_code_message_metadata", "message_id", id)?;
     Ok(meta
         .as_ref()
         .and_then(|v| v["promptOrigin"].as_str())
@@ -335,7 +391,7 @@ impl SessionDb {
     pub(crate) fn commit_file_read(&self, stamp: &FileReadStamp) -> Result<()> {
         layout::allow_entry()?;
         self.write_named("record file read",|w|{
-            w.0.execute("INSERT INTO file_read_stamps(path,modified_ns,size,digest) VALUES(?1,?2,?3,?4) ON CONFLICT(path) DO UPDATE SET modified_ns=excluded.modified_ns,size=excluded.size,digest=excluded.digest WHERE modified_ns<>excluded.modified_ns OR size<>excluded.size OR digest IS NOT excluded.digest",
+            w.0.execute("INSERT INTO deepseek_code_file_read_stamps(path,modified_ns,size,digest) VALUES(?1,?2,?3,?4) ON CONFLICT(path) DO UPDATE SET modified_ns=excluded.modified_ns,size=excluded.size,digest=excluded.digest WHERE modified_ns<>excluded.modified_ns OR size<>excluded.size OR digest IS NOT excluded.digest",
                 params![stamp.path.as_os_str().as_encoded_bytes(),stamp.modified_ns,stamp.size,&stamp.digest[..]])?;
             Ok(())
         })?;
@@ -360,7 +416,7 @@ impl SessionDb {
         };
         let (modified, size, digest): (String, String, Option<Vec<u8>>) = self.read(|r| {
             r.0.query_row(
-                "SELECT modified_ns,size,digest FROM file_read_stamps WHERE path=?1",
+                "SELECT modified_ns,size,digest FROM deepseek_code_file_read_stamps WHERE path=?1",
                 [path.as_os_str().as_encoded_bytes()],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -424,5 +480,85 @@ impl GlobalPreferences for crate::db::DbManager {
         let raw=serde_json::to_string(value)?;
         self.with_conn(|c| crate::db::write_tx(c,"save global setting",crate::db::STARTUP_WRITE_DEADLINE,
             |tx|set_local(tx,key.parts()[1],&raw)))?
+    }
+}
+
+#[cfg(test)]
+mod edit_tool_profile_tests {
+    use super::*;
+    use crate::services::customization::EditToolProfile;
+
+    fn fresh_session(root: &std::path::Path) -> (std::sync::Arc<Stores>, SessionDb, String) {
+        let paths = crate::runtime::RuntimePaths::new(root.join("data")).unwrap();
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stores = std::sync::Arc::new(paths.open_stores().unwrap());
+        let store = crate::runtime::SessionStore::new(stores.clone());
+        let id = uuid::Uuid::new_v4().to_string();
+        store.create_with_id(&workspace, "test", "test", &id).unwrap();
+        let session = stores.open_session(&id).unwrap();
+        (stores, session, id)
+    }
+
+    fn insert_assistant_message(session: &SessionDb, conv_id: &str, msg_id: &str) {
+        session
+            .write_named("insert assistant placeholder", |w| {
+                w.0.execute(
+                    "INSERT INTO deepseek_code_messages (id, conversation_id, role, content, created_at, sort_order) VALUES (?1, ?2, 'assistant', '', 1, 1)",
+                    rusqlite::params![msg_id, conv_id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn fresh_session_with_placeholder_assistant_locks_profile_by_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, gpt_session, gpt_id) = fresh_session(&dir.path().join("gpt"));
+        let placeholder = uuid::Uuid::new_v4().to_string();
+        insert_assistant_message(&gpt_session, &gpt_id, &placeholder);
+
+        assert_eq!(
+            gpt_session
+                .resolve_edit_tool_profile("gpt-6.2-astra", Some(&placeholder))
+                .unwrap(),
+            EditToolProfile::ApplyPatch
+        );
+        // Locked profile persists even if model changes later.
+        assert_eq!(
+            gpt_session
+                .resolve_edit_tool_profile("deepseek-v4.1-flash", None)
+                .unwrap(),
+            EditToolProfile::ApplyPatch
+        );
+
+        let (_store2, ds_session, ds_id) = fresh_session(&dir.path().join("ds"));
+        let ds_placeholder = uuid::Uuid::new_v4().to_string();
+        insert_assistant_message(&ds_session, &ds_id, &ds_placeholder);
+        assert_eq!(
+            ds_session
+                .resolve_edit_tool_profile("deepseek-v4.1-flash", Some(&ds_placeholder))
+                .unwrap(),
+            EditToolProfile::EditWrite
+        );
+    }
+
+    #[test]
+    fn resumed_session_with_prior_assistant_message_stays_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, session, id) = fresh_session(dir.path());
+        let prior = uuid::Uuid::new_v4().to_string();
+        let current = uuid::Uuid::new_v4().to_string();
+        insert_assistant_message(&session, &id, &prior);
+        insert_assistant_message(&session, &id, &current);
+
+        assert_eq!(
+            session
+                .resolve_edit_tool_profile("gpt-6.2-astra", Some(&current))
+                .unwrap(),
+            EditToolProfile::Legacy
+        );
+        assert_eq!(session.read(|r| r.edit_tool_profile()).unwrap(), None);
     }
 }

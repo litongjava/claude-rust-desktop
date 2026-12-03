@@ -4,6 +4,7 @@ use super::*;
 mod session_sql;
 use deepseek_code_core::db::message_repo;
 use deepseek_code_core::native_engine::token_counter::TokenCounter;
+use deepseek_code_core::native_engine::tool_loop::EngineEvent;
 use session_sql::FixtureSql;
 
 const NOTICE: &str = "<task-notification>\n<task-id>deploy</task-id>\n<status>pending</status>\n<summary>Wait for the signed package</summary>\n</task-notification>";
@@ -59,7 +60,35 @@ fn fill_window(f: &Fixture) -> anyhow::Result<usize> {
 
 async fn apply_pressure(f: &mut Fixture) -> anyhow::Result<()> {
     f.provider.models[0].context_window = Some((fill_window(f)? + 6000) as u32);
-    f.send_normal(None).await;
+    let shard = f.store.db.open_session(&f.id)?;
+    let (messages, boundary) = shard.read(|r| r.model_history(&f.provider.api_format))?;
+    let request = serde_json::from_value(json!({"conversation_id":f.id, "messages":messages,
+        "context_boundary":boundary, "system_prompt":"Custom session instructions",
+        "model":"model", "provider_id":"fixture", "workspace_path":f.root.path()}))?;
+    let mut events = f.engine().send_message_with_history(request, false).await?;
+    let mut completions = Vec::new();
+    while let Some(event) = events.recv().await {
+        match event {
+            EngineEvent::Error(text) => panic!("{text}"),
+            EngineEvent::CompactionNotice(text) if text.contains("messages summarized") => {
+                completions.push(text)
+            }
+            _ => {}
+        }
+    }
+    let report = shard
+        .read(|r| {
+            r.compaction_notice(
+                &r.messages()?
+                    .into_iter()
+                    .rev()
+                    .find(|row| row.is_compact_boundary)
+                    .unwrap()
+                    .id,
+            )
+        })?
+        .unwrap();
+    assert_eq!(completions, [report.notice().join("\n")]);
     Ok(())
 }
 
@@ -227,7 +256,7 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
         assert_eq!(f.requests.lock().unwrap().len(), 1 + usize::from(fits));
         let count = f.store.db.shard_sql(&f.id, |c| {
             c.query_row(
-                "SELECT count(*) FROM messages WHERE is_compact_boundary",
+                "SELECT count(*) FROM deepseek_code_messages WHERE is_compact_boundary",
                 [],
                 |r| r.get::<_, i64>(0),
             )
@@ -242,7 +271,7 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
     }
     let stored: String = f.store.db.shard_sql(&f.id, |c| {
         c.query_row(
-            "SELECT output FROM tool_calls WHERE id='large-todo'",
+            "SELECT output FROM deepseek_code_tool_calls WHERE id='large-todo'",
             [],
             |r| r.get(0),
         )
@@ -273,7 +302,9 @@ async fn leased_history_keeps_unsaved_results_across_local_compaction_cooldown(
     f.provider.api_format = serde_json::from_value(json!("anthropic"))?;
     f.append("user", "Investigate the builds");
     let msg = f.store.append(&f.id, "assistant", "")?;
-    for n in 0..12 {
+    // The summary reads the model's copy of each failure, which is shorter than
+    // the stored output, so enough failures are needed to exceed its budget.
+    for n in 0..60 {
         let detail = format!("error: build {n} {}", "x".repeat(1500));
         f.store.db.shard_sql(&f.id, |db| {
             message_repo::insert_tool_call(

@@ -27,7 +27,7 @@ pub enum ExpectedVersion {
 }
 
 impl ExpectedVersion {
-    fn check(&self, filename: &str, bytes: Option<&[u8]>) -> Result<()> {
+    pub(super) fn check(&self, filename: &str, bytes: Option<&[u8]>) -> Result<()> {
         let matches = match (self, bytes) {
             (Self::Absent, None) => true,
             (Self::Hash(expected), Some(bytes)) => expected == &hash(bytes),
@@ -221,6 +221,90 @@ impl FileMemoryStore {
         let _lock = store.lock()?;
         store.recover()?;
         Ok(store)
+    }
+
+    /// Advisory listing only. Apply always repeats the scan under the writer lock.
+    pub(crate) fn archive_entries(
+        root: &Path,
+        directory: &Path,
+        keep: usize,
+    ) -> Result<Vec<Entry>> {
+        let dir = match super::scoped_directory(root, directory, true) {
+            Err(MemoryFileError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Vec::new())
+            }
+            other => other?,
+        };
+        // Most scopes fit. Do not open every topic on every maintenance check.
+        if dir
+            .list()?
+            .iter()
+            .filter(|name| super::valid_filename(name))
+            .count()
+            <= keep
+        {
+            return Ok(Vec::new());
+        }
+        Ok(Self::scan(&dir, None)?.0)
+    }
+
+    pub(crate) fn archive_overflow(
+        &self,
+        selected: &[(&str, &str)],
+        keep: usize,
+        batch: uuid::Uuid,
+    ) -> Result<usize> {
+        if self.read_only {
+            return Err(invalid("memory is read-only"));
+        }
+        let _lock = self.lock()?;
+        self.recover()?;
+        let (entries, _) = Self::scan(&self.directory, None)?;
+        let excess = entries.len().saturating_sub(keep);
+        if excess == 0 {
+            return Ok(0);
+        }
+        let mut by_name: BTreeMap<_, _> = entries
+            .into_iter()
+            .map(|entry| (entry.filename.clone(), entry))
+            .collect();
+        let mut changes = Vec::new();
+        for &(name, version) in selected {
+            if by_name.get(name).is_some_and(|entry| entry.hash == version) {
+                let entry = by_name.remove(name).unwrap();
+                changes.push(Change {
+                    name: entry.filename,
+                    // V3 moves the original inode; only its hash goes into the journal.
+                    before: Some(entry.hash.into_bytes()),
+                    after: None,
+                });
+                if changes.len() == excess {
+                    break;
+                }
+            }
+        }
+        let count = changes.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        let before = self.directory.read("MEMORY.md", MAX_INDEX_BYTES)?;
+        let previous = std::str::from_utf8(before.as_deref().unwrap_or_default())
+            .map_err(|_| invalid("index is not UTF-8"))?;
+        let deleted = changes.iter().map(|c| c.name.as_str()).collect();
+        let updated = index::remove_rows(previous, &deleted);
+        if updated != previous {
+            changes.push(Change {
+                name: "MEMORY.md".into(),
+                before,
+                after: Some(updated.into_bytes()),
+            });
+        }
+        self.commit_with_archive(
+            changes,
+            Self::catalog(&by_name.into_values().collect::<Vec<_>>())?,
+            Some(batch),
+        )?;
+        Ok(count)
     }
 
     pub(crate) fn read_resident_file(
@@ -583,10 +667,19 @@ impl FileMemoryStore {
     }
 
     fn commit(&self, changes: Vec<Change>, catalog: Vec<u8>) -> Result<()> {
+        self.commit_with_archive(changes, catalog, None)
+    }
+
+    fn commit_with_archive(
+        &self,
+        changes: Vec<Change>,
+        catalog: Vec<u8>,
+        archive: Option<uuid::Uuid>,
+    ) -> Result<()> {
         let previous_generation = self.generation()?;
         let journal = Journal {
-            version: 2,
-            id: uuid::Uuid::new_v4().to_string(),
+            version: if archive.is_some() { 3 } else { 2 },
+            id: archive.unwrap_or_else(uuid::Uuid::new_v4).to_string(),
             previous_generation,
             generation: previous_generation
                 .checked_add(1)
@@ -595,6 +688,9 @@ impl FileMemoryStore {
             previous_catalog: self.state.read("catalog", 64)?,
             catalog,
         };
+        if archive.is_some() {
+            self.directory.child("archive")?.child(&journal.id)?;
+        }
         self.preflight(&journal)?;
         // Stage on the same directory/volume as the destination. Journal contains
         // complete payloads too, allowing recovery after a lost staging entry.
@@ -656,9 +752,9 @@ impl FileMemoryStore {
     }
 
     fn preflight(&self, journal: &Journal) -> Result<()> {
-        if !matches!(journal.version, 1 | 2)
+        if !matches!(journal.version, 1..=3)
             || uuid::Uuid::parse_str(&journal.id).is_err()
-            || journal.changes.len() > 2
+            || journal.changes.len() > if journal.version == 3 { 10_001 } else { 2 }
             || journal.previous_generation.checked_add(1) != Some(journal.generation)
         {
             return Err(invalid("invalid journal header"));
@@ -687,6 +783,11 @@ impl FileMemoryStore {
         for change in &journal.changes {
             if change.name != "MEMORY.md" {
                 memory_filename(&change.name)?;
+                if journal.version == 3
+                    && (!change.before.as_deref().is_some_and(valid_hash) || change.after.is_some())
+                {
+                    return Err(invalid("invalid archive journal entry"));
+                }
             }
             if !seen.insert(&change.name) {
                 return Err(invalid("duplicate journal path"));
@@ -712,6 +813,11 @@ impl FileMemoryStore {
                     "unapplied legacy index rewrite".into(),
                 ));
             }
+            let current = if journal.version == 3 && change.name != "MEMORY.md" {
+                current.map(|bytes| hash(&bytes).into_bytes())
+            } else {
+                current
+            };
             if current != change.before && current != change.after {
                 return Err(MemoryFileError::RecoveryConflict(change.name.clone()));
             }
@@ -721,8 +827,39 @@ impl FileMemoryStore {
 
     fn finish(&self, journal: &Journal) -> Result<()> {
         self.preflight(journal)?;
+        let archive = if journal.version == 3 {
+            Some(
+                self.directory
+                    .child_mode("archive", true)?
+                    .child_mode(&journal.id, true)?,
+            )
+        } else {
+            None
+        };
         let backup = self.trash.child(&journal.id)?;
         for (i, change) in journal.changes.iter().enumerate() {
+            if let Some(dir) = archive.as_ref().filter(|_| change.name != "MEMORY.md") {
+                let version = change
+                    .before
+                    .as_deref()
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .ok_or_else(|| invalid("archive version missing"))?;
+                match dir.read(&change.name, MAX_FILE_BYTES)? {
+                    Some(saved)
+                        if hash(&saved) == version
+                            && self.directory.read(&change.name, MAX_FILE_BYTES)?.is_none() =>
+                    {
+                        ()
+                    }
+                    Some(_) => return Err(MemoryFileError::RecoveryConflict(change.name.clone())),
+                    None => {
+                        self.directory
+                            .move_version(dir, &change.name, version, MAX_FILE_BYTES)?
+                    }
+                }
+                checkpoint("entry");
+                continue;
+            }
             if let Some(before) = &change.before {
                 match backup.read(&change.name, limit(&change.name))? {
                     Some(saved) if saved != *before => {

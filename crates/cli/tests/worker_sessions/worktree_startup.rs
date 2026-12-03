@@ -498,7 +498,7 @@ exit 1
         .db
         .directory_sql(|conn| {
             conn.query_row(
-                "SELECT path, branch FROM conversation_worktrees WHERE conversation_id=?1",
+                "SELECT path, branch FROM deepseek_code_conversation_worktrees WHERE conversation_id=?1",
                 [&id],
                 |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
             )

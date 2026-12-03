@@ -237,10 +237,10 @@ pub fn shortcut_rows(width: usize) -> Vec<String> {
 pub fn status_mode(mode: &str) -> &str {
     match mode {
         "accept-edits" => "accept edits on",
-        "bypass" => "bypass permissions on",
+        "bypass" => "bypass",
         "plan" => "plan mode on",
         "dont-ask" => "don't ask on",
-        "auto" => "auto mode on",
+        "auto" => "auto",
         "read-only" => "read-only \u{b7} directory missing",
         _ => "ask permissions on",
     }

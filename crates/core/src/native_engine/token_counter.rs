@@ -9,9 +9,13 @@ impl TokenCounter {
         let model_id = model_id.rsplit("::").next().unwrap_or(model_id);
         let model_id = model_id.rsplit('/').next().unwrap_or(model_id);
         let model_id = model_id.strip_suffix(":batch").unwrap_or(model_id);
-        model_id
-            .eq_ignore_ascii_case("gpt-6-astra")
-            .then_some(256_000)
+        if model_id.eq_ignore_ascii_case("gpt-6-astra") {
+            Some(256_000)
+        } else if model_id.eq_ignore_ascii_case("gpt-6.2-astra") {
+            Some(258_000)
+        } else {
+            None
+        }
     }
 
     /// Use transport accounting, including structured tool arguments/results.
@@ -23,6 +27,11 @@ impl TokenCounter {
         super::request_context::ContextUsage::from_body(
             "openai-completions", &serde_json::json!({"messages": messages}), None, 0,
         ).history.estimated_tokens.saturating_add(opaque_tokens).min(usize::MAX as u64) as usize
+    }
+
+    /// Text alone, using the same UTF-8 byte ratio as request accounting.
+    pub fn estimate_text(text: &str) -> u64 {
+        (text.len() as u64).div_ceil(3)
     }
 
     /// Estimate tokens for a single message
@@ -75,6 +84,11 @@ impl TokenCounter {
                 return limit;
             }
         }
+
+        // Stored OpenCode values cover models the transport does not know.
+        if let Some(limit) = super::opencode_catalog::context_window(model_id) {
+            return limit as usize;
+        }
         
         default_limit
     }
@@ -123,5 +137,23 @@ mod tests {
             TokenCounter::get_model_context_limit("unknown-model"),
             80_000
         );
+        assert_eq!(
+            TokenCounter::get_model_context_limit("kimi-k3.1-pro"),
+            1_048_576
+        );
+    }
+
+    #[test]
+    fn gpt_6_2_astra_context_budget_uses_258k_for_standard_model_ids() {
+        for id in [
+            "gpt-6.2-astra",
+            "GPT-6.2-Astra",
+            "openai/gpt-6.2-astra",
+            "proxy::gpt-6.2-astra",
+            "openai/gpt-6.2-astra:batch",
+        ] {
+            assert_eq!(TokenCounter::default_context_window(id), Some(258_000));
+            assert_eq!(TokenCounter::get_model_context_limit(id), 258_000);
+        }
     }
 }

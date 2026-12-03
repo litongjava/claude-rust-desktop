@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-pub(super) struct SafeDir {
+pub(crate) struct SafeDir {
     file: File,
     // Windows has no openat: pin the selected root's ancestors without delete
     // sharing too, not only its final component. Unix uses no-follow traversal.
@@ -42,6 +42,20 @@ impl SafeDir {
 
     pub fn child_mode(self: &Arc<Self>, name: &str, read_only: bool) -> Result<Arc<Self>> {
         safe_component(name)?;
+        self.open_child(name, read_only)
+    }
+
+    /// Open one existing workspace directory entry; unlike managed names it may be Unicode.
+    pub fn child_existing(self: &Arc<Self>, name: &str) -> Result<Arc<Self>> {
+        if Path::new(name).file_name() != Some(name.as_ref())
+            || (cfg!(windows) && (name.contains(':') || name.ends_with(['.', ' '])))
+        {
+            return Err(MemoryFileError::UnsafePath(name.into()));
+        }
+        self.open_child(name, true)
+    }
+
+    fn open_child(self: &Arc<Self>, name: &str, read_only: bool) -> Result<Arc<Self>> {
         self.verify()?;
         let file = if read_only {
             platform::existing_child(self, name)?
@@ -77,6 +91,14 @@ impl SafeDir {
             ));
         }
         Ok(())
+    }
+
+    pub fn open_read(&self, name: &str) -> Result<File> {
+        safe_component(name)?;
+        self.verify()?;
+        let file = platform::open_file(self, name, false, false)?;
+        self.verify_file(name, &file)?;
+        Ok(file)
     }
 
     pub fn read(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
@@ -205,6 +227,41 @@ impl SafeDir {
         self.check_target(name)?;
         platform::rename(self, temp, name)?;
         self.verify()?;
+        self.sync()
+    }
+
+    /// Never unlink a path on the strength of an earlier read. Claim the actual
+    /// directory entry by rename and check it again. A racing edit is restored
+    /// without replacing a newer live file, or retained at the archive path.
+    pub(crate) fn move_version(
+        &self,
+        dest: &Self,
+        name: &str,
+        version: &str,
+        limit: usize,
+    ) -> Result<()> {
+        let check = |dir: &Self| -> Result<()> {
+            if dir
+                .read(name, limit)?
+                .is_some_and(|b| super::hash(&b) == version)
+            {
+                Ok(())
+            } else {
+                Err(MemoryFileError::Conflict(name.into()))
+            }
+        };
+        check(self)?;
+        dest.verify()?;
+        platform::move_new(self, dest, name)?;
+        if let Err(err) = check(dest) {
+            self.verify()?;
+            dest.verify()?;
+            platform::move_new(dest, self, name)?;
+            self.sync()?;
+            dest.sync()?;
+            return Err(err);
+        }
+        dest.sync()?;
         self.sync()
     }
 
@@ -346,6 +403,21 @@ mod platform {
         fs::renameat(&dir.file, from, &dir.file, to).map_err(std::io::Error::from)?;
         Ok(())
     }
+    pub fn move_new(from: &SafeDir, to: &SafeDir, name: &str) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        {
+            fs::renameat_with(&from.file, name, &to.file, name, fs::RenameFlags::NOREPLACE)
+                .map_err(std::io::Error::from)?;
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+        {
+            let _ = (from, to, name);
+            Err(MemoryFileError::Unsupported(
+                "exclusive archive rename".into(),
+            ))
+        }
+    }
     pub fn unlink(dir: &SafeDir, name: &str) -> Result<()> {
         fs::unlinkat(&dir.file, name, AtFlags::empty()).map_err(std::io::Error::from)?;
         Ok(())
@@ -478,6 +550,18 @@ mod platform {
                 PCWSTR(from.as_ptr()),
                 PCWSTR(to.as_ptr()),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(std::io::Error::other)?;
+        Ok(())
+    }
+    pub fn move_new(from: &SafeDir, to: &SafeDir, name: &str) -> Result<()> {
+        use windows::core::HSTRING;
+        unsafe {
+            MoveFileExW(
+                &HSTRING::from(from.path.join(name).as_path()),
+                &HSTRING::from(to.path.join(name).as_path()),
+                MOVEFILE_WRITE_THROUGH,
             )
         }
         .map_err(std::io::Error::other)?;

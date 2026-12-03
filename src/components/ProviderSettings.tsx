@@ -8,7 +8,58 @@ import ModeModelDefaults from './ModeModelDefaults';
 
 const inputClass = 'w-full bg-transparent border border-deepseek-border rounded-lg px-3 py-2 text-[13px] text-deepseek-text outline-none focus:border-[#387ee0]';
 const buttonClass = 'px-3 py-2 rounded-lg border border-deepseek-border text-[13px] hover:bg-deepseek-hover disabled:opacity-40';
-const emptyProvider = (): Provider => ({ id: '', name: '', baseUrl: '', apiKey: '', format: 'openai', category: 'custom', enabled: true, models: [], webSearchStrategy: 'auto' });
+const API_OPTIONS = [
+  { value: 'openai-responses', label: 'OpenAI Responses (openai-responses)' },
+  { value: 'openai-completions', label: 'OpenAI Chat Completions (openai-completions)' },
+  { value: 'anthropic-messages', label: 'Anthropic Messages (anthropic-messages)' },
+  { value: 'google-generative-ai', label: 'Google Gemini (google-generative-ai)' },
+] as const;
+
+const PROTOCOLS_BY_API: Record<string, { value: string; label: string }[]> = {
+  'openai-responses': [
+    { value: 'openai-responses', label: 'OpenAI Responses (openai-responses)' },
+    { value: 'openai-codex-responses', label: 'Codex Responses — 缓存复用 (openai-codex-responses)' },
+    { value: 'azure-openai-responses', label: 'Azure OpenAI Responses (azure-openai-responses)' },
+  ],
+  'openai-completions': [
+    { value: 'openai-completions', label: 'OpenAI Chat Completions (openai-completions)' },
+    { value: 'mistral-conversations', label: 'Mistral Conversations (mistral-conversations)' },
+  ],
+  'anthropic-messages': [
+    { value: 'anthropic-messages', label: 'Anthropic Messages (anthropic-messages)' },
+  ],
+  'google-generative-ai': [
+    { value: 'google-generative-ai', label: 'Google Gemini (google-generative-ai)' },
+    { value: 'google-vertex', label: 'Google Vertex AI (google-vertex)' },
+  ],
+};
+
+function inferApiFromProtocol(protocol?: string, format?: Provider['format']): string {
+  if (protocol === 'openai-responses' || protocol === 'openai-codex-responses' || protocol === 'azure-openai-responses') return 'openai-responses';
+  if (protocol === 'openai-completions' || protocol === 'mistral-conversations') return 'openai-completions';
+  if (protocol === 'anthropic-messages') return 'anthropic-messages';
+  if (protocol === 'google-generative-ai' || protocol === 'google-vertex') return 'google-generative-ai';
+  if (format === 'anthropic') return 'anthropic-messages';
+  if (format === 'gemini') return 'google-generative-ai';
+  return 'openai-completions';
+}
+
+function formatForApi(api: string): Provider['format'] {
+  if (api === 'anthropic-messages') return 'anthropic';
+  if (api === 'google-generative-ai') return 'gemini';
+  return 'openai';
+}
+
+function hydrateCustomTransport(p: Provider): Provider {
+  if (p.category === 'builtin') return p;
+  const protocol = p.protocol || p.models.find(m => m.api)?.api;
+  const api = p.api || inferApiFromProtocol(protocol, p.format);
+  const options = PROTOCOLS_BY_API[api] || PROTOCOLS_BY_API['openai-responses'];
+  const resolvedProtocol = protocol && options.some(o => o.value === protocol) ? protocol : options[0].value;
+  return { ...p, api, protocol: resolvedProtocol };
+}
+
+const emptyProvider = (): Provider => ({ id: '', name: '', baseUrl: '', apiKey: '', format: 'openai', api: 'openai-responses', protocol: 'openai-responses', category: 'custom', enabled: true, models: [], webSearchStrategy: 'auto' });
 
 function TokenField({ label, value, onChange }: { label: string; value?: number; onChange: (value?: number) => void }) {
   const [text, setText] = useState(formatTokenLimit(value));
@@ -36,7 +87,7 @@ export default function ProviderSettings() {
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState('');
   const pageSize = 10;
-  const select = (p: Provider) => { setSelectedId(p.id); setDraft(structuredClone(p)); setAdding(false); setError(''); setNotice(''); setPage(0); setSearch(''); setShowKey(false); };
+  const select = (p: Provider) => { setSelectedId(p.id); setDraft(hydrateCustomTransport(structuredClone(p))); setAdding(false); setError(''); setNotice(''); setPage(0); setSearch(''); setShowKey(false); };
   useEffect(() => { getProviders().then(list => { setProviders(list); if (list[0]) select(list[0]); }).catch(e => setError(e.message)); }, []);
   const edit = (patch: Partial<Provider>) => { setDraft(p => p ? { ...p, ...patch } : p); setNotice(''); };
   const chooseBuiltin = (id: string) => {
@@ -57,7 +108,7 @@ export default function ProviderSettings() {
       const data = { ...draft, id: draft.id.trim(), name: draft.name.trim(), baseUrl: draft.baseUrl.trim(), models: draft.models.map(m => ({ ...m, id: m.id.trim(), name: m.name.trim() || m.id.trim() })) };
       const saved = adding ? await createProvider(data) : await updateProvider(selectedId!, data);
       setProviders(prev => adding ? [...prev, saved] : prev.map(p => p.id === selectedId ? saved : p));
-      setSelectedId(saved.id); setDraft(saved); setAdding(false); setNotice('已保存到本地配置文件');
+      setSelectedId(saved.id); setDraft(hydrateCustomTransport(saved)); setAdding(false); setNotice('已保存到本地配置文件');
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const remove = async () => {
@@ -110,7 +161,29 @@ export default function ProviderSettings() {
           </div>
           <label className="block text-xs text-deepseek-textSecondary">API 地址<input required={draft.category !== 'builtin'} type="url" aria-label="API 地址" className={`${inputClass} mt-1 font-mono`} value={draft.baseUrl} onChange={e => edit({ baseUrl: e.target.value })} placeholder="https://api.example.com/v1" /></label>
           <label className="block text-xs text-deepseek-textSecondary">API 密钥<span className="flex items-center gap-2 mt-1"><input aria-label="API 密钥" type={showKey ? 'text' : 'password'} className={inputClass} value={draft.apiKey || ''} onChange={e => edit({ apiKey: e.target.value })} placeholder={draft.category === 'builtin' ? 'API key，留空则使用环境认证' : 'API key（本地免认证服务可留空）'} autoComplete="off" /><button type="button" aria-label="显示或隐藏密钥" onClick={() => setShowKey(!showKey)}>{showKey ? <EyeOff size={16} /> : <Eye size={16} />}</button></span></label>
-          <label className="block text-xs text-deepseek-textSecondary">Protocol{draft.category === 'builtin' ? <div className="mt-2 text-deepseek-text">{[...new Set(draft.models.map(m => m.api))].filter(Boolean).join(', ') || '供应商原生协议'}</div> : <select aria-label="Protocol" className={`${inputClass} mt-1`} value={draft.format} onChange={e => edit({ format: e.target.value as Provider['format'] })}><option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option></select>}</label>
+          {draft.category === 'builtin' ? (
+            <label className="block text-xs text-deepseek-textSecondary">Protocol<div className="mt-2 text-deepseek-text">{[...new Set(draft.models.map(m => m.api))].filter(Boolean).join(', ') || '供应商原生协议'}</div></label>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-xs text-deepseek-textSecondary">API
+                <select aria-label="API" className={`${inputClass} mt-1`} value={draft.api || 'openai-responses'} onChange={e => {
+                  const nextApi = e.target.value;
+                  const nextProtocol = (PROTOCOLS_BY_API[nextApi] || PROTOCOLS_BY_API['openai-responses'])[0].value;
+                  edit({ api: nextApi, protocol: nextProtocol, format: formatForApi(nextApi), models: draft.models.map(m => ({ ...m, api: nextProtocol })) });
+                }}>
+                  {API_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                </select>
+              </label>
+              <label className="block text-xs text-deepseek-textSecondary">Protocol
+                <select aria-label="Protocol" className={`${inputClass} mt-1`} value={draft.protocol || 'openai-responses'} onChange={e => {
+                  const nextProtocol = e.target.value;
+                  edit({ protocol: nextProtocol, models: draft.models.map(m => ({ ...m, api: nextProtocol })) });
+                }}>
+                  {(PROTOCOLS_BY_API[draft.api || 'openai-responses'] || PROTOCOLS_BY_API['openai-responses']).map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                </select>
+              </label>
+            </div>
+          )}
           <div>
             <label className="block text-xs text-deepseek-textSecondary">联网搜索<select aria-label="联网搜索" aria-describedby="web-search-help" className={`${inputClass} mt-1`} value={draft.webSearchStrategy || 'auto'} onChange={e => edit({ webSearchStrategy: e.target.value as Provider['webSearchStrategy'] })}>
               <option value="auto">自动使用模型供应商搜索（默认）</option>
@@ -124,7 +197,7 @@ export default function ProviderSettings() {
             <p id="web-search-help" className="mt-2 text-xs text-deepseek-textSecondary">自动模式下的 DeepSeek 模型和手动选择 DeepSeek 原生搜索，优先使用系统设置 → 联网搜索中的独立配置；未配置时使用当前供应商的地址、模型和密钥。其他原生搜索使用此供应商的 API 地址和认证。搜索可能产生额外费用；服务不支持时会提示错误，不会自动改用公共搜索。</p>
           </div>
           <div className="border-t border-deepseek-border pt-4 space-y-3">
-            <div className="flex items-center gap-2"><h4 className="text-sm font-medium flex-1">模型列表</h4><button type="button" disabled={busy || (adding && draft.category !== 'builtin')} onClick={fetchModels} className={buttonClass}><RefreshCw size={12} className="inline mr-1" />获取模型列表</button><button type="button" onClick={() => { edit({ models: [...draft.models, { id: `model-${Date.now()}`, name: '新模型', enabled: true, inputTypes: ['text', 'image'], api: draft.category === 'builtin' ? draft.models[0]?.api : undefined }] }); setSearch(''); setPage(Math.floor(draft.models.length / pageSize)); }} className={buttonClass}>添加模型</button></div>
+            <div className="flex items-center gap-2"><h4 className="text-sm font-medium flex-1">模型列表</h4><button type="button" disabled={busy || (adding && draft.category !== 'builtin')} onClick={fetchModels} className={buttonClass}><RefreshCw size={12} className="inline mr-1" />获取模型列表</button><button type="button" onClick={() => { edit({ models: [...draft.models, { id: `model-${Date.now()}`, name: '新模型', enabled: true, inputTypes: ['text', 'image'], api: draft.category === 'builtin' ? draft.models[0]?.api : (draft.protocol || 'openai-responses') }] }); setSearch(''); setPage(Math.floor(draft.models.length / pageSize)); }} className={buttonClass}>添加模型</button></div>
             <input aria-label="搜索模型" className={inputClass} value={search} placeholder="搜索模型" onChange={e => { setSearch(e.target.value); setPage(0); }} />
             <p className="text-xs text-deepseek-textSecondary">所有模型默认允许发送图片，由服务端判断是否支持并返回错误；已知纯文本模型会自动改用本地 OCR 文字。修改模型 ID / 名称或获取列表时自动识别输入类型和上下文；无法识别的上下文留空，可手动调整。</p>
             {visibleModels.slice(page * pageSize, (page + 1) * pageSize).map(({ m, index }) => <div key={index} className="border border-deepseek-border rounded-xl p-3 space-y-3">

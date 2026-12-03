@@ -110,6 +110,19 @@ pub struct ContextUsage {
 }
 impl ContextUsage {
     pub fn from_body(protocol: &str, body: &Value, window: Option<u32>, requested: u32) -> Self {
+        Self::with_native_window(protocol, body, window, requested, None)
+    }
+
+    /// The provider measures the complete returned Responses window, including any
+    /// visible messages alongside the opaque item. Replace that exact item sequence
+    /// once; everything else still goes through normal transport accounting.
+    pub(crate) fn with_native_window(
+        protocol: &str,
+        body: &Value,
+        window: Option<u32>,
+        requested: u32,
+        native: Option<&Value>,
+    ) -> Self {
         let mut usage = Self {
             version: 1,
             history: Estimate::default(),
@@ -165,12 +178,37 @@ impl ContextUsage {
             }
         };
         if let Some(messages) = messages.as_array() {
-            for message in messages {
+            let measured = native.and_then(|native| {
+                let tokens = native["usage"]["output_tokens"].as_u64()?;
+                let items = native["items"].as_array()?;
+                if protocol != "openai-responses"
+                    || native["compaction"] != true
+                    || native["model_projected"] == true
+                    || items.is_empty()
+                {
+                    return None;
+                }
+                let start = messages
+                    .windows(items.len())
+                    .position(|part| part == items)?;
+                Some((start..start + items.len(), tokens))
+            });
+            for (index, message) in messages.iter().enumerate() {
+                if measured
+                    .as_ref()
+                    .is_some_and(|(range, _)| range.contains(&index))
+                {
+                    continue;
+                }
                 if matches!(message["role"].as_str(), Some("system" | "developer")) {
                     usage.instructions.add(message, true);
                 } else {
                     usage.history.add(message, true);
                 }
+            }
+            if let Some((_, tokens)) = measured {
+                usage.history.estimated_tokens =
+                    usage.history.estimated_tokens.saturating_add(tokens);
             }
         } else {
             usage.history.add(messages, true);
@@ -207,11 +245,26 @@ impl ContextUsage {
     }
 }
 
+pub(super) struct TransportContext {
+    usage: ContextUsage,
+    breakpoints: Option<crate::performance::AnthropicCacheBreakpoints>,
+}
+
+impl TransportContext {
+    fn annotate(&self, snapshot: &mut Value) {
+        snapshot["contextUsage"] = serde_json::json!(self.usage);
+        if let Some(breakpoints) = &self.breakpoints {
+            snapshot["anthropicCacheBreakpoints"] = serde_json::json!(breakpoints);
+        }
+    }
+}
+
 /// Per-request capture: never shared across simultaneous child requests.
 #[derive(Clone, Default)]
 pub struct ContextCapture {
+    pub(super) native_window: Option<Arc<Value>>,
     pub(super) suggestion: Option<super::suggestion::SuggestionCapture>,
-    pub(super) latest: Arc<Mutex<Option<ContextUsage>>>,
+    pub(super) latest: Arc<Mutex<Option<TransportContext>>>,
     pub(super) event: Option<(
         tokio::sync::mpsc::Sender<super::tool_loop::EngineEvent>,
         Value,
@@ -219,7 +272,18 @@ pub struct ContextCapture {
 }
 impl ContextCapture {
     pub fn snapshot(&self) -> Option<ContextUsage> {
-        self.latest.lock().ok()?.clone()
+        self.latest
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|capture| capture.usage.clone())
+    }
+    pub(super) fn annotate_snapshot(&self, snapshot: &mut Value) {
+        if let Ok(current) = self.latest.lock() {
+            if let Some(capture) = current.as_ref() {
+                capture.annotate(snapshot);
+            }
+        }
     }
     pub(super) async fn record_transport(
         &self,
@@ -237,13 +301,26 @@ impl ContextCapture {
         self.record(protocol, body, window, requested).await;
     }
     pub async fn record(&self, protocol: &str, body: &Value, window: Option<u32>, requested: u32) {
-        let usage = ContextUsage::from_body(protocol, body, window, requested);
-        if let Ok(mut current) = self.latest.lock() {
-            *current = Some(usage.clone());
-        }
-        if let Some((sender, initial)) = &self.event {
+        let capture = TransportContext {
+            usage: ContextUsage::with_native_window(
+                protocol,
+                body,
+                window,
+                requested,
+                self.native_window.as_deref(),
+            ),
+            breakpoints: (protocol == "anthropic-messages")
+                .then(|| crate::performance::AnthropicCacheBreakpoints::capture(body)),
+        };
+        let event = self.event.as_ref().map(|(sender, initial)| {
             let mut snapshot = initial.clone();
-            snapshot["contextUsage"] = serde_json::to_value(usage).unwrap_or(Value::Null);
+            capture.annotate(&mut snapshot);
+            (sender, snapshot)
+        });
+        if let Ok(mut current) = self.latest.lock() {
+            *current = Some(capture);
+        }
+        if let Some((sender, snapshot)) = event {
             let _ = sender
                 .send(super::tool_loop::EngineEvent::RequestSnapshot(snapshot))
                 .await;

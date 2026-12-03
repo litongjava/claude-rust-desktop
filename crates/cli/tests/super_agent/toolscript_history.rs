@@ -57,7 +57,7 @@ async fn respond(
     .unwrap();
     let assistants: usize = conn
         .query_row(
-            "SELECT COUNT(*) FROM messages WHERE conversation_id=?1 AND role='assistant'",
+            "SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant'",
             [&fixture.session],
             |row| row.get(0),
         )
@@ -98,8 +98,8 @@ fn snapshot(data: &Path, session: &str) -> Vec<Value> {
     conn.busy_timeout(Duration::from_secs(5)).unwrap();
     let mut stmt = conn.prepare(
         "SELECT t.id, t.message_id, t.name, t.input, t.output, t.is_error, o.parent_tool_call_id, o.sequence \
-         FROM tool_calls t JOIN messages m ON m.id=t.message_id \
-         LEFT JOIN tool_call_origins o ON o.tool_call_id=t.id \
+         FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id \
+         LEFT JOIN deepseek_code_tool_call_origins o ON o.tool_call_id=t.id \
          WHERE m.conversation_id=?1 ORDER BY t.id",
     ).unwrap();
     let rows = stmt.query_map([session], |row| {

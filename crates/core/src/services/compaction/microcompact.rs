@@ -99,6 +99,36 @@ fn clear_tool_result_slots(messages: &mut [Value], limit: usize) {
 
 /// Render the standalone frontend's durable tool-result window. The caller
 /// decides whether this is an actual turn that should advance the cursor.
+fn estimated_json_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(b) => if *b { 4 } else { 5 },
+        Value::Number(n) => n.to_string().len(),
+        Value::String(s) => s.len() + 2,
+        Value::Array(items) => {
+            2 + items
+                .iter()
+                .map(|item| estimated_json_bytes(item) + 1)
+                .sum::<usize>()
+        }
+        Value::Object(map) => {
+            2 + map
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "encrypted_content" | "signature"))
+                .map(|(key, val)| key.len() + 4 + estimated_json_bytes(val))
+                .sum::<usize>()
+        }
+    }
+}
+
+fn estimate_history_tokens(history: &[Value]) -> usize {
+    history
+        .iter()
+        .map(estimated_json_bytes)
+        .sum::<usize>()
+        .div_ceil(3)
+}
+
 pub fn replay(
     history: &mut [Value],
     state: &mut Microcompact,
@@ -107,7 +137,7 @@ pub fn replay(
     let len = history.len();
     clear_tool_results(&mut history[..state.through.min(len)]);
     clear_tool_result_slots(history, state.cleared_results);
-    let estimated = serde_json::to_string(&history)?.len().div_ceil(3);
+    let estimated = estimate_history_tokens(history);
     let next_through = through(state.through, len, estimated, window);
     let total_slots = count_tool_result_slots(history);
     let next_slots = through(state.cleared_results, total_slots, estimated, window);
@@ -123,8 +153,19 @@ pub fn replay(
 
 pub fn through(current: usize, len: usize, estimated_tokens: usize, window: Option<u32>) -> usize {
     match window.filter(|window| *window > 0) {
-        Some(window) if estimated_tokens > window as usize / 2 => {
-            current.max(len.saturating_sub(KEEP_RECENT))
+        Some(window) => {
+            let threshold = if current == 0 {
+                window as usize / 2
+            } else {
+                // Hysteresis: after an earlier microcompact, avoid mutating the
+                // prompt prefix again until usage climbs meaningfully higher.
+                (window as usize).saturating_mul(65) / 100
+            };
+            if estimated_tokens > threshold {
+                current.max(len.saturating_sub(KEEP_RECENT))
+            } else {
+                current
+            }
         }
         _ => current,
     }
@@ -349,7 +390,7 @@ fn clear_archived_result(
     id_field: &str,
     session: &crate::db::session_store::SessionRead<'_>,
 ) -> anyhow::Result<()> {
-    let Some(id) = result[id_field].as_str() else {
+    let Some(id) = crate::db::model_results::result_occurrence(result, id_field) else {
         return Ok(());
     };
     if !is_large_tool_content(&result["content"]) {

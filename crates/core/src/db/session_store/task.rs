@@ -19,9 +19,9 @@ impl TaskDatabase for Stores {
         self.router.as_ref()
     }
 
-    const ROUTED_TASKS: &'static str = "(SELECT t.* FROM sa_tasks t
-        JOIN sa_member_sessions m ON m.task_id=t.task_id AND m.role='router' AND m.session_id=t.router_session_id
-        JOIN conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation)";
+    const ROUTED_TASKS: &'static str = "(SELECT t.* FROM deepseek_code_sa_tasks t
+        JOIN deepseek_code_sa_member_sessions m ON m.task_id=t.task_id AND m.role='router' AND m.session_id=t.router_session_id
+        JOIN deepseek_code_conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation)";
 
     fn task_read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.global().read(f)
@@ -44,21 +44,21 @@ impl TaskDatabase for Stores {
     fn fence_decision(&self, selection: Decision<'_>) -> Result<Option<EvidenceFence>> {
         let (predicate,value)=match selection {
             Decision::Task(id)=>("task_id=?1",id),
-            Decision::Event(id)=>("task_id IN (SELECT task_id FROM sa_events WHERE event_id=?1 AND event_type='TASK_COMPLETED' AND processed=0)",id),
-            Decision::Pending(router)=>("router_session_id=?1 AND task_id IN (SELECT task_id FROM sa_events WHERE event_type='TASK_COMPLETED' AND processed=0)",router),
+            Decision::Event(id)=>("task_id IN (SELECT task_id FROM deepseek_code_sa_events WHERE event_id=?1 AND event_type='TASK_COMPLETED' AND processed=0)",id),
+            Decision::Pending(router)=>("router_session_id=?1 AND task_id IN (SELECT task_id FROM deepseek_code_sa_events WHERE event_type='TASK_COMPLETED' AND processed=0)",router),
         };
         let table = if matches!(selection, Decision::Pending(_)) {
             Self::ROUTED_TASKS
         } else {
-            "sa_tasks"
+            "deepseek_code_sa_tasks"
         };
         let members = self.global().read(|c| {
             let mut q = c.prepare(&format!(
                 "SELECT m.session_id,m.incarnation FROM (SELECT * FROM {table} WHERE {predicate}) t
-                 JOIN sa_member_sessions m ON m.task_id=t.task_id
+                 JOIN deepseek_code_sa_member_sessions m ON m.task_id=t.task_id
                  AND ((m.role='coder' AND m.session_id=t.coder_session_id)
                    OR (m.role='reviewer' AND m.session_id=t.reviewer_session_id))
-                 JOIN conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation"
+                 JOIN deepseek_code_conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation"
             ))?;
             let mut cursor = q.query([value])?;
             let mut members = BTreeMap::new();
@@ -91,7 +91,7 @@ impl TaskDatabase for Stores {
             member.check_directory()?;
             member.upgrade_locked()?;
             let (revision,nonempty)=member.connection_under_lock(OpenFlags::SQLITE_OPEN_READ_ONLY,|c| {
-                Ok(c.query_row("SELECT content_revision,EXISTS(SELECT 1 FROM messages) FROM manifest WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?)
+                Ok(c.query_row("SELECT content_revision,EXISTS(SELECT 1 FROM deepseek_code_messages) FROM deepseek_code_manifest WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?)
             })?;
             fence.members.insert(
                 id,

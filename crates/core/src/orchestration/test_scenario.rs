@@ -15,8 +15,9 @@ fn create_mock_provider() -> ResolvedProvider {
             name: "Claude 3 Sonnet".to_string(),
             enabled: true,
             max_tokens: Some(8192),
-            supports_vision: false, image_mode: None, context_window: None, supports_text: true, api: None, effort: None, fast: false,
+            supports_vision: Some(false), image_mode: None, context_window: None, supports_text: true, api: None, effort: None, fast: false,
             supports_web_search: false,
+            reasoning_replay: None,
         }],
         enabled: true,
         web_search_strategy: None,
@@ -29,8 +30,9 @@ fn create_mock_provider() -> ResolvedProvider {
             name: "Claude 3 Sonnet".to_string(),
             enabled: true,
             max_tokens: Some(8192),
-            supports_vision: false, image_mode: None, context_window: None, supports_text: true, api: None, effort: None, fast: false,
+            supports_vision: Some(false), image_mode: None, context_window: None, supports_text: true, api: None, effort: None, fast: false,
             supports_web_search: false,
+            reasoning_replay: None,
         },
     }
 }

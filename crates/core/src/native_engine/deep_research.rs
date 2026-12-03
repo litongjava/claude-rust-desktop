@@ -863,7 +863,7 @@ mod tests {
             .db
             .fixture_shard(parent, |conn| {
                 let mut stmt = conn.prepare(
-                    "SELECT value FROM peripheral_settings WHERE key LIKE 'workflow.research-%'",
+                    "SELECT value FROM deepseek_code_peripheral_settings WHERE key LIKE 'workflow.research-%'",
                 )?;
                 let rows = stmt
                     .query_map([], |r| r.get::<_, String>(0))?

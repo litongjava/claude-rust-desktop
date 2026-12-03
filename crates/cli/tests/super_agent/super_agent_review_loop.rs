@@ -3111,7 +3111,7 @@ async fn run_review_loop_with(
                         .db
                         .directory_sql(|conn| {
                             conn.execute(
-                                "UPDATE sa_delivery_dispatches SET job_id=NULL WHERE task_id=?1",
+                                "UPDATE deepseek_code_sa_delivery_dispatches SET job_id=NULL WHERE task_id=?1",
                                 [&task_id],
                             )
                         })
@@ -3161,7 +3161,7 @@ async fn run_review_loop_with(
                         .db
                         .directory_sql(|conn| {
                             conn.execute(
-                                "UPDATE sa_repository_dispatches SET job_id=?3 WHERE task_id=?1 AND plan_operation_id=?2",
+                                "UPDATE deepseek_code_sa_repository_dispatches SET job_id=?3 WHERE task_id=?1 AND plan_operation_id=?2",
                                 [
                                     task_id.as_str(),
                                     plan.operation_id.as_str(),
@@ -4874,7 +4874,7 @@ mod two_repository_cli {
                 .db()
                 .directory_sql(|conn| {
                     conn.execute(
-                        "UPDATE sa_tasks SET phase='REVIEWING', status='RUNNING' WHERE task_id=?1",
+                        "UPDATE deepseek_code_sa_tasks SET phase='REVIEWING', status='RUNNING' WHERE task_id=?1",
                         [&task.task_id],
                     )
                 })

@@ -238,7 +238,7 @@ async fn an_unsearchable_write_diff_keeps_the_normal_write_result() -> anyhow::R
     assert_eq!(found["matches"], json!([]));
     let original: String = f.store.db.shard_sql(&f.id, |c| {
         c.query_row(
-            "SELECT output FROM tool_calls WHERE id='old-write'",
+            "SELECT output FROM deepseek_code_tool_calls WHERE id='old-write'",
             [],
             |row| row.get(0),
         )

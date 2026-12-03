@@ -125,6 +125,25 @@ async fn await_admission(
 #[path = "persistent_child.rs"]
 mod child;
 
+const WORKER_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(6);
+const WORKER_COORDINATION_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn run_bounded_teardown<F>(timeout: Duration, future: F) -> Option<Result<()>>
+where
+    F: std::future::Future<Output = Result<()>>,
+{
+    match tokio::time::timeout(timeout, future).await {
+        Ok(result) => Some(result),
+        Err(_) => {
+            eprintln!(
+                "Worker exit: teardown timed out after {}s; letting supervisor drain remaining children",
+                timeout.as_secs()
+            );
+            None
+        }
+    }
+}
+
 fn begin_selected_job(
     worker: &Worker,
     selected: Option<&deepseek_code_core::db::session_store::SessionDb>,
@@ -298,6 +317,20 @@ pub async fn run_from_env() -> Result<bool> {
                                 |id| jobs::get(&worker.root, id).is_ok_and(|job| job.finished_ms.is_some())) == Admission::Busy;
                             mcp_target.dispatch(request, stream, &receipts, busy);
                         }
+                        Request::RetainedContext { launch, provider, model, boundary, before } => {
+                            let sessions = session.clone();
+                            tokio::spawn(async move {
+                                let mut response = Reply::ok(None);
+                                response.retained_tokens = async {
+                                    let guard = sessions.try_lock().ok()?;
+                                    let session = guard.as_ref()?;
+                                    session.measure_continuation(
+                                        launch, &provider, &model, &boundary, before.as_deref(), true,
+                                    ).await
+                                }.await;
+                                let _ = service::reply(stream, &response).await;
+                            });
+                        }
                         Request::RuntimeStatus => {
                             let source = mcp_target.runtime_status();
                             let response = match tokio::time::timeout(Duration::from_secs(1), source.snapshot()).await {
@@ -414,12 +447,26 @@ pub async fn run_from_env() -> Result<bool> {
     .await;
     // Session shutdown is attempted first, but the host's own incarnation is
     // closed even when that shutdown reports an error or no Session existed.
-    let shutdown = match session.lock().await.take() {
-        Some(session) => Some(session.close().await),
-        None => Some(mcp_target.shutdown().await),
-    };
+    // Bound teardown so slow MCP/LSP/hook cleanup cannot push the worker past
+    // the client's shutdown wait budget; the supervisor drains any remaining
+    // process group members after exit.
+    let shutdown = run_bounded_teardown(WORKER_TEARDOWN_TIMEOUT, async {
+        match session.lock().await.take() {
+            Some(session) => session.close().await,
+            None => mcp_target.shutdown().await,
+        }
+    })
+    .await;
     if let Some(mut guard) = coordination.take() {
-        let _ = guard.close().await;
+        if tokio::time::timeout(WORKER_COORDINATION_CLOSE_TIMEOUT, guard.close())
+            .await
+            .is_err()
+        {
+            eprintln!(
+                "Worker exit: coordination close timed out after {}s",
+                WORKER_COORDINATION_CLOSE_TIMEOUT.as_secs()
+            );
+        }
     }
     // A serving failure is reported before the session's own shutdown result.
     serve_result?;
@@ -890,5 +937,30 @@ mod admission_tests {
             .await,
             Admission::Admit
         );
+    }
+
+    #[tokio::test]
+    async fn bounded_teardown_preserves_results_and_caps_stalled_close() {
+        let ok = run_bounded_teardown(Duration::from_millis(100), async { Ok(()) }).await;
+        assert!(matches!(ok, Some(Ok(()))));
+
+        let err = run_bounded_teardown(Duration::from_millis(100), async {
+            Err(anyhow::anyhow!("stop refused"))
+        })
+        .await;
+        assert!(
+            err.as_ref()
+                .and_then(|r| r.as_ref().err())
+                .is_some_and(|e| e.to_string().contains("stop refused"))
+        );
+
+        let start = Instant::now();
+        let stalled = run_bounded_teardown(Duration::from_millis(80), async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok(())
+        })
+        .await;
+        assert!(stalled.is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

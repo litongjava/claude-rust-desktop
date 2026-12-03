@@ -256,7 +256,18 @@ async fn slash_skills_expand_once_fork_without_parent_history_and_reject_private
                     "generated"
                 );
                 assert!(result["task_id"].is_string());
-                assert_eq!(store.history(&parent).unwrap().len(), 1);
+                // The parent gains at most the fork's completion notice.
+                let parent_rows = store.history(&parent).unwrap();
+                let task = result["task_id"].as_str().unwrap();
+                let original = parent_rows.first().expect("missing original parent prompt");
+                assert_eq!(original["role"], "user");
+                assert_eq!(original["content"], "PARENT_HISTORY_MUST_STAY_PRIVATE");
+                assert!(parent_rows.len() <= 2, "{parent_rows:?}");
+                assert!(parent_rows.iter().skip(1).all(|row| {
+                    row["content"].as_str().is_some_and(|text| {
+                        text.starts_with("<task-notification>") && text.contains(task)
+                    })
+                }), "{parent_rows:?}");
             }
         }
     }
@@ -267,7 +278,9 @@ async fn slash_skills_expand_once_fork_without_parent_history_and_reject_private
             .count(),
         2
     );
-    assert_eq!(store.history(&parent).unwrap().len(), 3);
+    // The original prompt, the fork's completion notice, and the inline
+    // skill's prompt and reply.
+    assert_eq!(store.history(&parent).unwrap().len(), 4);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| request["max_tokens"] == 211));
@@ -906,4 +919,489 @@ async fn disabled_builtins_are_absent_from_the_model_listing_but_stay_listed_wit
         assert_eq!(listed_state(&data, name), "off", "{name}");
     }
     server.abort();
+}
+
+#[tokio::test]
+async fn project_aliases_expand_alone_and_chained_only_in_their_project() {
+    use deepseek_code_core::skills::aliases;
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let (one, two) = (temp.path().join("one"), temp.path().join("two"));
+    for project in [&one, &two] {
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(project)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    aliases::save(&data, &one, None, "pull", "", "PULL_PROMPT").unwrap();
+    aliases::save(&data, &one, None, "install", "", "INSTALL_PROMPT").unwrap();
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .with_state(requests.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let chain = "Do these steps in order. Start a step only after the previous one succeeded. If a step fails, stop there and report why.\n\n1. pull\nPULL_PROMPT\n\n2. install\nINSTALL_PROMPT";
+    for (directory, prompt, sent) in [
+        (one.join("src"), "/pull", Some("PULL_PROMPT")),
+        (one.clone(), "/pull && /install", Some(chain)),
+        (one.clone(), "run make && make test", Some("run make && make test")),
+        (one.clone(), "/pull && /missing", None),
+        (two.clone(), "/pull && /install", Some("/pull && /install")),
+    ] {
+        requests.lock().unwrap().clear();
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl"));
+        command
+            .current_dir(&directory)
+            .env("CLAUDE_CONFIG_DIR", temp.path().join("user-config"))
+            .env("SKILL_FIXTURE_KEY", "fixture-not-secret")
+            .args(["--data-dir", data.to_str().unwrap(), "--base-url", &endpoint])
+            .args(["--api-format", "openai", "--api-key-env", "SKILL_FIXTURE_KEY"])
+            .args(["--model", "fixture", "--permission-mode", "bypass"])
+            .args(["--print", "--output-format", "json", "--", prompt])
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), sent.is_some(), "{prompt}: {text}");
+        let requests = requests.lock().unwrap();
+        match sent {
+            Some(sent) => {
+                let body = requests[0]["messages"].to_string();
+                let quoted = serde_json::to_string(sent).unwrap();
+                assert!(body.contains(quoted.trim_matches('"')), "{prompt}: {body}");
+            }
+            None => {
+                assert!(requests.is_empty(), "{prompt}: {requests:?}");
+                assert!(text.contains("is not an alias in this project"), "{text}");
+            }
+        }
+    }
+    server.abort();
+}
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../support/linux_terminal.rs"]
+mod alias_terminal;
+
+#[cfg(target_os = "linux")]
+async fn change_alias_during_draft(add: bool, skill_installed: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("project");
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(&work).unwrap();
+    if skill_installed {
+        let skill = work.join(".claude/skills/a");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: a\ndescription: Test skill\n---\nSKILL_BODY $ARGUMENTS",
+        )
+        .unwrap();
+    }
+    alias_terminal::image_prompt(&work, "");
+    std::fs::rename(work.join("pixel.png"), work.join("sample.png")).unwrap();
+    let save = || {
+        deepseek_code_core::skills::aliases::save(&data, &work, None, "a", "", "ALIAS_BODY")
+            .unwrap()
+    };
+    if !add {
+        save();
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    alias_terminal::write_provider(&data, &format!("http://{}", listener.local_addr().unwrap()));
+    std::fs::write(
+        data.join("config/startup-prompts.json"),
+        json!({"trusted_folders":[work]}).to_string(),
+    )
+    .unwrap();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .with_state(requests.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let cmd = alias_terminal::Terminal::command(
+        portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl")),
+        &work,
+        &data,
+        &temp.path().join("coord"),
+        true,
+        true,
+    );
+    let mut tty = alias_terminal::Terminal::spawn_at(cmd, 40, 100);
+    tty.wait_output(b"> ", true).await;
+    tty.send(b"/a sample.png");
+    tty.wait_output(b"sample.png", true).await;
+    if add {
+        save();
+    } else {
+        std::fs::remove_file(data.join("alias/project/a.md")).unwrap();
+    }
+    tty.send(b"\r");
+    let notice: &[u8] = if add || skill_installed {
+        b"Verified skill result"
+    } else {
+        b"Unknown command: /a"
+    };
+    tty.wait_output(notice, true).await;
+    let end = tty
+        .transcript
+        .windows(notice.len())
+        .position(|s| s == notice)
+        .unwrap()
+        + notice.len();
+    tty.wait_output_since(end, b"> ", true).await;
+    tty.submit("/exit", true).await;
+    tty.wait_success().await;
+    server.abort();
+
+    let requests = requests.lock().unwrap();
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|request| request["stream"] == true)
+        .collect();
+    assert_eq!(turns.len(), usize::from(add || skill_installed));
+    if let Some(turn) = turns.first() {
+        let content = &turn["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|m| m["role"] == "user")
+            .unwrap()["content"];
+        let wire = content.to_string();
+        let has_image = content
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "image_url"));
+        assert_eq!(
+            (
+                wire.contains("ALIAS_BODY"),
+                wire.contains("SKILL_BODY"),
+                has_image
+            ),
+            (add, !add, add),
+            "{wire}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_aliases_added_during_draft_takes_precedence_over_skill() {
+    change_alias_during_draft(true, true).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_aliases_removed_during_draft_falls_back_to_skill_or_unknown_command() {
+    change_alias_during_draft(false, true).await;
+    change_alias_during_draft(false, false).await;
+}
+
+/// Exercise the same typed line through each frontend. Capture its request
+/// and ledger separately: a matching transcript alone proves neither.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_aliases_submission_matrix() {
+    use deepseek_code_core::{services::permission_authority, skills::aliases};
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("project");
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(&work).unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    alias_terminal::write_provider(&data, &format!("http://{}", listener.local_addr().unwrap()));
+    std::fs::write(
+        data.join("config/startup-prompts.json"),
+        json!({"trusted_folders":[work]}).to_string(),
+    )
+    .unwrap();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .with_state(requests.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let store = SessionStore::new(
+        RuntimePaths::new(data.clone())
+            .unwrap()
+            .open_database()
+            .unwrap(),
+    );
+    aliases::save(&data, &work, None, "a", "", "/b").unwrap();
+    aliases::save(&data, &work, None, "b", "", "second body").unwrap();
+    alias_terminal::image_prompt(&work, "");
+    std::fs::write(work.join("invalid.png"), "invalid signature").unwrap();
+    std::fs::write(data.join("alias/project/doctor.md"), "reserved body").unwrap();
+    let cases = [
+        ("Describe pixel.png", Some("Describe pixel.png")),
+        ("/a spell pixel.png", Some("/b\n\nspell pixel.png")),
+        ("Compare invalid.png", Some("Compare invalid.png")),
+        ("/a invalid.png", Some("/b\n\ninvalid.png")),
+        ("/a && /doctor skill", None),
+        ("/a", Some("/b")),
+        ("/a args && b", Some("/b\n\nargs && b")),
+        (
+            "/a pixel.png && /b",
+            Some("1. a\n/b\n\npixel.png\n\n2. b\nsecond body"),
+        ),
+        ("/a && plain && /b", None),
+        ("plain && /b", Some("plain && /b")),
+        ("/unlisted && /b", Some("/unlisted && /b")),
+    ];
+    for entry in ["print", "sdk", "worker"] {
+        for (typed, expected) in cases {
+            let id = store.create(&work, "fixture-model", "fixture").unwrap();
+            requests.lock().unwrap().clear();
+            let explicit_sdk_image = typed == "/a pixel.png && /b";
+            let has_image = typed.contains("pixel.png") && (entry != "sdk" || explicit_sdk_image);
+            let rejection = match (entry, typed) {
+                ("worker", "/unlisted && /b") => Some("Unknown command"),
+                ("worker", line) if line.contains("invalid.png") => Some("Request failed"),
+                ("print", line) if line.contains("invalid.png") => Some("Only PNG"),
+                _ if expected.is_none() => Some("nothing was sent"),
+                _ => None,
+            };
+            let expected = expected.filter(|_| rejection.is_none());
+            if entry == "worker" {
+                let mut cmd = alias_terminal::Terminal::command(
+                    portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl")),
+                    &work,
+                    &data,
+                    &temp.path().join("coord"),
+                    true,
+                    true,
+                );
+                cmd.args(["--resume", &id]);
+                let mut tty = alias_terminal::Terminal::spawn_at(cmd, 40, 100);
+                tty.wait_output(b"> ", true).await;
+                tty.submit(typed, true).await;
+                let notice = rejection.unwrap_or("Verified skill result");
+                tty.wait_output(notice.as_bytes(), true).await;
+                tty.wait_output_since(
+                    tty.transcript
+                        .windows(notice.len())
+                        .position(|w| w == notice.as_bytes())
+                        .unwrap()
+                        + notice.len(),
+                    b"> ",
+                    true,
+                )
+                .await;
+                tty.submit("/exit", true).await;
+                tty.wait_success().await;
+            } else {
+                let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl"));
+                cmd.current_dir(&work)
+                    .env("HOME", temp.path())
+                    .args(["--resume", &id, "--data-dir"])
+                    .arg(&data)
+                    .arg("--print")
+                    .kill_on_drop(true)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let output = if entry == "print" {
+                    cmd.args(["--", typed])
+                        .stdin(Stdio::null())
+                        .output()
+                        .await
+                        .unwrap()
+                } else {
+                    cmd.args([
+                        "--input-format",
+                        "stream-json",
+                        "--output-format",
+                        "stream-json",
+                    ]);
+                    let content = if explicit_sdk_image {
+                        json!([{"type":"text","text":typed},
+                            deepseek_code_core::runtime::image_block_from_file(&work.join("pixel.png")).unwrap()])
+                    } else {
+                        json!(typed)
+                    };
+                    let frame = json!({"type":"user","message":{"role":"user","content":content}});
+                    let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+                    child
+                        .stdin
+                        .take()
+                        .unwrap()
+                        .write_all(format!("{frame}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    child.wait_with_output().await.unwrap()
+                };
+                let diagnostic = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                if expected.is_some() {
+                    assert!(output.status.success(), "{entry} {typed}: {diagnostic}");
+                } else {
+                    assert!(
+                        diagnostic.contains(rejection.unwrap()),
+                        "{entry} {typed}: {diagnostic}"
+                    );
+                }
+            }
+            let captured = requests.lock().unwrap();
+            let user_messages: Vec<_> = captured
+                .iter()
+                .filter(|r| r["stream"] == true)
+                .map(|r| {
+                    r["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .rfind(|m| m["role"] == "user")
+                        .unwrap()["content"]
+                        .clone()
+                })
+                .collect();
+            assert_eq!(
+                user_messages.len(),
+                usize::from(expected.is_some()),
+                "{entry} {typed}"
+            );
+            let ledger = permission_authority::history(&store.db, &id, 8192).unwrap();
+            if let Some(want) = expected {
+                let content = &user_messages[0];
+                let wire = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    content
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                assert!(wire.contains(want), "{entry} {typed}: {wire}");
+                assert_eq!(
+                    content.to_string().contains("image_url"),
+                    has_image,
+                    "{entry} {typed}"
+                );
+                // Main records an ordinary typed image in both the frontend and the
+                // structured transcript. Aliases record the literal once at admission.
+                let main_rows = if has_image && !typed.starts_with("/a") {
+                    2
+                } else {
+                    1
+                };
+                assert_eq!(
+                    ledger,
+                    vec![json!({"role":"user", "content":typed}); main_rows],
+                    "{entry} {typed}"
+                );
+            } else {
+                assert!(ledger.is_empty(), "{entry} {typed}");
+                assert!(store
+                    .history(&id)
+                    .unwrap()
+                    .iter()
+                    .all(|m| m["role"] != "user"));
+            }
+        }
+    }
+    server.abort();
+}
+
+#[test]
+fn project_aliases_sessions_send_stores_literal_legacy_payloads_and_preserves_fifo_after_edit() {
+    use deepseek_code_core::db::session_store::QueueEdit;
+    use deepseek_code_core::services::{input_queue::QueueMode, permission_authority};
+
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("data");
+    let paths = RuntimePaths::new(data.clone()).unwrap();
+    let store = SessionStore::new(paths.open_database().unwrap());
+    let id = store
+        .create(root.path(), "fixture-model", "fixture")
+        .unwrap();
+    deepseek_code_core::skills::aliases::save(&data, root.path(), None, "a", "", "file body")
+        .unwrap();
+    let shard = store.db.open_session(&id).unwrap();
+    for literal in ["/a with arguments", "ordinary second message"] {
+        let sent = std::process::Command::new(env!("CARGO_BIN_EXE_dcl"))
+            .current_dir(root.path())
+            .arg("--data-dir")
+            .arg(&data)
+            .args([
+                "sessions",
+                "send",
+                &id,
+                "--mode",
+                "next-turn",
+                "--",
+                literal,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            sent.status.success(),
+            "{}",
+            String::from_utf8_lossy(&sent.stderr)
+        );
+        let row: Value = serde_json::from_slice(&sent.stdout).unwrap();
+        let hash: String = rusqlite::Connection::open(data.join("global.db"))
+            .unwrap()
+            .query_row(
+                "SELECT payload FROM deepseek_code_session_input_queue WHERE id=?1",
+                [row["queue_id"].as_i64().unwrap()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let payload: Value = serde_json::from_slice(
+            &std::fs::read(paths.layout().global_blobs().join(hash)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(payload, json!(literal));
+    }
+    let first = &shard.queue_items().unwrap()[0];
+    shard
+        .edit_queue(
+            first.id,
+            first.revision,
+            QueueEdit::Text(first.content.as_str().unwrap()),
+        )
+        .unwrap();
+    assert!(permission_authority::history(&store.db, &id, 8192)
+        .unwrap()
+        .is_empty());
+    let mut owner = shard.delivery_owner().unwrap();
+    for literal in ["/a with arguments", "ordinary second message"] {
+        let handoff = owner
+            .next_queue(QueueMode::NextTurn, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            shard.read(|r| r.user_content(&handoff.id)).unwrap(),
+            json!(literal)
+        );
+    }
+    assert!(owner
+        .next_queue(QueueMode::NextTurn, None)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        permission_authority::history(&store.db, &id, 8192).unwrap(),
+        [
+            json!({"role":"user","content":"/a with arguments"}),
+            json!({"role":"user","content":"ordinary second message"})
+        ]
+    );
 }

@@ -165,7 +165,7 @@ fn install_provider(paths: &RuntimePaths) -> Result<()> {
         .extend(config::provider_template("claude-opus-4-6").models);
     for model in &mut provider.models {
         model.context_window = Some(200_000);
-        model.supports_vision = true;
+        model.supports_vision = Some(true);
     }
     let mut manager = ConfigManager::new(paths.data_dir.clone());
     manager.update_config(|config| {

@@ -76,6 +76,25 @@ impl RuntimePaths {
         Ok(self.open_stores()?.host_handle())
     }
 
+    /// Read the shared user settings document without creating it.
+    pub fn user_settings(&self) -> Result<serde_json::Value> {
+        crate::services::shell_settings::document(&self.data_dir)
+    }
+
+    /// Change one top-level key under the settings lock and atomically replace the document.
+    pub fn set_user_setting(
+        &self,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let path = self.layout().config_file("settings.json");
+        let _lock = crate::services::permission_updates::lock_settings(&path)?;
+        let mut settings = self.user_settings()?;
+        settings[key] = value;
+        crate::services::shell_settings::save_document(&self.data_dir, &settings)?;
+        Ok(settings)
+    }
+
     /// Read without silently discarding malformed configuration or creating defaults.
     pub fn read_config(&self) -> Result<AppConfig> {
         let path = self.layout().config_file("config.json");
@@ -156,6 +175,7 @@ pub fn provider_from_config(p: &ProviderConfig) -> Provider {
                     effort: None,
                     fast: false,
                     supports_web_search: false,
+                    reasoning_replay: m.reasoning_replay,
                 };
                 crate::native_engine::provider_manager::normalize_model_vision(&mut model);
                 model
@@ -313,43 +333,40 @@ struct ModelRequestStep {
     thinking: Option<String>,
     text: String,
     calls: Vec<(String, Option<String>)>,
-    provider_reasoning: Option<Value>,
+    provider_output: Option<Value>,
 }
 
-pub(crate) fn valid_trajectory_provider_reasoning(value: &Value) -> Option<Value> {
-    if value["api"] != "openai-responses" || value["reasoning_only"] != true {
-        return None;
+/// New envelopes carry the complete native output. Older ones carry only replayable reasoning.
+pub(crate) fn valid_trajectory_provider_output(value: &Value) -> bool {
+    if value["api"] != "openai-responses"
+        || !value["provider"].as_str().is_some_and(|s| !s.is_empty())
+        || !value["model"].as_str().is_some_and(|s| !s.is_empty())
+    {
+        return false;
     }
-    value["provider"].as_str().filter(|s| !s.is_empty())?;
-    value["model"].as_str().filter(|s| !s.is_empty())?;
-    let items = value["items"]
-        .as_array()
-        .filter(|items| !items.is_empty())?;
-    if !items.iter().all(|item| {
-        item["type"] == "reasoning"
-            && item["encrypted_content"]
-                .as_str()
-                .is_some_and(|s| !s.trim().is_empty())
-    }) {
-        return None;
+    let Some(items) = value["items"].as_array().filter(|items| !items.is_empty()) else {
+        return false;
+    };
+    match value["reasoning_only"].as_bool() {
+        Some(true) => items
+            .iter()
+            .all(crate::native_engine::reasoning::replayable),
+        Some(false) => items.iter().all(|item| item["type"].is_string()),
+        None => false,
     }
-    Some(value.clone())
 }
 
-fn load_trajectory_provider_reasoning(
+fn load_trajectory_provider_output(
     conn: &rusqlite::Connection,
     message_id: &str,
 ) -> Result<(HashMap<String, Value>, HashMap<i64, Value>)> {
-    use rusqlite::OptionalExtension;
-    let raw: Option<String> = match conn
-        .query_row(
-            "SELECT requests_json FROM message_trajectory WHERE message_id = ?1",
-            [message_id],
-            |row| row.get(0),
-        )
-        .optional()
-    {
-        Ok(raw) => raw,
+    let mut stmt = match conn.prepare(
+        "SELECT request_id, request_number, provider_reasoning_json
+         FROM deepseek_code_message_trajectory_requests
+         WHERE message_id = ?1 AND provider_reasoning_json IS NOT NULL
+         ORDER BY seq ASC",
+    ) {
+        Ok(stmt) => stmt,
         Err(rusqlite::Error::SqliteFailure(_, Some(ref msg))) if msg.contains("no such table") => {
             return Ok((HashMap::new(), HashMap::new()));
         }
@@ -357,24 +374,26 @@ fn load_trajectory_provider_reasoning(
     };
     let mut by_id = HashMap::new();
     let mut by_number = HashMap::new();
-    let Some(raw) = raw else {
-        return Ok((by_id, by_number));
-    };
-    let Ok(Value::Array(snapshots)) = serde_json::from_str::<Value>(&raw) else {
-        return Ok((by_id, by_number));
-    };
-    for snapshot in snapshots {
-        let Some(reasoning) = snapshot
-            .get("providerReasoning")
-            .and_then(valid_trajectory_provider_reasoning)
-        else {
+    let rows = stmt.query_map([message_id], |row| {
+        Ok((
+            row.get::<_, Option<String>>(0)?,
+            row.get::<_, Option<i64>>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (request_id, request_number, raw) = row?;
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        if let Some(id) = snapshot["id"].as_str().filter(|id| !id.is_empty()) {
-            by_id.insert(id.to_owned(), reasoning.clone());
+        if !valid_trajectory_provider_output(&value) {
+            continue;
         }
-        if let Some(number) = snapshot["number"].as_i64() {
-            by_number.insert(number, reasoning);
+        if let Some(id) = request_id.filter(|id| !id.is_empty()) {
+            by_id.insert(id, value.clone());
+        }
+        if let Some(number) = request_number {
+            by_number.insert(number, value);
         }
     }
     Ok((by_id, by_number))
@@ -385,7 +404,7 @@ fn load_model_request_steps(
     message_id: &str,
 ) -> Result<Vec<ModelRequestStep>> {
     let mut stmt = match conn.prepare(
-        "SELECT id, request_number, response_blocks_json FROM model_requests \
+        "SELECT id, request_number, response_blocks_json FROM deepseek_code_model_requests \
          WHERE message_id = ?1 \
          ORDER BY request_number ASC, started_at_ms ASC, rowid ASC",
     ) {
@@ -397,7 +416,7 @@ fn load_model_request_steps(
         }
         Err(err) => return Err(err.into()),
     };
-    let (by_id, by_number) = load_trajectory_provider_reasoning(conn, message_id)?;
+    let (by_id, by_number) = load_trajectory_provider_output(conn, message_id)?;
     let rows = stmt.query_map([message_id], |row| {
         Ok((
             row.get::<_, Option<String>>(0)?.unwrap_or_default(),
@@ -453,7 +472,7 @@ fn load_model_request_steps(
                 _ => {}
             }
         }
-        let provider_reasoning = (!request_id.is_empty())
+        let provider_output = (!request_id.is_empty())
             .then(|| by_id.get(&request_id).cloned())
             .flatten()
             .or_else(|| request_number.and_then(|n| by_number.get(&n).cloned()));
@@ -462,7 +481,7 @@ fn load_model_request_steps(
             thinking: (!thinking_parts.is_empty()).then(|| thinking_parts.join("\n\n")),
             text: text_parts.concat(),
             calls,
-            provider_reasoning,
+            provider_output,
         });
     }
     Ok(steps)
@@ -475,7 +494,7 @@ fn emit_tool_step(
     step_calls: &[crate::db::model_results::ModelCall],
     step_thinking: Option<&str>,
     step_text: &str,
-    step_provider_reasoning: Option<&Value>,
+    step_provider_output: Option<&Value>,
     history: &mut Vec<Value>,
 ) -> Result<bool> {
     let mut thinking_replayed = false;
@@ -485,7 +504,7 @@ fn emit_tool_step(
                 .iter()
                 .map(|t| {
                     json!({
-                        "id": t.id,
+                        "id": t.wire_id(),
                         "type": "function",
                         "function": {
                             "name": t.name,
@@ -503,16 +522,16 @@ fn emit_tool_step(
                 assistant["reasoning_content"] = json!(thinking);
                 thinking_replayed = true;
             }
-            if let Some(pr) = step_provider_reasoning {
+            if let Some(pr) = step_provider_output {
                 assistant["provider_content"] = pr.clone();
             }
             history.push(assistant);
             for tool in step_calls {
-                history.push(json!({
+                history.push(tool.replay_result(json!({
                     "role": "tool",
-                    "tool_call_id": tool.id,
+                    "tool_call_id": tool.wire_id(),
                     "content": tool.text.as_deref().unwrap_or(message_repo::UNFINISHED_TOOL_RESULT)
-                }));
+                })));
             }
             for tool in step_calls {
                 if let Some(note) = message_repo::tool_call_note(conn, &tool.id)? {
@@ -529,7 +548,7 @@ fn emit_tool_step(
             blocks.extend(step_calls.iter().map(|t| {
                 json!({
                     "type": "tool_use",
-                    "id": t.id,
+                    "id": t.wire_id(),
                     "name": t.name,
                     "input": t.input
                         .as_deref()
@@ -541,12 +560,12 @@ fn emit_tool_step(
             let mut results: Vec<_> = step_calls
                 .iter()
                 .map(|t| {
-                    json!({
+                    t.replay_result(json!({
                         "type": "tool_result",
-                        "tool_use_id": t.id,
+                        "tool_use_id": t.wire_id(),
                         "content": t.text.as_deref().unwrap_or(message_repo::UNFINISHED_TOOL_RESULT),
                         "is_error": t.is_error || t.text.is_none()
-                    })
+                    }))
                 })
                 .collect();
             // Approval notes follow the results as the user's own text.
@@ -638,8 +657,10 @@ pub(crate) fn replay_rows(
         let mut thinking_replayed = false;
         let mut any_step_matched = false;
         let mut ended_on_tool_step = false;
+        let mut segment_tail = Some(message.content.as_str());
+        let mut final_step_text = None;
         let mut final_step_thinking: Option<String> = None;
-        let mut final_step_provider_reasoning: Option<Value> = None;
+        let mut final_step_provider_output: Option<Value> = None;
         if message.role == "assistant" {
             let steps = load_model_request_steps(conn, &message.id)?;
             if !calls.is_empty() {
@@ -706,7 +727,13 @@ pub(crate) fn replay_rows(
                         any_step_matched = true;
                         ended_on_tool_step = true;
                         final_step_thinking = None;
-                        final_step_provider_reasoning = None;
+                        final_step_provider_output = None;
+                        // Hosts keep either joined text deltas or paragraphs in
+                        // the segment. Count only text this step actually emits.
+                        segment_tail = segment_tail.and_then(|tail| {
+                            tail.strip_prefix(&step.text)
+                                .or_else(|| tail.strip_prefix("\n\n")?.strip_prefix(&step.text))
+                        });
                         if emit_tool_step(
                             conn,
                             id,
@@ -714,7 +741,7 @@ pub(crate) fn replay_rows(
                             &step_calls,
                             step.thinking.as_deref(),
                             &step.text,
-                            step.provider_reasoning.as_ref(),
+                            step.provider_output.as_ref(),
                             &mut history,
                         )? {
                             thinking_replayed = true;
@@ -722,7 +749,16 @@ pub(crate) fn replay_rows(
                     } else {
                         ended_on_tool_step = false;
                         final_step_thinking = step.thinking;
-                        final_step_provider_reasoning = step.provider_reasoning;
+                        final_step_provider_output = step.provider_output;
+                        // Keep edited or legacy segment text intact unless the
+                        // recorded final response accounts for the exact tail.
+                        final_step_text = segment_tail
+                            .filter(|tail| {
+                                !step.text.is_empty()
+                                    && (*tail == step.text
+                                        || tail.strip_prefix("\n\n") == Some(step.text.as_str()))
+                            })
+                            .map(|_| step.text);
                     }
                 }
                 if !remaining.is_empty() {
@@ -731,7 +767,7 @@ pub(crate) fn replay_rows(
                     }
                     let fallback_thinking = if !any_step_matched {
                         final_step_thinking = None;
-                        final_step_provider_reasoning = None;
+                        final_step_provider_output = None;
                         message.thinking.as_deref()
                     } else if !thinking_replayed && final_step_thinking.is_none() {
                         message.thinking.as_deref()
@@ -752,8 +788,8 @@ pub(crate) fn replay_rows(
                     }
                 }
             } else {
-                final_step_provider_reasoning =
-                    steps.into_iter().rev().find_map(|s| s.provider_reasoning);
+                final_step_provider_output =
+                    steps.into_iter().rev().find_map(|s| s.provider_output);
             }
         }
         if message.role == "assistant" && ended_on_tool_step {
@@ -762,7 +798,7 @@ pub(crate) fn replay_rows(
         use rusqlite::OptionalExtension;
         let structured: Option<String> = conn
             .query_row(
-                "SELECT content_json FROM message_user_content WHERE message_id=?1",
+                "SELECT content_json FROM deepseek_code_message_user_content WHERE message_id=?1",
                 [&message.id],
                 |r| r.get(0),
             )
@@ -785,7 +821,7 @@ pub(crate) fn replay_rows(
             }
             content
         } else if !message.content.is_empty() {
-            Value::String(message.content.clone())
+            Value::String(final_step_text.unwrap_or_else(|| message.content.clone()))
         } else {
             continue;
         };
@@ -803,7 +839,7 @@ pub(crate) fn replay_rows(
                 item["reasoning_content"] = json!(thinking);
             }
             if matches!(format, ApiFormat::OpenAI) {
-                if let Some(pr) = final_step_provider_reasoning {
+                if let Some(pr) = final_step_provider_output {
                     item["provider_content"] = pr;
                 }
             }
@@ -863,7 +899,7 @@ impl SessionStore<DbManager> {
             crate::db::write_tx(conn, "session create", SESSION_WRITE_DEADLINE, |tx| {
                 ensure!(
                     !tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
+                        "SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1)",
                         [&id],
                         |row| row.get::<_, bool>(0)
                     )?,
@@ -1051,19 +1087,19 @@ impl SessionStore<DbManager> {
             )?;
             conversation_repo::set_workspace_mode(&tx, &new_id, &source.workspace_mode)?;
             tx.execute(
-                "INSERT INTO session_agents (conversation_id, definition) SELECT ?1, definition FROM session_agents WHERE conversation_id = ?2",
+                "INSERT INTO deepseek_code_session_agents (conversation_id, definition) SELECT ?1, definition FROM deepseek_code_session_agents WHERE conversation_id = ?2",
                 rusqlite::params![new_id, id],
             )?;
             tx.execute(
-                "INSERT INTO conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) SELECT ?1, project_id, source_path, repo_path, path, branch FROM conversation_worktrees WHERE conversation_id = ?2",
+                "INSERT INTO deepseek_code_conversation_worktrees (conversation_id, project_id, source_path, repo_path, path, branch) SELECT ?1, project_id, source_path, repo_path, path, branch FROM deepseek_code_conversation_worktrees WHERE conversation_id = ?2",
                 rusqlite::params![new_id, id],
             )?;
             tx.execute(
-                "INSERT INTO conversation_worktree_backends (conversation_id, backend, metadata) SELECT ?1, backend, metadata FROM conversation_worktree_backends WHERE conversation_id=?2",
+                "INSERT INTO deepseek_code_conversation_worktree_backends (conversation_id, backend, metadata) SELECT ?1, backend, metadata FROM deepseek_code_conversation_worktree_backends WHERE conversation_id=?2",
                 rusqlite::params![new_id, id],
             )?;
             if owned.is_some() && source.project_id.as_deref().is_none_or(str::is_empty) {
-                tx.execute("INSERT INTO conversation_private_workspace_bindings(child_id,parent_id) VALUES(?1,?2)", rusqlite::params![new_id,id])?;
+                tx.execute("INSERT INTO deepseek_code_conversation_private_workspace_bindings(child_id,parent_id) VALUES(?1,?2)", rusqlite::params![new_id,id])?;
             }
             if let Some((root, expected)) = owned {
                 let actual = crate::native_engine::workspace::resolve_workspace(&tx, root, &new_id, None)?.0;
@@ -1138,7 +1174,7 @@ impl SessionStore<DbManager> {
             // busy window does not drop the message or half of its counters.
             crate::db::write_tx(conn, "session append", SESSION_WRITE_DEADLINE, |tx| {
                 let order: i64 = tx.query_row(
-                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM messages WHERE conversation_id = ?1",
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM deepseek_code_messages WHERE conversation_id = ?1",
                     [id],
                     |row| row.get(0),
                 )?;
@@ -1161,7 +1197,7 @@ impl SessionStore<DbManager> {
                         metadata["hookEvent"] = json!("SessionStart");
                     }
                     tx.execute(
-                        "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+                        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
                         rusqlite::params![
                             format!("message-origin:{message_id}"),
                             metadata.to_string()
@@ -1171,7 +1207,7 @@ impl SessionStore<DbManager> {
                 conversation_repo::increment_message_count(tx, id)?;
                 if let Some(content) = content {
                     tx.execute(
-                        "INSERT INTO message_user_content (message_id,content_json) VALUES (?1,?2)",
+                        "INSERT INTO deepseek_code_message_user_content (message_id,content_json) VALUES (?1,?2)",
                         rusqlite::params![message_id, serde_json::to_string(content)?],
                     )?;
                 }
@@ -1220,8 +1256,8 @@ mod data_dir_tests {
         )
         .unwrap();
         let providers = paths.providers().unwrap();
-        assert!(providers[0].models[0].supports_vision);
-        assert!(!providers[0].models[1].supports_vision);
+        assert_eq!(providers[0].models[0].supports_vision, Some(true));
+        assert_eq!(providers[0].models[1].supports_vision, Some(false));
 
         std::fs::remove_file(paths.layout().config_file("providers.json")).unwrap();
         std::fs::write(
@@ -1234,7 +1270,7 @@ mod data_dir_tests {
         )
         .unwrap();
         let config = paths.read_config().unwrap();
-        assert!(config.providers[0].models[0].supports_vision);
+        assert_eq!(config.providers[0].models[0].supports_vision, Some(true));
     }
 }
 
@@ -1316,7 +1352,7 @@ mod model_history_step_replay_tests {
         let global = rusqlite::Connection::open(store.db.data_dir().join("global.db")).unwrap();
         let key: String = global
             .query_row(
-                "SELECT storage_key FROM conversations WHERE id = ?1",
+                "SELECT storage_key FROM deepseek_code_conversations WHERE id = ?1",
                 [id],
                 |r| r.get(0),
             )
@@ -1344,7 +1380,7 @@ mod model_history_step_replay_tests {
 
         let conn = open_session_db(&store, &id);
         conn.execute(
-            "UPDATE messages SET thinking = ?1 WHERE id = ?2",
+            "UPDATE deepseek_code_messages SET thinking = ?1 WHERE id = ?2",
             rusqlite::params!["thinking1\n\nthinking2\n\nthinking3", assistant_id],
         )
         .unwrap();
@@ -1459,7 +1495,7 @@ mod model_history_step_replay_tests {
 
         let conn = open_session_db(&store, &id);
         conn.execute(
-            "UPDATE messages SET thinking = ?1 WHERE id = ?2",
+            "UPDATE deepseek_code_messages SET thinking = ?1 WHERE id = ?2",
             rusqlite::params!["merged legacy thinking", assistant_id],
         )
         .unwrap();
@@ -1521,7 +1557,7 @@ mod model_history_step_replay_tests {
 
         let conn = open_session_db(&store, &id);
         conn.execute(
-            "UPDATE messages SET thinking = ?1 WHERE id = ?2",
+            "UPDATE deepseek_code_messages SET thinking = ?1 WHERE id = ?2",
             rusqlite::params!["step1step2step3", assistant_id],
         )
         .unwrap();
@@ -1581,7 +1617,7 @@ mod model_history_step_replay_tests {
         .to_string();
         for (idx, blocks) in [(1, req1), (2, req2), (3, req3)] {
             conn.execute(
-                "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+                "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
                  VALUES (?1, ?2, ?3, ?4, 'p', 'm', 'openai', 'completed', ?5, ?6)",
                 rusqlite::params![format!("req-{idx}"), assistant_id, id, idx, idx * 1000, blocks],
             )
@@ -1616,7 +1652,9 @@ mod model_history_step_replay_tests {
         let store = SessionStore::new(paths.open_database().unwrap());
         let id = store.create(root.path(), "model", "provider").unwrap();
         store.append(&id, "user", "Run bash across steps").unwrap();
-        let assistant_id = store.append(&id, "assistant", "All done").unwrap();
+        let assistant_id = store
+            .append(&id, "assistant", "Running both.\n\nAll done")
+            .unwrap();
 
         let conn = open_session_db(&store, &id);
         let inv_step2_first = format!("{assistant_id}:inv-step2-first");
@@ -1654,6 +1692,7 @@ mod model_history_step_replay_tests {
         .to_string();
         let req2 = json!([
             {"type": "thinking", "text": "Step 2 two bashes"},
+            {"type": "text", "text": "Running both."},
             {"type": "tool_call", "id": "call_step2_first", "name": "Bash", "arguments": "{}"},
             {"type": "tool_call", "id": "call_step2_second", "name": "Bash", "arguments": "{}"}
         ])
@@ -1665,7 +1704,7 @@ mod model_history_step_replay_tests {
         .to_string();
         for (idx, blocks) in [(1, req1), (2, req2), (3, req3)] {
             conn.execute(
-                "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+                "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
                  VALUES (?1, ?2, ?3, ?4, 'p', 'm', 'openai', 'completed', ?5, ?6)",
                 rusqlite::params![format!("req-{idx}"), assistant_id, id, idx, idx * 1000, blocks],
             )
@@ -1692,17 +1731,41 @@ mod model_history_step_replay_tests {
         assert_eq!(history.len(), 5);
         assert_eq!(history[1]["role"], "assistant");
         assert_eq!(history[1]["reasoning_content"], "Step 2 two bashes");
+        assert_eq!(history[1]["content"], "Running both.");
         assert_eq!(history[1]["tool_calls"].as_array().unwrap().len(), 2);
         // Order follows step 2's provider_call_id order (`first` then `second`).
-        assert_eq!(history[1]["tool_calls"][0]["id"], inv_step2_first);
-        assert_eq!(history[1]["tool_calls"][1]["id"], inv_step2_second);
-        assert_eq!(history[2]["tool_call_id"], inv_step2_first);
+        assert_eq!(history[1]["tool_calls"][0]["id"], "call_step2_first");
+        assert_eq!(history[1]["tool_calls"][1]["id"], "call_step2_second");
+        assert_eq!(history[2]["tool_call_id"], "call_step2_first");
         assert_eq!(history[2]["content"], "first");
-        assert_eq!(history[3]["tool_call_id"], inv_step2_second);
+        assert_eq!(history[3]["tool_call_id"], "call_step2_second");
         assert_eq!(history[3]["content"], "second");
         assert_eq!(history[4]["role"], "assistant");
         assert_eq!(history[4]["reasoning_content"], "Step 3 summary");
         assert_eq!(history[4]["content"], "All done");
+
+        let history = store.model_history(&id, &ApiFormat::Anthropic).unwrap();
+        for (index, (provider, occurrence)) in [
+            ("call_step2_first", inv_step2_first),
+            ("call_step2_second", inv_step2_second),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let call = &history[1]["content"][index + 1];
+            let result = &history[2]["content"][index];
+            assert_eq!(call["id"], provider);
+            assert_eq!(result["tool_use_id"], provider);
+            assert_eq!(
+                crate::db::model_results::result_occurrence(result, "tool_use_id"),
+                Some(occurrence.as_str())
+            );
+        }
+        let conn = open_session_db(&store, &id);
+        message_repo::update_message_content(&conn, &assistant_id, "Edited intro. All done")
+            .unwrap();
+        let edited = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+        assert_eq!(edited.last().unwrap()["content"], "Edited intro. All done");
     }
 
     #[test]
@@ -1877,6 +1940,89 @@ mod model_history_step_replay_tests {
     }
 
     #[test]
+    fn openai_replays_persisted_plaintext_reasoning_across_turns_and_model_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store
+            .create(root.path(), "deepseek-v4.1-flash", "java-llm-proxy")
+            .unwrap();
+
+        store.append(&id, "user", "Turn 1").unwrap();
+        let assistant = store.append(&id, "assistant", "Turn 1 answer").unwrap();
+        let conn = open_session_db(&store, &id);
+        let snapshots = json!([{
+            "id": "req-plain-1",
+            "number": 1,
+            "startedAt": 1000,
+            "responseBlocks": [{"type": "text", "text": "Turn 1 answer"}],
+            "providerReasoning": {
+                "api": "openai-responses",
+                "provider": "java-llm-proxy",
+                "model": "deepseek-v4.1-flash",
+                "reasoning_only": true,
+                "items": [
+                    {"type": "reasoning", "id": "rs_plain", "summary": [{"type": "summary_text", "text": "checked config"}]}
+                ]
+            }
+        }]);
+        message_repo::save_request_snapshots(&conn, &assistant, &snapshots).unwrap();
+        drop(conn);
+
+        let p: Provider = serde_json::from_value(json!({
+            "id": "java-llm-proxy",
+            "name": "java-llm-proxy",
+            "base_url": "http://127.0.0.1:8318/tools/codex/v1",
+            "api_key": "fixture",
+            "api_format": "openai",
+            "enabled": true,
+            "models": [
+                {"id": "deepseek-v4.1-flash", "name": "deepseek-v4.1-flash", "api": "openai-responses", "enabled": true, "supports_vision": false, "supports_web_search": false},
+                {"id": "gpt-6.2-astra", "name": "gpt-6.2-astra", "api": "openai-responses", "enabled": true, "supports_vision": false, "supports_web_search": false}
+            ]
+        }))
+        .unwrap();
+        let resolved = |model_id: &str| crate::native_engine::provider_manager::ResolvedProvider {
+            model: p.models.iter().find(|m| m.id == model_id).unwrap().clone(),
+            provider: p.clone(),
+        };
+        let reasoning_items = |model: &crate::native_engine::provider_manager::ResolvedProvider| {
+            let history = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+            let msgs: Vec<_> = history
+                .iter()
+                .map(|m| serde_json::from_value(m.clone()).unwrap())
+                .collect();
+            let wire =
+                crate::native_engine::provider_runtime::compaction_request(model, msgs, "sys", None)
+                    .unwrap();
+            wire["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["type"] == "reasoning")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let same = reasoning_items(&resolved("deepseek-v4.1-flash"));
+        assert_eq!(same.len(), 1);
+        assert_eq!(same[0]["summary"][0]["text"], "checked config");
+
+        // The target accepts portable plaintext, so the switch keeps it without
+        // the issuer's opaque blob or its server-side item ID.
+        let switched = reasoning_items(&resolved("gpt-6.2-astra"));
+        assert_eq!(switched.len(), 1);
+        assert_eq!(switched[0]["summary"][0]["text"], "checked config");
+        assert!(switched[0].get("encrypted_content").is_none());
+        assert!(switched[0].get("id").is_none());
+
+        // A target that only replays its own encrypted state drops it.
+        let mut strict = resolved("gpt-6.2-astra");
+        strict.model.reasoning_replay = Some(crate::config::ReasoningReplay::Encrypted);
+        assert!(reasoning_items(&strict).is_empty());
+    }
+
+    #[test]
     fn replay_rows_preserves_order_without_duplicating_pre_steer_narration() {
         let root = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(root.path().join("data")).unwrap();
@@ -1904,7 +2050,7 @@ mod model_history_step_replay_tests {
         ])
         .to_string();
         conn.execute(
-            "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+            "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
              VALUES ('req-1', ?1, ?2, 1, 'p', 'm', 'openai', 'completed', 1000, ?3)",
             rusqlite::params![a1, id, req1],
         )
@@ -1952,7 +2098,7 @@ mod model_history_step_replay_tests {
         let conn = open_session_db(&store, &id);
         let req1 = json!([{"type": "text", "text": "first reply"}]).to_string();
         conn.execute(
-            "INSERT INTO model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
+            "INSERT INTO deepseek_code_model_requests (id, message_id, conversation_id, request_number, provider_id, model, api_format, status, started_at_ms, response_blocks_json)
              VALUES ('req-1', ?1, ?2, 1, 'p', 'm', 'openai', 'completed', 1000, ?3)",
             rusqlite::params![a1, id, req1],
         )

@@ -38,7 +38,7 @@ impl SegmentUpdate<'_> {
     fn persist(&self, c: &Connection, session: &str, message: &str, legacy: bool) -> Result<()> {
         ensure!(
             c.prepare_cached(
-                "SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'"
+                "SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'"
             )?
             .exists([message, session])?,
             "Assistant segment no longer belongs to this session"
@@ -56,9 +56,9 @@ impl SegmentUpdate<'_> {
             }
         };
         if let Some(before) = before {
-            let order:i64=c.query_row("SELECT sort_order FROM messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1",[before.as_str(),session],|r|r.get(0))?;
+            let order:i64=c.query_row("SELECT sort_order FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1",[before.as_str(),session],|r|r.get(0))?;
             c.execute(
-                "UPDATE messages SET sort_order=?1 WHERE id=?2",
+                "UPDATE deepseek_code_messages SET sort_order=?1 WHERE id=?2",
                 params![
                     order
                         .checked_sub(1)
@@ -72,7 +72,7 @@ impl SegmentUpdate<'_> {
         }
         if let Some(thinking) = self.thinking {
             c.execute(
-                "UPDATE messages SET thinking=?1 WHERE id=?2 AND thinking IS NOT ?1",
+                "UPDATE deepseek_code_messages SET thinking=?1 WHERE id=?2 AND thinking IS NOT ?1",
                 [thinking, message],
             )?;
         }
@@ -150,14 +150,14 @@ impl ExecutorHistory {
         use crate::db::turn_repo;
         let next = self.new_message_id();
         let insert = |c: &Connection, id: &str| -> Result<()> {
-            ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'")?
+            ensure!(c.prepare_cached("SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND role='assistant'")?
                 .exists([previous, id])?, "Previous assistant segment is missing");
             if let Some(boundary) = boundary {
-                ensure!(c.prepare_cached("SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1")?
+                ensure!(c.prepare_cached("SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND is_compact_boundary=1")?
                     .exists([boundary, id])?, "Planning boundary is missing");
             }
-            c.execute("INSERT INTO messages(id,conversation_id,role,content,created_at,sort_order)
-                VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM messages WHERE conversation_id=?2))",
+            c.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order)
+                VALUES(?1,?2,'assistant','',?3,(SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages WHERE conversation_id=?2))",
                 params![next, id, chrono::Utc::now().to_rfc3339()])?;
             if let Some(turn) = turn_repo::get_message_turn(c, previous)? {
                 ensure!(
@@ -181,7 +181,7 @@ impl ExecutorHistory {
             })?,
             Self::Shared(db,id) => db.with_conn(|c| crate::db::write_tx(c,label,super::WRITE_DEADLINE,|tx|{
                 insert(tx, id)?;
-                tx.execute("UPDATE conversations SET message_count=(SELECT COUNT(*) FROM messages WHERE conversation_id=?1) WHERE id=?1", [id])?;
+                tx.execute("UPDATE deepseek_code_conversations SET message_count=(SELECT COUNT(*) FROM deepseek_code_messages WHERE conversation_id=?1) WHERE id=?1", [id])?;
                 Ok(())
             }))??,
         }
@@ -189,7 +189,7 @@ impl ExecutorHistory {
     }
 
     pub(crate) fn segment_belongs_to_turn(&self, message: &str, turn: &str) -> Result<bool> {
-        self.read(|c,id| Ok(c.prepare_cached("SELECT 1 FROM message_turns mt JOIN messages m ON mt.message_id=m.id
+        self.read(|c,id| Ok(c.prepare_cached("SELECT 1 FROM deepseek_code_message_turns mt JOIN deepseek_code_messages m ON mt.message_id=m.id
             WHERE mt.message_id=?1 AND mt.turn_id=?2 AND m.conversation_id=?3 AND m.role='assistant'")?.exists([message,turn,id])?))
     }
 
@@ -252,7 +252,7 @@ impl ExecutorHistory {
     ) -> Result<()> {
         let occurrence = format!("{message}:{tool}");
         let save = |c: &Connection| {
-            ensure!(c.prepare_cached("SELECT 1 FROM tool_calls t JOIN messages m ON t.message_id=m.id WHERE t.id=?1 AND m.id=?2 AND m.conversation_id=?3")?
+            ensure!(c.prepare_cached("SELECT 1 FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON t.message_id=m.id WHERE t.id=?1 AND m.id=?2 AND m.conversation_id=?3")?
                 .exists(params![occurrence,message,self.id()])?,"Target tool occurrence is missing");
             let mut prior = input_queue::load_delivered(c, &occurrence)?;
             prior.push(input.clone());
@@ -281,7 +281,7 @@ impl ExecutorHistory {
         use rusqlite::OptionalExtension;
         self.read(|c, id| {
             Ok(c.query_row(
-                "SELECT content FROM messages WHERE id=?1 AND conversation_id=?2",
+                "SELECT content FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2",
                 [message, id],
                 |r| r.get(0),
             )
@@ -289,7 +289,7 @@ impl ExecutorHistory {
         })
     }
     pub fn last_request_number(&self) -> Result<i64> {
-        self.read(|c,id|Ok(c.query_row("SELECT coalesce(max(request_number),0) FROM model_requests WHERE conversation_id=?1",[id],|r|r.get(0))?))
+        self.read(|c,id|Ok(c.query_row("SELECT coalesce(max(request_number),0) FROM deepseek_code_model_requests WHERE conversation_id=?1",[id],|r|r.get(0))?))
     }
 }
 

@@ -39,7 +39,7 @@ pub fn insert_im_user_permission(
     updated_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "INSERT INTO im_user_permissions (id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO deepseek_code_im_user_permissions (id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     stmt.execute(params![
         id,
@@ -63,7 +63,7 @@ pub fn update_im_user_permission(
     updated_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE im_user_permissions SET permission_mode = ?1, is_allowed = ?2, paired_code = ?3, updated_at = ?4 WHERE id = ?5",
+        "UPDATE deepseek_code_im_user_permissions SET permission_mode = ?1, is_allowed = ?2, paired_code = ?3, updated_at = ?4 WHERE id = ?5",
     )?;
     stmt.execute(params![
         permission_mode,
@@ -85,7 +85,7 @@ pub fn update_im_user_permission_by_platform_user(
     updated_at: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "UPDATE im_user_permissions SET permission_mode = ?1, is_allowed = ?2, paired_code = ?3, updated_at = ?4 WHERE platform = ?5 AND user_id = ?6",
+        "UPDATE deepseek_code_im_user_permissions SET permission_mode = ?1, is_allowed = ?2, paired_code = ?3, updated_at = ?4 WHERE platform = ?5 AND user_id = ?6",
     )?;
     stmt.execute(params![
         permission_mode,
@@ -99,7 +99,7 @@ pub fn update_im_user_permission_by_platform_user(
 }
 
 pub fn delete_im_user_permission(conn: &Connection, id: &str) -> Result<()> {
-    let mut stmt = conn.prepare_cached("DELETE FROM im_user_permissions WHERE id = ?1")?;
+    let mut stmt = conn.prepare_cached("DELETE FROM deepseek_code_im_user_permissions WHERE id = ?1")?;
     stmt.execute(params![id])?;
     Ok(())
 }
@@ -110,7 +110,7 @@ pub fn delete_im_user_permission_by_platform_user(
     user_id: &str,
 ) -> Result<()> {
     let mut stmt = conn.prepare_cached(
-        "DELETE FROM im_user_permissions WHERE platform = ?1 AND user_id = ?2",
+        "DELETE FROM deepseek_code_im_user_permissions WHERE platform = ?1 AND user_id = ?2",
     )?;
     stmt.execute(params![platform, user_id])?;
     Ok(())
@@ -122,7 +122,7 @@ pub fn get_im_user_permission_by_platform_user(
     user_id: &str,
 ) -> Result<Option<ImUserPermissionRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM im_user_permissions WHERE platform = ?1 AND user_id = ?2",
+        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM deepseek_code_im_user_permissions WHERE platform = ?1 AND user_id = ?2",
     )?;
     let mut rows = stmt.query(params![platform, user_id])?;
     match rows.next()? {
@@ -136,7 +136,7 @@ pub fn get_im_user_permission_by_id(
     id: &str,
 ) -> Result<Option<ImUserPermissionRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM im_user_permissions WHERE id = ?1",
+        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM deepseek_code_im_user_permissions WHERE id = ?1",
     )?;
     let mut rows = stmt.query(params![id])?;
     match rows.next()? {
@@ -150,7 +150,7 @@ pub fn list_im_user_permissions_by_platform(
     platform: &str,
 ) -> Result<Vec<ImUserPermissionRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM im_user_permissions WHERE platform = ?1 ORDER BY updated_at DESC",
+        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM deepseek_code_im_user_permissions WHERE platform = ?1 ORDER BY updated_at DESC",
     )?;
     let rows = stmt.query_map(params![platform], |row| row_to_im_user_permission(row))?;
     let mut result = Vec::new();
@@ -162,7 +162,7 @@ pub fn list_im_user_permissions_by_platform(
 
 pub fn list_all_im_user_permissions(conn: &Connection) -> Result<Vec<ImUserPermissionRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM im_user_permissions ORDER BY updated_at DESC",
+        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM deepseek_code_im_user_permissions ORDER BY updated_at DESC",
     )?;
     let rows = stmt.query_map([], |row| row_to_im_user_permission(row))?;
     let mut result = Vec::new();
@@ -177,7 +177,7 @@ pub fn list_pending_im_user_permissions(
     platform: &str,
 ) -> Result<Vec<ImUserPermissionRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM im_user_permissions WHERE platform = ?1 AND permission_mode = 'pairing' AND is_allowed = 0 ORDER BY created_at ASC",
+        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM deepseek_code_im_user_permissions WHERE platform = ?1 AND permission_mode = 'pairing' AND is_allowed = 0 ORDER BY created_at ASC",
     )?;
     let rows = stmt.query_map(params![platform], |row| row_to_im_user_permission(row))?;
     let mut result = Vec::new();
@@ -193,7 +193,7 @@ pub fn get_im_user_permission_by_paired_code(
     paired_code: &str,
 ) -> Result<Option<ImUserPermissionRow>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM im_user_permissions WHERE platform = ?1 AND paired_code = ?2",
+        "SELECT id, platform, user_id, permission_mode, is_allowed, paired_code, created_at, updated_at FROM deepseek_code_im_user_permissions WHERE platform = ?1 AND paired_code = ?2",
     )?;
     let mut rows = stmt.query(params![platform, paired_code])?;
     match rows.next()? {

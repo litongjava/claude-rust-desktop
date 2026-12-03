@@ -15,8 +15,8 @@ impl HistoryPosition {
         use rusqlite::OptionalExtension;
         Ok(conn
             .query_row(
-                "SELECT id, role, (SELECT count(*) FROM messages WHERE conversation_id=?1)
-             FROM messages WHERE conversation_id=?1 ORDER BY sort_order DESC, rowid DESC LIMIT 1",
+                "SELECT id, role, (SELECT count(*) FROM deepseek_code_messages WHERE conversation_id=?1)
+             FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order DESC, rowid DESC LIMIT 1",
                 [session],
                 |row| {
                     Ok((
@@ -50,7 +50,7 @@ fn suggestion_binding(
 ) -> Result<(crate::native_engine::session_binding::store::Observed, i64)> {
     s.stores.global().read(|conn| {
         let tx=conn.unchecked_transaction()?;
-        let generation=tx.query_row("SELECT coalesce((SELECT generation FROM conversation_binding_generations WHERE conversation_id=c.id),0) FROM conversations c WHERE c.id=?1 AND c.incarnation=?2",[s.id(),s.incarnation()],|r|r.get(0))?;
+        let generation=tx.query_row("SELECT coalesce((SELECT generation FROM deepseek_code_conversation_binding_generations WHERE conversation_id=c.id),0) FROM deepseek_code_conversations c WHERE c.id=?1 AND c.incarnation=?2",[s.id(),s.incarnation()],|r|r.get(0))?;
         Ok((crate::native_engine::session_binding::store::read(&tx,s.id())?,generation))
     })
 }
@@ -107,9 +107,9 @@ impl std::fmt::Debug for SuggestionGuard {
 impl SuggestionGuard {
     fn matches(&self, conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
         conn.query_row(
-            "SELECT (SELECT CASE WHEN status='completed' THEN id END FROM execution_turns WHERE conversation_id=?1 ORDER BY rowid DESC LIMIT 1) IS ?2
-                 AND (SELECT count(*) FROM messages WHERE conversation_id=?1)=?3
-                 AND (SELECT CASE WHEN role='assistant' THEN id END FROM messages WHERE conversation_id=?1 ORDER BY sort_order DESC,rowid DESC LIMIT 1) IS ?4",
+            "SELECT (SELECT CASE WHEN status='completed' THEN id END FROM deepseek_code_execution_turns WHERE conversation_id=?1 ORDER BY rowid DESC LIMIT 1) IS ?2
+                 AND (SELECT count(*) FROM deepseek_code_messages WHERE conversation_id=?1)=?3
+                 AND (SELECT CASE WHEN role='assistant' THEN id END FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order DESC,rowid DESC LIMIT 1) IS ?4",
             rusqlite::params![self.turn.db.id(), self.turn.turn_id, self.position.history_len, self.position.assistant_id],
             |row| row.get(0))
     }

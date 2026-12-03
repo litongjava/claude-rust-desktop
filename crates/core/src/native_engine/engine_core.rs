@@ -3,7 +3,7 @@ use crate::cost_tracker::{BudgetCheckResult, CostTracker};
 use crate::db::session_store::GlobalSetting;
 use crate::db::session_store::Stores;
 use crate::mcp::McpToolRegistry;
-use crate::native_engine::provider_manager::ProviderManager;
+use crate::native_engine::provider_manager::{InputKind, ProviderManager};
 use crate::native_engine::tool_loop::{EngineEvent, ToolLoopExecutor};
 use crate::permissions::{
     audit::{AuditAction, AuditEntry},
@@ -111,6 +111,8 @@ pub struct ChatRequest {
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SessionRequestOptions {
     system_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_schema: Option<Value>,
     standalone_frontend: bool,
     workspace_path: Option<String>,
     reasoning_mode: Option<ReasoningMode>,
@@ -645,45 +647,12 @@ impl QueryEngine {
         options: super::request_options::RequestOptions,
         native: bool,
     ) -> Result<crate::services::compaction::GeneratedSummary> {
-        let session = shard.id();
-        let saved_options =
-            shard.read(|r| r.setting(crate::db::session_store::settings::MODEL_REQUEST_OPTIONS))?;
-        let has_main_turn = saved_options.is_some();
-        let host = saved_options.unwrap_or_else(|| SessionRequestOptions {
-            effort: provider.model.effort.clone(),
-            ..Default::default()
-        });
-        let request = ChatRequest {
-            conversation_id: session.into(),
-            messages: history,
-            context_boundary: boundary,
-            provider_id: Some(provider.provider.id.clone()),
-            model: model_selector.to_owned(),
-            effort: host.effort,
-            max_tokens: host.max_tokens,
-            reasoning_mode: host.reasoning_mode,
-            standalone_frontend: host.standalone_frontend,
-            system_prompt: host.system_prompt,
-            workspace_path: host.workspace_path,
-            response_schema: None,
-            assistant_message_id: None,
-            max_turns: None,
-            temperature: None,
-            top_p: None,
-        };
-        let std::ops::ControlFlow::Continue(mut turn) = self
-            .prepare_turn(
-                shard.clone(),
-                request,
-                TurnPurpose::Summary,
-                Default::default(),
-            )
-            .await?
-        else {
-            anyhow::bail!("Cannot prepare a summary request");
-        };
-        turn.executor.restore_request_context().await?;
-        let durable = turn.executor.compaction_history(..);
+        let (mut request, has_main_turn) =
+            Self::saved_request_template(&shard, &provider, model_selector)?;
+        request.messages = history;
+        request.context_boundary = boundary;
+        let mut turn = self.prepare_replay(&shard, request).await?;
+        let durable = turn.executor.compaction_history(..)?;
         if !native {
             turn.executor.apply_reasoning_prompt();
         }
@@ -698,6 +667,114 @@ impl QueryEngine {
                 options,
             )
             .await
+    }
+
+    fn saved_request_template(
+        shard: &crate::db::session_store::SessionDb,
+        provider: &super::provider_manager::ResolvedProvider,
+        model_selector: &str,
+    ) -> Result<(ChatRequest, bool)> {
+        let session = shard.id();
+        let saved_options =
+            shard.read(|r| r.setting(crate::db::session_store::settings::MODEL_REQUEST_OPTIONS))?;
+        let has_main_turn = saved_options.is_some();
+        let host = saved_options.unwrap_or_else(|| SessionRequestOptions {
+            effort: provider.model.effort.clone(),
+            ..Default::default()
+        });
+        let request = ChatRequest {
+            conversation_id: session.into(),
+            messages: Vec::new(),
+            context_boundary: None,
+            provider_id: Some(provider.provider.id.clone()),
+            model: model_selector.to_owned(),
+            effort: host.effort,
+            max_tokens: host.max_tokens,
+            reasoning_mode: host.reasoning_mode,
+            standalone_frontend: host.standalone_frontend,
+            system_prompt: host.system_prompt,
+            workspace_path: host.workspace_path,
+            response_schema: host.response_schema,
+            assistant_message_id: None,
+            max_turns: None,
+            temperature: None,
+            top_p: None,
+        };
+        Ok((request, has_main_turn))
+    }
+
+    async fn prepare_replay(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        request: ChatRequest,
+    ) -> Result<PreparedTurn> {
+        let std::ops::ControlFlow::Continue(mut turn) = self
+            .prepare_turn(
+                shard.clone(),
+                request,
+                TurnPurpose::Summary,
+                Default::default(),
+            )
+            .await?
+        else {
+            anyhow::bail!("Cannot prepare a summary request");
+        };
+        turn.executor.restore_request_context().await?;
+        Ok(turn)
+    }
+
+    pub(crate) async fn retained_compaction_tokens(
+        &self,
+        id: &str,
+        provider_id: &str,
+        model: &str,
+        boundary_id: &str,
+        before: Option<&str>,
+    ) -> Option<u64> {
+        let provider = self.resolved_provider(provider_id, model).await.ok()?;
+        let shard = self.db_manager.open_session(id).ok()?;
+        let (request, has_main_turn) =
+            Self::saved_request_template(&shard, &provider, model).ok()?;
+        if !has_main_turn {
+            return None;
+        }
+        self.retained_request_tokens(request, provider_id, boundary_id, before)
+            .await
+    }
+
+    /// Build the retained prefix using the normal host template and serializer.
+    pub async fn retained_request_tokens(
+        &self,
+        mut request: ChatRequest,
+        provider_id: &str,
+        boundary: &str,
+        before: Option<&str>,
+    ) -> Option<u64> {
+        let provider = self
+            .resolved_provider(provider_id, &request.model)
+            .await
+            .ok()?;
+        let shard = self
+            .db_manager
+            .open_session(&request.conversation_id)
+            .ok()?;
+        (request.messages, request.context_boundary) = shard
+            .read(|r| r.model_history_before(&provider.provider.api_format, before))
+            .ok()?;
+        if request.context_boundary.as_deref() != Some(boundary) {
+            return None;
+        }
+        self.measure_replay(&shard, request).await
+    }
+
+    async fn measure_replay(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        request: ChatRequest,
+    ) -> Option<u64> {
+        let mut turn = self.prepare_replay(shard, request).await.ok()?;
+        turn.executor.apply_reasoning_prompt();
+        turn.executor.retained_input_tokens()
     }
 
     async fn recompact_foreign_native_boundary(
@@ -729,6 +806,7 @@ impl QueryEngine {
             return Ok(None);
         }
 
+        let started = std::time::Instant::now();
         let (expected_last, expected_boundary, cut_before) =
             selected.read(|r| r.cross_model_compaction_cut())?;
         let (readable_history, readable_boundary) = selected.read(|r| {
@@ -775,25 +853,19 @@ impl QueryEngine {
         if let Some(record) = &mut record {
             record.finish(&generated, &new_boundary);
         }
-        let mut summary_path = None;
-        let mut export_error = None;
-        match crate::services::compaction::export_summary(
-            self.db_manager.data_dir(),
-            &request.conversation_id,
+        let mut report = crate::services::compaction::CompactionResult::for_boundary(
+            new_boundary,
             readable_history.len(),
-            &generated.text,
-        ) {
-            Ok(path) => summary_path = Some(path.display().to_string()),
-            Err(error) => {
-                tracing::warn!("Cross-model compaction summary export failed: {error:#}");
-                export_error = Some(format!("{error:#}"));
-            }
-        }
+            &generated,
+        );
+        report.export(self.db_manager.data_dir(), &request.conversation_id);
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        report.save_notice(&selected.repository());
 
         let had_unpersisted_tail = expected_last.is_some() && expected_last == expected_boundary;
         let (mut refreshed_history, refreshed_boundary) =
             selected.read(|r| r.model_history(&target_provider.provider.api_format))?;
-        if had_unpersisted_tail {
+        let includes_submission = if had_unpersisted_tail {
             let tail_start = request
                 .messages
                 .iter()
@@ -813,8 +885,26 @@ impl QueryEngine {
                     next
                 })
                 .unwrap_or(0);
-            refreshed_history.extend(request.messages.drain(tail_start..));
-        }
+            let tail = request.messages.drain(tail_start..);
+            let submitted = tail
+                .as_slice()
+                .last()
+                .is_some_and(|row| row["role"] == "user");
+            refreshed_history.extend(tail);
+            submitted
+        } else {
+            // The new submission can be a typed or generated row. Match the
+            // caller's final input with the durable row preserved by this cut.
+            request.messages.last().zip(refreshed_history.last()).is_some_and(
+                |(sent, saved)| {
+                    sent["role"] == "user"
+                        && saved["role"] == "user"
+                        && saved["id"].as_str() != refreshed_boundary.as_deref()
+                        && sent.get("id").is_none_or(|id| id == &saved["id"])
+                        && sent["content"] == saved["content"]
+                },
+            )
+        };
         request.messages = refreshed_history;
         request.context_boundary = refreshed_boundary;
 
@@ -826,13 +916,16 @@ impl QueryEngine {
         let mut lines = vec![format!(
             "Switched away from another model's Responses compaction window; re-compacted conversation history ({target_label})."
         )];
-        if let Some(path) = summary_path {
-            lines.push("Summary saved to:".into());
-            lines.push(path);
+        let mut replay = request.clone();
+        replay.provider_id = Some(target_provider.provider.id.clone());
+        replay.model = target_provider.model.id.clone();
+        if includes_submission {
+            replay.messages.pop();
         }
-        if let Some(error) = export_error {
-            lines.push(format!("Summary export failed: {error}"));
-        }
+        report.measure(&generated, self.measure_replay(selected, replay).await);
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        report.save_notice(&selected.repository());
+        lines.extend(report.notice());
         Ok(Some(lines.join("\n")))
     }
     pub fn new(
@@ -1267,12 +1360,38 @@ impl QueryEngine {
             )
             .await?;
         }
-        let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?;
+        let effective_model = {
+            let pm = self.provider_manager.lock().await;
+            if let Some(active) = pm.binding.resolve(None).filter(|_| !replay) {
+                active.model.id
+            } else if let Some(id) = request.provider_id.as_deref() {
+                pm.resolve_selected(id, &request.model)
+                    .map(|p| p.model.id)
+                    .unwrap_or_else(|| request.model.clone())
+            } else {
+                pm.resolve_provider(&request.model)
+                    .await
+                    .map(|p| p.model.id)
+                    .unwrap_or_else(|| request.model.clone())
+            }
+        };
+        let edit_tool_profile = if replay {
+            selected
+                .read(|r| r.edit_tool_profile())?
+                .unwrap_or(crate::services::customization::EditToolProfile::Legacy)
+        } else {
+            selected.resolve_edit_tool_profile(
+                &effective_model,
+                request.assistant_message_id.as_deref(),
+            )?
+        };
+        let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?
+            .with_edit_profile(edit_tool_profile);
         let memory = match crate::services::memory_files::config(&plugin_context) {
             Ok(config) => config,
             Err(error) => {
                 tracing::warn!(module = "Prompt", error = %error, "Memory settings unavailable; using default prompt scopes");
-                Default::default()
+                crate::memory::MemoryConfig { profile_enabled: false, ..Default::default() }
             }
         };
         let standalone_frontend = request.standalone_frontend;
@@ -1281,6 +1400,7 @@ impl QueryEngine {
             prompt_profile,
             &customization.system_prompt,
             &memory,
+            &crate::prompt::runtime_assistant_name(&plugin_context.paths.data_dir),
         ));
         let snapshot_root = plugin_context.paths.data_dir.clone();
         let snapshot_session = conv_id.clone();
@@ -1443,7 +1563,11 @@ impl QueryEngine {
             }
             None => Vec::new(),
         };
-        let mcp_states = crate::mcp::states::load(&plugin_context.paths.data_dir);
+        let mcp_states = crate::modes::effective_mcp_states_for_tools_in_workspace(
+            &plugin_context.paths.data_dir,
+            Some(&workspace),
+            mcp_tools.iter().map(|tool| tool.name.as_str()),
+        );
         let mcp_revisions = mcp_tools
             .iter()
             .filter(|tool| {
@@ -1782,6 +1906,10 @@ impl QueryEngine {
             environment: Some(environment),
             project_instructions,
             resident_indexes,
+            profile_memory: crate::services::memory_files::prompt::profile_reminder(
+                &selected,
+                memory.profile_enabled,
+            )?,
             experience,
             standalone_frontend,
             loadable_tools,
@@ -1927,6 +2055,7 @@ impl QueryEngine {
                 anyhow::bail!("Invalid effort");
             }
         }
+        provider.ensure_current()?;
         provider.model.effort = request.effort.clone();
         validate_model_input(&provider.model, &request.messages)?;
         let configured_max = match provider.model.max_tokens {
@@ -2030,6 +2159,7 @@ impl QueryEngine {
         .with_allowed_tools(agent.as_ref().and_then(|d| d.tools.clone()))
         .with_read_only_shell(agent.as_ref().is_some_and(|d| d.read_only_shell))
         .with_prompt_profile(prompt_profile)
+        .with_edit_tool_profile(edit_tool_profile)
         .with_session_reminders(context_reminders)
         .with_turn_context(turn_context)
         .with_bundled_resources(self.bundled_resources.clone())
@@ -2131,6 +2261,7 @@ impl QueryEngine {
             .await?;
         let conv_id = request.conversation_id.clone();
         let options = SessionRequestOptions {
+            response_schema: request.response_schema.clone(),
             system_prompt: request.system_prompt.clone(),
             standalone_frontend: request.standalone_frontend,
             workspace_path: request.workspace_path.clone(),
@@ -2921,6 +3052,55 @@ pub(super) fn skill_listing_line(
     line
 }
 
+/// Non-text media carried by a content part. Images are deliberately not
+/// classified: their capability metadata may be stale, so the endpoint decides.
+fn part_input_kind(part: &Value) -> Option<InputKind> {
+    match part["type"].as_str().unwrap_or("") {
+        "input_audio" | "audio" => return Some(InputKind::Audio),
+        "video" => return Some(InputKind::Video),
+        _ => {}
+    }
+    if part.get("input_audio").is_some() {
+        return Some(InputKind::Audio);
+    }
+    if part.get("video").is_some() {
+        return Some(InputKind::Video);
+    }
+    if part.get("image").is_some() || part.get("image_url").is_some() {
+        return None;
+    }
+    let declared = part["type"].as_str().unwrap_or("");
+    let carries_file = matches!(declared, "document" | "input_file" | "file")
+        || ["document", "file", "inlineData", "inline_data", "fileData", "file_data"]
+            .iter()
+            .any(|key| part.get(*key).is_some());
+    if !carries_file {
+        return None;
+    }
+    match media_type(part)? {
+        mime if mime.eq_ignore_ascii_case("application/pdf") => Some(InputKind::Pdf),
+        mime if mime.starts_with("video/") => Some(InputKind::Video),
+        mime if mime.starts_with("audio/") => Some(InputKind::Audio),
+        _ => None,
+    }
+}
+
+/// Media type under any wire spelling a provider block may use.
+fn media_type(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => {
+            for key in ["media_type", "mediaType", "mime_type", "mimeType"] {
+                if let Some(mime) = map.get(key).and_then(Value::as_str) {
+                    return Some(mime);
+                }
+            }
+            map.values().find_map(media_type)
+        }
+        Value::Array(items) => items.iter().find_map(media_type),
+        _ => None,
+    }
+}
+
 fn validate_model_input(
     model: &crate::native_engine::provider_manager::ModelConfig,
     messages: &[Value],
@@ -2937,6 +3117,16 @@ fn validate_model_input(
                         anyhow::bail!("Selected model does not accept Text input")
                     }
                     _ => {}
+                }
+                // Only a catalogue entry that omits the kind rejects locally;
+                // unknown models stay with the endpoint.
+                if let Some(kind) = part_input_kind(part) {
+                    if model.accepts_input(kind) == Some(false) {
+                        anyhow::bail!(
+                            "Selected model does not accept {} input",
+                            kind.label()
+                        );
+                    }
                 }
             }
         }
@@ -3001,6 +3191,34 @@ mod provider_input_tests {
             &[serde_json::json!({"role":"user","content":"hello"})]
         )
         .is_err());
+    }
+
+    #[test]
+    fn declared_non_text_input_kinds_are_enforced() {
+        let model: crate::native_engine::provider_manager::ModelConfig = serde_json::from_value(
+            serde_json::json!({"id":"kimi-k3.1-pro","name":"Kimi","enabled":true,"supports_web_search":false}),
+        )
+        .unwrap();
+        let audio = serde_json::json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]});
+        assert!(validate_model_input(&model, &[audio.clone()]).is_err());
+        let video = serde_json::json!({"role":"user","content":[{"type":"video","source":{"media_type":"video/mp4","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[video]).is_ok());
+        let document = serde_json::json!({"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[document]).is_err());
+        // Gemini-style inline blocks are classified by their media type.
+        let inline_pdf = serde_json::json!({"role":"user","content":[{"inlineData":{"mimeType":"application/pdf","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[inline_pdf]).is_err());
+        let inline_video = serde_json::json!({"role":"user","content":[{"inline_data":{"mime_type":"video/webm","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[inline_video]).is_ok());
+        // Extracted text attachments are not gated by a media kind.
+        let text_file = serde_json::json!({"role":"user","content":[{"type":"document","source":{"media_type":"text/plain","data":"AA=="}}]});
+        assert!(validate_model_input(&model, &[text_file]).is_ok());
+        // A model outside the stored catalogue leaves every kind to the endpoint.
+        let unknown: crate::native_engine::provider_manager::ModelConfig = serde_json::from_value(
+            serde_json::json!({"id":"uncatalogued","name":"M","enabled":true,"supports_web_search":false}),
+        )
+        .unwrap();
+        assert!(validate_model_input(&unknown, &[audio]).is_ok());
     }
 }
 

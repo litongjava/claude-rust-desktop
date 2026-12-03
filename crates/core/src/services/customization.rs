@@ -60,11 +60,13 @@ pub const CORE_TOOLS: &[&str] = &[
     "Read",
     "Write",
     "Edit",
-    "MultiEdit",
     "Grep",
     "Glob",
+    "Agent",
+    "SendMessage",
     "Skill",
     "ToolLoad",
+    "CompactContext",
     "AskUserQuestion",
     "EnterPlanMode",
     "ExitPlanMode",
@@ -92,8 +94,89 @@ pub struct ToolLoading {
     pub on_demand: bool,
 }
 
+/// Per-session default edit tool profile locked at session creation time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EditToolProfile {
+    /// Pre-existing sessions created before profiles existed: keep historical
+    /// defaults (Edit/Write resident, ApplyPatch on-demand).
+    #[default]
+    Legacy,
+    /// OpenAI-family sessions: ApplyPatch resident; Edit and Write hidden from
+    /// the model unless explicitly overridden in `customization.json`.
+    ApplyPatch,
+    /// Non-OpenAI-family sessions: Edit and Write resident; ApplyPatch hidden
+    /// from the model unless explicitly overridden in `customization.json`.
+    EditWrite,
+}
+
+impl EditToolProfile {
+    pub fn from_model(model: &str) -> Self {
+        if is_openai_family_model(model) {
+            Self::ApplyPatch
+        } else {
+            Self::EditWrite
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::ApplyPatch => "apply_patch",
+            Self::EditWrite => "edit_write",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "legacy" => Some(Self::Legacy),
+            "apply_patch" => Some(Self::ApplyPatch),
+            "edit_write" => Some(Self::EditWrite),
+            _ => None,
+        }
+    }
+}
+
+/// Returns whether a model identifier belongs to the OpenAI model family
+/// (`gpt*`, `chatgpt*`, `codex*`, `o1`/`o3`/`o4` series), ignoring any
+/// `provider::` or `vendor/` prefix.
+pub fn is_openai_family_model(model: &str) -> bool {
+    let bare = model
+        .trim()
+        .rsplit_once("::")
+        .map_or(model.trim(), |(_, name)| name)
+        .rsplit_once('/')
+        .map_or_else(
+            || {
+                model
+                    .trim()
+                    .rsplit_once("::")
+                    .map_or(model.trim(), |(_, name)| name)
+            },
+            |(_, name)| name,
+        )
+        .to_ascii_lowercase();
+    if bare.starts_with("gpt") || bare.starts_with("chatgpt") || bare.starts_with("codex") {
+        return true;
+    }
+    for prefix in ["o1", "o3", "o4"] {
+        if let Some(rest) = bare.strip_prefix(prefix) {
+            if rest.is_empty()
+                || rest.starts_with('-')
+                || rest.starts_with('.')
+                || rest.starts_with('_')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The switches used when the user has no override for this built-in tool.
 pub fn default_loading(name: &str) -> ToolLoading {
+    if name == "ListDir" {
+        return ToolLoading { enabled: false, on_demand: false };
+    }
     ToolLoading { enabled: is_core_tool(name), on_demand: true }
 }
 
@@ -278,6 +361,55 @@ impl Customization {
         .unwrap_or(&tool.description)
     }
 
+    /// Applies a session's edit tool profile to built-in edit tools that the
+    /// user has not explicitly overridden in `tool_loading` (or legacy
+    /// `disabled_tools`). Explicit user configuration always wins.
+    pub fn with_edit_profile(mut self, profile: EditToolProfile) -> Self {
+        let mut set_default = |name: &str, loading: ToolLoading| {
+            let has_explicit = self.tool_loading.contains_key(name)
+                || self.disabled_tools.iter().any(|tool| tool == name);
+            if !has_explicit {
+                self.tool_loading.insert(name.to_owned(), loading);
+            }
+        };
+        match profile {
+            EditToolProfile::Legacy => {}
+            EditToolProfile::ApplyPatch => {
+                set_default(
+                    "ApplyPatch",
+                    ToolLoading {
+                        enabled: true,
+                        on_demand: true,
+                    },
+                );
+                set_default(
+                    "Edit",
+                    ToolLoading {
+                        enabled: false,
+                        on_demand: false,
+                    },
+                );
+                set_default(
+                    "Write",
+                    ToolLoading {
+                        enabled: false,
+                        on_demand: false,
+                    },
+                );
+            }
+            EditToolProfile::EditWrite => {
+                set_default(
+                    "ApplyPatch",
+                    ToolLoading {
+                        enabled: false,
+                        on_demand: false,
+                    },
+                );
+            }
+        }
+        self
+    }
+
     /// The advertised tools, then the user's own enabled ones.
     pub fn apply(&self, tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
         let mut tools = self.described(tools);
@@ -397,11 +529,13 @@ mod tests {
                 "Read",
                 "Write",
                 "Edit",
-                "MultiEdit",
                 "Grep",
                 "Glob",
+                "Agent",
+                "SendMessage",
                 "Skill",
                 "ToolLoad",
+                "CompactContext",
                 "AskUserQuestion",
                 "EnterPlanMode",
                 "ExitPlanMode",
@@ -416,10 +550,12 @@ mod tests {
         for name in CORE_TOOLS {
             assert_eq!(default_loading(name), ToolLoading { enabled: true, on_demand: true }, "{name}");
         }
-        for name in ["ListDir", "Monitor", "NotebookEdit", "Agent", "Workflow", "computer_use", "ProposeGoal"] {
+        for name in ["Monitor", "NotebookEdit", "Workflow", "computer_use", "ProposeGoal"] {
             assert!(!is_core_tool(name), "{name}");
             assert_eq!(default_loading(name), ToolLoading { enabled: false, on_demand: true }, "{name}");
         }
+        assert!(!is_core_tool("ListDir"));
+        assert_eq!(default_loading("ListDir"), ToolLoading { enabled: false, on_demand: false });
         // A tool added later keeps the non-core default.
         assert!(!is_core_tool("SomeFutureTool"));
     }
@@ -582,5 +718,52 @@ mod tests {
         let mut slow = tool("a", "sleep 30");
         slow.timeout_secs = Some(1);
         assert!(run_custom_tool(&slow, &input, cwd).await.unwrap_err().to_string().contains("timed out"));
+    }
+
+    #[test]
+    fn edit_tool_profile_selects_openai_family_and_respects_user_overrides() {
+        for model in [
+            "gpt-5",
+            "openai::gpt-6.2-astra",
+            "azure/GPT-4o",
+            "o1",
+            "o3-mini",
+            "o4-mini",
+            "codex-mini",
+            "chatgpt-4o-latest",
+        ] {
+            assert!(is_openai_family_model(model), "expected OpenAI family: {model}");
+            assert_eq!(EditToolProfile::from_model(model), EditToolProfile::ApplyPatch);
+        }
+        for model in [
+            "deepseek-chat",
+            "deepseek::deepseek-reasoner",
+            "claude-sonnet-4-5",
+            "gemini-2.5-pro",
+            "o3d-custom",
+        ] {
+            assert!(!is_openai_family_model(model), "unexpected OpenAI family: {model}");
+            assert_eq!(EditToolProfile::from_model(model), EditToolProfile::EditWrite);
+        }
+
+        // ApplyPatch profile: ApplyPatch resident; Edit/Write invisible.
+        let openai = Customization::default().with_edit_profile(EditToolProfile::ApplyPatch);
+        assert_eq!(openai.loading("ApplyPatch"), ToolLoading { enabled: true, on_demand: true });
+        assert_eq!(openai.loading("Edit"), ToolLoading { enabled: false, on_demand: false });
+        assert_eq!(openai.loading("Write"), ToolLoading { enabled: false, on_demand: false });
+
+        // EditWrite profile: Edit/Write resident; ApplyPatch invisible.
+        let other = Customization::default().with_edit_profile(EditToolProfile::EditWrite);
+        assert_eq!(other.loading("ApplyPatch"), ToolLoading { enabled: false, on_demand: false });
+        assert_eq!(other.loading("Edit"), ToolLoading { enabled: true, on_demand: true });
+        assert_eq!(other.loading("Write"), ToolLoading { enabled: true, on_demand: true });
+
+        // Explicit user override always wins.
+        let mut custom = Customization::default();
+        custom.tool_loading.insert("Edit".into(), ToolLoading { enabled: true, on_demand: true });
+        let merged = custom.with_edit_profile(EditToolProfile::ApplyPatch);
+        assert_eq!(merged.loading("Edit"), ToolLoading { enabled: true, on_demand: true });
+        assert_eq!(merged.loading("Write"), ToolLoading { enabled: false, on_demand: false });
+        assert_eq!(merged.loading("ApplyPatch"), ToolLoading { enabled: true, on_demand: true });
     }
 }

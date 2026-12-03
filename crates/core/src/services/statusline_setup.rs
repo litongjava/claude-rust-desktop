@@ -6,10 +6,69 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(default)]
     pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_theme_colors: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<String>>,
+}
+
+/// All configurable built-in status line items in display order: `(id, description)`.
+pub const ALL_ITEMS: &[(&str, &str)] = &[
+    ("mode", "Current mode (MCP & skill profile)"),
+    ("permission-mode", "Current permission mode"),
+    ("model-with-reasoning", "Current model name with reasoning level"),
+    ("model", "Current model name"),
+    ("reasoning", "Current reasoning level"),
+    ("user-host", "Current user and hostname (user@host)"),
+    ("current-dir", "Current working directory"),
+    ("git-branch", "Current git branch name"),
+    ("project-name", "Project name (omitted when unavailable)"),
+    ("session-name", "Current session name"),
+    ("context-usage", "Context window usage (tokens and percentage)"),
+    ("cost", "Session cost in USD (omitted when unavailable)"),
+];
+
+/// Default enabled status line items (`user-host` is off by default).
+pub const DEFAULT_ITEMS: &[&str] = &[
+    "mode",
+    "permission-mode",
+    "model-with-reasoning",
+    "current-dir",
+    "git-branch",
+    "session-name",
+    "context-usage",
+    "cost",
+];
+
+impl Settings {
+    pub fn effective_use_theme_colors(&self) -> bool {
+        self.use_theme_colors.unwrap_or(true)
+    }
+
+    pub fn effective_items(&self) -> Vec<String> {
+        match &self.items {
+            Some(items) => items
+                .iter()
+                .map(|id| {
+                    if id == "thread-name" {
+                        "session-name".to_owned()
+                    } else {
+                        id.clone()
+                    }
+                })
+                .collect(),
+            None => DEFAULT_ITEMS.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+}
+
+pub fn is_known_item(id: &str) -> bool {
+    id == "thread-name" || ALL_ITEMS.iter().any(|(name, _)| *name == id)
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,9 +117,14 @@ pub fn load(root: &Path) -> Result<Option<Settings>> {
     }
     Ok(Some(settings))
 }
-pub fn save(root: &Path, command: Option<String>) -> Result<()> {
-    if let Some(command) = &command {
+fn write_settings(root: &Path, settings: &Settings) -> Result<()> {
+    if let Some(command) = &settings.command {
         validate_command(command)?;
+    }
+    if let Some(items) = &settings.items {
+        for item in items {
+            ensure!(is_known_item(item), "Unknown status line item: {item}");
+        }
     }
     std::fs::create_dir_all(root)?;
     let destination = path(root);
@@ -77,12 +141,28 @@ pub fn save(root: &Path, command: Option<String>) -> Result<()> {
         );
     }
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(&serde_json::to_vec_pretty(&Settings { command })?)?;
+    temporary.write_all(&serde_json::to_vec_pretty(settings)?)?;
     temporary.as_file().sync_all()?;
     temporary
         .persist(destination)
         .context("Saving status line settings")?;
     Ok(())
+}
+
+pub fn save(root: &Path, command: Option<String>) -> Result<()> {
+    if let Some(command) = &command {
+        validate_command(command)?;
+    }
+    let mut settings = load(root)?.unwrap_or_default();
+    settings.command = command;
+    write_settings(root, &settings)
+}
+
+pub fn save_display(root: &Path, use_theme_colors: bool, items: Vec<String>) -> Result<()> {
+    let mut settings = load(root)?.unwrap_or_default();
+    settings.use_theme_colors = Some(use_theme_colors);
+    settings.items = Some(items);
+    write_settings(root, &settings)
 }
 pub fn profile_candidates(home: &Path, windows: bool) -> Vec<PathBuf> {
     let names: &[&str] = if windows {
@@ -145,7 +225,7 @@ pub fn current_usage(
 ) -> Result<Option<serde_json::Value>> {
     use crate::db::request_repo::tokens;
     use rusqlite::OptionalExtension;
-    let row = conn.query_row("SELECT normalized_usage FROM model_requests WHERE conversation_id=?1 AND origin_session IS NULL ORDER BY started_at_ms DESC, rowid DESC LIMIT 1",
+    let row = conn.query_row("SELECT normalized_usage FROM deepseek_code_model_requests WHERE conversation_id=?1 AND origin_session IS NULL ORDER BY started_at_ms DESC, rowid DESC LIMIT 1",
         [session], |row| tokens(row,0)).optional()?;
     Ok(row.map(|u| serde_json::json!({"input_including_cache":u.input_including_cache(),"input_tokens":u.input_uncached,"output_tokens":u.output,
         "cache_read_input_tokens":u.cache_read,"cache_creation_input_tokens":u.cache_write})))
@@ -157,10 +237,10 @@ mod tests {
     #[test]
     fn statusline_context_usage_does_not_double_count_openai_cache() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE model_requests (conversation_id TEXT, normalized_usage TEXT, started_at_ms INTEGER, origin_session TEXT)") .unwrap();
+        conn.execute_batch("CREATE TABLE deepseek_code_model_requests (conversation_id TEXT, normalized_usage TEXT, started_at_ms INTEGER, origin_session TEXT)") .unwrap();
         assert!(current_usage(&conn, "session").unwrap().is_none());
         conn.execute(
-            "INSERT INTO model_requests VALUES ('session',?1,1,NULL)",
+            "INSERT INTO deepseek_code_model_requests VALUES ('session',?1,1,NULL)",
             [r#"{"input_uncached":70,"output":20,"cache_read":30,"cache_write":0}"#],
         )
         .unwrap();
@@ -168,7 +248,7 @@ mod tests {
         assert_eq!(usage["input_tokens"], 70);
         assert_eq!(usage["input_including_cache"], 100);
         conn.execute(
-            "INSERT INTO model_requests VALUES ('session',?1,2,NULL)",
+            "INSERT INTO deepseek_code_model_requests VALUES ('session',?1,2,NULL)",
             [r#"{"input_uncached":100,"output":20,"cache_read":30,"cache_write":10}"#],
         )
         .unwrap();

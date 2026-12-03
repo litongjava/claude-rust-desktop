@@ -29,8 +29,8 @@ pub(crate) fn skill_snapshot(
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<String, Usage>> {
     let mut statement = conn.prepare(
-        "SELECT t.input, t.output, m.created_at FROM tool_calls t \
-             JOIN messages m ON m.id = t.message_id WHERE t.name = 'Skill'",
+        "SELECT t.input, t.output, m.created_at FROM deepseek_code_tool_calls t \
+             JOIN deepseek_code_messages m ON m.id = t.message_id WHERE t.name = 'Skill'",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -80,8 +80,8 @@ pub(crate) fn mcp_snapshot(
     cancelled: &impl Fn() -> bool,
 ) -> Result<BTreeMap<String, DateTime<Utc>>> {
     let mut statement = conn.prepare(
-        "SELECT t.name, m.created_at FROM tool_calls t \
-              JOIN messages m ON m.id = t.message_id \
+        "SELECT t.name, m.created_at FROM deepseek_code_tool_calls t \
+              JOIN deepseek_code_messages m ON m.id = t.message_id \
               WHERE t.name LIKE 'mcp\\_\\_%' ESCAPE '\\'",
     )?;
     let rows = statement.query_map([], |row| {
@@ -150,7 +150,7 @@ mod tests {
         db.init().unwrap();
         db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO conversations (id,created_at,updated_at) \
+                "INSERT INTO deepseek_code_conversations (id,created_at,updated_at) \
                  VALUES ('c','2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00')",
                 [],
             )
@@ -170,12 +170,12 @@ mod tests {
     ) {
         db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO messages (id,conversation_id,role,content,created_at,sort_order) \
+                "INSERT INTO deepseek_code_messages (id,conversation_id,role,content,created_at,sort_order) \
                  VALUES (?1,'c','assistant','',?2,0)",
                 params![id, created_at.to_rfc3339()],
             )?;
             conn.execute(
-                "INSERT INTO tool_calls (id,message_id,name,input,output,is_error,sort_order) \
+                "INSERT INTO deepseek_code_tool_calls (id,message_id,name,input,output,is_error,sort_order) \
                  VALUES (?1,?1,?2,?3,?4,0,0)",
                 params![id, name, input, output],
             )

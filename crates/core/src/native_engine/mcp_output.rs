@@ -124,13 +124,13 @@ impl McpOutput {
         let view = if let Some(model) = &self.model_content {
             Some(model.to_string())
         } else {
-            let name=conn.query_row("SELECT t.name FROM tool_calls t JOIN messages m ON m.id=t.message_id WHERE t.id=?1 AND m.conversation_id=?2",[id,session],|r|r.get::<_,String>(0)).optional()?;
+            let name=conn.query_row("SELECT t.name FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE t.id=?1 AND m.conversation_id=?2",[id,session],|r|r.get::<_,String>(0)).optional()?;
             name.map(|name| sidecar_override(conn, session, &name, &json))
                 .transpose()?
                 .flatten()
                 .map(|v| v.to_string())
         };
-        conn.execute("INSERT OR REPLACE INTO mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) VALUES (?1,?2,?3,?4,?5,?6,?7)", params![session,id,json,self.metadata.to_string(),display,failed,view])?;
+        conn.execute("INSERT OR REPLACE INTO deepseek_code_mcp_tool_outputs (conversation_id,tool_use_id,content_json,metadata_json,display_text,is_error,model_content_json) VALUES (?1,?2,?3,?4,?5,?6,?7)", params![session,id,json,self.metadata.to_string(),display,failed,view])?;
         Ok(())
     }
 
@@ -138,8 +138,8 @@ impl McpOutput {
         // The caller can be holding the durable provider preview or the display
         // text. Bind either spelling to this occurrence's original sidecar.
         let row=conn.query_row("SELECT coalesce(s.model_content_json,s.content_json),s.metadata_json,s.model_content_json IS NOT NULL,t.name
-            FROM mcp_tool_outputs s LEFT JOIN tool_calls t ON t.id=s.tool_use_id AND t.output=s.display_text
-              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=t.message_id AND m.conversation_id=s.conversation_id)
+            FROM deepseek_code_mcp_tool_outputs s LEFT JOIN deepseek_code_tool_calls t ON t.id=s.tool_use_id AND t.output=s.display_text
+              AND EXISTS (SELECT 1 FROM deepseek_code_messages m WHERE m.id=t.message_id AND m.conversation_id=s.conversation_id)
             WHERE s.conversation_id=?1 AND s.tool_use_id=?2 AND (s.display_text=?3 OR t.model_output=?3)",
             params![session,id,display],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,Option<String>>(3)?))).optional()?;
         row.map(|(content, metadata, stored, name)| {
@@ -189,12 +189,12 @@ pub(crate) fn sidecar_override(
 /// projected sidecars (including recovery paths inherited through a fork).
 pub(crate) fn discard_ordinary_sidecars(conn: &Connection) -> Result<()> {
     conn.execute(
-        "UPDATE mcp_tool_outputs SET model_content_json=NULL WHERE model_content_json=content_json",
+        "UPDATE deepseek_code_mcp_tool_outputs SET model_content_json=NULL WHERE model_content_json=content_json",
         [],
     )?;
-    let mut query = conn.prepare("SELECT s.rowid, s.content_json, t.name FROM mcp_tool_outputs s
-        LEFT JOIN tool_calls t ON t.id=s.tool_use_id AND t.output=s.display_text
-              AND EXISTS (SELECT 1 FROM messages m WHERE m.id=t.message_id AND m.conversation_id=s.conversation_id)
+    let mut query = conn.prepare("SELECT s.rowid, s.content_json, t.name FROM deepseek_code_mcp_tool_outputs s
+        LEFT JOIN deepseek_code_tool_calls t ON t.id=s.tool_use_id AND t.output=s.display_text
+              AND EXISTS (SELECT 1 FROM deepseek_code_messages m WHERE m.id=t.message_id AND m.conversation_id=s.conversation_id)
         WHERE s.model_content_json IS NOT NULL ORDER BY s.rowid")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -209,7 +209,7 @@ pub(crate) fn discard_ordinary_sidecars(conn: &Connection) -> Result<()> {
             .is_some_and(|n| super::tool_loop::has_qualifying_result(n, &raw))
         {
             conn.execute(
-                "UPDATE mcp_tool_outputs SET model_content_json=NULL WHERE rowid=?1",
+                "UPDATE deepseek_code_mcp_tool_outputs SET model_content_json=NULL WHERE rowid=?1",
                 [row.get::<_, i64>(0)?],
             )?;
         }
@@ -220,14 +220,14 @@ pub(crate) fn discard_ordinary_sidecars(conn: &Connection) -> Result<()> {
 /// Stream metadata and typed content can arrive in either order. Bind the
 /// typed model copy as soon as the durable occurrence has a name.
 pub(crate) fn bind_pending(conn: &Connection, id: &str, name: &str) -> Result<()> {
-    let row=conn.query_row("SELECT s.conversation_id,s.content_json FROM mcp_tool_outputs s
-        JOIN tool_calls t ON t.id=s.tool_use_id AND t.output=s.display_text JOIN messages m ON m.id=t.message_id AND m.conversation_id=s.conversation_id
+    let row=conn.query_row("SELECT s.conversation_id,s.content_json FROM deepseek_code_mcp_tool_outputs s
+        JOIN deepseek_code_tool_calls t ON t.id=s.tool_use_id AND t.output=s.display_text JOIN deepseek_code_messages m ON m.id=t.message_id AND m.conversation_id=s.conversation_id
         WHERE t.id=?1 AND s.model_content_json IS NULL",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
     if let Some((session, raw)) = row {
         let Some(view) = sidecar_override(conn, &session, name, &raw)? else {
             return Ok(());
         };
-        conn.execute("UPDATE mcp_tool_outputs SET model_content_json=?1 WHERE conversation_id=?2 AND tool_use_id=?3 AND content_json=?4 AND model_content_json IS NULL", params![view.to_string(),session,id,raw])?;
+        conn.execute("UPDATE deepseek_code_mcp_tool_outputs SET model_content_json=?1 WHERE conversation_id=?2 AND tool_use_id=?3 AND content_json=?4 AND model_content_json IS NULL", params![view.to_string(),session,id,raw])?;
     }
     Ok(())
 }
@@ -398,7 +398,7 @@ pub(crate) fn restore_history(
         }
         if message["role"] == "tool" {
             if let (Some(id), Some(display)) = (
-                message["tool_call_id"].as_str(),
+                crate::db::model_results::result_occurrence(&message, "tool_call_id"),
                 message["content"].as_str(),
             ) {
                 if let Some(content) = McpOutput::load(conn, session, id, display)? {
@@ -414,9 +414,10 @@ pub(crate) fn restore_history(
                 if block["type"] != "tool_result" {
                     continue;
                 }
-                if let (Some(id), Some(display)) =
-                    (block["tool_use_id"].as_str(), block["content"].as_str())
-                {
+                if let (Some(id), Some(display)) = (
+                    crate::db::model_results::result_occurrence(block, "tool_use_id"),
+                    block["content"].as_str(),
+                ) {
                     if let Some(content) = McpOutput::load(conn, session, id, display)? {
                         block["content"] = content.content;
                     }
@@ -520,15 +521,15 @@ mod tests {
     fn stored_images_are_repaired_while_loading_history() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE mcp_tool_outputs (conversation_id TEXT, tool_use_id TEXT, content_json TEXT,
+            "CREATE TABLE deepseek_code_mcp_tool_outputs (conversation_id TEXT, tool_use_id TEXT, content_json TEXT,
                 metadata_json TEXT, display_text TEXT, is_error INTEGER, model_content_json TEXT);
-             CREATE TABLE tool_calls (id TEXT, message_id TEXT, name TEXT, output TEXT, model_output TEXT);
-             CREATE TABLE messages (id TEXT, conversation_id TEXT);",
+             CREATE TABLE deepseek_code_tool_calls (id TEXT, message_id TEXT, name TEXT, output TEXT, model_output TEXT);
+             CREATE TABLE deepseek_code_messages (id TEXT, conversation_id TEXT);",
         )
         .unwrap();
         let content = json!([{"type":"image","source":{"type":"base64","media_type":"image/png","data":WEBP}}]).to_string();
         conn.execute(
-            "INSERT INTO mcp_tool_outputs VALUES ('session','call',?1,'{}','image',0,?1)",
+            "INSERT INTO deepseek_code_mcp_tool_outputs VALUES ('session','call',?1,'{}','image',0,?1)",
             [&content],
         )
         .unwrap();
@@ -553,10 +554,10 @@ mod tests {
     fn setup_sidecar_db() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE mcp_tool_outputs (conversation_id TEXT, tool_use_id TEXT, content_json TEXT,
+            "CREATE TABLE deepseek_code_mcp_tool_outputs (conversation_id TEXT, tool_use_id TEXT, content_json TEXT,
                 metadata_json TEXT, display_text TEXT, is_error INTEGER, model_content_json TEXT);
-             CREATE TABLE tool_calls (id TEXT, message_id TEXT, name TEXT, output TEXT, model_output TEXT);
-             CREATE TABLE messages (id TEXT, conversation_id TEXT);",
+             CREATE TABLE deepseek_code_tool_calls (id TEXT, message_id TEXT, name TEXT, output TEXT, model_output TEXT);
+             CREATE TABLE deepseek_code_messages (id TEXT, conversation_id TEXT);",
         )
         .unwrap();
         conn
@@ -576,20 +577,20 @@ mod tests {
         ])
         .to_string();
         conn.execute(
-            "INSERT INTO mcp_tool_outputs VALUES ('session','call-1',?1,'{}','Read screenshot-1.png',0,?1)",
+            "INSERT INTO deepseek_code_mcp_tool_outputs VALUES ('session','call-1',?1,'{}','Read screenshot-1.png',0,?1)",
             [&content_1],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO mcp_tool_outputs VALUES ('session','call-2',?1,'{}','Read screenshot-2.webp',0,?1)",
+            "INSERT INTO deepseek_code_mcp_tool_outputs VALUES ('session','call-2',?1,'{}','Read screenshot-2.webp',0,?1)",
             [&content_2],
         )
         .unwrap();
 
         let mut history = vec![
-            json!({"role":"tool","tool_call_id":"call-1","content":"Read screenshot-1.png"}),
+            json!({"role":"tool","tool_call_id":"reused","_tool_occurrence_id":"call-1","content":"Read screenshot-1.png"}),
             json!({"role":"assistant","content":"I see screenshot 1."}),
-            json!({"role":"tool","tool_call_id":"call-2","content":"Read screenshot-2.webp"}),
+            json!({"role":"tool","tool_call_id":"reused","_tool_occurrence_id":"call-2","content":"Read screenshot-2.webp"}),
         ];
 
         restore_history(&mut history, &conn, "session").unwrap();
@@ -629,7 +630,7 @@ mod tests {
         ])
         .to_string();
         conn.execute(
-            "INSERT INTO mcp_tool_outputs VALUES ('session','call-1',?1,'{}','Read screenshot.png',0,?1)",
+            "INSERT INTO deepseek_code_mcp_tool_outputs VALUES ('session','call-1',?1,'{}','Read screenshot.png',0,?1)",
             [&content],
         )
         .unwrap();

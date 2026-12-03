@@ -142,7 +142,7 @@ async fn offline_queue_recovers_and_retry_of_accepted_mutation_is_idempotent() {
     let mutation =
         a.db.directory_sql(|c| {
             c.query_row(
-                "SELECT mutation FROM team_memories WHERE id=?1",
+                "SELECT mutation FROM deepseek_code_team_memories WHERE id=?1",
                 [&first.id],
                 |r| r.get::<_, String>(0),
             )

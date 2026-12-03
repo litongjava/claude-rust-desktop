@@ -534,7 +534,7 @@ fn attach_tool_result(fixture: &Fixture, name: &str, output: &str) {
         .shard_sql(&fixture.id, |conn| {
             Ok::<String, anyhow::Error>(
                 conn.query_row(
-                    "SELECT id FROM messages WHERE conversation_id=?1 AND role='assistant'",
+                    "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant'",
                     [&fixture.id],
                     |row| row.get(0),
                 )
@@ -1094,7 +1094,7 @@ async fn persistent_truncation_stops_within_each_fragment_allowance_and_never_ca
         .shard_sql(&fixture.id, |conn| {
             Ok::<Option<String>, anyhow::Error>(conn
                 .query_row(
-                    "SELECT group_concat(summary) FROM compaction_checkpoint HAVING count(*)>0",
+                    "SELECT group_concat(summary) FROM deepseek_code_compaction_checkpoint HAVING count(*)>0",
                     [],
                     |row| row.get::<_, String>(0),
                 )
@@ -1222,7 +1222,7 @@ async fn a_failing_fragment_keeps_the_others_and_spends_only_its_own_allowance()
             .shard_sql(&fixture.id, |conn| {
                 Ok::<Option<String>, anyhow::Error>(conn
                     .query_row(
-                        "SELECT group_concat(summary) FROM compaction_checkpoint HAVING count(*)>0",
+                        "SELECT group_concat(summary) FROM deepseek_code_compaction_checkpoint HAVING count(*)>0",
                         [],
                         |row| row.get::<_, String>(0),
                     )
@@ -1791,7 +1791,7 @@ async fn local_summary_recovery_handles_truncation() {
         .db
         .shard_sql(&fixture.id, |conn| {
             conn.query_row(
-                "SELECT id FROM messages WHERE conversation_id=?1 ORDER BY sort_order DESC LIMIT 1",
+                "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 ORDER BY sort_order DESC LIMIT 1",
                 [&fixture.id],
                 |row| row.get::<_, String>(0),
             )
@@ -2086,7 +2086,7 @@ fn cached_checkpoint(fixture: &Fixture) -> Option<String> {
         .shard_sql(&fixture.id, |conn| {
             Ok::<Option<String>, anyhow::Error>(conn
                 .query_row(
-                    "SELECT group_concat(summary) FROM compaction_checkpoint HAVING count(*)>0",
+                    "SELECT group_concat(summary) FROM deepseek_code_compaction_checkpoint HAVING count(*)>0",
                     [],
                     |row| row.get::<_, String>(0),
                 )

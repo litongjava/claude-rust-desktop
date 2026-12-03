@@ -74,7 +74,7 @@ impl SessionWrite<'_> {
     }
     pub fn clear_setting<T>(&self, key: Setting<T>) -> Result<()> {
         self.0.execute(
-            "DELETE FROM peripheral_settings WHERE key=?1",
+            "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
             [key.name.as_ref()],
         )?;
         Ok(())
@@ -118,10 +118,46 @@ pub struct CliGoal {
     pub last_check: Option<String>,
 }
 
-/// Compacts at 80% of the window by default, leaving a fifth for the next
-/// response and for summarization, e.g. 160k of a 200k window.
+/// Configured context windows of at least this many tokens use the large-window
+/// defaults below.
+pub const LARGE_CONTEXT_WINDOW: u64 = 1_000_000;
+
+/// Default automatic compaction threshold: 80% of the window, leaving a fifth
+/// for the next response and for summarization, e.g. 160k of a 200k window.
+pub const DEFAULT_AUTOCOMPACT_PERCENT: u8 = 80;
+/// Large windows compact at 45%, e.g. 450k of a 1M window.
+pub const LARGE_WINDOW_AUTOCOMPACT_PERCENT: u8 = 45;
+
+/// Default context percentage at which the model is reminded to queue compaction.
+pub const DEFAULT_COMPACT_REMINDER_PERCENT: u8 = 60;
+/// Large windows remind the model at 40%, e.g. 400k of a 1M window.
+pub const LARGE_WINDOW_COMPACT_REMINDER_PERCENT: u8 = 40;
+
+fn is_large_window(window: u64) -> bool {
+    window >= LARGE_CONTEXT_WINDOW
+}
+
+/// The default automatic compaction threshold in percent for this window.
+pub fn default_autocompact_percent(window: u64) -> u8 {
+    if is_large_window(window) {
+        LARGE_WINDOW_AUTOCOMPACT_PERCENT
+    } else {
+        DEFAULT_AUTOCOMPACT_PERCENT
+    }
+}
+
+/// Estimated history tokens at which the conversation is compacted by default.
 pub fn default_autocompact_tokens(window: u64) -> Option<u64> {
-    Some(window * 4 / 5).filter(|tokens| *tokens > 0)
+    Some(window * u64::from(default_autocompact_percent(window)) / 100).filter(|tokens| *tokens > 0)
+}
+
+/// The default compaction reminder threshold in percent for this window.
+pub fn default_compact_reminder_percent(window: u64) -> u8 {
+    if is_large_window(window) {
+        LARGE_WINDOW_COMPACT_REMINDER_PERCENT
+    } else {
+        DEFAULT_COMPACT_REMINDER_PERCENT
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +166,7 @@ pub struct Preferences {
     pub effort: Option<Effort>,
     pub autocompact_percent: Option<CompactPercent>,
     pub autocompact_off: bool,
+    pub compact_reminder_percent: Option<CompactPercent>,
     pub goal: Option<CliGoal>,
 }
 
@@ -144,6 +181,13 @@ impl Preferences {
             None if self.autocompact_off => None,
             None => default_autocompact_tokens(window),
         }
+    }
+
+    /// Context percentage at which the model is reminded to call CompactContext.
+    pub fn compact_reminder_percent(&self, window: u64) -> u8 {
+        self.compact_reminder_percent
+            .map(u8::from)
+            .unwrap_or_else(|| default_compact_reminder_percent(window))
     }
 }
 
@@ -235,6 +279,8 @@ pub const PERMISSIONS: Setting<HashMap<String, PermissionAction>> = Setting::new
 pub const DISPLAY: Setting<Display> = Setting::new("cli.display");
 pub const EDITOR: Setting<Editor> = Setting::new("cli.ide");
 pub const LIVE_REQUESTS: Setting<Vec<LiveRequest>> = Setting::new("cli.live-requests");
+pub const RESTART_REQUEST: Setting<crate::services::restart_requests::Request> = Setting::new("cli.restart-request");
+pub const EXTRA_SYSTEM_PROMPT: Setting<String> = Setting::new("cli.extra-system-prompt");
 pub const MICROCOMPACT: Setting<Microcompact> = Setting::new("microcompact");
 pub const SESSION_START_CONTEXT: Setting<String> = Setting::new("session-start-context");
 pub const SEEN_INSTRUCTIONS: Setting<Vec<(PathBuf, String)>> =
@@ -259,3 +305,34 @@ pub(crate) const MEMORY_AGENT: Setting<String> = Setting::new("memory.agent-defi
 pub(crate) const MEMORY_SCOPE: Setting<(Option<String>, String)> = Setting::new("memory.scope");
 pub(crate) const MEMORY_OWNER: Setting<(Option<String>, String)> =
     Setting::new("memory.private-owner");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_windows_use_earlier_compaction_defaults() {
+        assert_eq!(default_autocompact_tokens(200_000), Some(160_000));
+        assert_eq!(default_autocompact_tokens(999_999), Some(799_999));
+        assert_eq!(default_autocompact_tokens(1_000_000), Some(450_000));
+        assert_eq!(default_autocompact_tokens(0), None);
+        assert_eq!(default_compact_reminder_percent(999_999), 60);
+        assert_eq!(default_compact_reminder_percent(1_000_000), 40);
+        let explicit = Preferences {
+            autocompact_percent: Some(70.try_into().unwrap()),
+            compact_reminder_percent: Some(50.try_into().unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(explicit.autocompact_tokens(1_000_000), Some(700_000));
+        assert_eq!(explicit.compact_reminder_percent(1_000_000), 50);
+        let off = Preferences {
+            autocompact_off: true,
+            ..Default::default()
+        };
+        assert_eq!(off.autocompact_tokens(1_000_000), None);
+        assert_eq!(
+            Preferences::default().compact_reminder_percent(1_000_000),
+            40
+        );
+    }
+}

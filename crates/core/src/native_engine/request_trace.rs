@@ -24,8 +24,8 @@ pub struct RequestTrace {
     openai_provider_error: bool,
     /// Recovery-only: content on a choice the first-choice assembly may skip.
     openai_recovery_content: bool,
-    /// Cross-turn opaque Responses reasoning items with `encrypted_content`.
-    provider_reasoning: Option<Value>,
+    /// Ordered output from the Responses terminal frame, before generic tool parsing.
+    responses_output: Option<Value>,
 }
 
 impl RequestTrace {
@@ -51,11 +51,11 @@ impl RequestTrace {
             remote_failure: None,
             openai_provider_error: false,
             openai_recovery_content: false,
-            provider_reasoning: None,
+            responses_output: None,
         }
     }
 
-    pub fn set_provider_reasoning(&mut self, native: &Value) {
+    pub fn set_responses_output(&mut self, native: &Value) {
         let Some(provider) = native["provider"].as_str().filter(|s| !s.is_empty()) else {
             return;
         };
@@ -68,25 +68,15 @@ impl RequestTrace {
         let Some(items) = native["items"].as_array() else {
             return;
         };
-        let encrypted: Vec<Value> = items
-            .iter()
-            .filter(|item| {
-                item["type"] == "reasoning"
-                    && item["encrypted_content"]
-                        .as_str()
-                        .is_some_and(|s| !s.trim().is_empty())
-            })
-            .cloned()
-            .collect();
-        if encrypted.is_empty() {
+        if items.is_empty() {
             return;
         }
-        self.provider_reasoning = Some(json!({
+        self.responses_output = Some(json!({
             "api": "openai-responses",
             "provider": provider,
             "model": model,
-            "reasoning_only": true,
-            "items": encrypted,
+            "reasoning_only": false,
+            "items": items,
         }));
     }
 
@@ -138,8 +128,8 @@ impl RequestTrace {
         snapshot["normalizedUsage"] = json!(self.tokens);
         snapshot["inputTokens"] = json!(self.tokens.input_including_cache());
         snapshot["totalTokens"] = json!(self.tokens.total());
-        if let Some(usage) = self.context_capture.as_ref().and_then(|c| c.snapshot()) {
-            snapshot["contextUsage"] = serde_json::to_value(usage).unwrap_or(Value::Null);
+        if let Some(capture) = &self.context_capture {
+            capture.annotate_snapshot(&mut snapshot);
         }
         snapshot
     }
@@ -514,8 +504,9 @@ impl RequestTrace {
             .unwrap()
             .extend(fields.as_object().unwrap().clone());
         if status == "completed" && error.is_none() {
-            if let Some(reasoning) = self.provider_reasoning.take() {
-                self.snapshot["providerReasoning"] = reasoning;
+            if let Some(output) = self.responses_output.take() {
+                // The trajectory column also contains legacy reasoning-only envelopes.
+                self.snapshot["providerReasoning"] = output;
             }
         }
         self.started()
@@ -732,10 +723,10 @@ mod tests {
     }
 
     #[test]
-    fn openai_responses_encrypted_reasoning_is_saved_on_completed_snapshot_only() {
+    fn responses_output_is_saved_verbatim_on_completed_snapshot_only() {
         let mut trace = RequestTrace::new(json!({"id": "req-1", "startedAt": 1000}));
         trace.mark_completed();
-        trace.set_provider_reasoning(&json!({
+        let native = json!({
             "api": "openai-responses",
             "provider": "java-llm-proxy",
             "model": "gpt-6.2-astra",
@@ -745,24 +736,15 @@ mod tests {
                 {"type": "reasoning", "id": "rs_enc", "summary": [], "encrypted_content": "opaque-enc"},
                 {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}
             ]
-        }));
+        });
+        trace.set_responses_output(&native);
         let completed = trace.finish("completed", None);
-        assert_eq!(
-            completed["providerReasoning"],
-            json!({
-                "api": "openai-responses",
-                "provider": "java-llm-proxy",
-                "model": "gpt-6.2-astra",
-                "reasoning_only": true,
-                "items": [
-                    {"type": "reasoning", "id": "rs_enc", "summary": [], "encrypted_content": "opaque-enc"}
-                ]
-            })
-        );
+        assert_eq!(completed["providerReasoning"]["items"], native["items"]);
+        assert_eq!(completed["providerReasoning"]["reasoning_only"], false);
 
         let mut errored = RequestTrace::new(json!({"id": "req-2", "startedAt": 1000}));
         errored.mark_completed();
-        errored.set_provider_reasoning(&json!({
+        errored.set_responses_output(&json!({
             "api": "openai-responses",
             "provider": "java-llm-proxy",
             "model": "gpt-6.2-astra",
@@ -773,18 +755,21 @@ mod tests {
 
         let mut summary_only = RequestTrace::new(json!({"id": "req-3", "startedAt": 1000}));
         summary_only.mark_completed();
-        summary_only.set_provider_reasoning(&json!({
+        summary_only.set_responses_output(&json!({
             "api": "openai-responses",
             "provider": "java-llm-proxy",
             "model": "deepseek-v4.1-flash",
             "items": [{"type": "reasoning", "id": "rs_ds", "summary": [{"type": "summary_text", "text": "only summary"}]}]
         }));
         let summary_done = summary_only.finish("completed", None);
-        assert!(summary_done.get("providerReasoning").is_none());
+        assert_eq!(
+            summary_done["providerReasoning"]["items"][0]["id"],
+            "rs_ds"
+        );
 
         let mut other_api = RequestTrace::new(json!({"id": "req-4", "startedAt": 1000}));
         other_api.mark_completed();
-        other_api.set_provider_reasoning(&json!({
+        other_api.set_responses_output(&json!({
             "api": "anthropic-messages",
             "provider": "claude",
             "model": "claude-opus",

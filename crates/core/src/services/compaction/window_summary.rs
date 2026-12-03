@@ -1,7 +1,7 @@
 //! Deterministic summary of a physically selected, consolidated session prefix.
 use super::microcompact::{notice_status, notification, pending_notice, tool_target};
 use super::outcome::{HandleKind, ToolOutcome};
-use crate::db::{message_repo::ToolCallRow, session_store::SessionRead};
+use crate::db::session_store::{CompactionToolResult, SessionRead};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,14 +129,14 @@ impl Summary {
         }
     }
 
-    fn tool(&mut self, row: ToolCallRow) {
+    fn tool(&mut self, row: CompactionToolResult) {
         let args: Value =
             serde_json::from_str(row.input.as_deref().unwrap_or("")).unwrap_or(Value::Null);
         let mut call = match tool_target(&args).or_else(|| args["notebook_path"].as_str()) {
             Some(target) => format!("{} {}", row.name, excerpt(target, TARGET_BYTES)),
             None => row.name.clone(),
         };
-        let raw = row.output.as_deref();
+        let raw = row.model_text.as_deref();
         if raw.is_none() {
             call.push_str(" (no result recorded)");
         }
@@ -222,7 +222,7 @@ pub(crate) fn summarize(
     let mut terminal_notices = BTreeSet::new();
     for (index, row) in rows.iter().enumerate() {
         if row["role"] == "tool" {
-            if let Some(id) = row["tool_call_id"].as_str() {
+            if let Some(id) = crate::db::model_results::result_occurrence(row, "tool_call_id") {
                 summary.tool(session.compaction_result(id)?);
             }
             continue;
@@ -233,7 +233,7 @@ pub(crate) fn summarize(
                 .into_iter()
                 .flatten()
                 .filter(|p| p["type"] == "tool_result")
-                .filter_map(|p| p["tool_use_id"].as_str())
+                .filter_map(|p| crate::db::model_results::result_occurrence(p, "tool_use_id"))
             {
                 summary.tool(session.compaction_result(id)?);
             }

@@ -28,7 +28,7 @@ pub fn inspect_directory(root: &Path) -> Result<Option<DirectoryHealth>> {
     let stored_agents = snapshot
         .query_row(
             "SELECT CASE WHEN length(CAST(value AS BLOB))<=1048576 THEN value ELSE '' END
-         FROM global_settings WHERE domain='agent' AND name='agent-definitions'",
+         FROM deepseek_code_global_settings WHERE domain='agent' AND name='agent-definitions'",
             [],
             |r| r.get(0),
         )

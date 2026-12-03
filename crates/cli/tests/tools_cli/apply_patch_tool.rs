@@ -211,7 +211,7 @@ fn session_id(output: &std::process::Output, data: &Path) -> String {
     store
         .db
         .directory_sql(|conn| {
-            conn.query_row("SELECT id FROM conversations LIMIT 1", [], |row| row.get::<_, String>(0))
+            conn.query_row("SELECT id FROM deepseek_code_conversations LIMIT 1", [], |row| row.get::<_, String>(0))
                 .ok()
         })
         .unwrap()
@@ -244,7 +244,14 @@ fn write_mixed_tree(workspace: &Path) {
 
 #[tokio::test]
 async fn mixed_patch_applies_through_the_engine_and_persists_one_call() {
-    let env = start(vec![("ApplyPatch", json!({"patch": MIXED_PATCH}))]).await;
+    let env = start(vec![
+        (
+            "Read",
+            json!({"files": [{"file_path": "edit.txt"}, {"file_path": "del.txt"}, {"file_path": "move.txt"}]}),
+        ),
+        ("ApplyPatch", json!({"patch": MIXED_PATCH})),
+    ])
+    .await;
     write_mixed_tree(&env.workspace);
     tool_loading::enable(&env.data, &["ApplyPatch"]);
     let output = run(&env, "apply the patch", &["bypass"]).await;
@@ -283,7 +290,7 @@ async fn mixed_patch_applies_through_the_engine_and_persists_one_call() {
     // The result the model receives in the NEXT request carries the paths,
     // counts and unresolved state but not the bulk per-file diff rows.
     let requests = env.fixture.requests.lock().unwrap();
-    let model_output = last_tool_output(&requests[1]).expect("tool message");
+    let model_output = last_tool_output(&requests[2]).expect("tool message");
     let model_value = tool_json(&Value::String(model_output));
     assert_eq!(model_value["applied"].as_array().unwrap().len(), 4);
     assert!(model_value["file_change"].is_null());
@@ -497,18 +504,25 @@ async fn a_hook_rewritten_patch_still_obeys_path_scope() {
 async fn tool_load_discovers_apply_patch_once_and_it_runs_after_loading() {
     let env = start(vec![
         ("ToolLoad", json!({"names":["ApplyPatch"]})),
+        ("Read", json!({"file_path": "a.txt"})),
         ("ApplyPatch", json!({"patch": "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+ONE\n*** End Patch"})),
     ])
     .await;
     std::fs::write(env.workspace.join("a.txt"), "one\n").unwrap();
-    // Default loading: ApplyPatch is on demand and not resident.
+    // Explicit user override: ApplyPatch is on demand and not resident on non-OpenAI models.
+    std::fs::create_dir_all(env.data.join("config")).unwrap();
+    std::fs::write(
+        env.data.join("config/customization.json"),
+        json!({"tool_loading": {"ApplyPatch": {"enabled": false, "on_demand": true}}}).to_string(),
+    )
+    .unwrap();
     let output = run(&env, "change a.txt", &["bypass"]).await;
     assert_eq!(
         std::fs::read_to_string(env.workspace.join("a.txt")).unwrap(),
         "ONE\n"
     );
     let requests = env.fixture.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3, "search, apply, final text");
+    assert_eq!(requests.len(), 4, "load, read, apply, final text");
     // The first request does not advertise ApplyPatch; the search result and
     // the following request carry its definition exactly once.
     let names = |request: &Value| -> Vec<String> {
@@ -540,8 +554,8 @@ async fn tool_load_discovers_apply_patch_once_and_it_runs_after_loading() {
 #[tokio::test]
 async fn an_unchanged_patch_reports_no_change_and_prior_edit_tools_still_work() {
     let env = start(vec![
-        ("ApplyPatch", json!({"patch": "*** Begin Patch\n*** Update File: same.txt\n@@\n-same\n+same\n*** End Patch"})),
         ("Read", json!({"file_path": "same.txt"})),
+        ("ApplyPatch", json!({"patch": "*** Begin Patch\n*** Update File: same.txt\n@@\n-same\n+same\n*** End Patch"})),
         ("Edit", json!({"file_path": "same.txt", "old_string": "same", "new_string": "edited"})),
     ])
     .await;
@@ -602,7 +616,7 @@ fn create_resumed_session(env: &Env, rules: Value) -> String {
             .db
             .shard_sql(&id, |conn| {
                 conn.execute(
-                    "INSERT OR REPLACE INTO peripheral_settings(key,value) VALUES(?1,?2)",
+                    "INSERT OR REPLACE INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
                     [key, value],
                 )
             })
@@ -676,10 +690,13 @@ async fn accept_edits_persisted_confirmation_blocks_apply_patch_and_edit_alike()
 
 #[tokio::test]
 async fn accept_edits_without_a_path_rule_still_applies_apply_patch() {
-    let env = start(vec![(
-        "ApplyPatch",
-        json!({"patch": "*** Begin Patch\n*** Update File: allowed.txt\n@@\n-old\n+NEW\n*** End Patch"}),
-    )])
+    let env = start(vec![
+        ("Read", json!({"file_path": "allowed.txt"})),
+        (
+            "ApplyPatch",
+            json!({"patch": "*** Begin Patch\n*** Update File: allowed.txt\n@@\n-old\n+NEW\n*** End Patch"}),
+        ),
+    ])
     .await;
     std::fs::write(env.workspace.join("allowed.txt"), "old\n").unwrap();
     tool_loading::enable(&env.data, &["ApplyPatch"]);

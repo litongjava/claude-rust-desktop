@@ -26,30 +26,30 @@ pub struct Projection {
 
 pub(super) fn projection(c: &Connection) -> Result<Projection> {
     Ok(c.query_row("SELECT content_revision,message_count,updated_at,last_turn_status,
-        first_prompt,latest_prompt,transcript_bytes,(SELECT value FROM peripheral_settings WHERE key='git.branch'),
+        first_prompt,latest_prompt,transcript_bytes,(SELECT value FROM deepseek_code_peripheral_settings WHERE key='git.branch'),
         request_count,CAST(input_tokens AS INTEGER),CAST(output_tokens AS INTEGER),CAST(total_tokens AS INTEGER)
-        FROM manifest JOIN projection_state USING(singleton) WHERE singleton=1", [], Projection::from_row)?)
+        FROM deepseek_code_manifest JOIN deepseek_code_projection_state USING(singleton) WHERE singleton=1", [], Projection::from_row)?)
 }
 
 // SQLite clamps decimal TEXT to the signed column range on the final CAST.
 // Keep the exact totals locally so deleting a large request can undo a clamp.
 pub(super) fn flush_summary(c: &Connection) -> Result<()> {
     let (dirty, history_dirty): (bool, bool) = c.query_row(
-        "SELECT prompts_dirty,history_edit IS NOT NULL FROM projection_state WHERE singleton=1",
+        "SELECT prompts_dirty,history_edit IS NOT NULL FROM deepseek_code_projection_state WHERE singleton=1",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     if dirty {
-        let first: Option<String> = c.query_row("SELECT content FROM messages WHERE role='user' AND content<>'' ORDER BY sort_order,rowid LIMIT 1", [], |r|r.get(0)).optional()?;
+        let first: Option<String> = c.query_row("SELECT content FROM deepseek_code_messages WHERE role='user' AND content<>'' ORDER BY sort_order,rowid LIMIT 1", [], |r|r.get(0)).optional()?;
         let latest: Option<String> = c
             .query_row(
-                "SELECT content FROM messages WHERE role='user' ORDER BY created_at DESC LIMIT 1",
+                "SELECT content FROM deepseek_code_messages WHERE role='user' ORDER BY created_at DESC LIMIT 1",
                 [],
                 |r| r.get(0),
             )
             .optional()?;
         c.execute(
-            "UPDATE projection_state SET first_prompt=?1,latest_prompt=?2,
+            "UPDATE deepseek_code_projection_state SET first_prompt=?1,latest_prompt=?2,
             prompts_dirty=0,history_edit=NULL WHERE singleton=1",
             params![
                 first
@@ -62,12 +62,12 @@ pub(super) fn flush_summary(c: &Connection) -> Result<()> {
         )?;
     } else if history_dirty {
         c.execute(
-            "UPDATE projection_state SET history_edit=NULL WHERE singleton=1",
+            "UPDATE deepseek_code_projection_state SET history_edit=NULL WHERE singleton=1",
             [],
         )?;
     }
     let mut stmt = c.prepare(
-        "SELECT direction,normalized_usage FROM request_metric_deltas",
+        "SELECT direction,normalized_usage FROM deepseek_code_request_metric_deltas",
     )?;
     let mut rows = stmt.query([])?;
     let mut usage_delta = crate::request_usage::UsageTotals::default();
@@ -78,14 +78,14 @@ pub(super) fn flush_summary(c: &Connection) -> Result<()> {
         changed = true;
     }
     if changed {
-        let stored: [String; 3] = c.query_row("SELECT input_tokens,output_tokens,total_tokens FROM projection_state WHERE singleton=1", [], |r|Ok([r.get(0)?,r.get(1)?,r.get(2)?]))?;
+        let stored: [String; 3] = c.query_row("SELECT input_tokens,output_tokens,total_tokens FROM deepseek_code_projection_state WHERE singleton=1", [], |r|Ok([r.get(0)?,r.get(1)?,r.get(2)?]))?;
         let mut delta = usage_delta.projection();
         for (sum, prior) in delta.iter_mut().zip(stored) {
             *sum += prior.parse::<i128>()?;
         }
-        c.execute("UPDATE projection_state SET request_count=request_count+?1,input_tokens=?2,output_tokens=?3,total_tokens=?4 WHERE singleton=1",
+        c.execute("UPDATE deepseek_code_projection_state SET request_count=request_count+?1,input_tokens=?2,output_tokens=?3,total_tokens=?4 WHERE singleton=1",
             params![usage_delta.requests(),delta[0].to_string(),delta[1].to_string(),delta[2].to_string()])?;
-        c.execute("DELETE FROM request_metric_deltas", [])?;
+        c.execute("DELETE FROM deepseek_code_request_metric_deltas", [])?;
     }
     Ok(())
 }
@@ -129,14 +129,14 @@ pub(super) fn latest_activity<'a>(existing: &'a str, incoming: &'a str) -> &'a s
 pub(super) fn advance(c: &Connection) -> Result<()> {
     flush_summary(c)?;
     let existing: String = c.query_row(
-        "SELECT updated_at FROM manifest WHERE singleton=1",
+        "SELECT updated_at FROM deepseek_code_manifest WHERE singleton=1",
         [],
         |r| r.get(0),
     )?;
     c.execute(
-        "UPDATE manifest SET updated_at=?1,content_revision=content_revision+1,
-        message_count=(SELECT count(*) FROM messages),
-        last_turn_status=(SELECT status FROM execution_turns ORDER BY started_at DESC,rowid DESC LIMIT 1)
+        "UPDATE deepseek_code_manifest SET updated_at=?1,content_revision=content_revision+1,
+        message_count=(SELECT count(*) FROM deepseek_code_messages),
+        last_turn_status=(SELECT status FROM deepseek_code_execution_turns ORDER BY started_at DESC,rowid DESC LIMIT 1)
         WHERE singleton=1",
         [latest_activity(&existing, &chrono::Utc::now().to_rfc3339())],
     )?;
@@ -156,7 +156,7 @@ impl GlobalDb {
                 )?;
                 let current = tx
                     .query_row(
-                        "SELECT updated_at,content_revision FROM conversations WHERE id=?1 AND incarnation=?2",
+                        "SELECT updated_at,content_revision FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2",
                         params![id, incarnation],
                         |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
                     )
@@ -168,7 +168,7 @@ impl GlobalDb {
                 if p.revision <= revision {
                     if activity != existing {
                         tx.execute(
-                            "UPDATE conversations SET updated_at=?1 WHERE id=?2 AND incarnation=?3",
+                            "UPDATE deepseek_code_conversations SET updated_at=?1 WHERE id=?2 AND incarnation=?3",
                             params![activity, id, incarnation],
                         )?;
                     }
@@ -176,7 +176,7 @@ impl GlobalDb {
                     return Ok(());
                 }
                 tx.execute(
-                    "UPDATE conversations SET content_revision=?1,message_count=?2,updated_at=?3,
+                    "UPDATE deepseek_code_conversations SET content_revision=?1,message_count=?2,updated_at=?3,
                 last_turn_status=?4,first_prompt=?5,latest_prompt=?6,transcript_bytes=?7, git_branch=?10, request_count=?11,input_tokens=?12,output_tokens=?13,total_tokens=?14
                 WHERE id=?8 AND incarnation=?9 AND content_revision<?1",
                     params![
@@ -246,19 +246,32 @@ impl SessionRead<'_> {
     pub fn enriched_messages(&self) -> Result<Vec<Value>> {
         let id: String =
             self.0
-                .query_row("SELECT id FROM manifest WHERE singleton=1", [], |r| {
+                .query_row("SELECT id FROM deepseek_code_manifest WHERE singleton=1", [], |r| {
                     r.get(0)
                 })?;
         crate::db::transcript::enriched_messages(self.0, &id)
     }
+    /// The last non-empty assistant message written by one of `turns`. A
+    /// background job reads its report this way, so a later turn of the same
+    /// reusable session can never stand in for it.
+    pub fn last_assistant_report_in(&self, turns: &[String]) -> Result<Option<String>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT m.content FROM deepseek_code_messages m JOIN deepseek_code_message_turns t ON t.message_id=m.id
+             WHERE m.role='assistant' AND m.content<>'' AND t.turn_id IN (SELECT value FROM json_each(?1))
+             ORDER BY m.sort_order DESC,m.rowid DESC LIMIT 1",
+        )?;
+        Ok(query
+            .query_row([serde_json::to_string(turns)?], |row| row.get(0))
+            .optional()?)
+    }
     pub fn last_assistant_report(&self) -> Result<Option<String>> {
-        Ok(self.0.query_row("SELECT content FROM messages WHERE role='assistant' AND content<>'' ORDER BY sort_order DESC,rowid DESC LIMIT 1", [], |row| row.get(0)).optional()?)
+        Ok(self.0.query_row("SELECT content FROM deepseek_code_messages WHERE role='assistant' AND content<>'' ORDER BY sort_order DESC,rowid DESC LIMIT 1", [], |row| row.get(0)).optional()?)
     }
 
     pub fn messages(&self) -> Result<Vec<messages::MessageRow>> {
         let id: String = self
             .0
-            .query_row("SELECT id FROM manifest", [], |r| r.get(0))?;
+            .query_row("SELECT id FROM deepseek_code_manifest", [], |r| r.get(0))?;
         messages::get_messages_by_conversation(self.0, &id)
     }
     pub fn projection(&self) -> Result<Projection> {
@@ -272,7 +285,7 @@ impl SessionRead<'_> {
     }
 
     pub fn recent_failed_tools(&self) -> Result<Vec<(String, Option<String>, Option<String>)>> {
-        let mut query = self.0.prepare("SELECT t.name,t.input,t.output FROM tool_calls t JOIN messages m ON t.message_id=m.id WHERE t.is_error=1 ORDER BY m.sort_order DESC,m.rowid DESC,t.sort_order DESC,t.rowid DESC LIMIT 200")?;
+        let mut query = self.0.prepare("SELECT t.name,t.input,t.output FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON t.message_id=m.id WHERE t.is_error=1 ORDER BY m.sort_order DESC,m.rowid DESC,t.sort_order DESC,t.rowid DESC LIMIT 200")?;
         let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -284,18 +297,18 @@ impl SessionRead<'_> {
     pub fn last_completed_turn_provider(&self) -> Result<Option<String>> {
         let provider: Option<String> = self.0.query_row(
             "WITH segments AS (
-                SELECT m.id,m.sort_order FROM message_turns mt JOIN messages m ON m.id=mt.message_id
-                WHERE mt.turn_id=(SELECT id FROM execution_turns WHERE status='completed'
+                SELECT m.id,m.sort_order FROM deepseek_code_message_turns mt JOIN deepseek_code_messages m ON m.id=mt.message_id
+                WHERE mt.turn_id=(SELECT id FROM deepseek_code_execution_turns WHERE status='completed'
                                   ORDER BY julianday(ended_at) DESC,rowid DESC LIMIT 1)
              ), parent_requests AS (
-                SELECT m.sort_order,s.key AS seq,s.value->>'$.providerId' AS provider
-                FROM segments m JOIN message_trajectory t ON t.message_id=m.id, json_each(t.requests_json) s
-                WHERE coalesce(s.value->>'$.source','native_engine')='native_engine'
+                SELECT m.sort_order,t.seq AS seq,t.provider_id AS provider
+                FROM segments m JOIN deepseek_code_message_trajectory_requests t ON t.message_id=m.id
+                WHERE coalesce(t.source,'native_engine')='native_engine'
                 UNION ALL
                 SELECT m.sort_order,r.request_number,r.provider_id FROM segments m
-                JOIN model_requests r ON r.message_id=m.id
+                JOIN deepseek_code_model_requests r ON r.message_id=m.id
                 WHERE r.request_number>0 AND NOT EXISTS
-                    (SELECT 1 FROM message_trajectory t WHERE t.message_id=m.id)
+                    (SELECT 1 FROM deepseek_code_message_trajectory_requests t WHERE t.message_id=m.id)
              )
              SELECT provider FROM parent_requests ORDER BY sort_order DESC,seq DESC LIMIT 1",
             [],
@@ -313,6 +326,18 @@ impl SessionRead<'_> {
     pub fn tools(&self, id: &str) -> Result<Vec<messages::ToolCallRow>> {
         messages::get_tool_calls_for_message(self.0, id)
     }
+    /// The executor's occurrence id is unique across turns. Its storage key
+    /// also includes the assistant segment that owns the call.
+    pub fn finished_occurrence(&self, occurrence: &str) -> Result<Option<messages::ToolCallRow>> {
+        let mut query = self.0.prepare_cached(
+            "SELECT t.id,t.message_id,t.name,t.input,t.output,t.is_error,t.sort_order
+             FROM deepseek_code_messages m CROSS JOIN deepseek_code_tool_calls t
+             WHERE m.role='assistant' AND t.id=m.id || ':' || ?1 AND t.output IS NOT NULL",
+        )?;
+        Ok(query
+            .query_row([occurrence], messages::read_tool_call)
+            .optional()?)
+    }
     pub fn origins(&self, id: &str) -> Result<Vec<(String, String, i64)>> {
         messages::get_tool_origins_for_message(self.0, id)
     }
@@ -322,7 +347,7 @@ impl SessionRead<'_> {
     pub fn mcp(&self, id: &str, display: &str) -> Result<Option<(Value, Value, bool)>> {
         let row: Option<(String, String, bool)> = self
             .0
-            .query_row("SELECT content_json,metadata_json,is_error FROM mcp_tool_outputs WHERE tool_use_id=?1 AND display_text=?2", [id, display], |r| {
+            .query_row("SELECT content_json,metadata_json,is_error FROM deepseek_code_mcp_tool_outputs WHERE tool_use_id=?1 AND display_text=?2", [id, display], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
@@ -355,13 +380,13 @@ impl super::SessionDb {
         }
         self.write(|w| {
             let mut update = w.0.prepare_cached(
-                "UPDATE peripheral_settings SET value=json_remove(value,'$.pending')
+                "UPDATE deepseek_code_peripheral_settings SET value=json_remove(value,'$.pending')
                 WHERE key='memory.prompt.message.'||?1 AND json_extract(value,'$.pending')=1",
             )?;
             for id in ids {
                 update.execute([id])?;
                 w.0.execute(
-                    "DELETE FROM peripheral_settings WHERE key='prompt.pending.'||?1",
+                    "DELETE FROM deepseek_code_peripheral_settings WHERE key='prompt.pending.'||?1",
                     [id],
                 )?;
             }
@@ -382,6 +407,26 @@ impl super::SessionDb {
         content: Option<&Value>,
         origin: &str,
     ) -> Result<String> {
+        self.admit_prompt_with_literal(display, content, origin, None)
+    }
+
+    /// Admit the expanded message and its literal permission authority in one transaction.
+    pub fn admit_alias(
+        &self,
+        display: &str,
+        content: Option<&Value>,
+        literal: &str,
+    ) -> Result<String> {
+        self.admit_prompt_with_literal(display, content, "typed", Some(literal))
+    }
+
+    fn admit_prompt_with_literal(
+        &self,
+        display: &str,
+        content: Option<&Value>,
+        origin: &str,
+        literal: Option<&str>,
+    ) -> Result<String> {
         let _guard = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
         self.write(|w| {
@@ -389,13 +434,23 @@ impl super::SessionDb {
                 return w.append_hook_user(display);
             }
             let id = match content {
-                Some(content) => w.append_user_content(display, content, origin == "typed")?,
+                Some(content) => {
+                    w.append_user_content(display, content, origin == "typed" && literal.is_none())?
+                }
                 None => w.append("user", display)?,
             };
             w.set_prompt_origin(&id, origin)?;
             memory.admit(w.0, &id)?;
             if origin == "typed" {
                 mark_input_pending(w.0, &id)?;
+            }
+            if let Some(literal) = literal {
+                permission_authority::record_conn(
+                    w.0,
+                    w.1,
+                    permission_authority::Source::User,
+                    &Value::from(literal),
+                )?;
             }
             Ok(id)
         })
@@ -415,7 +470,7 @@ impl SessionWrite<'_> {
     }
     pub(super) fn next_order(&self) -> Result<i64> {
         Ok(self.0.query_row(
-            "SELECT coalesce(max(sort_order),-1)+1 FROM messages",
+            "SELECT coalesce(max(sort_order),-1)+1 FROM deepseek_code_messages",
             [],
             |r| r.get(0),
         )?)
@@ -457,7 +512,7 @@ impl SessionWrite<'_> {
         ensure!(
             !self
                 .0
-                .prepare("SELECT 1 FROM messages WHERE id=?1")?
+                .prepare("SELECT 1 FROM deepseek_code_messages WHERE id=?1")?
                 .exists([id])?,
             "User message ID already admitted"
         );
@@ -495,7 +550,7 @@ impl SessionWrite<'_> {
             !self.3.pending,
             "Provider switch pending; worker is retiring"
         );
-        self.0.execute("INSERT INTO execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,?3,'running')",params![id,self.1,at])?;
+        self.0.execute("INSERT INTO deepseek_code_execution_turns(id,conversation_id,started_at,status) VALUES(?1,?2,?3,'running')",params![id,self.1,at])?;
         self.2.set(true);
         Ok(())
     }
@@ -525,7 +580,7 @@ impl SessionWrite<'_> {
         );
         ensure!(
             self.0.execute(
-                "UPDATE execution_turns SET status=?1,ended_at=?2,elapsed_ms=?3 WHERE id=?4 AND status='running'",
+                "UPDATE deepseek_code_execution_turns SET status=?1,ended_at=?2,elapsed_ms=?3 WHERE id=?4 AND status='running'",
                 params![
                     turn_repo::status_name(status),
                     ended_at,
@@ -535,7 +590,7 @@ impl SessionWrite<'_> {
             )? == 1,
             "Turn is no longer running"
         );
-        self.0.execute("UPDATE manifest SET updated_at=?1 WHERE singleton=1 AND julianday(updated_at)<julianday(?1)",[ended_at])?;
+        self.0.execute("UPDATE deepseek_code_manifest SET updated_at=?1 WHERE singleton=1 AND julianday(updated_at)<julianday(?1)",[ended_at])?;
         self.2.set(true);
         Ok(())
     }
@@ -563,7 +618,7 @@ impl SessionWrite<'_> {
                 for id in old.iter().filter_map(|r| r["id"].as_str()) {
                     if !retained.contains(id) {
                         self.0.execute(
-                            "DELETE FROM model_requests WHERE message_id=?1 AND id=?2",
+                            "DELETE FROM deepseek_code_model_requests WHERE message_id=?1 AND id=?2",
                             [message, id],
                         )?;
                     }
@@ -642,7 +697,7 @@ impl SessionWrite<'_> {
         source: &str,
     ) -> Result<()> {
         self.0.execute(
-            "INSERT INTO attachments VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            "INSERT INTO deepseek_code_attachments VALUES(?1,?2,?3,?4,?5,?6,?7)",
             params![id, message, name, kind, mime, size, source],
         )?;
         Ok(())
@@ -725,7 +780,7 @@ pub struct Attachment {
 }
 impl SessionRead<'_> {
     pub fn attachments(&self, message: &str) -> Result<Vec<Attachment>> {
-        let mut q = self.0.prepare("SELECT id,file_name,file_type,mime_type,file_size,source FROM attachments WHERE message_id=?1 ORDER BY rowid")?;
+        let mut q = self.0.prepare("SELECT id,file_name,file_type,mime_type,file_size,source FROM deepseek_code_attachments WHERE message_id=?1 ORDER BY rowid")?;
         let rows = q
             .query_map([message], |r| {
                 Ok(Attachment {
@@ -750,7 +805,7 @@ impl SessionRead<'_> {
         &self,
         message: &str,
     ) -> Result<Vec<(String, crate::services::subagents::Invocation)>> {
-        let mut q = self.0.prepare("SELECT child_incarnation,invocation FROM child_invocations WHERE parent_message=?1 ORDER BY rowid")?;
+        let mut q = self.0.prepare("SELECT child_incarnation,invocation FROM deepseek_code_child_invocations WHERE parent_message=?1 ORDER BY rowid")?;
         let mut cursor = q.query([message])?;
         let mut out = Vec::new();
         while let Some(r) = cursor.next()? {
@@ -761,12 +816,12 @@ impl SessionRead<'_> {
     pub fn receipt_count(&self) -> Result<i64> {
         Ok(self
             .0
-            .query_row("SELECT count(*) FROM delivery_receipts", [], |r| r.get(0))?)
+            .query_row("SELECT count(*) FROM deepseek_code_delivery_receipts", [], |r| r.get(0))?)
     }
     pub fn authority(&self) -> Result<Vec<Value>> {
         let mut q = self
             .0
-            .prepare("SELECT content_json FROM session_permission_authority ORDER BY id")?;
+            .prepare("SELECT content_json FROM deepseek_code_session_permission_authority ORDER BY id")?;
         let mut rows = q.query([])?;
         let mut v = Vec::new();
         while let Some(r) = rows.next()? {
@@ -777,7 +832,7 @@ impl SessionRead<'_> {
     pub fn binding(&self) -> Result<Option<String>> {
         Ok(self
             .0
-            .query_row("SELECT definition FROM session_agents", [], |r| r.get(0))
+            .query_row("SELECT definition FROM deepseek_code_session_agents", [], |r| r.get(0))
             .optional()?)
     }
 }
@@ -789,7 +844,7 @@ impl SessionWrite<'_> {
     ) -> Result<()> {
         let store: String = self
             .0
-            .query_row("SELECT store_uuid FROM manifest", [], |r| r.get(0))?;
+            .query_row("SELECT store_uuid FROM deepseek_code_manifest", [], |r| r.get(0))?;
         ensure!(
             address.store == store
                 && address.session != self.1
@@ -800,7 +855,7 @@ impl SessionWrite<'_> {
             "Invalid child invocation ownership"
         );
         let updated = self.0.execute(
-            "INSERT INTO child_invocations VALUES(?1,?2,?3,?4) ON CONFLICT(attempt_key) DO UPDATE SET invocation=excluded.invocation WHERE parent_message=excluded.parent_message AND child_incarnation=excluded.child_incarnation",
+            "INSERT INTO deepseek_code_child_invocations VALUES(?1,?2,?3,?4) ON CONFLICT(attempt_key) DO UPDATE SET invocation=excluded.invocation WHERE parent_message=excluded.parent_message AND child_incarnation=excluded.child_incarnation",
             params![
                 row.key(),
                 row.parent_message_id,
@@ -812,7 +867,7 @@ impl SessionWrite<'_> {
         Ok(())
     }
     pub fn bind_agent(&self, definition: &str) -> Result<()> {
-        self.0.execute("INSERT INTO session_agents VALUES(?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET definition=excluded.definition", params![self.1, definition])?;
+        self.0.execute("INSERT INTO deepseek_code_session_agents VALUES(?1,?2) ON CONFLICT(conversation_id) DO UPDATE SET definition=excluded.definition", params![self.1, definition])?;
         Ok(())
     }
     pub fn approved_plan(&self, content: &Value) -> Result<()> {
@@ -825,13 +880,13 @@ impl SessionWrite<'_> {
     }
     pub fn rewind_from(&self, message: &str) -> Result<()> {
         let order: i64 = self.0.query_row(
-            "SELECT sort_order FROM messages WHERE id=?1",
+            "SELECT sort_order FROM deepseek_code_messages WHERE id=?1",
             [message],
             |r| r.get(0),
         )?;
-        self.0.execute("DELETE FROM execution_turns WHERE id IN (SELECT t.turn_id FROM message_turns t JOIN messages m ON m.id=t.message_id WHERE m.sort_order>=?1) AND id NOT IN (SELECT t.turn_id FROM message_turns t JOIN messages m ON m.id=t.message_id WHERE m.sort_order<?1)", [order])?;
+        self.0.execute("DELETE FROM deepseek_code_execution_turns WHERE id IN (SELECT t.turn_id FROM deepseek_code_message_turns t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.sort_order>=?1) AND id NOT IN (SELECT t.turn_id FROM deepseek_code_message_turns t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.sort_order<?1)", [order])?;
         self.0
-            .execute("DELETE FROM messages WHERE sort_order>=?1", [order])?;
+            .execute("DELETE FROM deepseek_code_messages WHERE sort_order>=?1", [order])?;
         self.2.set(true);
         Ok(())
     }
@@ -839,30 +894,30 @@ impl SessionWrite<'_> {
     /// Only assistant segments belong to an attempt. A segment carrying delivered
     /// input must stay replayable with its tool results and receipt.
     pub fn discard_failed_segments(&self, turn: &str, retained_input: &str) -> Result<()> {
-        ensure!(self.0.prepare("SELECT 1 FROM execution_turns WHERE id=?1 AND conversation_id=?2 AND status='running'")?.exists([turn,self.1])?,
+        ensure!(self.0.prepare("SELECT 1 FROM deepseek_code_execution_turns WHERE id=?1 AND conversation_id=?2 AND status='running'")?.exists([turn,self.1])?,
             "Compaction retry lost the active turn");
         // Keep every physical request when its failed assistant segment is replaced.
         ensure!(
             self.0
                 .prepare_cached(
-                    "SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2 AND role='user'"
+                    "SELECT 1 FROM deepseek_code_messages WHERE id=?1 AND conversation_id=?2 AND role='user'"
                 )?
                 .exists([retained_input, self.1])?,
             "Compaction retry lost its admitted input"
         );
         self.0.execute(
-            "UPDATE model_requests AS r SET message_id=?2 WHERE r.conversation_id=?3
-             AND r.message_id IN (SELECT m.id FROM messages m JOIN message_turns t
+            "UPDATE deepseek_code_model_requests AS r SET message_id=?2 WHERE r.conversation_id=?3
+             AND r.message_id IN (SELECT m.id FROM deepseek_code_messages m JOIN deepseek_code_message_turns t
                  ON t.message_id=m.id WHERE t.turn_id=?1 AND m.role='assistant'
-                 AND NOT EXISTS (SELECT 1 FROM tool_calls tc JOIN tool_queued_inputs q
+                 AND NOT EXISTS (SELECT 1 FROM deepseek_code_tool_calls tc JOIN deepseek_code_tool_queued_inputs q
                      ON q.tool_call_id=tc.id WHERE tc.message_id=m.id))",
             params![turn, retained_input, self.1],
         )?;
         self.0.execute(
-            "DELETE FROM messages WHERE role='assistant'
-             AND id IN (SELECT message_id FROM message_turns WHERE turn_id=?1)
-             AND NOT EXISTS (SELECT 1 FROM tool_calls t JOIN tool_queued_inputs q
-                 ON q.tool_call_id=t.id WHERE t.message_id=messages.id)",
+            "DELETE FROM deepseek_code_messages WHERE role='assistant'
+             AND id IN (SELECT message_id FROM deepseek_code_message_turns WHERE turn_id=?1)
+             AND NOT EXISTS (SELECT 1 FROM deepseek_code_tool_calls t JOIN deepseek_code_tool_queued_inputs q
+                 ON q.tool_call_id=t.id WHERE t.message_id=deepseek_code_messages.id)",
             [turn],
         )?;
         self.2.set(true);
@@ -873,13 +928,13 @@ impl SessionWrite<'_> {
 impl SessionRead<'_> {
     pub fn compaction_count(&self) -> Result<i64> {
         Ok(self.0.query_row(
-            "SELECT local_count FROM compaction_state WHERE singleton=1",
+            "SELECT local_count FROM deepseek_code_compaction_state WHERE singleton=1",
             [],
             |r| r.get(0),
         )?)
     }
     pub(crate) fn boundary_id(&self) -> Result<Option<String>> {
-        Ok(self.0.query_row("SELECT id FROM messages WHERE is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",
+        Ok(self.0.query_row("SELECT id FROM deepseek_code_messages WHERE is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",
             [], |r| r.get(0)).optional()?)
     }
 
@@ -890,11 +945,11 @@ impl SessionRead<'_> {
         messages: &[Value],
     ) -> Result<(Option<usize>, Vec<String>)> {
         let mut steer = self.0.prepare_cached(
-            "SELECT 1 FROM delivery_receipts d WHERE d.delivery_id=?1 AND NOT EXISTS(
-            SELECT 1 FROM delivery_generations g WHERE g.delivery_id=d.delivery_id)",
+            "SELECT 1 FROM deepseek_code_delivery_receipts d WHERE d.delivery_id=?1 AND NOT EXISTS(
+            SELECT 1 FROM deepseek_code_delivery_generations g WHERE g.delivery_id=d.delivery_id)",
         )?;
         let mut pending = self.0.prepare_cached(
-            "SELECT 1 FROM peripheral_settings WHERE key='memory.prompt.message.'||?1
+            "SELECT 1 FROM deepseek_code_peripheral_settings WHERE key='memory.prompt.message.'||?1
             AND json_extract(value,'$.pending')=1 OR key='prompt.pending.'||?1",
         )?;
         let mut unsent = Vec::new();
@@ -953,12 +1008,12 @@ impl SessionRead<'_> {
     ) -> Result<(Vec<Value>, Option<String>)> {
         let id: String = self
             .0
-            .query_row("SELECT id FROM manifest", [], |r| r.get(0))?;
+            .query_row("SELECT id FROM deepseek_code_manifest", [], |r| r.get(0))?;
         let load_native = |message: &str| {
             let raw: Option<String> = self
                 .0
                 .query_row(
-                    "SELECT value FROM native_boundaries WHERE message_id=?1",
+                    "SELECT value FROM deepseek_code_native_boundaries WHERE message_id=?1",
                     [message],
                     |r| r.get(0),
                 )
@@ -988,11 +1043,11 @@ impl SessionWrite<'_> {
             crate::db::model_results::data_root(self.0)?.as_deref(),
             self.1,
         );
-        self.0.execute("UPDATE compaction_state SET local_count=local_count+1 WHERE singleton=1 AND NOT EXISTS(SELECT 1 FROM native_boundaries WHERE message_id=?1)", [message])?;
+        self.0.execute("UPDATE deepseek_code_compaction_state SET local_count=local_count+1 WHERE singleton=1 AND NOT EXISTS(SELECT 1 FROM deepseek_code_native_boundaries WHERE message_id=?1)", [message])?;
         self.0
-            .execute("INSERT INTO native_boundaries VALUES(?1,?2) ON CONFLICT(message_id) DO UPDATE SET value=excluded.value", params![message, serde_json::to_string(&window)?])?;
+            .execute("INSERT INTO deepseek_code_native_boundaries VALUES(?1,?2) ON CONFLICT(message_id) DO UPDATE SET value=excluded.value", params![message, serde_json::to_string(&window)?])?;
         self.0.execute(
-            "UPDATE messages SET is_compact_boundary=1 WHERE id=?1",
+            "UPDATE deepseek_code_messages SET is_compact_boundary=1 WHERE id=?1",
             [message],
         )?;
         self.2.set(true);
@@ -1013,7 +1068,7 @@ pub struct RequestMetrics {
 
 impl SessionRead<'_> {
     pub fn request_metrics(&self, id: &str) -> Result<Option<RequestMetrics>> {
-        let row=self.0.query_row("SELECT output_tokens,reasoning_tokens,content_tokens,ttft_ms,generation_ms,status,response_blocks_json FROM model_requests WHERE id=?1",[id],|r|Ok((
+        let row=self.0.query_row("SELECT output_tokens,reasoning_tokens,content_tokens,ttft_ms,generation_ms,status,response_blocks_json FROM deepseek_code_model_requests WHERE id=?1",[id],|r|Ok((
             RequestMetrics{output_tokens:r.get(0)?,reasoning_tokens:r.get(1)?,content_tokens:r.get(2)?,ttft_ms:r.get(3)?,generation_ms:r.get(4)?,status:r.get(5)?,response_blocks:Value::Null},
             r.get::<_,Option<String>>(6)?
         ))).optional()?;
@@ -1028,6 +1083,9 @@ impl SessionRead<'_> {
 }
 
 pub struct TranscriptExcerpt {
+    pub id: String,
+    pub origin: Option<String>,
+    pub created_at: String,
     pub role: String,
     pub text: String,
     pub tools: Vec<(String, Option<String>, Option<String>, bool)>,
@@ -1045,12 +1103,12 @@ impl SessionRead<'_> {
     }
 
     pub fn changed_lines(&self) -> Result<(i64, i64)> {
-        Ok(self.0.query_row("SELECT COALESCE(SUM(json_extract(output,'$.file_change.added')),0), COALESCE(SUM(json_extract(output,'$.file_change.removed')),0) FROM tool_calls WHERE json_valid(output) AND is_error=0", [], |r| Ok((r.get(0)?,r.get(1)?)))?)
+        Ok(self.0.query_row("SELECT COALESCE(SUM(json_extract(output,'$.file_change.added')),0), COALESCE(SUM(json_extract(output,'$.file_change.removed')),0) FROM deepseek_code_tool_calls WHERE json_valid(output) AND is_error=0", [], |r| Ok((r.get(0)?,r.get(1)?)))?)
     }
 
     pub fn output_tokens(&self) -> Result<i64> {
         let mut query = self.0.prepare(
-            "SELECT id,normalized_usage FROM model_requests WHERE origin_session IS NULL",
+            "SELECT id,normalized_usage FROM deepseek_code_model_requests WHERE origin_session IS NULL",
         )?;
         let mut counts = std::collections::HashMap::new();
         let mut totals = crate::request_usage::UsageTotals::default();
@@ -1083,8 +1141,16 @@ impl SessionRead<'_> {
     }
 
     pub fn transcript_tail(&self) -> Result<Vec<TranscriptExcerpt>> {
-        let mut messages=self.0.prepare("SELECT id,role,substr(content,-65536) FROM (SELECT id,role,content,sort_order,rowid AS sequence FROM messages ORDER BY sort_order DESC,rowid DESC LIMIT 20) ORDER BY sort_order,sequence")?;
-        let mut calls=self.0.prepare("SELECT name,substr(input,1,8192),substr(output,-16384),is_error FROM (SELECT name,input,output,is_error,sort_order,rowid AS sequence FROM tool_calls WHERE message_id=?1 ORDER BY sort_order DESC,rowid DESC LIMIT 30) ORDER BY sort_order,sequence")?;
+        self.read_transcript_tail(false)
+    }
+
+    pub fn transcript_tail_with_peer_notices(&self) -> Result<Vec<TranscriptExcerpt>> {
+        self.read_transcript_tail(true)
+    }
+
+    fn read_transcript_tail(&self, peer_notices: bool) -> Result<Vec<TranscriptExcerpt>> {
+        let mut messages=self.0.prepare("SELECT id,role,substr(content,-65536),created_at FROM (SELECT id,role,content,created_at,sort_order,rowid AS sequence FROM deepseek_code_messages ORDER BY sort_order DESC,rowid DESC LIMIT 20) ORDER BY sort_order,sequence")?;
+        let mut calls=self.0.prepare("SELECT name,substr(input,1,8192),substr(output,-16384),is_error FROM (SELECT name,input,output,is_error,sort_order,rowid AS sequence FROM deepseek_code_tool_calls WHERE message_id=?1 ORDER BY sort_order DESC,rowid DESC LIMIT 30) ORDER BY sort_order,sequence")?;
         let mut rows = messages.query([])?;
         let mut tail = Vec::new();
         while let Some(row) = rows.next()? {
@@ -1098,9 +1164,27 @@ impl SessionRead<'_> {
             } else {
                 Vec::new()
             };
+            let id: String = row.get(0)?;
+            let origin = if peer_notices && role == "user" {
+                self.message_origin(&id)?
+            } else {
+                None
+            };
+            let mut text: String = row.get(2)?;
+            if origin.as_deref() == Some("peer") && text.len() >= 65536 {
+                // A fork can retain only the model envelope. Its JSON must be intact.
+                text = self.0.query_row(
+                    "SELECT content FROM deepseek_code_messages WHERE id=?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+            }
             tail.push(TranscriptExcerpt {
+                id,
+                origin,
+                created_at: row.get(3)?,
                 role,
-                text: row.get(2)?,
+                text,
                 tools,
             });
         }

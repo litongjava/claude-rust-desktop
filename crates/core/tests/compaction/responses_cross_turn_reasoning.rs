@@ -294,6 +294,224 @@ async fn gpt_astra_cross_turn_encrypted_reasoning_replays_after_session_reload()
     server.abort();
 }
 
+#[tokio::test]
+async fn plaintext_reasoning_replays_after_a_model_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+    let store = SessionStore::new(paths.open_database().unwrap());
+    let id = store
+        .create(dir.path(), "deepseek-v4.1-flash", "gateway")
+        .unwrap();
+
+    let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured = seen.clone();
+    let app = Router::new().route(
+        "/tools/codex/v1/responses",
+        post(move |_headers: HeaderMap, Json(body): Json<Value>| {
+            let step = {
+                let mut log = captured.lock().unwrap();
+                log.push(body);
+                log.len()
+            };
+            async move {
+                let (output, delta) = match step {
+                    1 => (
+                        json!([
+                            {
+                                "type": "reasoning",
+                                "id": "rs_plain_step1",
+                                "summary": [{"type": "summary_text", "text": "checked the note"}]
+                            },
+                            {
+                                "type": "message",
+                                "role": "assistant",
+                                "content": [{"type": "output_text", "text": "turn1 done"}]
+                            }
+                        ]),
+                        format!(
+                            "event: response.output_text.delta\ndata: {}\n\n",
+                            json!({"type":"response.output_text.delta","delta":"turn1 done"})
+                        ),
+                    ),
+                    _ => (
+                        json!([{
+                            "type": "message",
+                            "role": "assistant",
+                            "content": [{"type": "output_text", "text": "turn2 done"}]
+                        }]),
+                        format!(
+                            "event: response.output_text.delta\ndata: {}\n\n",
+                            json!({"type":"response.output_text.delta","delta":"turn2 done"})
+                        ),
+                    ),
+                };
+                let completed = json!({
+                    "type": "response.completed",
+                    "response": {
+                        "id": format!("resp_plain_{step}"),
+                        "model": "deepseek-v4.1-flash",
+                        "status": "completed",
+                        "output": output,
+                        "usage": {"input_tokens": 50, "output_tokens": 10}
+                    }
+                });
+                (
+                    [("Content-Type", "text/event-stream")],
+                    format!("{delta}event: response.completed\ndata: {completed}\n\n"),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let provider: Provider = serde_json::from_value(json!({
+        "id": "gateway",
+        "name": "gateway",
+        "builtin_id": "openai",
+        "api_format": "openai",
+        "base_url": format!("http://{addr}/tools/codex/v1"),
+        "api_key": "gateway-key",
+        "enabled": true,
+        "models": [
+            {
+                "id": "deepseek-v4.1-flash",
+                "name": "deepseek-v4.1-flash",
+                "api": "openai-responses",
+                "enabled": true,
+                "supports_web_search": false,
+                "max_tokens": 8192,
+                "context_window": 400000
+            },
+            {
+                "id": "gpt-6.2-astra",
+                "name": "gpt-6.2-astra",
+                "api": "openai-responses",
+                "enabled": true,
+                "supports_web_search": false,
+                "max_tokens": 8192,
+                "context_window": 400000
+            }
+        ]
+    }))
+    .unwrap();
+
+    let permissions = runtime::default_permissions();
+    permissions.set_mode(PermissionMode::BypassPermissions);
+    let engine = runtime::create_engine(
+        &paths,
+        store.db.clone(),
+        Arc::new(tokio::sync::Mutex::new(ProviderManager::in_memory(
+            vec![provider],
+            paths.data_dir.join("config/providers.json"),
+        ))),
+        permissions,
+        Arc::new(FileCache::new()),
+    );
+
+    // Turn 1: plaintext-only reasoning on the issuing model.
+    store.append(&id, "user", "Check the note").unwrap();
+    let history1 = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+    let asst1 = store.append(&id, "assistant", "").unwrap();
+    let req1: ChatRequest = serde_json::from_value(json!({
+        "conversation_id": id,
+        "messages": history1,
+        "assistant_message_id": asst1,
+        "model": "deepseek-v4.1-flash",
+        "provider_id": "gateway",
+        "workspace_path": dir.path()
+    }))
+    .unwrap();
+    let mut events1 = engine.send_message_with_history(req1, false).await.unwrap();
+    let mut snapshots = Vec::<Value>::new();
+    while let Some(event) = events1.recv().await {
+        assert!(!matches!(event, EngineEvent::Error(_)), "{event:?}");
+        match event {
+            EngineEvent::RequestSnapshot(snap) => {
+                if let Some(old) = snapshots.iter_mut().find(|s| s["id"] == snap["id"]) {
+                    *old = snap;
+                } else {
+                    snapshots.push(snap);
+                }
+            }
+            EngineEvent::MessageStop { full_text, .. } => {
+                assert_eq!(full_text, "turn1 done");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        snapshots[0]["providerReasoning"]["items"][0]["summary"][0]["text"],
+        "checked the note"
+    );
+
+    store
+        .db
+        .shard_sql(&id, |conn| {
+            message_repo::update_message_content(conn, &asst1, "turn1 done")?;
+            message_repo::save_request_snapshots(conn, &asst1, &Value::Array(snapshots.clone()))?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .unwrap()
+        .unwrap();
+
+    // Turn 2: switch models; the plaintext reasoning is still portable.
+    store.append(&id, "user", "What did the note say?").unwrap();
+    let history2 = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+    let asst2 = store.append(&id, "assistant", "").unwrap();
+    let req2: ChatRequest = serde_json::from_value(json!({
+        "conversation_id": id,
+        "messages": history2,
+        "assistant_message_id": asst2,
+        "model": "gpt-6.2-astra",
+        "provider_id": "gateway",
+        "workspace_path": dir.path()
+    }))
+    .unwrap();
+    let mut events2 = engine.send_message_with_history(req2, false).await.unwrap();
+    let mut turn2_done = false;
+    while let Some(event) = events2.recv().await {
+        assert!(!matches!(event, EngineEvent::Error(_)), "{event:?}");
+        if let EngineEvent::MessageStop { full_text, .. } = event {
+            assert_eq!(full_text, "turn2 done");
+            turn2_done = true;
+            break;
+        }
+    }
+    assert!(turn2_done);
+
+    let posts = seen.lock().unwrap();
+    let turn2_post = posts
+        .iter()
+        .find(|post| {
+            post["input"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["role"] == "user" && item.to_string().contains("What did the note say?")
+                })
+            })
+        })
+        .expect("Turn 2 Responses POST containing second user prompt");
+    let reasoning: Vec<&Value> = turn2_post["input"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "reasoning")
+        .collect();
+    assert_eq!(reasoning.len(), 1);
+    assert_eq!(reasoning[0]["summary"][0]["text"], "checked the note");
+    assert!(reasoning[0].get("encrypted_content").is_none());
+    // A foreign item ID makes Codex-style upstreams reject the request.
+    assert!(reasoning[0].get("id").is_none());
+
+    server.abort();
+}
+
 #[test]
 fn forged_provider_content_is_stripped_by_apply_boundary() {
     let dir = tempfile::tempdir().unwrap();
@@ -571,7 +789,7 @@ async fn mid_turn_steer_reload_preserves_in_flight_encrypted_reasoning_without_h
             let snaps = message_repo::get_request_snapshots(conn, &asst1).unwrap();
             let count: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM model_requests WHERE message_id = ?1 AND status = 'completed'",
+                    "SELECT COUNT(*) FROM deepseek_code_model_requests WHERE message_id = ?1 AND status = 'completed'",
                     [&asst1],
                     |r| r.get(0),
                 )

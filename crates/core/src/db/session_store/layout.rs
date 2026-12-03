@@ -12,8 +12,8 @@ pub(super) struct InvalidFormat(pub(super) String);
 
 pub(super) const GLOBAL: i32 = 0x4443_4c47; // DCLG
 pub(super) const SESSION: i32 = 0x4443_4c53; // DCLS
-pub(super) const GLOBAL_VERSION: i32 = 17;
-pub(super) const SESSION_VERSION: i32 = 16;
+pub(super) const GLOBAL_VERSION: i32 = 21;
+pub(super) const SESSION_VERSION: i32 = 17;
 
 pub(super) fn canonical_uuid(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
@@ -222,7 +222,7 @@ pub(super) fn session_header(c: &Connection) -> Result<(i64, Option<[u8; 16]>)> 
         "Unsupported session header"
     );
     let (seal,edit):(String,Option<[u8;16]>)=c.query_row("SELECT sealed_operation,history_edit,updated_at,created_at,message_count,content_revision,last_turn_status
-        FROM manifest JOIN projection_state USING(singleton) WHERE singleton=1", [], |r|{
+        FROM deepseek_code_manifest JOIN deepseek_code_projection_state USING(singleton) WHERE singleton=1", [], |r|{
         r.get::<_,String>(2)?; r.get::<_,String>(3)?; r.get::<_,i64>(4)?; r.get::<_,i64>(5)?; r.get::<_,Option<String>>(6)?;
         Ok((r.get(0)?,r.get(1)?))
     })?;
@@ -279,10 +279,9 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             if (kind == GLOBAL && version < 4) || (kind == SESSION && version < 3) {
                 install_state(&tx, kind)?;
             }
-            if kind == SESSION {
+            if kind == SESSION && version < 16 {
                 if version < 4 {
                     install_session_v4(&tx)?;
-                    super::history::flush_summary(&tx)?;
                 }
                 if version < 5 {
                     tx.execute_batch(include_str!("session_v5.sql"))?;
@@ -296,29 +295,34 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
                 if version < 10 {
                     tx.execute_batch(include_str!("session_v10.sql"))?;
                     tx.execute("UPDATE projection_state SET prompts_dirty=1", [])?;
-                    super::history::flush_summary(tx)?;
                     tx.execute(
                         "UPDATE manifest SET content_revision=content_revision+1",
                         [],
                     )?;
                 }
+                if version < 11 {
+                    tx.execute_batch(include_str!("session_v11.sql"))?;
+                }
+                if version < 12 {
+                    tx.execute_batch(include_str!("session_v12.sql"))?;
+                    // V11 sync could reorder equal prompts. Its digest identifies
+                    // content only, so a retry must append after an upgrade.
+                    tx.execute(
+                        "DELETE FROM peripheral_settings WHERE key GLOB 'first-chat-receipt.*'",
+                        [],
+                    )?;
+                }
+                if version < 15 {
+                    crate::db::context_search_index::migrate(tx)?;
+                }
             }
-            if kind == SESSION && version < 11 {
-                tx.execute_batch(include_str!("session_v11.sql"))?;
+            if kind == SESSION && version < 17 {
+                migrate_session_to_v17(tx)?;
+                if version < 10 {
+                    super::history::flush_summary(tx)?;
+                }
             }
-            if kind == SESSION && version < 12 {
-                tx.execute_batch(include_str!("session_v12.sql"))?;
-                // V11 sync could reorder equal prompts. Its digest identifies
-                // content only, so a retry must append after an upgrade.
-                tx.execute(
-                    "DELETE FROM peripheral_settings WHERE key GLOB 'first-chat-receipt.*'",
-                    [],
-                )?;
-            }
-            if kind == SESSION && version < 15 {
-                crate::db::context_search_index::migrate(tx)?;
-            }
-            if kind == GLOBAL {
+            if kind == GLOBAL && version < 17 {
                 if version < 5 {
                     install_global_v5(tx)?;
                 }
@@ -336,7 +340,7 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
                 tx.execute_batch(include_str!("global_v13.sql"))?;
                 tx.execute_batch(include_str!("global_v14.sql"))?;
                 tx.execute_batch(include_str!("global_v16.sql"))?;
-                if version < 17 && !tx.prepare(
+                if !tx.prepare(
                     "SELECT 1 FROM pragma_table_info('session_input_queue') WHERE name='prompt_origin'"
                 )?.exists([])? {
                     tx.execute_batch(include_str!("global_v17.sql"))?;
@@ -345,10 +349,187 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
                     tx.execute_batch(include_str!("global_v15.sql"))?;
                 }
             }
+            if kind == GLOBAL && version < 18 {
+                migrate_global_to_v18(tx)?;
+            }
+            if kind == GLOBAL && version < 21 {
+                migrate_global_to_v21(tx)?;
+            }
             tx.pragma_update(None, "user_version", schema_version(kind))?;
+            // Roll back an upgrade that cannot produce the current store layout.
+            if kind == GLOBAL {
+                verify_version(tx, kind, GLOBAL_VERSION)?;
+            }
             Ok(())
         },
     )
+}
+
+fn rename_unprefixed_tables(tx: &Connection, skip: &[&str]) -> Result<()> {
+    let tables: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT name FROM sqlite_schema
+             WHERE type='table'
+               AND name NOT LIKE 'sqlite_%'
+               AND name NOT LIKE 'deepseek_code_%'
+             ORDER BY name",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for table in tables {
+        if skip.contains(&table.as_str()) {
+            continue;
+        }
+        tx.execute_batch(&format!(
+            "ALTER TABLE \"{table}\" RENAME TO \"deepseek_code_{table}\""
+        ))?;
+    }
+    Ok(())
+}
+
+fn migrate_global_to_v18(tx: &Connection) -> Result<()> {
+    rename_unprefixed_tables(tx, &[])
+}
+
+fn migrate_global_to_v21(tx: &Connection) -> Result<()> {
+    let has_col = |name: &str| -> Result<bool> {
+        Ok(tx
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('deepseek_code_session_inbox') WHERE name=?1",
+            )?
+            .exists([name])?)
+    };
+    if !has_col("notice_sender")? {
+        tx.execute_batch("ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_sender TEXT;")?;
+    }
+    if !has_col("notice_state")? {
+        tx.execute_batch("ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_state TEXT;")?;
+    }
+    if !has_col("notice_title")? {
+        tx.execute_batch(
+            "ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_title TEXT;
+             UPDATE deepseek_code_session_inbox AS i SET notice_title=coalesce((
+                 SELECT c.title FROM deepseek_code_conversations c
+                 WHERE c.id=i.sender AND c.incarnation=i.sender_incarnation
+             ), 'Agent') WHERE notified=1;",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deepseek_code_transcript_recipients (
+            message_id TEXT NOT NULL,
+            sender TEXT NOT NULL REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE,
+            label TEXT NOT NULL,
+            PRIMARY KEY (sender, message_id)
+        );",
+    )?;
+    Ok(())
+}
+
+fn migrate_session_to_v17(tx: &Connection) -> Result<()> {
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS transcript_trajectory_insert;
+         DROP TRIGGER IF EXISTS transcript_trajectory_delete;
+         DROP TRIGGER IF EXISTS transcript_trajectory_update;",
+    )?;
+    rename_unprefixed_tables(tx, &["message_trajectory"])?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deepseek_code_message_trajectory_requests (
+            message_id TEXT NOT NULL REFERENCES deepseek_code_messages(id) ON DELETE CASCADE,
+            seq INTEGER NOT NULL,
+            request_id TEXT,
+            request_number INTEGER,
+            source TEXT,
+            provider_id TEXT,
+            system_prompt_ref TEXT,
+            tools_ref TEXT,
+            system_messages_ref TEXT,
+            provider_reasoning_json TEXT,
+            has_response_blocks INTEGER NOT NULL DEFAULT 0,
+            response_blocks_json TEXT,
+            extra_json TEXT NOT NULL,
+            PRIMARY KEY (message_id, seq)
+        );
+        CREATE INDEX IF NOT EXISTS idx_deepseek_code_message_trajectory_requests_request_id
+            ON deepseek_code_message_trajectory_requests(request_id);
+        CREATE TRIGGER transcript_trajectory_insert AFTER INSERT ON deepseek_code_message_trajectory_requests BEGIN
+            UPDATE deepseek_code_projection_state
+            SET transcript_bytes = transcript_bytes
+                + length(CAST(NEW.extra_json AS BLOB))
+                + coalesce(length(CAST(NEW.provider_reasoning_json AS BLOB)), 0)
+                + coalesce(length(CAST(NEW.response_blocks_json AS BLOB)), 0);
+        END;
+        CREATE TRIGGER transcript_trajectory_delete AFTER DELETE ON deepseek_code_message_trajectory_requests BEGIN
+            UPDATE deepseek_code_projection_state
+            SET transcript_bytes = transcript_bytes
+                - length(CAST(OLD.extra_json AS BLOB))
+                - coalesce(length(CAST(OLD.provider_reasoning_json AS BLOB)), 0)
+                - coalesce(length(CAST(OLD.response_blocks_json AS BLOB)), 0);
+        END;
+        CREATE TRIGGER transcript_trajectory_update AFTER UPDATE OF extra_json, provider_reasoning_json, response_blocks_json ON deepseek_code_message_trajectory_requests
+        WHEN NEW.extra_json IS NOT OLD.extra_json
+          OR NEW.provider_reasoning_json IS NOT OLD.provider_reasoning_json
+          OR NEW.response_blocks_json IS NOT OLD.response_blocks_json BEGIN
+            UPDATE deepseek_code_projection_state
+            SET transcript_bytes = transcript_bytes
+                + (length(CAST(NEW.extra_json AS BLOB))
+                   + coalesce(length(CAST(NEW.provider_reasoning_json AS BLOB)), 0)
+                   + coalesce(length(CAST(NEW.response_blocks_json AS BLOB)), 0))
+                - (length(CAST(OLD.extra_json AS BLOB))
+                   + coalesce(length(CAST(OLD.provider_reasoning_json AS BLOB)), 0)
+                   + coalesce(length(CAST(OLD.response_blocks_json AS BLOB)), 0));
+        END;",
+    )?;
+    let has_legacy_trajectory: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='message_trajectory')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_legacy_trajectory {
+        let legacy_rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT message_id, requests_json FROM message_trajectory")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for (message_id, raw_json) in legacy_rows {
+            match serde_json::from_str::<serde_json::Value>(&raw_json) {
+                Ok(serde_json::Value::Array(items)) => {
+                    for (seq, item) in items.iter().enumerate() {
+                        crate::db::message_repo::save_trajectory_item(
+                            tx,
+                            &message_id,
+                            seq as i64,
+                            item,
+                        )?;
+                    }
+                }
+                Ok(serde_json::Value::Null) => {}
+                Ok(other) => {
+                    crate::db::message_repo::save_trajectory_item(tx, &message_id, 0, &other)?;
+                }
+                Err(_) => {
+                    // Preserve unparseable legacy payload in extra_json so corrupt-row checks remain faithful.
+                    tx.execute(
+                        "INSERT INTO deepseek_code_message_trajectory_requests(message_id, seq, has_response_blocks, extra_json)
+                         VALUES (?1, 0, 0, ?2)",
+                        rusqlite::params![message_id, raw_json],
+                    )?;
+                }
+            }
+        }
+        tx.execute_batch("DROP TABLE message_trajectory;")?;
+    }
+    tx.execute_batch(
+        "UPDATE deepseek_code_projection_state SET transcript_bytes =
+            (SELECT coalesce(sum(length(CAST(content AS BLOB)) + coalesce(length(CAST(thinking AS BLOB)), 0)), 0) FROM deepseek_code_messages)
+          + (SELECT coalesce(sum(coalesce(length(CAST(input AS BLOB)), 0) + coalesce(length(CAST(output AS BLOB)), 0)), 0) FROM deepseek_code_tool_calls)
+          + (SELECT coalesce(sum(length(CAST(extra_json AS BLOB)) + coalesce(length(CAST(provider_reasoning_json AS BLOB)), 0) + coalesce(length(CAST(response_blocks_json AS BLOB)), 0)), 0) FROM deepseek_code_message_trajectory_requests);",
+    )?;
+    Ok(())
 }
 
 fn install_session_v4(c: &Connection) -> Result<()> {
@@ -378,7 +559,7 @@ fn install_state(c: &Connection, kind: i32) -> Result<()> {
 fn verify_version(conn: &Connection, kind: i32, expected: i32) -> Result<()> {
     verify_structure(conn, kind, expected)?;
     if kind == SESSION {
-        verify_history(conn)?;
+        verify_history(conn, expected)?;
     }
     Ok(())
 }
@@ -395,9 +576,21 @@ pub(super) fn verify_export(conn: &Connection, kind: i32) -> Result<()> {
     }
     verify_tables(conn, kind, schema_version(kind), "delete")?;
     if kind == SESSION {
-        verify_history(conn)?;
+        verify_history(conn, schema_version(kind))?;
     }
     Ok(())
+}
+
+fn is_prefixed_version(kind: i32, version: i32) -> bool {
+    (kind == GLOBAL && version >= 18) || (kind == SESSION && version >= 17)
+}
+
+pub(super) fn table_name(kind: i32, version: i32, base: &str) -> String {
+    if is_prefixed_version(kind, version) {
+        format!("deepseek_code_{base}")
+    } else {
+        base.to_owned()
+    }
 }
 
 fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str) -> Result<()> {
@@ -413,6 +606,7 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     if journal != journal_mode {
         return Err(InvalidFormat(format!("Expected {journal_mode} journal mode")).into());
     }
+    let tbl = |name: &str| table_name(kind, expected, name);
     let tables: &[(&str, &str)] = if kind == GLOBAL {
         &[
             ("store_identity", "singleton store_uuid"),
@@ -452,7 +646,6 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
             ("delivery_receipts", "delivery_id digest effect_id kind"),
             ("execution_turns", "id conversation_id source_turn_id started_at ended_at elapsed_ms status"),
             ("mcp_tool_outputs", "conversation_id tool_use_id content_json metadata_json display_text is_error"),
-            ("message_trajectory", "message_id requests_json"),
             ("message_turns", "message_id turn_id"),
             ("model_requests", "id message_id conversation_id request_number provider_id model response_model api_format status started_at_ms first_token_at_ms ended_at_ms total_duration_ms ttft_ms generation_ms throughput_tokens_per_second input_tokens output_tokens reasoning_tokens content_tokens total_tokens cache_read_tokens cache_write_tokens max_output_tokens effort finish_reason response_id timing_source error response_blocks_json usage_json normalized_usage origin_session"),
             ("native_boundaries", "message_id value"),
@@ -468,11 +661,21 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
             ("tool_queued_inputs", "tool_call_id inputs_json"),
         ]
     };
+    let trajectory: &[(&str, &str)] = if kind == SESSION && expected >= 17 {
+        &[(
+            "message_trajectory_requests",
+            "message_id seq request_id request_number source provider_id system_prompt_ref tools_ref system_messages_ref provider_reasoning_json has_response_blocks response_blocks_json extra_json",
+        )]
+    } else if kind == SESSION && expected > 1 {
+        &[("message_trajectory", "message_id requests_json")]
+    } else {
+        &[]
+    };
     if kind == GLOBAL && expected >= 17 {
-        conn.prepare("SELECT prompt_origin FROM session_input_queue LIMIT 0")?;
+        conn.prepare(&format!("SELECT prompt_origin FROM {} LIMIT 0", tbl("session_input_queue")))?;
     }
     if kind == GLOBAL && expected >= 3 {
-        conn.prepare("SELECT sender_incarnation FROM session_inbox LIMIT 0")?;
+        conn.prepare(&format!("SELECT sender_incarnation FROM {} LIMIT 0", tbl("session_inbox")))?;
     }
     let state: &[(&str, &str)] = if kind == GLOBAL && expected >= 4 {
         &[
@@ -483,15 +686,18 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
             ),
         ]
     } else if kind == SESSION && expected >= 3 {
+        let t_sources = tbl("context_search_sources");
+        let t_messages = tbl("messages");
+        let t_tool_calls = tbl("tool_calls");
         let search_objects: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE
-             (type='index' AND tbl_name='context_search_sources'
+             (type='index' AND tbl_name=?1
               AND name IN ('context_search_order','context_search_boundary_order')) OR
-             (type='trigger' AND tbl_name IN ('messages','tool_calls')
-              AND name IN ('context_search_' || tbl_name || '_insert',
-                           'context_search_' || tbl_name || '_update',
-                           'context_search_' || tbl_name || '_delete'))",
-            [],
+             (type='trigger' AND (
+                (tbl_name=?2 AND name IN ('context_search_messages_insert','context_search_messages_update','context_search_messages_delete')) OR
+                (tbl_name=?3 AND name IN ('context_search_tool_calls_insert','context_search_tool_calls_update','context_search_tool_calls_delete'))
+             ))",
+            [&t_sources, &t_messages, &t_tool_calls],
             |r| r.get(0),
         )?;
         ensure!(
@@ -516,13 +722,19 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
         &[]
     };
     let v4: &[(&str, &str)] = if kind == SESSION && expected >= 4 {
+        let t_messages = tbl("messages");
+        let t_requests = tbl("model_requests");
+        let t_typed = tbl("message_user_content");
         let objects: i64 = conn.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE
-             (type='index' AND tbl_name='messages' AND name='projection_prompt_order') OR
+             (type='index' AND tbl_name=?1 AND name='projection_prompt_order') OR
              (type='trigger' AND (
-                (tbl_name='messages' AND name IN ('projection_message_insert','projection_message_update','projection_message_delete','cancel_rewound_compaction'))
-                OR (tbl_name='model_requests' AND name IN ('projection_request_insert','projection_request_update','projection_request_delete'))
-                OR (tbl_name='message_user_content' AND name IN ('projection_typed_insert','projection_typed_update','projection_typed_delete'))))", [], |r|r.get(0))?;
+                (tbl_name=?1 AND name IN ('projection_message_insert','projection_message_update','projection_message_delete','cancel_rewound_compaction'))
+                OR (tbl_name=?2 AND name IN ('projection_request_insert','projection_request_update','projection_request_delete'))
+                OR (tbl_name=?3 AND name IN ('projection_typed_insert','projection_typed_update','projection_typed_delete'))))",
+            [&t_messages, &t_requests, &t_typed],
+            |r| r.get(0),
+        )?;
         ensure!(
             objects == 11,
             "Missing required session summary index or trigger"
@@ -537,25 +749,34 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
          WHERE t.type='table' AND t.name=?1",
     )?;
     if kind == SESSION && expected >= 5 {
+        let t_turns = tbl("execution_turns");
+        let t_messages = tbl("messages");
+        let t_tool_calls = tbl("tool_calls");
         let required: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema WHERE
-            (type='index' AND tbl_name='execution_turns' AND name='idx_execution_turns_conversation') OR
-            (type='trigger' AND tbl_name='messages' AND name IN ('transcript_thinking_insert','transcript_thinking_delete','transcript_thinking_update')) OR
-            (type='trigger' AND tbl_name='tool_calls' AND name IN ('transcript_tool_insert','transcript_tool_delete','transcript_tool_update'))",
-            [], |r|r.get(0))?;
+            (type='index' AND tbl_name=?1 AND name='idx_execution_turns_conversation') OR
+            (type='trigger' AND tbl_name=?2 AND name IN ('transcript_thinking_insert','transcript_thinking_delete','transcript_thinking_update')) OR
+            (type='trigger' AND tbl_name=?3 AND name IN ('transcript_tool_insert','transcript_tool_delete','transcript_tool_update'))",
+            [&t_turns, &t_messages, &t_tool_calls], |r|r.get(0))?;
         ensure!(
             required == 7,
             "Missing session turn index or transcript size trigger"
         );
     }
     if kind == SESSION && expected >= 6 {
+        let t_traj = if expected >= 17 {
+            tbl("message_trajectory_requests")
+        } else {
+            tbl("message_trajectory")
+        };
         let triggers: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema WHERE type='trigger'
-            AND tbl_name='message_trajectory' AND name IN ('transcript_trajectory_insert','transcript_trajectory_delete','transcript_trajectory_update')", [], |r|r.get(0))?;
+            AND tbl_name=?1 AND name IN ('transcript_trajectory_insert','transcript_trajectory_delete','transcript_trajectory_update')", [&t_traj], |r|r.get(0))?;
         ensure!(triggers == 3, "Missing trajectory size trigger");
     }
     let shared = if kind == GLOBAL && expected >= 5 {
-        let indexes: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema WHERE tbl_name='conversations' AND
+        let t_conversations = tbl("conversations");
+        let indexes: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema WHERE tbl_name=?1 AND
             ((type='index' AND name IN ('directory_order','directory_project_order','directory_activity')) OR
-            (type='trigger' AND name='conversation_binding_changed'))", [], |r|r.get(0))?;
+            (type='trigger' AND name='conversation_binding_changed'))", [&t_conversations], |r|r.get(0))?;
         ensure!(
             indexes == 4,
             "Missing global directory index or binding trigger"
@@ -605,8 +826,23 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     } else {
         &[]
     };
-    let parents:&[(&str,&str)]=if kind==GLOBAL && expected>=9 { &[("session_execution_parents","child_id parent_id parent_incarnation")] } else { &[] };
-    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected >= 11 {
+    let parents: &[(&str, &str)] = if kind == GLOBAL && expected >= 9 {
+        &[(
+            "session_execution_parents",
+            "child_id parent_id parent_incarnation",
+        )]
+    } else {
+        &[]
+    };
+    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected == GLOBAL_VERSION {
+        &[
+            (
+                "session_inbox",
+                "recipient_source notified notice_sender notice_state notice_title",
+            ),
+            ("transcript_recipients", "sender message_id label"),
+        ]
+    } else if kind == GLOBAL && expected >= 11 {
         &[("session_inbox", "recipient_source notified")]
     } else {
         &[]
@@ -629,9 +865,10 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
         &[]
     };
     if kind == GLOBAL && expected >= 16 {
-        conn.prepare(
-            "SELECT incarnation,path_key,revision FROM execution_workspace_paths LIMIT 0",
-        )?;
+        conn.prepare(&format!(
+            "SELECT incarnation,path_key,revision FROM {} LIMIT 0",
+            tbl("execution_workspace_paths")
+        ))?;
     }
     let edits: &[(&str, &str)] = if kind == GLOBAL && expected >= 14 {
         &[("conversation_edit_decisions", "incarnation operation")]
@@ -649,21 +886,32 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
         &[]
     };
     if kind == SESSION && expected >= 13 {
-        conn.prepare(
-            "SELECT model_output,model_preview,model_recovery,model_search FROM tool_calls LIMIT 0",
-        )?;
-        conn.prepare("SELECT model_content,model_recovery FROM messages LIMIT 0")?;
-        conn.prepare("SELECT model_content_json FROM mcp_tool_outputs LIMIT 0")?;
+        conn.prepare(&format!(
+            "SELECT model_output,model_preview,model_recovery,model_search FROM {} LIMIT 0",
+            tbl("tool_calls")
+        ))?;
+        conn.prepare(&format!(
+            "SELECT model_content,model_recovery FROM {} LIMIT 0",
+            tbl("messages")
+        ))?;
+        conn.prepare(&format!(
+            "SELECT model_content_json FROM {} LIMIT 0",
+            tbl("mcp_tool_outputs")
+        ))?;
     }
     if kind == SESSION && expected >= 14 {
-        conn.prepare("SELECT model_checked FROM tool_calls LIMIT 0")?;
+        conn.prepare(&format!("SELECT model_checked FROM {} LIMIT 0", tbl("tool_calls")))?;
     }
     if kind == SESSION && expected >= 15 {
-        conn.prepare("SELECT request_id,provider_call_id FROM tool_calls LIMIT 0")?;
+        conn.prepare(&format!(
+            "SELECT request_id,provider_call_id FROM {} LIMIT 0",
+            tbl("tool_calls")
+        ))?;
     }
     for &(table, required) in tables
         .iter()
         .chain(added)
+        .chain(trajectory)
         .chain(state)
         .chain(v4)
         .chain(shared)
@@ -678,13 +926,14 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
         .chain(removed)
         .chain(receipts)
     {
+        let resolved = tbl(table);
         let actual = columns
-            .query_map([table], |r| r.get::<_, String>(0))?
+            .query_map([&resolved], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for name in required.split_ascii_whitespace() {
             if !actual.iter().any(|col| col == name) {
                 return Err(
-                    InvalidFormat(format!("Missing required column {table}.{name}")).into(),
+                    InvalidFormat(format!("Missing required column {resolved}.{name}")).into(),
                 );
             }
         }
@@ -692,10 +941,13 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     Ok(())
 }
 
-fn verify_history(conn: &Connection) -> Result<()> {
+fn verify_history(conn: &Connection, expected: i32) -> Result<()> {
+    let t_manifest = table_name(SESSION, expected, "manifest");
+    let t_messages = table_name(SESSION, expected, "messages");
+    let t_typed = table_name(SESSION, expected, "message_user_content");
     let (seal, count): (String, i64) = conn.query_row(
-            "SELECT singleton,store_uuid,id,incarnation,sealed_operation,created_at,updated_at,
-                    message_count,content_revision,last_turn_status FROM manifest WHERE singleton=1",
+            &format!("SELECT singleton,store_uuid,id,incarnation,sealed_operation,created_at,updated_at,
+                    message_count,content_revision,last_turn_status FROM {t_manifest} WHERE singleton=1"),
             [],
             |row| {
                 for field in ["store_uuid", "id", "incarnation", "created_at", "updated_at"] {
@@ -710,16 +962,26 @@ fn verify_history(conn: &Connection) -> Result<()> {
     if !canonical_uuid(&seal) {
         return Err(InvalidFormat("Invalid session seal".into()).into());
     }
-    let first = super::SessionRead(conn)
-        .initial_message()
-        .context("decoding initial message")?;
+    let first: Option<String> = if expected >= 17 {
+        super::SessionRead(conn)
+            .initial_message()
+            .context("decoding initial message")?
+            .map(|_| String::new())
+    } else {
+        conn.query_row(
+            &format!("SELECT id FROM {t_messages} ORDER BY sort_order,rowid LIMIT 1"),
+            [],
+            |r| r.get(0),
+        )
+        .ok()
+    };
     ensure!(
         count >= 0 && first.is_some() == (count > 0),
         "Initial message differs from manifest"
     );
     let detached: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM message_user_content t
-             WHERE NOT EXISTS(SELECT 1 FROM messages m WHERE m.id=t.message_id))",
+        &format!("SELECT EXISTS(SELECT 1 FROM {t_typed} t
+             WHERE NOT EXISTS(SELECT 1 FROM {t_messages} m WHERE m.id=t.message_id))"),
         [],
         |row| row.get(0),
     )?;
@@ -749,39 +1011,11 @@ pub(super) fn initialize(
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.pragma_update(None, "application_id", kind)?;
     tx.pragma_update(None, "user_version", schema_version(kind))?;
-    tx.execute_batch(if kind == GLOBAL {
-        include_str!("global.sql")
+    if kind == GLOBAL {
+        tx.execute_batch(include_str!("global_schema.sql"))?;
     } else {
-        include_str!("session.sql")
-    })?;
-    tx.execute_batch(additions(kind))?;
-    if kind == GLOBAL {
-        tx.execute_batch(include_str!("inbox_v3.sql"))?;
-    }
-    install_state(&tx, kind)?;
-    if kind == SESSION {
-        install_session_v4(&tx)?;
-        tx.execute_batch(include_str!("session_v5.sql"))?;
-        tx.execute_batch(include_str!("session_v6.sql"))?;
-        tx.execute_batch(include_str!("session_v7.sql"))?;
-        tx.execute_batch(include_str!("session_v9.sql"))?;
-        tx.execute_batch(include_str!("session_v10.sql"))?;
-        tx.execute_batch(include_str!("session_v11.sql"))?;
-        tx.execute_batch(include_str!("session_v12.sql"))?;
-    }
-    if kind == GLOBAL {
-        install_global_v5(&tx)?;
-        tx.execute_batch(include_str!("global_v6.sql"))?;
-        tx.execute_batch(include_str!("global_v7.sql"))?;
-        tx.execute_batch(include_str!("global_v8.sql"))?;
-        tx.execute_batch(include_str!("global_v9.sql"))?;
-        tx.execute_batch(include_str!("global_v10.sql"))?;
-        tx.execute_batch(include_str!("global_v11.sql"))?;
-        tx.execute_batch(include_str!("global_v12.sql"))?;
-        tx.execute_batch(include_str!("global_v13.sql"))?;
-        tx.execute_batch(include_str!("global_v14.sql"))?;
-        tx.execute_batch(include_str!("global_v16.sql"))?;
-        tx.execute_batch(include_str!("global_v17.sql"))?;
+        tx.execute_batch(include_str!("session_schema.sql"))?;
+        crate::db::context_search_index::migrate(&tx)?;
     }
     populate(&tx)?;
     if kind == SESSION {
@@ -876,7 +1110,7 @@ pub(super) fn open_root(root: &Path) -> Result<(String, bool)> {
             let staged = stage.join("global.db");
             let uuid = Uuid::new_v4().to_string();
             initialize(&staged, GLOBAL, |tx| {
-                tx.execute("INSERT INTO store_identity VALUES(1, ?1)", [&uuid])?;
+                tx.execute("INSERT INTO deepseek_code_store_identity VALUES(1, ?1)", [&uuid])?;
                 Ok(())
             })?;
             checkpoint(&staged, GLOBAL)?;
@@ -919,9 +1153,11 @@ pub(super) fn open_root(root: &Path) -> Result<(String, bool)> {
     if global_version(&path)? < GLOBAL_VERSION {
         let _guard = lock_existing(&locks.join(".directory"), true)?;
         if global_version(&path)? < GLOBAL_VERSION {
+            let ver = global_version(&path)?;
             let c = open(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let identity_table = table_name(GLOBAL, ver, "store_identity");
             let uuid: String = c.query_row(
-                "SELECT store_uuid FROM store_identity WHERE singleton=1",
+                &format!("SELECT store_uuid FROM {identity_table} WHERE singleton=1"),
                 [],
                 |r| r.get(0),
             )?;
@@ -955,8 +1191,9 @@ fn read_global_uuid(path: &Path, version: i32) -> Result<String> {
     let conn = open(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     verify_version(&conn, GLOBAL, version)?;
     integrity(&conn)?;
+    let identity_table = table_name(GLOBAL, version, "store_identity");
     let store: String = conn.query_row(
-        "SELECT store_uuid FROM store_identity WHERE singleton=1",
+        &format!("SELECT store_uuid FROM {identity_table} WHERE singleton=1"),
         [],
         |r| r.get(0),
     )?;

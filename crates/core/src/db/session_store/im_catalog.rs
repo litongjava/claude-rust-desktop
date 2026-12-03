@@ -67,7 +67,7 @@ impl<D: DirectoryRepository + Send + Sync> ImCatalog for D {
             super::WRITE_DEADLINE,
             |tx| {
                 tx.execute(
-                    "UPDATE im_configs SET status='disconnected', updated_at=?2 WHERE platform=?1",
+                    "UPDATE deepseek_code_im_configs SET status='disconnected', updated_at=?2 WHERE platform=?1",
                     params![platform, at],
                 )?;
                 Ok(())
@@ -77,8 +77,8 @@ impl<D: DirectoryRepository + Send + Sync> ImCatalog for D {
     fn im_stats(&self, platform: Option<&str>) -> Result<ImMessageStatsResult> {
         self.directory_read(|c| {
             Ok(c.query_row("SELECT COALESCE(SUM(message_count),0), COALESCE(SUM(CASE WHEN date=date('now') THEN message_count END),0),
-                COALESCE(AVG(avg_response_time),0.0), (SELECT count(*) FROM im_sessions WHERE ?1 IS NULL OR platform=?1)
-                FROM im_message_stats WHERE ?1 IS NULL OR platform=?1", [platform], |r| {
+                COALESCE(AVG(avg_response_time),0.0), (SELECT count(*) FROM deepseek_code_im_sessions WHERE ?1 IS NULL OR platform=?1)
+                FROM deepseek_code_im_message_stats WHERE ?1 IS NULL OR platform=?1", [platform], |r| {
                     Ok(ImMessageStatsResult { platform: platform.map(str::to_owned), total_messages:r.get(0)?, active_today:r.get(1)?,
                         avg_response_time_ms:r.get::<_,f64>(2)? as u64, total_sessions:r.get(3)? })
                 })?)
@@ -86,7 +86,7 @@ impl<D: DirectoryRepository + Send + Sync> ImCatalog for D {
     }
     fn im_errors(&self, platform: Option<&str>) -> Result<Vec<ImErrorLogInfo>> {
         self.directory_read(|c| {
-            let mut q=c.prepare("SELECT id,platform,error_type,error_message,stack_trace,created_at FROM im_error_logs
+            let mut q=c.prepare("SELECT id,platform,error_type,error_message,stack_trace,created_at FROM deepseek_code_im_error_logs
                 WHERE ?1 IS NULL OR platform=?1 ORDER BY created_at DESC LIMIT 100")?;
             let rows=q.query_map([platform],|r| Ok(ImErrorLogInfo { id:r.get(0)?,platform:r.get(1)?,error_type:r.get(2)?,error_message:r.get(3)?,stack_trace:r.get(4)?,created_at:r.get(5)? }))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)

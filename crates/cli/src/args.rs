@@ -121,6 +121,12 @@ pub struct Cli {
     /// Original user text when a worker receives expanded model-facing content.
     #[arg(long, hide = true, requires = "resume", allow_hyphen_values = true)]
     pub original_user_input: Option<String>,
+    /// Literal alias call for admission by the executing worker.
+    #[arg(long, hide = true, requires = "resume", allow_hyphen_values = true)]
+    pub project_alias_input: Option<String>,
+    /// Run /continue once in the replacement interactive frontend.
+    #[arg(long, hide = true, requires = "resume")]
+    pub restart_continue: bool,
     /// The generation observed by the terminal requesting a process transfer.
     #[arg(long, hide = true, requires = "resume")]
     pub binding_generation: Option<u64>,
@@ -532,9 +538,10 @@ pub enum Commands {
         #[arg(short, long)]
         prompt: String,
     },
+    /// Browse the agent command center, or manage agent definitions.
     Agents {
         #[command(subcommand)]
-        action: AgentCommands,
+        action: Option<AgentCommands>,
     },
     MagicDocs {
         #[command(subcommand)]
@@ -592,6 +599,11 @@ pub enum Commands {
     Mcp {
         #[command(subcommand)]
         action: McpCommands,
+    },
+    /// Manage and switch modes (MCP server and skill profiles).
+    Mode {
+        #[command(subcommand)]
+        action: Option<ModeCommands>,
     },
     Skills {
         #[command(subcommand)]
@@ -878,7 +890,8 @@ pub enum ConfigCommands {
     Show,
     /// Set model, base_url, api_format, api_key, max_tokens, tools.<name>.enabled|on_demand, or permissions.auto for the CLI provider;
     /// search.api_key, search.base_url, search.model and search.provider configure web search (provider: deepseek, openai, anthropic);
-    /// fetch.proxy (alias web_fetch.proxy) sets or clears the WebFetch HTTP proxy.
+    /// fetch.proxy (alias web_fetch.proxy) sets or clears the WebFetch HTTP proxy;
+    /// assistant_name sets the assistant's name (an empty value restores the default).
     Set { key: String, value: String },
     /// Review or revoke saved plaintext HTTP origin approvals for this user.
     HttpGrants {
@@ -891,7 +904,7 @@ pub enum ConfigCommands {
     ImportLegacy { source: PathBuf },
     /// Show memory prompt switches, or set one scope on or off.
     Memory {
-        #[arg(value_parser = ["global", "project", "team", "session"])]
+        #[arg(value_parser = ["global", "project", "team", "session", "profile"])]
         scope: Option<String>,
         #[arg(requires = "scope", value_parser = ["on", "off"])]
         state: Option<String>,
@@ -904,6 +917,16 @@ pub enum HttpGrantCommands {
     List,
     /// Remove the grant with this ID (from list); other scopes remain unchanged.
     Revoke { id: i64 },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModeCommands {
+    /// List configured modes and highlight the active mode.
+    List,
+    /// Switch the active mode by ID or name.
+    Use { id: String },
+    /// Delete a custom mode by ID.
+    Delete { id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -981,6 +1004,15 @@ pub enum SkillsCommands {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SendModeArg {
+    /// Deliver after the current tool step (or immediately if idle).
+    Steer,
+    /// Queue for the next turn after the current turn finishes.
+    #[value(name = "next-turn")]
+    NextTurn,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum SessionCommands {
     /// Inspect the live local coordination registry without starting a session.
@@ -1023,6 +1055,14 @@ pub enum SessionCommands {
         id: String,
         #[arg(long, default_value = "")]
         instructions: String,
+    },
+    /// Queue a user message into a saved session (steers a running turn or wakes an idle host).
+    Send {
+        id: String,
+        message: String,
+        /// Delivery mode: steer (default) or next-turn.
+        #[arg(long, value_enum, default_value_t = SendModeArg::Steer)]
+        mode: SendModeArg,
     },
 }
 

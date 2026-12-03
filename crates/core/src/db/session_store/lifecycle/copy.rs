@@ -36,13 +36,13 @@ fn private_owner(c: &Connection, id: &str) -> Result<(String, String)> {
     // Child bindings point directly to the root owner. Retain the binding when
     // that owner disappears so a reused logical ID cannot grant its workspace.
     c.query_row(
-        "SELECT o.id,o.incarnation FROM conversations s
-        LEFT JOIN conversation_private_workspace_bindings b ON b.child_id=s.id
-        JOIN conversations o ON o.id=coalesce(b.parent_id,s.id)
+        "SELECT o.id,o.incarnation FROM deepseek_code_conversations s
+        LEFT JOIN deepseek_code_conversation_private_workspace_bindings b ON b.child_id=s.id
+        JOIN deepseek_code_conversations o ON o.id=coalesce(b.parent_id,s.id)
           AND o.incarnation=coalesce(b.parent_incarnation,s.incarnation)
         WHERE s.id=?1 AND s.project_id IS NULL AND o.project_id IS NULL
           AND o.workspace_mode=s.workspace_mode AND (b.child_id IS NULL OR o.archived=0)
-          AND NOT EXISTS (SELECT 1 FROM conversation_private_workspace_bindings WHERE child_id=o.id)",
+          AND NOT EXISTS (SELECT 1 FROM deepseek_code_conversation_private_workspace_bindings WHERE child_id=o.id)",
         [id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
@@ -83,10 +83,10 @@ pub(super) fn binding(c: &Connection, id: &str) -> Result<String> {
     Ok(c.query_row(
         "SELECT json_array(c.workspace_mode,c.project_id,c.archived, w.project_id,
         w.source_path,w.repo_path,w.path,w.branch,b.backend,b.metadata,p.parent_id,p.parent_incarnation,
-        (SELECT incarnation FROM conversations WHERE id=p.parent_id))
-        FROM conversations c LEFT JOIN conversation_worktrees w ON w.conversation_id=c.id
-        LEFT JOIN conversation_worktree_backends b ON b.conversation_id=c.id
-        LEFT JOIN conversation_private_workspace_bindings p ON p.child_id=c.id WHERE c.id=?1",
+        (SELECT incarnation FROM deepseek_code_conversations WHERE id=p.parent_id))
+        FROM deepseek_code_conversations c LEFT JOIN deepseek_code_conversation_worktrees w ON w.conversation_id=c.id
+        LEFT JOIN deepseek_code_conversation_worktree_backends b ON b.conversation_id=c.id
+        LEFT JOIN deepseek_code_conversation_private_workspace_bindings p ON p.child_id=c.id WHERE c.id=?1",
         [id],
         |r| r.get(0),
     )?)
@@ -148,7 +148,7 @@ impl SessionDb {
             ensure!(!selected.is_empty(), "Nothing to summarize there");
             for (row, _) in selected {
                 let native: bool = r.0.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM native_boundaries WHERE message_id=?1)",
+                    "SELECT EXISTS(SELECT 1 FROM deepseek_code_native_boundaries WHERE message_id=?1)",
                     [&row.id], |r| r.get(0),
                 )?;
                 ensure!(!native, "Partial text summaries cannot include an opaque Responses boundary; select messages after it or branch before it");
@@ -213,7 +213,7 @@ impl SessionDb {
                 .context("Source unavailable")?
                 .conversation;
             let revision = c.query_row(
-                "SELECT metadata_revision FROM conversations WHERE id=?1",
+                "SELECT metadata_revision FROM deepseek_code_conversations WHERE id=?1",
                 [&self.id],
                 |r| r.get(0),
             )?;
@@ -295,7 +295,7 @@ impl Copier<'_> {
             return Ok(id);
         }
         let compaction = kind == "request" && self.src.prepare_cached(
-            "SELECT 1 FROM request_metadata WHERE request_id=?1 AND json_extract(value,'$.kind')='compaction'"
+            "SELECT 1 FROM deepseek_code_request_metadata WHERE request_id=?1 AND json_extract(value,'$.kind')='compaction'"
         )?.exists([old])?;
         let id = if compaction {
             // Compaction has no assistant trajectory. Its ID names the HTTP
@@ -320,7 +320,7 @@ impl Copier<'_> {
                         let occurrence: Option<String> = self
                             .src
                             .query_row(
-                                "SELECT id FROM tool_calls WHERE message_id=?1 AND id IN (?2,?3)
+                                "SELECT id FROM deepseek_code_tool_calls WHERE message_id=?1 AND id IN (?2,?3)
                              ORDER BY id=?3 DESC LIMIT 1",
                                 params![message, old, format!("{message}:{old}")],
                                 |r| r.get(0),
@@ -348,9 +348,10 @@ impl Copier<'_> {
         identity: Option<(&str, &str)>,
         links: &[(&str, &str)],
     ) -> Result<()> {
+        let sql_table = format!("deepseek_code_{table}");
         let mut q = self
             .src
-            .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))?;
+            .prepare(&format!("SELECT * FROM {sql_table} ORDER BY rowid"))?;
         let columns: Vec<String> = q.column_names().into_iter().map(str::to_owned).collect();
         let idx = |name: &str| {
             columns
@@ -360,7 +361,7 @@ impl Copier<'_> {
         };
         let marks = vec!["?"; columns.len()].join(",");
         let mut insert = self.dst.prepare(&format!(
-            "INSERT OR REPLACE INTO {table}({}) VALUES({marks})",
+            "INSERT OR REPLACE INTO {sql_table}({}) VALUES({marks})",
             columns.join(",")
         ))?;
         let mut rows = q.query([])?;
@@ -433,7 +434,7 @@ impl Copier<'_> {
                 if metadata["kind"] == "compaction" && metadata.get("originSession").is_none() {
                     let request: String = row.get(idx("request_id")?)?;
                     metadata["originSession"] = Json::String(self.src.query_row(
-                        "SELECT conversation_id FROM model_requests WHERE id=?1",
+                        "SELECT conversation_id FROM deepseek_code_model_requests WHERE id=?1",
                         [request],
                         |r| r.get(0),
                     )?);
@@ -472,7 +473,7 @@ impl Copier<'_> {
                 let by_id = message
                     .map(|id| {
                         self.src
-                            .query_row("SELECT n FROM (SELECT id,row_number() OVER(ORDER BY sort_order,rowid)-1 n FROM messages) WHERE id=?1", [id], |r| r.get::<_, usize>(0))
+                            .query_row("SELECT n FROM (SELECT id,row_number() OVER(ORDER BY sort_order,rowid)-1 n FROM deepseek_code_messages) WHERE id=?1", [id], |r| r.get::<_, usize>(0))
                             .optional()
                     })
                     .transpose()?
@@ -481,8 +482,8 @@ impl Copier<'_> {
             }
             _ => None,
         };
-        let mut q = self.src.prepare("SELECT id,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery FROM messages ORDER BY sort_order,rowid")?;
-        let mut insert=self.dst.prepare_cached("INSERT INTO messages(id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery) VALUES(?,?,?,?,?,?,?,?,?,?)")?;
+        let mut q = self.src.prepare("SELECT id,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery FROM deepseek_code_messages ORDER BY sort_order,rowid")?;
+        let mut insert=self.dst.prepare_cached("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,thinking,created_at,is_compact_boundary,sort_order,model_content,model_recovery) VALUES(?,?,?,?,?,?,?,?,?,?)")?;
         let mut count = 0;
         let mut rows = q.query([])?;
         while let Some(row) = rows.next()? {
@@ -519,7 +520,7 @@ impl Copier<'_> {
             "Branch boundary outside history"
         );
         let mut turns = self.src.prepare(
-            "SELECT id,started_at,ended_at,elapsed_ms,status FROM execution_turns ORDER BY rowid",
+            "SELECT id,started_at,ended_at,elapsed_ms,status FROM deepseek_code_execution_turns ORDER BY rowid",
         )?;
         let mut rows = turns.query([])?;
         while let Some(r) = rows.next()? {
@@ -528,7 +529,7 @@ impl Copier<'_> {
                 let mut selected = false;
                 let mut q = self
                     .src
-                    .prepare_cached("SELECT message_id FROM message_turns WHERE turn_id=?1")?;
+                    .prepare_cached("SELECT message_id FROM deepseek_code_message_turns WHERE turn_id=?1")?;
                 let mut links = q.query([&old])?;
                 while let Some(link) = links.next()? {
                     if self
@@ -544,7 +545,7 @@ impl Copier<'_> {
                 }
             }
             self.dst.execute(
-                "INSERT INTO execution_turns(id,conversation_id,source_turn_id,started_at,ended_at,elapsed_ms,status) VALUES(?1,?2,?3,?4,?5,?6,CASE ?7 WHEN 'running' THEN 'cancelled' ELSE ?7 END)",
+                "INSERT INTO deepseek_code_execution_turns(id,conversation_id,source_turn_id,started_at,ended_at,elapsed_ms,status) VALUES(?1,?2,?3,?4,?5,?6,CASE ?7 WHEN 'running' THEN 'cancelled' ELSE ?7 END)",
                 params![
                     self.assign("turn", &old)?,
                     self.id,
@@ -582,7 +583,7 @@ impl Copier<'_> {
         self.rows("model_requests", message, Some(("id", "request")), &[])?;
         if let Ok(mut q) = self
             .src
-            .prepare("SELECT id, request_id FROM tool_calls WHERE request_id IS NOT NULL")
+            .prepare("SELECT id, request_id FROM deepseek_code_tool_calls WHERE request_id IS NOT NULL")
         {
             let mut rows = q.query([])?;
             while let Some(row) = rows.next()? {
@@ -593,7 +594,7 @@ impl Copier<'_> {
                     self.mapped("request", &old_req)?,
                 ) {
                     self.dst.execute(
-                        "UPDATE tool_calls SET request_id=?1 WHERE id=?2",
+                        "UPDATE deepseek_code_tool_calls SET request_id=?1 WHERE id=?2",
                         [&new_req, &new_tool],
                     )?;
                 }
@@ -606,29 +607,24 @@ impl Copier<'_> {
             &[],
         )?;
         // Forward retry references may point into a later selected trajectory.
-        // Inspect the JSON only after checking its owning message.
-        let mut source = self
-            .src
-            .prepare("SELECT message_id,requests_json FROM message_trajectory")?;
+        // Inspect only rows whose owning message was selected.
+        let mut source = self.src.prepare(
+            "SELECT message_id, request_id
+             FROM deepseek_code_message_trajectory_requests
+             WHERE request_id IS NOT NULL
+             ORDER BY message_id, seq",
+        )?;
         let mut rows = source.query([])?;
         while let Some(row) = rows.next()? {
             if self.mapped("message", &row.get::<_, String>(0)?)?.is_none() {
                 continue;
             }
-            let snapshots: Json = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
-            let items = match &snapshots {
-                Json::Array(items) => items.as_slice(),
-                item => std::slice::from_ref(item),
-            };
-            for item in items {
-                if let Some(id) = item["id"].as_str() {
-                    self.assign("request", id)?;
-                }
-            }
+            let id: String = row.get(1)?;
+            self.assign("request", &id)?;
         }
-        let mut trajectories = self
-            .src
-            .prepare("SELECT message_id FROM message_trajectory ORDER BY rowid")?;
+        let mut trajectories = self.src.prepare(
+            "SELECT DISTINCT message_id FROM deepseek_code_message_trajectory_requests ORDER BY rowid",
+        )?;
         for old in trajectories.query_map([], |r| r.get::<_, String>(0))? {
             let old = old?;
             let Some(new) = self.mapped("message", &old)? else {
@@ -664,6 +660,21 @@ impl Copier<'_> {
         Ok(())
     }
 }
+/// Native receipts keep their message ID when the owning tool call is copied.
+pub(super) fn sent_receipts(dir: &Path) -> Result<Vec<String>> {
+    let _permit = Permits::take(1);
+    let db = layout::open(&dir.join("session.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut sends = db.prepare(
+        "SELECT DISTINCT json_extract(output, '$.message.id') FROM deepseek_code_tool_calls
+         WHERE name='SendMessage' AND is_error=0
+           AND CASE WHEN json_valid(output) THEN json_type(output, '$.message.id')='text' ELSE 0 END",
+    )?;
+    let ids = sends
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
 pub(super) fn copy_snapshot(
     source: &SessionDb,
     dst: &Connection,
@@ -714,10 +725,10 @@ pub(super) fn copy_snapshot(
     let boundary=if let Branch::Summary{message,part,fingerprint,text}=boundary {
         use crate::services::compaction::Part;
         ensure!(crate::services::compaction::fingerprint(&tx,source.id())?.0==fingerprint,"Session changed during compaction");
-        let (index,order):(usize,i64)=tx.query_row("SELECT position,sort_order FROM (SELECT id,sort_order,row_number() OVER(ORDER BY sort_order,rowid)-1 AS position FROM messages) WHERE id=?1",[message],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let (index,order):(usize,i64)=tx.query_row("SELECT position,sort_order FROM (SELECT id,sort_order,row_number() OVER(ORDER BY sort_order,rowid)-1 AS position FROM deepseek_code_messages) WHERE id=?1",[message],|r|Ok((r.get(0)?,r.get(1)?)))?;
         let (copy,order,boundary)=match part {
             Part::UpTo => (Branch::Full,order,true),
-            Part::From if index==0 => (Branch::Full,tx.query_row("SELECT max(sort_order)+1 FROM messages",[],|r| r.get(0))?,true),
+            Part::From if index==0 => (Branch::Full,tx.query_row("SELECT max(sort_order)+1 FROM deepseek_code_messages",[],|r| r.get(0))?,true),
             Part::From => (Branch::Through{message:None,index:Some(index-1)},order,false),
         };
         addition=Some((part,order,boundary,text));
@@ -740,7 +751,7 @@ pub(super) fn copy_snapshot(
     .run(boundary)?;
     if let Some((part,order,boundary,text))=addition {
         if part==crate::services::compaction::Part::UpTo {
-            dst.execute("UPDATE messages SET sort_order=sort_order+1 WHERE sort_order>=?1",[order])?;
+            dst.execute("UPDATE deepseek_code_messages SET sort_order=sort_order+1 WHERE sort_order>=?1",[order])?;
         }
         let heading = if boundary {
             "Conversation summary — earlier transcript retained in session history"
@@ -774,7 +785,7 @@ pub(super) fn copy_snapshot(
                 order,
             )?;
             dst.execute(
-                "INSERT INTO message_metadata VALUES(?1,?2)",
+                "INSERT INTO deepseek_code_message_metadata VALUES(?1,?2)",
                 params![message, super::super::boundary::summary_metadata("summary", git)],
             )?;
         }

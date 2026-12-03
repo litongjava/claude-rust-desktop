@@ -38,7 +38,7 @@ impl SessionRepository<'_> {
     pub fn observed_turn(&self, turn: &str) -> Result<Option<TurnRecord>> {
         self.read(|c, id| {
             if !c
-                .prepare_cached("SELECT 1 FROM execution_turns WHERE conversation_id=?1 AND id=?2")?
+                .prepare_cached("SELECT 1 FROM deepseek_code_execution_turns WHERE conversation_id=?1 AND id=?2")?
                 .exists([id, turn])?
             {
                 return Ok(None);
@@ -64,7 +64,7 @@ impl SessionRepository<'_> {
             let mut query = c.prepare(
                 "SELECT t.id, ROW_NUMBER() OVER (
                      ORDER BY m.sort_order ASC, m.rowid ASC, t.sort_order ASC, t.rowid ASC)
-                 FROM tool_calls t JOIN messages m ON m.id=t.message_id
+                 FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id
                  WHERE m.conversation_id=?1",
             )?;
             for row in query.query_map([id], |row| {
@@ -121,7 +121,7 @@ impl SessionRepository<'_> {
 impl SessionRepository<'_> {
     pub(crate) fn pending_tool_inputs(&self) -> Result<Vec<(String, String, Option<String>)>> {
         self.read(|c,id|{
-            let mut q=c.prepare("SELECT t.id,t.name,t.input FROM tool_calls t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1 AND t.output IS NULL ORDER BY m.sort_order,m.rowid,t.sort_order,t.rowid")?;
+            let mut q=c.prepare("SELECT t.id,t.name,t.input FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.conversation_id=?1 AND t.output IS NULL ORDER BY m.sort_order,m.rowid,t.sort_order,t.rowid")?;
             let rows=q.query_map([id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
@@ -132,7 +132,7 @@ impl super::Stores {
     pub(crate) fn former_coder_incarnations(&self, task: &str, id: &str) -> Result<Vec<String>> {
         self.global().read(|c| {
             let mut q = c.prepare(
-                "SELECT incarnation FROM sa_coder_history WHERE task_id=?1 AND session_id=?2",
+                "SELECT incarnation FROM deepseek_code_sa_coder_history WHERE task_id=?1 AND session_id=?2",
             )?;
             let rows = q.query_map([task, id], |r| r.get::<_, String>(0))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

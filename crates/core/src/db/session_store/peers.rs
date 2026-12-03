@@ -12,8 +12,8 @@ impl Stores {
             let source=session_messages::project(&tx,id)?;
             let members=if family {
                 let mut q=tx.prepare("WITH RECURSIVE edges(p,k) AS (
-                        SELECT e.parent_id,e.child_id FROM session_execution_parents e JOIN conversations p ON (p.id,p.incarnation)=(e.parent_id,e.parent_incarnation)
-                        UNION SELECT p.id,c.id FROM child_owners o JOIN conversations p ON p.incarnation=o.parent_incarnation JOIN conversations c ON c.incarnation=o.child_incarnation
+                        SELECT e.parent_id,e.child_id FROM deepseek_code_session_execution_parents e JOIN deepseek_code_conversations p ON (p.id,p.incarnation)=(e.parent_id,e.parent_incarnation)
+                        UNION SELECT p.id,c.id FROM deepseek_code_child_owners o JOIN deepseek_code_conversations p ON p.incarnation=o.parent_incarnation JOIN deepseek_code_conversations c ON c.incarnation=o.child_incarnation
                     ), family(id) AS (VALUES(?1) UNION SELECT k FROM edges JOIN family ON edges.p=family.id UNION SELECT p FROM edges JOIN family ON edges.k=family.id)
                     SELECT id FROM family")?;
                 let rows=q.query_map([id],|r|r.get::<_,String>(0))?;

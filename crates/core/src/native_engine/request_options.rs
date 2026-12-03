@@ -2,8 +2,58 @@
 use super::provider_manager::ResolvedProvider;
 use reqwest::header::{HeaderMap, HeaderValue};
 
+/// Input evidence for one logical compact POST, including transport retries.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CompactionWire {
+    native_window: Option<std::sync::Arc<serde_json::Value>>,
+    estimate: std::sync::Arc<std::sync::Mutex<Option<u64>>>,
+}
+
+impl CompactionWire {
+    pub(crate) fn new(native_window: Option<std::sync::Arc<serde_json::Value>>) -> Self {
+        Self {
+            native_window,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn observe(&self, api: &str, request: &reqwest::Request) {
+        let api = if api == "openai-responses-compact" {
+            "openai-responses"
+        } else {
+            api
+        };
+        let estimate = request
+            .body()
+            .and_then(reqwest::Body::as_bytes)
+            .and_then(|bytes| serde_json::from_slice(bytes).ok())
+            .and_then(|body| {
+                super::request_context::ContextUsage::with_native_window(
+                    api,
+                    &body,
+                    None,
+                    0,
+                    self.native_window.as_deref(),
+                )
+                .estimated_input_tokens
+            });
+        *self.estimate.lock().unwrap_or_else(|e| e.into_inner()) = estimate;
+    }
+
+    pub(crate) fn input(
+        &self,
+        measured: Option<u64>,
+    ) -> crate::services::compaction::CompactionInput {
+        crate::services::compaction::CompactionInput {
+            measured,
+            estimated: *self.estimate.lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RequestOptions {
+    pub(crate) compaction_wire: Option<CompactionWire>,
     pub(crate) compaction_metrics: Option<super::compaction_metrics::MetricsStore>,
     pub(crate) suggestion_guard: Option<(
         std::sync::Arc<crate::session_files::suggestion::SuggestionGuard>,

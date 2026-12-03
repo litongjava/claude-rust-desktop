@@ -41,7 +41,7 @@ impl<D: CatalogBodies> DocumentCatalog for D {
         self.directory_write("track document", title, WRITE_DEADLINE, |tx| {
             ensure!(
                 tx.execute(
-                    "INSERT INTO magic_documents(id,root,path,title) VALUES(?1,?2,?3,?4)
+                    "INSERT INTO deepseek_code_magic_documents(id,root,path,title) VALUES(?1,?2,?3,?4)
                 ON CONFLICT(path) DO UPDATE SET title=excluded.title WHERE root=excluded.root",
                     params![
                         uuid::Uuid::new_v4().to_string(),
@@ -57,7 +57,7 @@ impl<D: CatalogBodies> DocumentCatalog for D {
     }
     fn documents(&self, root: &Path) -> Result<Vec<Document>> {
         self.directory_read(|c|{
-            let mut q=c.prepare("SELECT id,root,path,title,auto_update,updated_at,update_count FROM magic_documents WHERE root=?1 ORDER BY path")?;
+            let mut q=c.prepare("SELECT id,root,path,title,auto_update,updated_at,update_count FROM deepseek_code_magic_documents WHERE root=?1 ORDER BY path")?;
             let rows=q.query_map([root.to_string_lossy().as_ref()],|r|Ok(Document{id:r.get(0)?,root:r.get(1)?,path:r.get(2)?,title:r.get(3)?,auto_update:r.get(4)?,updated_at:r.get(5)?,update_count:r.get(6)?}))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
@@ -65,7 +65,7 @@ impl<D: CatalogBodies> DocumentCatalog for D {
     fn forget_documents(&self, root: &Path) -> Result<usize> {
         self.directory_write("clear documents", "", WRITE_DEADLINE, |tx| {
             Ok(tx.execute(
-                "DELETE FROM magic_documents WHERE root=?1",
+                "DELETE FROM deepseek_code_magic_documents WHERE root=?1",
                 [root.to_string_lossy().as_ref()],
             )?)
         })
@@ -74,7 +74,7 @@ impl<D: CatalogBodies> DocumentCatalog for D {
         self.directory_write("configure document updates", id, WRITE_DEADLINE, |tx| {
             ensure!(
                 tx.execute(
-                    "UPDATE magic_documents SET auto_update=?1 WHERE root=?2 AND id=?3",
+                    "UPDATE deepseek_code_magic_documents SET auto_update=?1 WHERE root=?2 AND id=?3",
                     params![enabled, root.to_string_lossy(), id]
                 )? == 1,
                 "Document is not in selected project"
@@ -84,7 +84,7 @@ impl<D: CatalogBodies> DocumentCatalog for D {
     }
     fn document_previews(&self, root: &Path) -> Result<Vec<Preview>> {
         let rows=self.directory_read(|c|{
-            let mut q=c.prepare("SELECT p.id,p.document_id,p.original,p.proposed FROM magic_previews p JOIN magic_documents d ON d.id=p.document_id WHERE d.root=?1 ORDER BY p.created_at DESC")?;
+            let mut q=c.prepare("SELECT p.id,p.document_id,p.original,p.proposed FROM deepseek_code_magic_previews p JOIN deepseek_code_magic_documents d ON d.id=p.document_id WHERE d.root=?1 ORDER BY p.created_at DESC")?;
             let rows=q.query_map([root.to_string_lossy().as_ref()], |r|Ok((r.get(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
@@ -112,11 +112,11 @@ impl<D: CatalogBodies> DocumentCatalog for D {
             WRITE_DEADLINE,
             |tx| {
                 tx.execute(
-                    "DELETE FROM magic_previews WHERE document_id=?1",
+                    "DELETE FROM deepseek_code_magic_previews WHERE document_id=?1",
                     [&p.document_id],
                 )?;
                 tx.execute(
-                    "INSERT INTO magic_previews VALUES(?1,?2,?3,?4,?5)",
+                    "INSERT INTO deepseek_code_magic_previews VALUES(?1,?2,?3,?4,?5)",
                     params![
                         p.id,
                         p.document_id,
@@ -139,8 +139,8 @@ impl<D: CatalogBodies> DocumentCatalog for D {
         let mut staged = Some(staged);
         let mut published = false;
         let result=self.directory_write("apply document preview",&p.document_id,WRITE_DEADLINE,|tx|{
-            ensure!(tx.execute("DELETE FROM magic_previews WHERE id=?1 AND document_id=?2",params![p.id,p.document_id])?==1,"Preview was removed");
-            tx.execute("UPDATE magic_documents SET updated_at=?1,update_count=update_count+1 WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),p.document_id])?;
+            ensure!(tx.execute("DELETE FROM deepseek_code_magic_previews WHERE id=?1 AND document_id=?2",params![p.id,p.document_id])?==1,"Preview was removed");
+            tx.execute("UPDATE deepseek_code_magic_documents SET updated_at=?1,update_count=update_count+1 WHERE id=?2",params![chrono::Utc::now().to_rfc3339(),p.document_id])?;
             if let Some(file) = staged.take(){
                 ensure!(path.canonicalize()?==path && std::fs::read_to_string(path)?==p.original,"Document changed before apply");
                 file.persist(path)?;
@@ -166,14 +166,14 @@ impl<D: CatalogBodies> DocumentCatalog for D {
         self.directory_read(|c| {
             Ok(!c
                 .prepare_cached(
-                    "SELECT 1 FROM magic_auto_inputs WHERE document_id=?1 AND input=?2",
+                    "SELECT 1 FROM deepseek_code_magic_auto_inputs WHERE document_id=?1 AND input=?2",
                 )?
                 .exists([id, &key])?)
         })
     }
     fn record_input(&self, id: &str, input: &str) -> Result<()> {
         let key = self.store_body(input)?;
-        self.directory_write("record document input",id,WRITE_DEADLINE,|c|{c.execute("INSERT INTO magic_auto_inputs VALUES(?1,?2) ON CONFLICT(document_id) DO UPDATE SET input=excluded.input",[id,&key])?;Ok(())})
+        self.directory_write("record document input",id,WRITE_DEADLINE,|c|{c.execute("INSERT INTO deepseek_code_magic_auto_inputs VALUES(?1,?2) ON CONFLICT(document_id) DO UPDATE SET input=excluded.input",[id,&key])?;Ok(())})
     }
     fn import_documents(
         &self,
@@ -185,7 +185,7 @@ impl<D: CatalogBodies> DocumentCatalog for D {
             None
         } else {
             Some(self.catalog_backup(root,"magic-docs",&["magic_documents","magic_previews","magic_auto_inputs","legacy_magic_imports"],
-            "SELECT original FROM magic_previews UNION SELECT proposed FROM magic_previews UNION SELECT input FROM magic_auto_inputs UNION SELECT payload FROM legacy_magic_imports ORDER BY 1")?.to_string_lossy().into_owned())
+            "SELECT original FROM deepseek_code_magic_previews UNION SELECT proposed FROM deepseek_code_magic_previews UNION SELECT input FROM deepseek_code_magic_auto_inputs UNION SELECT payload FROM deepseek_code_legacy_magic_imports ORDER BY 1")?.to_string_lossy().into_owned())
         };
         let keys = docs
             .iter()
@@ -203,11 +203,11 @@ impl<D: CatalogBodies> DocumentCatalog for D {
             tx.execute_batch("SAVEPOINT document_import")?;
             for (doc,key) in docs.iter().zip(&keys) {
                 let path=doc.path.to_string_lossy();
-                let old:Option<String>=tx.query_row("SELECT payload FROM legacy_magic_imports WHERE path=?1",[path.as_ref()],|r|r.get(0)).optional()?;
+                let old:Option<String>=tx.query_row("SELECT payload FROM deepseek_code_legacy_magic_imports WHERE path=?1",[path.as_ref()],|r|r.get(0)).optional()?;
                 if let Some(old)=old { ensure!(&old==key,"Legacy document changed since import");report.skipped+=1;continue; }
                 let id=uuid::Uuid::new_v4().to_string();
-                tx.execute("INSERT INTO magic_documents(id,root,path,title,auto_update,updated_at,update_count) VALUES(?1,?2,?3,?4,0,?5,?6)",params![id,doc.root.to_string_lossy(),path,doc.title,doc.updated,doc.count])?;
-                tx.execute("INSERT INTO legacy_magic_imports VALUES(?1,?2,?3)",params![path,key,id])?;
+                tx.execute("INSERT INTO deepseek_code_magic_documents(id,root,path,title,auto_update,updated_at,update_count) VALUES(?1,?2,?3,?4,0,?5,?6)",params![id,doc.root.to_string_lossy(),path,doc.title,doc.updated,doc.count])?;
+                tx.execute("INSERT INTO deepseek_code_legacy_magic_imports VALUES(?1,?2,?3)",params![path,key,id])?;
                 report.imported+=1;
             }
             if preview {tx.execute_batch("ROLLBACK TO document_import")?;}

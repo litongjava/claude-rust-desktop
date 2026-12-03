@@ -30,6 +30,13 @@ fn summary_preserves_transcript_and_projects_after_reopen_and_fork() {
     )
     .unwrap();
     assert_eq!(result.summarized_messages, 2);
+    assert_eq!(result.context_tokens_before, None);
+    assert_eq!(result.context_tokens_after, None);
+    assert!(result.summary_tokens.is_some_and(|tokens| tokens > 0));
+    assert!(result
+        .summary
+        .as_deref()
+        .is_some_and(|text| text.contains("run remaining tests")));
     assert_eq!(store.history(&id).unwrap().len(), 3);
     store.append(&id, "user", "Continue").unwrap();
     let reopened = SessionStore::new(
@@ -108,7 +115,7 @@ fn failed_persistence_rolls_back_summary_and_message_count() {
     let count = store.resume(&id).unwrap().message_count;
     let prepared = prepare(&store.db, &id).unwrap();
     store.db.shard_sql(&id, |conn| conn.execute_batch(
-        "CREATE TRIGGER fail_compaction_count BEFORE UPDATE ON compaction_state BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;"
+        "CREATE TRIGGER fail_compaction_count BEFORE UPDATE ON deepseek_code_compaction_state BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;"
     )).unwrap().unwrap();
     assert!(commit(&store.db, prepared, "Valid summary").is_err());
     assert_eq!(store.history(&id).unwrap(), before);

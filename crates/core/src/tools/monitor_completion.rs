@@ -32,7 +32,7 @@ pub(super) fn record(db: PathBuf, id: &str, status: &'static str, output: Value)
             .query_row(
                 "SELECT body -> '$.status', body -> '$.updatedAt',
                     CASE WHEN ?2 AND json_type(body,'$.output')='text' THEN body -> '$.output' END
-             FROM tasks WHERE id=?1",
+             FROM deepseek_code_tasks WHERE id=?1",
                 params![id, retrying],
                 |row| {
                     Ok((
@@ -71,10 +71,11 @@ pub(super) fn record(db: PathBuf, id: &str, status: &'static str, output: Value)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         // prior_status is the full decoded string from this same write transaction.
         tx.execute(
-            "UPDATE tasks SET body=json_set(body,'$.status',?2,'$.output',?3,'$.updatedAt',?4)
+            "UPDATE deepseek_code_tasks SET body=json_set(body,'$.status',?2,'$.output',?3,'$.updatedAt',?4,
+                '$.finishedAt',coalesce(json_extract(body,'$.finishedAt'),?6))
              WHERE id=?1 AND json_extract(body,'$.metadata.monitor')=1
              AND (?5 IN ('running','in_progress') OR (?5='pending' AND ?2='failed'))",
-            params![id, status, terminal_output, updated_at, prior_status],
+            params![id, status, terminal_output, updated_at, prior_status, now.to_rfc3339()],
         )?;
         tx.commit()
     };

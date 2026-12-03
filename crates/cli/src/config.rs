@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use deepseek_code_core::{
-    config::{ConfigManager, ModelConfig, ProviderConfig},
+    config::{assistant_name, ConfigManager, ModelConfig, ProviderConfig},
     native_engine::provider_manager::{ApiFormat, Provider},
     runtime::{provider_from_config, RuntimePaths},
 };
@@ -106,6 +106,16 @@ pub fn save_default_model(paths: &RuntimePaths, provider: &str, model: &str) -> 
     save_preferences(paths, &prefs)
 }
 
+pub(crate) fn default_effort(paths: &RuntimePaths) -> Result<Option<deepseek_code_core::db::session_store::settings::Effort>> {
+    Ok(serde_json::from_value(preferences(paths)?["effort"].clone())?)
+}
+
+pub(crate) fn save_default_effort(paths: &RuntimePaths, effort: Option<&str>) -> Result<()> {
+    let mut prefs = preferences(paths)?;
+    prefs["effort"] = json!(effort);
+    save_preferences(paths, &prefs).context("Saving effort for new CLI sessions")
+}
+
 /// The provider and model saved by `save_default_model`, if a preference file
 /// exists and holds a qualified value. Unreadable or malformed preferences
 /// report none rather than failing a caller that only wants to compare them.
@@ -185,6 +195,9 @@ pub(crate) fn default_context_window(model: &str) -> Option<u32> {
     {
         return Some(limit);
     }
+    if let Some(limit) = deepseek_code_core::native_engine::opencode_catalog::context_window(model) {
+        return Some(limit);
+    }
     let model = model.to_ascii_lowercase();
     if model.starts_with("deepseek-flash") || model.starts_with("deepseek-v4") {
         Some(1_048_576)
@@ -196,6 +209,7 @@ pub(crate) fn default_context_window(model: &str) -> Option<u32> {
 }
 
 /// Send images by default; only model families known to be text-only opt out.
+#[allow(dead_code)]
 pub(crate) fn default_supports_vision(model: &str) -> bool {
     deepseek_code_core::native_engine::provider_manager::default_supports_vision(model)
 }
@@ -205,7 +219,6 @@ pub(crate) fn provider_template(model: &str) -> ProviderConfig {
     let metadata = ApiConfig::get_provider_metadata(&model);
     let anthropic = model.starts_with("claude");
     let max_tokens = default_max_tokens(&model);
-    let supports_vision = default_supports_vision(&model);
     let context_window = default_context_window(&model);
     ProviderConfig {
         id: "cli".into(),
@@ -225,7 +238,7 @@ pub(crate) fn provider_template(model: &str) -> ProviderConfig {
             name: model,
             enabled: true,
             max_tokens: Some(max_tokens),
-            supports_vision,
+            supports_vision: None,
             image_mode: None,
             supports_tools: true,
             supports_streaming: true,
@@ -234,6 +247,7 @@ pub(crate) fn provider_template(model: &str) -> ProviderConfig {
             api: None,
             cost_per_1k_input: None,
             cost_per_1k_output: None,
+            reasoning_replay: None,
         }],
         enabled: true,
         is_default: false,
@@ -461,6 +475,7 @@ pub(crate) fn memory_switches(paths: &RuntimePaths) -> Result<Value> {
         "project_enabled": config.project_enabled,
         "team_enabled": config.team_enabled,
         "session_enabled": config.session_enabled,
+        "profile_enabled": config.profile_enabled,
     }))
 }
 
@@ -473,7 +488,8 @@ pub(crate) fn set_memory_switch(paths: &RuntimePaths, scope: &str, enabled: bool
         "project" => config.project_enabled = enabled,
         "team" => config.team_enabled = enabled,
         "session" => config.session_enabled = enabled,
-        _ => bail!("Expected global, project, team, or session"),
+        "profile" => config.profile_enabled = enabled,
+        _ => bail!("Expected global, project, team, session, or profile"),
     }
     memory_files::save_config(&context, &config)
 }
@@ -499,10 +515,16 @@ pub fn run(paths: &RuntimePaths, action: &ConfigCommands) -> Result<()> {
                     Some(&paths.data_dir),
                     &std::env::current_dir()?,
                 ));
+            value[assistant_name::KEY] = json!(assistant_name::load(&paths.data_dir)?);
             redact(&mut value);
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
         ConfigCommands::Set { key, value } => {
+            if key == assistant_name::KEY {
+                assistant_name::set(&paths.data_dir, value)?;
+                eprintln!("Updated {key}");
+                return Ok(());
+            }
             if let Some(field) = key.strip_prefix("shell.") {
                 deepseek_code_core::services::shell_settings::set(&paths.data_dir, field, value)?;
                 eprintln!("Updated {key}; applies to the next command or new terminal");
@@ -742,9 +764,12 @@ mod budget_tests {
     #[test]
     fn astra_context_template_uses_256k_without_changing_output_budget() {
         assert_eq!(default_context_window("gpt-6-astra"), Some(256_000));
+        assert_eq!(default_context_window("gpt-6.2-astra"), Some(258_000));
         let provider = provider_template("gpt-6-astra");
         assert_eq!(provider.models[0].context_window, Some(256_000));
         assert_eq!(provider.models[0].max_tokens, Some(8192));
+        let provider_6_2 = provider_template("gpt-6.2-astra");
+        assert_eq!(provider_6_2.models[0].context_window, Some(258_000));
     }
 
     #[test]
@@ -757,6 +782,8 @@ mod budget_tests {
         assert_eq!(default_max_tokens("gpt-4o"), 8192);
         assert_eq!(default_context_window("deepseek-flash"), Some(1_048_576));
         assert_eq!(default_context_window("gpt-4o"), None);
+        assert_eq!(default_context_window("kimi-k3.1-pro"), Some(1_048_576));
+        assert_eq!(provider_template("kimi-k3.1-pro").models[0].supports_vision, None);
     }
 
     #[test]
@@ -764,13 +791,11 @@ mod budget_tests {
         // Unknown IDs keep image input; known text-only families opt out.
         for model in ["gpt-6-astra", "custom-model", "claude-opus-4-8"] {
             assert!(default_supports_vision(model));
-            assert!(provider_template(model).models[0].supports_vision);
         }
         for model in ["deepseek-flash", "deepseek-v4-pro", "qwen3-coder"] {
             assert!(!default_supports_vision(model));
-            assert!(!provider_template(model).models[0].supports_vision);
         }
-        assert!(provider_template("qwen3-vl-235b").models[0].supports_vision);
+        assert!(default_supports_vision("qwen3-vl-235b"));
     }
 }
 

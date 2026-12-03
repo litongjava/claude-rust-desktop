@@ -42,7 +42,12 @@ impl ProposalRetry {
         false
     }
     fn recovered(&mut self, now: std::time::Instant) -> Option<std::time::Duration> {
-        let elapsed = self.since.map(|since| now.duration_since(since));
+        // Short lock conflicts are expected. Only close a diagnostic episode
+        // that was serious enough to report in the first place.
+        let elapsed = self
+            .since
+            .filter(|_| self.reported)
+            .map(|since| now.duration_since(since));
         *self = Self::default();
         elapsed
     }
@@ -103,6 +108,33 @@ fn proposal_contention_retries_without_blocking_and_reports_only_sustained_failu
     assert_eq!(retry.recovered(now).unwrap().as_secs(), 5);
     assert!(retry.due(now));
     assert!(!retry.failed(now));
+}
+
+#[test]
+fn transient_proposal_conflicts_do_not_create_log_episodes() {
+    let start = std::time::Instant::now();
+    let mut retry = ProposalRetry::default();
+    for second in 0..60 {
+        let now = start + std::time::Duration::from_secs(second);
+        assert!(!retry.failed(now));
+        assert!(retry
+            .recovered(now + std::time::Duration::from_millis(100))
+            .is_none());
+    }
+    // A real five-second outage is still reported once, then closed once.
+    assert!(!retry.failed(start));
+    assert!(retry.failed(start + std::time::Duration::from_secs(5)));
+    assert!(!retry.failed(start + std::time::Duration::from_secs(6)));
+    assert_eq!(
+        retry
+            .recovered(start + std::time::Duration::from_secs(7))
+            .unwrap()
+            .as_secs(),
+        7
+    );
+    assert!(retry
+        .recovered(start + std::time::Duration::from_secs(8))
+        .is_none());
 }
 
 #[test]
@@ -249,34 +281,71 @@ pub(crate) fn observation_banner(session: &Session, occupancy: &Occupancy) -> St
     }
 }
 
-/// The pinned status above the composer. It names the owner and the features
-/// that still work, and carries the currently executing tool when one is known.
+/// The pinned status above the composer. Line 1 names the read-only owner;
+/// Line 2 shows the concise running indicator, start time, and live activity.
 pub(crate) fn observation_status(
     occupancy: Option<&Occupancy>,
     observing: bool,
     activity: Option<&str>,
 ) -> Option<String> {
+    observation_status_with_since(occupancy, observing, activity, None)
+}
+
+pub(crate) fn observation_status_with_since(
+    occupancy: Option<&Occupancy>,
+    observing: bool,
+    activity: Option<&str>,
+    since: Option<&str>,
+) -> Option<String> {
     if !observing {
         return None;
     }
-    let base = match occupancy {
-        Some(Occupancy::Job(job)) => format!(
-            "\u{25cf} Read-only · occupied by Task {} (partial features: observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)",
-            job.id
-        ),
-        Some(Occupancy::Lease) | None => "\u{25cf} Read-only · occupied by another worker (partial features: observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)".into(),
-    };
-    Some(match activity.filter(|activity| !activity.trim().is_empty()) {
-        Some(activity) => {
-            // The pinned line is single-line terminal text, never a second layout.
-            let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .collect();
-            format!("{base} · {activity}")
+    let (header, mut detail) = match occupancy {
+        Some(Occupancy::Job(job)) => {
+            let job_since = since.map(str::to_owned).or_else(|| {
+                chrono::DateTime::<chrono::Utc>::from_timestamp_millis(job.started_ms as i64)
+                    .map(|time| {
+                        time.with_timezone(&chrono::Local)
+                            .format("%-I:%M %p")
+                            .to_string()
+                    })
+            });
+            let since_part = job_since
+                .map(|t| format!(" since {t}"))
+                .unwrap_or_default();
+            (
+                format!(
+                    "\u{25cf} Read-only · occupied by Task {} (observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)",
+                    job.id
+                ),
+                format!(
+                    "\u{23f3} Task {} running{since_part} · /continue · /tasks attach {} · /exit to leave",
+                    job.id, job.id
+                ),
+            )
         }
-        None => base,
-    })
+        Some(Occupancy::Lease) | None => {
+            let since_part = since
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| format!(" since {t}"))
+                .unwrap_or_default();
+            (
+                "\u{25cf} Read-only · occupied by another worker (observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)".into(),
+                format!(
+                    "\u{23f3} Running in another process{since_part} · /continue · /exit or Ctrl+C to leave"
+                ),
+            )
+        }
+    };
+    if let Some(activity) = activity.filter(|activity| !activity.trim().is_empty()) {
+        let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .collect();
+        detail.push_str(" · ");
+        detail.push_str(&activity);
+    }
+    Some(format!("{header}\n{detail}"))
 }
 
 async fn single_turn(
@@ -301,7 +370,8 @@ async fn single_turn(
     let executable = std::env::current_exe()?;
     // Validate interactive configuration before launching a request that must survive us.
     let history = crate::repl::prompt_history(session)?;
-    let model_label = crate::session_commands::model_label(session).await;
+    let status_bar = crate::session_commands::status_bar(session).await;
+    let model_label = status_bar.render_single_line(session.permission_mode());
     let mut display = TurnDisplay::new_with_initial(
         !crate::display_commands::load(session)?.focus,
         session.permission_mode(),
@@ -313,8 +383,9 @@ async fn single_turn(
         Some(prompt.to_owned()),
     )?
     .with_workspace(&session.workspace);
+    display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
-    display.set_session_context(root, session.selected_session()?);
+    display.set_session_context(session, session.selected_session()?);
     if display.is_live() {
         display.set_transcript(crate::repl::transcript(session).unwrap_or_default());
         display.set_todos(crate::background_commands::todo_items(&session.paths, &session.id));
@@ -411,7 +482,8 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
         &job.session_id,
         &session.paths.data_dir.join("data/workspaces"),
     )?;
-    let model_label = crate::session_commands::model_label(session).await;
+    let status_bar = crate::session_commands::status_bar(session).await;
+    let model_label = status_bar.render_single_line(session.permission_mode());
     let mut display = TurnDisplay::new_with_initial(
         !crate::display_commands::load(session)?.focus,
         session.permission_mode(),
@@ -422,8 +494,12 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
         None,
     )?
     .with_workspace(&workspace);
+    display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
-    display.set_session_context(&session.paths.data_dir, jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?);
+    display.set_session_context(
+        session,
+        jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?,
+    );
     display.notice(&format!(
         "Attached to task {id}. Esc cancels; Ctrl+B or /background detaches without restarting."
     ));
@@ -538,7 +614,7 @@ async fn present(
         error_text.as_deref()
     };
     if display.is_live() {
-        display.set_running_shells(crate::background_commands::running_shells(&session.paths, &session.id));
+        display.set_running_shells(session.closing_shell_count().await);
         display.set_running_agents(crate::background_commands::running_agents(&session.paths, &session.store.db, &session.id).len());
     }
     if !display.is_live() {
@@ -564,6 +640,7 @@ fn restore(input: &mut Option<TerminalInput>, action: Action) {
     if let Some(input) = input {
         match action {
             Action::CyclePermission => input.queue_permission_cycle(),
+            Action::Resume(target) => input.queue_prompt(format!("/resume {target}")),
             Action::Draft(draft) => input.restore_draft(draft),
             Action::Submit(prompt) | Action::Queue(prompt) => input.queue_prompt(prompt),
             Action::SideQuestion(question) => input.queue_prompt(format!("/btw {question}")),
@@ -661,11 +738,11 @@ async fn observe(
                     },
                     Some(Err(error)) if deepseek_code_core::db::is_contention(&error) => {
                         if proposal_retry.since.is_none() {
-                            log_job_observation(root, id, &format!("Goal proposal observation deferred: {error:#}"));
+                            tracing::debug!(error = %error, "Goal proposal observation deferred; retrying");
                         }
                         if proposal_retry.failed(std::time::Instant::now()) {
                             display.notice("Goal proposal status is delayed by database contention. Task output continues.");
-                            log_job_observation(root, id, "Goal proposal observation still deferred after 5000 ms");
+                            log_job_observation(root, id, &format!("Goal proposal observation still deferred after 5000 ms: {error:#}"));
                         }
                     },
                     Some(Err(error)) => {
@@ -751,6 +828,9 @@ async fn observe(
                         if let Some(text) = result_text(&event, streamed) { render_text(display, text)?; }
                         streamed = false;
                     }
+                    if event["type"] == "context_reset" && display.is_live() {
+                        display.set_status_bar(crate::session_commands::status_bar(session).await);
+                    }
                     render(display, &event)?;
                 }
                 let question = jobs::pending_question(root, id, owner)?;
@@ -822,6 +902,9 @@ async fn observe(
                 }
                 if drained && !matches!(job.status.as_str(), "starting"|"running") {
                     if job.session_id == owner && matches!(job.status.as_str(),"completed"|"failed"|"cancelled") {jobs::acknowledge_foreground(root,id,owner)?;}
+                    if matches!(job.status.as_str(), "failed" | "cancelled") {
+                        display.finish_interrupted_calls();
+                    }
                     ensure!(job.status == "completed", "Worker {}: {}{}", id, job.status, job.error.map(|error|format!(" - {error}")).unwrap_or_default());
                     if side.is_none() && !has_proposal { return Ok(false); }
                     display.set_activity(if has_proposal { "Task complete · goal proposal awaiting your choice" } else { "Main task complete - finishing side question" });
@@ -950,6 +1033,13 @@ async fn observe(
                             Err(error) => display.notice(&format!("Permission mode unchanged: {error:#}")),
                         }
                     },
+                    Some(Action::Resume(target)) => {
+                        if target != session.id {
+                            jobs::detach(root, id, owner)?;
+                            restore(input, Action::Resume(target));
+                            return Ok(true);
+                        }
+                    },
                     Some(Action::Detach) => {
                         jobs::detach(root, id, owner)?;
                         display.notice(&format!("Task {id} continues in the background without restarting its request. Use /tasks attach {id} to return."));
@@ -966,6 +1056,7 @@ async fn observe(
                         if side.is_none() { side=Some(Box::pin(async move { crate::background_commands::side_question(session, &question).await })); }
                         else { display.notice("A side question is already running."); }
                     },
+                    Some(Action::Tasks(call)) => call.answer(session).await,
                     Some(Action::McpMenu(req)) => {
                         let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                         if mcp_task.is_none() {
@@ -1356,7 +1447,15 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
             display.record_thinking(text("delta"));
             display.thinking();
         }
-        "usage" => display.reported_usage(&event["usage"]),
+        "usage" => {
+            display.reported_usage(&event["usage"]);
+            if let Some(used) = event["usage"]["input_including_cache"]
+                .as_u64()
+                .filter(|used| *used > 0)
+            {
+                display.update_context_usage(used);
+            }
+        }
         "message_start" => display.set_activity("Composing"),
         "tool_start" => display.tool_started_named(text("id"), text("name"), &event["input"], event["display_title"].as_str()),
         "tool_result" => display.tool_finished(
@@ -1683,10 +1782,10 @@ mod failure_tests {
         record_fixture_owners(&paths, &source_job);
         session.store.db.shard_sql(&parent, |conn| -> anyhow::Result<()> {
             let key = format!("session.goal-proposals.{parent}");
-            let text: String = conn.query_row("SELECT value FROM peripheral_settings WHERE key=?1", [&key], |row| row.get(0))?;
+            let text: String = conn.query_row("SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1", [&key], |row| row.get(0))?;
             let mut value: Value = serde_json::from_str(&text)?;
             value["pending"]["source_job"] = serde_json::json!(source_id);
-            conn.execute("UPDATE peripheral_settings SET value=?1 WHERE key=?2", [serde_json::to_string(&value)?, key])?;
+            conn.execute("UPDATE deepseek_code_peripheral_settings SET value=?1 WHERE key=?2", [serde_json::to_string(&value)?, key])?;
             Ok(())
         }).unwrap().unwrap();
         std::fs::write(directory.join("state.json"), serde_json::to_vec(&job).unwrap()).unwrap();
@@ -1985,7 +2084,7 @@ mod failure_tests {
         session.store.db.shard_sql(&parent, |conn| -> anyhow::Result<()> {
             let key = format!("session.goal-proposals.{parent}");
             let text: String = conn.query_row(
-                "SELECT value FROM peripheral_settings WHERE key=?1",
+                "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
                 [&key],
                 |row| row.get(0),
             )?;
@@ -1995,7 +2094,7 @@ mod failure_tests {
                 "touched_ms": chrono::Utc::now().timestamp_millis(),
             });
             conn.execute(
-                "UPDATE peripheral_settings SET value=?1 WHERE key=?2",
+                "UPDATE deepseek_code_peripheral_settings SET value=?1 WHERE key=?2",
                 [serde_json::to_string(&state)?, key],
             )?;
             Ok(())
@@ -2662,6 +2761,6 @@ mod status_tests {
         };
         let task = observation_status(Some(&Occupancy::Job(job)), true, None).unwrap();
         assert!(task.contains("occupied by Task job-1"), "{task}");
-        assert!(!task.contains("Running"), "{task}");
+        assert!(task.contains("\u{23f3} Task job-1 running"), "{task}");
     }
 }

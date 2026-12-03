@@ -32,10 +32,12 @@ impl TeamServer {
             path,
             tokens: Arc::new(tokens),
         };
-        server.open()?.execute_batch("PRAGMA journal_mode=WAL;
-            CREATE TABLE IF NOT EXISTS team_sequence(team TEXT PRIMARY KEY,revision INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS team_entries(team TEXT NOT NULL,id TEXT NOT NULL,revision INTEGER NOT NULL,memory TEXT NOT NULL,PRIMARY KEY(team,id));
-            CREATE TABLE IF NOT EXISTS team_mutations(team TEXT NOT NULL,mutation TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(team,mutation));")?;
+        let conn = server.open()?;
+        crate::db::peripheral_schemas::init_peripheral_schema(
+            &conn,
+            crate::db::peripheral_schemas::TEAM_SERVER_LEGACY_TABLES,
+            crate::db::peripheral_schemas::TEAM_SERVER_SCHEMA_SQL,
+        )?;
         Ok(server)
     }
     fn open(&self) -> Result<Connection> {
@@ -70,7 +72,7 @@ impl TeamServer {
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut cursor: i64 = tx
             .query_row(
-                "SELECT revision FROM team_sequence WHERE team=?1",
+                "SELECT revision FROM deepseek_code_team_sequence WHERE team=?1",
                 [team],
                 |r| r.get(0),
             )
@@ -90,7 +92,7 @@ impl TeamServer {
             );
             let previous: Option<String> = tx
                 .query_row(
-                    "SELECT result FROM team_mutations WHERE team=?1 AND mutation=?2",
+                    "SELECT result FROM deepseek_code_team_mutations WHERE team=?1 AND mutation=?2",
                     params![team, mutation.mutation],
                     |r| r.get(0),
                 )
@@ -101,7 +103,7 @@ impl TeamServer {
             }
             let existing: Option<String> = tx
                 .query_row(
-                    "SELECT memory FROM team_entries WHERE team=?1 AND id=?2",
+                    "SELECT memory FROM deepseek_code_team_entries WHERE team=?1 AND id=?2",
                     params![team, mutation.memory.id],
                     |r| r.get(0),
                 )
@@ -118,18 +120,18 @@ impl TeamServer {
             cursor += 1;
             let mut saved = mutation.clone();
             saved.memory.revision = cursor;
-            tx.execute("INSERT INTO team_entries(team,id,revision,memory) VALUES(?1,?2,?3,?4) ON CONFLICT(team,id) DO UPDATE SET revision=excluded.revision,memory=excluded.memory",
+            tx.execute("INSERT INTO deepseek_code_team_entries(team,id,revision,memory) VALUES(?1,?2,?3,?4) ON CONFLICT(team,id) DO UPDATE SET revision=excluded.revision,memory=excluded.memory",
                 params![team,saved.memory.id,cursor,serde_json::to_string(&saved.memory)?])?;
             tx.execute(
-                "INSERT INTO team_mutations(team,mutation,result) VALUES(?1,?2,?3)",
+                "INSERT INTO deepseek_code_team_mutations(team,mutation,result) VALUES(?1,?2,?3)",
                 params![team, saved.mutation, serde_json::to_string(&saved)?],
             )?;
             accepted.push(saved);
         }
-        tx.execute("INSERT INTO team_sequence(team,revision) VALUES(?1,?2) ON CONFLICT(team) DO UPDATE SET revision=excluded.revision",params![team,cursor])?;
+        tx.execute("INSERT INTO deepseek_code_team_sequence(team,revision) VALUES(?1,?2) ON CONFLICT(team) DO UPDATE SET revision=excluded.revision",params![team,cursor])?;
         let changes = {
             let mut stmt = tx.prepare(
-                "SELECT memory FROM team_entries WHERE team=?1 AND revision>?2 ORDER BY revision",
+                "SELECT memory FROM deepseek_code_team_entries WHERE team=?1 AND revision>?2 ORDER BY revision",
             )?;
             let json = stmt
                 .query_map(params![team, request.cursor], |r| r.get::<_, String>(0))?

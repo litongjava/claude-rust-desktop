@@ -239,6 +239,7 @@ pub(crate) async fn execute(
         McpOp::ListPlugins
         | McpOp::ReloadPlugins
         | McpOp::SetPluginEnabled { .. }
+        | McpOp::SyncMode
         => {
             anyhow::bail!("MCP operation requires an owner")
         }

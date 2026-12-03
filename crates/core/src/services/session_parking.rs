@@ -200,7 +200,7 @@ mod tests {
             .db
             .fixture_shard(&child, |conn| {
                 conn.execute(
-                    "INSERT INTO peripheral_settings(key,value) VALUES(?1,'bypass')",
+                    "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,'bypass')",
                     [format!("cli.permission-mode.{child}")],
                 )
             })
@@ -226,7 +226,7 @@ mod tests {
             .db
             .fixture_directory(|conn| {
                 conn.execute(
-                    "UPDATE project_folders SET trusted=0 WHERE project_id=?1",
+                    "UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=?1",
                     [&project.id],
                 )
             })

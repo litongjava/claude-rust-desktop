@@ -48,10 +48,9 @@ fn finish(output: Output) -> Run {
     }
 }
 
-fn empty_text(root: &Path) -> String {
+fn empty_text(root_display: &str) -> String {
     format!(
-        "Local coordination: {}\nCoverage: participating CLI sessions and persistent workers.\nNo live local sessions.\n",
-        root.display()
+        "Local coordination: {root_display}\nCoverage: participating CLI sessions and persistent workers.\nNo live local sessions.\n"
     )
 }
 
@@ -59,16 +58,40 @@ fn empty_text(root: &Path) -> String {
 /// create the coordination root, the data directory or any log.
 #[test]
 fn sessions_live_empty_does_not_create_state() {
+    use base64::Engine as _;
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("coord");
     let data = temp.path().join("data");
     let root_arg = root.to_str().unwrap().to_owned();
     let data_arg = data.to_str().unwrap().to_owned();
     let args = ["--coordination-dir", &root_arg, "--data-dir", &data_arg];
+    // The CLI canonicalizes the existing parent, including the Windows path prefix.
+    let resolved_root = temp.path().canonicalize().unwrap().join("coord");
+    let native_text = resolved_root.to_str().unwrap();
+    let (encoding, bytes) = if cfg!(windows) {
+        (
+            "windows_utf16le",
+            native_text
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect(),
+        )
+    } else {
+        ("unix_bytes", native_text.as_bytes().to_vec())
+    };
+    let root_display: String = bytes
+        .iter()
+        .map(|&b| match b {
+            b'\\' => r"\\".into(),
+            b' '..=b'~' => char::from(b).to_string(),
+            _ => format!(r"\x{b:02x}"),
+        })
+        .collect();
 
     let text = run_live(&args, &[], None);
     assert!(text.status.success(), "stderr: {}", text.stderr);
-    assert_eq!(text.stdout, empty_text(&root));
+    assert_eq!(text.stdout, empty_text(&root_display));
     assert!(text.stderr.is_empty());
 
     let json = run_live(&[&args[..], &["--json"]].concat(), &[], None);
@@ -79,8 +102,12 @@ fn sessions_live_empty_does_not_create_state() {
     assert_eq!(value["coverage"], "cli_and_persistent_workers");
     assert_eq!(value["groups"], serde_json::json!([]));
     assert_eq!(value["truncated"], false);
-    assert_eq!(value["root"]["display"], root.display().to_string());
-    assert_eq!(value["root"]["encoding"], "unix_bytes");
+    assert_eq!(value["root"]["display"], root_display);
+    assert_eq!(value["root"]["encoding"], encoding);
+    assert_eq!(
+        value["root"]["base64"],
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    );
     assert!(value["observed_ms"].as_i64().unwrap() > 0);
 
     assert!(
@@ -1108,8 +1135,7 @@ fn write_settings(data: &Path, enabled: bool) {
 }
 
 #[cfg(target_os = "linux")]
-#[path = "../support/linux_terminal.rs"]
-mod linux_terminal;
+use crate::linux_terminal;
 
 #[cfg(target_os = "linux")]
 use linux_terminal::write_provider;
@@ -2142,7 +2168,7 @@ async fn registry_failed_worktree_startup_publishes_no_row() {
     .unwrap();
     std::fs::create_dir_all(&wrapper).unwrap();
     let script = wrapper.join("git");
-    std::fs::write(
+    crate::test_executable::write(
         &script,
         format!(
             "#!/bin/sh\nif [ \"$1\" = worktree ] && [ \"$2\" = add ]; then\n  echo 'ROUND06B_WORKTREE_FAILURE' >&2\n  exit 7\nfi\nexec '{}' \"$@\"\n",

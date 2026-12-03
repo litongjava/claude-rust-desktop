@@ -938,7 +938,7 @@ trait ProcSource {
     fn list_pids(&self) -> Result<Vec<u32>>;
     /// The stat fields of one process.
     ///
-    /// `Ok(None)` means the process no longer exists (`ENOENT`), which is the
+    /// `Ok(None)` means the process no longer exists (`ENOENT` or `ESRCH`), which is the
     /// normal race against a member exiting. `Err` means its state could not be
     /// established (permission, I/O, unparsable record); cleanup must treat
     /// that as unknown rather than as disappearance.
@@ -969,22 +969,31 @@ impl ProcSource for ProcFs {
     }
 
     fn stat(&self, pid: u32) -> Result<Option<ProcStat>> {
-        let text = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(text) => text,
-            // The only expected failure is that the process exited between the
-            // listing and this read.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("Reading /proc/{pid}/stat; its session cannot be verified")
-                })
-            }
-        };
-        let stat = parse_proc_stat(&text).ok_or_else(|| {
-            anyhow!("The /proc/{pid}/stat record is not readable as a process stat line")
-        })?;
-        Ok(Some(stat))
+        stat_from_read(pid, std::fs::read_to_string(format!("/proc/{pid}/stat")))
     }
+}
+
+fn stat_from_read(pid: u32, read: std::io::Result<String>) -> Result<Option<ProcStat>> {
+    let text = match read {
+        Ok(text) => text,
+        // Opening the file may race with exit (ENOENT). Reading an opened
+        // proc entry can also race with the task being removed (ESRCH).
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("Reading /proc/{pid}/stat; its session cannot be verified")
+            });
+        }
+    };
+    let stat = parse_proc_stat(&text).ok_or_else(|| {
+        anyhow!("The /proc/{pid}/stat record is not readable as a process stat line")
+    })?;
+    Ok(Some(stat))
 }
 
 /// Every live process whose recorded session is exactly `session`, excluding
@@ -2643,6 +2652,22 @@ mod tests {
         source.listing_fails = true;
         assert!(session_members_with(&source, 41).is_err());
         assert!(signal_session_with(&source, 41).is_err());
+    }
+
+    #[test]
+    fn proc_stat_distinguishes_disappearance_from_other_read_failures() {
+        use rustix::io::Errno;
+
+        for errno in [Errno::NOENT, Errno::SRCH] {
+            assert!(stat_from_read(99, Err(errno.into())).unwrap().is_none());
+        }
+        for errno in [Errno::ACCESS, Errno::IO] {
+            let error = stat_from_read(99, Err(errno.into())).unwrap_err();
+            assert!(error.to_string().contains("/proc/99/stat"));
+            let cause = error.downcast_ref::<std::io::Error>().unwrap();
+            assert_eq!(cause.raw_os_error(), Some(errno.raw_os_error()));
+        }
+        assert!(stat_from_read(99, Ok("invalid stat".into())).is_err());
     }
 
     #[test]

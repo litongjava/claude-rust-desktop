@@ -434,8 +434,9 @@ impl Project {
     }
 
     fn configure(&self, base: &str, api_format: &str) {
+        std::fs::create_dir_all(self.data().join("config")).unwrap();
         std::fs::write(
-            self.data().join("providers.json"),
+            self.data().join("config/providers.json"),
             provider_config(base, api_format).to_string(),
         )
         .unwrap();
@@ -485,7 +486,8 @@ impl Project {
             }],
             "default_provider_id": id
         });
-        std::fs::write(self.data().join("config.json"), config.to_string()).unwrap();
+        std::fs::create_dir_all(self.data().join("config")).unwrap();
+        std::fs::write(self.data().join("config/config.json"), config.to_string()).unwrap();
     }
 
     /// A small positive idle deadline and a bounded retry budget, in the cwd
@@ -639,7 +641,7 @@ fn persisted_snapshots(data: &Path, session: &str) -> Vec<Value> {
     let db = paths.open_database().unwrap();
     db.shard_sql(session, |conn| -> anyhow::Result<Value> {
         let message: String = conn.query_row(
-            "SELECT id FROM messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
+            "SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
             [session],
             |row| row.get(0),
         )?;
@@ -659,7 +661,7 @@ fn turn_rows(data: &Path, session: &str) -> Vec<(String, String)> {
     let db = paths.open_database().unwrap();
     db.shard_sql(session, |conn| -> anyhow::Result<Vec<(String, String)>> {
         let mut statement = conn.prepare(
-            "SELECT id,status FROM execution_turns WHERE conversation_id=?1 ORDER BY started_at, rowid",
+            "SELECT id,status FROM deepseek_code_execution_turns WHERE conversation_id=?1 ORDER BY started_at, rowid",
         )?;
         let mut rows = statement.query([session])?;
         let mut out = Vec::new();
@@ -693,7 +695,7 @@ fn turn_status(data: &Path, session: &str) -> String {
     let db = paths.open_database().unwrap();
     db.shard_sql(session, |conn| -> anyhow::Result<String> {
         Ok(conn.query_row(
-            "SELECT status FROM execution_turns WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+            "SELECT status FROM deepseek_code_execution_turns WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
             [session],
             |row| row.get(0),
         )?)
@@ -752,8 +754,14 @@ async fn attempts_are_consistent_between_cli_output_server_and_session() {
         assert_eq!(event["attempts"], index + 1);
         assert_eq!(event["failure"]["stage"], "send");
     }
-    assert!(text.contains("正在重连"));
-    assert!(text.contains("第7次重连"));
+    assert!(
+        text.contains("正在重连") || text.contains("Reconnecting"),
+        "missing reconnect notice: {text}"
+    );
+    assert!(
+        text.contains("第7次重连") || text.contains("Reconnect #7"),
+        "missing 7th reconnect notice: {text}"
+    );
     assert!(!log.contains(API_KEY));
     let snapshots = persisted_snapshots(&project.data(), SESSION_MARKER);
     let failure = snapshots
@@ -1061,7 +1069,7 @@ async fn a_completed_tool_is_not_rerun_after_a_stream_interruption() {
     let content: String = db
         .shard_sql(SESSION_MARKER, |conn| -> anyhow::Result<String> {
             Ok(conn.query_row(
-                "SELECT content FROM messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
+                "SELECT content FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
                 [SESSION_MARKER],
                 |row| row.get(0),
             )?)
@@ -2709,7 +2717,7 @@ fn stored_assistant(data: &Path, session: &str) -> (String, String) {
     let db = paths.open_database().unwrap();
     db.shard_sql(session, |conn| -> anyhow::Result<(String, String)> {
         Ok(conn.query_row(
-            "SELECT content, COALESCE(thinking,'') FROM messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
+            "SELECT content, COALESCE(thinking,'') FROM deepseek_code_messages WHERE conversation_id=?1 AND role='assistant' ORDER BY sort_order DESC LIMIT 1",
             [session],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?)
@@ -2724,7 +2732,7 @@ fn tool_rows(data: &Path, session: &str) -> Vec<(String, String)> {
     let db = paths.open_database().unwrap();
     db.shard_sql(session, |conn| -> anyhow::Result<Vec<(String, String)>> {
         let mut statement = conn.prepare(
-            "SELECT tc.name, COALESCE(tc.input,'') FROM tool_calls tc JOIN messages m ON m.id=tc.message_id WHERE m.conversation_id=?1 ORDER BY m.sort_order, tc.sort_order",
+            "SELECT tc.name, COALESCE(tc.input,'') FROM deepseek_code_tool_calls tc JOIN deepseek_code_messages m ON m.id=tc.message_id WHERE m.conversation_id=?1 ORDER BY m.sort_order, tc.sort_order",
         )?;
         let mut rows = statement.query([session])?;
         let mut out = Vec::new();
@@ -2981,25 +2989,59 @@ const MIXED_CHOICES: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"conte
 /// Step two carries `model` (so `responseModel` appears) and no finish reason.
 const MIXED_FOLLOWUP: &str = "data: {\"id\":\"mock-2\",\"model\":\"fixture-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"After\"},\"finish_reason\":null}]}\n\n";
 
-/// The raw `message_trajectory.requests_json` entries for a session, in message
-/// and request order. The stored form is what the differential pins, so it is
-/// read without hydrating the externalized fields.
+/// The raw `deepseek_code_message_trajectory_requests` entries for a session, in
+/// message and request order. The stored form is what the differential pins, so
+/// it is read without hydrating the externalized header blobs.
 fn all_snapshots(data: &Path, session: &str) -> Vec<Value> {
     let paths = deepseek_code_core::runtime::RuntimePaths::new(data.to_path_buf()).unwrap();
     let db = paths.open_database().unwrap();
     db.shard_sql(session, |conn| -> anyhow::Result<Vec<Value>> {
         let mut statement = conn.prepare(
-            "SELECT mt.requests_json FROM message_trajectory mt JOIN messages m ON m.id=mt.message_id WHERE m.conversation_id=?1 AND m.role='assistant' ORDER BY m.sort_order",
+            "SELECT mt.extra_json, mt.system_prompt_ref, mt.tools_ref, mt.system_messages_ref,
+                    mt.provider_reasoning_json, mt.has_response_blocks, mt.response_blocks_json,
+                    r.response_blocks_json
+             FROM deepseek_code_message_trajectory_requests mt
+             JOIN deepseek_code_messages m ON m.id=mt.message_id
+             LEFT JOIN deepseek_code_model_requests r ON r.id=mt.request_id
+             WHERE m.conversation_id=?1 AND m.role='assistant'
+             ORDER BY m.sort_order, mt.seq",
         )?;
-        let rows: Vec<String> = statement
-            .query_map([session], |row| row.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?;
+        let rows = statement.query_map([session], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+            ))
+        })?;
         let mut out = Vec::new();
-        for raw in rows {
-            let value: Value = serde_json::from_str(&raw)?;
-            if let Some(list) = value.as_array() {
-                out.extend(list.iter().cloned());
+        for row in rows {
+            let (extra, sp, tl, sm, pr, has_rb, rb, mrb) = row?;
+            let mut value: Value = serde_json::from_str(&extra)?;
+            if let Some(obj) = value.as_object_mut() {
+                if let Some(h) = sp {
+                    obj.insert("systemPromptRef".into(), Value::String(h));
+                }
+                if let Some(h) = tl {
+                    obj.insert("toolsRef".into(), Value::String(h));
+                }
+                if let Some(h) = sm {
+                    obj.insert("systemMessagesRef".into(), Value::String(h));
+                }
+                if let Some(raw) = pr {
+                    obj.insert("providerReasoning".into(), serde_json::from_str(&raw)?);
+                }
+                if has_rb != 0 {
+                    if let Some(raw) = rb.or(mrb) {
+                        obj.insert("responseBlocks".into(), serde_json::from_str(&raw)?);
+                    }
+                }
             }
+            out.push(value);
         }
         Ok(out)
     })
@@ -3125,6 +3167,9 @@ async fn post_content_disabled_matches_pre_c_snapshot_keys_and_stop_reason() {
             if snapshot["number"] == 2 {
                 expected.insert("responseModel");
             }
+            // Snapshots carry normalized provider usage since request accounting
+            // was unified.
+            expected.insert("normalizedUsage");
             assert_eq!(
                 keys, expected,
                 "{label}: snapshot {index} key set changed: {snapshot:?}"

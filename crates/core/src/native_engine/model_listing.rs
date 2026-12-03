@@ -1256,7 +1256,7 @@ mod tests {
             name: name.into(),
             enabled,
             max_tokens: Some(4096),
-            supports_vision: true,
+            supports_vision: Some(true),
             image_mode: None,
             supports_text: true,
             api: None,
@@ -1265,6 +1265,7 @@ mod tests {
             context_window: context,
             cost_per_1k_input: None,
             cost_per_1k_output: None,
+            reasoning_replay: None,
         }
     }
 

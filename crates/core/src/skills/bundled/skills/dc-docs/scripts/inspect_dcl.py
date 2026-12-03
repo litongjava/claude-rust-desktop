@@ -154,28 +154,50 @@ def cmd_session(args):
     conn, tmp_dir = open_sqlite_readonly(db_path)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        missing = {"messages", "model_requests", "tool_calls", "tool_call_timings"} - tables
+        def resolve_table(base):
+            prefixed = f"deepseek_code_{base}"
+            if prefixed in tables:
+                return prefixed
+            if base in tables:
+                return base
+            return None
+
+        t_messages = resolve_table("messages")
+        t_model_requests = resolve_table("model_requests")
+        t_tool_calls = resolve_table("tool_calls")
+        t_tool_call_timings = resolve_table("tool_call_timings")
+
+        missing = {
+            name
+            for name, resolved in (
+                ("messages", t_messages),
+                ("model_requests", t_model_requests),
+                ("tool_calls", t_tool_calls),
+                ("tool_call_timings", t_tool_call_timings),
+            )
+            if resolved is None
+        }
         if missing:
             print("Note: missing tables: " + ", ".join(sorted(missing))
                   + "; corresponding statistics are unavailable.", file=sys.stderr)
 
         reqs, tcs, msgs = [], [], []
-        if "model_requests" in tables:
-            request_columns = {r[1] for r in conn.execute("PRAGMA table_info(model_requests)")}
-            sql = "SELECT * FROM model_requests ORDER BY rowid"
+        if t_model_requests:
+            request_columns = {r[1] for r in conn.execute(f"PRAGMA table_info({t_model_requests})")}
+            sql = f"SELECT * FROM {t_model_requests} ORDER BY rowid"
             if "origin_session" in request_columns:
-                sql = "SELECT * FROM model_requests WHERE origin_session IS NULL ORDER BY rowid"
+                sql = f"SELECT * FROM {t_model_requests} WHERE origin_session IS NULL ORDER BY rowid"
             reqs = [dict(r) for r in conn.execute(sql)]
-        if "tool_calls" in tables:
-            sql = "SELECT * FROM tool_calls ORDER BY rowid"
-            if "tool_call_timings" in tables:
-                sql = ("SELECT tc.*, tt.duration_ms AS tc_duration_ms FROM tool_calls tc "
-                       "LEFT JOIN tool_call_timings tt ON tc.id = tt.tool_call_id ORDER BY tc.rowid")
+        if t_tool_calls:
+            sql = f"SELECT * FROM {t_tool_calls} ORDER BY rowid"
+            if t_tool_call_timings:
+                sql = (f"SELECT tc.*, tt.duration_ms AS tc_duration_ms FROM {t_tool_calls} tc "
+                       f"LEFT JOIN {t_tool_call_timings} tt ON tc.id = tt.tool_call_id ORDER BY tc.rowid")
             tcs = [dict(r) for r in conn.execute(sql)]
-        if "messages" in tables:
+        if t_messages:
             msgs = list(conn.execute(
-                "SELECT rowid, id, role, created_at, length(content) AS len, "
-                "substr(content, 1, 100) AS preview FROM messages ORDER BY rowid"
+                f"SELECT rowid, id, role, created_at, length(content) AS len, "
+                f"substr(content, 1, 100) AS preview FROM {t_messages} ORDER BY rowid"
             ))
     finally:
         conn.close()

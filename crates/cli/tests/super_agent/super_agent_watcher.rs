@@ -303,7 +303,7 @@ impl Fixture {
             for attempt in 0..400 {
                 let session = f.task().coder.session_id.unwrap();
                 let saved: bool = f.host.context.db.shard_sql(&session, |c| c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM tool_calls t JOIN messages m ON m.id=t.message_id WHERE m.conversation_id=?1 AND t.name='Bash' AND t.output IS NOT NULL AND t.is_error=0)",
+                    "SELECT EXISTS(SELECT 1 FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id WHERE m.conversation_id=?1 AND t.name='Bash' AND t.output IS NOT NULL AND t.is_error=0)",
                     [&session], |r| r.get(0),
                 )).unwrap().unwrap();
                 if saved {
@@ -866,7 +866,7 @@ async fn watcher_blocks_unknown_side_effect_after_observing_real_commit() {
     // Simulate a crash before the completed Bash output reached the transcript.
     // Git already contains its commit; replaying the compound command is unsafe.
     let changed = f.host.context.db.shard_sql(&session, |c| c.execute(
-        "UPDATE tool_calls SET output=NULL WHERE name='Bash' AND message_id IN (SELECT id FROM messages WHERE conversation_id=?1)",
+        "UPDATE deepseek_code_tool_calls SET output=NULL WHERE name='Bash' AND message_id IN (SELECT id FROM deepseek_code_messages WHERE conversation_id=?1)",
         [&session],
     )).unwrap().unwrap();
     assert_eq!(changed, 1);

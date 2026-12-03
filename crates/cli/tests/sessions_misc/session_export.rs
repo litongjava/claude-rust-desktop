@@ -282,18 +282,16 @@ fn reconstruct_history_related_records_and_fork_after_rewind() -> Result<()> {
         let body = blobs[0]["body"].as_str().unwrap();
         assert_eq!(serde_json::from_str::<String>(body)?, large);
         assert_eq!(blobs[0]["hash"], hash(body.as_bytes()));
-        let snapshots: Vec<Value> = serde_json::from_str(
-            of(rows, "request_snapshot")[0]["requests_json"]
-                .as_str()
-                .unwrap(),
-        )?;
+        // Each trajectory request is exported as its own row.
+        let snapshots = of(rows, "request_snapshot");
         assert_eq!(snapshots.len(), 2);
         let requests = of(rows, "model_request");
         for r in snapshots {
-            assert_eq!(r["systemPromptRef"], blobs[0]["hash"]);
+            assert_eq!(r["message_id"], assistant["id"]);
+            assert_eq!(r["system_prompt_ref"], blobs[0]["hash"]);
             assert!(requests
                 .iter()
-                .any(|n| n["id"] == r["id"] && n["message_id"] == assistant["id"]));
+                .any(|n| n["id"] == r["request_id"] && n["message_id"] == assistant["id"]));
         }
         assert_eq!(of(rows, "tool_note")[0]["note"], "note");
         assert_eq!(of(rows, "tool_duration")[0]["duration_ms"], 52);
@@ -733,7 +731,7 @@ fn check_bad_blob(missing: bool) -> Result<()> {
                 .join("session.db"),
         )?;
         assert_eq!(
-            db.execute("UPDATE request_blobs SET body=?1", ["wrong body"])?,
+            db.execute("UPDATE deepseek_code_request_blobs SET body=?1", ["wrong body"])?,
             1
         );
     }
@@ -839,7 +837,7 @@ fn leave_pending_delete_for_host_recovery() -> Result<()> {
     assert!(fault.open_session(id)?.delete().is_err());
     let db = rusqlite::Connection::open(root.path().join("global.db"))?;
     let intent = || {
-        db.query_row("SELECT operation FROM lifecycle WHERE id=?1", [id], |r| {
+        db.query_row("SELECT operation FROM deepseek_code_lifecycle WHERE id=?1", [id], |r| {
             r.get::<_, String>(0)
         })
     };

@@ -30,38 +30,46 @@ pub(in crate::native_engine) fn anthropic_content(content: &Value) -> Result<Ant
 }
 
 pub(in crate::native_engine) fn normalize_messages(messages: &[Value]) -> Result<Vec<Value>> {
-    messages
-        .iter()
-        .map(|message| {
-            let mut message = message.clone();
-            if let Some(blocks) = message["content"].as_array_mut() {
-                for block in blocks {
-                    if block["type"] == "attachment" {
-                        *block =
-                            json!({"type":"text","text":crate::runtime::attachment_text(block)?});
-                    }
-                    if matches!(block["type"].as_str(), Some("image" | "image_url")) {
-                        // One unusable historical image must not fail the turn;
-                        // structured input is still validated where it enters.
-                        match crate::runtime::normalize_user_content(&json!([block])) {
-                            Ok(normalized) => {
-                                *block = normalized[0].clone();
-                                // Display metadata belongs to saved messages, not provider protocols.
-                                if let Some(object) = block.as_object_mut() {
-                                    object.remove("fileName");
-                                    object.remove("size");
-                                }
+    let mut messages = messages.to_vec();
+    normalize_rows(&mut messages)?;
+    Ok(messages)
+}
+
+pub(super) fn normalize_rows(messages: &mut [Value]) -> Result<()> {
+    use crate::db::model_results::OCCURRENCE_ID;
+    for message in messages {
+        if message["role"] == "tool" {
+            message.as_object_mut().unwrap().remove(OCCURRENCE_ID);
+        }
+        if let Some(blocks) = message["content"].as_array_mut() {
+            for block in blocks {
+                if block["type"] == "tool_result" {
+                    block.as_object_mut().unwrap().remove(OCCURRENCE_ID);
+                }
+                if block["type"] == "attachment" {
+                    *block = json!({"type":"text","text":crate::runtime::attachment_text(block)?});
+                }
+                if matches!(block["type"].as_str(), Some("image" | "image_url")) {
+                    // One unusable historical image must not fail the turn;
+                    // structured input is still validated where it enters.
+                    match crate::runtime::normalize_user_content(&json!([block])) {
+                        Ok(normalized) => {
+                            *block = normalized[0].clone();
+                            // Display metadata belongs to saved messages, not provider protocols.
+                            if let Some(object) = block.as_object_mut() {
+                                object.remove("fileName");
+                                object.remove("size");
                             }
-                            Err(error) => {
-                                *block = json!({"type":"text","text":format!(
-                                    "[Image omitted: {error}; re-read the file if the image is needed.]"
-                                )});
-                            }
+                        }
+                        Err(error) => {
+                            *block = json!({"type":"text","text":format!(
+                                "[Image omitted: {error}; re-read the file if the image is needed.]"
+                            )});
                         }
                     }
                 }
             }
-            Ok(message)
-        })
-        .collect()
+        }
+    }
+    Ok(())
 }

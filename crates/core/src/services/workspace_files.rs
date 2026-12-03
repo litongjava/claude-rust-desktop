@@ -526,7 +526,7 @@ mod tests {
             0,
         )
         .unwrap();
-        conn.execute("INSERT INTO conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES('session','project',?1,?1,?2,'fixture-worktree')", rusqlite::params![source.to_string_lossy(),worktree.to_string_lossy()]).unwrap();
+        conn.execute("INSERT INTO deepseek_code_conversation_worktrees(conversation_id,project_id,source_path,repo_path,path,branch) VALUES('session','project',?1,?1,?2,'fixture-worktree')", rusqlite::params![source.to_string_lossy(),worktree.to_string_lossy()]).unwrap();
         let roots = roots(
             &conn,
             dir.path(),

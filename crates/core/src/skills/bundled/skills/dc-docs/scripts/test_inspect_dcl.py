@@ -168,6 +168,36 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(summary["tokens"]["reasoning"], 100)
             self.assertEqual(summary["tokens"]["cache_miss_spikes"], 1)
 
+    def test_prefixed_deepseek_code_tables(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = Path(d) / "session.db"
+            conn = sqlite3.connect(str(db))
+            with conn:
+                conn.execute("CREATE TABLE deepseek_code_messages(id TEXT, role TEXT, content TEXT, created_at TEXT)")
+                conn.execute("INSERT INTO deepseek_code_messages VALUES ('m1', 'user', 'hello', '2026-01-01')")
+                conn.execute(
+                    "CREATE TABLE deepseek_code_model_requests(request_number INTEGER, started_at_ms INTEGER, "
+                    "ended_at_ms INTEGER, total_duration_ms INTEGER, ttft_ms INTEGER, "
+                    "generation_ms INTEGER, input_tokens INTEGER, cache_read_tokens INTEGER, "
+                    "output_tokens INTEGER, reasoning_tokens INTEGER, response_blocks_json TEXT, origin_session TEXT)"
+                )
+                conn.execute(
+                    "INSERT INTO deepseek_code_model_requests VALUES (1, 1, 2, 10, 5, 5, 12000, 9000, 500, 100, '[]', NULL)"
+                )
+                conn.execute("CREATE TABLE deepseek_code_tool_calls(id TEXT, name TEXT, input TEXT)")
+                conn.execute("INSERT INTO deepseek_code_tool_calls VALUES ('t1', 'Read', '{}')")
+                conn.execute("CREATE TABLE deepseek_code_tool_call_timings(tool_call_id TEXT, duration_ms INTEGER)")
+                conn.execute("INSERT INTO deepseek_code_tool_call_timings VALUES ('t1', 1200)")
+            conn.close()
+            result = run_cli("session", db, "--json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            summary = json.loads(result.stdout)
+            self.assertEqual(summary["model_requests"], 1)
+            self.assertEqual(summary["tool_calls"], 1)
+            self.assertNotIn("missing_tables", summary)
+            self.assertAlmostEqual(summary["timing"]["tool_total_s"], 1.2, places=1)
+
     def test_stream_legacy_result_usage(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "run.jsonl"

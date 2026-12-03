@@ -225,7 +225,7 @@ async fn foreground_agent_accepts_model_effort_and_worktree_without_backgroundin
         .db
         .fixture_directory(|conn| {
             conn.execute(
-                "UPDATE conversation_worktrees SET source_path=?1 WHERE conversation_id=?2",
+                "UPDATE deepseek_code_conversation_worktrees SET source_path=?1 WHERE conversation_id=?2",
                 rusqlite::params![context.paths.data_dir.to_string_lossy(), child],
             )
         })
@@ -452,7 +452,7 @@ async fn foreign_owner_changed_policy_changed_trust_and_lost_configuration_make_
         .unwrap_err()
         .to_string()
         .contains("needs_resume"));
-    context.db.fixture_directory(|conn|conn.execute("UPDATE project_folders SET trusted=0 WHERE project_id=(SELECT project_id FROM conversations WHERE id=?1)",[&child])).unwrap().unwrap();
+    context.db.fixture_directory(|conn|conn.execute("UPDATE deepseek_code_project_folders SET trusted=0 WHERE project_id=(SELECT project_id FROM deepseek_code_conversations WHERE id=?1)",[&child])).unwrap().unwrap();
     assert!(first
         .resume_owned_child(&child, Some("trust revoked"), false)
         .await
@@ -524,6 +524,33 @@ async fn unchanged_mode_keeps_resume_but_mode_away_and_back_invalidates_snapshot
         .to_string()
         .contains("policy changed"));
     assert_eq!(api.requests.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn memory_maintenance_child_obeys_agent_denial_and_has_no_tools() {
+    use crate::permissions::{rules::PermissionAction, PermissionMode};
+    let (_temp, context, store, parent, cwd) = fixture();
+    let (url, api, server) = endpoint().await;
+    api.json_mode.store(true, Ordering::Relaxed);
+    let registry: OwnedChildren = Default::default();
+    let permissions = crate::runtime::default_permissions();
+    permissions.set_mode(PermissionMode::BypassPermissions);
+    let executor = owner(&context, &parent, &cwd, &url, registry.clone())
+        .with_permission_manager(permissions.clone());
+    let input = json!({"agent_type":"memory-review","description":"Review memory","prompt":"Memory archive review: fixture"});
+    let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false});
+    permissions.set_launch_rules(&parent, HashMap::from([("Agent".into(), PermissionAction::Deny)])).unwrap();
+    assert!(executor.memory_review_child(&input, schema.clone()).await.is_err());
+    assert!(api.requests.lock().unwrap().is_empty());
+    permissions.set_launch_rules(&parent, HashMap::new()).unwrap();
+    let result = executor.memory_review_child(&input, schema).await.unwrap();
+    assert_eq!(result["result"], r#"{"ok":true}"#);
+    assert!(!store.history(result["session_id"].as_str().unwrap()).unwrap().is_empty());
+    let requests = api.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0]["tools"].as_array().is_none_or(Vec::is_empty));
+    assert!(registry.lock().unwrap().is_empty());
     server.abort();
 }
 
@@ -610,7 +637,7 @@ fn private_session_execution_lease_rejects_other_engine_until_drop() {
         .db
         .fixture_directory(|conn| {
             conn.execute(
-                "UPDATE conversations SET workspace_mode='chat',project_id=NULL WHERE id=?1",
+                "UPDATE deepseek_code_conversations SET workspace_mode='chat',project_id=NULL WHERE id=?1",
                 [&parent],
             )
         })

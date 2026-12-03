@@ -26,7 +26,7 @@ impl Fixture {
             .join(&id)
             .join("state.json");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        context.db.directory_sql(|c|c.execute("INSERT INTO background_agents(job,parent_incarnation,child_incarnation,agent_type,description,started_at) SELECT ?1,p.incarnation,c.incarnation,'general','ACTIVE_AGENT_SENTINEL',datetime('now') FROM conversations p,conversations c WHERE p.id=?2 AND c.id=?3", (&id,&parent,&child))).unwrap().unwrap();
+        context.db.directory_sql(|c|c.execute("INSERT INTO deepseek_code_background_agents(job,parent_incarnation,child_incarnation,agent_type,description,started_at) SELECT ?1,p.incarnation,c.incarnation,'general','ACTIVE_AGENT_SENTINEL',datetime('now') FROM deepseek_code_conversations p, deepseek_code_conversations c WHERE p.id=?2 AND c.id=?3", (&id,&parent,&child))).unwrap().unwrap();
         context.db.seed_preference(&child, deepseek_code_core::db::session_store::settings::CHILD_PROGRESS, &json!({"parent_session_id":parent,"status":"running","description":"ACTIVE_AGENT_SENTINEL"})).unwrap();
         let owners = json!({
             "parent":store.db.open_session(&parent).unwrap().incarnation(),
@@ -177,12 +177,8 @@ fn expired_agents_stop_counting_and_heartbeat_recovery_restores_them() {
     fixture.job.heartbeat_ms -= 20_000;
     fixture.save();
     assert!(fixture.agents().is_empty());
-    let report = crate::extended_commands::active_agents_text(
-        &fixture.context.paths,
-        &fixture.job.parent_session_id,
-    )
-    .unwrap();
-    assert!(report.starts_with("No active agents"), "{report}");
+    let report = crate::agent_commands::center::text(&fixture.context, None).unwrap();
+    assert!(report.contains("Working 0"), "{report}");
     let observed =
         background_sessions::get(&fixture.context.paths.data_dir, &fixture.job.id).unwrap();
     assert_eq!(observed.status, "unresponsive");

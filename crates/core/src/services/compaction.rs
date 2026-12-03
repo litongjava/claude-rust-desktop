@@ -187,7 +187,17 @@ fn committing_compaction_ends_the_previous_failure_streak() {
     }
 }
 
+/// Evidence from the successful provider POST covering the cut. Segmented or
+/// cached generations without a single such POST leave this empty.
+#[derive(Default, Clone, Copy)]
+pub struct CompactionInput {
+    pub measured: Option<u64>,
+    pub estimated: Option<u64>,
+}
+
+#[derive(Default)]
 pub struct GeneratedSummary {
+    pub input: CompactionInput,
     pub text: String,
     pub native: Option<Value>,
 }
@@ -203,7 +213,10 @@ impl GeneratedSummary {
 }
 impl From<String> for GeneratedSummary {
     fn from(text: String) -> Self {
-        Self { text, native: None }
+        Self {
+            text,
+            ..Default::default()
+        }
     }
 }
 impl From<&str> for GeneratedSummary {
@@ -267,7 +280,7 @@ impl std::fmt::Display for CompactionCount {
 fn boundary_attribution(conn: &rusqlite::Connection, session: &str) -> Result<(u64, u64)> {
     let created: Option<String> = conn
         .query_row(
-            "SELECT created_at FROM conversations WHERE id=?1",
+            "SELECT created_at FROM deepseek_code_conversations WHERE id=?1",
             [session],
             |row| row.get(0),
         )
@@ -276,7 +289,7 @@ fn boundary_attribution(conn: &rusqlite::Connection, session: &str) -> Result<(u
         .as_deref()
         .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok());
     let mut statement = conn.prepare(
-        "SELECT created_at FROM messages WHERE conversation_id=?1 AND is_compact_boundary=1",
+        "SELECT created_at FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1",
     )?;
     let mut own = 0u64;
     let mut inherited = 0u64;
@@ -295,7 +308,7 @@ fn saved_count(conn: &rusqlite::Connection, session: &str) -> Result<Option<u64>
     use rusqlite::OptionalExtension;
     let value: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [count_key(session)],
             |row| row.get(0),
         )
@@ -307,7 +320,7 @@ fn legacy_marked(conn: &rusqlite::Connection, session: &str) -> Result<bool> {
     use rusqlite::OptionalExtension;
     let value: Option<String> = conn
         .query_row(
-            "SELECT value FROM peripheral_settings WHERE key=?1",
+            "SELECT value FROM deepseek_code_peripheral_settings WHERE key=?1",
             [legacy_key(session)],
             |row| row.get(0),
         )
@@ -344,6 +357,10 @@ pub struct CommittedCompaction {
     pub summarized_messages: usize,
     pub summary_path: Option<String>,
     pub export_error: Option<String>,
+    pub context_tokens_before: Option<u64>,
+    pub context_tokens_after: Option<u64>,
+    pub summary_tokens: Option<u64>,
+    pub summary: Option<String>,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
 }
@@ -411,6 +428,21 @@ impl CompactionTracker {
         self.started.elapsed().as_millis() as u64
     }
 
+    fn record_result(&self, result: &CompactionResult) {
+        self.record(CommittedCompaction {
+            message_id: result.message_id.clone(),
+            summarized_messages: result.summarized_messages,
+            summary_path: result.summary_path.clone(),
+            export_error: result.export_error.clone(),
+            context_tokens_before: result.context_tokens_before,
+            context_tokens_after: result.context_tokens_after,
+            summary_tokens: result.summary_tokens,
+            summary: result.summary.clone(),
+            warnings: result.warnings.clone(),
+            elapsed_ms: result.duration_ms,
+        });
+    }
+
     fn record(&self, outcome: CommittedCompaction) {
         // Store the outcome before the flag, so `is_committed` never observes a
         // save whose result a cancelling caller cannot read.
@@ -434,11 +466,11 @@ pub struct PreparedCompaction {
     pub(crate) count: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct CompactionResult {
     pub message_id: String,
     pub summarized_messages: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// Absolute path of the exported Markdown summary, after a committed save.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -446,6 +478,19 @@ pub struct CompactionResult {
     /// A committed compaction whose file export failed; the compaction stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_error: Option<String>,
+    /// Estimated tokens of the conversation context sent to the summarizer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_before: Option<u64>,
+    /// Estimated tokens of the context the boundary installs: the summary plus
+    /// anything kept beside it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
+    /// Estimated tokens of the generated summary text. Opaque windows have no text summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_tokens: Option<u64>,
+    /// The generated summary text, for the caller's full-summary display.
+    #[serde(skip)]
+    pub summary: Option<String>,
     /// Wall time of this compaction, from planning through the last step the
     /// user waits for (generation, retries, commit, export and post hooks).
     pub duration_ms: u64,
@@ -459,9 +504,141 @@ impl From<CommittedCompaction> for CompactionResult {
             warnings: committed.warnings,
             summary_path: committed.summary_path,
             export_error: committed.export_error,
+            context_tokens_before: committed.context_tokens_before,
+            context_tokens_after: committed.context_tokens_after,
+            summary_tokens: committed.summary_tokens,
+            summary: committed.summary,
             duration_ms: committed.elapsed_ms,
         }
     }
+}
+
+pub const SUMMARY_PREFIX: &str =
+    "[Conversation summary — earlier transcript retained in session history]\n";
+pub const TRANSCRIPT_NOTICE: &str = "The original transcript remains in /history.";
+
+impl CompactionResult {
+    pub(crate) fn for_boundary(
+        message_id: String,
+        count: usize,
+        generated: &GeneratedSummary,
+    ) -> Self {
+        let mut report = Self {
+            message_id,
+            summarized_messages: count,
+            warnings: Vec::new(),
+            summary_path: None,
+            export_error: None,
+            context_tokens_before: None,
+            context_tokens_after: None,
+            summary_tokens: None,
+            summary: Some(generated.text.clone()),
+            duration_ms: 0,
+        };
+        report.measure(generated, None);
+        report
+    }
+
+    /// Both inputs come from the transports: the compact POST and the normal
+    /// host’s continuation with only the retained rows.
+    pub(crate) fn measure(&mut self, generated: &GeneratedSummary, retained: Option<u64>) {
+        self.context_tokens_before = generated.input.measured.or(generated.input.estimated);
+        self.context_tokens_after = retained;
+        self.summary_tokens = generated.native.is_none().then(|| {
+            crate::native_engine::token_counter::TokenCounter::estimate_text(&generated.text)
+        });
+    }
+
+    pub fn notice(&self) -> Vec<String> {
+        completion_notice(
+            self.summarized_messages,
+            self.context_tokens_before,
+            self.context_tokens_after,
+            self.summary_tokens,
+            self.duration_ms,
+            self.summary_path.as_deref(),
+            self.export_error.as_deref(),
+        )
+    }
+
+    pub(crate) fn export(&mut self, root: &std::path::Path, session: &str) {
+        if let Some(text) = self.summary.as_deref() {
+            match export_summary(root, session, self.summarized_messages, text) {
+                Ok(path) => self.summary_path = Some(path.display().to_string()),
+                Err(error) => self.export_error = Some(format!("{error:#}")),
+            }
+        }
+    }
+
+    /// Presentation is secondary to the already committed boundary. A missing
+    /// or replaced boundary must never turn a successful save into a retry.
+    pub fn save_notice(&self, repo: &crate::db::session_store::SessionRepository<'_>) {
+        if let Err(error) = repo.save_compaction_notice(self) {
+            tracing::warn!(boundary = %self.message_id, %error, "Could not save compaction notice");
+        }
+    }
+}
+
+pub fn format_duration(ms: u64) -> String {
+    if ms < 1_000 {
+        return "<1s".into();
+    }
+    let seconds = ms / 1_000;
+    let (hours, minutes, seconds) = (seconds / 3_600, (seconds % 3_600) / 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes}m {seconds}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// Compact token counts: exact below 1000, one decimal with `k` up to a
+/// million, then one decimal with `M`.
+pub fn format_tokens(tokens: u64) -> String {
+    if tokens < 1_000 {
+        tokens.to_string()
+    } else if tokens < 1_000_000 {
+        format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        format!("{:.1}M", tokens as f64 / 1_000_000.0)
+    }
+}
+
+/// Completion notice shared by manual, automatic, overflow-retry, headless and
+/// replay entries. Unknown token counts are omitted rather than shown as zero.
+pub fn completion_notice(
+    summarized: usize,
+    before: Option<u64>,
+    after: Option<u64>,
+    summary: Option<u64>,
+    duration_ms: u64,
+    summary_path: Option<&str>,
+    export_error: Option<&str>,
+) -> Vec<String> {
+    let mut details = format!("{summarized} messages summarized;  ");
+    if let (Some(before), Some(after)) = (before, after) {
+        details.push_str(&format!(
+            "context {} → ~{}",
+            format_tokens(before),
+            format_tokens(after)
+        ));
+        if let Some(summary) = summary {
+            details.push_str(&format!(" ({} summary)", format_tokens(summary)));
+        }
+        details.push_str(" · ");
+    }
+    details.push_str(&format!("took {}", format_duration(duration_ms)));
+    let mut lines = vec![TRANSCRIPT_NOTICE.to_owned(), details];
+    if let Some(path) = summary_path {
+        lines.push("Summary saved to:".into());
+        lines.push(path.to_owned());
+    }
+    if let Some(error) = export_error {
+        lines.push(format!("Summary export failed: {error}"));
+    }
+    lines
 }
 
 // Include tools and attachment metadata in conflict detection, not just message count.
@@ -499,13 +676,13 @@ pub(crate) fn fingerprint_before(
     if let Some(boundary) = rows.get(start).filter(|m| m.is_compact_boundary) {
         use rusqlite::OptionalExtension;
         let sharded: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='native_boundaries')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='deepseek_code_native_boundaries')",
             [],
             |r| r.get(0),
         )?;
         let window = if sharded {
             conn.query_row(
-                "SELECT value FROM native_boundaries WHERE message_id=?1",
+                "SELECT value FROM deepseek_code_native_boundaries WHERE message_id=?1",
                 [&boundary.id],
                 |r| r.get::<_, String>(0),
             )
@@ -520,7 +697,7 @@ pub(crate) fn fingerprint_before(
     }
 
     for row in &rows {
-        let mut stmt = conn.prepare("SELECT id,file_name,file_type,mime_type,file_size,source FROM attachments WHERE message_id=?1 ORDER BY id")?;
+        let mut stmt = conn.prepare("SELECT id,file_name,file_type,mime_type,file_size,source FROM deepseek_code_attachments WHERE message_id=?1 ORDER BY id")?;
         let attachments = stmt.query_map([&row.id], |r| {
             Ok(json!({"id":r.get::<_,String>(0)?, "file_name":r.get::<_,Option<String>>(1)?, "file_type":r.get::<_,Option<String>>(2)?, "mime_type":r.get::<_,Option<String>>(3)?, "file_size":r.get::<_,Option<i64>>(4)?, "source":r.get::<_,Option<String>>(5)?}))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -568,7 +745,12 @@ pub fn commit(
     prepared: PreparedCompaction,
     summary: &str,
 ) -> Result<CompactionResult> {
-    commit_with_context(db, prepared, &summary.into(), None)
+    let started = std::time::Instant::now();
+    let id = prepared.conversation_id.clone();
+    let mut result = commit_with_context(db, prepared, &summary.into(), None)?;
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&db.select_session(&id)?);
+    Ok(result)
 }
 
 fn commit_with_context(
@@ -617,15 +799,12 @@ pub(crate) fn commit_locked(
         None => own,
     };
     let order: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM messages WHERE conversation_id=?1",
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM deepseek_code_messages WHERE conversation_id=?1",
         [id],
         |r| r.get(0),
     )?;
     let now = chrono::Utc::now().to_rfc3339();
-    let content = format!(
-        "[Conversation summary — earlier transcript retained in session history]\n{}",
-        summary.trim()
-    );
+    let content = format!("{SUMMARY_PREFIX}{}", summary.trim());
     use crate::db::session_store::boundary;
     let message_id = boundary::create(
         tx,
@@ -638,41 +817,83 @@ pub(crate) fn commit_locked(
     conversation_repo::increment_message_count(tx, id)?;
     if let Some(native) = &generated.native {
         tx.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2)",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)",
             [native::key(&message_id), serde_json::to_string(native)?],
         )?;
     }
     conversation_repo::update_conversation_timestamp(tx, id, &now)?;
     tx.execute(
-        "DELETE FROM peripheral_settings WHERE key=?1",
+        "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
         [checkpoint::key(id)],
     )?;
     tx.execute(
-        "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [count_key(id), compactions.saturating_add(1).to_string()],
     )?;
     if legacy {
         // Keep the unprovable history visible instead of freezing a total
         // that includes an ancestor's boundaries.
         tx.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,'1') ON CONFLICT(key) DO NOTHING",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,'1') ON CONFLICT(key) DO NOTHING",
             [legacy_key(id)],
         )?;
     }
     if let Some(context) = session_context {
         tx.execute(
-            "INSERT INTO peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [super::session_hooks::key(id), serde_json::to_string(context)?],
         )?;
     }
-    Ok(CompactionResult {
+    Ok(CompactionResult::for_boundary(
         message_id,
-        summarized_messages: prepared.count,
-        warnings: Vec::new(),
-        summary_path: None,
-        export_error: None,
-        duration_ms: 0,
-    })
+        prepared.count,
+        generated,
+    ))
+}
+
+/// RAII marker publishing active compaction progress for read-only observers.
+pub struct CompactionActivityGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl CompactionActivityGuard {
+    pub fn start(data_dir: &std::path::Path, session: &str, message: &str) -> Self {
+        if uuid::Uuid::parse_str(session).is_err() {
+            return Self { path: None };
+        }
+        let dir = data_dir.join("cache/compactions").join(session);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return Self { path: None };
+        }
+        let path = dir.join("active.txt");
+        if std::fs::write(&path, message.as_bytes()).is_ok() {
+            Self { path: Some(path) }
+        } else {
+            Self { path: None }
+        }
+    }
+}
+
+impl Drop for CompactionActivityGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Reads an in-flight compaction notice published by the session's active owner.
+pub fn active_compaction_notice(data_dir: &std::path::Path, session: &str) -> Option<String> {
+    if uuid::Uuid::parse_str(session).is_err() {
+        return None;
+    }
+    let path = data_dir
+        .join("cache/compactions")
+        .join(session)
+        .join("active.txt");
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// Write the committed summary to its own Markdown file. A name collision from
@@ -755,11 +976,26 @@ pub async fn compact(
             options,
         )
         .await?;
+    let before = prepared.before.clone();
     let mut result = commit_with_context(db, prepared, &summary, None)?;
     if let Some(record) = &mut record {
         record.finish(&summary, &result.message_id);
     }
+    let repository = db.select_session(id)?;
     result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
+    let retained = engine
+        .retained_compaction_tokens(
+            id,
+            provider_id,
+            model,
+            &result.message_id,
+            before.as_deref(),
+        )
+        .await;
+    result.measure(&summary, retained);
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
     Ok(result)
 }
 
@@ -914,7 +1150,62 @@ pub async fn compact_with_hooks_tracked(
     trigger: &str,
     tracker: Option<&CompactionTracker>,
 ) -> Result<CompactionResult> {
+    compact_on_host(
+        engine,
+        engine,
+        context,
+        workspace,
+        id,
+        provider_id,
+        model,
+        instructions,
+        trigger,
+        tracker,
+    )
+    .await
+}
+
+pub type RetainedTokens<'a> = futures::future::BoxFuture<'a, Option<u64>>;
+
+/// Selects the host that will actually assemble the next model request.
+pub trait ContinuationHost: Sync {
+    fn retained_tokens<'a>(
+        &'a self,
+        id: &'a str,
+        provider: &'a str,
+        model: &'a str,
+        boundary: &'a str,
+        before: Option<&'a str>,
+    ) -> RetainedTokens<'a>;
+}
+
+impl ContinuationHost for NativeEngine {
+    fn retained_tokens<'a>(
+        &'a self,
+        id: &'a str,
+        provider: &'a str,
+        model: &'a str,
+        boundary: &'a str,
+        before: Option<&'a str>,
+    ) -> RetainedTokens<'a> {
+        Box::pin(self.retained_compaction_tokens(id, provider, model, boundary, before))
+    }
+}
+
+pub async fn compact_on_host(
+    engine: &NativeEngine,
+    host: &dyn ContinuationHost,
+    context: &super::ServiceContext,
+    workspace: &std::path::Path,
+    id: &str,
+    provider_id: &str,
+    model: &str,
+    instructions: &str,
+    trigger: &str,
+    tracker: Option<&CompactionTracker>,
+) -> Result<CompactionResult> {
     compact_hooks(
+        Some((host, provider_id)),
         context,
         workspace,
         id,
@@ -940,6 +1231,7 @@ pub async fn compact_with_hooks_tracked(
 }
 
 async fn compact_hooks<F, Fut>(
+    selection: Option<(&dyn ContinuationHost, &str)>,
     context: &super::ServiceContext,
     workspace: &std::path::Path,
     id: &str,
@@ -965,7 +1257,8 @@ where
     );
     use crate::db::session_store::SessionAccess;
     let before = tracker.and_then(|t| t.before_input.as_deref());
-    let prepared = context.db.select_session(id)?.prepare_compaction(before)?;
+    let repository = context.db.select_session(id)?;
+    let prepared = repository.prepare_compaction(before)?;
     if let Some(expected) = tracker.and_then(|t| t.expected_request.as_ref()) {
         ensure!(
             prepared.pending_request.as_ref() == Some(expected),
@@ -1015,32 +1308,19 @@ where
             ),
         };
     warnings.extend(start_warnings);
+    let before = prepared.before.clone();
     let mut result = commit_with_context(&context.db, prepared, &summary, Some(&fresh_context))?;
     if let Some(record) = &mut record {
         record.finish(&summary, &result.message_id);
     }
     // Export only after the boundary is saved. A failed export never rolls the
     // compaction back or triggers another generation.
-    match export_summary(
-        &context.paths.data_dir,
-        id,
-        result.summarized_messages,
-        &summary.text,
-    ) {
-        Ok(path) => result.summary_path = Some(path.display().to_string()),
-        Err(error) => result.export_error = Some(format!("{error:#}")),
-    }
+    result.export(&context.paths.data_dir, id);
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
+    result.warnings = warnings.clone();
     if let Some(tracker) = tracker {
-        // Record before the post hooks: a caller cancelling during them reports
-        // this committed result, not an unsaved compaction.
-        tracker.record(CommittedCompaction {
-            message_id: result.message_id.clone(),
-            summarized_messages: result.summarized_messages,
-            summary_path: result.summary_path.clone(),
-            export_error: result.export_error.clone(),
-            warnings: warnings.clone(),
-            elapsed_ms: started.elapsed().as_millis() as u64,
-        });
+        tracker.record_result(&result);
     }
     if let Some(runner) = &runner {
         match runner
@@ -1055,9 +1335,19 @@ where
             Err(error) => warnings.push(format!("PostCompact hook: {error:#}")),
         }
     }
+    if let Some((host, provider)) = selection {
+        let retained = host
+            .retained_tokens(id, provider, model, &result.message_id, before.as_deref())
+            .await;
+        result.measure(&summary, retained);
+    }
     result.warnings = warnings;
     // The caller waits for these post steps, so the report includes them.
     result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
+    if let Some(tracker) = tracker {
+        tracker.record_result(&result);
+    }
     Ok(result)
 }
 
@@ -1083,25 +1373,24 @@ pub(crate) fn apply_persisted_boundary(
     messages: &mut Vec<Value>,
 ) -> Result<Option<String>> {
     let session = db.select_session(id)?;
-    let has_reasoning_only = messages.iter().any(|message| {
+    let has_native_output = messages.iter().any(|message| {
         message["role"] == "assistant"
             && message
                 .get("provider_content")
-                .is_some_and(|value| value["reasoning_only"] == true)
+                .is_some_and(crate::runtime::valid_trajectory_provider_output)
     });
-    let persisted_reasonings = if has_reasoning_only {
-        session.persisted_provider_reasonings()?
+    let persisted_outputs = if has_native_output {
+        session.persisted_provider_outputs()?
     } else {
-        Vec::new()
+        Default::default()
     };
     // Native blocks are accepted only from persisted DB records, never host-supplied JSON.
     for message in messages.iter_mut() {
-        let keep_reasoning = message["role"] == "assistant"
+        let keep_output = message["role"] == "assistant"
             && message
                 .get("provider_content")
-                .and_then(crate::runtime::valid_trajectory_provider_reasoning)
-                .is_some_and(|candidate| persisted_reasonings.contains(&candidate));
-        if !keep_reasoning {
+                .is_some_and(|candidate| persisted_outputs.contains(candidate));
+        if !keep_output {
             if let Some(object) = message.as_object_mut() {
                 object.remove("provider_content");
             }
@@ -1146,9 +1435,29 @@ pub(crate) use microcompact::clear_tool_results;
 #[cfg(test)]
 use microcompact::{through as microcompact_through, CLEARED_TOOL_RESULT, MICROCOMPACT_MIN_CHARS};
 
-/// As the reference CLI's microcompact: once the conversation passes half the
-/// context window, large tool results older than the last few messages are
-/// replaced with a placeholder. The saved transcript is unchanged.
+/// Replays any previously persisted microcompact cursor without advancing it,
+/// keeping the prompt prefix immutable for normal turns so Prompt Cache stays warm.
+pub fn replay_saved_microcompact(
+    shard: &crate::db::session_store::SessionDb,
+    boundary: Option<&str>,
+    history: &mut [Value],
+) -> Result<()> {
+    use crate::db::session_store::settings::MICROCOMPACT;
+    let boundary = boundary.unwrap_or_default();
+    let Some(state) = shard
+        .repository()
+        .preference(MICROCOMPACT)?
+        .filter(|state| state.boundary == boundary)
+    else {
+        return Ok(());
+    };
+    let mut state = state;
+    let _ = microcompact::replay(history, &mut state, None)?;
+    Ok(())
+}
+
+/// Fallback microcompact: only invoked when full/summary compaction fails,
+/// replacing older large tool results with a placeholder to prevent context overflow.
 pub fn microcompact(
     shard: &crate::db::session_store::SessionDb,
     boundary: Option<&str>,
@@ -1176,6 +1485,9 @@ mod microcompact_tests {
     fn memory_replay_preserves_typed_blocks_when_clearing_old_tool_results() {
         assert_eq!(microcompact_through(0, 30, 400, Some(1000)), 0);
         assert_eq!(microcompact_through(0, 30, 600, Some(1000)), 20);
+        // Hysteresis: after an earlier microcompact (current > 0), 60% does not advance again; >65% does.
+        assert_eq!(microcompact_through(10, 30, 600, Some(1000)), 10);
+        assert_eq!(microcompact_through(10, 30, 660, Some(1000)), 20);
         assert_eq!(microcompact_through(25, 30, 600, Some(1000)), 25);
         assert_eq!(microcompact_through(4, 30, 600, None), 4);
         let big = "x".repeat(MICROCOMPACT_MIN_CHARS + 1);
@@ -1287,6 +1599,7 @@ mod hook_tests {
         let (dir, service, _store, id) = fixture();
         configure(&service, "ok", "ok", "delay");
         let result = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1311,6 +1624,7 @@ mod hook_tests {
         configure(&service, "ok", "ok", "slow");
         let tracker = CompactionTracker::default();
         let future = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1361,6 +1675,7 @@ mod hook_tests {
             let (dir, service, store, id) = fixture();
             configure(&service, "ok", "ok", "fail");
             let result = compact_hooks(
+                None,
                 &service,
                 dir.path(),
                 &id,
@@ -1419,6 +1734,7 @@ mod hook_tests {
             .unwrap()
             .unwrap();
         compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1453,9 +1769,10 @@ mod hook_tests {
             let (dir, service, store, id) = fixture();
             configure(&service, "fail", "ok", "ok");
             if failure == "context-write" {
-                service.db.fixture_shard(&id, |conn|conn.execute_batch("CREATE TRIGGER fail_context BEFORE UPDATE ON peripheral_settings BEGIN SELECT RAISE(ABORT, 'simulated context failure'); END;")).unwrap().unwrap();
+                service.db.fixture_shard(&id, |conn|conn.execute_batch("CREATE TRIGGER fail_context BEFORE UPDATE ON deepseek_code_peripheral_settings BEGIN SELECT RAISE(ABORT, 'simulated context failure'); END;")).unwrap().unwrap();
             }
             let result = compact_hooks(
+                None,
                 &service,
                 dir.path(),
                 &id,
@@ -1504,6 +1821,7 @@ mod hook_tests {
                 if stage == "post" { "slow" } else { "ok" },
             );
             let future = compact_hooks(
+                None,
                 &service,
                 dir.path(),
                 &id,
@@ -1556,6 +1874,7 @@ mod hook_tests {
         .unwrap();
         let tracker = CompactionTracker::default();
         let result = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1582,6 +1901,7 @@ mod hook_tests {
         let (dir, service, store, id) = fixture();
         let tracker = CompactionTracker::default();
         let result = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1782,7 +2102,7 @@ mod count_tests {
             .db
             .with_conn(|conn| {
                 conn.execute(
-                    "DELETE FROM peripheral_settings WHERE key=?1",
+                    "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [count_key(&id)],
                 )
             })
@@ -1801,11 +2121,11 @@ mod count_tests {
             .db
             .with_conn(|conn| {
                 conn.execute(
-                    "DELETE FROM peripheral_settings WHERE key=?1",
+                    "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [count_key(&branch)],
                 )?;
                 conn.execute(
-                    "DELETE FROM peripheral_settings WHERE key=?1",
+                    "DELETE FROM deepseek_code_peripheral_settings WHERE key=?1",
                     [legacy_key(&branch)],
                 )
             })
@@ -1825,6 +2145,85 @@ mod count_tests {
         assert_eq!(after.proven(), 1);
         assert!(after.to_string().contains("legacy history"));
         assert_eq!(count(&store.db, &id).unwrap(), CompactionCount::Exact(1));
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+
+    #[test]
+    fn token_counts_use_integers_k_and_m() {
+        for (tokens, expected) in [
+            (999, "999"),
+            (1_000, "1.0k"),
+            (2_100, "2.1k"),
+            (15_900, "15.9k"),
+            (298_400, "298.4k"),
+            (1_234_567, "1.2M"),
+        ] {
+            assert_eq!(format_tokens(tokens), expected, "{tokens}");
+        }
+    }
+
+    #[test]
+    fn durations_use_seconds_minutes_and_hours() {
+        assert_eq!(format_duration(0), "<1s");
+        assert_eq!(format_duration(999), "<1s");
+        assert_eq!(format_duration(1_000), "1s");
+        assert_eq!(format_duration(59_999), "59s");
+        assert_eq!(format_duration(60_000), "1m 0s");
+        assert_eq!(format_duration(83_000), "1m 23s");
+        assert_eq!(format_duration(3_723_000), "1h 2m 3s");
+    }
+
+    #[test]
+    fn completion_notice_omits_unknown_parts_instead_of_zero() {
+        let complete = completion_notice(
+            24,
+            Some(298_400),
+            Some(15_900),
+            Some(2_100),
+            31_000,
+            None,
+            None,
+        );
+        assert_eq!(
+            complete,
+            [
+                "The original transcript remains in /history.",
+                "24 messages summarized;  context 298.4k → ~15.9k (2.1k summary) · took 31s",
+            ]
+        );
+        let no_before = completion_notice(24, None, Some(15_900), Some(2_100), 31_000, None, None);
+        assert_eq!(no_before[1], "24 messages summarized;  took 31s");
+        let no_after = completion_notice(24, Some(298_400), None, Some(2_100), 31_000, None, None);
+        assert_eq!(no_after[1], "24 messages summarized;  took 31s");
+        let no_summary =
+            completion_notice(24, Some(298_400), Some(15_900), None, 31_000, None, None);
+        assert_eq!(
+            no_summary[1],
+            "24 messages summarized;  context 298.4k → ~15.9k · took 31s"
+        );
+        let saved = completion_notice(
+            2,
+            Some(1_000),
+            Some(500),
+            Some(200),
+            65_000,
+            Some("/tmp/a b/2026.md"),
+            Some("read-only"),
+        );
+        assert_eq!(
+            saved,
+            [
+                "The original transcript remains in /history.",
+                "2 messages summarized;  context 1.0k → ~500 (200 summary) · took 1m 5s",
+                "Summary saved to:",
+                "/tmp/a b/2026.md",
+                "Summary export failed: read-only",
+            ]
+        );
     }
 }
 
