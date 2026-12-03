@@ -414,7 +414,7 @@ cargo test --locked -p deepseek-code-cli --bin dcl resume_tests
 
 有两个后台命令时输入 `/tasks`：
 
-1. 显示 `Background`、`2 active shells`，每个任务一行（`● 命令  running`），最新的在前。
+1. 显示 `Background`、`2 active shells`，每个任务一行（`● 命令  running`），最新的在前。标题最多占 50 列，超出部分显示 `…`，宽终端上状态仍紧跟标题。任务与 `Earlier in this session (N)` 之间空一行，底部提示为 `↑/↓ to select · Enter to view · x to stop · Esc to close`。
 2. `↑`/`↓` 选择，`Enter` 看详情，详情里 `←` 回到列表并保持选中项。
 3. 列表和详情里按 `x` 停止：任务立即从列表消失；停止最后一个后列表自动关闭，不再输出其他内容。
 4. 没有任务时输出 `No background tasks.`。`/tasks completed`、`/tasks show ID`、`/tasks attach ID` 文本命令照常可用。
