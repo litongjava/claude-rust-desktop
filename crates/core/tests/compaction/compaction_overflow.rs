@@ -75,7 +75,9 @@ async fn fixture(
     let window = if real_data {
         256_000
     } else if mode == 4 || mode == 5 {
-        1_000_000
+        // Leave room for the 32K output fallback, but require multiple fragments
+        // so the test checks the first request and the merge for both protocols.
+        100_000
     } else if mode == 6 || mode == 7 {
         2_000
     } else {
