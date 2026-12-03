@@ -573,6 +573,10 @@ pub async fn run(
     // The emulator starts where the local cursor is, so its answers to cursor
     // queries match what the local terminal shows.
     let start_row = crate::terminal::cursor_position().map_or(0, |(_, row)| row);
+    anyhow::ensure!(
+        crate::worker_frontend::Shutdown::admit(Default::default())? == launch.scope,
+        "Remote handoff was interrupted"
+    );
     let mut child = pty
         .slave
         .spawn_command(command)

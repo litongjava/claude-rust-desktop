@@ -720,7 +720,9 @@ async fn run_inner(
     // frame, a turn or a control reply is being handled still ends the input
     // loop instead of becoming the next wait's baseline.
     let mut signal_scope = crate::signals::interrupt_scope();
+    crate::worker_frontend::Shutdown::admit(Default::default())?;
     loop {
+        session.action = Default::default();
         for (uuid, id) in std::mem::take(&mut answered) {
             session.sdk_overrides.message_ids.insert(uuid, id);
         }
@@ -773,6 +775,18 @@ async fn run_inner(
                     .is_none_or(|id| id.is_empty() || id == "default" || id == session.id),
                 "Input session_id differs from active session"
             );
+            if message.source == UserSource::Frame {
+                session.action = message.action;
+            }
+            if let Err(error) = crate::worker_frontend::Shutdown::admit(session.action) {
+                crate::session::emit_json(&crate::sdk_messages::error_result(
+                    &session.id,
+                    &error.to_string(),
+                ))?;
+                failed = true;
+                background_wake = false;
+                continue;
+            }
             // Every accepted message gets a UUID so hosts can address it later.
             let message_uuid = message.uuid.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             if cli.replay_user_messages {
@@ -912,7 +926,8 @@ async fn run_inner(
                             callbacks.close();mcp.close();permissions.closed.store(true,Ordering::SeqCst);permissions.cancel().await;
                         },
                         Some(Err(error))=>{session.engine.cancel_turn(&session.id).await;callbacks.cancel_all();mcp.cancel_all();permissions.cancel().await;return Err(error)},
-                        Some(Ok(Frame::User(user)))=>{
+                        Some(Ok(Frame::User(mut user)))=>{
+                            user.action = Default::default();
                             ensure!(queue.len()+steered.len()<32,"SDK pending user queue exceeds 32 messages");
                             if steers_mid_turn(&user,&steer_session) {
                                 let mut user=user;
@@ -1144,7 +1159,8 @@ async fn run_notification_turn(
                         permissions.cancel().await;
                         break Err(error);
                     }
-                    Some(Ok(Frame::User(user))) => {
+                    Some(Ok(Frame::User(mut user))) => {
+                        user.action = Default::default();
                         ensure!(
                             queue.len() < 32,
                             "SDK pending user queue exceeds 32 messages"
@@ -1259,7 +1275,7 @@ async fn pump_lifecycle(
                 },
                 Some(Err(error)) => return Err(error),
                 Some(Ok(Frame::Response(value))) => route_response(permissions,callbacks,mcp,&value).await?,
-                Some(Ok(Frame::User(user))) => { ensure!(queue.len()<32,"SDK pending user queue exceeds 32 messages");queue.push_back(user); },
+                Some(Ok(Frame::User(mut user))) => { user.action = Default::default(); ensure!(queue.len()<32,"SDK pending user queue exceeds 32 messages");queue.push_back(user); },
                 Some(Ok(Frame::Control(value))) => {
                     if value["request"]["subtype"]=="interrupt" {
                         callbacks.cancel_all();

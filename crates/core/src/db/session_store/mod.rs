@@ -95,6 +95,7 @@ pub use usage::{CorpusUsage, DailyUsage, McpUsage, SkillUsage};
 mod layout;
 pub(crate) use layout::without_lifecycle_wait;
 mod lifecycle;
+pub mod panel_access;
 pub use global::GlobalDb;
 pub use lifecycle::{
     Branch, CreateOptions, FirstMessage, ImportResult, Phase, ProjectSelection, SyncHeader,
@@ -568,7 +569,7 @@ impl SessionDb {
     // Requires exclusive lifecycle access to the current incarnation.
     fn upgrade_locked(&self) -> Result<()> {
         let path = self.stores.sessions().join(&self.key).join("session.db");
-        let _permit = Permits::take(1);
+        let _permit = Permits::take(1)?;
         if layout::needs_upgrade(&path, SESSION)? {
             let c = layout::open(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             verify_manifest(
@@ -587,7 +588,7 @@ impl SessionDb {
         mode: OpenFlags,
         body: impl FnOnce(&mut Connection) -> Result<T>,
     ) -> Result<T> {
-        self.connection_with_permit(Permits::take(1), mode, body)
+        self.connection_with_permit(Permits::take(1)?, mode, body)
     }
     fn connection_with_permit<T>(
         &self,
@@ -805,7 +806,7 @@ mod tests {
         let session = stores.create("turn", Default::default())?;
         let lease = Arc::new(session.acquire_execution()?);
         let wal = stores.sessions().join(&session.key).join("session.db-wal");
-        let guard = session.open_turn_wal(lease, Permits::take(1))?;
+        let guard = session.open_turn_wal(lease, Permits::take(1)?)?;
         session.write(|tx| tx.append("assistant", "saved"))?;
         assert!(std::fs::metadata(&wal)?.len() > 32);
         assert_eq!(
@@ -842,7 +843,7 @@ mod tests {
             assert_eq!(pragmas(c)?.3, 5000);
             Ok(())
         })?;
-        let _permit = Permits::take(1);
+        let _permit = Permits::take(1)?;
         layout::initialize(&tmp.path().join("stage.db"), SESSION, |tx| {
             assert_eq!(pragmas(tx)?, (2, "wal".into(), 1, 5000));
             Ok(())

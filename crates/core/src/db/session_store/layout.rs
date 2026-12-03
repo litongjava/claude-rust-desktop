@@ -43,6 +43,7 @@ pub(super) fn is_storage_key(key: &str) -> bool {
 thread_local! { static STORE_CALLBACK: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
 
 pub(super) fn allow_entry() -> Result<()> {
+    super::panel_access::checkpoint()?;
     if let Some(held) = STORE_CALLBACK.get() {
         anyhow::bail!("Cannot enter a store operation from a {held}");
     }
@@ -186,6 +187,7 @@ pub(super) fn open_timed(path: &Path, flags: OpenFlags, timeout_ms: u64) -> Resu
     )
     .with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_millis(timeout_ms))?;
+    super::panel_access::bound_connection(&conn)?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL")?;
     Ok(conn)
 }
@@ -1227,12 +1229,18 @@ impl Permits {
         *free -= 1;
         Some(Self(1))
     }
-    pub(super) fn take(count: usize) -> Self {
+    pub(super) fn take(count: usize) -> Result<Self> {
+        if super::panel_access::active() {
+            let mut free = AVAILABLE.lock().unwrap();
+            anyhow::ensure!(*free >= count, super::panel_access::Busy);
+            *free -= count;
+            return Ok(Self(count));
+        }
         let mut free = RELEASED
             .wait_while(AVAILABLE.lock().unwrap(), |free| *free < count)
             .unwrap();
         *free -= count;
-        Self(count)
+        Ok(Self(count))
     }
 }
 impl Drop for Permits {

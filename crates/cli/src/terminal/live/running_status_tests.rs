@@ -6,7 +6,7 @@ fn scripted_display(keys: &std::path::Path) -> (TurnDisplay, mpsc::Receiver<Upda
     let (updates, receive) = mpsc::channel();
     let (_, actions) = async_mpsc::unbounded_channel();
     display.live = Some(LiveTurn {
-        updates,
+        controls: LiveControls { updates },
         actions,
         worker: None,
     });

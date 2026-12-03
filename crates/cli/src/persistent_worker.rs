@@ -155,6 +155,35 @@ fn begin_selected_job(
     service::begin_job_with_target(worker, id, prompt, child)
 }
 
+// The PTY fixture opts in on its own host process. Only request IDs and
+// timestamps reach the host log; Submit arguments and credentials stay private.
+#[derive(Clone, Copy)]
+struct SubmitTiming(Option<uuid::Uuid>);
+
+impl SubmitTiming {
+    fn event(self, phase: &str) {
+        if let Some(id) = self.0 {
+            let _ = crate::terminal_output::write_record(
+                &mut std::io::stderr().lock(),
+                format_args!(
+                    "submit {id} {phase} {}",
+                    chrono::Utc::now().timestamp_micros()
+                ),
+            );
+        }
+    }
+
+    async fn reply(self, stream: service::LocalStream, reply: &Reply) {
+        self.event("reply_start");
+        let result = service::reply(stream, reply).await;
+        self.event(if result.is_ok() {
+            "reply"
+        } else {
+            "reply_error"
+        });
+    }
+}
+
 pub async fn run_from_env() -> Result<bool> {
     let Some(value) = std::env::var_os(service::HOST_ENV) else {
         return Ok(false);
@@ -205,6 +234,8 @@ pub async fn run_from_env() -> Result<bool> {
     // Bind first: a failed listener leaves no registry row behind. One Executor
     // host guard then covers this process from before any Session exists until
     // teardown; the per-turn Session never registers a second row.
+    let trace_submits = std::env::var_os("DCL_TEST_TRACE_SUBMIT").is_some();
+    std::env::remove_var("DCL_TEST_TRACE_SUBMIT");
     let mut listener = service::Listener::bind(&worker)?;
     let mut coordination = crate::local_coordination::register_worker(&worker)
         .await
@@ -277,9 +308,19 @@ pub async fn run_from_env() -> Result<bool> {
                 },
                 stream=listener.accept()=>{
                     let stream=stream?;
+                    let accepted_at = trace_submits.then(|| chrono::Utc::now().timestamp_micros());
                     let parsed=tokio::time::timeout(Duration::from_secs(5),service::read_request(stream)).await;
-                    let Ok(Ok((stream,request)))=parsed else{continue};
-                    if matches!(&request,Request::Submit{..}|Request::Shutdown) {
+                    let Ok(Ok((mut stream,request)))=parsed else{continue};
+                    let timing = SubmitTiming(match (&request, accepted_at) {
+                        (Request::Submit { id, .. }, Some(at)) => uuid::Uuid::parse_str(id).ok().inspect(|id| {
+                            let _ = crate::terminal_output::write_record(&mut std::io::stderr().lock(),
+                                format_args!("submit {id} accept {at}"));
+                        }),
+                        _ => None,
+                    });
+                    let foreground = matches!(&request, Request::ForegroundSubmit { .. });
+                    let submitting = foreground || matches!(&request, Request::Submit { .. });
+                    if submitting || matches!(&request, Request::Shutdown) {
                             // The supervisor publishes a turn's completion before this
                             // host releases admission, so a caller reacting to that
                             // publication may be early rather than wrong. Wait for the
@@ -290,8 +331,8 @@ pub async fn run_from_env() -> Result<bool> {
                             // A submission that outlives the grace is not queued and not
                             // replayed: it is answered as unsubmitted, exactly as any
                             // other refusal, and the turn keeps its admission.
-                            if admission==Admission::Expired && matches!(&request,Request::Submit{..}) {
-                                let _=service::reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
+                            if admission==Admission::Expired && submitting {
+                                timing.reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
                             }
                     }
                     match request {
@@ -364,6 +405,8 @@ pub async fn run_from_env() -> Result<bool> {
                             let mut response = Reply::ok(None);
                             response.binding_supported = Some(true);
                             response.generation_supported = Some(true);
+                            response.submit_cancel_supported = Some(true);
+                            response.submit_attachment_supported = Some(true);
                             let _ = service::reply(stream, &response).await;
                         },
                         Request::SetPermissionMode { job_id, mode } => {
@@ -381,11 +424,12 @@ pub async fn run_from_env() -> Result<bool> {
                             else if deepseek_code_core::tools::background_shell::has_active() {let _=service::reply(stream,&Reply::error("Session worker owns running background shell tasks; stop them explicitly before shutdown")).await;}
                             else {let _=service::reply(stream,&Reply::ok(None)).await;eprintln!("Worker exit: explicit shutdown");break;}
                         },
-                        Request::Submit{id,prompt,arguments,environment}=>{
-                            if fatal.load(Ordering::Acquire) {let _=service::reply(stream,&Reply::error("Session worker is shutting down; prompt was not submitted")).await;continue;}
+                        Request::ForegroundSubmit{id,prompt,arguments,environment} | Request::Submit{id,prompt,arguments,environment}=>{
+                            if fatal.load(Ordering::Acquire) {timing.reply(stream,&Reply::error("Session worker is shutting down; prompt was not submitted")).await;continue;}
                             if active.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {
-                                let _=service::reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
+                                timing.reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
                             }
+                            timing.event("admission");
                             let incoming = environment.iter().find(|(k,_)| k == crate::worker_binding::SNAPSHOT_ENV);
                             let accepted = match incoming {
                                 Some((_,data)) => serde_json::from_str(data).map_err(anyhow::Error::from).and_then(|state| { let paths = RuntimePaths::new(worker.root.clone())?; crate::worker_binding::validate_worker_snapshot(&paths, &worker.session_id, &state)?; binding.install(state) }),
@@ -393,13 +437,28 @@ pub async fn run_from_env() -> Result<bool> {
                             };
                             if let Err(error) = accepted {
                                 active.store(false,Ordering::Release);
-                                let _=service::reply(stream,&Reply::error(error)).await;
+                                timing.reply(stream,&Reply::error(error)).await;
                                 continue;
                             }
                             *current_turn.lock().unwrap_or_else(|e|e.into_inner())=Some(id.clone());
-                            if let Err(error)=begin_selected_job(&worker,selected.as_ref(),&id,&prompt,None) {
+                            let begun = if foreground {
+                                match selected.as_ref().map(|s| s.hold_incarnation()).transpose() {
+                                    Ok(_owner) => service::begin_foreground_job(&worker, &id, &prompt, &mut stream).await,
+                                    Err(error) => Err(error),
+                                }
+                            } else {
+                                begin_selected_job(&worker, selected.as_ref(), &id, &prompt, None).map(|_| ())
+                            };
+                            if let Err(error) = begun {
+                                if let Some(pending) = error.downcast_ref::<service::PendingForegroundCompletion>() {
+                                    timing.reply(stream, &Reply::error(format!("{error:#}"))).await;
+                                    pending.finish(&worker, &id).await?;
+                                } else {
+                                    timing.reply(stream, &Reply::error(error)).await;
+                                }
                                 *current_turn.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                active.store(false,Ordering::Release);let _=service::reply(stream,&Reply::error(error)).await;continue;
+                                active.store(false,Ordering::Release);
+                                continue;
                             }
                             // The new job installs its own authoritative binding. A frontend
                             // Bind arriving while it runs can fence future idle work again.
@@ -424,6 +483,7 @@ pub async fn run_from_env() -> Result<bool> {
                                 service::set_event_sink(None);
                                 std::env::remove_var(jobs::CONTROL_ENV);
                                 active.store(false,Ordering::Release);
+                                timing.event("release");
                                 admission_released.notify_one();
                                 // Clear this turn's identity only while it still names
                                 // this turn. Admission is already open here, so a newer
@@ -435,7 +495,9 @@ pub async fn run_from_env() -> Result<bool> {
                                 }
                             });
                             // A lost acknowledgement never causes replay: the job ID is durable.
-                            let _=service::reply(stream,&Reply::ok(Some(id))).await;
+                            if !foreground {
+                                timing.reply(stream, &Reply::ok(Some(id))).await;
+                            }
                             idle=Instant::now();
                         },
                     }
@@ -487,6 +549,7 @@ async fn execute(
     bash_target: BashTarget,
     mcp_target: WorkerMcp,
 ) -> Result<()> {
+    service::check_turn_start(worker, id)?;
     let dir = worker.root.join("tasks/background").join(id);
     service::set_event_sink(Some(dir.join("output.jsonl")));
     std::env::set_var(jobs::CONTROL_ENV, &dir);
@@ -620,6 +683,7 @@ async fn execute(
                 == deepseek_code_core::permissions::PermissionMode::BypassPermissions,
     );
     use crate::worker_frontend::WorkerInput;
+    service::check_turn_start(worker, id)?;
     let result = match input_kind {
         Some(WorkerInput::Images(paths)) => {
             let content = crate::images::content_from_paths(&session.workspace, prompt, &paths)?;
@@ -627,6 +691,7 @@ async fn execute(
             if matches!(origin, crate::session::TurnOrigin::User(_)) {
                 deepseek_code_core::services::permission_authority::record_user(&session.store.db, &session.id, &content)?;
             }
+            service::check_turn_start(worker, id)?;
             session.sdk_content = Some(content);
             let result = session.turn(&cli, prompt, &mut None, origin).await;
             session.sdk_content = None;
@@ -638,6 +703,7 @@ async fn execute(
             let item = session.store.db.next_desktop_input(&session.id)?
                 .filter(|item| item.request_id == request_id && item.revision == revision)
                 .context("Queued input changed before admission")?;
+            service::check_turn_start(worker, id)?;
             session.execute_queued(&cli, item, &mut None).await
         }
         None => session.turn(&cli, prompt, &mut None, crate::session::TurnOrigin::command_line(&cli, prompt)).await,

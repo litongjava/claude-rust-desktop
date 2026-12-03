@@ -1,6 +1,6 @@
 //! Shared interactive /tasks list and details for the idle and running prompts.
 use super::{
-    background_sessions, job_runtime, runtime, safe_output, session_tasks, stop_task, task_rows,
+    background_sessions, job_runtime, runtime, safe_output, session_tasks, task_rows,
     Session, Task,
 };
 use crate::terminal::{
@@ -16,6 +16,13 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use deepseek_code_core::db::session_store::panel_access;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+
+#[derive(Clone)]
 pub(crate) enum View {
     List,
     Detail(String),
@@ -23,6 +30,7 @@ pub(crate) enum View {
 
 impl View {
     fn read(self, paths: &RuntimePaths, owner: &SessionDb) -> Result<Response> {
+        let _parent = owner.hold_incarnation()?;
         let tasks = session_tasks(paths, owner)?;
         match self {
             Self::List => Ok(Response::List(tasks)),
@@ -30,16 +38,9 @@ impl View {
         }
     }
 
-    fn load(self, paths: &RuntimePaths, owner: &SessionDb) -> oneshot::Receiver<Result<Response>> {
-        let (send, receive) = oneshot::channel();
-        let (paths, owner) = (paths.clone(), owner.clone());
-        tokio::task::spawn_blocking(move || {
-            let _ = send.send(self.read(&paths, &owner));
-        });
-        receive
-    }
 }
 
+#[derive(Clone)]
 pub(crate) enum Request {
     View(View),
     Stop { id: String, from_detail: bool },
@@ -54,17 +55,77 @@ pub(crate) enum Response {
 }
 
 impl Request {
-    pub(super) async fn execute(self, paths: &RuntimePaths, session: &Session) -> Result<Response> {
-        let owner = session.selected_session()?;
+    #[cfg(test)]
+    pub(super) async fn execute(self, session: &Session) -> Result<Response> {
+        let mut reply = Client::new(session, None).submit(self)?;
+        (&mut reply.result).await?
+    }
+
+    fn run(
+        self,
+        paths: &RuntimePaths,
+        owner: &SessionDb,
+        workspace: std::path::PathBuf,
+        model: String,
+        authorize: impl Fn() -> bool,
+        claimed: &std::cell::Cell<bool>,
+    ) -> Result<Response> {
         match self {
-            Self::View(view) => view.load(paths, &owner).await?,
+            Self::View(view) => view.read(paths, owner),
             Self::Stop { id, from_detail } => {
                 // The last paint may predate a natural exit. Check the same
                 // session and ID again before issuing any cancellation.
-                let tasks = session_tasks(paths, &owner)?;
+                let _parent = owner.hold_incarnation()?;
+                let tasks = session_tasks(paths, owner)?;
+                anyhow::ensure!(authorize(), "Task panel closed");
                 if let Some(task) = tasks.iter().find(|t| t.id() == id && t.active()) {
-                    stop_task(paths, session, task).await?;
-                    Ok(Response::Stopped(session_tasks(paths, &owner)?))
+                    let claim = || {
+                        let accepted = authorize();
+                        claimed.set(accepted);
+                        accepted
+                    };
+                    match task {
+                        Task::Job(job) => crate::worker_frontend::cancel_panel_job(
+                            paths.data_dir.clone(),
+                            owner.clone(),
+                            job.clone(),
+                            &claim,
+                        )?,
+                        Task::Shell(_) | Task::Monitor(_) => {
+                            background_shell::stop_managed_if(
+                                &paths.data_dir,
+                                owner.id(),
+                                &id,
+                                &claim,
+                            )?;
+                        }
+                    }
+                    drop(_parent);
+                    // Allow the owner to publish terminal status before repainting.
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    let mut latest = tasks;
+                    loop {
+                        if Instant::now() >= deadline {
+                            return Ok(Response::Stopped(latest));
+                        }
+                        anyhow::ensure!(authorize(), "Task panel closed");
+                        let tasks = match session_tasks(paths, owner) {
+                            Err(error)
+                                if panel_access::busy(&error) && Instant::now() < deadline =>
+                            {
+                                std::thread::sleep(Duration::from_millis(25));
+                                continue;
+                            }
+                            result => result?,
+                        };
+                        if Instant::now() >= deadline
+                            || !tasks.iter().any(|t| t.id() == id && t.active())
+                        {
+                            return Ok(Response::Stopped(tasks));
+                        }
+                        latest = tasks;
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
                 } else if from_detail {
                     read_detail(paths, owner.id(), tasks, &id)
                 } else {
@@ -72,14 +133,20 @@ impl Request {
                 }
             }
             Self::Transcript(job) => {
-                let child = background_sessions::owned_execution(&paths.data_dir, &owner, &job)?;
+                let child = background_sessions::owned_execution(&paths.data_dir, owner, &job)?;
                 let _selected = child.hold_incarnation()?;
                 let _participants =
-                    background_sessions::hold_owned_attachment(&paths.data_dir, &job, &owner)?;
-                Ok(Response::Transcript(crate::repl::transcript_of(
-                    session,
-                    child.id(),
-                )?))
+                    background_sessions::hold_owned_attachment(&paths.data_dir, &job, owner)?;
+                anyhow::ensure!(authorize(), "Task panel closed");
+                Ok(Response::Transcript(
+                    crate::repl::TranscriptSource::from_owner(
+                        child.clone(),
+                        paths.data_dir.clone(),
+                        workspace,
+                        model,
+                    )
+                    .details()?,
+                ))
             }
         }
     }
@@ -114,21 +181,142 @@ fn read_detail(
     }
 }
 
-// Dropping the receiver when the user closes the live panel also discards
-// late replies, even if the panel has since been reopened.
-pub(crate) struct Call(
-    pub Request,
-    pub tokio::sync::oneshot::Sender<Result<Response>>,
-);
+type Work = Box<dyn FnOnce() + Send>;
+#[derive(Default)]
+struct Queue {
+    running: bool,
+    waiting: Option<(Arc<AtomicBool>, Work)>,
+}
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    running: false,
+    waiting: None,
+});
 
-impl Call {
-    pub(crate) async fn answer(self, session: &Session) {
-        let _ = self.1.send(self.0.execute(&session.paths, session).await);
+struct Reply {
+    #[cfg(test)]
+    retried: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+    result: oneshot::Receiver<Result<Response>>,
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        let mut queue = QUEUE.lock().unwrap();
+        if queue
+            .waiting
+            .as_ref()
+            .is_some_and(|(id, _)| Arc::ptr_eq(id, &self.closed))
+        {
+            let revoked = queue.waiting.take();
+            drop(queue);
+            drop(revoked);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Client {
+    paths: RuntimePaths,
+    binding: deepseek_code_core::native_engine::session_binding::ActiveBinding,
+    id: String,
+    workspace: std::path::PathBuf,
+    shutdown: Option<crate::worker_frontend::Shutdown>,
+}
+
+impl Client {
+    pub(crate) fn new(
+        session: &Session,
+        shutdown: Option<crate::worker_frontend::Shutdown>,
+    ) -> Self {
+        Self {
+            paths: session.paths.clone(),
+            binding: session.binding.clone(),
+            id: session.id.clone(),
+            workspace: session.workspace.clone(),
+            shutdown,
+        }
+    }
+
+    fn submit(&self, request: Request) -> Result<Reply> {
+        let (send, result) = oneshot::channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        #[cfg(test)]
+        let retried = Arc::new(AtomicBool::new(false));
+        let reply = Reply {
+            #[cfg(test)]
+            retried: retried.clone(),
+            closed: closed.clone(),
+            result,
+        };
+        let client = self.clone();
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut work: Work = Box::new(move || {
+            let budget = std::rc::Rc::new(panel_access::Budget::new(until));
+            let stop = client.shutdown.clone();
+            let authorized: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(move || {
+                let open = || !closed.load(Ordering::Acquire);
+                stop.as_ref()
+                    .map_or_else(open, |stop| stop.enqueue(open).unwrap_or(false))
+            });
+            let authorize = || budget.open() && authorized();
+            let claimed = std::cell::Cell::new(false);
+            let result = loop {
+                let attempt = panel_access::attempt(budget.clone(), authorized.clone(), || {
+                    anyhow::ensure!(authorize(), "Task panel closed");
+                    request.clone().run(
+                        &client.paths,
+                        &client.binding.selected_session(&client.id)?,
+                        client.workspace.clone(),
+                        client.binding.snapshot().model.clone(),
+                        authorize,
+                        &claimed,
+                    )
+                });
+                match attempt {
+                    Err(e) if panel_access::busy(&e) && authorize() && !claimed.get() => {
+                        #[cfg(test)]
+                        retried.store(true, Ordering::Release);
+                        #[cfg(test)]
+                        if let Some(path) = std::env::var_os("DCL_TEST_PANEL_RETRY") {
+                            let kind = match &request {
+                                Request::Stop { .. } => "stop",
+                                Request::Transcript(_) => "transcript",
+                                _ => "view",
+                            };
+                            let _ = std::fs::write(path, format!("{kind} {e:#}"));
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    result => break result,
+                }
+            };
+            let _ = send.send(result);
+        });
+        let mut queue = QUEUE.lock().unwrap();
+        anyhow::ensure!(queue.waiting.is_none(), "Task panel busy; try again");
+        if queue.running {
+            queue.waiting = Some((reply.closed.clone(), work));
+        } else {
+            std::thread::Builder::new().name("tasks-panel".into()).spawn(move || loop {
+                work();
+                let mut queue = QUEUE.lock().unwrap();
+                match queue.waiting.take() {
+                    Some((_, next)) => work = next,
+                    None => { queue.running = false; return; }
+                }
+            })?;
+            queue.running = true;
+        }
+        Ok(reply)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Panel {
+    pending: Option<Reply>,
+    refreshing: bool,
+    notice: Option<String>,
     tasks: Vec<Task>,
     active: usize,
     earlier_open: bool,
@@ -150,6 +338,42 @@ const LIST_HINT: &str = "↑/↓ to select · Enter to view · x to stop · Esc 
 const DETAIL_HINT: &str = "← to go back · Esc/Enter/Space to close";
 
 impl Panel {
+    pub(crate) fn request(&mut self, client: &Client, request: Request, refresh: bool) {
+        if self.pending.is_some() && !self.refreshing {
+            if matches!(request, Request::Stop { .. }) {
+                self.notice = Some("Task panel busy; try again".into());
+            }
+            return;
+        }
+        self.pending = None;
+        self.refreshing = refresh;
+        match client.submit(request) {
+            Ok(reply) => {
+                self.pending = Some(reply);
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(error.to_string()),
+        }
+    }
+
+    pub(crate) fn poll(&mut self, client: &Client) -> Option<Result<Response>> {
+        if let Some(reply) = self.pending.as_mut() {
+            let value = match reply.result.try_recv() {
+                Err(oneshot::error::TryRecvError::Empty) => return None,
+                Err(error) => Err(error.into()),
+                Ok(value) => value,
+            };
+            self.pending = None;
+            if value.is_ok() || !self.refreshing {
+                return Some(value);
+            }
+        }
+        if let Some(view) = self.refresh_due() {
+            self.request(client, Request::View(view), true);
+        }
+        None
+    }
+
     pub(crate) fn opened(&self) -> bool {
         !self.tasks.is_empty()
     }
@@ -254,6 +478,15 @@ impl Panel {
     }
 
     pub(crate) fn render(&mut self, cols: usize, height: usize) -> (Vec<DisplayLine>, usize) {
+        let (mut lines, cursor) =
+            self.render_body(cols, height.saturating_sub(usize::from(self.notice.is_some())));
+        if let Some(notice) = &self.notice {
+            lines.push((format!(" {notice}"), TextStyle::Plain));
+        }
+        (lines, cursor)
+    }
+
+    fn render_body(&mut self, cols: usize, height: usize) -> (Vec<DisplayLine>, usize) {
         let width = cols.saturating_sub(1).max(1);
         let plain = |text: String| (text, TextStyle::Plain);
         let rule = plain("─".repeat(width));
@@ -428,11 +661,9 @@ impl Panel {
         &mut self,
         screen: &mut Screen,
         reader: &mut crate::terminal::paste_input::Reader,
-        paths: &RuntimePaths,
-        owner: &SessionDb,
-    ) -> std::io::Result<Option<Request>> {
-        let mut pending: Option<oneshot::Receiver<Result<Response>>> = None;
-        let mut navigated = false;
+        client: &Client,
+    ) -> Result<bool> {
+        self.request(client, Request::View(View::List), false);
         loop {
             let (cols, height) = crate::terminal::size();
             let (lines, cursor) = self.render(cols.into(), height.into());
@@ -440,32 +671,36 @@ impl Panel {
             loop {
                 match reader.next(std::time::Duration::from_millis(100))? {
                     Some(Event::Key(key)) => match self.key(key, cols.into()) {
-                        Step::Close => return Ok(None),
-                        Step::Request(request) => return Ok(Some(request)),
+                        Step::Close => return Ok(true),
+                        Step::Request(request) => {
+                            self.request(client, request, false);
+                            break;
+                        }
                         Step::Stay => {
-                            navigated = pending.is_some();
+                            if self.refreshing {
+                                self.pending = None;
+                            }
                             break;
                         }
                     },
                     Some(Event::Resize(..)) => break,
                     _ => {}
                 }
-                if let Some(reply) = pending.as_mut() {
-                    match reply.try_recv() {
-                        Err(oneshot::error::TryRecvError::Empty) => continue,
-                        Ok(Ok(response)) if !navigated => {
-                            pending = None;
-                            if !self.apply(response) {
-                                return Ok(None);
-                            }
-                            break;
+                if let Some(response) = self.poll(client) {
+                    match response? {
+                        Response::Transcript(lines) => {
+                            screen.suspend()?;
+                            crate::terminal::transcript_pager::view(&lines)?;
+                            self.back_to_list();
                         }
-                        _ => pending = None,
+                        response => {
+                            let opened = self.opened();
+                            if !self.apply(response) {
+                                return Ok(opened);
+                            }
+                        }
                     }
-                }
-                if let Some(view) = self.refresh_due() {
-                    navigated = false;
-                    pending = Some(view.load(paths, owner));
+                    break;
                 }
             }
         }
@@ -595,6 +830,100 @@ mod tests {
 
     fn shell(script: &str, status: &str) -> Task {
         Task::Shell(json!({"status":status, "metadata":{"command":script}}))
+    }
+
+    #[tokio::test]
+    async fn closed_panels_release_guards() -> Result<()> {
+        use clap::Parser;
+        use deepseek_code_core::runtime::{provider_from_config, SessionStore};
+        let temp = tempfile::tempdir()?;
+        let paths = RuntimePaths::new(temp.path().join("data"))?;
+        let stores = paths.open_database()?;
+        let sessions = SessionStore::new(stores.clone());
+        let parent = sessions.create(temp.path(), "fixture", "fixture")?;
+        let child = sessions.create(temp.path(), "fixture", "fixture")?;
+        let mut provider = provider_from_config(&crate::config::provider_template("fixture"));
+        provider.id = "fixture".into();
+        let session = Session::open(
+            &crate::args::Cli::try_parse_from(["dcl"])?,
+            &paths,
+            crate::config::Selection {
+                providers: vec![provider],
+                model: "fixture".into(),
+                provider_id: "fixture".into(),
+            },
+            Some(&parent),
+        )
+        .await?;
+        let client = Client::new(&session, None);
+        let id = uuid::Uuid::new_v4().to_string();
+        let job = background_sessions::Job {
+            id: id.clone(),
+            foreground: false,
+            parent_session_id: parent.clone(),
+            session_id: child.clone(),
+            title: "panel child".into(),
+            status: "running".into(),
+            supervisor_pid: None,
+            child_pid: None,
+            started_ms: 1,
+            heartbeat_ms: 2,
+            finished_ms: None,
+            exit_code: None,
+            error: None,
+            launched: true,
+        };
+        let dir = paths.data_dir.join("tasks/background").join(&id);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("state.json"), serde_json::to_vec(&job)?)?;
+        std::fs::write(
+            dir.join("session-owners.json"),
+            serde_json::to_vec(&json!({
+                "parent":stores.open_session(&parent)?.incarnation(), "execution":stores.open_session(&child)?.incarnation()
+            }))?,
+        )?;
+        let locks = paths.layout().lock_path("session");
+        let child_lock = std::fs::File::open(locks.join(child))?;
+        child_lock.try_lock()?;
+        for _ in 0..4 {
+            let running = client.submit(Request::Transcript(job.clone()))?;
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !running.retried.load(Ordering::Acquire) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            let queued = client.submit(Request::Stop {
+                id: id.clone(),
+                from_detail: true,
+            })?;
+            let mut excess = Panel::default();
+            excess.request(
+                &client,
+                Request::Stop {
+                    id: id.clone(),
+                    from_detail: false,
+                },
+                false,
+            );
+            assert!(excess
+                .render(100, 40)
+                .0
+                .iter()
+                .any(|(s, _)| s.contains("busy")));
+            drop(queued);
+            assert!(QUEUE.lock().unwrap().waiting.is_none());
+            drop(running);
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while QUEUE.lock().unwrap().running {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            std::fs::File::open(locks.join(&parent))?.try_lock()?;
+            assert!(!dir.join("cancel").exists());
+        }
+        Ok(())
     }
 
     #[test]

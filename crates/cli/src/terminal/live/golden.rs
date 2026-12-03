@@ -111,7 +111,7 @@ async fn default_transcript_matches_main_in_all_four_views() {
     let (updates, rx) = mpsc::channel();
     let (_, actions) = async_mpsc::unbounded_channel();
     display.live = Some(LiveTurn {
-        updates,
+        controls: LiveControls { updates },
         actions,
         worker: None,
     });

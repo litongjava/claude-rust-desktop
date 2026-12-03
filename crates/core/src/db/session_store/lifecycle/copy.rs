@@ -662,7 +662,7 @@ impl Copier<'_> {
 }
 /// Native receipts keep their message ID when the owning tool call is copied.
 pub(super) fn sent_receipts(dir: &Path) -> Result<Vec<String>> {
-    let _permit = Permits::take(1);
+    let _permit = Permits::take(1)?;
     let db = layout::open(&dir.join("session.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut sends = db.prepare(
         "SELECT DISTINCT json_extract(output, '$.message.id') FROM deepseek_code_tool_calls

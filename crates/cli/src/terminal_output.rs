@@ -24,6 +24,45 @@ impl<W: Write> Write for TerminalWriter<W> {
     }
 }
 
+pub(crate) fn write_record(out: &mut impl Write, args: fmt::Arguments<'_>) -> io::Result<()> {
+    let record = format!("{args}\n");
+    if out.write(record.as_bytes())? != record.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "Incomplete diagnostic record",
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn diagnostic_record_uses_one_write_and_rejects_short_writes() {
+    struct Probe {
+        calls: Vec<Vec<u8>>,
+        limit: usize,
+    }
+    impl Write for Probe {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.calls.push(bytes.to_vec());
+            Ok(bytes.len().min(self.limit))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (stamp, cause) = ("timestamp", "interrupted");
+    let mut probe = Probe {
+        calls: vec![],
+        limit: usize::MAX,
+    };
+    write_record(&mut probe, format_args!("{stamp} {cause}")).unwrap();
+    assert_eq!(probe.calls, [b"timestamp interrupted\n".to_vec()]);
+    probe.calls.clear();
+    probe.limit = 3;
+    assert!(write_record(&mut probe, format_args!("{stamp} {cause}")).is_err());
+    assert_eq!(probe.calls.len(), 1);
+}
+
 pub(crate) fn stderr() -> impl Write + Send {
     TerminalWriter(Stream::Stderr, io::stderr())
 }
@@ -74,6 +113,19 @@ impl Stream {
             possible_hangup || matches!(error.raw_os_error(), Some(6 | 233 | 1167));
         if possible_hangup && self.endpoint().notify_if_lost(self) {
             return io::Error::new(error.kind(), Disconnected(error));
+        }
+        if matches!(self, Self::Stdout)
+            && !matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock)
+        {
+            let cause = match error.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => io::Error::new(error.kind(), error.to_string()),
+            };
+            let cause = StdoutWriteFailed(cause.into());
+            STDOUT_LISTENER.with_borrow(|listener| match listener {
+                Some(publish) => publish(cause),
+                None => crate::worker_frontend::Shutdown::process_stdout(cause),
+            });
         }
         error
     }
@@ -220,6 +272,17 @@ mod platform {
     }
 }
 
+// Installed only on the thread that owns this foreground view. Publish at
+// the failed write, including writes made after the observer begins draining.
+thread_local! {
+    static STDOUT_LISTENER: std::cell::RefCell<Option<Box<dyn Fn(StdoutWriteFailed)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn observe_stdout_on_this_thread(listener: impl Fn(StdoutWriteFailed) + 'static) {
+    STDOUT_LISTENER.with_borrow_mut(|slot| *slot = Some(Box::new(listener)));
+}
+
 // Screen-reader print failures used to unwind the frontend. Keep that fatal
 // disposition while allowing the turn and SessionEnd hook to finish first.
 #[derive(Clone, Debug)]
@@ -271,11 +334,18 @@ macro_rules! eprintln {
 }
 
 pub(crate) fn print_stdout(args: std::fmt::Arguments<'_>) {
-    if Stream::Stdout.endpoint().is_terminal() {
+    if crate::worker_frontend::Shutdown::installed() || STDOUT_LISTENER.with_borrow(Option::is_some) {
+        // The foreground coordinator delivers the typed error to its caller.
+        let _ = stdout_locked().write_fmt(args);
+    } else if Stream::Stdout.endpoint().is_terminal() {
         display_result("stdout", stdout_locked().write_fmt(args));
     } else {
         std::print!("{args}");
     }
+}
+
+pub(crate) fn stderr_diagnostic(args: fmt::Arguments<'_>) {
+    display_result("stderr", write_record(&mut stderr_locked(), args));
 }
 
 pub(crate) fn print_stderr(args: std::fmt::Arguments<'_>) {

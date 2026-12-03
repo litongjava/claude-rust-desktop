@@ -28,7 +28,6 @@ pub enum Action {
     Queue(String),
     SideQuestion(String),
     McpMenu(crate::mcp_menu::McpMenuRequest),
-    Tasks(tasks_panel::Call),
     Cancel,
     Detach,
     Resume(String),
@@ -42,6 +41,7 @@ pub enum Action {
     SendNow,
 }
 enum Update {
+    PanelClient(tasks_panel::Client),
     GoalProposal(Option<(String, String)>),
     PermissionMode(String),
     Text(String),
@@ -133,31 +133,51 @@ struct Group {
     /// The latest call, shown under the line while the group grows.
     hint: String,
 }
-pub struct LiveTurn {
+pub(crate) type CancelAtInput = Box<dyn Fn(&'static str) + Send>;
+
+/// The observer can open a prompt without owning the terminal or its join handle.
+#[derive(Clone)]
+pub struct LiveControls {
     updates: mpsc::Sender<Update>,
+}
+
+pub struct LiveTurn {
+    pub(crate) controls: LiveControls,
     pub actions: async_mpsc::UnboundedReceiver<Action>,
     worker: Option<thread::JoinHandle<()>>,
 }
-impl LiveTurn {
+impl std::ops::Deref for LiveTurn {
+    type Target = LiveControls;
+
+    fn deref(&self) -> &LiveControls {
+        &self.controls
+    }
+}
+
+impl LiveControls {
     pub fn goal_proposal(&self, proposal: Option<(String, String)>) {
         let _ = self.updates.send(Update::GoalProposal(proposal));
     }
+}
+
+impl LiveTurn {
     pub fn start(
         mode: &str,
         bindings: crate::keybindings::Keybindings,
         history: Vec<String>,
         tip: Option<String>,
     ) -> Option<Self> {
-        Self::start_with_initial(mode, bindings, history, tip, None, None)
+        Self::start_with_initial(mode, bindings, history, tip, None, None, None)
     }
 
-    pub fn start_with_initial(
+    fn start_with_initial(
         mode: &str,
         bindings: crate::keybindings::Keybindings,
         history: Vec<String>,
         tip: Option<String>,
         model_label: Option<String>,
         pinned_prompt: Option<String>,
+        on_cancel: Option<CancelAtInput>,
     ) -> Option<Self> {
         if crate::terminal::screen_reader()
             || !io::stdin().is_terminal()
@@ -214,13 +234,18 @@ impl LiveTurn {
                 ..Frame::default()
             };
             // Publish terminal loss before dropping the action and answer senders.
-            let result = run(&mut state, &mut screen, &receiver, &actions);
-            #[cfg(unix)]
+            let result = run(&mut state, &mut screen, &receiver, &actions, on_cancel.as_deref());
             if result.is_err() {
-                crate::signals::check_terminal_hangup();
+                #[cfg(unix)]
+                let lost = crate::signals::check_terminal_hangup();
+                #[cfg(not(unix))]
+                let lost = false;
+                if !lost {
+                    if let Some(publish) = &on_cancel {
+                        publish("terminal input");
+                    }
+                }
             }
-            #[cfg(not(unix))]
-            let _ = result;
             let _ = screen.clear();
             // The prompt that follows starts right below these lines.
             std::mem::take(&mut screen.scrollback).save();
@@ -230,7 +255,7 @@ impl LiveTurn {
             return None;
         }
         Some(Self {
-            updates,
+            controls: LiveControls { updates },
             actions: action_receiver,
             worker: Some(worker),
         })
@@ -288,6 +313,9 @@ impl LiveTurn {
     pub fn context_usage(&self, used: u64) {
         let _ = self.updates.send(Update::ContextUsage(used));
     }
+}
+
+impl LiveControls {
     pub fn question(&self, text: String) -> oneshot::Receiver<String> {
         let (send, receive) = oneshot::channel();
         let _ = self.updates.send(Update::Question(text, send));
@@ -316,6 +344,9 @@ impl LiveTurn {
     pub fn mcp_menu_update(&self, update: crate::mcp_menu::McpMenuUpdate) {
         let _ = self.updates.send(Update::McpMenu(update));
     }
+}
+
+impl LiveTurn {
     pub fn finish(mut self, error: Option<&str>) -> Vec<Action> {
         let _ = self.updates.send(Update::Stop(error.map(str::to_owned)));
         if let Some(worker) = self.worker.take() {
@@ -550,8 +581,7 @@ struct State {
     mcp_menu: Option<crate::mcp_menu::MenuState>,
     background_counts: Option<crate::background_commands::BackgroundCounts>,
     task_panel: Option<tasks_panel::Panel>,
-    refreshing_tasks: bool,
-    task_reply: Option<oneshot::Receiver<anyhow::Result<tasks_panel::Response>>>,
+    panel_client: Option<tasks_panel::Client>,
     monitors: usize,
     partial: String,
     usage: super::progress::ReportedUsage,
@@ -714,8 +744,7 @@ impl State {
             mcp_menu: None,
             background_counts: None,
             task_panel: None,
-            refreshing_tasks: false,
-            task_reply: None,
+            panel_client: None,
             monitors: 0,
             partial: String::new(),
             usage: Default::default(),
@@ -882,7 +911,6 @@ impl State {
 
     fn question(&mut self, reply: oneshot::Sender<String>) {
         self.task_panel = None;
-        self.task_reply = None;
         self.dismiss_closed_question();
         self.saved_draft = Some(std::mem::take(&mut self.draft));
         self.answer = Some(reply);
@@ -915,52 +943,33 @@ impl State {
         false
     }
 
-    fn request_tasks(
-        &mut self,
-        request: tasks_panel::Request,
-        actions: &async_mpsc::UnboundedSender<Action>,
-    ) {
-        let (send, receive) = oneshot::channel();
-        self.refreshing_tasks = false;
-        self.task_reply = Some(receive);
-        let _ = actions.send(Action::Tasks(tasks_panel::Call(request, send)));
+    fn open_tasks(&mut self) {
+        let Some(client) = &self.panel_client else {
+            return;
+        };
+        let mut panel = tasks_panel::Panel::default();
+        panel.request(
+            client,
+            tasks_panel::Request::View(tasks_panel::View::List),
+            false,
+        );
+        self.task_panel = Some(panel);
     }
 
-    fn open_tasks(&mut self, actions: &async_mpsc::UnboundedSender<Action>) {
-        self.task_panel = Some(tasks_panel::Panel::default());
-        self.request_tasks(tasks_panel::Request::View(tasks_panel::View::List), actions);
-    }
-
-    fn task_panel_key(
-        &mut self,
-        key: crossterm::event::KeyEvent,
-        actions: &async_mpsc::UnboundedSender<Action>,
-    ) {
-        let (cols, _) = super::size();
-        let step = self.task_panel.as_mut().unwrap().key(key, cols.into());
-        match step {
-            tasks_panel::Step::Close => {
-                self.task_panel = None;
-                self.task_reply = None;
+    fn task_panel_key(&mut self, key: crossterm::event::KeyEvent) {
+        let panel = self.task_panel.as_mut().unwrap();
+        match panel.key(key, super::size().0.into()) {
+            tasks_panel::Step::Close => self.task_panel = None,
+            tasks_panel::Step::Request(request) => {
+                panel.request(self.panel_client.as_ref().unwrap(), request, false)
             }
-            tasks_panel::Step::Request(request)
-                if self.task_reply.is_none() || self.refreshing_tasks =>
-            {
-                self.request_tasks(request, actions)
-            }
-            _ => {}
+            tasks_panel::Step::Stay => {}
         }
     }
 
     fn poll_task_panel(&mut self) -> Option<String> {
-        let reply = match self.task_reply.as_mut()?.try_recv() {
-            Ok(result) => result,
-            Err(oneshot::error::TryRecvError::Empty) => return None,
-            Err(oneshot::error::TryRecvError::Closed) => Err(anyhow::anyhow!("Task panel closed")),
-        };
-        self.task_reply = None;
         let panel = self.task_panel.as_mut()?;
-        match reply {
+        match panel.poll(self.panel_client.as_ref()?)? {
             Ok(response) => {
                 let opened = panel.opened();
                 if !panel.apply(response) {
@@ -969,7 +978,6 @@ impl State {
                 }
                 None
             }
-            Err(_) if self.refreshing_tasks => None,
             Err(error) => {
                 self.task_panel = None;
                 Some(format!("Tasks: {error:#}"))
@@ -1276,7 +1284,7 @@ impl State {
             return Some("Side question submitted; main task continues.".into());
         }
         if text.trim() == "/tasks" && self.background_counts.is_some() {
-            self.open_tasks(actions);
+            self.open_tasks();
             return None;
         }
         if matches!(text.trim(), "/agents" | "/subagents") {
@@ -2797,7 +2805,14 @@ fn run(
     screen: &mut Frame,
     updates: &mpsc::Receiver<Update>,
     actions: &async_mpsc::UnboundedSender<Action>,
+    on_cancel: Option<&(dyn Fn(&'static str) + Send)>,
 ) -> io::Result<()> {
+    let cancel = |cause| {
+        if let Some(publish) = on_cancel {
+            publish(cause);
+        }
+        let _ = actions.send(Action::Cancel);
+    };
     let _alternate_cleanup = AlternateCleanup;
     let mut selection = super::mouse_selection::Selection::default();
     let mut last_tick = Instant::now();
@@ -2835,6 +2850,7 @@ fn run(
                 Ok(Update::Copy(number, command, body)) => {
                     screen.scrollback.bind_tool_copy(number, command, body)
                 }
+                Ok(Update::PanelClient(client)) => state.panel_client = Some(client),
                 Ok(Update::GoalProposal(proposal)) => {
                     if let Some((id, condition)) = &proposal {
                         if state.goal_proposal.as_ref().is_none_or(|old| old.0 != *id) {
@@ -3115,7 +3131,6 @@ fn run(
                     state.agent_center_command = None;
                     state.mcp_menu = None;
                     state.task_panel = None;
-                    state.task_reply = None;
                     if state.status_page.take().is_some() || state.inspected_shell.take().is_some()
                     {
                         execute!(
@@ -3213,16 +3228,6 @@ fn run(
             screen.log(&message)?;
             dirty = true;
         }
-        if state.task_reply.is_none() {
-            if let Some(request) = state
-                .task_panel
-                .as_mut()
-                .and_then(tasks_panel::Panel::refresh_due)
-            {
-                state.request_tasks(tasks_panel::Request::View(request), actions);
-                state.refreshing_tasks = true;
-            }
-        }
         if let Some(command) = state.agent_center_command.take() {
             if let Some((root, session)) = &state.shell_context {
                 if let Ok(context) = deepseek_code_core::runtime::RuntimePaths::new(root.clone()).and_then(|paths| crate::services::context(&paths)) {
@@ -3237,7 +3242,7 @@ fn run(
         if let Some(event) = input_reader.next(Duration::from_millis(25))? {
             if state.task_panel.is_some() && state.choice.is_none() && state.answer.is_none() {
                 if let Event::Key(key) = event {
-                    state.task_panel_key(key, actions);
+                    state.task_panel_key(key);
                 }
                 screen.draw(state)?;
                 continue;
@@ -3478,7 +3483,7 @@ fn run(
                         && state.draft.characters.is_empty()
                     {
                         let _ = actions.send(Action::Submit("/exit".into()));
-                        let _ = actions.send(Action::Cancel);
+                        cancel("terminal input");
                     } else if state.details.expanded
                         && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
                     {
@@ -3527,12 +3532,12 @@ fn run(
                         && state.history_index == state.history.len()
                         && state.shells + state.monitors > 0
                     {
-                        state.open_tasks(actions);
+                        state.open_tasks();
                     } else if (key.code == KeyCode::Char('c')
                         && key.modifiers.contains(KeyModifiers::CONTROL))
                         || key.code == KeyCode::Esc
                     {
-                        let _ = actions.send(Action::Cancel);
+                        cancel(if key.code == KeyCode::Char('c') { "Ctrl+C" } else { "terminal input" });
                         state.activity = "Cancelling".into();
                     } else if state.answer.is_none() && edit_draft(state, screen, key)? {
                         // The prompt's editing shortcuts, during the turn too.
@@ -4331,7 +4336,7 @@ mod tests {
         let (updates, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates,
+            controls: LiveControls { updates },
             actions,
             worker: None,
         });
@@ -5793,6 +5798,19 @@ impl TurnDisplay {
         model_label: Option<String>,
         pinned_prompt: Option<String>,
     ) -> anyhow::Result<Self> {
+        Self::new_with_cancel(interactive, mode, keybindings, history, data_dir, model_label, pinned_prompt, None)
+    }
+
+    pub(crate) fn new_with_cancel(
+        interactive: bool,
+        mode: &str,
+        keybindings: &std::path::Path,
+        history: Vec<String>,
+        data_dir: Option<&std::path::Path>,
+        model_label: Option<String>,
+        pinned_prompt: Option<String>,
+        on_cancel: Option<CancelAtInput>,
+    ) -> anyhow::Result<Self> {
         let live = if interactive {
             LiveTurn::start_with_initial(
                 mode,
@@ -5803,6 +5821,7 @@ impl TurnDisplay {
                     .and_then(super::tips::next),
                 model_label,
                 pinned_prompt,
+                on_cancel,
             )
         } else {
             None
@@ -5828,7 +5847,11 @@ impl TurnDisplay {
         })
     }
     pub fn restore_numbers(&mut self, session: &crate::session::Session) -> anyhow::Result<()> {
-        self.numbers = session.selected_session()?.read(|history| {
+        self.restore_session_numbers(&session.selected_session()?)
+    }
+
+    pub(crate) fn restore_session_numbers(&mut self, selected: &deepseek_code_core::db::session_store::SessionDb) -> anyhow::Result<()> {
+        self.numbers = selected.read(|history| {
             let mut numbers = std::collections::HashMap::new();
             let mut next = 0usize;
             for message in history.messages()? {
@@ -5863,11 +5886,17 @@ impl TurnDisplay {
             ));
         }
     }
+    pub(crate) fn set_panel_client(&self, client: tasks_panel::Client) {
+        if let Some(live) = &self.live {
+            let _ = live.updates.send(Update::PanelClient(client));
+        }
+    }
     pub fn set_session_context(
         &mut self,
         selected: &crate::session::Session,
         execution: deepseek_code_core::db::session_store::SessionDb,
     ) {
+        self.set_panel_client(tasks_panel::Client::new(selected, None));
         self.set_execution_context(
             &selected.paths.data_dir,
             execution,
@@ -6090,10 +6119,14 @@ impl TurnDisplay {
                 .tool_finished(id, name, &effective_input, output, failed);
         }
     }
+    pub(crate) fn has_pending_calls(&self) -> bool {
+        !self.tools.is_empty()
+    }
+
     /// The executor has stopped and drained its events. Reconcile only calls
     /// still pending in this view, including results saved during cancellation.
     pub(crate) fn finish_interrupted_calls(&mut self) {
-        if self.tools.is_empty() {
+        if !self.has_pending_calls() {
             return;
         }
         let mut pending: Vec<_> = self.tools.keys().cloned().collect();
@@ -6668,7 +6701,7 @@ mod completion_tests {
         let (send, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates: send,
+            controls: LiveControls { updates: send },
             actions,
             worker: None,
         });
@@ -6781,7 +6814,7 @@ mod mcp_started_tests {
         let (send, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates: send,
+            controls: LiveControls { updates: send },
             actions,
             worker: None,
         });

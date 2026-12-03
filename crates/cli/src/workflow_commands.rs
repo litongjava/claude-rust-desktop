@@ -167,6 +167,7 @@ pub async fn run(
     )?;
     let environment = crate::background_commands::worker_environment(session.auto_route, &provider)?;
     let executable = std::env::current_exe()?;
+    crate::worker_frontend::Shutdown::admit(session.action)?;
     background_sessions::spawn(
         &paths.data_dir,
         &executable,

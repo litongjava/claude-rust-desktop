@@ -197,6 +197,13 @@ fn resumed_notice(
 /// Save presentation metadata against the final message, so rewind and session
 /// switching cannot accidentally display a different turn's completion status.
 pub fn save_completion(session: &Session) -> Result<()> {
+    save_completion_with(&session.paths.data_dir, || session.selected_session())
+}
+
+pub(crate) fn save_completion_with(
+    root: &std::path::Path,
+    selected: impl FnOnce() -> Result<deepseek_code_core::db::session_store::SessionDb>,
+) -> Result<()> {
     let status = crate::terminal::TURN_COMPLETION
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -204,9 +211,9 @@ pub fn save_completion(session: &Session) -> Result<()> {
     let Some(status) = status else {
         return Ok(());
     };
-    let messages = session.selected_session()?.repository().messages()?;
+    let messages = selected()?.repository().messages()?;
     if let Some(message) = messages.last().filter(|m| m.role == "assistant") {
-        let directory = session.paths.data_dir.join("state/turn-completions");
+        let directory = root.join("state/turn-completions");
         std::fs::create_dir_all(&directory)?;
         let key = hex_message_id(&message.id);
         std::fs::write(directory.join(key), status)?;
@@ -287,12 +294,26 @@ struct TranscriptEntry {
 
 impl TranscriptSource {
     pub(crate) fn new(session: &Session, id: &str) -> Result<Self> {
-        Ok(Self {
-            owner: session.store.db.open_session(id)?,
-            data_dir: session.paths.data_dir.clone(),
-            workspace: session.workspace.clone(),
-            model: session.binding_state().model.clone(),
-        })
+        Ok(Self::from_owner(
+            session.store.db.open_session(id)?,
+            session.paths.data_dir.clone(),
+            session.workspace.clone(),
+            session.binding_state().model.clone(),
+        ))
+    }
+
+    pub(crate) fn from_owner(
+        owner: deepseek_code_core::db::session_store::SessionDb,
+        data_dir: std::path::PathBuf,
+        workspace: std::path::PathBuf,
+        model: String,
+    ) -> Self {
+        Self {
+            owner,
+            data_dir,
+            workspace,
+            model,
+        }
     }
 
     // Release the session transaction before rendering consults the global inbox,
@@ -301,6 +322,7 @@ impl TranscriptSource {
         self.owner.read(|history| {
             let mut entries = Vec::new();
             for message in history.messages()? {
+                deepseek_code_core::db::session_store::panel_access::checkpoint()?;
                 let peer = message.role == "user"
                     && history.message_origin(&message.id)?.as_deref() == Some("peer");
                 let (tools, turn) = if message.role != "user" && !message.is_compact_boundary {
@@ -431,6 +453,7 @@ fn compact_conversation(
     // Replay writes in order: today's session list must not rewrite an older footer.
     let mut todos = Vec::new();
     for (index, entry) in rows.iter().enumerate() {
+        deepseek_code_core::db::session_store::panel_access::checkpoint()?;
         let message = &entry.message;
         while let Some(notice) = pending.next_if(|n| n.created_at <= message.created_at) {
             record_incoming(
@@ -1171,6 +1194,7 @@ pub async fn compact(
     instructions: &str,
     mut cancel: Option<crate::terminal::input::CancelWatch>,
 ) -> Result<Compacted> {
+    crate::worker_frontend::Shutdown::admit(session.action)?;
     use deepseek_code_core::services::compaction::CompactionTracker;
     let context = crate::services::context(paths)?;
     let tracker = CompactionTracker::default();
