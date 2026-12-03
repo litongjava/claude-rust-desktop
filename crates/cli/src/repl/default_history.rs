@@ -19,6 +19,7 @@ pub(super) fn render(
         // Replay writes in order: today's session list must not rewrite an older footer.
         let mut todos = Vec::new();
         for message in &rows {
+            deepseek_code_core::db::session_store::panel_access::checkpoint()?;
             if detailed {
                 separate_block(&mut lines);
             }

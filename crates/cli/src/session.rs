@@ -181,6 +181,7 @@ impl TryFrom<&Cli> for RequestLaunch {
 pub struct Session {
     launch_tool_rules:
         std::collections::HashMap<String, deepseek_code_core::permissions::rules::PermissionAction>,
+    pub(crate) action: crate::worker_frontend::ActionOrigin,
     request_launch: std::sync::Mutex<RequestLaunch>,
     pub(crate) binding_requester: String,
     launch_binding_rejected: bool,
@@ -188,7 +189,7 @@ pub struct Session {
     /// Restored sessions wait for explicit input before allowing idle model work.
     waiting_for_continue: std::sync::atomic::AtomicBool,
     /// Claimed notices may arrive just after a resumed screen displayed their committed rows.
-    pub(crate) replayed_peer_notices: std::sync::Mutex<std::collections::HashSet<String>>,
+    pub(crate) replayed_peer_notices: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Model requests spent in the current user-submitted run, for `--max-turns`.
     run_model_requests: std::sync::atomic::AtomicU64,
     /// `-p --output-format json` holds each result until no managed work can
@@ -1313,6 +1314,7 @@ impl Session {
         });
         let startup_provider=took_launch_selection.then(|| crate::config::StartupProvider::new(&binding.snapshot().provider_id,cli));
         Ok(Self {
+            action: Default::default(),
             binding_requester,
             request_launch: std::sync::Mutex::new(request_launch),
             launch_binding_rejected,
@@ -2459,6 +2461,7 @@ impl Session {
         input: &mut Option<TerminalInput>,
         mut origin: TurnOrigin<'_>,
     ) -> Result<()> {
+        crate::worker_frontend::Shutdown::admit(self.action)?;
         self.ensure_writable_workspace("the prompt")?;
         // Verify session credentials before opening a turn timer or persisting
         // the user prompt into session.db so a rejected launch leaves no orphan
@@ -3006,6 +3009,7 @@ impl Session {
         // delivered while an event is being handled is therefore still seen by
         // the next wait, instead of becoming that wait's baseline.
         let mut interrupt = crate::signals::interrupt_scope();
+        crate::worker_frontend::Shutdown::admit(self.action)?;
 
         // Each later turn start re-observes the workspace even when the path
         // did not change, so a branch checkout made elsewhere becomes visible.
@@ -3363,7 +3367,6 @@ impl Session {
                                 }));
                             }
                         },
-                        crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
                         crate::terminal::live::Action::McpMenu(req) => {
                             let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                             if mcp_task.is_none() {
@@ -3524,7 +3527,6 @@ impl Session {
                                 if side_request.is_some() { progress.notice("A side question is already running; wait for its answer before sending another."); }
                                 else { side_request=Some(Box::pin(async move { crate::background_commands::side_question(self,&question).await })); }
                             },
-                            crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
                             crate::terminal::live::Action::McpMenu(req) => {
                                 let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                                 if mcp_task.is_none() {
@@ -4352,7 +4354,6 @@ impl Session {
                     crate::terminal::live::Action::Cancel
                     | crate::terminal::live::Action::Detach
                     | crate::terminal::live::Action::GoalDecision { .. }
-                    | crate::terminal::live::Action::Tasks(_)
                     | crate::terminal::live::Action::McpMenu(_)
                     | crate::terminal::live::Action::EditQueued
                     | crate::terminal::live::Action::BackgroundShell
@@ -4526,7 +4527,7 @@ async fn wait_answer(
                     Some(crate::terminal::live::Action::Resume(_))=>progress.notice("Answer the pending question before switching sessions."),
                     Some(crate::terminal::live::Action::Detach)=>progress.notice("Answer the pending question before detaching."),
                     Some(crate::terminal::live::Action::GoalDecision { .. })=>progress.notice("Answer the pending question first."),
-                    Some(crate::terminal::live::Action::Tasks(_)|crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
+                    Some(crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
                     Some(crate::terminal::live::Action::Submit(prompt) | crate::terminal::live::Action::Queue(prompt))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(prompt);},
                     Some(crate::terminal::live::Action::SideQuestion(question))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(format!("/btw {question}"));},
                     Some(crate::terminal::live::Action::Draft(draft))=>if let Some(reader)=input.as_ref(){reader.restore_draft(draft);},

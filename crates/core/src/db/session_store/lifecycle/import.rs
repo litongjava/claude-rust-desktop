@@ -341,7 +341,7 @@ impl Stores {
                 self.quarantine(op, &stage, reason)?
             } else if live.try_exists()? {
                 let own = (|| -> Result<bool> {
-                    let _permit = Permits::take(1);
+                    let _permit = Permits::take(1)?;
                     let db =
                         layout::open(&live.join("session.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
                     Ok(

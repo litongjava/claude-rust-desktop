@@ -62,7 +62,10 @@ impl GlobalDb {
         body: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         layout::allow_entry()?;
-        let mut slot = if nonblocking {
+        let panel = super::panel_access::active();
+        let mut slot = if panel {
+            self.pool.try_get().ok_or(super::panel_access::Busy)?
+        } else if nonblocking {
             self.pool
                 .try_get()
                 .ok_or_else(|| anyhow::anyhow!("Global pool busy"))?
@@ -101,6 +104,11 @@ impl GlobalDb {
         } else {
             5000
         }))?;
+        if panel {
+            super::panel_access::bound_connection(conn)?;
+        } else {
+            conn.progress_handler(0, None::<fn() -> bool>);
+        }
         let (kind, version, schema, journal): (i32, i32, i64, String) = conn.query_row(
             "SELECT application_id,user_version,schema_version,journal_mode FROM pragma_application_id,
              pragma_user_version,pragma_schema_version,pragma_journal_mode", [],

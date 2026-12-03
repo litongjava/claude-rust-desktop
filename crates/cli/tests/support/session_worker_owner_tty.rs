@@ -1032,6 +1032,151 @@ async fn rejected_plugin_write_preserves_setting_and_next_provider_turn() {
     tty.wait_success().await;
 }
 
+async fn editor_action_after_stop(action: &str) {
+    let fixture = OwnerFixture::new().await;
+    let mut tty = fixture.terminal().await;
+    repl(&mut tty, "initialize worker", b"worker result").await;
+    tty.submit("hold owner turn", false).await;
+    tokio::time::timeout(Duration::from_secs(12), fixture.held.notified())
+        .await
+        .unwrap();
+    let root = &fixture.paths.data_dir;
+    let job = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(job) = deepseek_code_core::services::background_sessions::list(root, None)
+                .unwrap()
+                .into_iter()
+                .find(|job| {
+                    job.foreground && job.title == "hold owner turn" && job.finished_ms.is_none()
+                })
+            {
+                break job;
+            }
+            tty.pump(true);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "Foreground state missing: {}",
+            String::from_utf8_lossy(&tty.transcript)
+        )
+    });
+    let dir = root.join("tasks/background").join(&job.id);
+    tty.clear_output();
+    tty.send(b"\x03");
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !dir.join("cancel").exists()
+            || !deepseek_code_core::services::background_sessions::get(root, &job.id)
+                .is_ok_and(|job| job.status == "cancelled")
+        {
+            tty.pump(true);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fixture.release.notify_one();
+    tty.wait_output(PROMPT, true).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    if action == "/restart" {
+        repl(&mut tty, action, b"Session restored; waiting for input").await;
+        repl(&mut tty, "/scroll-speed 4", b"Scroll speed: 4").await;
+    } else {
+        repl(&mut tty, action, b"worker result").await;
+    }
+    let started = std::time::Instant::now();
+    tty.submit("/exit", false).await;
+    tty.wait_output(b"Resume this session with:", true).await;
+    let status = tty.wait_exit_for(Duration::from_secs(5)).await;
+    let elapsed = started.elapsed();
+    tty.pump(false);
+    assert!(
+        status.success(),
+        "{status}: {}",
+        String::from_utf8_lossy(&tty.transcript)
+    );
+    if action == "/restart" {
+        assert!(elapsed < Duration::from_secs(5), "/exit took {elapsed:?}");
+        eprintln!("/restart, /scroll-speed 4, /exit: exited in {elapsed:?} from /exit submission");
+    }
+}
+
+#[tokio::test]
+async fn settled_stop_accepts_explicit_continue() {
+    editor_action_after_stop("/continue").await;
+}
+
+#[tokio::test]
+async fn settled_stop_accepts_explicit_restart() {
+    editor_action_after_stop("/restart").await;
+}
+
+#[tokio::test]
+async fn print_stop_during_resume_lock_sends_no_request() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = OwnerFixture::new().await;
+    let lock = fs::File::open(
+        fixture
+            .paths
+            .layout()
+            .lock_path("session")
+            .join(&fixture.session),
+    )
+    .unwrap();
+    lock.try_lock().unwrap();
+    let child = tokio::process::Command::new(test_cli_executable())
+        .current_dir(fixture.temp.path().join("work"))
+        .arg("--data-dir")
+        .arg(&fixture.paths.data_dir)
+        .args([
+            "--provider",
+            "fixture",
+            "--model",
+            "fixture-model",
+            "--resume",
+            &fixture.session,
+            "-p",
+            "blocked print",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    let inode = lock.metadata().unwrap().ino();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            if fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .any(|line| {
+                    line.contains(" -> ")
+                        && line.contains(&format!(" {pid} "))
+                        && line.contains(&format!(":{inode} "))
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("print process did not block on the saved session lock");
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGINT) }, 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(lock);
+    let output = tokio::time::timeout(Duration::from_secs(6), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(fixture.requests.lock().unwrap().is_empty(), "{output:?}");
+}
+
 #[tokio::test]
 async fn advertised_restart_obeys_turn_admission() {
     let fixture = OwnerFixture::new().await;
@@ -1101,3 +1246,177 @@ async fn plain_tty_modes_render_worker_output() {
 
 #[path = "session_worker_plain_tty.rs"]
 mod plain;
+
+#[derive(Clone, Copy, PartialEq)]
+enum CancelFault {
+    WorkerFdLimit,
+    MissingCancelTarget,
+    UnwritableCompletion,
+}
+
+async fn resume_after_ungranted_submit(fault: CancelFault) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let fixture = OwnerFixture::new().await;
+    let root = &fixture.paths.data_dir;
+    let host = worker::ensure_worker(
+        root,
+        &test_cli_executable(),
+        &fixture.session,
+        &fixture.temp.path().join("work"),
+    )
+    .await
+    .unwrap();
+    let _cleanup = Cleanup(vec![host.supervisor_pid.unwrap()]);
+    let id = uuid::Uuid::new_v4().to_string();
+    let prompt = "abandon this prompt before its start grant";
+    let request = worker::Request::ForegroundSubmit {
+        id: id.clone(),
+        prompt: prompt.into(),
+        arguments: vec![
+            "--data-dir".into(),
+            root.to_string_lossy().into_owned(),
+            "--resume".into(),
+            fixture.session.clone(),
+            "--provider".into(),
+            "fixture".into(),
+            "--model".into(),
+            "fixture-model".into(),
+            "--print".into(),
+            "--".into(),
+            prompt.into(),
+        ],
+        environment: vec![],
+    };
+    worker::record_unattached_submit(&host, &id).unwrap();
+    let (stream, _) = worker::submit_for_attachment(&host, &request)
+        .await
+        .unwrap();
+    let mut stream = worker::acknowledge_attachment(stream, &id).await.unwrap();
+    let dir = root.join("tasks/background").join(&id);
+    let active = worker::directory(&host).join("active.json");
+    assert_eq!(
+        serde_json::from_slice::<String>(&fs::read(&active).unwrap()).unwrap(),
+        id
+    );
+
+    let pid = host.child_pid.unwrap() as libc::pid_t;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    match fault {
+        CancelFault::WorkerFdLimit => {
+            assert_eq!(
+                unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit) },
+                0
+            );
+            let exhausted = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            assert_eq!(
+                unsafe {
+                    libc::prlimit(pid, libc::RLIMIT_NOFILE, &exhausted, std::ptr::null_mut())
+                },
+                0
+            );
+        }
+        CancelFault::UnwritableCompletion => fs::create_dir(dir.join("completion.json")).unwrap(),
+        CancelFault::MissingCancelTarget => {
+            std::os::unix::fs::symlink(dir.join("missing/marker"), dir.join("cancel")).unwrap()
+        }
+    }
+    // Half-close before the start grant. The rejection proves the first
+    // cancellation attempt failed while the worker's FD limit was still zero.
+    stream.shutdown().await.unwrap();
+    let mut reply = String::new();
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        BufReader::new(stream).read_line(&mut reply),
+    )
+    .await;
+    if fault == CancelFault::WorkerFdLimit {
+        assert_eq!(
+            unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()) },
+            0
+        );
+    }
+    read.unwrap().unwrap();
+    let rejected: worker::Reply = serde_json::from_str(&reply).unwrap();
+    assert!(!rejected.ok, "{reply}");
+
+    if fault == CancelFault::UnwritableCompletion {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.worker().status != "stopped" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("supervisor did not retire the failed host");
+    } else {
+        worker::call(&host, &worker::Request::Ping).await.unwrap();
+    }
+    let job = jobs::get(root, &id).unwrap();
+    let expected = if fault == CancelFault::MissingCancelTarget {
+        "failed"
+    } else {
+        "cancelled"
+    };
+    assert_eq!(job.status, expected, "{job:?}");
+    assert!(job.finished_ms.is_some());
+    assert_eq!(
+        dir.join("completion.json").is_file(),
+        fault != CancelFault::UnwritableCompletion
+    );
+    assert!(!active.try_exists().unwrap());
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    if fault == CancelFault::WorkerFdLimit {
+        assert!(reply.contains("os error 24"), "{reply}");
+    }
+
+    let mut tty = fixture.terminal().await;
+    repl(
+        &mut tty,
+        "complete the fresh resumed prompt",
+        b"worker result",
+    )
+    .await;
+    let published = jobs::list(root, Some(&fixture.session)).unwrap();
+    assert_eq!(published.len(), 2);
+    assert!(published
+        .iter()
+        .any(|j| j.id != id && j.status == "completed"));
+    assert_eq!(
+        fixture.worker().id == host.id,
+        fault != CancelFault::UnwritableCompletion
+    );
+    assert_eq!(
+        fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["stream"] == true)
+            .count(),
+        1
+    );
+    tty.submit("/exit", false).await;
+    tty.wait_success().await;
+    worker::shutdown(root, &fixture.session).await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_after_ungranted_submit_with_worker_emfile() {
+    resume_after_ungranted_submit(CancelFault::WorkerFdLimit).await;
+}
+
+#[tokio::test]
+async fn resume_after_ungranted_submit_with_unwritable_cancel_marker() {
+    resume_after_ungranted_submit(CancelFault::MissingCancelTarget).await;
+}
+
+#[tokio::test]
+async fn resume_after_ungranted_submit_with_unwritable_completion() {
+    resume_after_ungranted_submit(CancelFault::UnwritableCompletion).await;
+}

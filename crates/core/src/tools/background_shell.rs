@@ -1390,6 +1390,29 @@ pub(super) fn control(
     root: &Path,
     session: &str,
 ) -> Result<Option<Value>> {
+    control_if(name, input, root, session, || true)
+}
+
+/// Stop only a managed shell or monitor in this session. A panel may close or
+/// its foreground attachment may stop while the ownership lookup is blocked.
+pub fn stop_managed_if(
+    root: &Path,
+    session: &str,
+    id: &str,
+    authorize: impl Fn() -> bool,
+) -> Result<()> {
+    control_if("TaskStop", &json!({"task_id": id}), root, session, authorize)?
+        .context("Not a managed shell or monitor")?;
+    Ok(())
+}
+
+fn control_if(
+    name: &str,
+    input: &Value,
+    root: &Path,
+    session: &str,
+    authorize_stop: impl Fn() -> bool,
+) -> Result<Option<Value>> {
     if !matches!(name, "TaskGet" | "TaskOutput" | "TaskStop") {
         return Ok(None);
     }
@@ -1447,6 +1470,9 @@ pub(super) fn control(
         // A verified owner death is a failed task even when the record update
         // could not be persisted; that failure is reported separately.
         status = json!("failed");
+    }
+    if name == "TaskStop" && !authorize_stop() {
+        return Ok(Some(json!({"task_id": id, "cancellation_requested": false})));
     }
     if monitor {
         if name == "TaskStop" {
@@ -2093,6 +2119,23 @@ mod tests {
         std::fs::write(directory.join("stdout.log"), b"partial output").unwrap();
         id
     }
+    #[test]
+    fn managed_stop_rechecks_panel_authorization_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let id = running_fixture(root.path(), &session, "panel stop");
+        let marker = root
+            .path()
+            .join("tasks/shell")
+            .join(&session)
+            .join(&id)
+            .join("cancel");
+        stop_managed_if(root.path(), &session, &id, || false).unwrap();
+        assert!(!marker.exists());
+        stop_managed_if(root.path(), &session, &id, || true).unwrap();
+        assert_eq!(std::fs::read(marker).unwrap(), b"cancel");
+    }
+
     #[test]
     fn task_get_snapshot_keeps_stored_fields_and_adds_live_output() {
         let root = tempfile::tempdir().unwrap();

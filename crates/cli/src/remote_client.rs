@@ -116,7 +116,7 @@ pub async fn run(address: &str, token: Option<&str>) -> Result<()> {
         Ending::Exited(code) => {
             eprintln!("The session ended on the host.");
             if code != 0 {
-                std::process::exit(code as i32);
+                return crate::forward_exit(code as i32);
             }
             Ok(())
         }

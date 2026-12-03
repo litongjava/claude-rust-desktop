@@ -316,8 +316,8 @@ impl Cli {
             .map(|(_, option)| option.clone())
             .collect()
     }
-    pub fn parse_with_mode_source() -> Self {
-        Self::try_parse_with_mode_source(std::env::args_os()).unwrap_or_else(|error| error.exit())
+    pub fn parse_with_mode_source() -> Result<Self, clap::Error> {
+        Self::try_parse_with_mode_source(std::env::args_os())
     }
     pub fn normalize(&mut self) {
         // Workers get --full-access with the mode in use, which may be another.

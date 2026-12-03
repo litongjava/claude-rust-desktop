@@ -74,6 +74,7 @@ pub(crate) fn save_state(conn: &Connection, session: &str, state: &ProposalState
 // Keep the cross-process lease at five seconds; renew every two seconds to
 // halve idle writes while leaving three seconds for bounded contention retries.
 const HEARTBEAT_INTERVAL_MS: i64 = 2_000;
+const LEASE_WRITE_BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
 
 fn live(frontend: &Presence) -> bool {
     now().saturating_sub(frontend.touched_ms) < 5_000
@@ -103,11 +104,24 @@ pub struct Frontend {
 }
 impl Frontend {
     pub fn acquire(db: Arc<impl HookSessions>, session: &str) -> Result<Self> {
+        Self::acquire_with_budget(db, session, crate::db::STARTUP_WRITE_DEADLINE)
+    }
+
+    /// A foreground observer retries lease contention between ticks.
+    pub fn try_acquire(db: Arc<impl HookSessions>, session: &str) -> Result<Self> {
+        Self::acquire_with_budget(db, session, LEASE_WRITE_BUDGET)
+    }
+
+    fn acquire_with_budget(
+        db: Arc<impl HookSessions>,
+        session: &str,
+        budget: std::time::Duration,
+    ) -> Result<Self> {
         let db = db
             .hook_history(session)?
             .context("Goal frontend session is missing")?;
         let id = uuid::Uuid::new_v4().to_string();
-        update(&db, session, |_, state| {
+        db.select_session(session)?.edit_proposal(budget, |_, state| {
             ensure!(
                 !state.frontend.as_ref().is_some_and(live),
                 "Another local frontend owns goal proposals for this session"
@@ -151,7 +165,7 @@ impl Frontend {
             );
         }
         let proposal = self.db.select_session(&self.session)?.edit_proposal(
-            std::time::Duration::from_millis(25),
+            LEASE_WRITE_BUDGET,
             |conn, state| {
                 // Expired consent must not be revived by a recovered heartbeat.
                 prune(conn, &self.session, state)?;
@@ -244,7 +258,12 @@ impl Frontend {
 }
 impl Drop for Frontend {
     fn drop(&mut self) {
-        let _ = update(&self.db, &self.session, |_, state| {
+        // A contended lease expires on its own. Releasing a terminal view must
+        // leave time for the foreground cancellation that follows.
+        let Ok(owner) = self.db.select_session(&self.session) else {
+            return;
+        };
+        let _ = owner.edit_proposal(LEASE_WRITE_BUDGET, |_, state| {
             if state.frontend.as_ref().is_some_and(|f| f.id == self.id) {
                 state.frontend = None;
                 if state
@@ -520,7 +539,7 @@ pub fn activate(
     workspace: &Path,
     permissions: &PermissionManager,
 ) -> Result<Option<String>> {
-    activate_at_boundary(db, session, root, workspace, permissions, None)
+    activate_at_boundary(db, session, root, workspace, permissions, None, || Ok(()))
 }
 
 /// A frontend may only complete consent originating from the job it observed.
@@ -533,7 +552,16 @@ pub fn activate_from_job(
     permissions: &PermissionManager,
     job: &str,
 ) -> Result<Option<String>> {
-    activate_at_boundary(db, session, root, workspace, permissions, Some(job))
+    activate_at_boundary(db, session, root, workspace, permissions, Some(job), || Ok(()))
+}
+
+/// The transaction claims consent after its last policy read. A stop winning
+/// this claim rolls back the transaction; the subsequent kickoff needs its own grant.
+pub fn activate_if_running(
+    db: &impl SessionAccess, session: &str, root: &Path, workspace: &Path,
+    permissions: &PermissionManager, job: &str, claim: impl Fn() -> Result<()>,
+) -> Result<Option<String>> {
+    activate_at_boundary(db, session, root, workspace, permissions, Some(job), claim)
 }
 
 fn activate_at_boundary(
@@ -543,6 +571,7 @@ fn activate_at_boundary(
     workspace: &Path,
     permissions: &PermissionManager,
     expected_job: Option<&str>,
+    claim: impl Fn() -> Result<()>,
 ) -> Result<Option<String>> {
     let owner = db.select_session(session)?;
     let pending = owner.inspect_proposal(|conn| -> Result<_> {
@@ -588,6 +617,7 @@ fn activate_at_boundary(
             state.pending = None;
             return Ok(None);
         }
+        claim()?;
         let condition = proposal.condition.clone();
         super::session_goals::set_conn(conn, session, &condition)?;
         super::permission_authority::record_conn(conn, session, super::permission_authority::Source::User, &json!(format!("I approved this proposed session goal: {condition}. Work within my existing constraints; this approval does not grant additional tool permissions.")))?;
@@ -599,10 +629,27 @@ fn activate_at_boundary(
 /// A Stop hook may forbid every form of automatic continuation, including a
 /// proposal approved during the turn but not yet activated.
 pub fn discard(db: &impl SessionAccess, session: &str) -> Result<()> {
-    update(db, session, |_, state| {
-        state.pending = None;
-        Ok(())
-    })
+    discard_before(
+        db,
+        session,
+        std::time::Instant::now() + crate::db::STARTUP_WRITE_DEADLINE,
+    )
+}
+
+/// Limit SQLite writer acquisition to the time left for the caller's cancellation.
+pub fn discard_before(
+    db: &impl SessionAccess,
+    session: &str,
+    deadline: std::time::Instant,
+) -> Result<()> {
+    let owner = db.select_session(session)?;
+    owner.edit_proposal(
+        deadline.saturating_duration_since(std::time::Instant::now()),
+        |_, state| {
+            state.pending = None;
+            Ok(())
+        },
+    )
 }
 pub fn definition() -> crate::tools::ToolDefinition {
     crate::tools::ToolDefinition {

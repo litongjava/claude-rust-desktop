@@ -76,6 +76,8 @@ jobs:
           logs.mkdir()
           commands = [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-foundation', '-p', 'deepseek-code-toolscript', '-p', 'deepseek-code-computer-use', '--lib', '--', '--nocapture'], 'shared-crates-unit')]
           commands += [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-core', '--lib', name, '--', '--nocapture'], 'core-' + name.replace(':', '_')) for name in json.loads(os.environ['CORE_FILTERS'])]
+          if sys.platform == 'linux':
+              commands.append((['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-cli', '--bin', 'dcl', '--', 'worker_frontend::failure_tests::termination_matrix::', '--nocapture'], 'cli-worker-shutdown-matrix'))
           # Each CLI entry is "<test target> [<module filter>...]"; the target is
           # one consolidated binary and the filters select its former file.
           for entry in json.loads(os.environ['CLI_TESTS']):

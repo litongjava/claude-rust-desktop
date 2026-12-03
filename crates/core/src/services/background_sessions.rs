@@ -127,6 +127,8 @@ pub struct Job {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct JobOwners {
+    #[serde(default)]
+    foreground: Option<bool>,
     pub(crate) parent: String,
     pub(crate) execution: String,
 }
@@ -162,6 +164,7 @@ impl JobOwners {
         save(
             &Self::path(root, job)?,
             &Self {
+                foreground: Some(job.foreground),
                 parent: owner.incarnation().into(),
                 execution: target.incarnation().into(),
             },
@@ -1222,9 +1225,17 @@ fn supervise(dir: &Path, job: &mut Job) -> Result<Option<std::process::Child>> {
     let mut cancel_started: Option<std::time::Instant> = None;
     let mut heartbeat_failure = None;
     loop {
+        if completion.as_ref().is_some_and(|path| path.exists()) {
+            job.status = "completed".into();
+            job.exit_code = Some(0);
+            return Ok(Some(child));
+        }
         if let Some(status) = child.try_wait()? {
             job.exit_code = status.code();
-            job.status = if dir.join("cancel").exists() {
+            job.status = if completion.as_ref().is_some_and(|path| path.exists()) {
+                job.exit_code = Some(0);
+                "completed"
+            } else if dir.join("cancel").exists() {
                 "cancelled"
             } else if status.success() {
                 "completed"
@@ -1273,11 +1284,6 @@ fn supervise(dir: &Path, job: &mut Job) -> Result<Option<std::process::Child>> {
             job.status = "cancelled".into();
             break;
         }
-        if cancel_started.is_none() && completion.as_ref().is_some_and(|path| path.exists()) {
-            job.status = "completed".into();
-            job.exit_code = Some(0);
-            return Ok(Some(child));
-        }
         job.heartbeat_ms = now();
         if let Err(error) = save(&dir.join("state.json"), job) {
             // A transient state-file lock is not a failure of the supervised CLI.
@@ -1315,14 +1321,23 @@ pub fn list(root: &Path, parent: Option<&str>) -> Result<Vec<Job>> {
 }
 
 fn list_matching(root: &Path, include: impl Fn(&Job) -> bool) -> Result<Vec<Job>> {
+    try_list_matching(root, |_| Ok(true), |job| Ok(include(job)))
+}
+
+fn try_list_matching(
+    root: &Path,
+    directory_visible: impl Fn(&Path) -> Result<bool>,
+    include: impl Fn(&Job) -> Result<bool>,
+) -> Result<Vec<Job>> {
     let directory = root.join("tasks/background");
     if !directory.exists() {
         return Ok(Vec::new());
     }
     let mut jobs = Vec::new();
-    for entry in fs::read_dir(directory)? {
+    for (completed, entry) in fs::read_dir(directory)?.enumerate() {
+        crate::db::session_store::panel_access::scan_progress(completed)?;
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        if !entry.file_type()?.is_dir() || !directory_visible(&entry.path())? {
             continue;
         }
         let job = match read_job(&entry.path()) {
@@ -1346,10 +1361,11 @@ fn list_matching(root: &Path, include: impl Fn(&Job) -> bool) -> Result<Vec<Job>
             }
             Err(error) => return Err(error),
         };
-        if include(&job) {
+        if include(&job)? {
             jobs.push(published(&entry.path(), job)?);
         }
     }
+    crate::db::session_store::panel_access::checkpoint()?;
     jobs.sort_by_key(|job| job.started_ms);
     Ok(jobs)
 }
@@ -1410,8 +1426,41 @@ pub fn owned_by_session(
     root: &Path,
     parent: &crate::db::session_store::SessionDb,
 ) -> Result<Vec<Job>> {
+    owned_matching(root, parent, false)
+}
+
+pub fn owned_background(
+    root: &Path,
+    parent: &crate::db::session_store::SessionDb,
+) -> Result<Vec<Job>> {
+    owned_matching(root, parent, true)
+}
+
+fn owned_matching(
+    root: &Path,
+    parent: &crate::db::session_store::SessionDb,
+    background_only: bool,
+) -> Result<Vec<Job>> {
+    use crate::db::session_store::panel_access;
     let _guard = parent.hold_incarnation()?;
-    owned_jobs(root, parent.id())
+    try_list_matching(root, |dir| {
+        if !background_only { return Ok(true); }
+        let Some(id) = dir.file_name().and_then(|name| name.to_str()) else { return Ok(false); };
+        let Ok(Some(owners)) = JobOwners::load_for_id(root, id) else { return Ok(false); };
+        if owners.parent != parent.incarnation() { return Ok(false); }
+        // Older persistent foreground workers ran in the parent's incarnation
+        // without a standalone launch. Child background jobs have their own.
+        Ok(match owners.foreground {
+            Some(foreground) => !foreground,
+            None => owners.execution != owners.parent || dir.join("launch.json").try_exists()?,
+        })
+    }, |job| {
+        if background_only && job.foreground { return Ok(false); }
+        match authorize_owned_attachment(root, job, parent.id()) {
+            Err(error) if panel_access::active() && panel_access::busy(&error) => Err(error),
+            result => Ok(result.is_ok()),
+        }
+    })
 }
 
 pub fn executing_in_session(
@@ -1459,6 +1508,59 @@ pub fn get(root: &Path, id: &str) -> Result<Job> {
     let dir = directory(root, id)?;
     published(&dir, read_job(&dir)?)
 }
+/// Both publication strategies make the final name visible in a single operation.
+pub struct ForegroundCancelMarker {
+    reservation: MarkerReservation,
+    destination: PathBuf,
+}
+
+enum MarkerReservation {
+    Link(tempfile::TempPath),
+    Create(std::sync::Mutex<Option<tempfile::NamedTempFile>>),
+}
+
+impl ForegroundCancelMarker {
+    pub fn reserve(root: &Path, id: &str) -> Result<Self> {
+        Self::reserve_with(&directory(root, id)?, |from, to| fs::hard_link(from, to))
+    }
+
+    fn reserve_with(dir: &Path, link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Result<Self> {
+        use std::io::{ErrorKind, Write};
+        let mut stage = tempfile::Builder::new().prefix(".cancel-").tempfile_in(dir)?;
+        stage.write_all(b"cancel")?;
+        let probe = stage.path().with_extension("link");
+        let reservation = match link(stage.path(), &probe) {
+            Ok(()) => {
+                fs::remove_file(probe)?;
+                MarkerReservation::Link(stage.into_temp_path())
+            }
+            // FAT and shared-folder drivers also report EPERM or invalid function.
+            Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::PermissionDenied | ErrorKind::InvalidInput)
+                || cfg!(windows) && matches!(e.raw_os_error(), Some(1 | 50)) => {
+                MarkerReservation::Create(std::sync::Mutex::new(Some(stage)))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self { reservation, destination: dir.join("cancel") })
+    }
+
+    pub fn publish(&self) -> std::io::Result<()> {
+        let result = match &self.reservation {
+            MarkerReservation::Link(stage) => fs::hard_link(stage, &self.destination),
+            MarkerReservation::Create(spare) => {
+                drop(spare.lock().unwrap().take());
+                fs::File::create_new(&self.destination).map(drop)
+            }
+        };
+        match result {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if fs::symlink_metadata(&self.destination)?.is_file() { Ok(()) } else { Err(error) }
+            }
+            result => result,
+        }
+    }
+}
+
 pub fn cancel(root: &Path, id: &str) -> Result<Job> {
     let dir = directory(root, id)?;
     let job = observed(read_job(&dir)?);
@@ -2046,6 +2148,47 @@ pub fn collect_completed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_cancel_reservation_is_private_and_can_retry_publication() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        assert!(ForegroundCancelMarker::reserve(root.path(), &id).is_err());
+        let dir = directory(root.path(), &id)?;
+        fs::create_dir_all(&dir)?;
+        let first = ForegroundCancelMarker::reserve(root.path(), &id)?;
+        let other = ForegroundCancelMarker::reserve(root.path(), &id)?;
+        let final_name = dir.join("cancel");
+        assert!(!final_name.exists());
+        fs::create_dir(&final_name)?;
+        assert!(first.publish().is_err());
+        fs::remove_dir(&final_name)?;
+        first.publish()?;
+        other.publish()?;
+        drop((first, other));
+        assert_eq!(fs::read(final_name)?, b"cancel");
+        assert_eq!(fs::read_dir(dir)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_cancel_reservation_on_a_volume_without_links() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let marker = ForegroundCancelMarker::reserve_with(dir.path(), |_, _| {
+            Err(std::io::ErrorKind::Unsupported.into())
+        })?;
+        let destination = dir.path().join("cancel");
+        assert!(!destination.exists());
+        fs::create_dir(&destination)?;
+        assert!(marker.publish().is_err());
+        fs::remove_dir(&destination)?;
+        marker.publish()?;
+        assert!(destination.is_file());
+        fs::write(&destination, b"other caller")?;
+        marker.publish()?;
+        assert_eq!(fs::read(destination)?, b"other caller");
+        Ok(())
+    }
 
     /// Production supervisor entry for reserved-job tests. The wrapper fixture
     /// execs the test binary with `--exact` on this ignored test, so the tests
@@ -2793,6 +2936,53 @@ mod tests {
             .unwrap();
         JobOwners::publish(root.path(), &job).unwrap();
         (root, paths, parent, job)
+    }
+
+    #[test]
+    fn slow_panel_scan_skips_finished_foreground_state_and_renews_on_progress() -> Result<()> {
+        use crate::db::session_store::panel_access;
+        use std::{
+            rc::Rc,
+            time::{Duration, Instant},
+        };
+        let (root, paths, parent, background) = completed_report_fixture();
+        let owner = paths.open_stores()?.open_session(&parent)?;
+        let mut job = background.clone();
+        job.foreground = true;
+        job.session_id = parent;
+        let owners = JobOwners {
+            foreground: Some(true),
+            parent: owner.incarnation().into(),
+            execution: owner.incarnation().into(),
+        };
+        for index in 0..240 {
+            job.id = uuid::Uuid::new_v4().to_string();
+            let dir = directory(root.path(), &job.id)?;
+            fs::create_dir(&dir)?;
+            save(&dir.join("session-owners.json"), &owners)?;
+            if index == 0 {
+                // Opening this filtered state would fail the whole snapshot.
+                fs::create_dir(dir.join("state.json"))?;
+            } else {
+                save(&dir.join("state.json"), &job)?;
+            }
+        }
+        let start = Instant::now();
+        let budget = Rc::new(panel_access::Budget::new(start + Duration::from_secs(2)));
+        let tasks = panel_access::attempt(
+            budget,
+            Rc::new(|| {
+                std::thread::sleep(Duration::from_millis(10));
+                true
+            }),
+            || owned_background(root.path(), &owner),
+        )?;
+        assert!(start.elapsed() > Duration::from_secs(2));
+        assert_eq!(
+            tasks.iter().map(|t| &t.id).collect::<Vec<_>>(),
+            [&background.id]
+        );
+        Ok(())
     }
 
     #[test]
