@@ -60,7 +60,10 @@ async fn installation_execution_upgrade_and_revocation() {
     assert!(plugins::list(&context).unwrap().is_empty());
     assert!(std::path::Path::new(source).exists());
     assert_eq!(
-        std::fs::read_dir(context.paths.data_dir.join("plugin-runs"))
+        std::fs::read_dir(
+            deepseek_code_core::data_layout::DataLayout::from_root(&context.paths.data_dir)
+                .plugin_runs()
+        )
             .unwrap()
             .count(),
         0

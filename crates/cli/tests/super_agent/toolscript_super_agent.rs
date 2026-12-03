@@ -32,8 +32,9 @@ impl Fixture {
         let session_id = SessionStore::new(db.clone())
             .create(&workspace, "fixture", "fixture")
             .unwrap();
+        std::fs::create_dir_all(data_dir.join("config")).unwrap();
         std::fs::write(
-            data_dir.join("providers.json"),
+            data_dir.join("config/providers.json"),
             json!([{
                 "id":"fixture", "name":"fixture", "base_url":"http://127.0.0.1:1",
                 "api_key":"unused", "api_format":"openai", "enabled":true,

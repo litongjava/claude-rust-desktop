@@ -82,6 +82,10 @@ pub(crate) fn size() -> (u16, u16) {
 }
 
 pub(crate) fn measured_size() -> Option<(u16, u16)> {
+    #[cfg(test)]
+    if std::env::var_os("DCL_TEST_GOLDEN_TRANSCRIPT").is_some() {
+        return Some((100, 40));
+    }
     crossterm::terminal::size()
         .ok()
         .filter(|&(cols, rows)| cols > 0 && rows > 0)
@@ -261,8 +265,9 @@ mod display_path;
 mod file_review;
 pub(crate) mod scrollback;
 mod corner_badge;
-mod mouse_selection;
+pub(crate) mod mouse_selection;
 mod pinned_prompt;
+pub(crate) mod presentation;
 pub mod style;
 pub mod status_bar;
 pub mod statusline_picker;

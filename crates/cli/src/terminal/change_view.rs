@@ -4,14 +4,18 @@ use unicode_width::UnicodeWidthStr;
 #[derive(Clone, Copy, Debug)]
 pub enum Style {
     TerminalDefault,
+    /// Subsequent logical lines of a shell header, including empty script lines.
+    CommandContinuation,
     Body,
+    TranscriptBody,
     Muted,
     Success,
     Failure,
     /// A completed todo: muted and struck through.
     Done,
-    /// The todo in progress: bold.
     Current,
+    /// In-progress todo on the terminal's own background.
+    CurrentTodo,
     Removed,
     Added,
     RemovedWord,
@@ -163,13 +167,13 @@ fn painted(
 fn codes(style: Style, theme: u8) -> &'static str {
     if theme >= 4 {
         return match style {
-            Style::TerminalDefault => "0;39;49",
-            Style::Body => "39",
+            Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
+            Style::Body | Style::TranscriptBody => "39",
             Style::Muted => "90",
             Style::Success => "32",
             Style::Failure => "31",
             Style::Done => "90;9",
-            Style::Current => "1",
+            Style::Current | Style::CurrentTodo => "1",
             Style::Removed | Style::RemovedGutter => "31",
             Style::Added | Style::AddedGutter => "32",
             Style::RemovedWord => "31;47",
@@ -194,13 +198,13 @@ fn codes(style: Style, theme: u8) -> &'static str {
     }
     if theme % 2 == 1 {
         return match style {
-            Style::TerminalDefault => "0;39;49",
-            Style::Body => "38;2;32;32;32",
+            Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
+            Style::Body | Style::TranscriptBody => "38;2;32;32;32",
             Style::Muted => "38;2;102;102;102",
             Style::Success => "38;2;32;128;64",
             Style::Failure => "38;2;176;32;32",
             Style::Done => "38;2;102;102;102;9",
-            Style::Current => "38;2;32;32;32;1",
+            Style::Current | Style::CurrentTodo => "38;2;32;32;32;1",
             Style::Removed => "38;2;32;32;32;48;2;255;224;224",
             Style::Added => "38;2;32;32;32;48;2;220;245;220",
             Style::RemovedWord => "38;2;32;32;32;48;2;255;180;180",
@@ -210,13 +214,15 @@ fn codes(style: Style, theme: u8) -> &'static str {
         };
     }
     match style {
-        Style::TerminalDefault => "0;39;49",
-        Style::Body => "38;2;248;248;242",
+        Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
+        Style::TranscriptBody if super::presentation::current().e_ink => "39",
+        Style::Body | Style::TranscriptBody => "38;2;248;248;242",
         Style::Muted => "38;2;153;153;153",
         Style::Success => "38;2;78;186;101",
         Style::Failure => "38;2;255;107;128",
         Style::Done => "38;2;153;153;153;9",
-        Style::Current => "38;2;248;248;242;1",
+        Style::CurrentTodo if super::presentation::current().e_ink => "39;1",
+        Style::Current | Style::CurrentTodo => "38;2;248;248;242;1",
         Style::Removed => "38;2;248;248;242;48;2;61;1;0",
         Style::Added => "38;2;248;248;242;48;2;2;40;0",
         Style::RemovedWord => "38;2;248;248;242;48;2;92;2;0",
@@ -229,11 +235,13 @@ pub fn render(line: &Line, width: usize, color: bool) -> String {
     render_with_theme(line, width, color, super::style::theme_variant())
 }
 
-fn render_with_theme(line: &Line, width: usize, color: bool, theme: u8) -> String {
+pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u8) -> String {
     let mut result = String::new();
     let mut cells = 0;
     let tool_load = super::tool_view::is_tool_load_header(line);
-    for segment in &line.0 {
+    let hint = disclosure_hint(line);
+    for (index, segment) in line.0.iter().enumerate() {
+        let is_hint = hint.is_some() && index + 1 == line.0.len();
         let printable: String = segment
             .text
             .chars()
@@ -241,13 +249,31 @@ fn render_with_theme(line: &Line, width: usize, color: bool, theme: u8) -> Strin
                 !ch.is_control() && !matches!(*ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
             })
             .collect();
-        let remaining = width.saturating_sub(cells);
-        let fitted = tool_load
-            .then(|| super::tool_view::fit_tool_load_label(&printable, remaining))
-            .flatten();
+        let mut remaining = width.saturating_sub(cells);
+        let mut printable = printable.as_str();
+        if !is_hint {
+            remaining = remaining.saturating_sub(hint.map_or(0, UnicodeWidthStr::width));
+        } else if cells == 0 {
+            printable = printable.trim_start();
+        }
+        let fitted = if tool_load {
+            super::tool_view::fit_tool_load_label(printable, remaining)
+        } else if hint.is_some() && !is_hint && printable.width() > remaining {
+            let ending = if printable.ends_with(')') {
+                "...)"
+            } else {
+                "..."
+            };
+            (remaining >= ending.len()).then(|| {
+                let prefix = super::input::editor::clip_cells(printable, remaining - ending.len());
+                format!("{prefix}{ending}")
+            })
+        } else {
+            None
+        };
         let text = fitted
             .as_deref()
-            .unwrap_or_else(|| super::input::editor::clip_cells(&printable, remaining));
+            .unwrap_or_else(|| super::input::editor::clip_cells(printable, remaining));
         cells += text.width();
         if !text.is_empty() {
             if color {
@@ -263,7 +289,7 @@ fn render_with_theme(line: &Line, width: usize, color: bool, theme: u8) -> Strin
                 result.push_str("\x1b[0m");
             }
         }
-        if text != printable || cells >= width {
+        if cells >= width || (text != printable && hint.is_none()) {
             break;
         }
     }
@@ -345,8 +371,8 @@ pub fn running(detail: &str) -> Line {
 pub fn todo_item(text: &str, status: &str, first: bool) -> Line {
     let (mark, style) = match status {
         "completed" => ("\u{2612} ", Style::Done),
-        "in_progress" => ("\u{2610} ", Style::Current),
-        _ => ("\u{2610} ", Style::Body),
+        "in_progress" => ("\u{2610} ", Style::CurrentTodo),
+        _ => ("\u{2610} ", Style::TranscriptBody),
     };
     Line(vec![
         span(if first { "  \u{23bf}  " } else { "     " }, Style::Muted),
@@ -422,7 +448,7 @@ pub fn change_in_workspace(
                         file_change["added"].as_u64().unwrap_or(0),
                         file_change["removed"].as_u64().unwrap_or(0)
                     ),
-                    Style::Body,
+                    Style::TranscriptBody,
                 ),
             ]));
             if let Some(notice) = file_change["notice"].as_str() {
@@ -459,7 +485,7 @@ pub fn change_in_workspace(
                 change["added"].as_u64().unwrap_or(0),
                 change["removed"].as_u64().unwrap_or(0)
             ),
-            Style::Body,
+            Style::TranscriptBody,
         ),
     ])];
     if let Some(notice) = change["notice"].as_str() {
@@ -533,6 +559,21 @@ pub fn details(name: &str, output: &str, failed: bool) -> Option<String> {
         .then(|| change(output, failed))
         .flatten()
         .map(|lines| plain(&lines))
+}
+
+/// Tabs as a terminal shows them, to the next multiple of eight columns, so
+/// a tab-indented preview keeps its shape.
+pub(super) fn expand_tabs(line: &str) -> String {
+    let mut out = String::new();
+    for ch in line.chars() {
+        if ch == '\t' {
+            let width = unicode_width::UnicodeWidthStr::width(out.as_str());
+            out.push_str(&" ".repeat(8 - width % 8));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 pub fn plain(lines: &[Line]) -> String {
@@ -691,6 +732,7 @@ mod tests {
     }
     #[test]
     fn collapsed_change_says_a_click_expands_it() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let lines = vec![success("Updated a.rs (+6 -0)"), muted("note")];
         let collapsed = collapsed_change(&lines);
         assert!(plain(&collapsed[..1]).ends_with("Updated a.rs (+6 -0) (click to expand)"));
@@ -705,12 +747,46 @@ mod tests {
     }
 }
 
-/// Keep the heading and four actual diff rows in the collapsed result.
-pub fn collapsed_change(lines: &[Line]) -> Vec<Line> {
-    let mut preview: Vec<Line> = lines.first().cloned().into_iter().collect();
-    if let Some(heading) = preview.first_mut() {
-        heading.0.push(span(" (click to expand)", Style::Muted));
+pub(super) const EXPAND_HINT: &str = " (click to expand)";
+pub(super) const PREVIEW_HINT: &str = " (click to preview)";
+
+pub(super) fn disclosure_hint(line: &Line) -> Option<&str> {
+    if !super::presentation::current().compact {
+        return None;
     }
-    preview.extend(lines.iter().skip(1).filter(|line| line.0.iter().any(|span| matches!(span.style, Style::AddedGutter | Style::RemovedGutter))).take(4).cloned());
+    let last = line.0.last()?;
+    match last.text.as_str() {
+        EXPAND_HINT | PREVIEW_HINT if matches!(last.style, Style::Muted) => Some(&last.text),
+        _ => None,
+    }
+}
+
+pub(super) fn disclosure_header(mut line: Line, hint: &str) -> Line {
+    line.0.push(span(hint, Style::Muted));
+    line
+}
+
+/// Show up to four changed rows in the default preview.
+pub fn collapsed_change(lines: &[Line]) -> Vec<Line> {
+    let mut preview: Vec<_> = lines
+        .first()
+        .cloned()
+        .map(|line| disclosure_header(line, EXPAND_HINT))
+        .into_iter()
+        .collect();
+    if !super::presentation::current().compact {
+        preview.extend(
+            lines
+                .iter()
+                .skip(1)
+                .filter(|line| {
+                    line.0
+                        .iter()
+                        .any(|span| matches!(span.style, Style::AddedGutter | Style::RemovedGutter))
+                })
+                .take(4)
+                .cloned(),
+        );
+    }
     preview
 }

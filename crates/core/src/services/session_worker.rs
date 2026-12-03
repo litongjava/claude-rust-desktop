@@ -976,26 +976,32 @@ pub async fn shutdown(root: &Path, session: &str) -> Result<()> {
     Ok(())
 }
 
+const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Retire the observed incarnation. A concurrently created successor owns a
 /// different endpoint and directory.
 pub async fn shutdown_worker(worker: &Worker) -> Result<()> {
     if worker.status != "stopped" {
         call(worker, &Request::Shutdown).await?;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if read_worker(&directory(worker))?.status == "stopped"
-                    && worker.supervisor_pid.is_none_or(recovery::exited)
-                    && worker.child_pid.is_none_or(recovery::exited)
-                {
-                    return Ok::<_, anyhow::Error>(());
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .context("Session worker shutdown timed out")??;
+        wait_for_worker_stopped(worker, SHUTDOWN_WAIT_TIMEOUT).await?;
     }
     Ok(())
+}
+
+async fn wait_for_worker_stopped(worker: &Worker, timeout: Duration) -> Result<()> {
+    tokio::time::timeout(timeout, async {
+        loop {
+            if read_worker(&directory(worker))?.status == "stopped"
+                && worker.supervisor_pid.is_none_or(recovery::exited)
+                && worker.child_pid.is_none_or(recovery::exited)
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("Session worker shutdown timed out")?
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1833,5 +1839,46 @@ mod current_session_tests {
         .unwrap();
         let error = current(dir.path(), session).unwrap_err();
         assert!(format!("{error:#}").contains("another session"));
+    }
+
+    #[tokio::test]
+    async fn wait_for_worker_stopped_succeeds_when_stopped_and_times_out_when_stuck() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = "11111111-1111-4111-8111-111111111111";
+        let id = "33333333-3333-4333-8333-333333333333";
+        let base = worker_path(dir.path(), session).unwrap();
+        let worker_dir = base.join(id);
+        std::fs::create_dir_all(&worker_dir).unwrap();
+        let worker = Worker {
+            id: id.into(),
+            session_id: session.into(),
+            root: dir.path().to_owned(),
+            workspace: dir.path().to_owned(),
+            executable: dir.path().join("dcl"),
+            endpoint: "test".into(),
+            status: "running".into(),
+            supervisor_pid: None,
+            child_pid: None,
+            heartbeat_ms: 0,
+            active_job: None,
+            error: None,
+        };
+        jobs::save(&worker_dir.join("worker.json"), &worker).unwrap();
+
+        let err = wait_for_worker_stopped(&worker, Duration::from_millis(120))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("Session worker shutdown timed out"));
+
+        let mut stopped = worker.clone();
+        stopped.status = "stopped".into();
+        let writer_dir = worker_dir.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            jobs::save(&writer_dir.join("worker.json"), &stopped).unwrap();
+        });
+        wait_for_worker_stopped(&worker, Duration::from_secs(2))
+            .await
+            .unwrap();
     }
 }

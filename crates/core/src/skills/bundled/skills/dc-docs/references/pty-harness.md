@@ -7,7 +7,8 @@ the prompt, slash commands, panels, or key handling.
 
 ## Dependencies
 
-Windows, CPython 3.9+:
+- **macOS / Linux**: `tmux` and CPython 3.9+ (no extra `pip` packages needed).
+- **Windows**, CPython 3.9+:
 
 ```bash
 pip install pywinpty pyte
@@ -17,7 +18,10 @@ pip install pywinpty pyte
 - `pyte` renders the escape stream so assertions read a screen, not ANSI noise.
 
 Neither is part of the app; a machine without them can still run every
-non-interactive layer.
+non-interactive layer. `scripts/drive_dcl.py` automatically selects `tmux` on
+macOS/Linux and `pywinpty` + `pyte` on Windows, and `--mock-provider` seeds a
+valid throwaway `providers.json` + `startup-prompts.json` without hand-crafting
+`config.json`.
 
 ## Bootstrap a throwaway data directory
 

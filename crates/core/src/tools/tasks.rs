@@ -545,6 +545,19 @@ fn terminal_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
+/// A task's last edit and its first completion serve different readers.
+fn stamp_update(task: &mut Value, was_terminal: bool, finished_at: Option<&str>) {
+    let now = json!(chrono::Utc::now().to_rfc3339());
+    if !was_terminal
+        && (task["metadata"]["managed_shell"] == true || task["metadata"]["monitor"] == true)
+        && task["status"].as_str().is_some_and(terminal_status)
+        && task["finishedAt"].is_null()
+    {
+        task["finishedAt"] = finished_at.map_or_else(|| now.clone(), |time| json!(time));
+    }
+    task["updatedAt"] = now;
+}
+
 /// Read one stored session task without dispatching background controls.
 /// Callers that own a managed shell use this to avoid re-entering `control`.
 pub(crate) fn read_for_session(id: &str, root: &Path, session: &str) -> Result<Value> {
@@ -621,14 +634,14 @@ pub(crate) fn execute_for_shell_owner(
 /// any other way — is never overwritten by an older observation. Returns the
 /// current record and whether this call changed it.
 pub(crate) fn update_if_unchanged(
-    id: &str,
-    expected_status: &str,
-    expected_updated_at: Option<&str>,
+    observed: &Value,
     status: &str,
     output: &str,
+    finished_at: Option<&str>,
     root: &Path,
     session: &str,
 ) -> Result<(Value, bool)> {
+    let id = observed["id"].as_str().context("Task ID missing")?;
     let session = uuid::Uuid::parse_str(session).context("Invalid task session ID")?;
     let path = root
         .join("data/session-tasks")
@@ -647,8 +660,8 @@ pub(crate) fn update_if_unchanged(
         .optional()?;
     let mut current: Value =
         serde_json::from_str(&body.with_context(|| format!("Task not found: {id}"))?)?;
-    let unchanged = current["status"].as_str() == Some(expected_status)
-        && current["updatedAt"].as_str() == expected_updated_at;
+    let unchanged =
+        current["status"] == observed["status"] && current["updatedAt"] == observed["updatedAt"];
     let terminal = matches!(
         current["status"].as_str(),
         Some("completed" | "failed" | "cancelled" | "deleted")
@@ -659,7 +672,7 @@ pub(crate) fn update_if_unchanged(
     }
     current["status"] = json!(status);
     current["output"] = json!(output);
-    current["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+    stamp_update(&mut current, false, finished_at);
     tx.execute(
         "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
         params![id, current.to_string()],
@@ -830,6 +843,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
         "TaskUpdate" => {
             let id = input["taskId"].as_str().context("taskId is required")?;
             let mut task = get(id)?;
+            let was_terminal = task["status"].as_str().is_some_and(terminal_status);
             // Replacing dependencies and appending or deleting are mutually
             // exclusive: combining them would make the result depend on the
             // order they happened to be applied in.
@@ -1067,7 +1081,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                         }
                     }
                 }
-                task["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+                stamp_update(&mut task, was_terminal, None);
                 tx.execute(
                     "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                     params![id, task.to_string()],

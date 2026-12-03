@@ -30,7 +30,7 @@ enum Protocol {
     OpenAIResponses,
 }
 
-fn openai_sse(delta: Value, finish: &str, prompt_tokens: u64) -> String {
+pub(super) fn openai_sse(delta: Value, finish: &str, prompt_tokens: u64) -> String {
     let first = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let second = json!({
         "choices":[{"index":0,"delta":{},"finish_reason":finish}],
@@ -39,7 +39,12 @@ fn openai_sse(delta: Value, finish: &str, prompt_tokens: u64) -> String {
     format!("data: {first}\n\ndata: {second}\n\ndata: [DONE]\n\n")
 }
 
-fn anthropic_tool_sse(call_id: &str, name: &str, input: &Value, input_tokens: u64) -> String {
+pub(super) fn anthropic_tool_sse(
+    call_id: &str,
+    name: &str,
+    input: &Value,
+    input_tokens: u64,
+) -> String {
     let events = [
         json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":input_tokens}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":call_id,"name":name,"input":{}}}),
@@ -51,7 +56,7 @@ fn anthropic_tool_sse(call_id: &str, name: &str, input: &Value, input_tokens: u6
     events.iter().map(|e| format!("data: {e}\n\n")).collect()
 }
 
-fn anthropic_text_sse(text: &str, input_tokens: u64) -> String {
+pub(super) fn anthropic_text_sse(text: &str, input_tokens: u64) -> String {
     let events = [
         json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":input_tokens}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
@@ -63,7 +68,7 @@ fn anthropic_text_sse(text: &str, input_tokens: u64) -> String {
     events.iter().map(|e| format!("data: {e}\n\n")).collect()
 }
 
-fn responses_sse(output: Value, delta_text: Option<&str>, input_tokens: u64) -> String {
+pub(super) fn responses_sse(output: Value, delta_text: Option<&str>, input_tokens: u64) -> String {
     let mut frames = String::new();
     if let Some(text) = delta_text {
         let delta = json!({"type":"response.output_text.delta","delta":text});

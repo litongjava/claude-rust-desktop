@@ -233,23 +233,34 @@ impl Stores {
         Ok(result)
     }
 
-    pub fn mcp_last_used(
-        &self,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<BTreeMap<String, chrono::DateTime<chrono::Utc>>> {
-        let mut latest = BTreeMap::new();
-        for row in self.global().list_sessions(Default::default())? {
-            ensure!(!cancelled(), "Usage scan cancelled");
-            let session = self.open_listed(&row)?;
-            for (name, at) in
-                session.read(|r| crate::services::skill_usage::mcp_snapshot(r.0, &cancelled))?
-            {
-                let last = latest.entry(name).or_insert(at);
-                *last = (*last).max(at);
-            }
-        }
-        Ok(latest)
+    /// Like `skill_usage`, an unreadable session is skipped and reported
+    /// instead of failing the whole scan.
+    pub fn mcp_last_used(&self, cancelled: impl Fn() -> bool) -> Result<McpUsage> {
+        let mut result = McpUsage::default();
+        let stopped = std::cell::Cell::new(false);
+        let cancelled = || {
+            stopped.set(stopped.get() || cancelled());
+            stopped.get()
+        };
+        result.failures = self.scan_usage_shards(
+            Default::default(),
+            &cancelled,
+            |_, r| crate::services::skill_usage::mcp_snapshot(r.0, &cancelled),
+            |shard| {
+                for (name, at) in shard {
+                    let last = result.latest.entry(name).or_insert(at);
+                    *last = (*last).max(at);
+                }
+            },
+        )?;
+        Ok(result)
     }
+}
+
+#[derive(Debug, Default)]
+pub struct McpUsage {
+    pub latest: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
+    pub failures: Vec<(String, String)>,
 }
 impl crate::db::DbManager {
     pub fn skill_usage(
@@ -272,6 +283,27 @@ mod usage_shard_tests {
     use super::*;
     use crate::db::message_repo::ToolCallRow;
     use chrono::Utc;
+
+    #[test]
+    fn missing_manifest_retains_healthy_mcp_usage() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        stores.create("healthy", Default::default())?.write(|w| {
+            w.tool(&ToolCallRow {
+                id: "t".into(), message_id: w.append("assistant", "searching")?,
+                name: "mcp__github__search".into(), input: Some("{}".into()),
+                output: Some("ok".into()), is_error: false, sort_order: 0,
+            }, None)
+        })?;
+        stores.create("broken", Default::default())?;
+        stores.fixture_shard("broken", |c| c.execute_batch("DROP TABLE deepseek_code_manifest"))??;
+        let usage = stores.mcp_last_used(|| false)?;
+        assert_eq!(usage.latest.keys().collect::<Vec<_>>(), [&"github".to_owned()]);
+        assert_eq!(usage.failures.len(), 1);
+        assert_eq!(usage.failures[0].0, "broken");
+        assert!(stores.mcp_last_used(|| true).is_err(), "cancellation still stops the scan");
+        Ok(())
+    }
 
     #[test]
     fn missing_manifest_retains_healthy_skill_usage() -> Result<()> {

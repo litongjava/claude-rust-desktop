@@ -30,6 +30,70 @@ pub struct Message {
     pub read: bool,
     pub blocked_reason: Option<String>,
 }
+/// A claimed UI notification. Reading it never acknowledges delivery to the model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerNotice {
+    pub id: String,
+    pub created_at: String,
+    pub sender: String,
+    pub sender_title: String,
+    pub state: String,
+    pub content: String,
+}
+
+impl PeerNotice {
+    pub(crate) fn title_label(title: Option<&str>) -> String {
+        title
+            .filter(|title| !title.trim().is_empty() && !title.eq_ignore_ascii_case("CLI session"))
+            .unwrap_or("Agent")
+            .into()
+    }
+
+    pub fn default_text(&self) -> String {
+        format!(
+            "Agent message from {} · {}\n{}",
+            self.sender_title, self.state, self.content
+        )
+    }
+}
+
+// Keep the string-based mailbox API available for clients without a transcript renderer.
+fn notice_texts(notices: Vec<PeerNotice>) -> Vec<String> {
+    notices
+        .into_iter()
+        .map(|notice| notice.default_text())
+        .collect()
+}
+
+pub(crate) fn agent_display_name(title: &str) -> Option<&str> {
+    let name = title.trim();
+    let name = name.strip_prefix("Agent: ").unwrap_or(name).trim();
+    (!name.is_empty() && !name.eq_ignore_ascii_case("CLI session") && name != "Agent")
+        .then_some(name)
+}
+
+pub(crate) fn sender_display_name(
+    root: &Path,
+    recipient: &str,
+    sender: &str,
+    title: Option<&str>,
+) -> Option<String> {
+    let team = super::teams::team_for_session(root, recipient)
+        .ok()
+        .flatten();
+    let member = team
+        .as_ref()
+        .and_then(|t| super::teams::member_for_session(t, sender));
+    if let Some(member) = member {
+        return Some(member.name.clone());
+    }
+    let jobs = super::background_sessions::owned_jobs(root, recipient).unwrap_or_default();
+    let job = jobs.iter().find(|job| job.session_id == sender);
+    job.and_then(|job| agent_display_name(&job.title))
+        .or_else(|| title.and_then(agent_display_name))
+        .map(str::to_owned)
+}
+
 pub(crate) fn schema(conn: &Connection) -> Result<()> {
     crate::db::peripheral_schemas::init_peripheral_schema(
         conn,
@@ -181,6 +245,11 @@ impl PeerMailbox for ServiceContext<crate::db::session_store::Stores> {
         self.db.open_session(recipient)?.mark_peer_read(id)
     }
     fn notices(&self, recipient: &str) -> Result<Vec<String>> {
+        self.peer_notices(recipient).map(notice_texts)
+    }
+}
+impl ServiceContext<crate::db::session_store::Stores> {
+    pub fn peer_notices(&self, recipient: &str) -> Result<Vec<PeerNotice>> {
         self.db.open_session(recipient)?.peer_notices()
     }
 }
@@ -301,10 +370,15 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
             Ok(())
         })?
     }
-    /// At-most-once UI notices; the durable inbox remains readable after a UI crash.
     fn notices(&self, recipient: &str) -> Result<Vec<String>> {
+        self.peer_notices(recipient).map(notice_texts)
+    }
+}
+impl ServiceContext<crate::db::DbManager> {
+    /// At-most-once UI notices; the durable inbox remains readable after a UI crash.
+    pub fn peer_notices(&self, recipient: &str) -> Result<Vec<PeerNotice>> {
         valid_id(recipient)?;
-        self.db.with_conn(|conn| -> Result<_> {
+        let rows = self.db.with_conn(|conn| -> Result<_> {
             schema(conn)?;
             // Empty polls stay read-only and never compete for the writer lock.
             let pending: bool = conn.query_row(
@@ -334,26 +408,30 @@ impl PeerMailbox for ServiceContext<crate::db::DbManager> {
                     "UPDATE deepseek_code_session_inbox SET notified=1 WHERE id=?1",
                     [&message.id],
                 )?;
-                let sender =
-                    super::background_sessions::list(&self.paths.data_dir, Some(recipient))?
-                        .into_iter()
-                        .find(|job| job.session_id == message.sender)
-                        .map(|job| job.title)
-                        .or(conversation_repo::get_conversation(&tx, &message.sender)?
-                            .and_then(|row| row.title)
-                            .filter(|title| {
-                                !title.trim().is_empty()
-                                    && !title.eq_ignore_ascii_case("CLI session")
-                            }))
-                        .unwrap_or_else(|| "Agent".into());
-                result.push(format!(
-                    "Agent message from {sender} · {}\n{}",
-                    message.state, message.content
-                ));
+                let title = conversation_repo::get_conversation(&tx, &message.sender)?.and_then(|row| row.title);
+                result.push((message, title));
             }
             tx.commit()?;
             Ok(result)
-        })?
+        })??;
+        Ok(rows
+            .into_iter()
+            .map(|(message, title)| PeerNotice {
+                id: message.id,
+                created_at: message.created_at,
+                sender_title: PeerNotice::title_label(title.as_deref()),
+                sender: sender_display_name(
+                    &self.paths.data_dir,
+                    recipient,
+                    &message.sender,
+                    title.as_deref(),
+                )
+                .or_else(|| self.child_description(&message.sender).ok().flatten())
+                .unwrap_or(message.sender),
+                state: message.state,
+                content: message.content,
+            })
+            .collect())
     }
 }
 fn lock_path(root: &Path, session: &str) -> Result<PathBuf> {
@@ -771,15 +849,81 @@ mod tests {
             assert_eq!(peers.iter().filter(|row| row["current"] == true).count(), 1);
         }
         let message = send(&context, &child, &parent, "中文 body\nsecond line").unwrap();
-        let notices = notices(&context, &parent).unwrap();
-        assert!(notices[0].contains("中文 body\nsecond line"));
-        assert!(notices[0].contains("Agent message from") && notices[0].contains("queued"));
-        assert!(!notices[0].contains(&child));
+        let notices = context.peer_notices(&parent).unwrap();
+        assert_eq!(notices[0].content, "中文 body\nsecond line");
+        assert_eq!(notices[0].state, "queued");
+        assert_eq!(notices[0].sender, child);
         assert!(super::notices(&context, &parent).unwrap().is_empty());
         let inbox = inbox(&context, &parent, false).unwrap();
         assert_eq!(inbox[0].id, message.id);
         assert!(!inbox[0].read);
         assert_eq!(inbox[0].state, "queued");
+    }
+
+    #[test]
+    fn peer_notice_uses_the_sender_title_before_falling_back_to_id() {
+        let (_temp, context, _store, sender, recipient) = fixture();
+        for (title, expected) in [
+            ("Agent: 分层系统提示词", "分层系统提示词"),
+            ("CLI session", sender.as_str()),
+            ("Agent", "前台代理"),
+        ] {
+            if title == "Agent" {
+                context.set_child_description(&sender, "前台代理").unwrap();
+            }
+            context.db.rename_session(&sender, title).unwrap();
+            let sent = send(&context, &sender, &recipient, "line one\n\nlast line").unwrap();
+            let notices = context.peer_notices(&recipient).unwrap();
+            assert_eq!(
+                notices,
+                [PeerNotice {
+                    id: sent.id,
+                    created_at: sent.created_at,
+                    sender: expected.to_owned(),
+                    sender_title: PeerNotice::title_label(Some(title)),
+                    state: "queued".into(),
+                    content: "line one\n\nlast line".into()
+                }]
+            );
+            assert!(super::notices(&context, &recipient).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn transcript_peer_history_preserves_identity_without_claiming_delivery() {
+        let (_tmp, context, _store, sender, recipient) = fixture();
+        context
+            .db
+            .rename_session(&sender, "Agent: First name")
+            .unwrap();
+        let receipt = crate::tools::agent_messages::execute_live(
+            &context,
+            &sender,
+            serde_json::json!({"operation":"send","to":recipient,"content":"line one\nline two"}),
+        )
+        .unwrap();
+        assert_eq!(receipt["recipient_name"], "Agent");
+        let owner = context.db.open_session(&recipient).unwrap();
+        assert_eq!(
+            owner
+                .peer_labels(&sender)
+                .and_then(|(name, _)| name)
+                .as_deref(),
+            Some("First name")
+        );
+        assert!(owner.peer_notice_history().unwrap().is_empty());
+        let claimed = context.peer_notices(&recipient).unwrap();
+        assert_eq!(claimed[0].id, receipt["message"]["id"]);
+        assert_eq!(claimed[0].state, "queued");
+        assert_eq!(claimed[0].content, "line one\nline two");
+        assert_eq!(
+            claimed[0].default_text(),
+            "Agent message from Agent: First name · queued\nline one\nline two"
+        );
+        context.db.rename_session(&sender, "Renamed later").unwrap();
+        assert_eq!(owner.peer_notice_history().unwrap(), claimed);
+        assert!(context.peer_notices(&recipient).unwrap().is_empty());
+        assert_eq!(owner.inbox(false).unwrap()[0].state, "queued");
     }
 
     #[test]

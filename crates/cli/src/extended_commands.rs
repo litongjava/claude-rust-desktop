@@ -296,6 +296,17 @@ pub async fn handle(
             ensure!(argument.is_empty(), "Usage: /terminal-setup");
             command_eprintln!("{}", terminal_setup());
         }
+        "/init" => {
+            let target = session.workspace.join("AGENTS.md");
+            let extra = argument.trim();
+            if target.exists() && extra.is_empty() {
+                command_eprintln!(
+                    "AGENTS.md already exists here. Skipping /init to avoid overwriting it."
+                );
+            } else {
+                session.set_pending_initial_prompt(init_prompt(target.exists(), extra));
+            }
+        }
         "/agents" | "/subagents" if argument.is_empty() => {
             let parent = (command == "/subagents").then_some(session.id.as_str());
             if let Some(target) = crate::agent_commands::center::run(&crate::services::context(paths)?, parent)? {
@@ -1151,6 +1162,109 @@ mod resume_tests {
 
         session.close().await.unwrap();
     }
+
+    #[tokio::test]
+    async fn init_command_queues_prompt_and_skips_existing_agents_md_without_args() {
+        use deepseek_code_core::runtime::SessionStore;
+        assert!(crate::command_catalog::COMMANDS
+            .iter()
+            .any(|(cmd, _)| *cmd == "/init"));
+
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(data.path().to_path_buf()).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store.create(workspace.path(), "fixture", "fixture").unwrap();
+        let provider = serde_json::from_value(serde_json::json!({
+            "id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1",
+            "api_key":"unused","api_format":"openai","enabled":true,
+            "models":[{"id":"fixture","name":"Fixture","enabled":true,
+                "supports_vision":false,"supports_web_search":false}]
+        }))
+        .unwrap();
+        let cli = crate::args::Cli::try_parse_with_mode_source(["dcl"]).unwrap();
+        let mut session = Session::open(
+            &cli,
+            &paths,
+            crate::config::Selection {
+                providers: vec![provider],
+                provider_id: "fixture".into(),
+                model: "fixture".into(),
+            },
+            Some(&id),
+        )
+        .await
+        .unwrap();
+
+        // Fresh directory without AGENTS.md: queues the Codex-style init prompt.
+        handle("/init", "", &paths, &mut session).await.unwrap();
+        let queued = session
+            .take_pending_initial_prompt()
+            .expect("/init queues prompt when AGENTS.md is absent");
+        assert!(queued.contains("Generate a file named AGENTS.md"));
+        assert!(queued.contains("Repository Guidelines"));
+
+        // Existing AGENTS.md with no arguments: skips to avoid overwriting.
+        std::fs::write(workspace.path().join("AGENTS.md"), "# Existing\n").unwrap();
+        handle("/init", "", &paths, &mut session).await.unwrap();
+        assert!(session.take_pending_initial_prompt().is_none());
+
+        // Existing AGENTS.md with explicit instructions: queues update prompt.
+        handle("/init", "document the Rust crates", &paths, &mut session)
+            .await
+            .unwrap();
+        let updated = session
+            .take_pending_initial_prompt()
+            .expect("/init with extra instructions queues update prompt");
+        assert!(updated.contains("already exists"));
+        assert!(updated.contains("document the Rust crates"));
+
+        session.close().await.unwrap();
+    }
+}
+
+const INIT_PROMPT: &str = "\
+Generate a file named AGENTS.md that serves as a contributor guide for this repository.
+Your goal is to produce a clear, concise, and well-structured document with descriptive headings and actionable explanations for each section.
+Follow the outline below, but adapt as needed — add sections if relevant, and omit those that do not apply to this project.
+
+Document Requirements:
+
+- Title the document \"Repository Guidelines\".
+- Use Markdown headings (#, ##, etc.) for structure.
+- Keep it concise. 200-400 words is optimal.
+- Keep explanations short, direct, and specific to this repository.
+- Provide examples where helpful (commands, directory paths, naming patterns).
+- Maintain a professional, instructional tone.
+
+Recommended Sections:
+
+1. Project Structure & Module Organization
+   - Outline the project layout, including where the source code, tests, and assets are located.
+2. Build, Test, and Development Commands
+   - List key commands for building, testing, and running locally (e.g., npm test, make build, cargo test).
+   - Briefly explain what each command does.
+3. Coding Style & Naming Conventions
+   - Specify indentation rules, language-specific style preferences, and naming patterns.
+   - Include any linting or formatting tools used.
+4. Testing Guidelines
+   - Identify testing frameworks and coverage requirements.
+   - State test naming conventions and how to run tests.
+5. Commit & Pull Request Guidelines
+   - Summarize commit message conventions found in git history.
+   - Outline pull request requirements (descriptions, linked issues, screenshots, etc.).
+6. (Optional) Add other sections if relevant, such as Security & Configuration Tips, Architecture Overview, or Agent-Specific Instructions.";
+
+fn init_prompt(exists: bool, extra: &str) -> String {
+    let mut prompt = INIT_PROMPT.to_owned();
+    if exists {
+        prompt.push_str("\n\nAn AGENTS.md file already exists in this repository; read it first and update it according to the user's instructions.");
+    }
+    if !extra.is_empty() {
+        prompt.push_str("\n\nAdditional user instructions:\n");
+        prompt.push_str(extra);
+    }
+    prompt
 }
 
 /// `/terminal-setup` as in the reference CLI: how to add newlines to a

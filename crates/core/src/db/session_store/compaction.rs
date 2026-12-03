@@ -2,6 +2,7 @@ use super::*;
 use crate::services::{compaction, compaction_requests};
 use rusqlite::params;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Only digests of provider configuration and fragment inputs reach SQLite.
 pub struct CheckpointKey {
@@ -88,13 +89,18 @@ impl SessionRead<'_> {
 
     /// Read the physical call selected by a consolidated result row. The wire
     /// projection can omit its error flag, arguments and original diagnostic.
-    pub(crate) fn compaction_result(
-        &self,
-        id: &str,
-    ) -> Result<crate::db::message_repo::ToolCallRow> {
+    /// The tool result as the model saw it, for a local window summary.
+    pub(crate) fn compaction_result(&self, id: &str) -> Result<CompactionToolResult> {
         Ok(self.0.prepare_cached(
-            "SELECT id,message_id,name,input,output,is_error,sort_order FROM deepseek_code_tool_calls WHERE id=?1",
-        )?.query_row([id], crate::db::message_repo::read_tool_call)?)
+            "SELECT name,input,coalesce(model_output,output),is_error FROM deepseek_code_tool_calls WHERE id=?1",
+        )?.query_row([id], |r| {
+            Ok(CompactionToolResult {
+                name: r.get(0)?,
+                input: r.get(1)?,
+                model_text: r.get(2)?,
+                is_error: r.get::<_, i64>(3)? != 0,
+            })
+        })?)
     }
 
     pub(crate) fn local_summary_state(
@@ -901,9 +907,9 @@ impl SessionRepository<'_> {
 
     /// Reads all valid persisted `providerReasoning` envelopes from
     /// `deepseek_code_message_trajectory_requests` for this conversation so
-    /// boundary sanitization can keep DB-backed reasoning while stripping
+    /// boundary sanitization can keep DB-backed Responses output while stripping
     /// host-forged `provider_content`.
-    pub(crate) fn persisted_provider_reasonings(&self) -> Result<Vec<Value>> {
+    pub(crate) fn persisted_provider_outputs(&self) -> Result<HashSet<Value>> {
         self.read(|c, id| {
             let mut stmt = match c.prepare(
                 "SELECT t.provider_reasoning_json
@@ -916,23 +922,22 @@ impl SessionRepository<'_> {
                 Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
                     if msg.contains("no such table") =>
                 {
-                    return Ok(Vec::new());
+                    return Ok(HashSet::new());
                 }
                 Err(err) => return Err(err.into()),
             };
             let rows = stmt.query_map([id], |r| r.get::<_, String>(0))?;
-            let mut reasonings = Vec::new();
+            let mut outputs = HashSet::new();
             for raw in rows {
                 let raw = raw?;
                 let Ok(value) = serde_json::from_str::<Value>(&raw) else {
                     continue;
                 };
-                if let Some(reasoning) = crate::runtime::valid_trajectory_provider_reasoning(&value)
-                {
-                    reasonings.push(reasoning);
+                if crate::runtime::valid_trajectory_provider_output(&value) {
+                    outputs.insert(value);
                 }
             }
-            Ok(reasonings)
+            Ok(outputs)
         })
     }
 }
@@ -941,4 +946,12 @@ impl SessionRepository<'_> {
     pub(crate) fn latest_compact_message(&self) -> Result<Option<String>> {
         self.read(|c,id|Ok(c.query_row("SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?))
     }
+}
+
+/// One tool call and the result text the model received.
+pub(crate) struct CompactionToolResult {
+    pub(crate) name: String,
+    pub(crate) input: Option<String>,
+    pub(crate) model_text: Option<String>,
+    pub(crate) is_error: bool,
 }

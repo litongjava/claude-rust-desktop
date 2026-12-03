@@ -232,9 +232,10 @@ async fn trace_keeps_metadata_on_completion_failure_and_cancelled_network_wait()
     assert!(snapshot["contextUsage"]["estimated_input_tokens"]
         .as_u64()
         .is_some());
-    assert!(snapshot["inputTokens"].is_null());
+    // The snapshot names the token field before any usage arrives.
+    assert_eq!(snapshot.get("inputTokens"), Some(&serde_json::Value::Null));
     let snapshot = trace.finish("error", Some("transport failed"));
     assert_eq!(snapshot["contextUsage"]["sent_output_reserve"], 200);
-    assert!(snapshot["inputTokens"].is_null());
+    assert_eq!(snapshot.get("inputTokens"), Some(&serde_json::Value::Null));
     assert!(!snapshot.to_string().contains("PRIVATE"));
 }

@@ -1863,7 +1863,7 @@ mod tests {
 
     fn provider(window: u32, max_tokens: Option<u32>) -> ResolvedProvider {
         let model = serde_json::json!({
-            "id": "gpt-6-astra",
+            "id": "fixture-uncatalogued-model",
             "name": "m",
             "enabled": true,
             "context_window": window,
@@ -1883,7 +1883,7 @@ mod tests {
             .unwrap()],
             std::env::temp_dir().join("generation-tests-providers.json"),
         )
-        .resolve_selected("p", "gpt-6-astra")
+        .resolve_selected("p", "fixture-uncatalogued-model")
         .unwrap()
     }
 

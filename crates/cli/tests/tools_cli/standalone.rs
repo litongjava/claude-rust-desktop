@@ -392,7 +392,8 @@ async fn noninteractive_approval_and_api_errors_fail_without_hanging() {
         let data = temp.path().join("data");
         let (url, _, task) = server(Some("Write"), fail).await;
         let mut cli = query(&data, temp.path(), &url);
-        cli.args(["query", "-p", "perform task"]);
+        // Auto is the default; this case needs a write that requires approval.
+        cli.args(["--permission-mode", "ask", "query", "-p", "perform task"]);
         let output = execute(cli).await;
         assert!(!temp.path().join("created.txt").exists());
         let result: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e|panic!("{e}; stderr: {}",String::from_utf8_lossy(&output.stderr)));
@@ -456,9 +457,17 @@ async fn piped_input_stream_json_and_legacy_import_are_scriptable() {
         .and_then(|m| m["content"].as_str())
         .unwrap();
     assert!(first_user.ends_with("piped 中文"));
-    assert!(first_user.contains(
-        "<system-reminder>\nStandalone DeepSeek Code terminal: no Desktop window or Bridge server"
-    ));
+    let rule = "Launched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
+    assert!(requests[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|message| {
+            message["role"] == "system"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(rule))
+        }));
     task.abort();
     let old = temp.path().join("settings.json");
     let original = json!({"model":"deepseek-chat","api":{"base_url":"https://api.deepseek.com","api_key":"legacy-only-secret","max_tokens":4096}}).to_string();

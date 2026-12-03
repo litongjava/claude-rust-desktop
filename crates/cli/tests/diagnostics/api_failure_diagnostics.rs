@@ -434,8 +434,9 @@ impl Project {
     }
 
     fn configure(&self, base: &str, api_format: &str) {
+        std::fs::create_dir_all(self.data().join("config")).unwrap();
         std::fs::write(
-            self.data().join("providers.json"),
+            self.data().join("config/providers.json"),
             provider_config(base, api_format).to_string(),
         )
         .unwrap();
@@ -485,7 +486,8 @@ impl Project {
             }],
             "default_provider_id": id
         });
-        std::fs::write(self.data().join("config.json"), config.to_string()).unwrap();
+        std::fs::create_dir_all(self.data().join("config")).unwrap();
+        std::fs::write(self.data().join("config/config.json"), config.to_string()).unwrap();
     }
 
     /// A small positive idle deadline and a bounded retry budget, in the cwd
@@ -752,8 +754,14 @@ async fn attempts_are_consistent_between_cli_output_server_and_session() {
         assert_eq!(event["attempts"], index + 1);
         assert_eq!(event["failure"]["stage"], "send");
     }
-    assert!(text.contains("正在重连"));
-    assert!(text.contains("第7次重连"));
+    assert!(
+        text.contains("正在重连") || text.contains("Reconnecting"),
+        "missing reconnect notice: {text}"
+    );
+    assert!(
+        text.contains("第7次重连") || text.contains("Reconnect #7"),
+        "missing 7th reconnect notice: {text}"
+    );
     assert!(!log.contains(API_KEY));
     let snapshots = persisted_snapshots(&project.data(), SESSION_MARKER);
     let failure = snapshots
@@ -3159,6 +3167,9 @@ async fn post_content_disabled_matches_pre_c_snapshot_keys_and_stop_reason() {
             if snapshot["number"] == 2 {
                 expected.insert("responseModel");
             }
+            // Snapshots carry normalized provider usage since request accounting
+            // was unified.
+            expected.insert("normalizedUsage");
             assert_eq!(
                 keys, expected,
                 "{label}: snapshot {index} key set changed: {snapshot:?}"

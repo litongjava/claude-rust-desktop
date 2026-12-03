@@ -3,9 +3,9 @@
 use crate::session::Session;
 use crate::terminal::input::editor::Screen;
 use crate::terminal::input::TerminalInput;
-use crate::terminal::picker::{details_from_top_with, Entry, Key, Picked, Picker};
+use crate::terminal::picker::{details_from_top_with, Key, Picked, TablePicker, TableRow};
 use anyhow::Result;
-use deepseek_code_core::{config::assistant_name, runtime::RuntimePaths};
+use deepseek_code_core::{config::{assistant_name, ui_language}, runtime::RuntimePaths};
 
 /// Restore the conversation screen on every exit, including errors.
 struct SettingsScreen;
@@ -135,6 +135,20 @@ enum ConfigOutcome {
     Close,
 }
 
+/// Description shown in the third column of the `/config` table.
+fn setting_description(key: &str) -> &'static str {
+    match key {
+        "language" => "auto follows system locale \u{b7} en English \u{b7} zh 中文",
+        "color-scheme" => {
+            "default uses theme colors \u{b7} e-ink uses the terminal foreground for pale text"
+        }
+        "tool-display" => {
+            "default shows result previews \u{b7} compact shows clickable tool headers"
+        }
+        _ => "",
+    }
+}
+
 /// The message a Config action leaves on the panel. A failure keeps its text
 /// visible after the screen is redrawn instead of being cleared at once.
 fn outcome_notice(label: &str, result: &Result<()>) -> Option<String> {
@@ -147,6 +161,7 @@ fn outcome_notice(label: &str, result: &Result<()>) -> Option<String> {
 /// The Config tab: each setting with its value; Enter changes it.
 async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut TerminalInput, selected: usize, notice: Option<&str>, frame: &mut Screen) -> Result<ConfigOutcome> {
     let display = crate::display_commands::load(session)?;
+    let presentation = crate::terminal::presentation::Presentation::load(paths)?;
     let effort = crate::session_commands::session_effort(session)?.unwrap_or_else(|| "default".into());
     let autocompact = crate::session_commands::autocompact_label(session)?;
     let compact_reminder = crate::session_commands::compact_reminder_label(session)?;
@@ -159,9 +174,11 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     };
     let experience = deepseek_code_core::experience::enabled(&crate::services::context(paths)?);
     let saved = paths.read_config()?;
+    let language = ui_language::display_value(saved.language.as_deref());
     let settings: Vec<(&str, &str, String)> = vec![
         ("model", "Model", session.binding_state().model.clone()),
         ("provider", "Provider", session.binding_state().provider_id.clone()),
+        ("language", "Language", language),
         (assistant_name::KEY, "Assistant name", assistant_name::load(&paths.data_dir)?),
         ("permissions", "Permission mode", session.permission_mode().to_owned()),
         ("effort", "Effort", effort),
@@ -174,6 +191,16 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("memory.profile", "Profile memory", on_off(memory.profile_enabled)),
         ("experience", "Experience", if experience { "on" } else { "off" }.into()),
         ("theme", "Theme", display.theme.clone()),
+        (
+            "color-scheme",
+            "Color scheme",
+            presentation.color_scheme().into(),
+        ),
+        (
+            "tool-display",
+            "Tool display",
+            presentation.tool_display().into(),
+        ),
         // As in the reference CLI; /vim toggles the same setting.
         ("editor", "Editor mode", if crate::terminal::vim::enabled(&paths.data_dir) { "vim" } else { "normal" }.into()),
         ("color", "Prompt color", display.color.clone()),
@@ -184,14 +211,28 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("fetch-proxy", "Web fetch proxy", crate::interactive_config::fetch_proxy_status(&saved.web_fetch)),
         ("statusline", "Status line", "configure \u{203a}".into()),
     ];
-    let width = settings.iter().map(|(_, label, _)| label.len()).max().unwrap_or(0) + 4;
-    let (search_keys, entries): (Vec<_>, Vec<_>) = settings
+    let rows: Vec<TableRow> = settings
         .iter()
-        .map(|(key, label, value)| (*key, Entry { title: format!("{label:<width$}{value}"), detail: String::new() }))
-        .unzip();
+        .map(|(key, label, value)| {
+            let description = setting_description(key);
+            TableRow {
+                name: (*label).to_owned(),
+                value: value.clone(),
+                description: description.to_owned(),
+                alias: (*key).to_owned(),
+            }
+        })
+        .collect();
     let bar = tab_bar(1);
-    let picker = Picker { heading: &bar, subtitle: notice, entries: &entries, search: true, hint: "Type to filter \u{b7} Enter/Space to change \u{b7} \u{2190}/\u{2192} to switch tabs \u{b7} Esc to close", selected };
-    let index = match picker.run_keys_filling_with_aliases(&[Key::Left, Key::Right, Key::Space], frame, &search_keys)? {
+    let picker = TablePicker {
+        heading: &bar,
+        subtitle: notice,
+        rows: &rows,
+        search: true,
+        hint: "Type to filter \u{b7} Enter/Space to change \u{b7} \u{2190}/\u{2192} to switch tabs \u{b7} Esc to close",
+        selected,
+    };
+    let index = match picker.run_keys_with(&[Key::Left, Key::Right, Key::Space], frame)? {
         Picked::Entry(index) | Picked::Key(Key::Space, Some(index)) => index,
         Picked::Key(Key::Left, _) => return Ok(ConfigOutcome::Switch(-1)),
         Picked::Key(Key::Right, _) => return Ok(ConfigOutcome::Switch(1)),
@@ -199,6 +240,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     };
     let (key, label, value) = &settings[index];
     let choices: &[&str] = match *key {
+        "language" => &ui_language::CHOICES,
         "permissions" => &["ask", "accept-edits", "plan", "auto", "dont-ask"],
         "effort" => &crate::session_commands::EFFORTS,
         "autocompact" => &["default", "off", "70%", "80%", "90%"],
@@ -206,6 +248,8 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         key if key.starts_with("memory.") => &["on", "off"],
         "experience" => &["on", "off"],
         "theme" => &["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"],
+        "color-scheme" => &["default", "e-ink"],
+        "tool-display" => &["default", "compact"],
         "color" => &["default", "red", "orange", "yellow", "green", "blue", "purple", "pink", "cyan"],
         "focus" => &["on", "off"],
         "editor" => &["normal", "vim"],
@@ -240,6 +284,10 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         let choice = choices.iter().position(|choice| choice == value).map_or(0, |current| (current + 1) % choices.len());
         match Some(choice) {
             Some(choice) if choices[choice] != value => match *key {
+                "language" => crate::interactive_config::set_language(paths, choices[choice]).map(|_| ()),
+                "color-scheme" | "tool-display" => {
+                    crate::terminal::presentation::set(paths, key, choices[choice])
+                }
                 "permissions" => session.set_permission_mode(choices[choice]).await,
                 "editor" => crate::terminal::vim::set_enabled(&paths.data_dir, choices[choice] == "vim").map(|()| input.set_vim(choices[choice] == "vim")),
                 key if key.starts_with("memory.") => crate::config::set_memory_switch(paths, &key["memory.".len()..], choices[choice] == "on"),

@@ -302,7 +302,9 @@ async fn leased_history_keeps_unsaved_results_across_local_compaction_cooldown(
     f.provider.api_format = serde_json::from_value(json!("anthropic"))?;
     f.append("user", "Investigate the builds");
     let msg = f.store.append(&f.id, "assistant", "")?;
-    for n in 0..12 {
+    // The summary reads the model's copy of each failure, which is shorter than
+    // the stored output, so enough failures are needed to exceed its budget.
+    for n in 0..60 {
         let detail = format!("error: build {n} {}", "x".repeat(1500));
         f.store.db.shard_sql(&f.id, |db| {
             message_repo::insert_tool_call(

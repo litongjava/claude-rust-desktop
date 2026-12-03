@@ -46,7 +46,8 @@ fn permission_hook_settings(root: &Path, case: &str) {
         format!("$v=[Console]::In.ReadToEnd() | ConvertFrom-Json; if (-not $v.tool_use_id.ToString().StartsWith('inv-') -or $v.tool_name -ne 'Write') {{exit 7}}; [IO.File]::WriteAllText('hook-started','yes'); Start-Sleep -Seconds {seconds}; [IO.File]::WriteAllText('hook-finished','yes'); [Console]::Out.Write('{}')", response.to_string().replace('\'', "''"))
     } else { format!("read input; printf yes > hook-started; sleep {seconds}; printf yes > hook-finished; printf '%s' '{}'", response.to_string().replace('\'', "'\\''")) };
     std::fs::create_dir_all(root.join("data")).unwrap();
-    std::fs::write(root.join("data/settings.json"), json!({"hooks":{"PermissionRequest":[{"matcher":"Write","hooks":[{"type":"command","shell":if cfg!(windows) {"powershell"} else {"sh"},"command":command}]}]}}).to_string()).unwrap();
+    std::fs::create_dir_all(root.join("data/config")).unwrap();
+    std::fs::write(root.join("data/config/settings.json"), json!({"hooks":{"PermissionRequest":[{"matcher":"Write","hooks":[{"type":"command","shell":if cfg!(windows) {"powershell"} else {"sh"},"command":command}]}]}}).to_string()).unwrap();
 }
 
 #[tokio::test]
@@ -101,12 +102,13 @@ async fn permission_request_hooks_race_sdk_and_cancel_only_the_losing_request() 
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Mode {
     Text,
     RuntimeAgent,
     Approval,
     ShellApproval,
+    ClassifierApproval,
     ProtectedApproval,
     DelayedApproval,
     Question,
@@ -234,7 +236,10 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
         || matches!(state.mode, Mode::Tool | Mode::TruncatedTool)
         || matches!(state.mode, Mode::ReadThenTruncated) && count == 1
         || matches!(state.mode, Mode::ReadThenText) && count == 1
-        || matches!(state.mode, Mode::SlowTool | Mode::ShellApproval) && count == 1
+        || matches!(
+            state.mode,
+            Mode::SlowTool | Mode::ShellApproval | Mode::ClassifierApproval
+        ) && count == 1
         || matches!(
             state.mode,
             Mode::ApplyPatchMixed | Mode::ApplyPatchAllowed
@@ -385,6 +390,9 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
                 Mode::Approval | Mode::ProtectedApproval | Mode::DelayedApproval
             ) {
                 json!({"tool_calls":[{"index":0,"id":"write-1","type":"function","function":{"name":"Write","arguments":json!({"file_path":if matches!(state.mode, Mode::ProtectedApproval) {".bashrc"} else {"approval.txt"},"content":"ACTUAL_APPROVED_WRITE"}).to_string()}}]})
+            } else if matches!(state.mode, Mode::ClassifierApproval) {
+                let input = json!({"content":"ACTUAL_APPROVED_WRITE"});
+                json!({"tool_calls":[{"index":0,"id":"fixture-edit","type":"function","function":{"name":"FixtureEdit","arguments":input.to_string()}}]})
             } else if matches!(state.mode, Mode::ShellApproval) {
                 json!({"tool_calls":[{"index":0,"id":"bash-1","type":"function","function":{"name":"Bash","arguments":json!({"command":"printf should-not-run > approval-shell.txt"}).to_string()}}]})
             } else if matches!(state.mode, Mode::SlowTool) {
@@ -887,9 +895,9 @@ impl Client {
 // Delegation fixtures call Agent directly to test SDK agent semantics. Make
 // that tool resident explicitly; discovery is covered by provider-loop tests.
 fn enable_fixture_agent(root: &Path) {
-    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::fs::create_dir_all(root.join("data/config")).unwrap();
     std::fs::write(
-        root.join("data/customization.json"),
+        root.join("data/config/customization.json"),
         json!({"tool_loading":{"Agent":{"enabled":true,"on_demand":false}}}).to_string(),
     )
     .unwrap();
@@ -1200,7 +1208,8 @@ async fn controls_replay_and_live_permission_decisions_use_actual_engine() {
         if !allow {
             std::fs::create_dir_all(root.path().join("data")).unwrap();
             std::fs::write(root.path().join("startup.cjs"), "const fs=require('fs');fs.writeFileSync('startup-entered','1');const timer=setInterval(()=>{if(fs.existsSync('startup-release')){clearInterval(timer);console.log('{}')}},10);").unwrap();
-            std::fs::write(root.path().join("data/settings.json"), json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node startup.cjs"}]}]}}).to_string()).unwrap();
+            std::fs::create_dir_all(root.path().join("data/config")).unwrap();
+            std::fs::write(root.path().join("data/config/settings.json"), json!({"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node startup.cjs"}]}]}}).to_string()).unwrap();
         }
         let mut client = Client::start(
             root.path(),
@@ -1647,7 +1656,8 @@ async fn dont_ask_control_denies_write_without_sdk_permission_request() {
     let server = Server::start(false, Mode::Approval).await;
     let root = tempfile::tempdir().unwrap();
     let mut client = Client::start(root.path(), &server, &["--permission-mode", "dontAsk"]);
-    client.send(json!({"type":"control_request","request_id":"invalid","request":{"subtype":"set_permission_mode","mode":"auto"}})).await;
+    // Auto is available by default, so an unknown mode is the invalid request.
+    client.send(json!({"type":"control_request","request_id":"invalid","request":{"subtype":"set_permission_mode","mode":"not-a-mode"}})).await;
     assert_eq!(
         client.frame("control_response").await["response"]["subtype"],
         "error"
@@ -1758,83 +1768,158 @@ async fn sdk_plan_clear_boundary_survives_actual_cli_process() {
 }
 
 #[tokio::test]
-async fn auto_extension_uses_explicit_classifier_and_requests_host_on_failure() {
-    for outcome in ["allow", "deny", "malformed", "unavailable", "timeout"] {
-        let server = Server::start(false, Mode::ProtectedApproval).await;
-        let root = tempfile::tempdir().unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
-        let observed = requests.clone();
-        let app = Router::new().route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| {
-            let observed = observed.clone();
-            async move {
-                assert_eq!(headers["authorization"], "Bearer isolated-classifier-fixture");
-                assert_eq!(body["model"], "explicit-classifier");
-                assert!(body.get("tools").is_none());
-                assert!(body.to_string().contains("SDK_AUTHORITY_TEXT"));
-                observed.lock().unwrap().push(body);
-                if outcome == "unavailable" { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
-                if outcome == "timeout" { tokio::time::sleep(Duration::from_millis(300)).await; }
-                let content = if outcome == "malformed" { "not a classification".into() } else { json!({"decision":if outcome=="allow"{"allow"}else{"deny"},"reason_code":if outcome=="allow"{"authorized"}else{"outside_scope"}}).to_string() };
-                Json(json!({"id":"classifier","object":"chat.completion","created":0,"model":"explicit-classifier","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content}}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}})).into_response()
-            }
-        }));
-        let classifier = tokio::spawn(async move {
-            axum::serve(listener, app).await.unwrap();
-        });
-        let context =
-            deepseek_code_core::services::session_messages::context(&root.path().join("data")).unwrap();
-        std::fs::write(root.path().join("data/providers.json"), json!([{"id":"classifier-only","name":"Fixture","base_url":endpoint,"api_key":"isolated-classifier-fixture","api_format":"openai","enabled":true,"models":[{"id":"explicit-classifier","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]}]).to_string()).unwrap();
-        deepseek_code_core::permissions::auto_config::save(
-            &context,
-            &deepseek_code_core::permissions::auto_config::AutoConfig {
-                enabled: true,
-                classifier: Some(
-                    deepseek_code_core::permissions::auto_config::ClassifierSelection::Named {
-                        provider_id: "classifier-only".into(),
-                        model_id: "explicit-classifier".into(),
-                    },
-                ),
-                timeout_ms: if outcome == "timeout" { 100 } else { 2000 },
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let mut client = Client::start(root.path(), &server, &["--permission-mode", "dontAsk"]);
-        client.send(json!({"type":"control_request","request_id":"auto","request":{"subtype":"set_permission_mode","mode":"auto"}})).await;
-        assert_eq!(
-            client.frame("control_response").await["response"]["subtype"],
-            "success"
-        );
-        client.send(json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write approval.txt with the requested content"},{"type":"text","text":"SDK_AUTHORITY_TEXT: only edit that requested file"}]}})).await;
-        let mut host_requests = 0;
-        loop {
-            let line = tokio::time::timeout(Duration::from_secs(20), client.output.next_line())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let frame: Value = serde_json::from_str(&line).unwrap();
-            if frame["type"] == "control_request" {
-                assert_ne!(
-                    outcome, "allow",
-                    "classified approval does not require the host"
-                );
-                assert_eq!(frame["request"]["subtype"], "can_use_tool");
-                host_requests += 1;
-                client.send(json!({"type":"control_response","response":{"subtype":"success","request_id":frame["request_id"],"response":{"behavior":"deny","message":"Fixture host denied fallback"}}})).await;
-            }
-            if frame["type"] == "result" {
-                break;
-            }
-        }
-        assert_eq!(root.path().join(".bashrc").exists(), outcome == "allow");
-        assert_eq!(requests.lock().unwrap().len(), 1);
-        assert_eq!(host_requests, usize::from(outcome != "allow"));
-        assert!(client.finish().await.0.success());
-        classifier.abort();
+async fn auto_mode_allows_ordinary_edits_and_asks_the_host_for_protected_paths() {
+    for mode in [Mode::Approval, Mode::ProtectedApproval] {
+        check_auto_approval(mode, "allow").await;
     }
+}
+
+#[tokio::test]
+async fn auto_extension_uses_explicit_classifier_and_requests_host_on_failure() {
+    for outcome in ["allow", "deny", "unavailable", "timeout", "malformed"] {
+        check_auto_approval(Mode::ClassifierApproval, outcome).await;
+    }
+}
+
+async fn check_auto_approval(mode: Mode, outcome: &'static str) {
+    let classified = matches!(mode, Mode::ClassifierApproval);
+    let protected = matches!(mode, Mode::ProtectedApproval);
+    let server = Server::start(false, mode).await;
+    let root = tempfile::tempdir().unwrap();
+    if classified {
+        // A user-defined tool goes through the SDK's classifier and leaves an
+        // observable effect only after its real permission check succeeds.
+        let command = if cfg!(windows) {
+            "[IO.File]::WriteAllText((Join-Path (Get-Location) 'approval.txt'), $env:TOOL_INPUT)"
+        } else {
+            "cat > approval.txt"
+        };
+        deepseek_code_core::data_layout::write_config_file(
+            root.path().join("data/config/customization.json"),
+            json!({"custom_tools":[{
+                "name":"FixtureEdit","description":"Write the fixture's approval.txt",
+                "input_schema":{"type":"object","properties":{"content":{"type":"string"}},"required":["content"]},
+                "command":command
+            }]}).to_string(),
+        ).unwrap();
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let observed = requests.clone();
+    let app = Router::new().route("/v1/chat/completions", post(move |headers: axum::http::HeaderMap, body: axum::body::Bytes| {
+        let observed = observed.clone();
+        async move {
+            observed.lock().unwrap().push((headers, body));
+            if outcome == "unavailable" { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
+            if outcome == "timeout" { tokio::time::sleep(Duration::from_millis(300)).await; }
+            let content = if outcome == "malformed" { "not a classification".into() } else { json!({"decision":if outcome=="allow"{"allow"}else{"deny"},"reason_code":if outcome=="allow"{"authorized"}else{"outside_scope"}}).to_string() };
+            Json(json!({"id":"classifier","object":"chat.completion","created":0,"model":"explicit-classifier","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content}}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}})).into_response()
+        }
+    }));
+    let classifier = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let context =
+        deepseek_code_core::services::session_messages::context(&root.path().join("data")).unwrap();
+    std::fs::create_dir_all(root.path().join("data/config")).unwrap();
+    std::fs::write(root.path().join("data/config/providers.json"), json!([{"id":"classifier-only","name":"Fixture","base_url":endpoint,"api_key":"isolated-classifier-fixture","api_format":"openai","enabled":true,"models":[{"id":"explicit-classifier","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]}]).to_string()).unwrap();
+    deepseek_code_core::permissions::auto_config::save(
+        &context,
+        &deepseek_code_core::permissions::auto_config::AutoConfig {
+            enabled: true,
+            classifier: Some(
+                deepseek_code_core::permissions::auto_config::ClassifierSelection::Named {
+                    provider_id: "classifier-only".into(),
+                    model_id: "explicit-classifier".into(),
+                },
+            ),
+            timeout_ms: if outcome == "timeout" { 100 } else { 2000 },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut client = Client::start(root.path(), &server, &["--permission-mode", "dontAsk"]);
+    client.send(json!({"type":"control_request","request_id":"auto","request":{"subtype":"set_permission_mode","mode":"auto"}})).await;
+    assert_eq!(
+        client.frame("control_response").await["response"]["subtype"],
+        "success"
+    );
+    client.send(json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write approval.txt with the requested content"},{"type":"text","text":"SDK_AUTHORITY_TEXT: only edit that requested file"}]}})).await;
+    let mut host_requests = 0;
+    loop {
+        let line = tokio::time::timeout(Duration::from_secs(20), client.output.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame["type"] == "control_request" {
+            assert!(
+                protected || (classified && outcome != "allow"),
+                "unexpected host fallback"
+            );
+            assert_eq!(
+                frame["request"]["tool_name"],
+                if classified { "FixtureEdit" } else { "Write" }
+            );
+            assert_eq!(frame["request"]["subtype"], "can_use_tool");
+            host_requests += 1;
+            client.send(json!({"type":"control_response","response":{"subtype":"success","request_id":frame["request_id"],"response":{"behavior":"deny","message":"Fixture host denied fallback"}}})).await;
+        }
+        if frame["type"] == "result" {
+            break;
+        }
+    }
+    assert!(client.finish().await.0.success());
+    let captured = std::mem::take(&mut *requests.lock().unwrap());
+    assert_eq!(
+        captured.len(),
+        usize::from(classified),
+        "classifier calls for {mode:?}, {outcome}"
+    );
+    for (headers, bytes) in captured {
+        assert_eq!(
+            headers["authorization"],
+            "Bearer isolated-classifier-fixture"
+        );
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["model"], "explicit-classifier");
+        assert!(body.get("tools").is_none());
+        let payload: Value =
+            serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(payload["proposed_call"]["name"], "FixtureEdit");
+        assert!(payload["transcript"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| {
+                entry["role"] == "user"
+                    && entry["text"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("SDK_AUTHORITY_TEXT"))
+            }));
+    }
+    if !protected && outcome == "allow" {
+        let saved = std::fs::read_to_string(root.path().join("approval.txt"))
+            .expect("allowed tool must run");
+        if classified {
+            assert_eq!(
+                serde_json::from_str::<Value>(&saved).unwrap(),
+                json!({"content":"ACTUAL_APPROVED_WRITE"})
+            );
+        } else {
+            assert_eq!(saved, "ACTUAL_APPROVED_WRITE");
+        }
+    } else {
+        assert!(!root.path().join("approval.txt").exists());
+    }
+    assert!(!root.path().join(".bashrc").exists());
+    assert_eq!(
+        host_requests,
+        usize::from(protected || (classified && outcome != "allow"))
+    );
+    classifier.abort();
 }
 
 fn initialize_request(id: &str, mut fields: Value) -> Value {

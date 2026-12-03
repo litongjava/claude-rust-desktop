@@ -293,13 +293,16 @@ pub(crate) async fn load(
     // without its bundled presets nobody changed; the operation routes to the
     // session worker when one owns the servers, so the token estimate and
     // running state come from the authoritative manager.
+    let mut mcp_skipped = 0;
     let mcp: Vec<McpRow> = if scope == Scope::Tools {
         use deepseek_code_core::services::session_worker::{McpOp, McpResult};
         let (server_rows, live_tools) = match session.mcp_call(McpOp::ListServers).await? {
             McpResult::Servers { servers, tools } => (servers, tools),
             _ => anyhow::bail!("MCP server listing returned an unexpected result"),
         };
-        let last_used = session.store.db.mcp_last_used(|| false)?;
+        let mcp_usage = session.store.db.mcp_last_used(|| false)?;
+        mcp_skipped = mcp_usage.failures.len();
+        let last_used = mcp_usage.latest;
         let stored_mcp = mcp_states::load(&paths.data_dir);
         let mut mcp: Vec<McpRow> = server_rows
             .into_iter()
@@ -377,7 +380,8 @@ pub(crate) async fn load(
     };
 
     Ok(Model {
-        skipped_sessions: usages.failures.len(),
+        // Both scans skip the same unreadable sessions; count each once.
+        skipped_sessions: usages.failures.len().max(mcp_skipped),
         skills,
         plugins,
         mcp,
@@ -432,16 +436,123 @@ fn fit(text: &str, width: usize) -> String {
     fitted
 }
 
+/// How a usage report is laid out, as in the reference CLI's `/skill-doctor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StatsStyle {
+    /// `-p`, scripts and `/doctor skills`: lowercase headers and `N×` counts.
+    Print,
+    /// The interactive Stats page: capitalized headers, bare counts and `ℹ`
+    /// summaries. `notice` adds the `/skill-doctor` redirect line.
+    Panel { notice: bool },
+}
+
+impl StatsStyle {
+    fn header(self, label: &str) -> String {
+        match self {
+            Self::Print => label.to_owned(),
+            Self::Panel { .. } => {
+                let mut chars = label.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            }
+        }
+    }
+
+    fn count(self, count: u64) -> String {
+        match self {
+            Self::Print => format!("{count}\u{d7}"),
+            Self::Panel { .. } => count.to_string(),
+        }
+    }
+
+    fn count_width(self) -> usize {
+        match self {
+            Self::Print => 5,
+            Self::Panel { .. } => 4,
+        }
+    }
+
+    /// A summary line: plain in print, `ℹ`-prefixed on the page.
+    pub(crate) fn summary(self, text: &str) -> String {
+        match self {
+            Self::Print => text.to_owned(),
+            Self::Panel { .. } => format!("\u{2139} {text}"),
+        }
+    }
+}
+
+/// One row of a usage table: name, origin, listing cost, 7-day tokens, count
+/// and last use.
+pub(crate) struct StatsRow {
+    pub name: String,
+    pub origin: String,
+    pub context: String,
+    pub tokens: String,
+    pub count: u64,
+    pub last: String,
+}
+
+/// The reference CLI's usage table: name and origin left-aligned, the numeric
+/// columns right-aligned. `headers` name the six columns in lowercase; the
+/// caps bound the two text columns.
+pub(crate) fn stats_table(
+    style: StatsStyle,
+    headers: [&str; 6],
+    rows: &[StatsRow],
+    (name_cap, origin_cap): (usize, usize),
+) -> Vec<String> {
+    let name_width = rows
+        .iter()
+        .map(|row| row.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(headers[0].len(), name_cap);
+    let origin_width = rows
+        .iter()
+        .map(|row| row.origin.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(headers[1].len(), origin_cap);
+    let count_width = style.count_width().max(headers[4].len());
+    let h = headers.map(|label| style.header(label));
+    let mut lines = vec![format!(
+        "  {:<name_width$}  {:<origin_width$}  {:>7}  {:>9}  {:>count_width$}  {}",
+        h[0], h[1], h[2], h[3], h[4], h[5]
+    )];
+    for row in rows {
+        lines.push(format!(
+            "  {:<name_width$}  {:<origin_width$}  {:>7}  {:>9}  {:>count_width$}  {}",
+            fit(&row.name, name_width),
+            fit(&row.origin, origin_width),
+            row.context,
+            row.tokens,
+            style.count(row.count),
+            row.last,
+        ));
+    }
+    lines
+}
+
+/// A listing cost: `-` when not listed, `< 20` for a short line, else `~N`.
+pub(crate) fn context_label(tokens: u64) -> String {
+    match tokens {
+        0 => "-".to_owned(),
+        1..=19 => "< 20".to_owned(),
+        _ => format!("~{tokens}"),
+    }
+}
+
 /// The Stats tab. Skills shows listing cost and usage; Plugins shows bundle
 /// usage. The Tools panel has no Stats tab.
 pub(crate) fn stats_rows(
     scope: Scope,
     model: &Model,
     now: DateTime<Utc>,
-    notice: bool,
+    style: StatsStyle,
 ) -> Vec<String> {
     let mut rows = match scope {
-        Scope::Skills => skill_stats_rows(model, now, notice),
+        Scope::Skills => skill_stats_rows(model, now, style),
         Scope::Plugins => plugin_stats_rows(model, now),
         Scope::Tools => return Vec::new(),
     };
@@ -453,56 +564,48 @@ pub(crate) fn stats_rows(
     rows
 }
 
-fn skill_stats_rows(model: &Model, now: DateTime<Utc>, notice: bool) -> Vec<String> {
+fn skill_stats_rows(model: &Model, now: DateTime<Utc>, style: StatsStyle) -> Vec<String> {
     let mut skills: Vec<&SkillRow> = model.skills.iter().collect();
     skills.sort_by(|a, b| skill_order(a, b));
 
-    // Caps keep the numeric columns on screen: synced and plugin skill names
-    // can be far longer than a terminal cares to show.
-    let name_width = skills
-        .iter()
-        .map(|skill| display_name(&skill.name).chars().count())
-        .max()
-        .unwrap_or(0)
-        .clamp("skill".len(), 24);
-    let source_width = skills
-        .iter()
-        .map(|skill| skill.source.chars().count())
-        .max()
-        .unwrap_or(0)
-        .clamp("source".len(), 14);
-
     let mut rows = Vec::new();
-    if notice {
-        rows.push("\u{2139} /skill-doctor moved \u{2014} skill usage and context costs now live in this Stats tab.".to_owned());
+    if style == (StatsStyle::Panel { notice: true }) {
+        rows.push(
+            "\u{2139} /skill-doctor moved. Skill usage and context costs are in this Stats tab."
+                .to_owned(),
+        );
         rows.push(String::new());
     }
     rows.push("Skills loaded this session".to_owned());
     rows.push(String::new());
-    rows.push(format!(
-        "  {:<name_width$}  {:<source_width$}  {:<7}  {:<9}  {:<4}  last used",
-        "skill", "source", "context", "7d tokens", "uses"
-    ));
-    for skill in &skills {
-        let context = if skill.listing_tokens == 0 {
-            "-".to_owned()
-        } else {
-            format!("~{}", skill.listing_tokens)
-        };
-        rows.push(format!(
-            "  {:<name_width$}  {:<source_width$}  {:<7}  {:<9}  {:<4}  {}",
-            fit(display_name(&skill.name), name_width),
-            fit(&skill.source, source_width),
-            context,
-            token_label(skill.usage.tokens_7d),
-            format!("{}\u{d7}", skill.usage.uses),
-            if model.skipped_sessions > 0 && skill.usage.last_used.is_none() {
+    let table: Vec<StatsRow> = skills
+        .iter()
+        .map(|skill| StatsRow {
+            name: display_name(&skill.name).to_owned(),
+            origin: skill.source.clone(),
+            context: context_label(skill.listing_tokens),
+            tokens: token_label(skill.usage.tokens_7d),
+            count: skill.usage.uses,
+            last: if model.skipped_sessions > 0 && skill.usage.last_used.is_none() {
                 "unknown".to_owned()
             } else {
                 skill_usage::relative_day(skill.usage.last_used, now)
             },
-        ));
-    }
+        })
+        .collect();
+    rows.extend(stats_table(
+        style,
+        [
+            "skill",
+            "source",
+            "context",
+            "7d tokens",
+            "uses",
+            "last used",
+        ],
+        &table,
+        (40, 16),
+    ));
     rows.push(String::new());
     rows.push(
         "  context = this skill's one-line listing in the system prompt, included every turn"
@@ -518,15 +621,64 @@ fn skill_stats_rows(model: &Model, now: DateTime<Utc>, notice: bool) -> Vec<Stri
         .count();
     if unused > 0 && model.skipped_sessions == 0 {
         let noun = if unused == 1 { "skill" } else { "skills" };
-        rows.push(format!(
-            "{unused} {noun} loaded but never invoked. Each one adds to the system prompt every turn. Disable it in /skills, or set /skills state NAME off."
-        ));
+        let action = match style {
+            StatsStyle::Print => "Disable in /skills",
+            StatsStyle::Panel { .. } => "Turn off in /skills",
+        };
+        rows.push(style.summary(&format!(
+            "{unused} {noun} loaded but never used. Each one adds to the system prompt every turn. {action}, or set /skills state NAME off."
+        )));
         rows.push(String::new());
     }
     while rows.last().is_some_and(|row| row.is_empty()) {
         rows.pop();
     }
     rows
+}
+
+/// The `-p` report's closing section, as in the reference CLI: enabled
+/// plugins whose skills have not run in 14 days.
+pub(crate) fn stale_plugin_rows(model: &Model, now: DateTime<Utc>) -> Vec<String> {
+    if model.skipped_sessions > 0 {
+        return Vec::new();
+    }
+    let mut stale: Vec<&PluginRow> = model
+        .plugins
+        .iter()
+        .filter(|plugin| plugin.enabled)
+        .filter(|plugin| {
+            plugin
+                .last_used
+                .is_none_or(|last| now - last > chrono::Duration::days(14))
+        })
+        .collect();
+    if stale.is_empty() {
+        return Vec::new();
+    }
+    stale.sort_by(|a, b| a.id.cmp(&b.id));
+    let width = stale
+        .iter()
+        .map(|plugin| plugin.id.chars().count())
+        .max()
+        .unwrap_or(0);
+    let mut rows = vec!["Plugins not used recently".to_owned(), String::new()];
+    for plugin in stale {
+        let last = match plugin.last_used {
+            Some(last) => format!("last used {} ago", relative_days_ago(last, now)),
+            None => "never used".to_owned(),
+        };
+        rows.push(format!("  {:<width$}  {last}", plugin.id));
+    }
+    rows.push(String::new());
+    rows.push("  Manage these in /plugins".to_owned());
+    rows
+}
+
+fn relative_days_ago(last: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match (now - last).num_days().max(0) {
+        1 => "1 day".to_owned(),
+        days => format!("{days} days"),
+    }
 }
 
 fn plugin_stats_rows(model: &Model, now: DateTime<Utc>) -> Vec<String> {
@@ -925,6 +1077,7 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "PluginRun",
             "ProposeGoal",
             "ReportFindings",
+            "Restart",
             "ScheduleWakeup",
             "ToolScript",
             "Workflow",
@@ -1316,7 +1469,9 @@ pub(crate) async fn run(
                     scope,
                     &model,
                     Utc::now(),
-                    start.eq_ignore_ascii_case("skill-doctor"),
+                    StatsStyle::Panel {
+                        notice: start.eq_ignore_ascii_case("skill-doctor"),
+                    },
                 )
             };
             let step =
@@ -1591,7 +1746,7 @@ mod tests {
     #[test]
     fn stats_rows_format() {
         let (model, now) = model();
-        let rows = stats_rows(Scope::Skills, &model, now, false);
+        let rows = stats_rows(Scope::Skills, &model, now, StatsStyle::Print);
         println!("{}", rows.join("\n"));
         let text = rows.join("\n");
         assert!(!text.contains("/skill-doctor moved"));
@@ -1607,14 +1762,69 @@ mod tests {
             ["b", "dsb", "~60", "2.4k", "11\u{d7}", "5", "days"]
         );
         assert_eq!(fields("c"), ["c", "user", "-", "-", "0\u{d7}", "never"]);
-        assert!(text.contains("1 skill loaded but never invoked."), "{text}");
+        assert!(text.contains("1 skill loaded but never used."), "{text}");
+        assert!(text.contains("Disable in /skills"), "{text}");
         assert!(!text.contains("Plugins not used recently"), "{text}");
+        // The reference layout: numeric columns right-aligned under their headers.
+        assert_eq!(
+            rows[2], "  skill  source  context  7d tokens   uses  last used",
+            "{text}"
+        );
+        assert_eq!(
+            rows[4], "  b      dsb         ~60       2.4k    11\u{d7}  5 days",
+            "{text}"
+        );
 
-        let noticed = stats_rows(Scope::Skills, &model, now, true);
+        let noticed = stats_rows(
+            Scope::Skills,
+            &model,
+            now,
+            StatsStyle::Panel { notice: true },
+        );
+        assert_eq!(
+            noticed[0],
+            "\u{2139} /skill-doctor moved. Skill usage and context costs are in this Stats tab."
+        );
+        assert_eq!(
+            noticed[4],
+            "  Skill  Source  Context  7d tokens  Uses  Last used"
+        );
+        assert_eq!(
+            noticed[6],
+            "  b      dsb         ~60       2.4k    11  5 days"
+        );
+        let panel = noticed.join("\n");
         assert!(
-            noticed[0].starts_with("\u{2139} /skill-doctor moved"),
-            "{:?}",
-            noticed[0]
+            panel.contains("\u{2139} 1 skill loaded but never used."),
+            "{panel}"
+        );
+        assert!(panel.contains("Turn off in /skills"), "{panel}");
+    }
+
+    #[test]
+    fn short_listings_and_stale_plugins_follow_the_reference_report() {
+        assert_eq!(context_label(0), "-");
+        assert_eq!(context_label(19), "< 20");
+        assert_eq!(context_label(20), "~20");
+        let (model, now) = model();
+        let rows = stale_plugin_rows(&model, now);
+        assert_eq!(
+            rows,
+            [
+                "Plugins not used recently",
+                "",
+                "  old  never used",
+                "",
+                "  Manage these in /plugins",
+            ]
+        );
+        let mut recent = model;
+        recent.plugins[1].last_used = Some(now - chrono::Duration::days(3));
+        assert!(stale_plugin_rows(&recent, now).is_empty());
+        recent.plugins[1].last_used = Some(now - chrono::Duration::days(41));
+        assert_eq!(
+            stale_plugin_rows(&recent, now)[2],
+            "  old  last used 41 days ago"
         );
     }
 
@@ -1622,13 +1832,13 @@ mod tests {
     fn incomplete_usage_warns_and_does_not_recommend_disabling_skills() {
         let (mut model, now) = model();
         model.skipped_sessions = 1;
-        let rows = stats_rows(Scope::Skills, &model, now, true);
+        let rows = stats_rows(Scope::Skills, &model, now, StatsStyle::Print);
         assert!(rows[0].contains("1 unreadable session skipped"));
         let text = rows.join("\n");
         assert!(text.contains("11×"));
         assert!(text.contains("unknown"));
         assert!(!text.contains("never"));
-        let text = stats_rows(Scope::Plugins, &model, now, false).join("\n");
+        let text = stats_rows(Scope::Plugins, &model, now, StatsStyle::Print).join("\n");
         assert!(text.contains("incomplete"));
         assert!(!text.contains("not used in 14 days"));
     }
@@ -1637,7 +1847,7 @@ mod tests {
     fn plugin_stats_measure_bundles_not_skills() {
         let now = Utc.with_ymd_and_hms(2026, 11, 11, 12, 0, 0).unwrap();
         let model = installed_model(now);
-        let rows = stats_rows(Scope::Plugins, &model, now, false);
+        let rows = stats_rows(Scope::Plugins, &model, now, StatsStyle::Print);
         let text = rows.join("\n");
         assert!(text.contains("Plugins installed"), "{text}");
         assert!(text.contains("2 plugins not used in 14 days"), "{text}");
@@ -1927,7 +2137,7 @@ mod tests {
             .expect("codegraph row");
         assert!(row.0.title.contains("failed"), "{}", row.0.title);
         assert!(!rows.iter().any(|(entry, _)| entry.title.contains("missing binary")));
-        assert!(!stats_rows(Scope::Skills, &model, now, false)
+        assert!(!stats_rows(Scope::Skills, &model, now, StatsStyle::Print)
             .iter()
             .any(|line| line.contains("MCP")));
     }
@@ -1949,7 +2159,7 @@ mod tests {
     fn synced_names_are_shortened() {
         let now = Utc.with_ymd_and_hms(2026, 11, 11, 12, 0, 0).unwrap();
         let full = "synced:1234-abcd:translate";
-        let long = "x".repeat(40);
+        let long = "x".repeat(50);
         let model = Model {
             skipped_sessions: 0,
             skills: vec![
@@ -1961,7 +2171,7 @@ mod tests {
             tools: Vec::new(),
         };
 
-        let rows = stats_rows(Scope::Skills, &model, now, false);
+        let rows = stats_rows(Scope::Skills, &model, now, StatsStyle::Print);
         let text = rows.join("\n");
         let fields = |name: &str| {
             rows.iter()
@@ -1970,8 +2180,9 @@ mod tests {
                 .unwrap_or_else(|| panic!("no row for {name}: {text}"))
         };
         assert_eq!(fields("translate")[0..2], ["translate", "synced"]);
-        let cut = format!("{}\u{2026}", "x".repeat(23));
-        assert_eq!(fields(&cut)[0].chars().count(), 24);
+        // Names up to 40 characters show in full, as in the reference report.
+        let cut = format!("{}\u{2026}", "x".repeat(39));
+        assert_eq!(fields(&cut)[0].chars().count(), 40);
         assert!(text.contains(&cut), "{text}");
         assert!(!text.contains("synced:1234-abcd"), "{text}");
 
@@ -2018,7 +2229,7 @@ mod tests {
         let expected = ["alpha", "build", "claude-api", "skill-creator"];
         let known = |name: &str| expected.contains(&name);
 
-        let stats: Vec<String> = stats_rows(Scope::Skills, &model, now, false)
+        let stats: Vec<String> = stats_rows(Scope::Skills, &model, now, StatsStyle::Print)
             .iter()
             .filter_map(|row| row.split_whitespace().next().filter(|name| known(name)))
             .map(|name| name.to_owned())

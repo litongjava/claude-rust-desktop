@@ -6,33 +6,79 @@ use crate::{
 };
 use anyhow::Result;
 use deepseek_code_core::{
-    runtime::{RuntimePaths, SessionStore},
+    cache::FileCache,
+    native_engine::provider_manager::ProviderManager,
+    runtime::{self, RuntimePaths, SessionStore},
     services::{
-        compaction::{CompactionResult, ContinuationHost, RetainedTokens, TRANSCRIPT_NOTICE},
+        compaction::{
+            compact_on_host, CompactionResult, ContinuationHost, RetainedTokens, TRANSCRIPT_NOTICE,
+        },
         session_worker,
     },
 };
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use unicode_width::UnicodeWidthStr;
 
+/// Compact a saved session without opening it as a frontend: opening would
+/// rebind its provider and persist a resume permission mode.
 pub async fn run(cli: &Cli, paths: &RuntimePaths, id: &str, instructions: &str) -> Result<()> {
     let db = paths.open_database()?;
     let store = SessionStore::new(db.clone());
     let session = store.resume(id)?;
+    let workspace = store.workspace(id, &paths.data_dir.join("data/workspaces"))?;
+    let context = crate::services::context(paths)?;
     let selected = config::select(
         cli,
         paths,
         session.model.as_deref(),
         session.provider.as_deref(),
     )?;
-    let session = Session::open(cli, paths, selected, Some(id)).await?;
-    let result = async {
-        let _lease = session.selected_session()?.acquire_execution()?;
-        let compacted = crate::repl::compact(paths, &session, instructions, None).await?;
-        crate::services::print(&compacted.report)
+    deepseek_code_core::config::OrchestrationConfig::init_global()?;
+    let manager = ProviderManager::in_memory(
+        selected.providers,
+        paths.layout().config_file("providers.json"),
+    );
+    let engine = runtime::create_engine(
+        paths,
+        db.clone(),
+        Arc::new(Mutex::new(manager)),
+        runtime::default_permissions(),
+        Arc::new(FileCache::new()),
+    );
+    tokio::select! {
+        result = crate::hook_progress::during(id, true, compact_on_host(
+            &engine,
+            &UnknownContinuation,
+            &context,
+            &workspace,
+            id,
+            &selected.provider_id,
+            &selected.model,
+            instructions,
+            "manual",
+            None,
+        )) => crate::services::print(&result?),
+        _ = crate::signals::interrupted() => anyhow::bail!("Compaction interrupted; check /history for a completed summary. Original transcript retained"),
     }
-    .await;
-    session.close_local().await?;
-    result
+}
+
+/// The next turn may come from an attached terminal, a resume or a headless
+/// run, each with its own prompt and tools. This process cannot know which, so
+/// the notice omits the retained context instead of guessing it.
+struct UnknownContinuation;
+
+impl ContinuationHost for UnknownContinuation {
+    fn retained_tokens<'a>(
+        &'a self,
+        _id: &'a str,
+        _provider: &'a str,
+        _model: &'a str,
+        _boundary: &'a str,
+        _before: Option<&'a str>,
+    ) -> RetainedTokens<'a> {
+        Box::pin(std::future::ready(None))
+    }
 }
 
 impl Session {

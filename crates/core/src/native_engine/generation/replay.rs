@@ -32,7 +32,7 @@ pub(super) struct Replay<'a> {
 pub(in crate::native_engine) async fn summarize_replay(
     provider: ResolvedProvider,
     system: &str,
-    rows: Vec<Value>,
+    mut rows: Vec<Value>,
     focus: &str,
     has_main_turn: bool,
     wire: WireRequest,
@@ -42,6 +42,9 @@ pub(in crate::native_engine) async fn summarize_replay(
 ) -> Result<crate::services::compaction::GeneratedSummary> {
     // A cold import or oversized history must still be recoverable from before
     // local compression. Count the typed rows with the normal turn estimator.
+    for row in &mut rows {
+        normalize_fragment_row(row);
+    }
     let source_tokens = TokenCounter::estimate(&rows) as u64;
     let focus = focus.trim();
     let mut text = if focus.is_empty() {
@@ -63,7 +66,6 @@ pub(in crate::native_engine) async fn summarize_replay(
                 images.push(std::mem::replace(part, reference));
             }
         }
-        strip_opaque_provider_content(&mut row);
         text.push_str(&serde_json::to_string(&row)?);
         if !images.is_empty() {
             media.push(MediaRow {
@@ -223,92 +225,36 @@ pub(super) fn recovery_sections<'a>(
     Ok(sections)
 }
 
-/// Remove unreadable provider ciphertext (`encrypted_content`, `signature`,
-/// `thoughtSignature`, `redacted_thinking` `data`) from a row before
-/// serializing it into the plain-text summarization JSON. A text summarizer
-/// cannot read opaque ciphertext, and leaving hundreds of kilobytes of base64
-/// tokens in the prompt bloats token usage and forces unnecessary fragment
-/// splitting.
-fn strip_opaque_provider_content(row: &mut Value) {
-    let Some(object) = row.as_object_mut() else {
+/// Serialize the readable transcript without embedding a second, provider-native copy.
+fn normalize_fragment_row(row: &mut Value) {
+    let Some(native) = row
+        .as_object_mut()
+        .and_then(|row| row.remove("provider_content"))
+    else {
         return;
     };
-    let Some(provider_content) = object.get_mut("provider_content") else {
-        return;
-    };
-    scrub_opaque_fields(provider_content);
-    if is_empty_provider_content(provider_content) {
-        object.remove("provider_content");
-    }
-}
-
-fn scrub_opaque_fields(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            map.remove("encrypted_content");
-            map.remove("signature");
-            map.remove("thoughtSignature");
-            if map.get("type").and_then(Value::as_str) == Some("redacted_thinking") {
-                map.remove("data");
-            }
-            for child in map.values_mut() {
-                scrub_opaque_fields(child);
-            }
+    // A fragment is plain transcript text, even if its destination is Responses.
+    // Preserve readable reasoning from older records that lack a normalized copy.
+    if native["api"] == "openai-responses" && row["reasoning_content"].is_null() {
+        let text: Vec<_> = native["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| {
+                ["summary", "content"].into_iter().flat_map(move |field| {
+                    crate::native_engine::reasoning::plaintext_parts(item, field)
+                })
+            })
+            .collect();
+        if !text.is_empty() {
+            row["reasoning_content"] = json!(text.join("\n"));
         }
-        Value::Array(items) => {
-            for item in items.iter_mut() {
-                scrub_opaque_fields(item);
-            }
-            items.retain(|item| !is_opaque_only_item(item));
-        }
-        _ => {}
     }
-}
-
-fn is_opaque_only_item(item: &Value) -> bool {
-    let Some(map) = item.as_object() else {
-        return false;
-    };
-    let kind = map.get("type").and_then(Value::as_str);
-    let has_non_empty_array = |key: &str| {
-        map.get(key)
-            .and_then(Value::as_array)
-            .is_some_and(|arr| !arr.is_empty())
-    };
-    let has_non_empty_str = |key: &str| {
-        map.get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty())
-    };
-    match kind {
-        Some("reasoning") => !has_non_empty_array("summary") && !has_non_empty_array("content"),
-        Some("compaction" | "redacted_thinking") => {
-            !has_non_empty_str("content") && !has_non_empty_str("text")
-        }
-        _ => false,
-    }
-}
-
-fn is_empty_provider_content(value: &Value) -> bool {
-    let Some(map) = value.as_object() else {
-        return false;
-    };
-    let items_empty = map
-        .get("items")
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty);
-    let blocks_empty = map
-        .get("blocks")
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty);
-    (items_empty || !map.contains_key("items"))
-        && (blocks_empty || !map.contains_key("blocks"))
-        && (items_empty || blocks_empty)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::strip_opaque_provider_content;
+    use super::normalize_fragment_row;
     use serde_json::json;
 
     #[test]
@@ -327,7 +273,7 @@ mod tests {
                 ]
             }
         });
-        strip_opaque_provider_content(&mut row);
+        normalize_fragment_row(&mut row);
         assert!(row.get("provider_content").is_none());
         assert_eq!(row["content"], "checked files");
 
@@ -345,9 +291,21 @@ mod tests {
                 ]
             }
         });
-        strip_opaque_provider_content(&mut with_summary);
-        let item = &with_summary["provider_content"]["items"][0];
-        assert!(item.get("encrypted_content").is_none());
-        assert_eq!(item["summary"][0]["text"], "verified plan");
+        normalize_fragment_row(&mut with_summary);
+        assert!(with_summary.get("provider_content").is_none());
+        assert_eq!(with_summary["reasoning_content"], "verified plan");
+    }
+    #[test]
+    fn fragment_contains_only_normalized_content_after_a_responses_turn() {
+        let mut row =
+            json!({"role":"assistant","content":"Read the note","tool_calls":[{"id":"call_1"}]});
+        let expected = row.clone();
+        row["provider_content"] = json!({"api":"openai-responses","items":[
+            {"id":"msg_issuer","type":"message","content":[{"type":"output_text","text":"Read the note",
+                "annotations":[{"url":"https://issuer.invalid/private"}]}]},
+            {"id":"fc_issuer","type":"function_call","arguments":"{}"}
+        ]});
+        normalize_fragment_row(&mut row);
+        assert_eq!(row, expected);
     }
 }

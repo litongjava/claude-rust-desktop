@@ -595,10 +595,17 @@ impl FileMemory {
             // Resolve the nearest existing ancestor as well: a new filename
             // under an outside symlink alias must not bypass managed I/O.
             let resolved = resolve_memory_target(&absolute, 0)?;
+            // A leaf link can resolve outside memory even when its parent is a managed alias.
+            let real_parent = absolute
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok());
             let profile_tail = profile_relative(&root, &absolute);
             if profile_tail.is_some()
                 || profile_relative(&root, &normalized).is_some()
                 || profile_relative(&root, &resolved).is_some()
+                || real_parent
+                    .as_deref()
+                    .is_some_and(|parent| profile_relative(&root, parent).is_some())
             {
                 ensure!(
                     config(&self.context)?.profile_enabled,
@@ -635,7 +642,10 @@ impl FileMemory {
                         .to_owned(),
                 ));
             }
-            if !protected(&normalized) && !protected(&resolved) {
+            if !protected(&normalized)
+                && !protected(&resolved)
+                && !real_parent.as_deref().is_some_and(protected)
+            {
                 continue;
             }
             ensure!(
@@ -657,6 +667,14 @@ impl FileMemory {
                     })
                 })
                 .context("Only the current session's memory scopes are accessible")?;
+            // The scope matched only after resolving links: the path reaches the
+            // memory directory through a symbolic link alias, which is refused.
+            ensure!(
+                normalized
+                    .parent()
+                    .is_some_and(|parent| dunce::simplified(parent) == dunce::simplified(directory)),
+                "Memory paths through symbolic links are forbidden"
+            );
             let name = normalized
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -925,11 +943,14 @@ fn resolve_memory_target(path: &Path, links: usize) -> Result<PathBuf> {
             return Ok(real.join(tail));
         }
         if let Ok(link) = std::fs::read_link(ancestor) {
-            let destination = ancestor
+            let mut destination = ancestor
                 .parent()
                 .context("Invalid symbolic link")?
-                .join(link)
-                .join(tail);
+                .join(link);
+            // An empty component adds a trailing separator and makes a file link look like a directory.
+            if !tail.as_os_str().is_empty() {
+                destination.push(tail);
+            }
             return resolve_memory_target(&destination, links + 1);
         }
     }
@@ -1453,6 +1474,10 @@ mod tests {
         assert!(memory
             .target("Write", &json!({"file_path":alias.join("new.md")}), "")
             .is_err());
+        symlink(&outside, dir.join("outbound.md"))?;
+        assert!(memory
+            .target("Write", &json!({"file_path":alias.join("outbound.md")}), "")
+            .is_err());
         let moved = tmp.path().join("moved");
         std::fs::rename(dir, &moved)?;
         symlink(&moved, dir)?;
@@ -1810,6 +1835,20 @@ mod tests {
         assert!(memory
             .target("Write", &json!({"file_path":alias.join("new.md")}), "/")
             .is_err());
+        let nested = memory.directory.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let nested_alias = root.path().join("nested-alias");
+        std::os::unix::fs::symlink(nested, &nested_alias).unwrap();
+        for path in [alias.join("test.md"), nested_alias.join("../test.md")] {
+            let error = memory
+                .target("Read", &json!({"file_path": path}), "/")
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("symbolic links")
+                    || error.to_string().contains("traversal"),
+                "{error:#}"
+            );
+        }
         assert!(memory.tool("Read", &json!({}), "test.md", false).is_err());
         assert!(memory
             .tool(

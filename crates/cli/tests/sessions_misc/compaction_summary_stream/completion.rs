@@ -500,7 +500,9 @@ async fn compaction_accounting_matrix() {
                     0
                 };
                 let after = estimate(&next).unwrap() + returned;
-                assert_eq!(report.context_tokens_after, Some(after), "{case}");
+                // A separate process cannot know which host continues the session.
+                let expected = (entry != Sessions).then_some(after);
+                assert_eq!(report.context_tokens_after, expected, "{case}");
                 assert_eq!(
                     report.summary_tokens,
                     (!native).then_some(SUMMARY_TEXT.len().div_ceil(3) as u64),
@@ -526,4 +528,96 @@ async fn compaction_accounting_matrix() {
             })
             .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_compaction_uses_its_provider_and_leaves_the_session_settings() {
+    use deepseek_code_core::services::session_permission_mode as mode;
+    let gateway = Gateway::open(Protocol::Chat, "/v1", true).await;
+    gateway.print("Seed a completed turn.", false).await;
+    let bypass = mode::parse("bypass").unwrap();
+    let permissions = deepseek_code_core::runtime::default_permissions();
+    mode::set(&gateway.store.db, &gateway.id, &permissions, bypass).unwrap();
+    let binding = || {
+        let session = gateway.store.resume(&gateway.id).unwrap();
+        (session.provider, session.model)
+    };
+    let before = binding();
+
+    // The alternate gateway first rejects the credentials, then summarizes.
+    let alternate = Requests::default();
+    let accept = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let app = Router::new().fallback(post({
+        let mock = Mock {
+            requests: alternate.clone(),
+            measured: true,
+        };
+        let accept = accept.clone();
+        move |uri: Uri, headers: HeaderMap, body: Json<Value>| async move {
+            if accept.load(std::sync::atomic::Ordering::SeqCst) {
+                reply(State(mock), uri, headers, body).await
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error":{"message":"bad key"}})),
+                )
+                    .into_response()
+            }
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let path = gateway.paths.data_dir.join("config/providers.json");
+    let mut providers: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let mut other = providers[0].clone();
+    other["id"] = json!("alternate");
+    other["name"] = json!("Alternate");
+    other["base_url"] = json!(url);
+    other["models"][0]["id"] = json!("alternate-summary");
+    other["models"][0]["name"] = json!("alternate-summary");
+    providers.as_array_mut().unwrap().push(other);
+    deepseek_code_core::data_layout::write_config_file(path, providers.to_string()).unwrap();
+
+    let original = gateway.requests.lock().unwrap().len();
+    for succeeds in [false, true] {
+        accept.store(succeeds, std::sync::atomic::Ordering::SeqCst);
+        let run = tokio::time::timeout(
+            Duration::from_secs(30),
+            workspace_command(&gateway.paths, gateway.root.path())
+                .args(["--provider", "alternate", "--model", "alternate-summary"])
+                .args(["sessions", "compact", &gateway.id])
+                .stdin(Stdio::null())
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert_eq!(run.status.success(), succeeds, "{stderr}");
+        assert_eq!(
+            mode::load(&gateway.store.db, &gateway.id).unwrap(),
+            Some(bypass),
+            "succeeds={succeeds}"
+        );
+        assert_eq!(binding(), before, "succeeds={succeeds}");
+    }
+    {
+        let sent = alternate.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "compaction");
+        assert_eq!(sent[0].1["model"], "alternate-summary");
+        assert_eq!(gateway.requests.lock().unwrap().len(), original);
+    }
+    let report = gateway.boundary();
+    assert_eq!(report.context_tokens_before, Some(31_000));
+    assert_eq!(report.context_tokens_after, None);
+    assert!(!report.notice().join("\n").contains("context "));
+
+    gateway.print(FOLLOW, false).await;
+    let calls = gateway.requests.lock().unwrap();
+    assert_eq!(calls.len(), original + 1);
+    assert_eq!(calls.last().unwrap().1["model"], Protocol::Chat.model());
+    server.abort();
 }
