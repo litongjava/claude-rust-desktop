@@ -6,7 +6,7 @@ use crate::background_commands::panel as tasks_panel;
 use crate::fixture_sql::FixtureSql;
 use crossterm::{
     event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
         MouseEventKind,
     },
     execute, terminal,
@@ -77,7 +77,7 @@ enum Update {
         super::tool_view::ShellReceipt,
     ),
     /// The session's working directory, shown in the footer.
-    Workspace(String),
+    Workspace(std::path::PathBuf),
     ShellContext(
         std::path::PathBuf,
         String,
@@ -526,7 +526,7 @@ struct State {
     /// right of the footer.
     model_label: String,
     status_bar: Option<super::status_bar::StatusBarData>,
-    workspace: String,
+    workspace: std::path::PathBuf,
     shell_context: Option<(std::path::PathBuf, String)>,
     shell_expanded: bool,
     /// The highlighted `/` command, and whether Esc closed the menu.
@@ -696,7 +696,7 @@ impl State {
             mode,
             model_label: String::new(),
             status_bar: None,
-            workspace: String::new(),
+            workspace: Default::default(),
             shell_context: None,
             shell_expanded: false,
             menu_selected: 0,
@@ -1207,13 +1207,46 @@ impl State {
         self.restore_draft();
     }
     fn queue_message(&mut self, actions: &async_mpsc::UnboundedSender<Action>) -> bool {
-        if self.answer.is_some() || self.draft.characters.iter().all(|ch| ch.is_whitespace()) { return false; }
+        if self.answer.is_some() || self.draft.characters.iter().all(|ch| ch.is_whitespace()) {
+            return false;
+        }
         let text = self.draft.take();
         self.undo.clear();
         self.queued.push(text.clone());
         let _ = actions.send(Action::Queue(text));
         true
     }
+
+    /// An exact project alias takes precedence over a partial command menu
+    /// match (e.g. /a would otherwise complete to /agents).
+    fn queue_alias_key(
+        &mut self,
+        key: KeyEvent,
+        text: &str,
+        actions: &async_mpsc::UnboundedSender<Action>,
+    ) -> bool {
+        use deepseek_code_core::skills::aliases;
+        if !matches!(key.code, KeyCode::Enter | KeyCode::Tab)
+            || !key.modifiers.is_empty()
+            || self.answer.is_some()
+        {
+            return false;
+        }
+        if key.code == KeyCode::Enter
+            && text.ends_with('\\')
+            && self.draft.cursor == self.draft.characters.len()
+        {
+            return false;
+        }
+        let (Some(name), Some((data, _))) = (aliases::invoked_name(text), &self.shell_context)
+        else {
+            return false;
+        };
+        aliases::load(data, &self.workspace)
+            .is_ok_and(|aliases| aliases.entries.iter().any(|a| a.name == name))
+            && self.queue_message(actions)
+    }
+
     fn submit(&mut self, actions: &async_mpsc::UnboundedSender<Action>) -> Option<String> {
         let text = self.draft.take();
         self.undo.clear();
@@ -3332,7 +3365,7 @@ fn run(
                         state.search_query = None;
                     }
                     let before: String = state.draft.characters.iter().collect();
-                    if state.choice_key(key) || state.mcp_menu_key(key, actions) || state.menu_key(key) {
+                    if state.choice_key(key) || state.mcp_menu_key(key, actions) || state.queue_alias_key(key, &before, actions) || state.menu_key(key) {
                     } else if control && matches!(key.code, KeyCode::Char('y' | 'n')) && state.goal_proposal.is_some() && state.answer.is_none() {
                         state.decide_goal(key.code == KeyCode::Char('y'), actions);
                     } else if crate::images::is_image_paste_key(key) && state.answer.is_none() {
@@ -4841,6 +4874,38 @@ mod tests {
     }
 
     #[test]
+    fn enter_queues_only_project_aliases_during_a_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new("mode".into());
+        state.workspace = root.path().join("project");
+        std::fs::create_dir(&state.workspace).unwrap();
+        state.shell_context = Some((root.path().into(), "session".into()));
+        for name in ["a", "拉取"] {
+            deepseek_code_core::skills::aliases::save(
+                root.path(),
+                &state.workspace,
+                None,
+                name,
+                "",
+                "prompt",
+            )
+            .unwrap();
+        }
+        let (send, mut receive) = async_mpsc::unbounded_channel();
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        for line in ["/a", "/拉取", "/a args && /missing"] {
+            state.draft.insert(line);
+            let _ = state.menu(); // Each typed draft also renders live completions.
+            assert!(state.queue_alias_key(enter, line, &send));
+            assert!(matches!(receive.try_recv(), Ok(Action::Queue(text)) if text == line));
+        }
+        state.draft.insert("/config");
+        assert!(!state.queue_alias_key(enter, "/config", &send));
+        assert!(state.submit(&send).unwrap().contains("While working"));
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
     fn tab_queue_and_enter_steer_use_distinct_actions() {
         let mut state = State::new("mode".into());
         let (send, mut receive) = async_mpsc::unbounded_channel();
@@ -5728,7 +5793,7 @@ impl TurnDisplay {
     }
     pub fn with_workspace(mut self, workspace: &std::path::Path) -> Self {
         if let Some(live) = &self.live {
-            let _ = live.updates.send(Update::Workspace(crate::terminal::home_path(workspace)));
+            let _ = live.updates.send(Update::Workspace(workspace.to_owned()));
         }
         self.workspace = Some(workspace.to_owned());
         self.fallback.set_workspace(workspace);

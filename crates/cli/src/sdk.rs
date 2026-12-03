@@ -662,7 +662,6 @@ pub async fn run(
         permissions.closed.store(true, Ordering::SeqCst);
         permissions.cancel().await;
     }
-    session.sdk_content = None;
     session.sdk_interrupt = None;
     session.sdk_overrides = Default::default();
     session.engine.clear_runtime_agents(&session.id);
@@ -835,19 +834,7 @@ async fn run_inner(
                 }
             }
             let mut terminal = None;
-            session.sdk_content = image_content;
-            let text = match session.sdk_overrides.initial_prompt.take() {
-                Some(initial) if !initial.trim().is_empty() => {
-                    if message.text.trim().is_empty() {
-                        initial
-                    } else {
-                        format!("{initial}
-
-{}", message.text)
-                    }
-                }
-                _ => message.text.clone(),
-            };
+            let initial = session.sdk_overrides.initial_prompt.take();
             // Frames received while this turn runs are steered through the same
             // durable queue the REPL and Desktop fill; these handles outlive the
             // immutable borrow the turn future takes on the session.
@@ -867,6 +854,11 @@ async fn run_inner(
             let turn = Box::pin(crate::signals::capture_turn_interrupt(async {
                 let origin = match message.source {
                     UserSource::SessionStartHook => {
+                        let text = match initial.as_deref().filter(|s| !s.trim().is_empty()) {
+                            Some(prefix) if message.text.trim().is_empty() => prefix.into(),
+                            Some(prefix) => format!("{prefix}\n\n{}", message.text),
+                            None => message.text.clone(),
+                        };
                         return session
                             .turn_initial_hook(cli, &text, &mut terminal, true)
                             .await
@@ -876,7 +868,16 @@ async fn run_inner(
                     }
                     UserSource::Frame => crate::session::TurnOrigin::User(&message.text),
                 };
-                session.turn(cli, &text, &mut terminal, origin).await
+                session
+                    .submit_turn(
+                        cli,
+                        &message.text,
+                        &mut terminal,
+                        origin,
+                        image_content.as_ref(),
+                        initial.as_deref(),
+                    )
+                    .await
             }));
             tokio::pin!(turn);
             let mut turn_failed = false;

@@ -326,22 +326,7 @@ async fn prompt_turn(
     origin: TurnOrigin<'_>,
 ) -> Result<()> {
     terminal::title::name_topic(session, prompt);
-    if session.uses_worker() {
-        let paths = images::image_paths(&session.workspace, prompt);
-        if !paths.is_empty() {
-            session.ensure_writable_workspace("the prompt")?;
-            session.allow_automatic_wake();
-            return worker_frontend::turn(cli, session, prompt, input, origin, Some(worker_frontend::WorkerInput::Images(paths))).await;
-        }
-        return session.turn(cli, prompt, input, origin).await;
-    }
-    let Some(content) = images::content(&session.workspace, prompt)? else {
-        return session.turn(cli, prompt, input, origin).await;
-    };
-    session.sdk_content = Some(content);
-    let result = session.turn(cli, prompt, input, origin).await;
-    session.sdk_content = None;
-    result
+    session.turn(cli, prompt, input, origin).await
 }
 
 /// Commands that submit a model turn or a side model request must wait while
@@ -2577,7 +2562,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         Err(error) => command_eprintln!("Session occupancy: {error:#}"),
                     }
                 },
-                command if command.starts_with('/') => command_eprintln!("Unknown command: {}. Use /help; use /multiline to send text starting with /.", command.split_whitespace().next().unwrap_or(command)),
+                command if command.starts_with('/') && !command.contains("&&") => command_eprintln!("Unknown command: {}. Use /help; use /multiline to send text starting with /.", command.split_whitespace().next().unwrap_or(command)),
                 _ => match observing_session(&session, observe_announced, observe_state) {
                     Ok(true) => command_eprintln!("The session is executing in another process; the prompt was not submitted. Use /continue to return to it, /tasks to inspect it, or wait for it to finish."),
                     Ok(false) => if let Err(error) = prompt_turn(cli, &mut session, &line, &mut input, input_origin(scheduled, &line)).await { report_error(error)?; },

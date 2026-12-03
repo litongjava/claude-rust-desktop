@@ -991,3 +991,193 @@ async fn project_aliases_expand_alone_and_chained_only_in_their_project() {
     }
     server.abort();
 }
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../support/linux_terminal.rs"]
+mod alias_terminal;
+
+/// Exercise the same typed line through each frontend. Capture its request
+/// and ledger separately: a matching transcript alone proves neither.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_aliases_submission_matrix() {
+    use deepseek_code_core::{services::permission_authority, skills::aliases};
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("project");
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(&work).unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    alias_terminal::write_provider(&data, &format!("http://{}", listener.local_addr().unwrap()));
+    std::fs::write(
+        data.join("config/startup-prompts.json"),
+        json!({"trusted_folders":[work]}).to_string(),
+    )
+    .unwrap();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .with_state(requests.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let store = SessionStore::new(
+        RuntimePaths::new(data.clone())
+            .unwrap()
+            .open_database()
+            .unwrap(),
+    );
+    aliases::save(&data, &work, None, "a", "", "/b").unwrap();
+    aliases::save(&data, &work, None, "b", "", "second body").unwrap();
+    alias_terminal::image_prompt(&work, "");
+    let cases = [
+        ("/a", Some("/b")),
+        ("/a args && b", Some("/b\n\nargs && b")),
+        (
+            "/a pixel.png && /b",
+            Some("1. a\n/b\n\npixel.png\n\n2. b\nsecond body"),
+        ),
+        ("/a && plain && /b", None),
+        ("plain && /b", Some("plain && /b")),
+        ("/unlisted && /b", Some("/unlisted && /b")),
+    ];
+    for entry in ["print", "sdk", "worker"] {
+        for (typed, expected) in cases {
+            let id = store.create(&work, "fixture-model", "fixture").unwrap();
+            requests.lock().unwrap().clear();
+            let has_image = typed.contains("pixel.png");
+            if entry == "worker" {
+                let mut cmd = alias_terminal::Terminal::command(
+                    portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl")),
+                    &work,
+                    &data,
+                    &temp.path().join("coord"),
+                    true,
+                    true,
+                );
+                cmd.args(["--resume", &id]);
+                let mut tty = alias_terminal::Terminal::spawn_at(cmd, 40, 100);
+                tty.wait_output(b"> ", true).await;
+                tty.submit(typed, true).await;
+                let notice = if expected.is_some() {
+                    "Verified skill result"
+                } else {
+                    "nothing was sent"
+                };
+                tty.wait_output(notice.as_bytes(), true).await;
+                tty.wait_output_since(
+                    tty.transcript
+                        .windows(notice.len())
+                        .position(|w| w == notice.as_bytes())
+                        .unwrap()
+                        + notice.len(),
+                    b"> ",
+                    true,
+                )
+                .await;
+                tty.submit("/exit", true).await;
+                tty.wait_success().await;
+            } else {
+                let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl"));
+                cmd.current_dir(&work)
+                    .env("HOME", temp.path())
+                    .args(["--resume", &id, "--data-dir"])
+                    .arg(&data)
+                    .arg("--print")
+                    .kill_on_drop(true)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let output = if entry == "print" {
+                    cmd.args(["--", typed])
+                        .stdin(Stdio::null())
+                        .output()
+                        .await
+                        .unwrap()
+                } else {
+                    cmd.args([
+                        "--input-format",
+                        "stream-json",
+                        "--output-format",
+                        "stream-json",
+                    ]);
+                    let content = if has_image {
+                        json!([{"type":"text","text":typed},
+                            deepseek_code_core::runtime::image_block_from_file(&work.join("pixel.png")).unwrap()])
+                    } else {
+                        json!(typed)
+                    };
+                    let frame = json!({"type":"user","message":{"role":"user","content":content}});
+                    let mut child = cmd.stdin(Stdio::piped()).spawn().unwrap();
+                    child
+                        .stdin
+                        .take()
+                        .unwrap()
+                        .write_all(format!("{frame}\n").as_bytes())
+                        .await
+                        .unwrap();
+                    child.wait_with_output().await.unwrap()
+                };
+                let diagnostic = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                if expected.is_some() {
+                    assert!(output.status.success(), "{entry} {typed}: {diagnostic}");
+                } else {
+                    assert!(
+                        diagnostic.contains("nothing was sent"),
+                        "{entry} {typed}: {diagnostic}"
+                    );
+                }
+            }
+            let captured = requests.lock().unwrap();
+            let user_messages: Vec<_> = captured
+                .iter()
+                .filter(|r| r["stream"] == true)
+                .map(|r| {
+                    r["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .rfind(|m| m["role"] == "user")
+                        .unwrap()["content"]
+                        .clone()
+                })
+                .collect();
+            assert_eq!(
+                user_messages.len(),
+                usize::from(expected.is_some()),
+                "{entry} {typed}"
+            );
+            let ledger = permission_authority::history(&store.db, &id, 8192).unwrap();
+            if let Some(want) = expected {
+                let content = &user_messages[0];
+                let wire = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    content
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                });
+                assert!(wire.contains(want), "{entry} {typed}: {wire}");
+                assert_eq!(
+                    content.to_string().contains("image_url"),
+                    has_image,
+                    "{entry} {typed}"
+                );
+                assert_eq!(
+                    ledger,
+                    [json!({"role":"user", "content":typed})],
+                    "{entry} {typed}"
+                );
+            } else {
+                assert!(ledger.is_empty(), "{entry} {typed}");
+            }
+        }
+    }
+    server.abort();
+}

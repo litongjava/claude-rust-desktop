@@ -815,6 +815,10 @@ cargo test --locked -p deepseek-code-cli --test tools_cli project_aliases
 3. 再新增 `install`，输入 `/pull && /install`，模型只收到一条按顺序列出两步的消息。`/pull && /missing` 报错且不发送。不以 alias 开头的消息即使含 `&&` 也原样发送。
 4. 面板里 `Enter` 编辑，`Ctrl+D` 删除并要求确认，`Esc` 逐级返回。与内置命令同名时留在表单并显示原因。
 
+5. `project_aliases_submission_matrix` 对 print、SDK 图片块与 Linux worker 终端提交相同输入，核对请求正文、图片、请求次数、用户授权原文及无效调用链。运行中输入 `/pull 图片路径 && /install` 按 Enter，待当前回合结束后应仅发送一次；用 Tab 排队结果相同。
+6. 两个同名项目并发打开手写目录时只允许一个取得原目录。用 CRLF 编辑 `.workspace` 后重新打开原项目；同名项目仍隔离。在目标路径建一个目录，再尝试改名，核对原文件内容及目录均保留。手写 `help.md`、`new.md` 在面板和文本列表中显示为无效。
+7. 将别名目录设为不可读，检查终端启动、命令列表和普通消息。只有打开 `/alias` 时应显示读取错误。
+
 ### N1. 运行中会话的 MCP 与技能重载（I54）
 
 按顺序运行（本地 stdio fixture 需要 Node；Worker 使用 loopback 模型端点）：

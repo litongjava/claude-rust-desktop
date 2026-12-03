@@ -152,12 +152,22 @@ pub(crate) fn image_paths(workspace: &Path, prompt: &str) -> Vec<PathBuf> {
 }
 
 /// User content with the prompt text and its images, when it names any.
-pub fn content(workspace: &Path, prompt: &str) -> Result<Option<Value>> {
+#[cfg(test)]
+fn content(workspace: &Path, prompt: &str) -> Result<Option<Value>> {
     let paths = image_paths(workspace, prompt);
     if paths.is_empty() {
         return Ok(None);
     }
     Ok(Some(content_from_paths(workspace, prompt, &paths)?))
+}
+
+/// The SDK can split the typed line across text blocks interleaved with images.
+pub(crate) fn replace_text(content: &Value, text: &str) -> Value {
+    let mut blocks = content.as_array().cloned().unwrap_or_default();
+    let first_text = blocks.iter().position(|b| b["type"] == "text").unwrap_or(0);
+    blocks.retain(|b| b["type"] != "text");
+    blocks.insert(first_text, json!({"type":"text", "text":text}));
+    Value::Array(blocks)
 }
 
 pub(crate) fn content_from_paths(workspace: &Path, prompt: &str, paths: &[PathBuf]) -> Result<Value> {

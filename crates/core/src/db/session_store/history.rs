@@ -407,6 +407,27 @@ impl super::SessionDb {
         content: Option<&Value>,
         origin: &str,
     ) -> Result<String> {
+        self.store_prompt(display, content, origin, origin == "typed")
+    }
+
+    /// The frontend already recorded the original human input. Its prepared
+    /// content can include file-backed prompts and must not grant authority.
+    pub fn admit_frontend_prompt(
+        &self,
+        display: &str,
+        content: Option<&Value>,
+        origin: &str,
+    ) -> Result<String> {
+        self.store_prompt(display, content, origin, false)
+    }
+
+    fn store_prompt(
+        &self,
+        display: &str,
+        content: Option<&Value>,
+        origin: &str,
+        record_authority: bool,
+    ) -> Result<String> {
         let _guard = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
         self.write(|w| {
@@ -414,7 +435,7 @@ impl super::SessionDb {
                 return w.append_hook_user(display);
             }
             let id = match content {
-                Some(content) => w.append_user_content(display, content, origin == "typed")?,
+                Some(content) => w.append_user_content(display, content, record_authority)?,
                 None => w.append("user", display)?,
             };
             w.set_prompt_origin(&id, origin)?;
