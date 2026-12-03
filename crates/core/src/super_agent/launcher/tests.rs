@@ -1635,7 +1635,6 @@ echo 'PASS pinned file contents'
 
 async fn tester_worker(dir: &Path) -> Result<()> {
     use crate::{
-        db::session_store::settings::PERMISSIONS,
         native_engine::{
             engine_core::ReasoningMode, provider_manager::ResolvedProvider,
             tool_loop::ToolLoopExecutor,
@@ -1666,6 +1665,8 @@ async fn tester_worker(dir: &Path) -> Result<()> {
     let (tx, _events) = tokio::sync::mpsc::channel(64);
     let router = db.open_session(&task.router_session_id)?;
     let parent_policy = crate::runtime::default_permissions();
+    let lease = std::sync::Arc::new(router.acquire_execution()?);
+    parent_policy.own_router_policy(&router, &lease)?;
     let child_policy = crate::runtime::default_permissions();
     let mut engine = ToolLoopExecutor::new(
         p,
@@ -1705,17 +1706,13 @@ async fn tester_worker(dir: &Path) -> Result<()> {
         ensure!(denied && local.contains("deny"), "{local}");
         child_policy.set_launch_rules(&b.session, Default::default())?;
         let rules = [("CrpSubmit".to_string(), PermissionAction::Deny)].into();
-        router
-            .repository()
-            .set_preference(PERMISSIONS, Some(&rules))?;
+        parent_policy.change_policy(router.id(), || parent_policy.set_launch_rules(router.id(), rules))?;
         let (_, msg, err) = engine
             .execute_tool_call("CrpSubmit", &request, "denied")
             .await;
         ensure!(err && msg.contains("deny"), "{msg}");
         let rules = [("CrpSubmit".to_string(), PermissionAction::Confirm)].into();
-        router
-            .repository()
-            .set_preference(PERMISSIONS, Some(&rules))?;
+        parent_policy.change_policy(router.id(), || parent_policy.set_launch_rules(router.id(), rules))?;
         crate::services::session_permission_mode::set(
             &router,
             router.id(),
@@ -1725,6 +1722,7 @@ async fn tester_worker(dir: &Path) -> Result<()> {
         let (_, msg, err) = engine.execute_tool_call("CrpSubmit", &request, "ask").await;
         ensure!(err && msg.contains("approval host"), "{msg}");
         assert_eq!(child_policy.get_mode(), PermissionMode::AskPermissions);
+        parent_policy.change_policy(router.id(), || parent_policy.set_launch_rules(router.id(), Default::default()))?;
         crate::services::session_permission_mode::set(
             &router,
             router.id(),

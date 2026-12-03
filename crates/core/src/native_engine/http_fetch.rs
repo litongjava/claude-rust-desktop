@@ -72,6 +72,7 @@ impl ToolLoopExecutor {
                 review["reason"] = json!(reason);
             }
             let scope = self.ask_http_scope(id, review).await?;
+            self.recheck_member_approval()?;
             if let Some(reason) = self.permission_hard_denial("WebFetch", input) {
                 anyhow::bail!("{reason}");
             }

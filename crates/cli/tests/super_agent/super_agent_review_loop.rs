@@ -1699,6 +1699,7 @@ async fn run_review_loop_with(
         .create(&fixture.project, "router-model", "fixture")
         .unwrap();
     role::set(&context.db, &router, Role::Router).unwrap();
+    let router_policy = crate::router_policy(&context.db.open_session(&router).unwrap());
 
     let state = Arc::new(MockState {
         router_session: router.clone(),
@@ -2647,7 +2648,7 @@ async fn run_review_loop_with(
             deepseek_code_core::services::session_permission_mode::set(
                 &context.db,
                 &router,
-                &deepseek_code_core::runtime::default_permissions(),
+                &router_policy,
                 deepseek_code_core::permissions::PermissionMode::DontAsk,
             )
             .unwrap();
@@ -2957,10 +2958,13 @@ async fn run_review_loop_with(
                 "this scenario must not seed a Coder-specific deny rule"
             );
             assert_eq!(
-                deepseek_code_core::services::session_permission_mode::load(&context.db, &coder)
-                    .unwrap(),
+                deepseek_code_core::permissions::manager::RouterPolicy::read(
+                    &context.db.open_session(&router).unwrap()
+                )
+                .unwrap()
+                .map(|policy| policy.mode),
                 Some(deepseek_code_core::permissions::PermissionMode::DontAsk),
-                "the resumed child did not adopt the live parent mode"
+                "the execution owner must publish the mode that denied delivery"
             );
             // Exact same Coder identity: the original session is resumed and the
             // delivery job is bound to it under the Router. The operation still
@@ -4595,6 +4599,7 @@ mod two_repository_cli {
                 .create(temp.path(), "router-model", "fixture")
                 .unwrap();
             role::set(&context.db, &router, Role::Router).unwrap();
+            crate::router_policy(&context.db.open_session(&router).unwrap());
             let repos = vec![
                 Self::repo(temp.path(), "repo one", "develop", "repo-1", 0, false),
                 // The second target is checked out in a linked worktree whose

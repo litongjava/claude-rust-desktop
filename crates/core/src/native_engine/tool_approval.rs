@@ -17,6 +17,28 @@ impl ToolLoopExecutor {
         self
     }
 
+    pub(super) fn refresh_member_policy(&self) -> Result<bool> {
+        let Some(router) = &self.member_router else {
+            return Ok(false);
+        };
+        self.permission_manager
+            .as_ref()
+            .context("Missing member permission manager")?
+            .refresh_member_policy(
+                router,
+                self.conv_id.as_deref().context("Missing member session")?,
+            )
+            .context("Cannot read current Router permission policy")
+    }
+
+    pub(super) fn recheck_member_approval(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.refresh_member_policy()?,
+            "Router permission policy changed during review; request approval again"
+        );
+        Ok(())
+    }
+
     pub(super) fn permission_hard_denial(&self, tool: &str, input: &Value) -> Option<String> {
         self.permission_hard_denial_for(tool, input, false)
     }
@@ -86,30 +108,12 @@ impl ToolLoopExecutor {
         self.super_agent_plan_gate(tool, input)
     }
 
-    pub(super) fn refresh_member_permissions(&self) -> Result<()> {
-        if let (Some(_), Some(runtime)) = (self.super_agent_member, self.super_agent.as_ref()) {
-            let manager = self
-                .permission_manager
-                .as_ref()
-                .context("Missing member permission policy")?;
-            crate::native_engine::toolscript_job::refresh_member_rules(
-                runtime,
-                std::path::Path::new(&self.workspace_cwd),
-                manager,
-            )?;
-        }
-        Ok(())
-    }
-
     pub(super) fn permission_hard_denial_for(
         &self,
         tool: &str,
         input: &Value,
         pre_tool_hook: bool,
     ) -> Option<String> {
-        if let Err(error) = self.refresh_member_permissions() {
-            return Some(format!("Cannot read current member permissions: {error:#}"));
-        }
         if let Some(reason) = self.super_agent_hard_denial(tool, input) {
             return Some(reason);
         }
@@ -128,6 +132,9 @@ impl ToolLoopExecutor {
             Err(error) => return Some(error.to_string()),
         };
         let manager = self.permission_manager.as_ref()?;
+        if self.member_router.is_some() && manager.router_mode(self.conv_id.as_deref()?).is_none() {
+            return Some("Router permission policy has not been admitted".into());
+        }
         let context = crate::permissions::PermissionContext {
             mcp_read_only: self.mcp_read_only_tools.contains(tool),
             tool_name: tool.into(),
@@ -483,7 +490,7 @@ impl ToolLoopExecutor {
                         self.sync_parent_permission_mode();
                         // Bypass grants this call like any other, including a
                         // local WebFetch after the mode changed mid-prompt.
-                        if self.permission_manager.as_ref().is_some_and(|manager| manager.get_mode() == crate::permissions::PermissionMode::BypassPermissions) {
+                        if self.member_router.is_none() && self.permission_manager.as_ref().is_some_and(|manager| manager.get_mode() == crate::permissions::PermissionMode::BypassPermissions) {
                             granted_by_mode = true;
                             break Ok(PermissionResponse::Allow { updated_input: None, commit: None, note: None });
                         }
@@ -526,7 +533,8 @@ impl ToolLoopExecutor {
                     if answer.trim().eq_ignore_ascii_case("always_allow") {
                         self.permission_manager.clone().map(|manager| {
                             let tool = tool.to_owned();
-                            Box::new(move || {
+                            let session = self.conv_id.clone().unwrap_or_default();
+                            Box::new(move || manager.change_policy(&session, || {
                                 manager.set_tool_permission(
                                     &tool,
                                     crate::permissions::ToolPermission {
@@ -538,7 +546,7 @@ impl ToolLoopExecutor {
                                     },
                                 );
                                 Ok(())
-                            })
+                            }))
                                 as crate::native_engine::permission_response::Commit
                         })
                     } else {
@@ -580,8 +588,7 @@ impl ToolLoopExecutor {
                     updated_input,
                     note,
                     commit: Some(Box::new(move || {
-                        manager.set_edit_session_allowed(&session, true);
-                        Ok(())
+                        manager.change_session_grant(&session, "Edit", true)
                     })),
                 }
             }
@@ -609,8 +616,7 @@ impl ToolLoopExecutor {
                     updated_input,
                     note,
                     commit: Some(Box::new(move || {
-                        manager.set_bash_session_allowed(&session, true);
-                        Ok(())
+                        manager.change_session_grant(&session, "Bash", true)
                     })),
                 }
             }
@@ -639,6 +645,7 @@ impl ToolLoopExecutor {
                     Some(updated) => updated,
                     None => input.clone(),
                 };
+                self.recheck_member_approval()?;
                 if matches!(tool, "EnterPlanMode" | "ExitPlanMode") {
                     anyhow::ensure!(actual == *input, "Plan transitions require their original reviewed input and dedicated plan choice");
                 }

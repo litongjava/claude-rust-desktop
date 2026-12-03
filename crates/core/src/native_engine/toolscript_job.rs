@@ -110,6 +110,8 @@ pub struct JobSpec {
     pub loaded_tools: Vec<String>,
     pub reasoning: ReasoningMode,
     pub permission_mode: String,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub member_launch_rules: HashMap<String, crate::permissions::rules::PermissionAction>,
     pub allowed_tools: Option<Vec<String>>,
     pub exposed_tools: Option<Vec<String>>,
     pub source_sha256: String,
@@ -973,6 +975,11 @@ async fn run_script(directory: &Path, spec: &JobSpec, state: &mut JobState) -> R
             .or_else(|| crate::services::session_permission_mode::parse(&spec.permission_mode).ok())
             .unwrap_or(crate::permissions::PermissionMode::AskPermissions),
     );
+    // Keep the launching member's restrictions independent of the worker's
+    // refreshed settings and saved session rules.
+    if !spec.member_launch_rules.is_empty() {
+        permissions.set_runtime_rules(&spec.session, vec![spec.member_launch_rules.clone()]);
+    }
     apply_permission_snapshot(&permissions, &spec.session, snapshot)?;
     // The same manager is refreshed below while the job runs, so a revocation
     // applied by the host takes effect on the next nested call.
@@ -1443,72 +1450,6 @@ fn read_permission_snapshot(
     db: &impl crate::db::session_store::SessionAccess,
     session: &str,
 ) -> Result<PermissionSnapshot> {
-    let mut snapshot = read_local_permissions(data_dir, workspace, db, session)?;
-    if let Some(shard) = db.select_session(session)?.selected_shard() {
-        let stores = std::sync::Arc::new(shard.scoped_stores());
-        if let Some((id, _member)) = crate::super_agent::role::membership(&stores, session)? {
-            let task = crate::super_agent::TaskStore::new(stores.clone(), data_dir.into())
-                .get_task(&id)?
-                .context("Missing member task")?;
-            let router = stores.open_session(&task.router_session_id)?;
-            let router_workspace = crate::runtime::SessionStore::new(stores.clone())
-                .workspace(router.id(), &data_dir.join("data/workspaces"))?;
-            let mut parent =
-                read_local_permissions(data_dir, &router_workspace, &router, router.id())?;
-            use crate::db::session_store::settings::{ROUTER_LAUNCH_RULES, ROUTER_SDK_RULES};
-            for setting in [ROUTER_LAUNCH_RULES, ROUTER_SDK_RULES] {
-                for (key, action) in router.repository().preference(setting)?.unwrap_or_default() {
-                    merge_member_rule(&mut parent.rules, key, action);
-                }
-            }
-            for (pattern, action) in parent.rules {
-                merge_member_rule(&mut snapshot.rules, pattern, action);
-            }
-            snapshot.directories.extend(parent.directories);
-            snapshot.directories.sort();
-            snapshot.directories.dedup();
-            snapshot.mode = parent.mode.or(snapshot.mode);
-        }
-    }
-    Ok(snapshot)
-}
-
-fn merge_member_rule(
-    rules: &mut HashMap<String, crate::permissions::rules::PermissionAction>,
-    key: String,
-    action: crate::permissions::rules::PermissionAction,
-) {
-    use crate::permissions::rules::PermissionAction::*;
-    let old = rules.entry(key).or_insert(Allow);
-    if *old == Allow || action == Deny {
-        *old = action;
-    }
-}
-
-/// Refresh restrictions for each direct member call, including approval rechecks.
-/// Live native mode transitions use the ordinary child control channel.
-pub(super) fn refresh_member_rules(
-    runtime: &crate::super_agent::crp::ToolRuntime,
-    workspace: &Path,
-    manager: &crate::permissions::PermissionManager,
-) -> Result<()> {
-    let snapshot = read_permission_snapshot(
-        &runtime.data_dir,
-        workspace,
-        &runtime.db,
-        &runtime.session_id,
-    )?;
-    manager.set_router_rules(&runtime.session_id, snapshot.rules)?;
-    manager.set_session_directories(&runtime.session_id, snapshot.directories);
-    Ok(())
-}
-
-fn read_local_permissions(
-    data_dir: &Path,
-    workspace: &Path,
-    db: &impl crate::db::session_store::SessionAccess,
-    session: &str,
-) -> Result<PermissionSnapshot> {
     // One parse of each source feeds the merge. The lenient CLI loader cannot
     // be used after a separate validation read: a file that changed in between
     // would be skipped as "no rules", dropping a deny.
@@ -1555,7 +1496,10 @@ fn apply_permission_snapshot(
         .set_launch_rules(session, snapshot.rules)
         .context("Applying the ToolScript permission rules")?;
     policy.set_session_directories(session, snapshot.directories);
-    if let Some(mode) = snapshot.mode {
+    if let Some(mode) = snapshot
+        .mode
+        .filter(|_| policy.router_mode(session).is_none())
+    {
         policy.set_mode(mode);
     }
     Ok(())
@@ -1719,6 +1663,7 @@ mod j1_tests {
             loaded_tools: Vec::new(),
             reasoning: ReasoningMode::Standard,
             permission_mode: "ask".into(),
+            member_launch_rules: Default::default(),
             allowed_tools: None,
             exposed_tools: None,
             source_sha256: String::new(),

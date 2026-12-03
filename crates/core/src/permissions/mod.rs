@@ -44,7 +44,7 @@ pub enum PermissionResult {
     RequiresConfirmation(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolPermission {
     pub tool_name: String,
     pub allowed: bool,

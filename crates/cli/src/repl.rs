@@ -1374,6 +1374,9 @@ pub async fn handle(
                 );
             } else {
                 let role = Role::parse(wanted)?;
+                if role.is_router() {
+                    session.activate_router_policy()?;
+                }
                 deepseek_code_core::super_agent::role::set(&session.store.db, &session.id, role)?;
                 command_eprintln!(
                     "Role set to {}. {}",

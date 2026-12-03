@@ -190,6 +190,8 @@ async fn coder_private_toolscript_requires_current_plan_approval_for_every_write
         .create(&f.workspace, "fixture", "fixture")
         .unwrap();
     super_agent::role::set(&r.db, &router, Role::Router).unwrap();
+    let owner = r.db.open_session(&router).unwrap();
+    crate::router_policy(&owner);
     let store = r.store();
     let task = store
         .create_task(
@@ -484,7 +486,7 @@ async fn corrupt_super_authority_fails_private_worker_before_any_call() {
 
 #[tokio::test]
 async fn tester_private_worker_obeys_the_same_write_boundary() -> anyhow::Result<()> {
-    use deepseek_code_core::db::session_store::settings::PERMISSIONS;
+    use deepseek_code_core::permissions::rules::PermissionAction::Deny;
     let f = Fixture::new();
     let r = &f.runtime;
     let router_workspace = f._temp.path().join("router");
@@ -511,12 +513,13 @@ async fn tester_private_worker_obeys_the_same_write_boundary() -> anyhow::Result
         &r.session_id,
         r.db.open_session(&r.session_id)?.incarnation(),
     )?;
-    r.db.seed_preference(&router, PERMISSIONS, &json!({"Bash":"Deny"}))?;
-    std::fs::create_dir_all(router_workspace.join(".claude"))?;
-    std::fs::write(
-        router_workspace.join(".claude/settings.json"),
-        r#"{"permissions":{"deny":["Write(**/protected.txt)"]}}"#,
-    )?;
+    let policy = crate::router_policy(&r.db.open_session(&router)?);
+    policy.change_policy(&router, || {
+        policy.set_launch_rules(
+            &router,
+            [("Bash".into(), Deny), ("Write(**/protected.txt)".into(), Deny)].into(),
+        )
+    })?;
     let script = r#"
         await tools.call("Write",{file_path:"tests/smoke.py",content:"assert True"});
         const results=[];
@@ -555,80 +558,73 @@ async fn tester_private_worker_obeys_the_same_write_boundary() -> anyhow::Result
 }
 
 #[tokio::test]
-async fn all_members_observe_router_session_and_sdk_denies() -> anyhow::Result<()> {
-    use deepseek_code_core::{
-        services::permission_updates::{SettingsScope, Updates},
-        super_agent::MemberRole,
-    };
-    let mut missing = Vec::new();
-    for role in [MemberRole::Coder, MemberRole::Reviewer, MemberRole::Tester] {
-        let f = Fixture::new();
-        let r = &f.runtime;
-        let router = SessionStore::new(r.db.clone()).create(&f.workspace, "fixture", "fixture")?;
-        let policy = deepseek_code_core::runtime::default_permissions();
-        let updates = Updates::new(policy, router.clone())
-            .with_member_session(r.db.open_session(&router)?)
-            .with_settings(SettingsScope {
+async fn reviewer_worker_observes_sdk_rules_and_plan_at_the_next_admission() {
+    use deepseek_code_core::services::permission_updates::Updates;
+
+    let f = Fixture::new();
+    let r = &f.runtime;
+    let router = SessionStore::new(r.db.clone())
+        .create(&f.workspace, "fixture", "fixture")
+        .unwrap();
+    super_agent::role::set(&r.db, &router, Role::Router).unwrap();
+    let manager = crate::router_policy(&r.db.open_session(&router).unwrap());
+    let store = r.store();
+    let task = store
+        .create_task(
+            &router,
+            TaskSpec {
+                title: "Live policy".into(),
                 workspace: f.workspace.clone(),
-                data_dir: r.data_dir.clone(),
-                project_trusted: true,
-            });
-        super_agent::role::set(&r.db, &router, Role::Router)?;
-        let spec = TaskSpec {
-            title: "verify".into(),
-            workspace: f.workspace.clone(),
-            targets: vec![f.workspace.display().to_string()],
-            goal: "verify".into(),
-            requirements: vec![],
-            acceptance_criteria: vec![],
-            constraints: vec![],
-            out_of_scope: vec![],
-            target_branch: None,
-            repository_target_branches: Default::default(),
-        };
-        let task = r.store().create_task(&router, spec, "task")?;
-        fixture_sql::register_child(&r.db, &router, &r.session_id);
-        r.store().bind_member(
-            &task.task_id,
-            role,
-            &r.session_id,
-            r.db.open_session(&r.session_id)?.incarnation(),
-        )?;
-        r.db.seed_preference(
-            &router,
-            deepseek_code_core::db::session_store::settings::PERMISSIONS,
-            &json!({"Read(**/stored.txt)":"Deny"}),
-        )?;
-        r.db.seed_preference(
-            &router,
-            deepseek_code_core::db::session_store::settings::ROUTER_LAUNCH_RULES,
-            &json!({"Read(**/cli.txt)":"Deny"}),
-        )?;
-        updates.apply(&json!([{"type":"addRules","destination":"session","behavior":"deny","rules":[{"toolName":"Read","ruleContent":"**/sdk.txt"}]}]))?;
-        for name in ["cli.txt", "stored.txt", "sdk.txt"] {
-            std::fs::write(f.workspace.join(name), "fixture")?;
+                targets: vec![f.workspace.display().to_string()],
+                goal: "Observe worker policy changes".into(),
+                requirements: vec![],
+                acceptance_criteria: vec![],
+                constraints: vec![],
+                out_of_scope: vec![],
+                target_branch: None,
+                repository_target_branches: Default::default(),
+            },
+            "live",
+        )
+        .unwrap();
+    store
+        .set_sessions(&task.task_id, None, Some(&r.session_id))
+        .unwrap();
+    let source = r#"
+        await tools.call("Bash", {command:"touch ready; while [ ! -f release ]; do sleep 0.05; done"});
+        const errors = [];
+        for (const [tool, input] of [["Read",{file_path:"ready"}],["Write",{file_path:"blocked",content:"bad"}]]) {
+            try { await tools.call(tool,input); } catch (e) { errors.push(e.message); }
         }
-        let (state, result, _) = f
-            .worker(
-                "member-rules",
-                r#"
-          const denied=[];
-          for (const name of ["cli.txt","stored.txt","sdk.txt"]) {
-            try { await tools.call("Read",{file_path:name}); }
-            catch(e) { if(e.message.includes("deny")) denied.push(name); }
-          }
-          return denied;
-        "#,
-            )
-            .await;
-        assert_eq!(state["status"], "completed", "{state}");
-        if result["value"] != json!(["cli.txt", "stored.txt", "sdk.txt"]) {
-            missing.push((role, result["value"].clone()));
-        }
-    }
+        return errors;
+    "#;
+    let change = async {
+        tokio::time::timeout(Duration::from_secs(25), async {
+            while !f.workspace.join("ready").is_file() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("private worker did not enter its first call");
+        Updates::new(manager, router).apply(&json!([
+            {"type":"addRules","destination":"session","behavior":"deny","rules":[{"toolName":"Read"}]},
+            {"type":"setMode","destination":"session","mode":"plan"}
+        ])).unwrap();
+        std::fs::write(f.workspace.join("release"), "").unwrap();
+    };
+    let ((state, result, log), ()) = tokio::join!(f.worker("live", source), change);
+    assert_eq!(state["status"], "completed", "{state} {log}");
+    assert_eq!(state["calls_succeeded"], 1);
     assert!(
-        missing.is_empty(),
-        "denies observed before returning: {missing:?}"
+        result["value"][0]
+            .as_str()
+            .unwrap()
+            .contains("Explicit tool deny"),
+        "{result}"
     );
-    Ok(())
+    assert!(
+        result["value"][1].as_str().unwrap().contains("Plan mode"),
+        "{result}"
+    );
+    assert!(!f.workspace.join("blocked").exists());
 }

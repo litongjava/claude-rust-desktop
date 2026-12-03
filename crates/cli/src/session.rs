@@ -179,6 +179,8 @@ impl TryFrom<&Cli> for RequestLaunch {
 }
 
 pub struct Session {
+    launch_tool_rules:
+        std::collections::HashMap<String, deepseek_code_core::permissions::rules::PermissionAction>,
     pub(crate) action: crate::worker_frontend::ActionOrigin,
     request_launch: std::sync::Mutex<RequestLaunch>,
     pub(crate) binding_requester: String,
@@ -1022,12 +1024,13 @@ impl Session {
         if host_binding.is_none() && (internal_worker || workflow_snapshot) {
             selection.apply_worker_model_snapshot(workflow_snapshot)?;
         }
+        let selected = store.db.open_session(&id)?;
         // The role is durable per session; an explicit --role on a resume
         // updates it, otherwise the stored role is kept. A missing directory
         // is read-only, so its session row is never changed.
         if let Some(role) = cli.role {
             if missing_workspace.is_none() {
-                deepseek_code_core::super_agent::role::set(&store.db, &id, role.into())?;
+                deepseek_code_core::super_agent::role::set(&selected, &id, role.into())?;
             }
         }
         let workspace = match missing_workspace.as_ref() {
@@ -1048,17 +1051,22 @@ impl Session {
                 true,
             )?
         };
-        let mut merged = launch_rules.clone();
-        for (rule, action) in loaded.rules {
-            match merged.get(&rule) {
-                Some(deepseek_code_core::permissions::rules::PermissionAction::Deny) => {}
-                _ => {
-                    merged.insert(rule, action);
+        // A fresh session has the role just chosen by its launcher. Only a
+        // resumed session without an explicit role needs a shard read.
+        let router = missing_workspace.is_none()
+            && match cli.role {
+                Some(role) => matches!(role, crate::args::RoleArg::Router),
+                None if resumed_id.is_some() => {
+                    deepseek_code_core::super_agent::role::load(&selected, &id)?.is_router()
                 }
-            }
-        }
-        permissions.set_launch_rules(&id, merged)?;
-        permissions.set_session_directories(&id, loaded.directories);
+                None => false,
+            };
+        let (flags, router_mode) = if router {
+            permissions.configure_router(selected.clone(), launch_rules.clone())?
+        } else {
+            (launch_rules.clone(), None)
+        };
+        loaded.apply(&permissions, &id, flags)?;
         if missing_workspace.is_none() {
             if let Some(crate::args::Commands::Agent { agent_type, .. }) = &cli.command {
                 let definition = deepseek_code_core::services::agents::resolve(
@@ -1113,22 +1121,17 @@ impl Session {
             anyhow::ensure!(cli.allowed_tools.is_empty() && cli.disallowed_tools.is_empty(), "This session has active background work; attach without launch tool rules, or stop the worker before changing them");
             anyhow::ensure!(!explicit_mode, "This session has active background work; resume without an explicit permission mode and use /tasks attach {} to change its mode", job.id);
         }
-        if missing_workspace.is_none() && active_job.is_none() && !internal_worker {
-            use deepseek_code_core::db::session_store::settings::{
-                ROUTER_LAUNCH_RULES, ROUTER_SDK_RULES,
-            };
-            let shard = store.db.open_session(&id)?;
-            shard
-                .repository()
-                .set_preference(ROUTER_LAUNCH_RULES, Some(&launch_rules))?;
-            shard.repository().set_preference(ROUTER_SDK_RULES, None)?;
-        }
         let selected_mode = if missing_workspace.is_some() {
             PermissionMode::AskPermissions
         } else if explicit_mode {
             selected_mode
         } else {
-            deepseek_code_core::services::session_permission_mode::load(&store.db, &id)?
+            match router_mode {
+                Some(mode) => Some(mode),
+                None => {
+                    deepseek_code_core::services::session_permission_mode::load(&selected, &id)?
+                }
+            }
                 .filter(|mode| *mode != PermissionMode::BypassPermissions)
                 .unwrap_or(selected_mode)
         };
@@ -1161,16 +1164,19 @@ impl Session {
             }
         }
         if missing_workspace.is_none() {
-            if active_job.is_some() {
+            if active_job.is_some() || router {
                 permissions.set_mode(selected_mode);
             } else {
                 deepseek_code_core::services::session_permission_mode::set(
-                    &store.db,
+                    &selected,
                     &id,
                     &permissions,
                     selected_mode,
                 )?;
             }
+        }
+        if router && resumed_id.is_none() {
+            permissions.own_router_policy(&selected, &Arc::new(selected.acquire_execution()?))?;
         }
         let binding_requester = uuid::Uuid::new_v4().to_string();
         let mut launch_binding_rejected = false;
@@ -1262,7 +1268,6 @@ impl Session {
                 }
             }
         };
-        let selected = store.db.open_session(&id)?;
         let store = SessionStore::new(Arc::new(selected.scoped_stores()));
         binding.track_session(selected);
         let mut manager =
@@ -1329,6 +1334,7 @@ impl Session {
             initial_hook_message: None,
             pending_initial_prompt: None,
             permissions,
+            launch_tool_rules: launch_rules,
             ide,
             paths: paths.clone(),
             id,
@@ -1679,12 +1685,27 @@ impl Session {
                 )?;
             }
             let target = self.prepare_resumed_binding(&shard, state)?;
-            deepseek_code_core::services::session_permission_mode::set(
-                &shard,
-                id,
-                &self.permissions,
-                mode,
-            )?;
+            if deepseek_code_core::super_agent::role::load(&shard, id)?.is_router() {
+                let (_, restored) = self
+                    .permissions
+                    .configure_router(shard.clone(), self.launch_tool_rules.clone())?;
+                if let Some(restored) = restored {
+                    self.permissions.set_mode(
+                        if restored == PermissionMode::BypassPermissions && !self.bypass_available {
+                            PermissionMode::AskPermissions
+                        } else {
+                            restored
+                        },
+                    );
+                }
+            } else {
+                deepseek_code_core::services::session_permission_mode::set(
+                    &shard,
+                    id,
+                    &self.permissions,
+                    mode,
+                )?;
+            }
             Ok::<_, anyhow::Error>((target, guard, admitted_workspace, prepared))
         }.await;
         let (target, guard, workspace, prepared) = match admission {
@@ -2065,26 +2086,47 @@ impl Session {
         Ok(())
     }
 
-    /// CLI launch rules win on conflicts, while a persisted deny is never relaxed.
+    pub(crate) fn activate_router_policy(&self) -> Result<()> {
+        let router = self.selected_session()?;
+        let lease = Arc::new(router.acquire_execution()?);
+        self.permissions
+            .configure_router(router.clone(), self.launch_tool_rules.clone())?;
+        self.publish_router_permissions(&router, &lease)
+    }
+
+    fn publish_router_permissions(
+        &self,
+        router: &deepseek_code_core::db::session_store::SessionDb,
+        lease: &Arc<deepseek_code_core::services::session_messages::ExecutionLease>,
+    ) -> Result<()> {
+        self.permissions
+            .own_router_policy_with(router, lease, |flags| {
+                deepseek_code_core::services::permission_updates::load_settings(
+                    &self.paths.data_dir,
+                    &self.workspace,
+                    true,
+                )?
+                .apply(&self.permissions, &self.id, flags)?;
+                self.permissions
+                    .set_session_rules(&self.id, crate::permission_commands::load(self)?);
+                Ok(())
+            })
+    }
+
     fn apply_settings_permissions(&self, cli: &Cli) -> Result<()> {
+        if self.permissions.has_router_policy(&self.id) {
+            return Ok(());
+        }
         let loaded = deepseek_code_core::services::permission_updates::load_settings(
             &self.paths.data_dir,
             &self.workspace,
             true,
         )?;
-        let mut rules = crate::launch_permissions::rules(cli)?;
-        for (rule, action) in loaded.rules {
-            match rules.get(&rule) {
-                Some(deepseek_code_core::permissions::rules::PermissionAction::Deny) => {}
-                _ => {
-                    rules.insert(rule, action);
-                }
-            }
-        }
-        self.permissions.set_launch_rules(&self.id, rules)?;
-        self.permissions
-            .set_session_directories(&self.id, loaded.directories);
-        Ok(())
+        loaded.apply(
+            &self.permissions,
+            &self.id,
+            crate::launch_permissions::rules(cli)?,
+        )
     }
 
     pub async fn close(&self) -> Result<()> {
@@ -2777,6 +2819,12 @@ impl Session {
                 ));
             }
         };
+        if let Some(lease) = &turn_lease {
+            if self.permissions.has_router_policy(&self.id) {
+                let shard = self.selected_session()?;
+                self.publish_router_permissions(&shard, lease)?;
+            }
+        }
         {
             let _mcp_init = self.mcp_gate.lock().await;
             self.ensure_mcp().await?;
@@ -5250,43 +5298,88 @@ mod event_tests {
     }
 
     #[tokio::test]
-    async fn agent_launch_deny_survives_role_switch_and_router_attachment() -> anyhow::Result<()> {
-        use deepseek_code_core::{
-            db::session_store::settings::ROUTER_LAUNCH_RULES, permissions::rules::PermissionAction,
-            super_agent::role,
-        };
-        let root = tempfile::tempdir().unwrap();
-        let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+    async fn router_permissions_survive_observer_resume_and_role_change() -> Result<()> {
+        use deepseek_code_core::permissions::manager::RouterPolicy;
+        use deepseek_code_core::services::permission_updates::Updates;
+        let root = tempfile::tempdir()?;
+        let paths = RuntimePaths::new(root.path().join("data"))?;
         let selection = || {
             Selection {
-            providers: vec![serde_json::from_value(json!({"id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1","api_key":"unused","api_format":"openai","enabled":true,"models":[{"id":"fixture","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]})).unwrap()],
+            providers: vec![serde_json::from_value(json!({"id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1","api_key":"unused","api_format":"openai","enabled":true,"models":[{"id":"fixture","name":"Fixture","enabled":true,"supports_web_search":false,"supports_vision":false}]})).unwrap()],
             provider_id:"fixture".into(), model:"fixture".into(),
         }
         };
         let flags = Cli::try_parse_with_mode_source(["dcl", "--disallowed-tools", "Bash"])?;
-        let first = Session::open(&flags, &paths, selection(), None).await?;
-        let id = first.id.clone();
-        let shard = first.store.db.open_session(&id)?;
-        role::set(&first.store.db, &id, role::Role::Router)?;
-        let saved = || shard.repository().preference(ROUTER_LAUNCH_RULES);
-        assert_eq!(saved()?.unwrap().get("Bash"), Some(&PermissionAction::Deny));
-        first.close().await?;
-        let job = uuid::Uuid::new_v4();
-        let dir = paths
-            .data_dir
-            .join("tasks/background")
-            .join(job.to_string());
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(
-            dir.join("session-owners.json"),
-            json!({"parent":shard.incarnation(),"execution":shard.incarnation()}).to_string(),
+        let owner = Session::open(&flags, &paths, selection(), None).await?;
+        owner.activate_router_policy()?;
+        deepseek_code_core::super_agent::role::set(
+            &owner.store.db,
+            &owner.id,
+            deepseek_code_core::super_agent::Role::Router,
         )?;
-        std::fs::write(dir.join("state.json"),json!({"id":job,"session_id":id,"parent_session_id":id,"title":"fixture","status":"running","started_ms":0,"heartbeat_ms":0,"supervisor_pid":std::process::id(),"launched":true}).to_string())?;
-        let cli = Cli::try_parse_with_mode_source(["dcl"])?;
-        let attached = Session::open(&cli, &paths, selection(), Some(&id)).await?;
-        assert_eq!(saved()?.unwrap().get("Bash"), Some(&PermissionAction::Deny));
-        attached.close().await?;
-        Ok(())
+        let shard = owner.selected_session()?;
+        let lease = Arc::new(shard.acquire_execution()?);
+        owner.permissions.own_router_policy(&shard, &lease)?;
+        let updates = Updates::new(owner.permissions.clone(), owner.id.clone());
+        updates.apply(&json!([{"type":"addRules","destination":"session","behavior":"deny","rules":[{"toolName":"Read"}]},
+            {"type":"setMode","destination":"session","mode":"plan"}]))?;
+        let published = RouterPolicy::read(&shard)?.unwrap();
+        let plain = Cli::try_parse_with_mode_source(["dcl"])?;
+        let observer = Session::open(&plain, &paths, selection(), Some(&owner.id)).await?;
+        assert_eq!(RouterPolicy::read(&shard)?.as_ref(), Some(&published));
+        assert!(observer.set_permission_mode("accept-edits").await.is_err());
+        assert_eq!(observer.permission_mode(), "plan");
+        observer.close().await?;
+        drop(lease);
+        let next = Session::open(&plain, &paths, selection(), Some(&owner.id)).await?;
+        next.apply_settings_permissions(&plain)?;
+        next.permissions
+            .own_router_policy(&shard, &Arc::new(shard.acquire_execution()?))?;
+        assert_eq!(RouterPolicy::read(&shard)?.as_ref(), Some(&published));
+        for name in ["Bash", "Read"] {
+            let call = deepseek_code_core::permissions::PermissionContext {
+                tool_name: name.into(),
+                tool_input: json!({}),
+                conversation_id: next.id.clone(),
+                workspace_path: None,
+                user_id: None,
+                mcp_read_only: false,
+            };
+            assert!(matches!(
+                next.permissions.check_permission(&call),
+                deepseek_code_core::permissions::PermissionResult::Denied(_)
+            ));
+        }
+        next.close().await?;
+        deepseek_code_core::super_agent::role::set(
+            &owner.store.db,
+            &owner.id,
+            deepseek_code_core::super_agent::Role::Agent,
+        )?;
+        let agent = Session::open(&plain, &paths, selection(), Some(&owner.id)).await?;
+        Updates::new(agent.permissions.clone(), agent.id.clone()).apply(
+            &json!([{"type":"addRules","destination":"session","behavior":"deny","rules":[{"toolName":"Glob"}]}]),
+        )?;
+        agent.activate_router_policy()?;
+        for tool in ["Bash", "Read", "Glob"] {
+            let call = deepseek_code_core::permissions::PermissionContext {
+                tool_name: tool.into(),
+                tool_input: json!({}),
+                conversation_id: agent.id.clone(),
+                workspace_path: None,
+                user_id: None,
+                mcp_read_only: false,
+            };
+            assert!(
+                matches!(
+                    agent.permissions.check_permission(&call),
+                    deepseek_code_core::permissions::PermissionResult::Denied(_)
+                ),
+                "{tool}"
+            );
+        }
+        agent.close().await?;
+        owner.close().await
     }
 
     #[tokio::test]

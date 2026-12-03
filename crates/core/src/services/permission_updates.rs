@@ -419,7 +419,6 @@ fn apply_runtime_rules(
     session: &str,
     rules: &[&Prepared],
     publish: bool,
-    member_session: Option<&crate::db::session_store::SessionDb>,
 ) -> Result<()> {
     manager.update_runtime_rules(session, publish, |next| {
         for prepared in rules {
@@ -452,18 +451,6 @@ fn apply_runtime_rules(
                 }
             }
         }
-        if let Some(shard) = member_session.filter(|_| publish) {
-            // Layers are ordered allow, ask, deny, matching runtime precedence.
-            let rules: HashMap<_, _> = next
-                .iter()
-                .flatten()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            shard.repository().set_preference(
-                crate::db::session_store::settings::ROUTER_SDK_RULES,
-                Some(&rules),
-            )?;
-        }
         Ok(())
     })
 }
@@ -495,7 +482,6 @@ fn apply_session_directories(
 }
 
 pub struct Updates {
-    member_session: Option<crate::db::session_store::SessionDb>,
     manager: Arc<PermissionManager>,
     session: String,
     settings: Option<SettingsScope>,
@@ -507,13 +493,7 @@ impl Updates {
             manager,
             session,
             settings: None,
-            member_session: None,
         }
-    }
-
-    pub fn with_member_session(mut self, session: crate::db::session_store::SessionDb) -> Self {
-        self.member_session = Some(session);
-        self
     }
 
     pub fn with_settings(mut self, settings: SettingsScope) -> Self {
@@ -522,7 +502,8 @@ impl Updates {
     }
 
     pub fn apply(&self, value: &Value) -> Result<()> {
-        self.apply_inner(value, true)
+        self.manager
+            .change_policy(&self.session, || self.apply_inner(value, true))
     }
 
     pub fn prepare(
@@ -599,7 +580,7 @@ impl Updates {
             }
         }
         let rules: Vec<&Prepared> = prepared.iter().collect();
-        apply_runtime_rules(&self.manager, &self.session, &rules, false, None)?;
+        apply_runtime_rules(&self.manager, &self.session, &rules, false)?;
         if !publish {
             return Ok(());
         }
@@ -614,13 +595,7 @@ impl Updates {
             written.push((edit.path.clone(), edit.original.clone()));
         }
         let result = (|| {
-            apply_runtime_rules(
-                &self.manager,
-                &self.session,
-                &rules,
-                true,
-                self.member_session.as_ref(),
-            )?;
+            apply_runtime_rules(&self.manager, &self.session, &rules, true)?;
             for update in &prepared {
                 if let Prepared::Mode { mode, .. } = update {
                     self.manager.set_mode(*mode);
@@ -645,14 +620,8 @@ impl Updates {
     }
 
     pub fn clear(&self) {
-        self.manager.clear_runtime_rules(&self.session);
-        if let Some(shard) = &self.member_session {
-            if let Err(error) = shard
-                .repository()
-                .set_preference(crate::db::session_store::settings::ROUTER_SDK_RULES, None)
-            {
-                tracing::warn!("Could not clear member SDK rules: {error}");
-            }
+        if !self.manager.has_router_policy(&self.session) {
+            self.manager.clear_runtime_rules(&self.session);
         }
     }
 }
@@ -682,6 +651,24 @@ pub struct LoadedPermissions {
     pub rules: HashMap<String, PermissionAction>,
     pub directories: Vec<PathBuf>,
     pub default_mode: Option<String>,
+}
+
+impl LoadedPermissions {
+    pub fn apply(
+        self,
+        manager: &PermissionManager,
+        session: &str,
+        mut flags: HashMap<String, PermissionAction>,
+    ) -> Result<()> {
+        for (pattern, action) in self.rules {
+            if flags.get(&pattern) != Some(&PermissionAction::Deny) {
+                flags.insert(pattern, action);
+            }
+        }
+        manager.set_launch_rules(session, flags)?;
+        manager.set_session_directories(session, self.directories);
+        Ok(())
+    }
 }
 
 /// Reads persisted permission rules with local > project > user precedence.
