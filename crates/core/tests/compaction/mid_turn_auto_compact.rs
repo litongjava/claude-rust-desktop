@@ -207,7 +207,7 @@ async fn run_with_failure(
                                 {"role":"user","content":[{"type":"input_text","text":"Inspect evidence.txt and summarize findings"}]},
                                 {"type":"compaction","id":"cmp-1","encrypted_content":"opaque-mid-turn-summary"}
                             ],
-                            "usage": {"input_tokens": 9000, "output_tokens": 120}
+                            "usage": {"input_tokens": 31000, "output_tokens": 120}
                         })),
                     )
                         .into_response();
@@ -736,7 +736,7 @@ async fn native_responses_mid_turn_auto_compact_uses_responses_compact_and_conti
         autocompact_percent: Some(50.try_into().unwrap()),
         ..Default::default()
     };
-    let (_dir, _store, _id, calls, events) =
+    let (_dir, store, id, calls, events) =
         run_with_failure(Protocol::OpenAIResponses, prefs, false, Failure::None).await;
 
     assert_eq!(calls.len(), 4, "expected main, compact and two replay requests");
@@ -763,13 +763,55 @@ async fn native_responses_mid_turn_auto_compact_uses_responses_compact_and_conti
         .any(|item| item.to_string().contains("Continue executing the current task immediately")));
     assert!(!calls[2].2.to_string().contains("BULKY_EVIDENCE_MARKER_0123456789"));
 
-    assert!(events.iter().any(|e| matches!(
-        e,
-        EngineEvent::ContextReset {
-            reason: ContextResetReason::AutoCompact { .. },
-            ..
-        }
-    )));
+    let boundary = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::ContextReset {
+                boundary_id,
+                reason: ContextResetReason::AutoCompact,
+                ..
+            } => Some(boundary_id),
+            _ => None,
+        })
+        .expect("native compaction reset");
+    let report = store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .read(|r| r.compaction_notice(boundary))
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.context_tokens_before, Some(31_000));
+    // The compact endpoint measured both returned items together. Count only
+    // the rest of the actual continuation locally.
+    let mut continuation = calls[2].2.clone();
+    let input = continuation["input"].as_array_mut().unwrap();
+    let opaque = input
+        .iter()
+        .position(|row| row["type"] == "compaction")
+        .unwrap();
+    assert!(input[opaque - 1]
+        .to_string()
+        .contains("Inspect evidence.txt and summarize findings"));
+    input.drain(opaque - 1..=opaque);
+    let extra = deepseek_code_core::native_engine::request_context::ContextUsage::from_body(
+        "openai-responses",
+        &continuation,
+        None,
+        0,
+    )
+    .estimated_input_tokens
+    .unwrap();
+    assert_eq!(report.context_tokens_after, Some(extra + 120));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event,
+                EngineEvent::CompactionNotice(message) if message.contains("context 31.0k →")
+            ))
+            .count(),
+        1
+    );
 }
 
 async fn check_failure(
