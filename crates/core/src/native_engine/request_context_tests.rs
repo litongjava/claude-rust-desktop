@@ -35,6 +35,30 @@ fn tools() -> Vec<crate::tools::ToolDefinition> {
 }
 
 #[test]
+fn native_usage_covers_only_the_exact_returned_window() {
+    let visible = json!({"role":"user","content":"retained plaintext"});
+    let opaque = json!({"type":"compaction","encrypted_content":"fixture"});
+    let native =
+        json!({"compaction":true,"items":[visible,opaque],"usage":{"output_tokens":24000}});
+    let measure = |input: Value, native: &Value| {
+        ContextUsage::with_native_window(
+            "openai-responses",
+            &json!({"input":input}),
+            None,
+            0,
+            Some(native),
+        )
+        .estimated_input_tokens
+    };
+    assert_eq!(measure(json!([visible, opaque]), &native), Some(24000));
+    assert_eq!(measure(json!([visible, opaque, opaque]), &native), None);
+    assert_eq!(measure(json!([opaque]), &native), None);
+    let mut projected = native.clone();
+    projected["model_projected"] = json!(true);
+    assert_eq!(measure(json!([visible, opaque]), &projected), None);
+}
+
+#[test]
 fn categories_cover_messages_calls_results_schema_and_unknown_media() {
     let body = json!({"messages":[{"role":"system","content":"system"},{"role":"developer","content":"developer"},{"role":"assistant","content":null,"tool_calls":[{"function":{"arguments":"LONG_TOOL_ARGUMENTS","name":"Read"}}]},{"role":"tool","content":"LONG_TOOL_RESULT"}],"tools":[{"name":"Read","parameters":{"type":"object"}}],"response_format":{"type":"json_schema","schema":{"type":"object"}},"max_completion_tokens":123});
     let usage = ContextUsage::from_body("openai-completions", &body, Some(1000), 200);
