@@ -820,7 +820,12 @@ impl BackgroundIdentity {
     }
 }
 
-fn require_stopped(data: &Path, id: &str, session: &str, parent: Option<&str>) -> Result<()> {
+pub(crate) fn require_stopped(
+    data: &Path,
+    id: &str,
+    session: &str,
+    parent: Option<&str>,
+) -> Result<()> {
     match background_sessions::inspect(data, id)? {
         JobSnapshot::Present(job)
             if job.id == id

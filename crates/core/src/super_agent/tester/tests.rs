@@ -221,7 +221,13 @@ impl Fixture {
         };
         let task = store.create_task(router.id(), spec, "create")?.task_id;
         for role in [MemberRole::Coder, MemberRole::Tester] {
-            let child = db.create(&uuid::Uuid::new_v4().to_string(), Default::default())?;
+            let child = db.create(
+                &uuid::Uuid::new_v4().to_string(),
+                crate::db::session_store::CreateOptions {
+                    workspace_mode: Some("code".into()),
+                    ..Default::default()
+                },
+            )?;
             db.task_write("fixture child", |tx| {
                 tx.execute(
                     "INSERT INTO deepseek_code_child_owners VALUES(?1,?2,'{}')",
@@ -702,7 +708,7 @@ async fn interrupted_member_tests_have_failure_receipts() -> Result<()> {
 
 #[path = "authority_tests.rs"]
 mod authority_tests;
-pub(in crate::super_agent) use authority_tests::authority_matrix;
+pub(in crate::super_agent) use authority_tests::{authority_matrix, completion_fixture};
 
 #[test]
 fn build_configuration_is_never_an_admissible_fixture() {

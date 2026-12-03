@@ -13,7 +13,9 @@ struct Turn {
 }
 impl Turn {
     fn new(turn: TesterTurn) -> Result<Self> {
-        let f = Fixture::new(0, true)?;
+        Self::on(Fixture::new(0, true)?, turn)
+    }
+    fn on(f: Fixture, turn: TesterTurn) -> Result<Self> {
         let db = f.store.db().clone();
         db.task_write("set test phase", |tx| {
             tx.execute("UPDATE deepseek_code_sa_tasks SET phase='IMPLEMENTING',status='RUNNING' WHERE task_id=?1",[&f.task])?;
@@ -402,4 +404,265 @@ async fn failed_receipt_explains_a_dependent_check_not_run() -> Result<()> {
         );
     }
     Ok(())
+}
+
+// A current final pair on a real snapshot, including one pinned command and its log.
+// Only the worker lifecycle is supplied by the fixture (the launcher has its own tests).
+pub(in crate::super_agent) async fn completion_fixture(
+    git_repos: usize,
+) -> Result<(tempfile::TempDir, TaskStore, TaskRecord)> {
+    use crate::super_agent::{launcher::LaunchOperation, store::completion, EventType, NewEvent};
+    let t = Turn::on(Fixture::new(git_repos, true)?, TesterTurn::Author)?;
+    let f = &t.f;
+    let task = f.record()?;
+    let db = f.store.db();
+    let root = f.store.data_dir();
+    let mut snapshot = task.non_git_targets[0].clone();
+    snapshot.status = crate::super_agent::NonGitStatus::Completed;
+    f.store.save_non_git_target(&snapshot)?;
+    let cmd=script("cmp expected.txt tests/existing.py && echo verified", "if ((Get-Content -Raw expected.txt) -ceq (Get-Content -Raw tests/existing.py)) { 'verified' } else { exit 1 }");
+    let plan=t.submit(json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"contents","target":snapshot.path,"command":cmd,"assertion":"compare contents"}]}}))?;
+    let ranges: Vec<_> = task
+        .repositories
+        .iter()
+        .map(|r| json!({"repository_id":r.repository_id,"base":r.base_commit,"tip":r.base_commit}))
+        .collect();
+    let patch = submission::submit_bound(
+        &t.runtime,
+        &task,
+        &t.binding,
+        json!({"kind":"test_patch","payload":{"plan_id":plan["report_id"],"repositories":ranges,"snapshot_files":[]}}),
+        "patch",
+    )?;
+    let event = |ty, key: &str, payload| -> Result<()> {
+        f.store.apply_event(
+            &f.task,
+            NewEvent {
+                event_type: ty,
+                operation_id: key.into(),
+                session_id: None,
+                run_id: None,
+                causation_id: None,
+                payload,
+            },
+            &Default::default(),
+        )?;
+        Ok(())
+    };
+    event(EventType::ImplementationSubmitted, "implement", json!({}))?;
+    event(
+        EventType::ReviewCompleted,
+        "implementation-review",
+        json!({"verdict":"APPROVED"}),
+    )?;
+    if !task.repositories.is_empty() {
+        let mut entries = Vec::new();
+        for mut repo in task.repositories.clone() {
+            identity(&repo.worktree_path)?;
+            fs::write(
+                repo.worktree_path.join("integrated.txt"),
+                "integration change",
+            )?;
+            let tip = commit(&repo.worktree_path)?;
+            repo.reviewed_commit = repo.submitted_commit.clone();
+            repo.integrated_commit = Some(tip.clone());
+            repo.integration_status = crate::super_agent::IntegrationStatus::Prepared;
+            repo.verification_status = crate::super_agent::VerificationStatus::Passed;
+            f.store.save_repo(&repo)?;
+            entries.push(json!({"repository_id":repo.repository_id,"target_branch":repo.target_branch,"target_ref":format!("refs/heads/{}",repo.target_branch),"baseline_commit":repo.base_commit,
+                "reviewed_commit":repo.reviewed_commit,"integrated_commit":tip,"integrated_tree":integration::tree_of(&repo.worktree_path,&tip)?,
+                "tree_changed":true,"content_review_reused":false,"reason":"integrated content changed"}));
+        }
+        event(
+            EventType::IntegrationPrepared,
+            "prepare",
+            json!({"repositories":entries,"tree_changed":true}),
+        )?;
+    }
+    let router = db.open_session("router")?;
+    let reviewer = db.create(
+        "reviewer",
+        crate::db::session_store::CreateOptions {
+            workspace_mode: Some("code".into()),
+            ..Default::default()
+        },
+    )?;
+    db.task_write("own reviewer", |c| {
+        c.execute(
+            "INSERT INTO deepseek_code_child_owners VALUES(?1,?2,'{}')",
+            [reviewer.incarnation(), router.incarnation()],
+        )?;
+        Ok(())
+    })?;
+    f.store.bind_member(
+        &f.task,
+        MemberRole::Reviewer,
+        reviewer.id(),
+        reviewer.incarnation(),
+    )?;
+    let task = f.record()?;
+    let mut jobs = Vec::new();
+    for role in [MemberRole::Coder, MemberRole::Reviewer, MemberRole::Tester] {
+        let id = task.member(role).session_id.as_ref().unwrap();
+        crate::runtime::SessionStore::new(db.clone()).append(
+            id,
+            "user",
+            "Run this task member turn",
+        )?;
+        let member = db.open_session(id)?;
+        let job: Job = serde_json::from_value(
+            json!({"id":uuid::Uuid::new_v4(),"session_id":id,"parent_session_id":"router","title":"final","status":"completed","started_ms":1,"heartbeat_ms":2,"finished_ms":2,"exit_code":0,"launched":true}),
+        )?;
+        let dir = background_sessions::directory(root, &job.id)?;
+        fs::create_dir_all(&dir)?;
+        background_sessions::save(&dir.join("state.json"), &job)?;
+        JobOwners::publish(root, &job)?;
+        db.task_write("register current job",|tx| {
+            tx.execute("UPDATE deepseek_code_child_owners SET record=?2 WHERE child_incarnation=?1",[member.incarnation(),&json!({"job_id":job.id}).to_string()])?;
+            if role!=MemberRole::Coder {
+                let op:LaunchOperation=serde_json::from_value(json!({"operation_id":"fixture","task_id":task.task_id,"role":role.as_str(),"kind":"resume","spec_version":1,"review_round":0,"purpose":"final-delivery","workspace":root,"session_id":id,"job_id":job.id,"prompt":"","model":"","state":"completed","created_at":"","updated_at":""}))?;
+                completion::admit_turn(tx,&task,&op)?;
+            }
+            Ok(())
+        })?;
+        jobs.push(job);
+    }
+    let job = &jobs[2];
+    let binding = Assignment {
+        job: job.id.parse()?,
+        scope: Scope::new(
+            &task,
+            TesterTurn::RunFinal {
+                plan_id: plan["report_id"].as_str().unwrap().into(),
+                patch_id: patch["report_id"].as_str().unwrap().into(),
+            },
+        )?,
+        ..t.binding
+    };
+    let checks = submission::plan_checks(&f.store, &task, &binding)?;
+    reserve_test_plan(&f.store, &f.task, &checks)?;
+    let mut e = engine(f, crate::permissions::rules::PermissionAction::Allow)?;
+    let r = run_pinned(
+        &f.store,
+        &mut e,
+        &f.task,
+        binding.job,
+        &checks[0],
+        Duration::from_secs(15),
+    )
+    .await?;
+    submission::submit_bound(
+        &t.runtime,
+        &task,
+        &binding,
+        json!({"kind":"test","payload":{"verdict":"PASS","receipts":[{"receipt_id":r.id,"result":"PASS","count":1,"quote":"verified"}]}}),
+        "final-test",
+    )?;
+    f.store.add_report(
+        "implementation",
+        &f.task,
+        ReportKind::Implementation,
+        1,
+        0,
+        json!({"spec_version":1,"summary":"ran checks"}),
+    )?;
+    let mut versions: Vec<_> = task
+        .repositories
+        .iter()
+        .map(|r| json!({"repository_id":r.repository_id,"commit":r.integrated_commit}))
+        .collect();
+    versions.push(json!({"repository_id":crate::super_agent::state::non_git_repository_id(&snapshot.path),"snapshot_ref":snapshot.submission.unwrap().artifact_id}));
+    let submissions = json!([
+        {"kind":"review","payload":{"stage":"FINAL_DELIVERY","spec_version":1,"round":0,"verdict":"APPROVED","reviewed_versions":versions,"acceptance_results":[{"criterion":"AC","passed":true,"evidence":["verified"]}],"verification":["read snapshot"]}},
+        {"kind":"harness","payload":{"stage":"FINAL_DELIVERY","spec_version":1,"round":0,"findings":[]}}
+    ]);
+    let dir = background_sessions::directory(root, &jobs[1].id)?;
+    let mut running = jobs[1].clone();
+    running.status = "running".into();
+    running.finished_ms = None;
+    running.exit_code = None;
+    background_sessions::save(&dir.join("state.json"), &running)?;
+    background_sessions::save(&dir.join("fixture-submissions.json"), &submissions)?;
+    let worker = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "super_agent::store::tests::tester_completion_entry_matrix",
+            "--nocapture",
+        ])
+        .env("DC_TEST_FINAL_REVIEW", root)
+        .env(background_sessions::CONTROL_ENV, &dir)
+        .output()?;
+    ensure!(
+        worker.status.success(),
+        "Reviewer worker: {} {}",
+        String::from_utf8_lossy(&worker.stdout),
+        String::from_utf8_lossy(&worker.stderr)
+    );
+    background_sessions::save(&dir.join("state.json"), &jobs[1])?;
+    let submitted = f.store.reports(&f.task)?;
+    let review = submitted
+        .iter()
+        .find(|r| r.kind == ReportKind::Review)
+        .context("Missing signed review")?;
+    let harness = submitted
+        .iter()
+        .find(|r| r.kind == ReportKind::Harness)
+        .context("Missing signed harness")?;
+    f.store.process_pending("router", &Default::default())?;
+    event(
+        EventType::ReviewCompleted,
+        "final-review",
+        json!({"verdict":"APPROVED","stage":"FINAL_DELIVERY","review_report_id":review.report_id,"harness_report_id":harness.report_id}),
+    )?;
+    event(
+        EventType::HarnessAnalysisCompleted,
+        "final-harness",
+        json!({"stage":"FINAL_DELIVERY","report_id":harness.report_id,"review_report_id":review.report_id}),
+    )?;
+    if !task.repositories.is_empty() {
+        use crate::super_agent::delivery::{
+            self, DeliveryObservationSource, DeliveryPreflight, RepositoryDeliveryObservation,
+        };
+        let current = f.record()?;
+        let ready = delivery::prepare_delivery(&f.store, &current)?;
+        let DeliveryPreflight::Planned(delivery) = ready else {
+            anyhow::bail!("prepare fixture delivery: {ready:?}")
+        };
+        for (r, planned) in current.repositories.iter().zip(&delivery.repositories) {
+            ensure!(
+                r.repository_id == planned.repository_id,
+                "unexpected fixture order"
+            );
+            git(&r.repo_root, &["merge", "--ff-only", &planned.new_oid])?;
+        }
+        ensure!(
+            delivery::verify_delivery(&current, &delivery)?.complete,
+            "fixture delivery failed"
+        );
+        for planned in &delivery.repositories {
+            f.store
+                .record_repository_delivery_observed(&RepositoryDeliveryObservation {
+                    task_id: f.task.clone(),
+                    spec_version: 1,
+                    review_round: 0,
+                    plan_operation_id: delivery.operation_id.clone(),
+                    repository_id: planned.repository_id.clone(),
+                    old_oid: planned.old_oid.clone(),
+                    new_oid: planned.new_oid.clone(),
+                    target_ref: planned.target_ref.clone(),
+                    coder_session_id: task.coder.session_id.clone().unwrap(),
+                    attempt: planned.attempt,
+                    verified: true,
+                    source: DeliveryObservationSource::HostVerifiedAlreadyAtTarget,
+                    observed_at: "fixture".into(),
+                })?;
+        }
+        let delivered =
+            f.store
+                .record_delivery_completed(&delivery, "deliver", json!({"complete":true}))?;
+        f.store
+            .process_event(&delivered.event.event_id, &Default::default())?;
+    }
+    let task = f.record()?;
+    Ok((t.f.root, t.f.store, task))
 }

@@ -54,7 +54,7 @@ impl TaskDatabase for Stores {
         } else {
             "deepseek_code_sa_tasks"
         };
-        let members = self.global().read(|c| {
+        let (members, candidates) = self.global().read(|c| {
             let mut q = c.prepare(&format!(
                 "SELECT m.session_id,m.incarnation FROM (SELECT * FROM {table} WHERE {predicate}) t
                  JOIN deepseek_code_sa_member_sessions m ON m.task_id=t.task_id
@@ -69,9 +69,68 @@ impl TaskDatabase for Stores {
                 let id: String = row.get(0)?;
                 members.insert(layout::storage_key(&id)?, (id, row.get::<_, String>(1)?));
             }
-            Ok(members)
+            let mut selected = c.prepare(&format!("SELECT task_id FROM {table} WHERE {predicate} AND tester_session_id IS NOT NULL ORDER BY task_id"))?;
+            let mut candidates = Vec::new();
+            for id in selected.query_map([value], |r| r.get::<_, String>(0))? {
+                candidates.push(crate::super_agent::store::load_record_conn(c, &id?)?.context("Missing candidate task")?);
+            }
+            Ok((members, candidates))
         })?;
         let mut fence = EvidenceFence::default();
+        if !candidates.is_empty() {
+            fence.publication = Some(crate::services::background_sessions::job_publication_fence(
+                self.data_dir(),
+                true,
+            )?);
+            let mut paths = std::collections::BTreeSet::new();
+            let mut executions = std::collections::BTreeSet::new();
+            for task in candidates {
+                paths.extend(task.repositories.into_iter().map(|r| r.worktree_path));
+                paths.extend(task.non_git_targets.into_iter().map(|t| t.path));
+                for id in [
+                    task.coder.session_id,
+                    task.reviewer.session_id,
+                    task.tester.session_id,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if let Some(member) = members.get(&layout::storage_key(&id)?) {
+                        executions.insert(member.clone());
+                    }
+                }
+                fence
+                    .candidates
+                    .insert(task.task_id, task.candidate_generation);
+            }
+            for path in paths {
+                fence.locks.push(self.hold_worktree_removal(&path)?);
+            }
+            let mut parents: Vec<_> = executions.iter().cloned().collect();
+            while let Some((parent, incarnation)) = parents.pop() {
+                for (child, generation, owner) in self.recorded_child_jobs(&parent, &incarnation)? {
+                    let job = owner
+                        .job_id
+                        .as_deref()
+                        .context("Recover the descendant's missing job")?;
+                    crate::super_agent::cleanup::require_stopped(
+                        self.data_dir(),
+                        job,
+                        &child,
+                        Some(&parent),
+                    )?;
+                    let identity = (child, generation);
+                    if executions.insert(identity.clone()) {
+                        parents.push(identity);
+                    }
+                }
+            }
+            for (id, incarnation) in executions {
+                fence
+                    .executions
+                    .push(self.hold_stopped_execution(&id, &incarnation)?);
+            }
+        }
         if !members.is_empty() {
             fence.locks.push(self.namespace()?);
         }

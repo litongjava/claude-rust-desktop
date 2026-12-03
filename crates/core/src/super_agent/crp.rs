@@ -764,6 +764,44 @@ fn submit(runtime: &ToolRuntime, input: Value, tool_use_id: &str) -> Result<Valu
             );
         }
     }
+    if task.tester.session_id.is_some()
+        && member == MemberRole::Reviewer
+        && matches!(task.phase, Phase::FinalReview | Phase::Finalizing)
+    {
+        use crate::services::background_sessions;
+        let dir = background_sessions::worker_directory(&runtime.data_dir, &runtime.session_id)?
+            .context("Submit the final decision from the reserved Reviewer job")?;
+        let job = background_sessions::read_job(&dir)?;
+        ensure!(
+            job.session_id == runtime.session_id
+                && job.parent_session_id == task.router_session_id
+                && matches!(job.status.as_str(), "starting" | "running")
+                && job.finished_ms.is_none(),
+            "Submit the final decision from the active Reviewer job"
+        );
+        let op = operation(tool_use_id, "crp-report")?;
+        let report = store
+            .record_report(
+                &op,
+                &task_id,
+                report_kind,
+                task.spec_version,
+                task.review_round,
+                payload,
+                Some(super::store::ReportProducer::Reviewer(&job)),
+            )
+            .map_err(store_error)?;
+        let event_id = store
+            .events(&task_id)?
+            .into_iter()
+            .find(|e| e.operation_id == format!("final-submit-{op}"))
+            .context("Missing final submission event")?
+            .event_id;
+        return Ok(
+            json!({"task_id":task_id,"report_id":report.report_id,"kind":report_kind.as_str(),"spec_version":report.spec_version,"round":report.round,"event_id":event_id,
+            "message":"Report recorded. The host processes it; this does not change task state directly."}),
+        );
+    }
     let report = store
         .add_report(
             &operation(tool_use_id, "crp-report")?,

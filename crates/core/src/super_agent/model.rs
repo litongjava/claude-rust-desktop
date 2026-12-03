@@ -497,6 +497,9 @@ pub struct NonGitTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRecord {
+    /// Sequence of candidate publications while an independent Tester is bound.
+    #[serde(skip)]
+    pub candidate_generation: u64,
     pub task_id: String,
     pub pair_id: String,
     pub router_session_id: String,
@@ -846,6 +849,24 @@ pub struct PlanReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rule", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Unmet {
+    FinalReportMissing {
+        kind: ReportKind,
+    },
+    FinalJobUnverified {
+        role: String,
+        reason: String,
+    },
+    FinalProducerUnverified {
+        kind: ReportKind,
+    },
+    InvalidTestEvidence {
+        reason: String,
+    },
+    TesterNotPassed,
+    CandidateChanged,
+    FinalEvidence {
+        requirement: String,
+    },
     SpecMismatch {
         expected: u32,
         found: Option<u32>,
@@ -933,6 +954,13 @@ pub enum Unmet {
 impl Unmet {
     pub fn describe(&self) -> String {
         match self {
+            Self::FinalReportMissing {kind} => format!("Submit a current final {kind} report from its reserved member job"),
+            Self::FinalJobUnverified {role,reason} => format!("Verify the {role} job: {reason}"),
+            Self::FinalProducerUnverified {kind} => format!("Resubmit the final {kind} from its current reserved member job"),
+            Self::InvalidTestEvidence {reason} => format!("Correct the final test evidence: {reason}"),
+            Self::TesterNotPassed => "Repair the Tester FAIL and obtain a new final PASS".into(),
+            Self::CandidateChanged => "The candidate changed during verification. Retry completion".into(),
+            Self::FinalEvidence { requirement } => requirement.clone(),
             Self::SpecMismatch { expected, found } => {
                 format!("review spec version {found:?} does not match current version {expected}")
             }
@@ -1021,6 +1049,9 @@ impl Unmet {
 /// it explicitly. It is never produced by the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateEvidence {
+    /// Authenticated reports in the current generation, keyed by report kind.
+    pub(crate) final_reports: BTreeMap<String, String>,
+    pub(crate) final_evidence_errors: Vec<Unmet>,
     /// Sessions that exist, are not archived, and are readable in the store.
     pub verified_sessions: BTreeSet<String>,
     /// Event types persisted for this task.

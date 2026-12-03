@@ -45,6 +45,8 @@ pub(crate) struct Scope {
     version: u32,
     round: u32,
     phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    generation: Option<u64>,
     pub pins: Vec<TestedVersion>,
     pub turn: TesterTurn,
 }
@@ -68,6 +70,8 @@ impl Scope {
             version: task.spec_version,
             round: task.review_round,
             phase: task.phase,
+            generation: matches!(turn, TesterTurn::RunFinal { .. })
+                .then_some(task.candidate_generation),
             pins: runner::versions(task, turn.stage())?,
             turn,
         })

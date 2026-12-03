@@ -2148,3 +2148,613 @@ fn v18_task_selection_matrix() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+// A busy transcript requests another host tick before the gate can see any facts.
+fn retry_member_lock<T, E: std::fmt::Display>(
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let result = attempt();
+        if !result
+            .as_ref()
+            .is_err_and(|e| e.to_string().contains("is busy; retry the decision"))
+            || std::time::Instant::now() >= deadline
+        {
+            return result;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn assert_ready(store: &TaskStore, task: &TaskRecord) {
+    let fence =
+        retry_member_lock(|| store.db.fence_decision(Decision::Task(&task.task_id))).unwrap();
+    store
+        .run_read(|tx| {
+            let reports = load_reports_conn(tx, &task.task_id)?;
+            let facts =
+                gate_evidence_conn(tx, store.data_dir(), task, &reports, fence.as_ref(), None)?;
+            state::completion_gate(
+                task,
+                &task.repositories,
+                &reports,
+                &load_approvals_conn(tx, &task.task_id)?,
+                &facts,
+            )
+            .map(drop)
+            .map_err(StoreError::Gate)
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn tester_completion_entry_matrix() -> AnyResult<()> {
+    if let Some(root) = std::env::var_os("DC_TEST_FINAL_REVIEW") {
+        use crate::super_agent::crp::{execute, ToolRuntime};
+        let data_dir = PathBuf::from(root);
+        let dir =
+            crate::services::background_sessions::worker_directory(&data_dir, "reviewer")?.unwrap();
+        let requests: Vec<Value> =
+            serde_json::from_slice(&std::fs::read(dir.join("fixture-submissions.json"))?)?;
+        let runtime = ToolRuntime {
+            db: Arc::new(crate::db::session_store::Stores::open(&data_dir)?),
+            data_dir,
+            session_id: "reviewer".into(),
+        };
+        for request in requests {
+            let key = request["kind"].as_str().unwrap().to_owned();
+            let first = execute(&runtime, "CrpSubmit", request.clone(), &key)?;
+            assert_eq!(first, execute(&runtime, "CrpSubmit", request, &key)?);
+        }
+        return Ok(());
+    }
+    for entry in ["complete", "apply", "process", "pending"] {
+        let (_root, store, task) = crate::super_agent::tester::tests::completion_fixture(2).await?;
+        assert_ready(&store, &task);
+        let policy = StatePolicy::default();
+        let request = event(EventType::TaskCompleted, "finish", json!({}));
+        let queued = if matches!(entry, "process" | "pending") {
+            Some(
+                store
+                    .ingest_event(&task.task_id, request.clone())?
+                    .event
+                    .event_id,
+            )
+        } else {
+            None
+        };
+        let data = store.data_dir().to_owned();
+        drop(store);
+        let store = TaskStore::new(
+            Arc::new(crate::db::session_store::Stores::open(&data)?),
+            data,
+        );
+        let finish = || {
+            retry_member_lock(|| match entry {
+                "complete" => store
+                    .complete_task(&task.task_id, "finish", &policy)
+                    .map(drop),
+                "apply" => store
+                    .apply_event(&task.task_id, request.clone(), &policy)
+                    .map(drop),
+                "process" => store
+                    .process_event(queued.as_ref().unwrap(), &policy)
+                    .map(drop),
+                "pending" => store.process_pending("router", &policy).map(drop),
+                _ => unreachable!(),
+            })
+        };
+        let sealed = || {
+            store.run_read(|tx| {
+                Ok(tx.query_row(
+                    "SELECT count(*) FROM deepseek_code_sa_completion_evidence",
+                    [],
+                    |r| r.get::<_, usize>(0),
+                )?)
+            })
+        };
+        let reject = |reason: &str| -> AnyResult<()> {
+            let error = finish().expect_err("invalid completion");
+            ensure!(
+                error.to_string().contains(reason),
+                "{entry} expected {reason}: {error}"
+            );
+            assert_eq!(sealed()?, 0);
+            assert_ne!(
+                store.get_task(&task.task_id)?.unwrap().status,
+                Status::Completed
+            );
+            assert!(!store
+                .events(&task.task_id)?
+                .iter()
+                .any(|e| e.processed && e.event_type == EventType::TaskCompleted));
+            Ok(())
+        };
+        let reports = store.reports(&task.task_id)?;
+        for kind in [ReportKind::Test, ReportKind::Review, ReportKind::Harness] {
+            let r = reports.iter().find(|r| r.kind == kind).unwrap();
+            let set = |value| {
+                store.run_tx("vary one report", |tx| {
+                    tx.execute(
+                        "UPDATE deepseek_code_sa_reports SET invalidated=?2 WHERE report_id=?1",
+                        params![r.report_id, value],
+                    )?;
+                    Ok(())
+                })
+            };
+            set(true)?;
+            reject(&format!("current final {kind}"))?;
+            set(false)?;
+        }
+        let test = reports.iter().find(|r| r.kind == ReportKind::Test).unwrap();
+        let original_job = test.body["plan_id"].as_str().unwrap();
+        let member = task.tester.session_id.as_deref().unwrap();
+        // Preserve authenticated provenance to exercise the content check itself.
+        let replace_body = |body: &Value| {
+            store.run_tx("vary one signed claim", |tx| {
+                let mut changed = test.clone();
+                changed.body = body.clone();
+                tx.execute(
+                    "UPDATE deepseek_code_sa_reports SET body_json=?2 WHERE report_id=?1",
+                    params![test.report_id, body.to_string()],
+                )?;
+                tx.execute(
+                    "DELETE FROM deepseek_code_sa_operations WHERE operation_id=?1",
+                    [format!("final-report.{}", test.report_id)],
+                )?;
+                completion::sign(tx, &task, &changed, "tester", member, original_job)
+            })
+        };
+        for (pointer, value, reason) in [
+            (
+                "/acceptance_results/0/tests/0/count",
+                json!(0),
+                "positive number",
+            ),
+            (
+                "/acceptance_results/0/tests/0/quote",
+                json!(""),
+                "nonempty output line",
+            ),
+            (
+                "/acceptance_results/0/tests/0/quote",
+                json!("absent"),
+                "exact output line",
+            ),
+            ("/acceptance_results", json!([]), "omits planned tests"),
+            ("/spec_version", json!(2), "another specification or round"),
+            ("/round", json!(1), "another specification or round"),
+            (
+                "/test_patch_report_id",
+                json!("wrong-patch"),
+                "Restore the TEST_PATCH",
+            ),
+            (
+                "/test_plan_report_id",
+                json!("wrong-plan"),
+                "Restore the TEST_PLAN",
+            ),
+            ("/stage", json!("SUBMISSION"), "final delivery test plan"),
+            ("/verdict", json!("FAIL"), "Repair the Tester FAIL"),
+            (
+                "/tested_versions/1/tested_commit_sha",
+                json!("f".repeat(40)),
+                "differs from the pinned commit",
+            ),
+        ] {
+            let mut bad = test.body.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            replace_body(&bad)?;
+            reject(reason)?;
+        }
+        replace_body(&test.body)?;
+        for field in ["round", "spec_version"] {
+            let mutate = |delta: i32| {
+                store.run_tx("vary envelope",|tx| {
+                tx.execute(&format!("UPDATE deepseek_code_sa_reports SET {field}={field}+?1 WHERE report_id=?2"),params![delta,test.report_id])?;
+                Ok(())
+            })
+            };
+            mutate(1)?;
+            reject("Resubmit the final TEST")?;
+            mutate(-1)?;
+        }
+        let job_dir =
+            crate::services::background_sessions::directory(store.data_dir(), original_job)?;
+        let job_path = job_dir.join("state.json");
+        let job = std::fs::read(&job_path)?;
+        for (field, value, reason) in [
+            ("status", json!("running"), "reserved member job"),
+            ("exit_code", json!(1), "Repeat the failed final tester job"),
+            ("session_id", json!("foreign"), "reserved member job"),
+        ] {
+            let mut bad: Value = serde_json::from_slice(&job)?;
+            bad[field] = value;
+            std::fs::write(&job_path, serde_json::to_vec(&bad)?)?;
+            reject(reason)?;
+        }
+        std::fs::remove_file(&job_path)?;
+        reject("reserved member job")?;
+        std::fs::write(&job_path, &job)?;
+        let owner_path = job_dir.join("session-owners.json");
+        let original_owner = std::fs::read(&owner_path)?;
+        let mut wrong_owner: Value = serde_json::from_slice(&original_owner)?;
+        wrong_owner["execution"] = json!("previous-incarnation");
+        std::fs::write(&owner_path, serde_json::to_vec(&wrong_owner)?)?;
+        reject("original Router-owned tester")?;
+        std::fs::write(&owner_path, original_owner)?;
+        let receipt_id = test.body["acceptance_results"][0]["tests"][0]["evidence_ref"]
+            .as_str()
+            .unwrap();
+        let receipt_path = store
+            .data_dir()
+            .join("tasks/super-agent")
+            .join(&task.task_id)
+            .join("artifacts")
+            .join(format!("test-{receipt_id}.json"));
+        let original_receipt = std::fs::read(&receipt_path)?;
+        std::fs::write(&receipt_path, b"tampered")?;
+        reject("Receipt artifact changed")?;
+        std::fs::write(&receipt_path, original_receipt)?;
+        let log = Path::new(
+            test.body["acceptance_results"][0]["tests"][0]["log_path"]
+                .as_str()
+                .unwrap(),
+        );
+        let bytes = std::fs::read(log)?;
+        std::fs::write(log, b"verified but changed")?;
+        reject("Test log changed")?;
+        std::fs::write(log, bytes)?;
+        let repo = &task.repositories[1];
+        let git = |args: &[&str]| crate::worktree::session::git(&repo.repo_root, args);
+        let tip = repo.integrated_commit.as_deref().unwrap();
+        git(&[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "same tree, different commit",
+        ])?;
+        reject("Verify every delivered target")?;
+        git(&["reset", "--hard", tip])?;
+        let snapshot = &task.non_git_targets[0].path;
+        std::fs::write(snapshot.join("expected.txt"), "other")?;
+        reject("no longer matches")?;
+        std::fs::write(snapshot.join("expected.txt"), "fixture\n")?;
+        let review = reports
+            .iter()
+            .find(|r| r.kind == ReportKind::Review)
+            .unwrap();
+        let harness = reports
+            .iter()
+            .find(|r| r.kind == ReportKind::Harness)
+            .unwrap();
+        let session = task.reviewer.session_id.as_deref().unwrap();
+        let job = store
+            .events(&task.task_id)?
+            .into_iter()
+            .find(|e| e.causation_id.as_deref() == Some(&review.report_id))
+            .unwrap()
+            .run_id
+            .unwrap();
+        for (claim, key, value, reason) in [
+            (review, "verdict", json!("BLOCKED"), "Blocked"),
+            (
+                review,
+                "verdict",
+                json!("CHANGES_REQUESTED"),
+                "ChangesRequested",
+            ),
+            (review, "acceptance_results", json!([]), "AC"),
+            (review, "reviewed_versions", json!([]), "delivery targets"),
+            (
+                harness,
+                "findings",
+                json!([{"category":"HARNESS","severity":"HIGH","phenomenon":"broken harness"}]),
+                "blocks delivery",
+            ),
+        ] {
+            let change = |body: &Value| {
+                store.run_tx("vary signed review", |tx| {
+                    let mut changed = claim.clone();
+                    changed.body = body.clone();
+                    tx.execute(
+                        "UPDATE deepseek_code_sa_reports SET body_json=?2 WHERE report_id=?1",
+                        params![claim.report_id, body.to_string()],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM deepseek_code_sa_operations WHERE operation_id=?1",
+                        [format!("final-report.{}", claim.report_id)],
+                    )?;
+                    completion::sign(tx, &task, &changed, "reviewer", session, &job)
+                })
+            };
+            let mut bad = claim.body.clone();
+            bad[key] = value;
+            change(&bad)?;
+            reject(reason)?;
+            change(&claim.body)?;
+        }
+        let approval = store.request_approval(
+            "block-finish",
+            &task.task_id,
+            ApprovalDraft {
+                source_session_id: session.into(),
+                parent_session_id: task.router_session_id.clone(),
+                request_type: ApprovalType::DeliveryBlocker,
+                request: json!({}),
+                task_spec_version: 1,
+                permission_policy_version: 1,
+            },
+        )?;
+        reject("approval")?;
+        store.resolve_approval(
+            "clear-finish",
+            &approval.approval_id,
+            ApprovalStatus::Approved,
+            Some("cleared"),
+        )?;
+        store.add_report(
+            "raw",
+            &task.task_id,
+            ReportKind::Review,
+            1,
+            0,
+            review.body.clone(),
+        )?;
+        let invalidate = |flag: bool| {
+            store.run_tx("vary signed review", |tx| {
+                tx.execute(
+                    "UPDATE deepseek_code_sa_reports SET invalidated=?1 WHERE report_id=?2",
+                    params![flag, review.report_id],
+                )?;
+                Ok(())
+            })
+        };
+        invalidate(true)?;
+        reject("current final REVIEW")?;
+        invalidate(false)?;
+        finish()?;
+        finish()?;
+        assert_eq!(sealed()?, 3);
+        let enriched = store
+            .events(&task.task_id)?
+            .into_iter()
+            .find(|e| e.event_type == EventType::TaskCompleted)
+            .unwrap()
+            .payload;
+        assert!(enriched["plan_operation_id"].is_string());
+        assert!(matches!(
+            store.ingest_event(
+                &task.task_id,
+                event(EventType::TaskCompleted, "finish", enriched)
+            ),
+            Err(StoreError::OperationConflict { .. })
+        ));
+        assert_eq!(
+            store.get_task(&task.task_id)?.unwrap().status,
+            Status::Completed
+        );
+        assert_eq!(
+            store
+                .events(&task.task_id)?
+                .iter()
+                .filter(|e| e.processed && e.event_type == EventType::TaskCompleted)
+                .count(),
+            1
+        );
+        retry_member_lock(|| store.validate_cleanup_evidence(&task.task_id))?;
+        git(&[
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "target advances after completion",
+        ])?;
+        retry_member_lock(|| store.validate_cleanup_evidence(&task.task_id))?;
+        std::fs::write(log, b"changed after completion")?;
+        assert!(
+            retry_member_lock(|| store.validate_cleanup_evidence(&task.task_id))
+                .unwrap_err()
+                .to_string()
+                .contains("Test log changed")
+        );
+    }
+    // The single-file adapter has no incarnation/transcript fence. Its ordinary
+    // completion still works, but it must explicitly decline independent proof.
+    for independent in [false, true] {
+        let root = tempfile::tempdir()?;
+        let db = Arc::new(DbManager::new(root.path().join("shared.db"))?);
+        db.init()?;
+        db.task_write("seed shared sessions", |tx| {
+            for id in ["router","coder","reviewer","tester"] {
+                tx.execute("INSERT INTO deepseek_code_conversations(id,workspace_mode,created_at,updated_at) VALUES(?1,'code','now','now')",[id])?;
+                tx.execute("INSERT INTO deepseek_code_messages(id,conversation_id,role,content,created_at,sort_order) VALUES(?1,?1,'user','run','now',1)",[id])?;
+            } Ok(())
+        })?;
+        let store = TaskStore::new(db, root.path().into());
+        let task = finalizing_with_members(&store, "coder", "reviewer");
+        if independent {
+            store.run_tx("fixture historical member binding", |tx| {
+                tx.execute(
+                    "UPDATE deepseek_code_sa_tasks SET tester_session_id='tester' WHERE task_id=?1",
+                    [&task.task_id],
+                )?;
+                Ok(())
+            })?;
+            let e = store.ingest_event(
+                &task.task_id,
+                event(EventType::TaskCompleted, "shared-finish", json!({})),
+            )?;
+            for error in [
+                store
+                    .complete_task(&task.task_id, "shared-finish", &Default::default())
+                    .unwrap_err(),
+                store
+                    .process_event(&e.event.event_id, &Default::default())
+                    .unwrap_err(),
+                store
+                    .process_pending("router", &Default::default())
+                    .unwrap_err(),
+            ] {
+                assert!(error.to_string().contains("split session store"), "{error}");
+            }
+        } else {
+            assert_eq!(
+                store
+                    .complete_task(&task.task_id, "shared-finish", &Default::default())?
+                    .status,
+                Status::Completed
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn tester_candidate_change_races_completion() -> AnyResult<()> {
+    for race in [false, true] {
+        let (_root, store, task) =
+            crate::super_agent::tester::tests::completion_fixture(usize::from(race)).await?;
+        assert_ready(&store, &task);
+        let data = store.data_dir().to_owned();
+        let other = TaskStore::new(
+            Arc::new(crate::db::session_store::Stores::open(&data)?),
+            data,
+        );
+        let request = store
+            .ingest_event(
+                &task.task_id,
+                event(EventType::TaskCompleted, "queued", json!({})),
+            )?
+            .event;
+        let mut candidate = task.non_git_targets[0].clone();
+        candidate.submission = None;
+        let (write, done) = if race {
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                let writer = s.spawn(|| {
+                    start.wait();
+                    other.save_non_git_target(&candidate)
+                });
+                start.wait();
+                let completion = store.process_event(&request.event_id, &Default::default());
+                (writer.join().unwrap(), completion)
+            })
+        } else {
+            let write = other.save_non_git_target(&candidate);
+            // Returning to the original content must not revive either signature.
+            other.save_non_git_target(&task.non_git_targets[0])?;
+            (
+                write,
+                store.process_event(&request.event_id, &Default::default()),
+            )
+        };
+        assert_ne!(
+            write.is_ok(),
+            done.is_ok(),
+            "write={write:?}, completion={done:?}"
+        );
+        let current = other.get_task(&task.task_id)?.unwrap();
+        if write.is_ok() {
+            assert_ne!(current.status, Status::Completed);
+            assert!(current.candidate_generation > task.candidate_generation);
+            assert!(other
+                .reports(&task.task_id)?
+                .into_iter()
+                .filter(|r| matches!(
+                    r.kind,
+                    ReportKind::Review | ReportKind::Test | ReportKind::Harness
+                ))
+                .all(|r| r.invalidated));
+        } else {
+            assert_eq!(current.status, Status::Completed);
+            other.validate_cleanup_evidence(&task.task_id)?;
+        }
+    }
+    // A discarded final decision cannot reappear after a specification edit, a round
+    // change or a Coder turn that produces no net diff.
+    for cause in ["spec", "round", "coder", "two completions"] {
+        let (_root, store, task) = crate::super_agent::tester::tests::completion_fixture(0).await?;
+        assert_ready(&store, &task);
+        let other = separate_store(store.data_dir());
+        if cause == "two completions" {
+            let start = std::sync::Barrier::new(2);
+            let (a, b) = std::thread::scope(|s| {
+                let second = s.spawn(|| {
+                    start.wait();
+                    other.complete_task(&task.task_id, "second", &Default::default())
+                });
+                start.wait();
+                (
+                    store.complete_task(&task.task_id, "first", &Default::default()),
+                    second.join().unwrap(),
+                )
+            });
+            assert_ne!(a.is_ok(), b.is_ok(), "{a:?} / {b:?}");
+            assert_eq!(
+                store
+                    .events(&task.task_id)?
+                    .iter()
+                    .filter(|e| e.processed && e.event_type == EventType::TaskCompleted)
+                    .count(),
+                1
+            );
+            continue;
+        }
+        match cause {
+            "spec" => {
+                let mut spec = task.spec.clone();
+                spec.goal = "Revised acceptance contract".into();
+                other.apply_event(
+                    &task.task_id,
+                    event(EventType::SpecUpdated, "revise", json!({"spec":spec})),
+                    &Default::default(),
+                )?;
+            }
+            "round" => {
+                other.run_tx("fixture final review phase", |c| {
+                    c.execute(
+                        "UPDATE deepseek_code_sa_tasks SET phase='FINAL_REVIEW' WHERE task_id=?1",
+                        [&task.task_id],
+                    )?;
+                    Ok(())
+                })?;
+                other.apply_event(
+                    &task.task_id,
+                    event(
+                        EventType::ReviewCompleted,
+                        "needs-changes",
+                        json!({"verdict":"CHANGES_REQUESTED","stage":"FINAL_DELIVERY"}),
+                    ),
+                    &Default::default(),
+                )?;
+            }
+            _ => {
+                let op = serde_json::from_value(
+                    json!({"operation_id":"fixture","task_id":task.task_id,"role":"coder","kind":"resume","spec_version":1,"review_round":0,"purpose":"changes","workspace":task.spec.workspace,"session_id":task.coder.session_id,"job_id":uuid::Uuid::new_v4(),"prompt":"","model":"","state":"reserved","created_at":"","updated_at":""}),
+                )?;
+                for _ in 0..2 {
+                    other.run_tx("admit coder write", |tx| {
+                        completion::admit_turn(tx, &task, &op)
+                    })?;
+                }
+            }
+        }
+        assert_eq!(
+            other.get_task(&task.task_id)?.unwrap().candidate_generation,
+            task.candidate_generation + 1
+        );
+        assert!(other
+            .reports(&task.task_id)?
+            .iter()
+            .filter(|r| matches!(
+                r.kind,
+                ReportKind::Review | ReportKind::Harness | ReportKind::Test
+            ))
+            .all(|r| r.invalidated));
+        assert!(other
+            .complete_task(&task.task_id, "stale-pass", &Default::default())
+            .is_err());
+    }
+    Ok(())
+}

@@ -535,6 +535,7 @@ pub(crate) fn verify_report(
     root: &Path,
     task: &TaskRecord,
     report: &TestReport,
+    signing_job: Option<&str>,
 ) -> Result<()> {
     let artifacts = artifacts(root, task);
     let plan = load_plan(c, root, task, report.stage, &report.plan_id)?;
@@ -574,6 +575,12 @@ pub(crate) fn verify_report(
             let raw = fs::read(artifacts.join(format!("test-{id}.json")))?;
             ensure!(digest(&raw) == hash, "Receipt artifact changed");
             let r: RunReceipt = serde_json::from_slice(&raw)?;
+            if let Some(job) = signing_job {
+                ensure!(
+                    r.job_id.to_string() == job && report.plan_id == job,
+                    "Use a receipt from the final signing job's plan"
+                );
+            }
             verify_binding(c, task, &r)?;
             snapshot::verify(root, &task.task_id, &r.check.snapshot_files)?;
             let path = artifacts.join(format!("test-{id}.log"));
@@ -594,7 +601,9 @@ pub(crate) fn verify_report(
             );
         }
     }
-    confirm_inputs(root, task, report.stage)?;
+    if signing_job.is_none() || task.status != super::super::Status::Completed {
+        confirm_inputs(root, task, report.stage)?;
+    }
     for defect in &report.defects {
         ensure!(
             report

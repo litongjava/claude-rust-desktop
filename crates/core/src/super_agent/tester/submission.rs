@@ -474,7 +474,7 @@ pub(super) fn submit_bound(
         "tester-submit-{}",
         digest(&serde_json::to_vec(&(b.job, call))?)
     );
-    let report=store.record_report(&key,&task.task_id,kind,task.spec_version,task.review_round,body,Some(b))
+    let report=store.record_report(&key,&task.task_id,kind,task.spec_version,task.review_round,body,Some(crate::super_agent::store::ReportProducer::Tester(b)))
         .context("Correct the submission to cover every planned test with its matching receipt and defect evidence")?;
     Ok(json!({"report_id":report.report_id,"kind":kind,"checkouts":locations}))
 }

@@ -142,6 +142,11 @@ pub(super) fn promote(
         .db()
         .hold_stopped_execution(tester.id(), tester.incarnation())?;
     let _tester_identity = tester.hold_incarnation()?;
+    let current = store.get_task(task_id)?.context("Unknown task")?;
+    ensure!(
+        !current.status.is_terminal() && current.candidate_generation == task.candidate_generation,
+        "Resume promotion against the current open candidate"
+    );
     let tips: BTreeMap<_, _> = patches.iter().map(|p| (&p.repository_id, &p.tip)).collect();
     ensure!(
         tips.len() == patches.len() && tips.len() == task.repositories.len() && !tips.is_empty(),
@@ -297,10 +302,9 @@ pub(super) fn promote(
             if branch_at(&repo.worktree_path, &repo.task_branch)? != intent.range.tip {
                 return Err(anyhow::anyhow!("Task head changed before publication").into());
             }
-            tx.execute(
-                "UPDATE deepseek_code_sa_task_repos SET submitted_commit=?1 WHERE task_id=?2 AND repository_id=?3",
-                [&intent.range.tip, &task.task_id, &repo.repository_id],
-            )?;
+            let mut published = repo.clone();
+            published.submitted_commit = Some(intent.range.tip.clone());
+            crate::super_agent::store::upsert_repo_conn(tx, &published)?;
         }
         Ok(())
     })?;

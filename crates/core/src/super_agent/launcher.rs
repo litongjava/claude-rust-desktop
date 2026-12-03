@@ -1609,6 +1609,10 @@ impl Launcher {
         operation: LaunchOperation,
     ) -> Result<LaunchOutcome> {
         let key = key_of(&operation);
+        // Reserve candidate authority before preparing or spawning a member.
+        self.store().run_tx("bind member turn to candidate", |tx| {
+            super::store::completion::admit_turn(tx, draft.task, &operation)
+        })?;
         let prepared = self.prepare(draft, &operation).await?;
         if draft.member == MemberRole::Tester {
             let task = self
@@ -1813,7 +1817,12 @@ impl Launcher {
             // so two repositories of one plan never share an operation identity
             // even when only the opaque purpose differs. Other launch kinds
             // keep their historical ID exactly.
-            operation_id: if draft.delivery.is_some() || draft.member == MemberRole::Tester {
+            operation_id: if draft.delivery.is_some()
+                || draft.member == MemberRole::Tester
+                || (draft.task.tester.session_id.is_some()
+                    && draft.member == MemberRole::Reviewer
+                    && matches!(draft.purpose, "final-delivery" | "final-completion"))
+            {
                 operation_key(draft.task, draft.member, draft.kind, draft.purpose)
             } else {
                 format!(
@@ -2393,7 +2402,12 @@ fn operation_key(task: &TaskRecord, member: MemberRole, kind: LaunchKind, purpos
         task.spec_version,
         task.review_round
     );
-    if purpose.is_empty() {
+    if member == MemberRole::Reviewer
+        && task.tester.session_id.is_some()
+        && matches!(purpose, "final-delivery" | "final-completion")
+    {
+        format!("{base}.{purpose}.candidate-{}", task.candidate_generation)
+    } else if purpose.is_empty() {
         base
     } else {
         format!("{base}.{purpose}")
@@ -2401,6 +2415,15 @@ fn operation_key(task: &TaskRecord, member: MemberRole, kind: LaunchKind, purpos
 }
 
 fn key_of(operation: &LaunchOperation) -> String {
+    if operation.role == "reviewer"
+        && matches!(
+            operation.purpose.as_str(),
+            "final-delivery" | "final-completion"
+        )
+        && operation.operation_id.starts_with("super-agent.launch-op.")
+    {
+        return operation.operation_id.clone();
+    }
     let base = format!(
         "super-agent.launch-op.{}.{}.{}.{}.{}",
         operation.task_id,
