@@ -1101,3 +1101,177 @@ async fn plain_tty_modes_render_worker_output() {
 
 #[path = "session_worker_plain_tty.rs"]
 mod plain;
+
+#[derive(Clone, Copy, PartialEq)]
+enum CancelFault {
+    WorkerFdLimit,
+    MissingCancelTarget,
+    UnwritableCompletion,
+}
+
+async fn resume_after_ungranted_submit(fault: CancelFault) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let fixture = OwnerFixture::new().await;
+    let root = &fixture.paths.data_dir;
+    let host = worker::ensure_worker(
+        root,
+        &test_cli_executable(),
+        &fixture.session,
+        &fixture.temp.path().join("work"),
+    )
+    .await
+    .unwrap();
+    let _cleanup = Cleanup(vec![host.supervisor_pid.unwrap()]);
+    let id = uuid::Uuid::new_v4().to_string();
+    let prompt = "abandon this prompt before its start grant";
+    let request = worker::Request::ForegroundSubmit {
+        id: id.clone(),
+        prompt: prompt.into(),
+        arguments: vec![
+            "--data-dir".into(),
+            root.to_string_lossy().into_owned(),
+            "--resume".into(),
+            fixture.session.clone(),
+            "--provider".into(),
+            "fixture".into(),
+            "--model".into(),
+            "fixture-model".into(),
+            "--print".into(),
+            "--".into(),
+            prompt.into(),
+        ],
+        environment: vec![],
+    };
+    worker::record_unattached_submit(&host, &id).unwrap();
+    let (stream, _) = worker::submit_for_attachment(&host, &request)
+        .await
+        .unwrap();
+    let mut stream = worker::acknowledge_attachment(stream, &id).await.unwrap();
+    let dir = root.join("tasks/background").join(&id);
+    let active = worker::directory(&host).join("active.json");
+    assert_eq!(
+        serde_json::from_slice::<String>(&fs::read(&active).unwrap()).unwrap(),
+        id
+    );
+
+    let pid = host.child_pid.unwrap() as libc::pid_t;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    match fault {
+        CancelFault::WorkerFdLimit => {
+            assert_eq!(
+                unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, std::ptr::null(), &mut limit) },
+                0
+            );
+            let exhausted = libc::rlimit {
+                rlim_cur: 0,
+                ..limit
+            };
+            assert_eq!(
+                unsafe {
+                    libc::prlimit(pid, libc::RLIMIT_NOFILE, &exhausted, std::ptr::null_mut())
+                },
+                0
+            );
+        }
+        CancelFault::UnwritableCompletion => fs::create_dir(dir.join("completion.json")).unwrap(),
+        CancelFault::MissingCancelTarget => {
+            std::os::unix::fs::symlink(dir.join("missing/marker"), dir.join("cancel")).unwrap()
+        }
+    }
+    // Half-close before the start grant. The rejection proves the first
+    // cancellation attempt failed while the worker's FD limit was still zero.
+    stream.shutdown().await.unwrap();
+    let mut reply = String::new();
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        BufReader::new(stream).read_line(&mut reply),
+    )
+    .await;
+    if fault == CancelFault::WorkerFdLimit {
+        assert_eq!(
+            unsafe { libc::prlimit(pid, libc::RLIMIT_NOFILE, &limit, std::ptr::null_mut()) },
+            0
+        );
+    }
+    read.unwrap().unwrap();
+    let rejected: worker::Reply = serde_json::from_str(&reply).unwrap();
+    assert!(!rejected.ok, "{reply}");
+
+    if fault == CancelFault::UnwritableCompletion {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.worker().status != "stopped" {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("supervisor did not retire the failed host");
+    } else {
+        worker::call(&host, &worker::Request::Ping).await.unwrap();
+    }
+    let job = jobs::get(root, &id).unwrap();
+    let expected = if fault == CancelFault::MissingCancelTarget {
+        "failed"
+    } else {
+        "cancelled"
+    };
+    assert_eq!(job.status, expected, "{job:?}");
+    assert!(job.finished_ms.is_some());
+    assert_eq!(
+        dir.join("completion.json").is_file(),
+        fault != CancelFault::UnwritableCompletion
+    );
+    assert!(!active.try_exists().unwrap());
+    assert!(fixture.requests.lock().unwrap().is_empty());
+    if fault == CancelFault::WorkerFdLimit {
+        assert!(reply.contains("os error 24"), "{reply}");
+    }
+
+    let mut tty = fixture.terminal().await;
+    repl(
+        &mut tty,
+        "complete the fresh resumed prompt",
+        b"worker result",
+    )
+    .await;
+    let published = jobs::list(root, Some(&fixture.session)).unwrap();
+    assert_eq!(published.len(), 2);
+    assert!(published
+        .iter()
+        .any(|j| j.id != id && j.status == "completed"));
+    assert_eq!(
+        fixture.worker().id == host.id,
+        fault != CancelFault::UnwritableCompletion
+    );
+    assert_eq!(
+        fixture
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["stream"] == true)
+            .count(),
+        1
+    );
+    tty.submit("/exit", false).await;
+    tty.wait_success().await;
+    worker::shutdown(root, &fixture.session).await.unwrap();
+}
+
+#[tokio::test]
+async fn resume_after_ungranted_submit_with_worker_emfile() {
+    resume_after_ungranted_submit(CancelFault::WorkerFdLimit).await;
+}
+
+#[tokio::test]
+async fn resume_after_ungranted_submit_with_unwritable_cancel_marker() {
+    resume_after_ungranted_submit(CancelFault::MissingCancelTarget).await;
+}
+
+#[tokio::test]
+async fn resume_after_ungranted_submit_with_unwritable_completion() {
+    resume_after_ungranted_submit(CancelFault::UnwritableCompletion).await;
+}

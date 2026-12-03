@@ -126,6 +126,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 1. 旧代在就绪前停止时重建。`ensure_worker` 对最近有心跳的旧代只等待，不直接调用 `wait_ready`；旧代在等待中变成 `stopped` 时返回 `None`，由持有 startup lock 的调用方创建新代，新代仍走原 `wait_ready`，因此真正的启动失败不会被无限重试掩盖。用例 `ensure_worker_replaces_a_predecessor_that_stops_before_ready` 在 startup lock 出现后等待 1 秒再发布 `stopped`，覆盖“旧代仍在启动”分支；这是时间门控的复现，不是对某次内部读取顺序的证明。把该分支改回旧的直接 `wait_ready` 后，该用例必须报 `session host exited before becoming ready`。
 2. 恢复锁按所有权生命周期释放。`startup.lock` 与 `repair` 中的代际锁用 `fs::unlock_file` 显式释放，而不是只依赖描述符关闭；`flock` 归属打开文件描述，fork 出的子进程持有同一描述符时，仅关闭不会释放锁。用例 `recovery_releases_the_startup_lock_for_a_retained_descriptor` 与 `a_failed_recovery_releases_the_lifetime_locks_it_took` 保留真实描述符副本，旧语义（只在 `Drop` 关闭）下两者都会因 `WouldBlock` 失败。这不覆盖 SIGKILL 或异常退出的边界，那里仍只有描述符关闭兜底。
 3. 完成与下一轮准入交接。`persistent_worker` 只对本宿主已准入且持久记录证明已完成的一轮等待释放事件；真正运行中的一轮立即拒绝，等待超时返回未提交且不排队、不重放。`admission_tests` 共 4 项，其中 2 项使用暂停时钟（旧实现 25 x 10 ms 窗口后仍必须继续等待；超时后不写入、不启动第二轮）；另 2 项是同步状态与身份断言。真实协议路径由 `turns_submitted_right_after_completion_are_admitted` 连续 3 轮覆盖，它不强制收尾窗口，因此不是该竞态的确定性复现。
+4. 收到前台任务发布回复后，客户端在发送启动确认前断开。令 worker 的文件描述符软限制为零，收到取消失败的回复后恢复；再用悬空的 `cancel` 符号链接覆盖持续写失败。检查任务分别以 `cancelled`、`failed` 结束，`active.json` 消失，断开的提示产生零模型请求。用新的 `dcl --resume` 终端提交普通提示并确认完成。Linux 真实进程用例为 `resume_after_ungranted_submit_with_worker_emfile` 和 `resume_after_ungranted_submit_with_unwritable_cancel_marker`。另用 `resume_after_ungranted_submit_with_unwritable_completion` 阻止写入完成记录，检查 supervisor 在旧宿主退出后记录终态，新的 Worker 可继续提交。
 
 ## 真实终端的测试方法
 
