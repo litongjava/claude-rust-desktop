@@ -10,10 +10,9 @@
 //! 2. Resolve every source and destination against the workspace plus the
 //!    session's additional trusted roots, read the current bytes and compute
 //!    the complete plan. A denied or unresolvable path changes nothing.
-//! 3. Reject sensitive paths (`.git`, shell profiles, MCP/IDE settings, ...)
-//!    that would otherwise need a separate edit approval prompt. This tool has
-//!    no per-path prompt of its own, so it refuses instead of silently editing
-//!    them; `Edit`/`Write` remain the path for those.
+//! 3. Sensitive paths (`.git`, shell profiles, MCP/IDE settings, ...) require
+//!    explicit user confirmation via `PathAuthorization::ConfirmationRequired`;
+//!    unapproved calls refuse them instead of silently editing them.
 //! 4. Apply with staging, verification and rollback, and report the structured
 //!    outcome.
 //!
@@ -80,7 +79,7 @@ The patch is line-oriented and must start with `*** Begin Patch` and end with `*
 - `*** Update File: path` followed by hunks: context lines start with a space, removals with `-`, insertions with `+`. A hunk may start with `@@` or `@@ <context>`; `*** End of File` anchors it to the end. Context and removal lines must match the current file exactly and uniquely.\n\
 - `*** Delete File: path`.\n\
 - `*** Move to: path` immediately after an Update header to rename the file (optionally with hunks).\n\n\
-Every path is validated before anything changes; traversal, symbolic-link targets, files outside the workspace/additional directories, and sensitive configuration paths are refused. The whole patch is applied or refused, and the result lists applied, unchanged, rolled-back and unrestored paths. This is not crash-atomic across files.".into(),
+Every path is validated before anything changes; traversal, symbolic-link targets, and files outside the workspace/additional directories are refused, and sensitive configuration paths require explicit user confirmation. Before updating, deleting, or moving an existing file (or overwriting an existing destination), read it in this conversation first and leave it unchanged since; if a call fails with `File has been modified since read`, re-read the file before generating a new patch. The whole patch is applied or refused, and the result lists applied, unchanged, rolled-back and unrestored paths. This is not crash-atomic across files.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -133,36 +132,11 @@ pub(crate) fn execute(input: Value, cwd: &str) -> Result<Value> {
         }
     };
 
-    // Sensitive configuration paths need an explicit edit approval prompt. This
-    // tool has none, so refuse them instead of editing them without asking.
-    let protected: Vec<String> = plan
-        .changes
-        .iter()
-        .flat_map(change_paths)
-        .filter_map(|path| {
-            let text = path.to_string_lossy();
-            crate::permissions::file_requires_explicit_approval(&text, Path::new(cwd))
-                .then(|| text.into_owned())
-        })
-        .collect();
-    if !protected.is_empty() {
-        return Ok(failure(
-            "permission",
-            format!(
-                "these paths require an explicit Edit/Write approval prompt and ApplyPatch cannot show one: {}",
-                protected.join(", ")
-            ),
-            None,
-            Vec::new(),
-            Vec::new(),
-        ));
-    }
-
-    // One denied target refuses the whole patch, and an explicit ask is never
-    // silently downgraded to the mode's automatic edit grant. The engine asks
-    // the user before dispatch; if this call did not receive that approval
-    // (direct invocation, unsupported host, or a hook rewrite), nothing is
-    // written.
+    // One denied target refuses the whole patch, and an explicit ask (including
+    // sensitive configuration paths) is never silently downgraded to the mode's
+    // automatic edit grant. The engine asks the user before dispatch; if this
+    // call did not receive that approval (direct invocation, unsupported host,
+    // or a hook rewrite), nothing is written.
     match authorize_plan(&plan, cwd, None) {
         PathAuthorization::Denied { path, reason } => {
             return Ok(failure(
@@ -208,6 +182,56 @@ pub(crate) fn path_authorization(
     Some(authorize_plan(&plan, cwd, session))
 }
 
+/// Returns canonical paths that an `ApplyPatch` call requires to have been read
+/// and unchanged on disk before applying. Returns `None` if the patch cannot be
+/// parsed or preflighted so the tool itself reports the concrete parse/path error.
+pub(crate) fn preflight_checked_paths(cwd: &str, input: &Value) -> Option<Vec<PathBuf>> {
+    let patch_text = input["patch"].as_str()?;
+    let parsed = apply_patch::parse_patch(patch_text).ok()?;
+    let roots = trusted_roots(cwd).ok()?;
+    let plan = apply_patch_fs::preflight_patch(&roots, &parsed).ok()?;
+    let mut checked = Vec::new();
+    for change in &plan.changes {
+        match change {
+            DiskChange::Update { path, .. } | DiskChange::Delete { path, .. } => {
+                checked.push(path.clone());
+            }
+            DiskChange::Move { from, to, .. } => {
+                checked.push(from.clone());
+                if to.is_file() {
+                    checked.push(to.clone());
+                }
+            }
+            DiskChange::Add { path, .. } => {
+                if path.is_file() {
+                    checked.push(path.clone());
+                }
+            }
+        }
+    }
+    Some(checked)
+}
+
+/// Returns all raw paths referenced by a parsed `ApplyPatch` call (without
+/// requiring them to live under workspace roots), for plan-document detection.
+pub(crate) fn parsed_raw_paths(input: &Value) -> Option<Vec<String>> {
+    let patch_text = input["patch"].as_str()?;
+    let parsed = apply_patch::parse_patch(patch_text).ok()?;
+    let mut paths = Vec::new();
+    for op in parsed.operations {
+        match op {
+            apply_patch::PatchOperation::Add { path, .. }
+            | apply_patch::PatchOperation::Update { path, .. }
+            | apply_patch::PatchOperation::Delete { path } => paths.push(path),
+            apply_patch::PatchOperation::Move { from, to, .. } => {
+                paths.push(from);
+                paths.push(to);
+            }
+        }
+    }
+    Some(paths)
+}
+
 fn authorize_plan(plan: &DiskPlan, cwd: &str, session: Option<&str>) -> PathAuthorization {
     let mut confirmation = Vec::new();
     for change in &plan.changes {
@@ -229,7 +253,11 @@ fn authorize_plan(plan: &DiskPlan, cwd: &str, session: Option<&str>) -> PathAuth
                 Some(path_scope::ExplicitPathRule::ConfirmationRequired(_)) => {
                     confirmation.push(path.into_owned());
                 }
-                None => {}
+                None => {
+                    if crate::permissions::file_requires_explicit_approval(&path, Path::new(cwd)) {
+                        confirmation.push(path.into_owned());
+                    }
+                }
             }
         }
     }
@@ -1069,5 +1097,49 @@ mod tests {
                 "old\n"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sensitive_paths_require_confirmation_and_succeed_when_approved() {
+        let root = tempfile::tempdir().unwrap();
+        let git_dir = root.path().join(".git");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::write(git_dir.join("config"), "[core]\n\tbare = false\n").unwrap();
+        let cwd = root.path().to_str().unwrap().to_owned();
+        let patch = "*** Begin Patch\n*** Update File: .git/config\n@@\n [core]\n-\tbare = false\n+\tbare = true\n*** End Patch";
+        let input = json!({"patch": patch});
+
+        // Authorization returns ConfirmationRequired instead of hard Denied.
+        let auth = path_authorization(&cwd, &input, None).unwrap();
+        assert!(matches!(auth, PathAuthorization::ConfirmationRequired { .. }), "{auth:?}");
+
+        // Without per-call approval, execution refuses and leaves disk untouched.
+        let denied = execute(input.clone(), &cwd).unwrap();
+        assert_eq!(denied["success"], false, "{denied}");
+        assert_eq!(denied["error"]["kind"], "permission");
+        assert!(std::fs::read_to_string(git_dir.join("config")).unwrap().contains("bare = false"));
+
+        // With explicit per-call approval, execution succeeds.
+        let approved = apply_with_session_rules(
+            root.path(),
+            patch.to_owned(),
+            crate::permissions::PermissionMode::AcceptEdits,
+            std::collections::HashMap::new(),
+            true,
+        )
+        .await;
+        assert_eq!(approved["success"], true, "{approved}");
+        assert!(std::fs::read_to_string(git_dir.join("config")).unwrap().contains("bare = true"));
+    }
+
+    #[test]
+    fn preflight_checked_paths_includes_existing_targets_and_skips_new_adds() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("existing.txt"), "hello\n").unwrap();
+        let cwd = root.path().to_str().unwrap();
+        let patch = "*** Begin Patch\n*** Add File: brand_new.txt\n+fresh\n*** Update File: existing.txt\n@@\n-hello\n+world\n*** End Patch";
+        let checked = preflight_checked_paths(cwd, &json!({"patch": patch})).unwrap();
+        assert_eq!(checked.len(), 1);
+        assert!(checked[0].ends_with("existing.txt"));
     }
 }

@@ -33,7 +33,7 @@ impl CopyClick {
 }
 
 #[derive(Default)]
-pub(super) struct Selection {
+pub(crate) struct Selection {
     start: Option<(usize, usize)>,
     end: (usize, usize),
     rows: Vec<String>,

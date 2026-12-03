@@ -359,6 +359,9 @@ pub(crate) struct View {
     history: crate::terminal::scrollback::Scrollback,
     history_text: Option<Vec<String>>,
     first_history_row: isize,
+    selection: crate::terminal::mouse_selection::Selection,
+    rendered: Vec<String>,
+    copy_feedback: Option<String>,
     refreshed: Instant,
     dirty: bool,
     size: (u16, u16),
@@ -383,6 +386,9 @@ impl View {
             history: Default::default(),
             history_text: None,
             first_history_row: 0,
+            selection: Default::default(),
+            rendered: Vec::new(),
+            copy_feedback: None,
             refreshed: Instant::now(),
             dirty: true,
             size: (0, 0),
@@ -401,7 +407,10 @@ impl View {
         }
         crossterm::execute!(
             crate::terminal_output::stderr(),
-            terminal::EnterAlternateScreen
+            terminal::EnterAlternateScreen,
+            crossterm::style::ResetColor,
+            terminal::Clear(terminal::ClearType::All),
+            cursor::MoveTo(0, 0)
         )?;
         self.entered = true;
         Ok(())
@@ -409,53 +418,92 @@ impl View {
     pub(crate) fn event(&mut self, event: &Event) -> bool {
         if let Event::Mouse(mouse) = event {
             use crossterm::event::{MouseButton, MouseEventKind};
-            self.dirty = true;
             match mouse.kind {
                 MouseEventKind::ScrollUp if self.transcript => {
-                    self.scroll = self.scroll.saturating_add(3)
+                    let _ = self.selection.clear();
+                    self.copy_feedback = None;
+                    self.scroll = self.scroll.saturating_add(3);
+                    self.dirty = true;
                 }
                 MouseEventKind::ScrollDown if self.transcript => {
-                    self.scroll = self.scroll.saturating_sub(3)
+                    let _ = self.selection.clear();
+                    self.copy_feedback = None;
+                    self.scroll = self.scroll.saturating_sub(3);
+                    self.dirty = true;
                 }
-                MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(3),
+                MouseEventKind::ScrollUp => {
+                    let _ = self.selection.clear();
+                    self.copy_feedback = None;
+                    self.selected = self.selected.saturating_sub(3);
+                    self.dirty = true;
+                }
                 MouseEventKind::ScrollDown => {
+                    let _ = self.selection.clear();
+                    self.copy_feedback = None;
                     self.selected = (self.selected + 3).min(
                         list_rows(&self.tasks, self.filter, self.grouped, &self.folded)
                             .len()
                             .saturating_sub(1),
-                    )
+                    );
+                    self.dirty = true;
                 }
-                MouseEventKind::Down(MouseButton::Left) if !self.transcript && self.grouped => {
-                    let width = usize::from(self.size.0.saturating_sub(1));
-                    let left = if width >= 76 { width * 3 / 5 } else { width };
-                    if mouse.row >= 4
-                        && mouse.row + 1 < self.size.1
-                        && usize::from(mouse.column) < left
+                _ => {
+                    if let Ok(click) = self
+                        .selection
+                        .screen_event(*mouse, self.rendered.clone())
                     {
-                        let body = usize::from(self.size.1.saturating_sub(5));
-                        let i =
-                            (self.selected + 1).saturating_sub(body) + usize::from(mouse.row - 4);
-                        let rows = list_rows(&self.tasks, self.filter, true, &self.folded);
-                        if let Some(Row::Project { key, .. }) = rows.get(i) {
-                            self.selected = i;
-                            if !self.folded.remove(*key) {
-                                self.folded.insert((*key).into());
+                        if let Some((chars, copied)) = self.selection.take_copy_feedback() {
+                            self.copy_feedback = Some(if copied {
+                                format!("Copied {chars} chars")
+                            } else {
+                                format!("Selected {chars} chars (clipboard unavailable)")
+                            });
+                            if !self.selection.retained() {
+                                self.dirty = true;
+                            }
+                        }
+                        if let Some(click) = click {
+                            if click.kind == MouseEventKind::Down(MouseButton::Left)
+                                || click.kind == MouseEventKind::Up(MouseButton::Left)
+                            {
+                                self.copy_feedback = None;
+                                if !self.transcript && self.grouped {
+                                    let width = usize::from(self.size.0.saturating_sub(1));
+                                    let left = if width >= 76 { width * 3 / 5 } else { width };
+                                    if click.row >= 4
+                                        && click.row + 1 < self.size.1
+                                        && usize::from(click.column) < left
+                                    {
+                                        let body = usize::from(self.size.1.saturating_sub(5));
+                                        let i = (self.selected + 1).saturating_sub(body)
+                                            + usize::from(click.row - 4);
+                                        let rows =
+                                            list_rows(&self.tasks, self.filter, true, &self.folded);
+                                        if let Some(Row::Project { key, .. }) = rows.get(i) {
+                                            self.selected = i;
+                                            if !self.folded.remove(*key) {
+                                                self.folded.insert((*key).into());
+                                            }
+                                            self.dirty = true;
+                                        }
+                                    }
+                                } else if self.transcript
+                                    && click.row >= 4
+                                    && click.row + 1 < self.size.1
+                                {
+                                    let index = self.first_history_row + click.row as isize - 4;
+                                    if index >= 0 {
+                                        self.history.click_presentation(
+                                            index as usize,
+                                            usize::from(self.size.0.saturating_sub(1)).max(1),
+                                        );
+                                        self.dirty = true;
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                MouseEventKind::Down(MouseButton::Left)
-                    if self.transcript && mouse.row >= 4 && mouse.row + 1 < self.size.1 =>
-                {
-                    let index = self.first_history_row + mouse.row as isize - 4;
-                    if index >= 0 {
-                        self.history.click_presentation(
-                            index as usize,
-                            usize::from(self.size.0.saturating_sub(1)).max(1),
-                        );
-                    }
-                }
-                _ => {}
             }
             return false;
         }
@@ -463,6 +511,24 @@ impl View {
         if key.kind == KeyEventKind::Release {
             return false;
         }
+        if self.selection.retained()
+            && key.code == KeyCode::Char('c')
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            if let Ok(true) = self.selection.copy_retained() {
+                if let Some((chars, copied)) = self.selection.take_copy_feedback() {
+                    self.copy_feedback = Some(if copied {
+                        format!("Copied {chars} chars")
+                    } else {
+                        format!("Selected {chars} chars (clipboard unavailable)")
+                    });
+                }
+                self.dirty = true;
+                return false;
+            }
+        }
+        let _ = self.selection.clear();
+        self.copy_feedback = None;
         self.dirty = true;
         let rows = list_rows(&self.tasks, self.filter, self.grouped, &self.folded);
         let len = rows.len();
@@ -580,6 +646,7 @@ impl View {
             }
             KeyCode::Char(' ') if row.and_then(Row::task).is_some() => {
                 self.transcript = true;
+                self.scroll = 0;
                 self.history_text = None;
             }
             _ => {}
@@ -606,6 +673,12 @@ impl View {
             self.dirty = true;
         }
         let resized = size != self.size;
+        if resized {
+            self.selection.discard();
+        }
+        if self.selection.retained() && !resized {
+            return Ok(());
+        }
         if !self.dirty && !resized {
             return Ok(());
         }
@@ -708,25 +781,37 @@ impl View {
         } else {
             "Enter resume · Space preview · ↑/↓ select · Esc close"
         };
+        let hint = match &self.copy_feedback {
+            Some(feedback) => format!("{feedback} · {hint}"),
+            None => hint.to_owned(),
+        };
+        let mut rendered = Vec::with_capacity(height);
         let mut out = crate::terminal_output::stderr_locked();
+        out.write_all(b"\x1b[?2026h\x1b[?25l")?;
         for i in 0..height {
             let line = if i + 1 == height {
-                hint
+                hint.as_str()
             } else {
                 lines.get(i).map(String::as_str).unwrap_or("")
+            };
+            let display = if self.transcript && i >= 4 && i + 1 < height {
+                line.to_owned()
+            } else {
+                clipped(line, width)
             };
             crossterm::queue!(
                 out,
                 cursor::MoveTo(0, i as u16),
+                crossterm::style::ResetColor,
                 terminal::Clear(terminal::ClearType::CurrentLine)
             )?;
-            if self.transcript && i >= 4 && i + 1 < height {
-                write!(out, "{line}")?;
-            } else {
-                write!(out, "{}", clipped(line, width))?;
-            }
+            write!(out, "{display}\x1b[0m")?;
+            rendered.push(display);
         }
-        out.flush()
+        out.write_all(b"\x1b[?25h\x1b[?2026l")?;
+        out.flush()?;
+        self.rendered = rendered;
+        Ok(())
     }
 }
 impl Drop for View {

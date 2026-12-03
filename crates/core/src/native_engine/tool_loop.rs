@@ -413,6 +413,7 @@ pub struct ToolLoopExecutor {
     provider_manager: Option<Arc<tokio::sync::Mutex<super::provider_manager::ProviderManager>>>,
     permission_manager: Option<Arc<PermissionManager>>,
     file_memory: Option<crate::services::memory_files::FileMemory>,
+    edit_tool_profile: crate::services::customization::EditToolProfile,
     prompt_profile: PromptProfile,
     /// `<system-reminder>` blocks placed before the first user message's text
     /// in every request; never saved to the transcript.
@@ -843,11 +844,10 @@ fn collect_file_tool_paths(value: &Value, out: &mut Vec<String>) {
             if map.get("type").and_then(Value::as_str) == Some("tool_use")
                 && map.get("name").is_some_and(file_tool)
             {
-                if let Some(path) = map
-                    .get("input")
-                    .and_then(|input| input["file_path"].as_str())
-                {
-                    out.push(path.to_owned());
+                if let Some(input) = map.get("input") {
+                    for path in crate::tools::read::requested_paths(input) {
+                        out.push(path.to_owned());
+                    }
                 }
             }
             if let Some(function) = map
@@ -858,7 +858,7 @@ fn collect_file_tool_paths(value: &Value, out: &mut Vec<String>) {
                     .as_str()
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
                     .unwrap_or_else(|| function["arguments"].clone());
-                if let Some(path) = arguments["file_path"].as_str() {
+                for path in crate::tools::read::requested_paths(&arguments) {
                     out.push(path.to_owned());
                 }
             }
@@ -2046,6 +2046,7 @@ impl ToolLoopExecutor {
             provider_manager: None,
             permission_manager: None,
             file_memory: None,
+            edit_tool_profile: crate::services::customization::EditToolProfile::Legacy,
             prompt_profile: PromptProfile::Desktop,
             context_reminders: Vec::new(),
             session_system_rules: String::new(),
@@ -3554,7 +3555,16 @@ impl ToolLoopExecutor {
         approved: bool,
     ) -> Result<Value> {
         let run = self.run_builtin_inner_with_id(tool_name, tool_input, Some(id), cwd, approved);
-        self.retain_command_metadata(tool_name, id, run).await
+        if matches!(tool_name, "Bash" | "PowerShell" | "Python") {
+            crate::tools::background_shell::FOREGROUND_CALL
+                .scope(
+                    id.to_owned(),
+                    self.retain_command_metadata(tool_name, id, run),
+                )
+                .await
+        } else {
+            self.retain_command_metadata(tool_name, id, run).await
+        }
     }
 
     async fn retain_command_metadata(
@@ -3877,7 +3887,7 @@ impl ToolLoopExecutor {
             .preference(crate::db::session_store::settings::PREFERENCES)
             .ok()?
             .unwrap_or_default()
-            .compact_reminder_percent();
+            .compact_reminder_percent(window);
         if used.saturating_mul(100) < window.saturating_mul(u64::from(threshold)) {
             return None;
         }
@@ -3961,19 +3971,28 @@ impl ToolLoopExecutor {
         self
     }
 
+    pub(crate) fn with_edit_tool_profile(
+        mut self,
+        profile: crate::services::customization::EditToolProfile,
+    ) -> Self {
+        self.edit_tool_profile = profile;
+        self
+    }
+
     /// The user's overrides, read again for every request and every call so a
     /// saved change applies without a restart. Damage is reported instead of
     /// quietly reopening every tool. An executor without a data directory has
     /// no file to read, so it uses the same defaults as a fresh install.
     fn customization(&self) -> Result<crate::services::customization::Customization> {
-        match self
+        let base = match self
             .search_config_path
             .as_deref()
             .and_then(crate::data_layout::data_root_of)
         {
-            Some(root) => crate::services::customization::load(root),
-            None => Ok(Default::default()),
-        }
+            Some(root) => crate::services::customization::load(root)?,
+            None => Default::default(),
+        };
+        Ok(base.with_edit_profile(self.edit_tool_profile))
     }
 
     /// Every built-in tool this environment can offer, before the loading
@@ -4546,6 +4565,49 @@ impl ToolLoopExecutor {
                         }
                     }
                     PathAuthorization::Allowed => {}
+                }
+            }
+        }
+        if tool_name == "Read" && tool_input.get("files").is_some_and(Value::is_array) {
+            if let Some(ref pm) = self.permission_manager {
+                let conv_id = self.conv_id.clone().unwrap_or_default();
+                let workspace_path = Some(self.workspace_cwd.clone());
+                let mut confirm_paths = Vec::new();
+                for path in crate::tools::read::requested_paths(tool_input) {
+                    let context = crate::permissions::PermissionContext {
+                        mcp_read_only: false,
+                        tool_name: "Read".to_owned(),
+                        tool_input: json!({ "file_path": path }),
+                        conversation_id: conv_id.clone(),
+                        user_id: None,
+                        workspace_path: workspace_path.clone(),
+                    };
+                    match pm.evaluate_permission(&context).result {
+                        PermissionResult::Denied(reason) => {
+                            return PermissionResult::Denied(format!(
+                                "'{path}' cannot be read: {reason}"
+                            ));
+                        }
+                        PermissionResult::RequiresConfirmation(_) => {
+                            confirm_paths.push(path.to_owned());
+                        }
+                        PermissionResult::Granted => {}
+                    }
+                }
+                if !confirm_paths.is_empty() {
+                    let approved_this_call =
+                        self.approved_call.as_ref().is_some_and(|approval| {
+                            !approval.pre_tool_hook
+                                && approval.tool == tool_name
+                                && approval.input == *tool_input
+                                && approval.id == tool_use_id
+                        });
+                    if !approved_this_call {
+                        return PermissionResult::RequiresConfirmation(format!(
+                            "Read requires confirmation before reading these files: {}",
+                            confirm_paths.join(", ")
+                        ));
+                    }
                 }
             }
         }
@@ -6173,22 +6235,43 @@ impl ToolLoopExecutor {
             .record_codegraph(root, output, store.as_deref());
     }
 
-    /// Like the reference CLI, Edit and overwriting Write require the file to
-    /// have been read in this conversation and to be unchanged since.
+    /// Like the reference CLI, Edit, overwriting Write, and ApplyPatch require
+    /// existing target files to have been read in this conversation and to be
+    /// unchanged since.
     fn unread_file_error(&mut self, tool_name: &str, tool_input: &Value) -> Option<String> {
-        if !matches!(tool_name, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+        if !matches!(
+            tool_name,
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "ApplyPatch"
+        ) {
+            return None;
+        }
+        let store = self.file_state_store();
+        let history = || {
+            let mut seen = Vec::new();
+            collect_file_tool_paths(&Value::Array(self.messages.clone()), &mut seen);
+            seen.iter().map(|path| self.file_key(path)).collect::<Vec<_>>()
+        };
+        if tool_name == "ApplyPatch" {
+            let paths =
+                crate::tools::apply_patch_tool::preflight_checked_paths(&self.workspace_cwd, tool_input)?;
+            if paths.is_empty() {
+                return None;
+            }
+            let history = history();
+            for path in paths {
+                if let Some(error) =
+                    self.file_state
+                        .check("Edit", &path, store.as_deref(), || history.clone())
+                {
+                    return Some(format!("{}: {error}", path.display()));
+                }
+            }
             return None;
         }
         let file_path = tool_input["file_path"]
             .as_str()
             .or_else(|| tool_input["notebook_path"].as_str())?;
         let key = self.file_key(file_path);
-        let store = self.file_state_store();
-        let history = || {
-            let mut seen = Vec::new();
-            collect_file_tool_paths(&Value::Array(self.messages.clone()), &mut seen);
-            seen.iter().map(|path| self.file_key(path)).collect()
-        };
         let history = history();
         self.file_state
             .check(tool_name, &key, store.as_deref(), || history)
@@ -6210,12 +6293,38 @@ impl ToolLoopExecutor {
             tool_name,
             "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit"
         ) {
-            if let Some(file_path) = tool_input["file_path"]
+            if tool_name == "Read" && tool_input.get("files").is_some_and(Value::is_array) {
+                if self.file_state.session.is_none() {
+                    if let Some(entries) = value.get("files").and_then(Value::as_array) {
+                        for entry in entries {
+                            if entry["ok"].as_bool() == Some(true) {
+                                if let Some(file_path) = entry["file_path"].as_str() {
+                                    self.record_seen_file(file_path);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let Some(file_path) = tool_input["file_path"]
                 .as_str()
                 .or_else(|| tool_input["notebook_path"].as_str())
             {
                 if tool_name != "Read" || self.file_state.session.is_none() {
                     self.record_seen_file(file_path);
+                }
+            }
+        } else if tool_name == "ApplyPatch" && value["success"].as_bool() == Some(true) {
+            if let Some(applied) = value.get("applied").and_then(Value::as_array) {
+                for entry in applied {
+                    if entry["action"].as_str() == Some("deleted") {
+                        continue;
+                    }
+                    if let Some(path) = entry["destination"]
+                        .as_str()
+                        .or_else(|| entry["path"].as_str())
+                    {
+                        self.record_seen_file(path);
+                    }
                 }
             }
         }

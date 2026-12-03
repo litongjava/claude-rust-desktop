@@ -251,13 +251,7 @@ pub fn save(root: &Path, session: &str, content: &str) -> Result<PathBuf> {
 }
 
 /// Exact session path only, including equivalent Windows drive/UNC spellings.
-pub fn is_document_tool(root: &Path, session: &str, tool: &str, input: &serde_json::Value) -> bool {
-    if !matches!(tool, "Read" | "Write" | "Edit") {
-        return false;
-    }
-    let Some(candidate) = input["file_path"].as_str() else {
-        return false;
-    };
+fn matches_plan_path(root: &Path, session: &str, candidate: &str) -> bool {
     if candidate
         .split(['/', '\\'])
         .any(|part| matches!(part, "." | ".."))
@@ -289,6 +283,30 @@ pub fn is_document_tool(root: &Path, session: &str, tool: &str, input: &serde_js
         })
 }
 
+pub fn is_document_tool(root: &Path, session: &str, tool: &str, input: &serde_json::Value) -> bool {
+    if tool == "ApplyPatch" {
+        let Some(paths) = crate::tools::apply_patch_tool::parsed_raw_paths(input) else {
+            return false;
+        };
+        return !paths.is_empty()
+            && paths
+                .iter()
+                .all(|candidate| matches_plan_path(root, session, candidate));
+    }
+    if !matches!(tool, "Read" | "Write" | "Edit") {
+        return false;
+    }
+    let paths = if tool == "Read" {
+        crate::tools::read::requested_paths(input)
+    } else {
+        input["file_path"].as_str().into_iter().collect()
+    };
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|candidate| matches_plan_path(root, session, candidate))
+}
+
 pub fn edit_document(
     root: &Path,
     session: &str,
@@ -296,7 +314,7 @@ pub fn edit_document(
     input: &serde_json::Value,
 ) -> Result<serde_json::Value> {
     ensure!(
-        matches!(tool, "Write" | "Edit") && is_document_tool(root, session, tool, input),
+        matches!(tool, "Write" | "Edit" | "ApplyPatch") && is_document_tool(root, session, tool, input),
         "Only the current session plan file may be edited"
     );
     let previous = read(root, session)?;
@@ -305,6 +323,56 @@ pub fn edit_document(
             .as_str()
             .context("content required")?
             .to_owned()
+    } else if tool == "ApplyPatch" {
+        use crate::tools::apply_patch::{self, PatchInputs, PlannedChange};
+        let patch_text = input["patch"].as_str().context("patch required")?;
+        let parsed = apply_patch::parse_patch(patch_text)
+            .map_err(|error| anyhow::anyhow!("Invalid plan patch: {error}"))?;
+        ensure!(
+            parsed.operations.len() == 1,
+            "Plan patch must contain a single operation targeting the session plan file"
+        );
+        let target_key = match &parsed.operations[0] {
+            apply_patch::PatchOperation::Add { path, .. }
+            | apply_patch::PatchOperation::Update { path, .. } => path.clone(),
+            _ => anyhow::bail!("Plan file only supports Add File or Update File patches"),
+        };
+        let mut inputs = PatchInputs::new();
+        if let Some(existing) = previous.as_deref() {
+            inputs.insert(target_key, existing.as_bytes().to_vec());
+        }
+        let plan = apply_patch::plan_patch(&parsed, &inputs)
+            .map_err(|error| anyhow::anyhow!("Plan patch failed: {error}"))?;
+        let new_bytes = match plan.changes.into_iter().next() {
+            Some(PlannedChange::Add { contents, .. })
+            | Some(PlannedChange::Update {
+                new_contents: contents,
+                ..
+            }) => contents,
+            _ => anyhow::bail!("Plan file only supports Add File or Update File patches"),
+        };
+        ensure!(new_bytes.len() <= MAX_PLAN_BYTES, "Plan exceeds 256 KiB");
+        String::from_utf8(new_bytes).context("Plan file must be UTF-8 text")?
+    } else if let Some(edits) = input.get("edits").and_then(serde_json::Value::as_array) {
+        ensure!(!edits.is_empty(), "edits must not be empty");
+        let mut working = previous
+            .as_deref()
+            .context("Plan file does not exist")?
+            .to_owned();
+        for (idx, edit) in edits.iter().enumerate() {
+            let old = edit["old_string"]
+                .as_str()
+                .with_context(|| format!("edit {} old_string required", idx + 1))?;
+            let new = edit["new_string"]
+                .as_str()
+                .with_context(|| format!("edit {} new_string required", idx + 1))?;
+            let all = edit["replace_all"].as_bool().unwrap_or(false);
+            let (updated, _) = crate::tools::text_edit::replace(&working, old, new, all)
+                .map_err(|error| anyhow::anyhow!("Edit {}: {error}", idx + 1))?;
+            ensure!(updated.len() <= MAX_PLAN_BYTES, "Plan exceeds 256 KiB");
+            working = updated;
+        }
+        working
     } else {
         let old = input["old_string"]
             .as_str()
@@ -553,5 +621,60 @@ mod tests {
             path(&alias, "session").unwrap(),
             path(actual.path(), "session").unwrap()
         );
+    }
+
+    #[test]
+    fn plan_document_supports_apply_patch_and_multi_edit() {
+        let root = tempfile::tempdir().unwrap();
+        let plan_path = path(root.path(), "s1").unwrap();
+        let add_patch = format!(
+            "*** Begin Patch\n*** Add File: {}\n+# Plan\n+step 1\n+step 2\n*** End Patch",
+            plan_path.display()
+        );
+        let add_input = serde_json::json!({"patch": add_patch});
+        assert!(is_document_tool(root.path(), "s1", "ApplyPatch", &add_input));
+        edit_document(root.path(), "s1", "ApplyPatch", &add_input).unwrap();
+        assert_eq!(
+            read(root.path(), "s1").unwrap().as_deref(),
+            Some("# Plan\nstep 1\nstep 2\n")
+        );
+
+        // Update via ApplyPatch.
+        let upd_patch = format!(
+            "*** Begin Patch\n*** Update File: {}\n@@\n # Plan\n-step 1\n+step one\n*** End Patch",
+            plan_path.display()
+        );
+        edit_document(root.path(), "s1", "ApplyPatch", &serde_json::json!({"patch": upd_patch}))
+            .unwrap();
+        assert_eq!(
+            read(root.path(), "s1").unwrap().as_deref(),
+            Some("# Plan\nstep one\nstep 2\n")
+        );
+
+        // Update via merged Edit with edits array.
+        let multi = serde_json::json!({
+            "file_path": plan_path.to_string_lossy(),
+            "edits": [
+                {"old_string": "step one", "new_string": "step 1a"},
+                {"old_string": "step 2", "new_string": "step 2a"}
+            ]
+        });
+        edit_document(root.path(), "s1", "Edit", &multi).unwrap();
+        assert_eq!(
+            read(root.path(), "s1").unwrap().as_deref(),
+            Some("# Plan\nstep 1a\nstep 2a\n")
+        );
+
+        // Patch touching a non-plan file is rejected by is_document_tool.
+        let mixed_patch = format!(
+            "*** Begin Patch\n*** Update File: {}\n@@\n-step 1a\n+x\n*** Add File: /tmp/other.txt\n+hi\n*** End Patch",
+            plan_path.display()
+        );
+        assert!(!is_document_tool(
+            root.path(),
+            "s1",
+            "ApplyPatch",
+            &serde_json::json!({"patch": mixed_patch})
+        ));
     }
 }

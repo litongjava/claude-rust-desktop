@@ -307,7 +307,7 @@ impl Server {
             Ok::<_,anyhow::Error>(())
         }).await;
         let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
     }
 }
 
@@ -318,9 +318,12 @@ pub async fn shutdown_all() {
 }
 async fn shutdown_in(runtime: &Arc<Runtime>) {
     let servers = std::mem::take(&mut *runtime.pool.lock().await);
-    for (_, (_, mut server)) in servers {
-        server.shutdown().await;
-    }
+    futures::future::join_all(
+        servers
+            .into_values()
+            .map(|(_, mut server)| async move { server.shutdown().await }),
+    )
+    .await;
 }
 
 /// Best-effort feedback only from a previously approved, running server which

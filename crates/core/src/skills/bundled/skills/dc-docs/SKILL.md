@@ -316,8 +316,20 @@ cargo build --release --locked -p deepseek-code-cli --bin dcl
 | --- | --- |
 | 核心解析、状态、发现 | `cargo test --locked -p deepseek-code-core --lib <filter>` |
 | CLI 格式化、状态文件、斜杠派发 | `cargo test --locked -p deepseek-code-cli --bin dcl <filter>` |
-| 真实进程、HTTP 形状、会话 DB | `cargo test --locked -p deepseek-code-cli --test <group> <module>::<filter>` |
-| REPL 提示、面板渲染、按键处理 | PTY harness（`scripts/drive_dcl.py` / `references/pty-harness.md`） |
+| 真实进程、HTTP 形状、会话 DB | `cargo test --locked -p deepseek-code-cli --test <group> <module>::<filter>`（`<group>` 含 `tools_cli`、`terminal_pty`、`sessions_misc`、`worker_sessions`、`hooks_security`、`super_agent`、`sandbox`、`diagnostics`） |
+| REPL 提示、面板渲染、按键处理 | Linux/macOS 优先 `cargo test --locked -p deepseek-code-cli --test terminal_pty` 或 `tmux`；Windows 用 `$SKILL_DIR/scripts/drive_dcl.py`（见 §10 与 `references/pty-harness.md`） |
+
+**复用现有测试基础设施，勿手写一次性测试脚手架**：
+
+- 验证真实进程、HTTP 请求体（tools schema、提示词、SSE）、权限和会话 DB 时，**直接运行或扩充 `crates/cli/tests/` 下的现有集成测试**（已自带本地 mock HTTP 服务、`config.json` 夹具和会话库断言），不要临时手写 Python mock HTTP 服务或手工拼装 `config.json`（容易遗漏必填字段或单线程阻塞）。
+- 验收已安装二进制（如 `/usr/local/bin/dcl`）时：先按 §1 核对 SHA-256，再执行 `"$DCL" --version` 与 `"$DCL" config show` 确认安装入口与工具注册表生效；行为回归与端到端验证通过上述 `cargo test` 集成测试和 `$SKILL_DIR/scripts/`（`inspect_dcl.py`、`drive_dcl.py`、`steer_run.py`）完成。
+- 在 dcl Worker 或后台任务里运行 `cargo test` 时，必须清除继承的宿主环境变量，避免临时会话撞上控制通道或模型快照校验：
+
+```bash
+env -u DEEPSEEK_CODE_DATA_DIR -u DEEPSEEK_CODE_BACKGROUND_CONTROL -u DEEPSEEK_CODE_BACKGROUND_JOB \
+  -u DEEPSEEK_CODE_WORKER_MODEL -u DEEPSEEK_CODE_WORKER_AUTO_ROUTE -u DEEPSEEK_CODE_CHILD_API_KEY \
+  cargo test --locked --no-fail-fast -p deepseek-code-cli --test tools_cli
+```
 
 修改 `crates/cli` 或 `crates/core` 前先读 `docs/cli-regression-tests.md`；修改 `src/` 或 `src-tauri/` 前先读 `docs/desktop-regression-tests.md`。测试隔离统一使用 `--data-dir <temp>` + 本地 mock 端点，不碰真实会话与凭据。
 

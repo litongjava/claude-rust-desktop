@@ -299,8 +299,9 @@ async fn disabled_setting_suppresses_sdk_resume_and_generation() {
     let session = result["session_id"].as_str().unwrap();
     first.frame("prompt_suggestion").await;
     assert!(first.finish().await.0.success());
+    std::fs::create_dir_all(root.path().join("data/config")).unwrap();
     std::fs::write(
-        root.path().join("data/settings.json"),
+        root.path().join("data/config/settings.json"),
         r#"{"promptSuggestionEnabled":false}"#,
     )
     .unwrap();

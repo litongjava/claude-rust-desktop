@@ -282,18 +282,16 @@ fn reconstruct_history_related_records_and_fork_after_rewind() -> Result<()> {
         let body = blobs[0]["body"].as_str().unwrap();
         assert_eq!(serde_json::from_str::<String>(body)?, large);
         assert_eq!(blobs[0]["hash"], hash(body.as_bytes()));
-        let snapshots: Vec<Value> = serde_json::from_str(
-            of(rows, "request_snapshot")[0]["requests_json"]
-                .as_str()
-                .unwrap(),
-        )?;
+        // Each trajectory request is exported as its own row.
+        let snapshots = of(rows, "request_snapshot");
         assert_eq!(snapshots.len(), 2);
         let requests = of(rows, "model_request");
         for r in snapshots {
-            assert_eq!(r["systemPromptRef"], blobs[0]["hash"]);
+            assert_eq!(r["message_id"], assistant["id"]);
+            assert_eq!(r["system_prompt_ref"], blobs[0]["hash"]);
             assert!(requests
                 .iter()
-                .any(|n| n["id"] == r["id"] && n["message_id"] == assistant["id"]));
+                .any(|n| n["id"] == r["request_id"] && n["message_id"] == assistant["id"]));
         }
         assert_eq!(of(rows, "tool_note")[0]["note"], "note");
         assert_eq!(of(rows, "tool_duration")[0]["duration_ms"], 52);

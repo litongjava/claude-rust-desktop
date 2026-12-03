@@ -76,6 +76,25 @@ impl RuntimePaths {
         Ok(self.open_stores()?.host_handle())
     }
 
+    /// Read the shared user settings document without creating it.
+    pub fn user_settings(&self) -> Result<serde_json::Value> {
+        crate::services::shell_settings::document(&self.data_dir)
+    }
+
+    /// Change one top-level key under the settings lock and atomically replace the document.
+    pub fn set_user_setting(
+        &self,
+        key: &str,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let path = self.layout().config_file("settings.json");
+        let _lock = crate::services::permission_updates::lock_settings(&path)?;
+        let mut settings = self.user_settings()?;
+        settings[key] = value;
+        crate::services::shell_settings::save_document(&self.data_dir, &settings)?;
+        Ok(settings)
+    }
+
     /// Read without silently discarding malformed configuration or creating defaults.
     pub fn read_config(&self) -> Result<AppConfig> {
         let path = self.layout().config_file("config.json");

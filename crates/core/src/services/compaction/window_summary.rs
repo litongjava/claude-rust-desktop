@@ -1,7 +1,7 @@
 //! Deterministic summary of a physically selected, consolidated session prefix.
 use super::microcompact::{notice_status, notification, pending_notice, tool_target};
 use super::outcome::{HandleKind, ToolOutcome};
-use crate::db::{message_repo::ToolCallRow, session_store::SessionRead};
+use crate::db::session_store::{CompactionToolResult, SessionRead};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,14 +129,14 @@ impl Summary {
         }
     }
 
-    fn tool(&mut self, row: ToolCallRow) {
+    fn tool(&mut self, row: CompactionToolResult) {
         let args: Value =
             serde_json::from_str(row.input.as_deref().unwrap_or("")).unwrap_or(Value::Null);
         let mut call = match tool_target(&args).or_else(|| args["notebook_path"].as_str()) {
             Some(target) => format!("{} {}", row.name, excerpt(target, TARGET_BYTES)),
             None => row.name.clone(),
         };
-        let raw = row.output.as_deref();
+        let raw = row.model_text.as_deref();
         if raw.is_none() {
             call.push_str(" (no result recorded)");
         }

@@ -1372,7 +1372,7 @@ mod tests {
             "Batch independent tool calls in one turn",
             "Prefer dedicated read/search tools and omit redundant `cd`",
             "Verify once with a compound command; do not re-run passing checks",
-            "Use `MultiEdit` for multiple edits in one file",
+            "Batch multiple edits in one file",
             "Never poll with `sleep`",
         ] {
             assert!(prompt.contains(required), "missing efficiency rule: {required}");

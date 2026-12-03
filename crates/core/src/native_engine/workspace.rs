@@ -962,12 +962,12 @@ mod tests {
             .unwrap();
         assert!(result.is_err(), "the forced failure must propagate");
         assert_eq!(
-            count("projects"),
+            count("deepseek_code_projects"),
             projects_before,
             "a partial project was committed"
         );
         assert_eq!(
-            count("project_folders"),
+            count("deepseek_code_project_folders"),
             folders_before,
             "partial folders were committed"
         );

@@ -41,6 +41,10 @@ const FLAG_ONLY: &[(&[&str], &str)] = &[
         "Scheduling receipts describe future triggers, not an executing job.",
     ),
     (
+        &["Restart"],
+        "The receipt queues a host relaunch after the turn; nothing runs in the background.",
+    ),
+    (
         &[
             "EnterWorktree",
             "ExitWorktree",

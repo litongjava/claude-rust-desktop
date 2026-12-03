@@ -257,6 +257,11 @@ impl Channel {
     }
 
     pub async fn close(&mut self) {
+        self.close_with_timeout(std::time::Duration::from_secs(2))
+            .await;
+    }
+
+    async fn close_with_timeout(&mut self, timeout: std::time::Duration) {
         match self {
             Self::Http {
                 client,
@@ -266,18 +271,19 @@ impl Channel {
                 ..
             } => {
                 // Streamable HTTP ends a session with DELETE; servers may decline.
-                let _ = headers
+                // Bound best-effort remote teardown so worker exit cannot hang.
+                let request = headers
                     .iter()
                     .fold(client.delete(url.as_str()), |request, (key, value)| {
                         request.header(key, value)
                     })
                     .header("mcp-session-id", id.as_str())
-                    .send()
-                    .await;
+                    .timeout(timeout);
+                let _ = tokio::time::timeout(timeout, request.send()).await;
             }
             Self::Sse { reader, .. } => reader.abort(),
             Self::WebSocket(socket) => {
-                let _ = socket.close().await;
+                let _ = tokio::time::timeout(timeout, socket.close()).await;
             }
             _ => {}
         }
@@ -301,5 +307,34 @@ mod tests {
             ]
         );
         assert_eq!(buffer, "data: {\"id\"");
+    }
+
+    #[tokio::test]
+    async fn http_close_is_bounded_when_server_hangs() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+
+        let mut channel = Channel::Http {
+            client: reqwest::Client::new(),
+            url: format!("http://{addr}/mcp"),
+            headers: HashMap::new(),
+            session: Some("session-1".into()),
+            inbox: VecDeque::new(),
+        };
+
+        let start = std::time::Instant::now();
+        channel
+            .close_with_timeout(std::time::Duration::from_millis(120))
+            .await;
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "HTTP close hung for {:?}",
+            start.elapsed()
+        );
+        server.abort();
     }
 }

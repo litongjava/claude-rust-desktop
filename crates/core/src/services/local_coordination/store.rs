@@ -149,8 +149,12 @@ impl Store {
     pub fn open_read(paths: &CoordinationPaths) -> CoordResult<Option<Self>> {
         #[cfg(not(unix))]
         {
-            let _ = paths;
-            return Err(CoordinationError::UnsupportedPlatform);
+            // An absent root has an empty snapshot even without a registry adapter.
+            match std::fs::symlink_metadata(&paths.root) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.into()),
+                Ok(_) => Err(CoordinationError::UnsupportedPlatform),
+            }
         }
         #[cfg(unix)]
         {
@@ -2168,7 +2172,7 @@ mod tests {
         // Only allowlisted columns exist; there is no free-form metadata.
         let columns: Vec<String> = store
             .connection()
-            .prepare("PRAGMA table_info(instances)")?
+            .prepare("PRAGMA table_info(deepseek_code_instances)")?
             .query_map([], |row| row.get::<_, String>(1))?
             .collect::<rusqlite::Result<_>>()?;
         let expected = [

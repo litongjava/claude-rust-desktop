@@ -114,6 +114,8 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             | ("conpty.rs", "start")
             | ("sandbox.rs", "bridge_executable")
             | ("dcd-server.rs", "default_web_dir")
+            // Starts the session worker; no prompt or directive is passed.
+            | ("mcp_owner.rs", "mcp_call")
     ) || reviewed_test_lookup(file, function)
 }
 
@@ -126,6 +128,8 @@ fn reviewed_test_lookup(file: &str, function: &str) -> bool {
             "shared_delivery_is_once_and_requires_live_owner"
                 | "process_exit_kills_background_tree"
         ) | ("workspace.rs", "spawn_git_fixture" | "git_fixture_command")
+            // Re-executes this exact libtest to isolate process-wide terminal settings.
+            | ("golden.rs", "default_transcript_matches_main_in_all_four_views")
             | (
                 "background_shell.rs",
                 "cross_process_writer_feeds_an_owner_in_another_process"
@@ -179,7 +183,9 @@ fn dcl_prompt_launches_require_the_origin_builder() {
     let symbols = Regex::new(r"\bfn\s+(\w+)\s*[<(]|\b(current_exe)\s*\(").unwrap();
     let mut violations = Vec::new();
     for tree in ["crates/core/src", "crates/cli/src", "src-tauri/src"] {
-        for entry in walkdir::WalkDir::new(root.join(tree)) {
+        let source_root = root.join(tree);
+        let mut visited = 0;
+        for entry in walkdir::WalkDir::new(&source_root) {
             let entry = entry.unwrap();
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "rs")
@@ -188,9 +194,15 @@ fn dcl_prompt_launches_require_the_origin_builder() {
                     .unwrap()
                     .to_string_lossy()
                     .ends_with("tests.rs")
+                || path
+                    .strip_prefix(&source_root)
+                    .unwrap()
+                    .components()
+                    .any(|part| part.as_os_str() == "tests")
             {
                 continue;
             }
+            visited += 1;
             let source = std::fs::read_to_string(path).unwrap();
             let source = test_modules.replace_all(&source, "");
             let mut production = source.into_owned();
@@ -215,6 +227,7 @@ fn dcl_prompt_launches_require_the_origin_builder() {
                 violations.push(format!("{}: {hit}", path.display()));
             }
         }
+        assert!(visited > 0, "no production Rust files scanned in {tree}");
     }
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
