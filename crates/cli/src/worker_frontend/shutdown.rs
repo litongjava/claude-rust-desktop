@@ -382,7 +382,16 @@ impl Shutdown {
             return;
         }
         if let Some(target) = &state.attachment {
-            target.log(&state.diagnostic());
+            let message = format!("Frontend observed: {}", state.diagnostic());
+            if super::append_job_observation(&target.root, &target.job.id, &message).is_err() {
+                // No receipt for an open failure or short write. Recheck the
+                // current revision before retrying within the original deadline.
+                if state.deadline.is_some_and(|end| Instant::now() < end.0) {
+                    std::thread::sleep(Duration::from_millis(20));
+                    self.wake();
+                }
+                return;
+            }
         }
         self.request.send_if_modified(|s| {
             if s.revision != state.revision {

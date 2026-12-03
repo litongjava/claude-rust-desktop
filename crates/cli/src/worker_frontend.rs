@@ -86,14 +86,15 @@ impl StateRetry {
 }
 
 fn log_job_observation(root: &std::path::Path, id: &str, message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+    let _ = append_job_observation(root, id, message);
+}
+
+fn append_job_observation(root: &std::path::Path, id: &str, message: &str) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(root.join("tasks/background").join(id).join("stderr.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Utc::now().to_rfc3339());
-    }
+        .open(root.join("tasks/background").join(id).join("stderr.log"))?;
+    crate::terminal_output::write_record(&mut file, format_args!("{} {message}", chrono::Utc::now().to_rfc3339()))
 }
 
 #[test]
