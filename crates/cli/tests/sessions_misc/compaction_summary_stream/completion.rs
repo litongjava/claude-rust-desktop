@@ -621,3 +621,90 @@ async fn standalone_compaction_uses_its_provider_and_leaves_the_session_settings
     assert_eq!(calls.last().unwrap().1["model"], Protocol::Chat.model());
     server.abort();
 }
+
+#[tokio::test]
+async fn standalone_compaction_requires_the_execution_lease() {
+    let gateway = Gateway::open(Protocol::Chat, "/v1", true).await;
+    gateway.print("Seed the transcript.", false).await;
+    let shard = gateway.store.db.open_session(&gateway.id).unwrap();
+    let _owner = shard.acquire_execution().unwrap();
+    let output = workspace_command(&gateway.paths, gateway.root.path())
+        .args(["sessions", "compact", &gateway.id])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("execution lease"));
+    assert!(gateway
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(kind, _)| kind != "compaction"));
+    assert!(shard
+        .repository()
+        .messages()
+        .unwrap()
+        .iter()
+        .all(|m| !m.is_compact_boundary));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn standalone_interrupt_reports_only_a_committed_boundary() {
+    for (hook, committed) in [("PreCompact", false), ("PostCompact", true)] {
+        let gateway = Gateway::open(Protocol::Chat, "/v1", true).await;
+        gateway.print("Seed the transcript.", false).await;
+        std::fs::write(gateway.paths.data_dir.join("config/settings.json"), json!({"hooks": {
+            (hook): [{"matcher":"^manual$", "hooks":[{"type":"command", "command":"touch hook-started && sleep 10"}]}]
+        }}).to_string()).unwrap();
+        let mut cmd = workspace_command(&gateway.paths, gateway.root.path());
+        let child = cmd
+            .args(["sessions", "compact", &gateway.id])
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !gateway.root.path().join("hook-started").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("compact hook started");
+        let shard = gateway.store.db.open_session(&gateway.id).unwrap();
+        assert!(shard.acquire_execution().is_err(), "release during {hook}");
+        let pid = i32::try_from(child.id().unwrap()).unwrap();
+        assert!(pid > 0);
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+        let output = tokio::time::timeout(Duration::from_secs(5), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            committed,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if committed {
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["message_id"], gateway.boundary().message_id);
+            assert_eq!(
+                report["summarized_messages"],
+                gateway.boundary().summarized_messages
+            );
+        } else {
+            assert!(output.stdout.is_empty());
+            assert!(shard
+                .repository()
+                .messages()
+                .unwrap()
+                .iter()
+                .all(|m| !m.is_compact_boundary));
+        }
+    }
+}
