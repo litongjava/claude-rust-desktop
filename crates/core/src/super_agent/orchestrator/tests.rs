@@ -269,6 +269,30 @@ async fn manual_plan_approval_launches_then_resumes_the_same_coder_once() {
     .unwrap();
     assert_eq!(answered["status"], "APPROVED");
 
+    // The plan can be durable before its publishing worker releases its execution lease.
+    let writer = fixture
+        .context
+        .db
+        .open_session(&coder)
+        .unwrap()
+        .acquire_execution()
+        .unwrap();
+    for _ in 0..2 {
+        let waiting = orchestrator.tick(&fixture.router).await.unwrap();
+        assert!(
+            waiting.blocked.is_empty() && waiting.launched.is_empty(),
+            "{waiting:?}"
+        );
+        assert!(
+            waiting
+                .waiting
+                .iter()
+                .any(|s| s.contains("previous member turn")),
+            "{waiting:?}"
+        );
+        assert_eq!(fixture.launch_jobs(&task), 1);
+    }
+    drop(writer);
     let fourth = orchestrator.tick(&fixture.router).await.unwrap();
     assert!(
         fourth

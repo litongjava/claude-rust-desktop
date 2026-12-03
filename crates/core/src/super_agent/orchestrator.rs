@@ -250,6 +250,14 @@ impl Orchestrator {
             match self.advance(&store, &task, &mut report).await {
                 Ok(()) => {}
                 Err(error) if crate::foreground::refused(&error) => break,
+                Err(error)
+                    if error.is::<crate::native_engine::child_session::ActiveChildExecution>() =>
+                {
+                    report.waiting.push(format!(
+                        "{} waiting for the previous member turn to finish before resuming",
+                        task.task_id
+                    ));
+                }
                 Err(error) => {
                     let reason = format!("{error:#}");
                     report.blocked.push(format!("{}: {reason}", task.task_id));

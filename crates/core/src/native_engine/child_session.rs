@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, thiserror::Error)]
+#[error("Child session still has an active execution; stop it before resuming")]
+pub(crate) struct ActiveChildExecution;
+
 /// Prefix of the durable ownership record written for every launched child.
 pub const OWNER_KEY_PREFIX: &str = "child-owner.";
 
@@ -261,7 +265,7 @@ pub(crate) async fn prepare_child_session(
             // Never start a second process for a session that is still executing.
             ensure!(
                 !context.db.select_session(session)?.execution_active(&context.paths.data_dir)?,
-                "Child session still has an active execution; stop it before resuming"
+                ActiveChildExecution
             );
             let stored = child
                 .workspace_path

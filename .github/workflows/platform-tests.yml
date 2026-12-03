@@ -76,7 +76,7 @@ jobs:
           logs.mkdir()
           commands = [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-foundation', '-p', 'deepseek-code-toolscript', '-p', 'deepseek-code-computer-use', '--lib', '--', '--nocapture'], 'shared-crates-unit')]
           commands += [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-core', '--lib', name, '--', '--nocapture'], 'core-' + name.replace(':', '_')) for name in json.loads(os.environ['CORE_FILTERS'])]
-          tester_cases = ['tester_status_and_send_projection', 'tester_scheduling_and_completion_entry_matrix', 'tester_signoffs_bind_every_dispatch_and_observation', 'tester_stage_wait_and_recovery_matrix']
+          tester_cases = ['manual_plan_approval_launches_then_resumes_the_same_coder_once', 'tester_status_and_send_projection', 'tester_scheduling_and_completion_entry_matrix', 'tester_signoffs_bind_every_dispatch_and_observation', 'tester_stage_wait_and_recovery_matrix']
           if os.name != 'nt':
               tester_cases += ['tester_cleanup_entry_matrix', 'dropping_member_lock_releases_it_with_a_retained_descriptor']
           commands.append((['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-core', '--lib', '--', *tester_cases, '--nocapture'], 'core-tester-lifecycle'))
