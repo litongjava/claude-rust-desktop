@@ -92,12 +92,17 @@ pub fn set_effort(session: &Session, effort: Option<&str>) -> Result<()> {
     save(&session.store.db, &session.id, &settings)
 }
 
+fn remember_effort(session: &Session, level: &str) -> Result<()> {
+    set_effort(session, Some(level))?;
+    crate::config::save_default_effort(&session.paths, (level != "default").then_some(level))
+}
+
 /// Adjust the persisted effort for subsequent model requests.
 pub async fn step_effort(session: &Session, up: bool) -> Result<String> {
     let current = effective_effort(session, session.selected_provider().await?.model.effort.as_deref())?;
     let index = EFFORTS.iter().position(|level| Some(*level) == current.as_deref()).unwrap_or(0);
     let index = if up { (index + 1).min(EFFORTS.len() - 1) } else { index.saturating_sub(1) };
-    set_effort(session, Some(EFFORTS[index]))?;
+    remember_effort(session, EFFORTS[index])?;
     Ok(format!("Reasoning effort: {} (next turn)", EFFORTS[index]))
 }
 
@@ -118,7 +123,7 @@ pub fn copy_settings(db: &Stores, from: &str, to: &str) -> Result<()> {
 }
 
 /// The levels /effort and the model picker offer, in order.
-pub(crate) const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORTS: [&str; 7] = ["default", "off", "low", "medium", "high", "xhigh", "max"];
 
 /// The session's effort setting, None for the model default.
 pub(crate) fn session_effort(session: &Session) -> Result<Option<String>> {
@@ -210,6 +215,10 @@ pub(crate) async fn status_bar(session: &Session) -> crate::terminal::status_bar
         .flatten()
         .unwrap_or_default();
     crate::terminal::status_bar::StatusBarData {
+        active_mode: deepseek_code_core::modes::active_mode_id_for_workspace(
+            &session.paths.data_dir,
+            Some(&session.workspace),
+        ),
         model: session.binding_state().model.clone(),
         effort,
         user_host: crate::terminal::status_bar::current_user_host(),
@@ -366,7 +375,7 @@ pub(crate) fn compact_reminder_label(session: &Session) -> Result<String> {
 
 fn parse_effort(argument: &str) -> Result<Option<String>> {
     ensure!(
-        ["default", "off", "low", "medium", "high", "xhigh", "max"].contains(&argument),
+        EFFORTS.contains(&argument),
         "Usage: /effort default|off|low|medium|high|xhigh|max (model support varies)"
     );
     Ok((argument != "default").then(|| argument.to_owned()))
@@ -477,15 +486,14 @@ pub async fn handle(
                 command_eprintln!("{}", step_effort(session, argument == "+").await?);
                 return Ok(true);
             }
-            let mut settings = load(&session.store.db, &session.id)?;
-            if !argument.is_empty() {
-                settings.effort = parse_effort(argument)?;
-                save(&session.store.db, &session.id, &settings)?;
+            if argument.is_empty() {
+                let fallback = session.selected_provider().await?.model.effort;
+                let effort = effective_effort(session, fallback.as_deref())?;
+                command_eprintln!("Session effort: {}", effort.as_deref().unwrap_or("default"));
+            } else {
+                remember_effort(session, argument)?;
+                command_eprintln!("Session effort: {argument} (also saved for new sessions)");
             }
-            command_eprintln!(
-                "Session effort: {} (default follows --effort or the model default)",
-                settings.effort.as_deref().unwrap_or("default")
-            );
         }
         "/autocompact" => {
             let mut settings = load(&session.store.db, &session.id)?;
@@ -628,12 +636,11 @@ pub(crate) fn is_live_inspection(line: &str) -> bool {
     let line = line.trim();
     matches!(
         line,
-        "/agents"
+        "/agent" | "/agents"
             | "/subagents"
-            | "/list-agents"
-            | "/list-agents list"
-            | "/list-agents inbox"
-            | "/list-agents sent"
+            | "/subagents list"
+            | "/subagents inbox"
+            | "/subagents sent"
             | "/copy-session-id"
             | "/status"
             | "/status --check"
@@ -655,18 +662,17 @@ pub async fn live_inspection(session: &Session, prompt: &str) -> Option<String> 
         return Some(crate::extended_commands::copy_session_id(&session.id)
             .unwrap_or_else(|error| format!("{error:#}")));
     }
-    if prompt.trim() == "/agents" {
-        return Some(session.selected_session().and_then(|owner| crate::extended_commands::active_agents_for(&session.paths, &owner))
+    if matches!(prompt.trim(), "/agent" | "/agents") {
+        return Some(crate::services::context(&session.paths).and_then(|context| crate::agent_commands::center::text(&context, None))
             .unwrap_or_else(|error| format!("Agents: {error:#}")));
     }
-    if prompt.trim() == "/subagents" {
-        return Some(crate::services::context(&session.paths).and_then(|context| crate::terminal::subagents::entries(&context, &session.id)).map(|entries| entries.into_iter().map(|entry| format!("- {}{}  {}", entry.label, if entry.current { " (current)" } else { "" }, entry.id)).collect::<Vec<_>>().join("\n")).unwrap_or_else(|error| format!("Subagents: {error:#}")));
+    if matches!(prompt.trim(), "/subagents" | "/subagents list") {
+        return Some(crate::services::context(&session.paths)
+            .and_then(|context| crate::agent_commands::center::text(&context, Some(&session.id)))
+            .unwrap_or_else(|error| format!("Subagents: {error:#}")));
     }
-    if prompt.trim().starts_with("/list-agents") {
-        let result = match prompt.split_whitespace().nth(1) {
-            Some("inbox" | "sent") => crate::services::context(&session.paths).and_then(|context| deepseek_code_core::tools::agent_messages::execute_live(&context, &session.id, serde_json::json!({"operation":if prompt.trim().ends_with("sent") { "sent" } else { "receive" },"unread_only":false}))),
-            _ => crate::extended_commands::peer_sessions(&session.store, &session.paths.data_dir, &session.workspace, &session.id).map(|peers| serde_json::json!(peers)),
-        };
+    if matches!(prompt.trim(), "/subagents inbox" | "/subagents sent") {
+        let result = crate::services::context(&session.paths).and_then(|context| deepseek_code_core::tools::agent_messages::execute_live(&context, &session.id, serde_json::json!({"operation":if prompt.trim().ends_with("sent") { "sent" } else { "receive" },"unread_only":false})));
         return Some(
             result
                 .and_then(|value| Ok(serde_json::to_string_pretty(&value)?))
@@ -1133,6 +1139,11 @@ mod tests {
     #[test]
     fn only_status_answers_while_a_turn_runs() {
         assert!(is_live_inspection("/copy-session-id"));
+        for command in ["/subagents", "/subagents list", "/subagents inbox", "/subagents sent"] {
+            assert!(is_live_inspection(command), "{command}");
+        }
+        assert!(!is_live_inspection("/list-agents"));
+        assert!(!is_live_inspection("/subagents message child hello"));
         assert!(!is_live_inspection("/copy-session-id extra"));
         assert!(is_live_inspection("/agents"));
         assert!(!is_live_inspection("/agents definitions"));

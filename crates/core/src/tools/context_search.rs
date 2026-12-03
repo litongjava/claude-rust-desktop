@@ -319,7 +319,8 @@ fn literal_candidates(sources: &[Source], query: &str) -> Result<Option<Vec<bool
     }
     tx.commit()?;
     let phrase = format!("\"{}\"", query.replace('"', "\"\""));
-    let mut stmt = conn.prepare("SELECT rowid FROM deepseek_code_transcript WHERE transcript MATCH ?1")?;
+    let mut stmt =
+        conn.prepare("SELECT rowid FROM deepseek_code_transcript WHERE deepseek_code_transcript MATCH ?1")?;
     let mut rows = stmt.query([phrase])?;
     while let Some(row) = rows.next()? {
         candidates[row.get::<_, usize>(0)? - 1] = true;

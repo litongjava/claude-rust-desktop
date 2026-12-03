@@ -105,7 +105,7 @@ pub(crate) fn allowed_in_missing_workspace_readonly(command: &str, argument: &st
         "/resume" | "/history" | "/export" | "/copy" | "/copy-session-id" | "/context"
         | "/cost" | "/usage" | "/status" | "/sessions" | "/help" | "/vim"
         | "/scroll-speed" => true,
-        "/exit" | "/quit" => argument.is_empty(),
+        "/exit" | "/quit" | "/agents" | "/subagents" => argument.is_empty(),
         "/theme" | "/color" | "/output-style" => argument.is_empty(),
         "/tasks" => {
             let mut parts = argument.split_whitespace();
@@ -921,6 +921,13 @@ impl Session {
                 )
                 .context("Creating CLI session")?
         };
+        if resumed_id.is_none() && cli.effort.is_none() {
+            use deepseek_code_core::db::session_store::settings::{Preferences, PREFERENCES};
+            if let Some(effort) = crate::config::default_effort(paths)? {
+                let prefs = Preferences { effort: Some(effort), ..Default::default() };
+                store.db.open_session(&id)?.repository().set_preference(PREFERENCES, Some(&prefs))?;
+            }
+        }
         let id = if cli.fork_session {
             store.fork(&id)?
         } else {
@@ -2239,6 +2246,12 @@ impl Session {
         mut origin: TurnOrigin<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
+        // Verify session credentials before opening a turn timer or persisting
+        // the user prompt into session.db so a rejected launch leaves no orphan
+        // user row behind.
+        if !self.auto_route {
+            self.selected_provider().await?.ensure_current()?;
+        }
         // A new user prompt owns a new `--max-turns` budget; queued notification
         // turns run from `dispatch_input` and keep counting against this run.
         self.begin_run_requests();
@@ -2548,6 +2561,12 @@ impl Session {
         completion: &mut TurnCompletion<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
+        // Verify session credentials before opening a turn timer or persisting
+        // the user prompt into session.db so a rejected launch leaves no orphan
+        // user row behind.
+        if !self.auto_route {
+            self.selected_provider().await?.ensure_current()?;
+        }
         // Own the session before the turn becomes visible, and keep that
         // ownership until the turn is persisted. The engine only borrows a clone
         // while it runs, so a terminal that resumes during compaction, hooks or
@@ -3135,6 +3154,10 @@ impl Session {
                         crate::terminal::live::Action::GoalDecision { .. } => {
                             progress.notice("Goal proposals require the attached session frontend.");
                         },
+                        crate::terminal::live::Action::Resume(target) => {
+                            if let Some(reader) = input.as_mut() { reader.queue_prompt(format!("/resume {target}")); }
+                            progress.notice("The selected session will open after this turn.");
+                        },
                         crate::terminal::live::Action::Detach => {
                             progress.notice("This turn is not owned by a background worker.");
                         },
@@ -3303,6 +3326,10 @@ impl Session {
                             },
                             crate::terminal::live::Action::Cancel => bail!("Interrupted"),
                             crate::terminal::live::Action::GoalDecision { .. } => progress.notice("Goal proposals require the attached session frontend."),
+                            crate::terminal::live::Action::Resume(target) => {
+                                if let Some(reader) = input.as_mut() { reader.queue_prompt(format!("/resume {target}")); }
+                                progress.notice("The selected session will open after this turn.");
+                            },
                             crate::terminal::live::Action::Detach => progress.notice("This turn is not owned by a background worker."),
                             crate::terminal::live::Action::Queue(prompt) => {
                                 // Tracked with steered input so a later update keeps it on screen.
@@ -4166,6 +4193,7 @@ impl Session {
                         reader.queue_prompt(format!("/btw {question}"))
                     }
                     crate::terminal::live::Action::Draft(draft) => reader.restore_draft(draft),
+                    crate::terminal::live::Action::Resume(target) => reader.queue_prompt(format!("/resume {target}")),
                     crate::terminal::live::Action::CyclePermission => {
                         self.cycle_permission_mode().await?;
                     }
@@ -4343,6 +4371,7 @@ async fn wait_answer(
                         }
                     },
                     Some(crate::terminal::live::Action::Cancel)|None=>bail!("Interrupted"),
+                    Some(crate::terminal::live::Action::Resume(_))=>progress.notice("Answer the pending question before switching sessions."),
                     Some(crate::terminal::live::Action::Detach)=>progress.notice("Answer the pending question before detaching."),
                     Some(crate::terminal::live::Action::GoalDecision { .. })=>progress.notice("Answer the pending question first."),
                     Some(crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
@@ -6604,6 +6633,9 @@ mod missing_workspace_tests {
             ("/help", ""),
             ("/vim", ""),
             ("/scroll-speed", "5"),
+            ("/agent", ""),
+            ("/agents", ""),
+            ("/subagents", ""),
             ("/exit", ""),
             ("/quit", ""),
             ("/theme", ""),
@@ -6642,7 +6674,8 @@ mod missing_workspace_tests {
             ("/memory", ""),
             ("/lsp", ""),
             ("/mcp", ""),
-            ("/agents", ""),
+            ("/agents", "model general other"),
+            ("/subagents", "message other hey"),
             ("/skills", ""),
             ("/plugins", ""),
             ("/tools", ""),

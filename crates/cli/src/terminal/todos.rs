@@ -30,6 +30,9 @@ pub(crate) fn pinned_rows(
         return Vec::new();
     }
     let completed = todos.iter().filter(|(_, s)| s == "completed").count();
+    if completed == todos.len() {
+        return Vec::new();
+    }
     let current = todos.iter().filter(|(_, s)| s == "in_progress").count();
     let pending = todos.len() - completed - current;
     let title = format!("Todos ({completed} completed, {current} in progress, {pending} to do)");
@@ -88,13 +91,13 @@ mod tests {
     }
 
     #[test]
-    fn completed_list_immediately_precedes_status_and_an_empty_list_adds_no_rows() {
+    fn legacy_completed_list_and_empty_list_add_no_footer_rows() {
         let status = "✻ Sautéed for 43s · done 11:16 PM";
         let todos = vec![
             ("发送原文".into(), "completed".into()),
             ("核对状态".into(), "completed".into()),
         ];
-        assert_eq!(change_view::plain(&turn_footer(&todos, 80, status)), format!("Todos (2 completed, 0 in progress, 0 to do)\n[x]  #1  发送原文\n[x]  #2  核对状态\n{status}"));
+        assert_eq!(change_view::plain(&turn_footer(&todos, 80, status)), status);
         assert_eq!(change_view::plain(&turn_footer(&[], 80, status)), status);
     }
 }

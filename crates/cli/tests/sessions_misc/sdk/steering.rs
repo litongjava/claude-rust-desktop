@@ -572,6 +572,29 @@ async fn interrupt_manual_compact_reports_whether_the_boundary_was_saved() {
 }
 
 #[tokio::test]
+async fn stats_doctor_aliases_return_identical_local_reports() {
+    let server = Server::start(false, Mode::Text).await;
+    let root = tempfile::tempdir().unwrap();
+    let mut client = Client::start(root.path(), &server, &[]);
+    for (name, alias, heading) in [
+        ("/skill-doctor", "/doctor skill", "Skills loaded this session"),
+        ("/experience-doctor", "/doctor experience", "Experience index for a new session"),
+    ] {
+        client.send(user(name)).await;
+        let first = client.result().await;
+        assert_eq!(first["is_error"], false, "{first}");
+        assert!(first["result"].as_str().unwrap().contains(heading), "{first}");
+        client.send(user(alias)).await;
+        let second = client.result().await;
+        assert_eq!(second["result"], first["result"], "{alias}");
+        assert_eq!(first["num_turns"], 0);
+        assert_eq!(second["num_turns"], 0);
+    }
+    assert!(client.finish().await.0.success());
+    assert!(server.fixture.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn headless_commands_cannot_logout_export_or_switch_models() {
     let server = Server::start(false, Mode::Text).await;
     let root = tempfile::tempdir().unwrap();

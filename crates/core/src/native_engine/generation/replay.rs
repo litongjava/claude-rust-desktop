@@ -61,6 +61,7 @@ pub(in crate::native_engine) async fn summarize_replay(
                 images.push(std::mem::replace(part, reference));
             }
         }
+        strip_opaque_provider_content(&mut row);
         text.push_str(&serde_json::to_string(&row)?);
         if !images.is_empty() {
             media.push(MediaRow {
@@ -215,4 +216,133 @@ pub(super) fn recovery_sections<'a>(
         sections.push((&input[offset..], summarizer.fallback.clone()));
     }
     Ok(sections)
+}
+
+/// Remove unreadable provider ciphertext (`encrypted_content`, `signature`,
+/// `thoughtSignature`, `redacted_thinking` `data`) from a row before
+/// serializing it into the plain-text summarization JSON. A text summarizer
+/// cannot read opaque ciphertext, and leaving hundreds of kilobytes of base64
+/// tokens in the prompt bloats token usage and forces unnecessary fragment
+/// splitting.
+fn strip_opaque_provider_content(row: &mut Value) {
+    let Some(object) = row.as_object_mut() else {
+        return;
+    };
+    let Some(provider_content) = object.get_mut("provider_content") else {
+        return;
+    };
+    scrub_opaque_fields(provider_content);
+    if is_empty_provider_content(provider_content) {
+        object.remove("provider_content");
+    }
+}
+
+fn scrub_opaque_fields(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.remove("encrypted_content");
+            map.remove("signature");
+            map.remove("thoughtSignature");
+            if map.get("type").and_then(Value::as_str) == Some("redacted_thinking") {
+                map.remove("data");
+            }
+            for child in map.values_mut() {
+                scrub_opaque_fields(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items.iter_mut() {
+                scrub_opaque_fields(item);
+            }
+            items.retain(|item| !is_opaque_only_item(item));
+        }
+        _ => {}
+    }
+}
+
+fn is_opaque_only_item(item: &Value) -> bool {
+    let Some(map) = item.as_object() else {
+        return false;
+    };
+    let kind = map.get("type").and_then(Value::as_str);
+    let has_non_empty_array = |key: &str| {
+        map.get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+    };
+    let has_non_empty_str = |key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    };
+    match kind {
+        Some("reasoning") => !has_non_empty_array("summary") && !has_non_empty_array("content"),
+        Some("compaction" | "redacted_thinking") => {
+            !has_non_empty_str("content") && !has_non_empty_str("text")
+        }
+        _ => false,
+    }
+}
+
+fn is_empty_provider_content(value: &Value) -> bool {
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    let items_empty = map
+        .get("items")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    let blocks_empty = map
+        .get("blocks")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
+    (items_empty || !map.contains_key("items"))
+        && (blocks_empty || !map.contains_key("blocks"))
+        && (items_empty || blocks_empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_opaque_provider_content;
+    use serde_json::json;
+
+    #[test]
+    fn strips_opaque_encrypted_reasoning_and_keeps_readable_fields() {
+        let mut row = json!({
+            "role": "assistant",
+            "content": "checked files",
+            "provider_content": {
+                "api": "openai-responses",
+                "items": [
+                    {
+                        "type": "reasoning",
+                        "content": [],
+                        "encrypted_content": "gAAAAABr_opaque_ciphertext"
+                    }
+                ]
+            }
+        });
+        strip_opaque_provider_content(&mut row);
+        assert!(row.get("provider_content").is_none());
+        assert_eq!(row["content"], "checked files");
+
+        let mut with_summary = json!({
+            "role": "assistant",
+            "content": "done",
+            "provider_content": {
+                "api": "openai-responses",
+                "items": [
+                    {
+                        "type": "reasoning",
+                        "summary": [{"type": "summary_text", "text": "verified plan"}],
+                        "encrypted_content": "gAAAAABr_opaque_ciphertext"
+                    }
+                ]
+            }
+        });
+        strip_opaque_provider_content(&mut with_summary);
+        let item = &with_summary["provider_content"]["items"][0];
+        assert!(item.get("encrypted_content").is_none());
+        assert_eq!(item["summary"][0]["text"], "verified plan");
+    }
 }

@@ -110,6 +110,10 @@ pub(super) fn update_row(previous: &str, filename: &str, entry: Option<&Entry>) 
     rewrite_rows(previous, entry.into_iter(), |file| file == filename)
 }
 
+pub(super) fn remove_rows(previous: &str, files: &std::collections::HashSet<&str>) -> String {
+    rewrite_rows(previous, std::iter::empty(), |file| files.contains(file))
+}
+
 /// Only selected canonical catalog rows are managed. Everything else is copied verbatim.
 fn rewrite_rows<'a>(
     previous: &str,

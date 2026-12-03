@@ -1095,7 +1095,7 @@ async fn compact_context_is_offered_in_a_worker_terminal_session() {
         "the worker terminal must expose CompactContext immediately: {initial:?}"
     );
     assert!(
-        requests[1].to_string().contains("Compaction not needed: the context is 0% of the window (at least 30% is required)."),
+        requests[1].to_string().contains("Compaction not needed: the context is 0% of the window (at least 10% is required)."),
         "the direct call must reach context validation without ToolLoad: {}",
         requests[1]
     );

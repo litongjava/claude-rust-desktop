@@ -1320,7 +1320,7 @@ impl QueryEngine {
             Ok(config) => config,
             Err(error) => {
                 tracing::warn!(module = "Prompt", error = %error, "Memory settings unavailable; using default prompt scopes");
-                Default::default()
+                crate::memory::MemoryConfig { profile_enabled: false, ..Default::default() }
             }
         };
         let standalone_frontend = request.standalone_frontend;
@@ -1329,6 +1329,7 @@ impl QueryEngine {
             prompt_profile,
             &customization.system_prompt,
             &memory,
+            &crate::prompt::runtime_assistant_name(&plugin_context.paths.data_dir),
         ));
         let snapshot_root = plugin_context.paths.data_dir.clone();
         let snapshot_session = conv_id.clone();
@@ -1491,7 +1492,11 @@ impl QueryEngine {
             }
             None => Vec::new(),
         };
-        let mcp_states = crate::mcp::states::load(&plugin_context.paths.data_dir);
+        let mcp_states = crate::modes::effective_mcp_states_for_tools_in_workspace(
+            &plugin_context.paths.data_dir,
+            Some(&workspace),
+            mcp_tools.iter().map(|tool| tool.name.as_str()),
+        );
         let mcp_revisions = mcp_tools
             .iter()
             .filter(|tool| {
@@ -1830,6 +1835,10 @@ impl QueryEngine {
             environment: Some(environment),
             project_instructions,
             resident_indexes,
+            profile_memory: crate::services::memory_files::prompt::profile_reminder(
+                &selected,
+                memory.profile_enabled,
+            )?,
             experience,
             standalone_frontend,
             loadable_tools,
@@ -1975,6 +1984,7 @@ impl QueryEngine {
                 anyhow::bail!("Invalid effort");
             }
         }
+        provider.ensure_current()?;
         provider.model.effort = request.effort.clone();
         validate_model_input(&provider.model, &request.messages)?;
         let configured_max = match provider.model.max_tokens {
