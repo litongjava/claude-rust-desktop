@@ -328,6 +328,7 @@ impl DeliveryMode {
 
 #[derive(Default)]
 struct MockState {
+    tester_spec: Option<TaskSpec>,
     requests: Mutex<Vec<Value>>,
     released: Mutex<HashSet<String>>,
     /// Per-turn step counter keyed by the role and the turn's instruction text.
@@ -578,7 +579,9 @@ async fn coder_response(
                     "Bash",
                     json!({
                         "shell":"sh",
-                        "command":"git rev-parse develop && git merge --no-edit develop >/dev/null && git rev-parse HEAD",
+                        "command":if state.tester_spec.is_some() {
+                            "git rev-parse develop && git merge --no-edit develop >/dev/null && git commit -q --allow-empty -m final-candidate && git rev-parse HEAD"
+                        } else { "git rev-parse develop && git merge --no-edit develop >/dev/null && git rev-parse HEAD" },
                         "timeout":60000
                     }),
                 ),
@@ -808,7 +811,8 @@ async fn reviewer_response(
                     "Bash",
                     json!({
                         "shell":"sh",
-                        "command":"pwd && cat file.txt && cat other.txt && git rev-parse HEAD",
+                        "command":if state.tester_spec.is_some() { "pwd && cat file.txt && sh tests/check.sh && git rev-parse HEAD" }
+                            else { "pwd && cat file.txt && cat other.txt && git rev-parse HEAD" },
                         "timeout":30000
                     }),
                 ),
@@ -977,6 +981,8 @@ async fn mock_handler(
     let prompt = current_instruction(&body);
     let role = if system.contains("/ Reviewer") {
         "reviewer"
+    } else if system.contains("/ Tester") {
+        "tester"
     } else if system.contains("/ Coder") {
         "coder"
     } else {
@@ -1020,7 +1026,7 @@ async fn mock_handler(
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             std::hash::Hash::hash(&prompt, &mut hasher);
             format!(
-                "coder|{}|{:x}",
+                "{role}|{}|{:x}",
                 instruction_round(&prompt),
                 std::hash::Hasher::finish(&hasher)
             )
@@ -1053,6 +1059,9 @@ async fn mock_handler(
         wait_for_release(&state, "delivery-hold").await;
     }
     let response = match role {
+        "tester" => tester_flow::response(&prompt, step, &tool_results),
+        "other" if state.tester_spec.is_some() && step == 0 => stream(
+            tool_call("create-test-task", "CrpCreate", json!({"spec":state.tester_spec})), "tool_calls"),
         "coder" => {
             coder_response(
                 &prompt,
@@ -1133,6 +1142,7 @@ impl Fixture {
 
     fn config_with_delivery(enabled: bool) -> SuperAgentConfig {
         SuperAgentConfig {
+            agents: deepseek_code_core::super_agent::config::AgentsConfig { tester: deepseek_code_core::super_agent::config::TesterSelection { enabled:false, ..Default::default() }, ..Default::default() },
             approvals: ApprovalsConfig {
                 plan: PlanApprovalPolicy::Auto,
             },
@@ -1682,42 +1692,10 @@ async fn run_review_loop(
     run_review_loop_with(blocked, DeliveryMode::Pending).await
 }
 
-async fn run_review_loop_with(
-    blocked: bool,
-    delivery: DeliveryMode,
-) -> (Fixture, ServiceContext, String, Arc<MockState>, Value) {
-    let content_changed = !matches!(
-        delivery,
-        DeliveryMode::CompleteIdentical
-            | DeliveryMode::GateMissingState
-            | DeliveryMode::GateWaitsForExit
-    );
-    let fixture = Fixture::new();
-    let context = open(&fixture.data);
-    let sessions = SessionStore::new(context.db.clone());
-    let router = sessions
-        .create(&fixture.project, "router-model", "fixture")
-        .unwrap();
-    role::set(&context.db, &router, Role::Router).unwrap();
-    let router_policy = crate::router_policy(&context.db.open_session(&router).unwrap());
+#[path = "tester_flow.rs"]
+mod tester_flow;
 
-    let state = Arc::new(MockState {
-        router_session: router.clone(),
-        blocked_review: blocked,
-        fail_delivery: delivery == DeliveryMode::Failed,
-        hold_finalization_exit: matches!(
-            delivery,
-            DeliveryMode::GateMissingState | DeliveryMode::GateWaitsForExit
-        ),
-        hold_delivery: !matches!(
-            delivery,
-            DeliveryMode::Failed
-                | DeliveryMode::Denied
-                | DeliveryMode::ParentDenied
-                | DeliveryMode::StaleReceipt
-        ),
-        ..Default::default()
-    });
+async fn start_mock(fixture: &Fixture, state: &Arc<MockState>) -> (deepseek_code_core::native_engine::provider_manager::ResolvedProvider, tokio::task::JoinHandle<()>) {
     let handler_state = state.clone();
     let app = axum::Router::new().route(
         "/v1/chat/completions",
@@ -1765,6 +1743,46 @@ async fn run_review_loop_with(
         }))
         .unwrap(),
     };
+    (provider,server)
+}
+
+async fn run_review_loop_with(
+    blocked: bool,
+    delivery: DeliveryMode,
+) -> (Fixture, ServiceContext, String, Arc<MockState>, Value) {
+    let content_changed = !matches!(
+        delivery,
+        DeliveryMode::CompleteIdentical
+            | DeliveryMode::GateMissingState
+            | DeliveryMode::GateWaitsForExit
+    );
+    let fixture = Fixture::new();
+    let context = open(&fixture.data);
+    let sessions = SessionStore::new(context.db.clone());
+    let router = sessions
+        .create(&fixture.project, "router-model", "fixture")
+        .unwrap();
+    role::set(&context.db, &router, Role::Router).unwrap();
+    let router_policy = crate::router_policy(&context.db.open_session(&router).unwrap());
+
+    let state = Arc::new(MockState {
+        router_session: router.clone(),
+        blocked_review: blocked,
+        fail_delivery: delivery == DeliveryMode::Failed,
+        hold_finalization_exit: matches!(
+            delivery,
+            DeliveryMode::GateMissingState | DeliveryMode::GateWaitsForExit
+        ),
+        hold_delivery: !matches!(
+            delivery,
+            DeliveryMode::Failed
+                | DeliveryMode::Denied
+                | DeliveryMode::ParentDenied
+                | DeliveryMode::StaleReceipt
+        ),
+        ..Default::default()
+    });
+    let (provider,server) = start_mock(&fixture,&state).await;
     let store = TaskStore::new(context.db.clone(), fixture.data.clone());
     let created = store
         .create_task(&router, fixture.spec(), "create")
@@ -4945,6 +4963,7 @@ mod two_repository_cli {
         fn config() -> deepseek_code_core::super_agent::config::SuperAgentConfig {
             let mut config =
                 deepseek_code_core::super_agent::config::parse(&json!({"agents":{}})).unwrap();
+            config.agents.tester.enabled = false;
             config.delivery.enabled = true;
             config
         }

@@ -418,7 +418,7 @@ fn project(
                         .iter()
                         .any(|repository| repository["tree_changed"].as_bool() == Some(true))
                 });
-            transition.phase = if changed {
+            transition.phase = if changed || record.tester.session_id.is_some() {
                 Phase::FinalReview
             } else {
                 // Content is unchanged and already reviewed. Nothing has been

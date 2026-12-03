@@ -519,7 +519,7 @@ pub fn build_review_request(store: &TaskStore, task: &TaskRecord) -> Result<Valu
         .collect();
     let start_sequence = events.first().map(|event| event.sequence).unwrap_or(0);
     let end_sequence = events.last().map(|event| event.sequence).unwrap_or(0);
-    Ok(json!({
+    let mut request = json!({
         "review_request": {
             "task_id": task.task_id,
             "pair_id": task.pair_id,
@@ -552,7 +552,27 @@ pub fn build_review_request(store: &TaskStore, task: &TaskRecord) -> Result<Valu
                 }
             }
         }
-    }))
+    });
+    if task.tester.session_id.is_some() {
+        let stage = if task.phase == crate::super_agent::Phase::Reviewing {
+            "SUBMISSION"
+        } else {
+            "FINAL_DELIVERY"
+        };
+        if let Some(test) = current
+            .clone()
+            .rev()
+            .find(|r| r.kind == ReportKind::Test && r.body["stage"] == stage)
+        {
+            let plan = current.clone().find(|r| {
+                r.kind == ReportKind::TestPlan
+                    && Some(r.report_id.as_str()) == test.body["test_plan_report_id"].as_str()
+            });
+            request["review_request"]["tester_evidence"] = json!({"report_id":test.report_id,
+                "plan":plan.map(|r|&r.body["plan"]), "checks":test.body["acceptance_results"]});
+        }
+    }
+    Ok(request)
 }
 
 /// Final-delivery review request. It binds the immutable integrated versions

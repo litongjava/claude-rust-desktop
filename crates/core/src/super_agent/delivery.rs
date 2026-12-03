@@ -226,7 +226,18 @@ pub struct DeliveryTargetPlan {
 /// verified `INTEGRATION_PREPARED` event and the host-decided approved review +
 /// harness. A Coder's or Reviewer's "success"/"ready" boolean is never read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TesterSignoffs {
+    pub generation: u64,
+    pub review: String,
+    pub harness: String,
+    pub test: String,
+    pub receipts: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tester_signoffs: Option<TesterSignoffs>,
     pub operation_id: String,
     pub task_id: String,
     pub spec_version: u32,
@@ -247,6 +258,7 @@ impl DeliveryPlan {
     /// a fresh attempt identity without changing the approved content facts.
     pub fn same_facts(&self, other: &Self) -> bool {
         self.operation_id == other.operation_id
+            && self.tester_signoffs == other.tester_signoffs
             && self.task_id == other.task_id
             && self.spec_version == other.spec_version
             && self.review_round == other.review_round
@@ -396,6 +408,15 @@ pub fn verify_plan_binding(
     plan: &DeliveryPlan,
 ) -> Result<Option<String>> {
     let events = store.events(&task.task_id)?;
+    if task.tester.session_id.is_some() || plan.tester_signoffs.is_some() {
+        use super::store::TaskDatabase;
+        if let Err(error) = store
+            .db()
+            .task_read(|conn| super::store::completion::check_plan(conn, store.data_dir(), plan))
+        {
+            return Ok(Some(format!("{error:#}")));
+        }
+    }
     Ok(verify_plan_binding_events(task, plan, &events))
 }
 
@@ -1175,7 +1196,7 @@ fn host_decision(
     verified: &[VerifiedIntegration],
 ) -> std::result::Result<DecisionEvidence, String> {
     let changed = verified.iter().any(|entry| entry.tree_changed);
-    let stage = if changed {
+    let stage = if changed || task.tester.session_id.is_some() {
         ReviewStage::FinalDelivery
     } else {
         ReviewStage::Implementation
@@ -1247,7 +1268,7 @@ fn host_decision(
         // A changed integrated tree was reviewed as the integrated commit. An
         // unchanged tree reuses the implementation review of the reviewed
         // commit; no FINAL_DELIVERY report is fabricated for it.
-        let expected = if changed {
+        let expected = if stage == ReviewStage::FinalDelivery {
             &entry.integrated_commit
         } else {
             &entry.reviewed_commit
@@ -1445,6 +1466,19 @@ pub fn prepare_delivery_observed<F: FnMut()>(
     let decision = match host_decision(store, task, &events, &preparation.verified) {
         Ok(decision) => decision,
         Err(reason) => return Ok(blocked(reason)),
+    };
+    let tester_signoffs = if task.tester.session_id.is_some() {
+        use super::store::TaskDatabase;
+        store.db().task_read(|conn| {
+            super::store::completion::delivery_signoffs(
+                conn,
+                store.data_dir(),
+                task,
+                &decision.event_id,
+            )
+        })?
+    } else {
+        None
     };
     let fingerprint = delivery_fingerprint(&preparation.verified, &decision.event_id);
     let operation_id = delivery_operation_id(task, &fingerprint);
@@ -1765,6 +1799,7 @@ pub fn prepare_delivery_observed<F: FnMut()>(
     }
 
     let plan = DeliveryPlan {
+        tester_signoffs,
         operation_id,
         task_id: task.task_id.clone(),
         spec_version: task.spec_version,

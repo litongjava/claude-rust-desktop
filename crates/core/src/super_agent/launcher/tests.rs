@@ -778,6 +778,7 @@ fn review_and_integration_operations_are_identified_by_evidence_stage() {
 fn delivery_plan_for(fixture: &Fixture, repositories: &[(&str, &str, &str)]) -> DeliveryPlan {
     let task = fixture.task();
     DeliveryPlan {
+        tester_signoffs: None,
         operation_id: "launcher-test-plan".into(),
         task_id: task.task_id.clone(),
         spec_version: task.spec_version,

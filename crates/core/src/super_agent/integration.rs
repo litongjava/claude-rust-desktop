@@ -247,6 +247,13 @@ pub fn verify_preparation_observed<F: FnMut(&RepoTarget)>(
             ));
             continue;
         };
+        if task.tester.session_id.is_some() && !target.tests_passed {
+            outcome.failures.push(format!(
+                "{}: rerun the failing integration checks before submitting",
+                repo.repository_id
+            ));
+            continue;
+        }
         match verify_repository(repo, baseline, target) {
             Ok((head, tree)) => {
                 // All facts below come from the commit that was actually
@@ -270,7 +277,7 @@ pub fn verify_preparation_observed<F: FnMut(&RepoTarget)>(
                     integrated_commit: head,
                     integrated_tree: tree,
                     tree_changed,
-                    content_review_reused: !tree_changed,
+                    content_review_reused: !tree_changed && task.tester.session_id.is_none(),
                     reason: if tree_changed {
                         if changed.is_empty() {
                             "the integrated tree object differs from the reviewed tree".into()
@@ -280,6 +287,8 @@ pub fn verify_preparation_observed<F: FnMut(&RepoTarget)>(
                                 changed.len()
                             )
                         }
+                    } else if task.tester.session_id.is_some() {
+                        "the final commit requires independent verification".into()
                     } else {
                         "the integrated tree equals the reviewed tree; the existing content review still applies".into()
                     },

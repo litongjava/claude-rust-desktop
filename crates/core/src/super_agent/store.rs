@@ -1012,6 +1012,7 @@ impl<D: TaskDatabase> TaskStore<D> {
     pub fn save_delivery_plan(&self, plan: &DeliveryPlan) -> Result<(), StoreError> {
         let encoded = serde_json::to_string(plan)?;
         self.run_tx("super-agent save delivery plan", |tx| {
+            completion::check_plan(tx, &self.data_dir, plan)?;
             let existing: Option<String> = tx
                 .query_row(
                     "SELECT plan_json FROM deepseek_code_sa_delivery_plans WHERE operation_id=?1",
@@ -1148,6 +1149,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             ));
         }
         self.run_tx("super-agent begin delivery dispatch", |tx| {
+            if completion::has_tester(tx,&dispatch.task_id)? { return Err(StoreError::Invalid("Use a signed repository dispatch for this task".into())); }
             let existing = load_delivery_dispatch_conn(
                 tx,
                 &dispatch.task_id,
@@ -1260,6 +1262,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         }
         self.run_tx("super-agent begin repository dispatch", |tx| {
             let plan = load_repository_dispatch_plan(tx, dispatch)?;
+            completion::check_plan(tx, &self.data_dir, &plan)?;
             validate_repository_dispatch_conn(
                 tx,
                 &plan,
@@ -1503,6 +1506,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                     observation.plan_operation_id, observation.task_id
                 ))
             })?;
+            completion::check_plan(tx, &self.data_dir, &plan)?;
             if plan.spec_version != observation.spec_version
                 || plan.review_round != observation.review_round
             {
@@ -1664,6 +1668,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             ));
         }
         self.run_tx("super-agent record delivered target", |tx| {
+            completion::check_plan(tx,&self.data_dir,plan)?;
             if let Some(existing) = event_by_operation(tx, operation_id)? {
                 // An operation ID is global. A replay may only return this
                 // task's own event, never another task's completed delivery.

@@ -248,6 +248,7 @@ impl Fixture {
         crate::router_policy(&context.db.open_session(&router).unwrap());
         let provider=ResolvedProvider {provider:serde_json::from_value(json!({"id":"fixture","name":"Fixture","base_url":format!("http://{addr}"),"api_key":"fixture-key","api_format":"openai","models":[],"enabled":true})).unwrap(),model:serde_json::from_value(json!({"id":"fixture","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false})).unwrap()};
         let mut config = SuperAgentConfig::default();
+        config.agents.tester.enabled = false;
         config.approvals.plan = if hold_plan {
             PlanApprovalPolicy::Manual
         } else {

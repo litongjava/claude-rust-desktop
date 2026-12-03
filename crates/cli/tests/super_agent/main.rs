@@ -2,6 +2,10 @@
 //!
 //! Super-agent, ToolScript and team regressions.
 
+#[cfg(target_os = "linux")]
+#[path = "../support/linux_terminal.rs"]
+#[allow(dead_code)]
+mod linux_terminal;
 mod agent_fork;
 mod super_agent_child;
 mod super_agent_review_loop;

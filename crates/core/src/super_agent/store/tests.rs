@@ -1061,6 +1061,7 @@ fn merge_plan(
         })
         .expect("final delivery decision");
     DeliveryPlan {
+        tester_signoffs: None,
         operation_id: "plan-merge".into(),
         task_id: record.task_id.clone(),
         spec_version: 1,

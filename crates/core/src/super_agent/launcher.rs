@@ -2191,6 +2191,7 @@ fn operation_receipt_session(
     let expected = match operation.role.as_str() {
         "coder" => coder,
         "reviewer" => reviewer,
+        "tester" => task.tester.session_id.as_deref(),
         other => return Err(format!("the operation names unknown member role {other:?}")),
     };
     let Some(expected) = expected else {
@@ -2225,7 +2226,7 @@ fn operation_receipt_session(
             "the operation is stored under {key} but identifies itself as {identity}"
         ));
     }
-    let expected_operation_id = if operation.delivery.is_some() {
+    let expected_operation_id = if operation.delivery.is_some() || operation.role == "tester" || (task.tester.session_id.is_some() && operation.role == "reviewer" && matches!(operation.purpose.as_str(), "final-delivery" | "final-completion")) {
         identity
     } else {
         format!("{}:{}:{}", task.task_id, operation.role, operation.kind)

@@ -268,54 +268,15 @@ fn observe(root: &Path, task: &TaskRecord, role: MemberRole, member: &MemberJob)
     Ok(())
 }
 
-pub(super) fn collect(
+fn collect_signatures(
     conn: &Connection,
     root: &Path,
     task: &TaskRecord,
     reports: &[Report],
     evidence: &mut GateEvidence,
-    request: Option<&Event>,
+    roles: &[MemberRole],
 ) -> AnyResult<()> {
-    // A reserved successor may not have published its session ownership yet.
-    let mut jobs = conn.prepare("SELECT operation_id,payload_hash FROM deepseek_code_sa_operations WHERE task_id=?1 AND kind='member.job'")?;
-    for row in jobs.query_map([&task.task_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
-        let (op, session) = row?;
-        let id = op
-            .strip_prefix("member-job.")
-            .context("Recover the reserved member job identity")?;
-        crate::super_agent::cleanup::require_stopped(
-            root,
-            id,
-            &session,
-            Some(&task.router_session_id),
-        )
-        .with_context(|| {
-            format!("Wait for reserved member job {id} to finish or recover its missing state")
-        })?;
-    }
-    if let Some(event) = request {
-        check_request(conn, task, event)?;
-        ensure!(
-            event.payload.is_object(),
-            "Request completion with a JSON object"
-        );
-        ensure!(
-            event
-                .session_id
-                .as_ref()
-                .is_none_or(|id| id == &task.router_session_id),
-            "Request completion from this task's Router"
-        );
-        let plan = evidence.delivery.as_ref().map(|d| d.operation_id.as_str());
-        ensure!(
-            event.payload.get("plan_operation_id").is_none()
-                || event.payload["plan_operation_id"].as_str() == plan,
-            "Request completion for the verified delivery plan"
-        );
-    }
-    for role in [MemberRole::Coder, MemberRole::Reviewer, MemberRole::Tester] {
+    for &role in roles {
         let member = match member_job(conn, task, role).and_then(|m| {
             observe(root, task, role, &m)?;
             Ok(m)
@@ -407,6 +368,180 @@ pub(super) fn collect(
                 .insert(kind.as_str().into(), report.report_id.clone());
         }
     }
+    Ok(())
+}
+
+pub(in crate::super_agent) fn delivery_signoffs(
+    conn: &Connection,
+    root: &Path,
+    task: &TaskRecord,
+    decision: &str,
+) -> AnyResult<Option<delivery::TesterSignoffs>> {
+    if task.tester.session_id.is_none() {
+        return Ok(None);
+    }
+    let reports = load_reports_conn(conn, &task.task_id)?;
+    let mut evidence = GateEvidence::default();
+    collect_signatures(
+        conn,
+        root,
+        task,
+        &reports,
+        &mut evidence,
+        &[MemberRole::Reviewer, MemberRole::Tester],
+    )?;
+    ensure!(
+        evidence.final_evidence_errors.is_empty(),
+        "Restore current signed delivery reports: {:?}",
+        evidence.final_evidence_errors
+    );
+    let signed = |kind: &str| {
+        evidence
+            .final_reports
+            .get(kind)
+            .with_context(|| format!("Obtain the current final {kind} report"))
+    };
+    let review = signed("REVIEW")?;
+    let harness = signed("HARNESS")?;
+    let test = signed("TEST")?;
+    let events = load_events_conn(conn, &task.task_id)?;
+    ensure!(
+        events
+            .iter()
+            .rev()
+            .find(|e| e.processed && e.event_type == EventType::ReviewCompleted)
+            .is_some_and(|e| e.event_id == decision
+                && e.payload["verdict"] == "APPROVED"
+                && e.payload["stage"] == "FINAL_DELIVERY"
+                && e.payload["review_report_id"].as_str() == Some(review)
+                && e.payload["harness_report_id"].as_str() == Some(harness)),
+        "Obtain final Reviewer approval and Harness for this candidate before delivery"
+    );
+    let body: super::super::TestReport = serde_json::from_value(
+        reports
+            .iter()
+            .find(|r| &r.report_id == test)
+            .context("Missing Tester report")?
+            .body
+            .clone(),
+    )?;
+    body.validate(task)?;
+    ensure!(
+        body.verdict == super::super::model::TestVerdict::Pass,
+        "Repair the failing Tester checks before delivery"
+    );
+    Ok(Some(delivery::TesterSignoffs {
+        generation: task.candidate_generation,
+        review: review.clone(),
+        harness: harness.clone(),
+        test: test.clone(),
+        receipts: body
+            .acceptance_results
+            .into_iter()
+            .flat_map(|r| r.tests)
+            .map(|t| {
+                let (_, _, hash) = operation_row(conn, &format!("tester.run.{}", t.evidence_ref))?
+                    .context("Missing verified receipt digest")?;
+                Ok((t.evidence_ref, hash))
+            })
+            .collect::<AnyResult<_>>()?,
+    }))
+}
+
+pub(in crate::super_agent) fn check_plan(
+    conn: &Connection,
+    root: &Path,
+    plan: &DeliveryPlan,
+) -> AnyResult<()> {
+    if !has_tester(conn, &plan.task_id)? && plan.tester_signoffs.is_none() {
+        return Ok(());
+    }
+    let task = load_record_conn(conn, &plan.task_id)?.context("Missing delivery task")?;
+    if let Some(reason) = crate::super_agent::delivery::verify_plan_binding_events(
+        &task,
+        plan,
+        &load_events_conn(conn, &plan.task_id)?,
+    ) {
+        anyhow::bail!("{reason}");
+    }
+    ensure!(
+        plan.repositories
+            .iter()
+            .all(|p| p.review_stage == ReviewStage::FinalDelivery
+                && p.new_oid == p.integrated_commit
+                && p.old_oid == p.baseline_commit
+                && task
+                    .repositories
+                    .iter()
+                    .any(|r| r.repository_id == p.repository_id
+                        && r.repo_root == p.repo_root
+                        && r.git_common_dir == p.git_common_dir
+                        && r.target_branch == p.target_branch
+                        && p.target_ref == format!("refs/heads/{}", r.target_branch))),
+        "Use the exact repository roots and target refs in the signed delivery"
+    );
+    ensure!(
+        delivery_signoffs(conn, root, &task, &plan.review_event_id)? == plan.tester_signoffs,
+        "Prepare a new delivery plan with the current Reviewer and Tester signoffs"
+    );
+    Ok(())
+}
+
+pub(super) fn collect(
+    conn: &Connection,
+    root: &Path,
+    task: &TaskRecord,
+    reports: &[Report],
+    evidence: &mut GateEvidence,
+    request: Option<&Event>,
+) -> AnyResult<()> {
+    // A reserved successor may not have published its session ownership yet.
+    let mut jobs = conn.prepare("SELECT operation_id,payload_hash FROM deepseek_code_sa_operations WHERE task_id=?1 AND kind='member.job'")?;
+    for row in jobs.query_map([&task.task_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
+        let (op, session) = row?;
+        let id = op
+            .strip_prefix("member-job.")
+            .context("Recover the reserved member job identity")?;
+        crate::super_agent::cleanup::require_stopped(
+            root,
+            id,
+            &session,
+            Some(&task.router_session_id),
+        )
+        .with_context(|| {
+            format!("Wait for reserved member job {id} to finish or recover its missing state")
+        })?;
+    }
+    if let Some(event) = request {
+        check_request(conn, task, event)?;
+        ensure!(
+            event.payload.is_object(),
+            "Request completion with a JSON object"
+        );
+        ensure!(
+            event
+                .session_id
+                .as_ref()
+                .is_none_or(|id| id == &task.router_session_id),
+            "Request completion from this task's Router"
+        );
+        let plan = evidence.delivery.as_ref().map(|d| d.operation_id.as_str());
+        ensure!(
+            event.payload.get("plan_operation_id").is_none()
+                || event.payload["plan_operation_id"].as_str() == plan,
+            "Request completion for the verified delivery plan"
+        );
+    }
+    collect_signatures(
+        conn,
+        root,
+        task,
+        reports,
+        evidence,
+        &[MemberRole::Coder, MemberRole::Reviewer, MemberRole::Tester],
+    )?;
     let events = load_events_conn(conn, &task.task_id)?;
     let latest = |kind| {
         events.iter().rev().find(|e| {
@@ -444,17 +579,6 @@ pub(super) fn collect(
             )?,
             "Prepare a delivery plan for the current candidate generation"
         );
-        ensure!(
-            plan.repositories.iter().all(|p| p.target_ref
-                == format!("refs/heads/{}", p.target_branch)
-                && task
-                    .repositories
-                    .iter()
-                    .any(|r| r.repository_id == p.repository_id
-                        && r.repo_root == p.repo_root
-                        && r.git_common_dir == p.git_common_dir)),
-            "Use the exact repository roots and target refs in the signed delivery"
-        );
         if plan
             .repositories
             .iter()
@@ -466,6 +590,7 @@ pub(super) fn collect(
                 "Prepare the delivery plan using the current final Reviewer decision"
             );
         }
+        check_plan(conn, root, &plan)?;
         let observed = if task.status == Status::Completed {
             delivery::verify_delivery_for_cleanup(task, &plan)?
         } else {
