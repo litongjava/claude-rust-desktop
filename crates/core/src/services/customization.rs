@@ -172,6 +172,9 @@ pub fn is_openai_family_model(model: &str) -> bool {
 
 /// The switches used when the user has no override for this built-in tool.
 pub fn default_loading(name: &str) -> ToolLoading {
+    if name == "ListDir" {
+        return ToolLoading { enabled: false, on_demand: false };
+    }
     ToolLoading { enabled: is_core_tool(name), on_demand: true }
 }
 
@@ -543,10 +546,12 @@ mod tests {
         for name in CORE_TOOLS {
             assert_eq!(default_loading(name), ToolLoading { enabled: true, on_demand: true }, "{name}");
         }
-        for name in ["ListDir", "Monitor", "NotebookEdit", "Agent", "Workflow", "computer_use", "ProposeGoal"] {
+        for name in ["Monitor", "NotebookEdit", "Agent", "Workflow", "computer_use", "ProposeGoal"] {
             assert!(!is_core_tool(name), "{name}");
             assert_eq!(default_loading(name), ToolLoading { enabled: false, on_demand: true }, "{name}");
         }
+        assert!(!is_core_tool("ListDir"));
+        assert_eq!(default_loading("ListDir"), ToolLoading { enabled: false, on_demand: false });
         // A tool added later keeps the non-core default.
         assert!(!is_core_tool("SomeFutureTool"));
     }

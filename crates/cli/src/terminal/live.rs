@@ -2216,6 +2216,16 @@ impl Frame {
         let status = clip(&state.status_line(), width);
         let indicator = crate::terminal::style::mode_indicator(&state.mode);
         let compact_extra = super::scrollback::compact().then_some("Compact · Alt+M");
+        let history_extra = crate::terminal::input::editor::history_position_label(
+            state.history_index,
+            state.history.len(),
+        );
+        let footer_extra = match (history_extra.as_deref(), compact_extra) {
+            (Some(history), Some(compact)) => Some(format!("{history} \u{b7} {compact}")),
+            (Some(history), None) => Some(history.to_owned()),
+            (None, Some(compact)) => Some(compact.to_owned()),
+            (None, None) => None,
+        };
         let (footer_rows, use_theme_colors) = if let Some(feedback) = state.copy_feedback.as_deref()
         {
             (vec![clip(feedback, width)], true)
@@ -2225,7 +2235,7 @@ impl Frame {
                 format!("{} {word} \u{b7} \u{2193} to manage", state.shells)
             });
             (
-                bar.render_lines(&state.mode, bg.as_deref(), compact_extra, width),
+                bar.render_lines(&state.mode, bg.as_deref(), footer_extra.as_deref(), width),
                 bar.use_theme_colors,
             )
         } else {
@@ -2234,7 +2244,7 @@ impl Frame {
                 crate::terminal::style::status_mode(&state.mode),
                 state.model_label
             );
-            let mode = if let Some(extra) = compact_extra {
+            let mode = if let Some(extra) = footer_extra.as_deref() {
                 format!("{mode} · {extra}")
             } else {
                 mode

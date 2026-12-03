@@ -1572,6 +1572,18 @@ pub(crate) fn background_label(shells: usize, monitors: usize) -> Option<String>
     }
 }
 
+pub(crate) fn history_position_label(index: usize, total: usize) -> Option<String> {
+    (total > 0 && index < total).then(|| format!("History {}/{total}", index + 1))
+}
+
+fn combine_footer_hints(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(left), Some(right)) => Some(format!("{left} \u{b7} {right}")),
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        (None, None) => None,
+    }
+}
+
 /// The idle prompt's footer: the permission status, the effort label, and the
 /// background hint. The effort label is shortened so the hint always fits;
 /// without a hint the footer is just the status and the effort.
@@ -2364,6 +2376,7 @@ impl PromptEditor {
                 ),
             }
             lines.push(("\u{2500}".repeat(width), TextStyle::Border));
+            let history_hint = history_position_label(history_pos, self.history.len());
             let footer = if let Some(query) = search.as_ref() {
                 format!("Search history: {query}  (Ctrl+R next · Enter accept · Esc close)")
             } else {
@@ -2376,6 +2389,9 @@ impl PromptEditor {
                     crate::terminal::style::mode_indicator(&self.permission_mode)
                         .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
                 }];
+                if let Some(label) = &history_hint {
+                    parts.push(label.clone());
+                }
                 if ghost.is_some() {
                     parts.push("tab to accept suggestion".into());
                 }
@@ -2459,17 +2475,21 @@ impl PromptEditor {
                     data.render_lines(
                         &self.permission_mode,
                         background_label(self.shells, self.monitors).as_deref(),
-                        None,
+                        history_hint.as_deref(),
                         width,
                     )
                     .into_iter()
                     .map(|row| (clipped(&row, width), style))
                     .collect()
                 } else {
+                    let combined_hint = combine_footer_hints(
+                        background_label(self.shells, self.monitors),
+                        history_hint.clone(),
+                    );
                     let row = status_footer(
                         crate::terminal::style::status_mode(&self.permission_mode),
                         self.effort.as_deref().unwrap_or_default(),
-                        background_label(self.shells, self.monitors).as_deref(),
+                        combined_hint.as_deref(),
                         width,
                     );
                     let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
@@ -3975,6 +3995,23 @@ mod tests {
         assert_eq!(
             status_footer(status, "flash", Some("1 shell \u{b7} \u{2193} to manage"), 120),
             "bypass permissions on flash \u{b7} 1 shell \u{b7} \u{2193} to manage"
+        );
+    }
+
+    #[test]
+    fn history_position_label_formats_active_index_and_combines_with_footer() {
+        assert_eq!(history_position_label(0, 0), None);
+        assert_eq!(history_position_label(100, 100), None);
+        assert_eq!(history_position_label(0, 100).as_deref(), Some("History 1/100"));
+        assert_eq!(history_position_label(83, 100).as_deref(), Some("History 84/100"));
+        assert_eq!(history_position_label(99, 100).as_deref(), Some("History 100/100"));
+        let combined = combine_footer_hints(
+            background_label(1, 0),
+            history_position_label(83, 100),
+        );
+        assert_eq!(
+            combined.as_deref(),
+            Some("1 shell \u{b7} \u{2193} to manage \u{b7} History 84/100")
         );
     }
 

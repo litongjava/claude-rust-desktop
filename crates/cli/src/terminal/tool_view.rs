@@ -159,7 +159,24 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
     }
     if let Some(label) = mcp_call(name, input) { return label; }
     if matches!(name, "Grep" | "Glob") {
-        let pattern = printable(input["pattern"].as_str().unwrap_or_default());
+        let pattern = if name == "Glob" {
+            if let Some(patterns) = input.get("patterns").and_then(Value::as_array) {
+                let items: Vec<String> = patterns
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(printable)
+                    .collect();
+                if items.len() <= 3 {
+                    items.join(", ")
+                } else {
+                    format!("{}, {}, +{} more", items[0], items[1], items.len() - 2)
+                }
+            } else {
+                printable(input["pattern"].as_str().unwrap_or_default())
+            }
+        } else {
+            printable(input["pattern"].as_str().unwrap_or_default())
+        };
         let path = input["path"].as_str().map(|path| super::display_path::label(path, workspace));
         return match path {
             Some(path) => format!("{name}(pattern: {pattern}, path: {})", printable(&path)),
