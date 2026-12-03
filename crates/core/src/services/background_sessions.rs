@@ -1462,29 +1462,51 @@ pub fn get(root: &Path, id: &str) -> Result<Job> {
     let dir = directory(root, id)?;
     published(&dir, read_job(&dir)?)
 }
-/// Private until a controlling frontend publishes it. Keeping both names in
-/// the same job directory makes publication atomic without opening another file.
+/// Both publication strategies make the final name visible in a single operation.
 pub struct ForegroundCancelMarker {
-    stage: tempfile::TempPath,
+    reservation: MarkerReservation,
     destination: PathBuf,
+}
+
+enum MarkerReservation {
+    Link(tempfile::TempPath),
+    Create(std::sync::Mutex<Option<tempfile::NamedTempFile>>),
 }
 
 impl ForegroundCancelMarker {
     pub fn reserve(root: &Path, id: &str) -> Result<Self> {
-        use std::io::Write;
-        let dir = directory(root, id)?;
-        let mut stage = tempfile::Builder::new().prefix(".cancel-").tempfile_in(&dir)?;
+        Self::reserve_with(&directory(root, id)?, |from, to| fs::hard_link(from, to))
+    }
+
+    fn reserve_with(dir: &Path, link: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> Result<Self> {
+        use std::io::{ErrorKind, Write};
+        let mut stage = tempfile::Builder::new().prefix(".cancel-").tempfile_in(dir)?;
         stage.write_all(b"cancel")?;
-        // Some volumes allow ordinary files but cannot publish hard links.
-        // Discover that limitation before the worker receives either acknowledgement.
         let probe = stage.path().with_extension("link");
-        fs::hard_link(stage.path(), &probe)?;
-        fs::remove_file(probe)?;
-        Ok(Self { stage: stage.into_temp_path(), destination: dir.join("cancel") })
+        let reservation = match link(stage.path(), &probe) {
+            Ok(()) => {
+                fs::remove_file(probe)?;
+                MarkerReservation::Link(stage.into_temp_path())
+            }
+            // FAT and shared-folder drivers also report EPERM or invalid function.
+            Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::PermissionDenied | ErrorKind::InvalidInput)
+                || cfg!(windows) && matches!(e.raw_os_error(), Some(1 | 50)) => {
+                MarkerReservation::Create(std::sync::Mutex::new(Some(stage)))
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok(Self { reservation, destination: dir.join("cancel") })
     }
 
     pub fn publish(&self) -> std::io::Result<()> {
-        match fs::hard_link(&self.stage, &self.destination) {
+        let result = match &self.reservation {
+            MarkerReservation::Link(stage) => fs::hard_link(stage, &self.destination),
+            MarkerReservation::Create(spare) => {
+                drop(spare.lock().unwrap().take());
+                fs::File::create_new(&self.destination).map(drop)
+            }
+        };
+        match result {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 if fs::symlink_metadata(&self.destination)?.is_file() { Ok(()) } else { Err(error) }
             }
@@ -2100,6 +2122,25 @@ mod tests {
         drop((first, other));
         assert_eq!(fs::read(final_name)?, b"cancel");
         assert_eq!(fs::read_dir(dir)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_cancel_reservation_on_a_volume_without_links() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let marker = ForegroundCancelMarker::reserve_with(dir.path(), |_, _| {
+            Err(std::io::ErrorKind::Unsupported.into())
+        })?;
+        let destination = dir.path().join("cancel");
+        assert!(!destination.exists());
+        fs::create_dir(&destination)?;
+        assert!(marker.publish().is_err());
+        fs::remove_dir(&destination)?;
+        marker.publish()?;
+        assert!(destination.is_file());
+        fs::write(&destination, b"other caller")?;
+        marker.publish()?;
+        assert_eq!(fs::read(destination)?, b"other caller");
         Ok(())
     }
 
