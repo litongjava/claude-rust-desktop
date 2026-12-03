@@ -24,6 +24,7 @@ impl Counts {
         self.passed + self.failed
     }
     fn add(&mut self, count: u64, status: &str) -> Result<()> {
+        let sum = self.passed + self.failed + self.skipped;
         let slot = match status {
             "ok" | "passed" | "pass" | "PASS" | "xpassed" => &mut self.passed,
             "failed" | "fail" | "FAIL" | "error" | "errors" => &mut self.failed,
@@ -34,11 +35,8 @@ impl Counts {
             | "reruns" => return Ok(()),
             _ => bail!("Unknown test status {status}"),
         };
-        *slot = slot.checked_add(count).context("Invalid test count")?;
-        self.passed
-            .checked_add(self.failed)
-            .and_then(|n| n.checked_add(self.skipped))
-            .context("Invalid test total")?;
+        sum.checked_add(count).context("Invalid test total")?;
+        *slot += count;
         Ok(())
     }
 }
@@ -400,7 +398,7 @@ impl Parser {
             witness: None,
         })
     }
-    pub fn line(&mut self, text: &str, stderr: bool) -> Result<()> {
+    pub fn line(&mut self, text: &str) -> Result<()> {
         let line = text.trim();
         let matched = match &self.expected {
             Some(OutputMatch::Line(s)) => text == s,
@@ -483,7 +481,7 @@ impl Parser {
             || line == "testing: warning: no tests to run"
         {
             self.totals.get_or_insert_default();
-        } else if !stderr {
+        } else {
             if let Err(error) = self.tap.line(text, &mut self.tap_counts) {
                 self.tap.error.get_or_insert_with(|| error.to_string());
             }
@@ -491,7 +489,14 @@ impl Parser {
         Ok(())
     }
     pub fn finish(&self) -> Result<Option<Counts>> {
-        let mut totals = self.previous_suites;
+        let mut totals = None;
+        self.append(&mut totals)?;
+        Ok(totals)
+    }
+    pub fn append(&self, totals: &mut Option<Counts>) -> Result<()> {
+        if let Some(c) = self.previous_suites {
+            totals.get_or_insert_default().combine(c)?;
+        }
         if let Some(c) = self.totals {
             totals.get_or_insert_default().combine(c)?;
         }
@@ -502,7 +507,7 @@ impl Parser {
             self.tap.finish()?;
             totals.get_or_insert_default().combine(self.tap_counts)?;
         }
-        Ok(totals)
+        Ok(())
     }
 }
 

@@ -294,6 +294,7 @@ async fn automatic_suite_evidence_takes_precedence_over_named_checks() -> Result
         (script("printf 'marker\\n'","'marker'"),RunOutcome::Passed,0,true),
         (script("cp TEST-stale.xml report.xml; echo 'Tests: 0 total'","Copy-Item TEST-stale.xml report.xml; 'Tests: 0 total'"),RunOutcome::InvalidEvidence,0,false),
         (script("printf '%s\\n' '{\"Action\":\"pass\",\"Test\":\"TestA\",\"Package\":\"p\"}' '{\"Action\":\"fail\",\"Package\":\"p\"}'","'{\"Action\":\"pass\",\"Test\":\"TestA\",\"Package\":\"p\"}'; '{\"Action\":\"fail\",\"Package\":\"p\"}'"),RunOutcome::Failed,1,false),
+        (script("printf 'Tests: unknown total\\n--- FAIL: TestCase (0.01s)\\n'","'Tests: unknown total'; '--- FAIL: TestCase (0.01s)'"),RunOutcome::Failed,1,false),
         (script("printf 'other\\n'","'other'"),RunOutcome::InvalidEvidence,0,false),
         (script("printf '3 skipped in 0.01s\\nmarker\\n'","'3 skipped in 0.01s'; 'marker'"),RunOutcome::InvalidEvidence,0,false),
         (script("printf '<testsuite><testcase name=\"smoke\"/></testsuite>' > report.xml; printf 'marker\\n'",

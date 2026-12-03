@@ -179,7 +179,7 @@ pub(super) fn relative_command(store: &TaskStore, task: &TaskRecord, command: &s
                 .any(|(i, _)| command[i + path.len()..]
                     .chars()
                     .next()
-                    .is_none_or(|c| c == '/' || c.is_whitespace() || "'\";|&)]".contains(c))),
+                    .is_none_or(|c| c == '/' || c.is_whitespace() || "'\";:|&<>)]".contains(c))),
             "Use paths relative to the repository root in the test command"
         );
     }
@@ -502,30 +502,32 @@ fn run_result(
     output: &serde_json::Value,
     allowed: bool,
     inputs_valid: bool,
-    parsed: Result<Option<Counts>>,
+    parsed: (Option<Counts>, Option<String>),
     junit: &JunitFiles,
     expected: &Option<OutputMatch>,
     log: &mut serde_json::Value,
 ) -> (RunOutcome, Option<String>, Counts, Option<String>) {
     use RunOutcome::*;
-    let mut counts = Counts::default();
+    let (cli, parse_error) = parsed;
+    let mut counts = cli.unwrap_or_default();
     let mut named_check = None;
     let evidence = (|| -> Result<()> {
         ensure!(inputs_valid, "Pinned inputs changed");
-        let cli = parsed?;
-        counts = cli.unwrap_or_default();
         let mut xml = Counts::default();
-        log["reports"] = junit.read(&mut xml)?;
-        let recognized = cli.is_some() || log["reports"].as_array().is_some_and(|r| !r.is_empty());
+        let reports = junit.read(&mut xml);
         if cli.is_none() {
             counts = xml;
         }
         counts.suite_failed |= xml.suite_failed || xml.failed > 0;
-        if !recognized {
+        log["reports"] = reports?;
+        if let Some(error) = parse_error {
+            bail!("{error}");
+        }
+        if cli.is_none() && log["reports"].as_array().is_some_and(Vec::is_empty) {
             let mut parser = super::formats::Parser::new(expected)?;
             for stream in log["streams"].as_array().context("Missing log streams")? {
                 if let Some(line) = stream["matched_line"].as_str() {
-                    parser.line(line, false)?;
+                    parser.line(line)?;
                 }
             }
             named_check = parser.witness;

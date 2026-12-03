@@ -16,6 +16,7 @@ struct Pipe {
     hash: Sha256,
     parser: Parser,
     error: Option<String>,
+    oversized_line: bool,
 }
 impl Pipe {
     fn new(expected: &Option<OutputMatch>) -> Result<Self> {
@@ -25,29 +26,30 @@ impl Pipe {
             hash: Sha256::new(),
             parser: Parser::new(expected)?,
             error: None,
+            oversized_line: false,
         })
     }
-    fn feed(&mut self, bytes: &[u8], stderr: bool) {
+    fn feed(&mut self, bytes: &[u8]) {
         self.hash.update(bytes);
         let keep = bytes.len().min(8192usize.saturating_sub(self.first.len()));
         self.first.extend_from_slice(&bytes[..keep]);
-        if self.error.is_some() {
-            return;
-        }
         for span in bytes.split_inclusive(|b| matches!(b, b'\n' | b'\r')) {
-            if self.pending.len() + span.len() > LINE_LIMIT {
+            let newline = matches!(span.last(), Some(b'\n' | b'\r'));
+            if self.oversized_line || self.pending.len() + span.len() > LINE_LIMIT {
+                self.oversized_line = !newline;
+                self.pending.clear();
                 self.error = Some("Test output line exceeds capture limit".into());
-                return;
+                continue;
             }
             self.pending.extend_from_slice(span);
-            if matches!(span.last(), Some(b'\n' | b'\r')) {
-                self.line(stderr);
+            if newline {
+                self.line();
             }
         }
     }
-    fn line(&mut self, stderr: bool) {
+    fn line(&mut self) {
         let text = formats::normalize(&String::from_utf8_lossy(&self.pending));
-        if let Err(e) = self.parser.line(text.trim_end_matches('\n'), stderr) {
+        if let Err(e) = self.parser.line(text.trim_end_matches('\n')) {
             self.error.get_or_insert_with(|| e.to_string());
         }
         self.pending.clear();
@@ -75,25 +77,24 @@ impl Observer {
             rx,
         ))
     }
-    pub fn evidence(&self) -> (Value, Result<Option<Counts>>) {
+    pub fn evidence(&self) -> (Value, (Option<Counts>, Option<String>)) {
         let mut pipes = self.pipes.lock().unwrap();
         let mut evidence = Vec::new();
-        for (i, p) in pipes.iter_mut().enumerate() {
+        let mut totals = None;
+        let mut error = None;
+        for p in pipes.iter_mut() {
             if !p.pending.is_empty() {
-                p.line(i == 1);
+                p.line();
             }
             evidence.push(json!({"sha256":format!("{:x}",p.hash.clone().finalize()),"first_output":String::from_utf8_lossy(&p.first),"matched_line":p.parser.witness}));
+            if let Err(e) = p.parser.append(&mut totals) {
+                error = Some(e.to_string());
+            }
+            if let Some(e) = &p.error {
+                error = Some(e.clone());
+            }
         }
-        let counts = pipes.iter().try_fold(None::<Counts>, |mut total, p| {
-            if let Some(error) = &p.error {
-                anyhow::bail!("{error}");
-            }
-            if let Some(c) = p.parser.finish()? {
-                total.get_or_insert_default().combine(c)?;
-            }
-            Ok(total)
-        });
-        (json!(evidence), counts)
+        (json!(evidence), (totals, error))
     }
 }
 impl ShellObserver for Observer {
@@ -101,7 +102,7 @@ impl ShellObserver for Observer {
         &self.output_dir
     }
     fn bytes(&self, stderr: bool, bytes: &[u8]) {
-        self.pipes.lock().unwrap()[usize::from(stderr)].feed(bytes, stderr);
+        self.pipes.lock().unwrap()[usize::from(stderr)].feed(bytes);
     }
     fn finished(&self, result: &Value) {
         if let Some(done) = self.done.lock().unwrap().take() {

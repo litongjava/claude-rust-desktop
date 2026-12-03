@@ -41,7 +41,7 @@ fn runner_parser_table() -> Result<()> {
             ))
             .lines()
             {
-                parser.line(line, false)?;
+                parser.line(line)?;
             }
         }
         let c = parser.finish()?.expect(kind);
@@ -57,7 +57,7 @@ fn runner_parser_table() -> Result<()> {
         "testing: warning: no tests to run",
     ] {
         let mut parser = Parser::new(&Some(OutputMatch::Line("checked".into())))?;
-        parser.line(output, false)?;
+        parser.line(output)?;
         assert_eq!(parser.finish()?, Some(Counts::default()));
     }
     let mut custom = Parser::new(&Some(OutputMatch::Line("checked".into())))?;
@@ -69,12 +69,12 @@ fn runner_parser_table() -> Result<()> {
         r#"{"Action":"sync"}"#,
         "checked",
     ] {
-        custom.line(text, false)?;
+        custom.line(text)?;
     }
     assert_eq!(custom.witness.as_deref(), Some("checked"));
     assert_eq!(custom.finish()?, None);
     for text in ["TAP version 13", "ok 1 - executed", "1..1"] {
-        custom.line(text, false)?;
+        custom.line(text)?;
     }
     custom.finish()?;
     assert_eq!(custom.finish()?.unwrap().executed(), 1);
@@ -103,7 +103,7 @@ fn final_runner_results_cover_package_failures_and_trailing_plans() -> Result<()
     fn parse(output: &str) -> Result<Counts> {
         let mut parser = Parser::new(&None)?;
         for line in normalize(output).lines() {
-            parser.line(line, false)?;
+            parser.line(line)?;
         }
         Ok(parser.finish()?.expect("recognised runner"))
     }

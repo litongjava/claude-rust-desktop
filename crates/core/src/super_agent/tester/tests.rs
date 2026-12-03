@@ -814,6 +814,8 @@ fn launch_ignores_build_output_and_rejects_foreign_checkout_commands() -> Result
             .to_string()
             .contains("relative to the repository root"));
     }
+    let classpath = format!(r#"CLASSPATH="{}:dependencies" run-check"#, author.display());
+    assert!(runner::relative_command(&f.store, &task, &classpath).is_err());
     runner::relative_command(&f.store, &task, "pytest tests")?;
     fs::write(repo.worktree_path.join("untracked"), "dirty")?;
     assert!(runner::confirm_inputs(f.store.data_dir(), &task, TestStage::Submission).is_err());

@@ -3418,6 +3418,10 @@ impl ToolLoopExecutor {
         member: Option<crate::super_agent::MemberRole>,
         runtime: crate::super_agent::crp::ToolRuntime,
     ) -> Self {
+        if member.is_some() {
+            self.permission_manager
+                .get_or_insert_with(crate::runtime::default_permissions);
+        }
         self.super_agent_role = role;
         self.super_agent_member = member;
         self.super_agent = Some(runtime);
