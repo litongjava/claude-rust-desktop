@@ -49,10 +49,11 @@ pub(super) fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> impl Future<Output = Result<T>> {
     let (tx, rx) = oneshot::channel();
+    let scope = deepseek_code_core::foreground::scope();
     let started = std::thread::Builder::new()
         .name("worker-cleanup".into())
         .spawn(move || {
-            let _ = tx.send(work());
+            let _ = tx.send(deepseek_code_core::foreground::SCOPE.sync_scope(scope.into(), work));
         });
     async move {
         drop(started?);
@@ -61,11 +62,16 @@ pub(super) fn off_thread<T: Send + 'static>(
 }
 
 /// Captured at input, before command expansion, lock waits or delayed dispatch.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActionOrigin {
-    #[default]
-    Automatic,
+    Automatic(u64),
     Explicit(u64),
+}
+
+impl Default for ActionOrigin {
+    fn default() -> Self {
+        Self::Automatic(deepseek_code_core::foreground::scope())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -228,6 +234,8 @@ pub(crate) struct Shutdown {
     restore: Option<std::sync::mpsc::SyncSender<std::time::Instant>>,
 }
 
+// An IPC poll already holds this owner's read guard. Do not acquire it recursively.
+tokio::task_local! { static GRANTED_POLL: u64; }
 static PROCESS: std::sync::OnceLock<Shutdown> = std::sync::OnceLock::new();
 
 impl Shutdown {
@@ -251,6 +259,13 @@ impl Shutdown {
         if PROCESS.get().is_none() {
             let _ = PROCESS.set(Self::new()?);
         }
+        let _ = deepseek_code_core::foreground::ADMITTED.set(|scope| {
+            if GRANTED_POLL.try_with(|held| *held == scope).unwrap_or(false) {
+                return true;
+            }
+            let state = PROCESS.get().expect("installed owner").request.borrow();
+            !state.sealed && state.deadline.is_none() && state.scope == scope
+        });
         crate::signals::install().map_err(anyhow::Error::msg)
     }
 
@@ -270,13 +285,12 @@ impl Shutdown {
         });
     }
 
-    pub(super) fn foreground(
-        origin: ActionOrigin,
-    ) -> Result<(Self, Option<Arc<crate::signals::SignalObserver>>)> {
+    pub(super) fn foreground() -> Result<(Self, Option<Arc<crate::signals::SignalObserver>>)> {
         if let Some(owner) = PROCESS.get() {
+            deepseek_code_core::foreground::check()?;
             return Ok((
                 Self {
-                    scope: Some(owner.admit_action(origin)?),
+                    scope: Some(deepseek_code_core::foreground::scope()),
                     ..owner.clone()
                 },
                 None,
@@ -315,10 +329,16 @@ impl Shutdown {
         )
     }
 
-    pub(crate) fn admit(origin: ActionOrigin) -> Result<u64> {
-        PROCESS
-            .get()
-            .map_or(Ok(0), |owner| owner.admit_action(origin))
+    pub(crate) fn dispatch(origin: ActionOrigin) -> Result<()> {
+        if let Some(owner) = PROCESS.get() {
+            deepseek_code_core::foreground::SCOPE
+                .try_with(|current| -> Result<()> {
+                    current.set(owner.admit_action(origin)?);
+                    Ok(())
+                })
+                .context("Missing foreground task scope")??;
+        }
+        Ok(())
     }
 
     fn admit_action(&self, origin: ActionOrigin) -> Result<u64> {
@@ -329,7 +349,7 @@ impl Shutdown {
                 return false;
             }
             if s.deadline.is_none() {
-                if origin == ActionOrigin::Automatic || origin == ActionOrigin::Explicit(s.epoch) {
+                if origin == ActionOrigin::Automatic(s.scope) || origin == ActionOrigin::Explicit(s.epoch) {
                     admitted = Some(s.scope);
                 }
                 return false;
@@ -665,7 +685,7 @@ impl Shutdown {
             if !self.current(&request) || request.deadline.is_some() {
                 return std::task::Poll::Ready(Err(PresentedFailure(request.reason()).into()));
             }
-            work.as_mut().poll(cx)
+            GRANTED_POLL.sync_scope(request.scope, || work.as_mut().poll(cx))
         }))
         .await
     }
@@ -1153,7 +1173,7 @@ mod owner_tests {
                 let origin = if explicit {
                     ActionOrigin::Explicit(observed)
                 } else {
-                    ActionOrigin::Automatic
+                    ActionOrigin::Automatic(0)
                 };
                 let expected = explicit && !terminate;
                 assert_eq!(

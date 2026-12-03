@@ -705,7 +705,7 @@ pub(crate) fn start(
         done: false,
     };
     let observer = super::bash_process::OBSERVATION.try_with(Clone::clone).ok();
-    tokio::spawn(async move {
+    tokio::spawn(crate::foreground::inherit(async move {
         let _guard = guard;
         // Held until this owner task ends: the kernel releases the lease when
         // the process exits, so no PID reuse can impersonate it.
@@ -769,7 +769,7 @@ pub(crate) fn start(
             observer.finished(&receipt);
         }
         completion.finish(status, output);
-    });
+    }));
     let mut result = json!({"task_id":id,"subject":description,"status":"running","stdout_file":stdout,"stderr_file":stderr,"message":format!("Background command \"{description}\" started. Continue other work or end your turn (call no more tools) — you will be automatically notified with its task ID and `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep`, `Start-Sleep`, `timeout /t` or a sleep loop to wait; the completion notification wakes you. Then read `<output-file>` with Read, Grep or a pipeline. Use the Monitor tool for live line-by-line filtering, and TaskStop to cancel this task.")});
     if interaction == Interaction::StdinPipe {
         result["interaction"] = json!("pipe");
@@ -949,7 +949,7 @@ pub(super) async fn run_foreground(
     let started_ms = chrono::Utc::now().timestamp_millis();
     let logs = (directory.join("stdout.log"), directory.join("stderr.log"));
     let shell_name = shell.to_owned();
-    let mut running = AbortOnDrop(Some(tokio::spawn(async move {
+    let mut running = AbortOnDrop(Some(tokio::spawn(crate::foreground::inherit(async move {
         let _guard = guard;
         // A managed call carries no timeout inside the capture: the poll loop
         // below hands the process to the model as a background task, so a
@@ -962,7 +962,7 @@ pub(super) async fn run_foreground(
             None,
         )
         .await
-    })));
+    }))));
     let reason = loop {
         let handle = running.0.as_mut().context("Shell task missing")?;
         tokio::select! {

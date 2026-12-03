@@ -48,7 +48,7 @@ pub fn fresh(cli: &Cli, data_dir: &Path, workspace: &Path) -> Result<Launch> {
         arguments.extend(origin.arguments(prompt).map(OsString::from));
     }
     Ok(Launch {
-        scope: crate::worker_frontend::Shutdown::admit(Default::default())?,
+        scope: deepseek_code_core::foreground::scope(),
         arguments,
         inherit_api_base_url: true,
         resume_terminal: cli.resume.is_some(),
@@ -56,7 +56,8 @@ pub fn fresh(cli: &Cli, data_dir: &Path, workspace: &Path) -> Result<Launch> {
 }
 
 pub fn resume(cli: &Cli, session: &Session) -> Result<Launch> {
-    let scope = crate::worker_frontend::Shutdown::admit(session.action)?;
+    deepseek_code_core::foreground::check()?;
+    let scope = deepseek_code_core::foreground::scope();
     // Use the active session for identity, model and permissions. Replaying
     // the original startup mutations would overwrite changes made in the REPL.
     let omit = [

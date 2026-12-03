@@ -243,6 +243,7 @@ impl Orchestrator {
             }
             match self.advance(&store, &task, &mut report).await {
                 Ok(()) => {}
+                Err(error) if crate::foreground::refused(&error) => break,
                 Err(error) => {
                     let reason = format!("{error:#}");
                     report.blocked.push(format!("{}: {reason}", task.task_id));

@@ -31,8 +31,7 @@ pub struct PlanUsage {
 }
 
 async fn read_plan(request: reqwest::RequestBuilder) -> Result<PlanUsage> {
-    let response = request
-        .send()
+    let response = crate::foreground::send(request)
         .await
         .context("Fetching Anthropic plan usage")?;
     ensure!(

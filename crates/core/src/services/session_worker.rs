@@ -636,7 +636,11 @@ async fn send_request(endpoint: &str, request: &Request) -> Result<LocalStream> 
     let mut bytes = serde_json::to_vec(request)?;
     ensure!(bytes.len() < MAX_FRAME, "Worker request exceeds 16 MiB");
     bytes.push(b'\n');
-    stream.write_all(&bytes).await?;
+    if matches!(request, Request::Submit { .. } | Request::ForegroundSubmit { .. }) {
+        write_admitted(&mut stream, &bytes).await?;
+    } else {
+        stream.write_all(&bytes).await?;
+    }
     stream.flush().await?;
     Ok(stream)
 }
@@ -689,11 +693,16 @@ pub async fn grant_turn_start(mut stream: LocalStream, id: &str) -> Result<()> {
 }
 
 async fn write_attachment_ack(stream: &mut LocalStream, id: &str) -> Result<()> {
-    stream
-        .write_all(uuid::Uuid::parse_str(id)?.as_bytes())
-        .await?;
+    write_admitted(stream, uuid::Uuid::parse_str(id)?.as_bytes()).await?;
     stream.flush().await?;
     Ok(())
+}
+
+async fn write_admitted(stream: &mut LocalStream, bytes: &[u8]) -> std::io::Result<()> {
+    use std::future::{poll_fn, Future};
+    let write = stream.write_all(bytes);
+    tokio::pin!(write);
+    poll_fn(|cx| crate::foreground::launch(|| std::io::Result::Ok(write.as_mut().poll(cx)))?).await
 }
 
 /// `sockaddr_un::sun_path` holds this many bytes including the terminator.
@@ -788,6 +797,7 @@ pub async fn ensure_worker(
             }
         }
     }
+    crate::foreground::check()?;
     let id = uuid::Uuid::new_v4().to_string();
     fs::create_dir_all(root.join("tasks/background"))?;
     let mut claim = SessionClaim::acquire(root, session, &id)?;
@@ -832,7 +842,7 @@ pub async fn ensure_worker(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
+    let mut child = match crate::foreground::launch(|| command.spawn()) {
         Ok(child) => child,
         Err(error) => {
             let mut failed = worker.clone();

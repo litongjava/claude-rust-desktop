@@ -324,7 +324,6 @@ pub async fn prepare_invocation(
     let executable = std::env::current_exe()?;
     let environment =
         crate::background_commands::worker_environment(session.auto_route, &provider)?;
-    crate::worker_frontend::Shutdown::admit(session.action)?;
     let job = background_sessions::spawn(
         &session.paths.data_dir,
         &executable,

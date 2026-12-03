@@ -174,7 +174,7 @@ pub(super) async fn google_token(client: &reqwest::Client, provider: &super::Res
         _=>bail!("Unsupported ADC credential type; native Vertex currently supports service_account and authorized_user credentials"),
     };
     provider.ensure_current()?;
-    let response = request.send().await?;
+    let response = crate::foreground::send(request).await?;
     if !response.status().is_success() {
         bail!(
             "Google credential refresh failed with HTTP {}",

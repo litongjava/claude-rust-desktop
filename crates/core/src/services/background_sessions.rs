@@ -875,6 +875,7 @@ fn spawn_at(
     reserved: Option<&str>,
 ) -> Result<Job> {
     let _publication = job_publication_fence(root, false)?;
+    crate::foreground::check()?;
     let id = match reserved {
         Some(id) => {
             // Validates the reserved identity before touching the filesystem.
@@ -1043,7 +1044,7 @@ fn spawn_at(
         .create(true)
         .append(true)
         .open(dir.join("supervisor.stderr.log"))
-        .and_then(|log| command.stderr(Stdio::from(log)).spawn());
+        .and_then(|log| crate::foreground::launch(|| command.stderr(Stdio::from(log)).spawn()));
     match spawned {
         Ok(mut child) => {
             if let Some(claim) = claim.as_mut() {

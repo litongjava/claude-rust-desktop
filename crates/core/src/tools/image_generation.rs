@@ -135,8 +135,7 @@ pub async fn generate(input: Value, cwd: &str, provider: &ResolvedProvider) -> R
     }
     // Do not retry paid generation automatically or follow redirects with credentials/images.
     provider.ensure_current()?;
-    let mut response = request
-        .send()
+    let mut response = crate::foreground::send(request)
         .await
         .context("Image gateway request failed")?;
     ensure!(

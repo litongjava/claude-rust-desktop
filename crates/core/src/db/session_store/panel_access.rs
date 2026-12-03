@@ -51,6 +51,16 @@ pub fn checkpoint() -> Result<()> {
     Ok(())
 }
 
+/// A completed effect starts a fresh snapshot. Busy retries keep their progress.
+pub fn begin_refresh() {
+    REQUEST.with_borrow(|scope| {
+        if let Some((budget, _)) = scope {
+            budget.furthest.set(0);
+            budget.until.set(Instant::now() + Duration::from_secs(2));
+        }
+    });
+}
+
 /// A retry over the same prefix cannot keep a contended record alive.
 pub(crate) fn scan_progress(completed: usize) -> Result<()> {
     checkpoint()?;

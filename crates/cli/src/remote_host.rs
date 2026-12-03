@@ -574,12 +574,10 @@ pub async fn run(
     // queries match what the local terminal shows.
     let start_row = crate::terminal::cursor_position().map_or(0, |(_, row)| row);
     anyhow::ensure!(
-        crate::worker_frontend::Shutdown::admit(Default::default())? == launch.scope,
+        deepseek_code_core::foreground::scope() == launch.scope,
         "Remote handoff was interrupted"
     );
-    let mut child = pty
-        .slave
-        .spawn_command(command)
+    let mut child = deepseek_code_core::foreground::launch(|| pty.slave.spawn_command(command))
         .map_err(|error| anyhow::anyhow!("Cannot start the session: {error}"))?;
     drop(pty.slave);
     let mut reader = pty

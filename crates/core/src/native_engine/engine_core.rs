@@ -2342,7 +2342,7 @@ impl QueryEngine {
         #[cfg(test)]
         let persistence_gate = self.persistence_gate.clone();
 
-        let executor_handle = tokio::spawn(async move {
+        let executor_handle = tokio::spawn(crate::foreground::inherit(async move {
             // Declared before the executor so the executor - and its lease -
             // is dropped before completion is signalled. A mandatory tail job
             // that outlives an abort keeps its own clone and defers both until
@@ -2509,7 +2509,7 @@ impl QueryEngine {
                         Some(title_conv_id.clone()),
                         None,
                     );
-                    tokio::spawn(title_identity.scope(async move {
+                    tokio::spawn(crate::foreground::inherit(title_identity.scope(async move {
                         tracing::info!(module = "EngineCore", "Auto-generating title for conv_id={}", title_conv_id);
                         let source = title_history.clone();
                         let seed = tokio::task::spawn_blocking(move || source.title_seed()).await;
@@ -2616,10 +2616,10 @@ impl QueryEngine {
                                 }
                             }
                         }
-                    }));
+                    })));
                 }
             }
-        });
+        }));
 
         {
             let mut turns = self.active_turns.lock().await;

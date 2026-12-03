@@ -45,6 +45,8 @@ fn agent_command(
         .args(background_sessions::PromptOrigin::Generated.arguments(prompt))
         .current_dir(cwd)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     process
 }
@@ -168,8 +170,9 @@ impl Runner {
         if !opts["schema"].is_null() {
             args.extend(["--json-schema".into(), opts["schema"].to_string()]);
         }
-        let output = agent_command(&self.exe, &args, &self.cwd, prompt)
-            .output()
+        let mut command = agent_command(&self.exe, &args, &self.cwd, prompt);
+        let output = deepseek_code_core::foreground::launch(|| command.spawn())?
+            .wait_with_output()
             .await
             .with_context(|| format!("Cannot start agent {label}"))?;
         let stdout = String::from_utf8_lossy(&output.stdout);

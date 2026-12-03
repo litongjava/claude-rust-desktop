@@ -806,7 +806,7 @@ pub(crate) fn spawn(spec: &SpawnSpec) -> Result<PtyTransport> {
     for (name, value) in &spec.environment {
         builder.env(name, value);
     }
-    let child = match pair.slave.spawn_command(builder) {
+    let child = match crate::foreground::launch(|| pair.slave.spawn_command(builder)) {
         Ok(child) => child,
         Err(error) => bail!("Starting the PTY child: {error}"),
     };
