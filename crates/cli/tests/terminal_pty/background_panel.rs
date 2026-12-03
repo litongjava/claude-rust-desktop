@@ -133,7 +133,7 @@ fn has_footer(rows: &[String]) -> bool {
 async fn list(tty: &mut Terminal, earlier_selected: bool) {
     let rows = screen(tty, "selected running shell", |rows| {
         rows.iter()
-            .any(|row| row.trim() == "↑/↓ to select · Esc to close")
+            .any(|row| row.trim() == "↑/↓ to select · Enter to view · x to stop · Esc to close")
             && rows.iter().any(|row| {
                 row.contains('…')
                     && row.ends_with("running")
@@ -147,7 +147,7 @@ async fn list(tty: &mut Terminal, earlier_selected: bool) {
         .unwrap();
     let end = rows
         .iter()
-        .position(|row| row.trim() == "↑/↓ to select · Esc to close")
+        .position(|row| row.trim() == "↑/↓ to select · Enter to view · x to stop · Esc to close")
         .unwrap();
     assert_eq!(rows[start + 1].trim(), "1 active shell");
     assert!(rows[start..end].iter().any(|row| row.trim()
@@ -714,8 +714,10 @@ async fn completed_details(
     } else {
         record["metadata"]["command"].as_str().unwrap()
     };
+    // The list cuts titles at 50 columns, the last one being `…`.
+    let title: String = title.chars().take(49).collect();
     screen(tty, "same selection after rename", |rows| {
-        rows.iter().any(|r| r.contains('❯') && r.contains(title))
+        rows.iter().any(|r| r.contains('❯') && r.contains(&title))
     })
     .await;
     tty.send(b"\r");

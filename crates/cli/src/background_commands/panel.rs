@@ -146,7 +146,7 @@ pub(crate) enum Step {
     Request(Request),
 }
 
-const LIST_HINT: &str = "↑/↓ to select · Esc to close";
+const LIST_HINT: &str = "↑/↓ to select · Enter to view · x to stop · Esc to close";
 const DETAIL_HINT: &str = "← to go back · Esc/Enter/Space to close";
 
 impl Panel {
@@ -313,6 +313,9 @@ impl Panel {
         for (i, entry) in entries.iter().enumerate() {
             let selected = i == self.picker.selected;
             let marker = if selected { "  ❯ " } else { "    " };
+            if i == self.active && i > 0 {
+                rows.push(plain(String::new()));
+            }
             if selected {
                 cursor = rows.len();
             }
@@ -610,14 +613,22 @@ mod tests {
             })
             .collect();
         assert_eq!(rows[2], "  2 active shells");
-        assert_eq!(rows[selected - 2], "    ● 检查日志 abcdefghi…   running");
-        assert_eq!(rows[selected - 1], "    ● watch log             running");
+        assert_eq!(rows[selected - 3], "    ● 检查日志 abcdefghi…   running");
+        assert_eq!(rows[selected - 2], "    ● watch log             running");
+        assert_eq!(rows[selected - 1], "");
         assert_eq!(rows[selected], "  ❯   Earlier in this session (1)");
         assert!(matches!(
             panel.key(KeyCode::Char('x').into(), 36),
             Step::Stay
         ));
-        assert_eq!(rows.last().copied(), Some("  ↑/↓ to select · Esc to close"));
+        assert_eq!(
+            rows[selected + 1..],
+            [
+                "",
+                "  ↑/↓ to select · Enter to view",
+                "  x to stop · Esc to close"
+            ]
+        );
         panel.picker.selected = 2;
         panel.key(KeyCode::Enter.into(), 36);
         let (lines, _) = panel.render(36, 20);
@@ -629,6 +640,35 @@ mod tests {
             panel.key(KeyCode::Char('x').into(), 36),
             Step::Stay
         ));
+    }
+
+    #[test]
+    fn background_panel_list_keeps_the_status_beside_titles_on_a_wide_terminal() {
+        let mut panel = Panel::default();
+        panel.apply(Response::List(vec![
+            Task::Monitor(json!({"status":"running",
+                "subject":"MemAvailable below 1.5 GB while 3 build slots run"})),
+            shell(
+                "/home/dev/code/deepseek-code-dev/runs/dsb-skill-20261101/run.sh --all",
+                "running",
+            ),
+        ]));
+        let (lines, _) = panel.render(170, 40);
+        let rows: Vec<_> = lines.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            rows[1..],
+            [
+                "  Background",
+                "  2 active shells",
+                "",
+                "    ● MemAvailable below 1.5 GB while 3 build slots run    running",
+                "    ● /home/dev/code/deepseek-code-dev/runs/dsb-skill-2…   running",
+                "",
+                "  ❯   Earlier in this session (0)",
+                "",
+                "  ↑/↓ to select · Enter to view · x to stop · Esc to close",
+            ]
+        );
     }
 
     #[test]
