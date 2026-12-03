@@ -1134,6 +1134,59 @@ async fn sdk_question_answers_reach_model_and_history_without_rewriting_question
 }
 
 #[tokio::test]
+async fn project_alias_sdk_replaces_only_the_call_block_with_an_agent_initial_prompt() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY9sAAAAASUVORK5CYII=";
+    let image =
+        json!({"type":"image", "source":{"type":"base64","media_type":"image/png","data":PNG}});
+    for (typed, expected) in [
+        ("/caption", "Expanded caption"),
+        ("Ordinary caption", "Ordinary caption"),
+    ] {
+        let server = Server::start(false, Mode::Text).await;
+        let root = tempfile::tempdir().unwrap();
+        deepseek_code_core::skills::aliases::save(
+            &root.path().join("data"),
+            root.path(),
+            None,
+            "caption",
+            "",
+            "Expanded caption",
+        )
+        .unwrap();
+        let mut client = Client::start(root.path(), &server, &[]);
+        client.send(initialize_request("init", json!({"agent":"reviewer", "agents":{"reviewer":{"description":"fixture", "prompt":"Follow the fixture", "initialPrompt":"agent prefix"}}}))).await;
+        assert_eq!(
+            client.frame("control_response").await["response"]["subtype"],
+            "success"
+        );
+        client.send(json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":typed},image,{"type":"text","text":"Trailing caption"},image]}})).await;
+        assert_eq!(client.result().await["is_error"], false);
+        assert!(client.finish().await.0.success());
+        let requests = server.fixture.requests.lock().unwrap();
+        let blocks = requests.last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|m| m["role"] == "user")
+            .unwrap()["content"]
+            .as_array()
+            .unwrap();
+        let first = blocks
+            .iter()
+            .position(|b| b["text"] == expected)
+            .expect("unaltered first caption or its alias expansion");
+        let expected_image = format!("data:image/png;base64,{PNG}");
+        assert_eq!(blocks[first + 1]["image_url"]["url"], expected_image);
+        assert_eq!(blocks[first + 2]["text"], "Trailing caption");
+        assert_eq!(blocks[first + 3]["image_url"]["url"], expected_image);
+        assert!(!blocks.iter().any(|b| b["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("agent prefix"))));
+    }
+}
+
+#[tokio::test]
 async fn embedded_images_reach_both_providers_and_survive_history_and_fork() {
     const PNG:&str="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aY9sAAAAASUVORK5CYII=";
     for anthropic in [false, true] {

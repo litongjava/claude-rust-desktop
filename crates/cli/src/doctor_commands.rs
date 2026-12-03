@@ -7,6 +7,7 @@ use crate::plugins_panel;
 use crate::session::Session;
 use anyhow::Result;
 use deepseek_code_core::{
+    cli_commands::DOCTOR_COMMAND,
     runtime::RuntimePaths,
     services::doctor::{self, DoctorCheck},
 };
@@ -22,10 +23,10 @@ impl StatsDoctor {
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let mut words = line.split_whitespace();
         match (words.next(), words.next(), words.next()) {
-            (Some("/skill-doctor"), None, None) | (Some("/doctor"), Some("skill"), None) => {
+            (Some("/skill-doctor"), None, None) | (Some(DOCTOR_COMMAND), Some("skill"), None) => {
                 Some(Self::Skill)
             }
-            (Some("/experience-doctor"), None, None) | (Some("/doctor"), Some("experience"), None) => {
+            (Some("/experience-doctor"), None, None) | (Some(DOCTOR_COMMAND), Some("experience"), None) => {
                 Some(Self::Experience)
             }
             _ => None,
@@ -78,8 +79,8 @@ async fn skill_rows(paths: &RuntimePaths, session: &Session) -> Result<Vec<Strin
 pub(crate) fn subcommand(line: &str) -> Option<&'static str> {
     let mut words = line.split_whitespace();
     match (words.next(), words.next(), words.next()) {
-        (Some("/doctor"), Some("skills"), None) => Some("skills"),
-        (Some("/doctor"), Some("errors"), None) => Some("errors"),
+        (Some(DOCTOR_COMMAND), Some("skills"), None) => Some("skills"),
+        (Some(DOCTOR_COMMAND), Some("errors"), None) => Some("errors"),
         _ => None,
     }
 }

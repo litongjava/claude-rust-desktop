@@ -123,8 +123,17 @@ pub fn canonical(command: &str) -> &str {
     }
 }
 
+/// Native dispatch roots that are not standalone entries in the help catalog.
+pub const DOCTOR_COMMAND: &str = "/doctor";
+pub const MCP_PROMPT_PREFIX: &str = "/mcp__";
+
 /// A project alias must leave all built-in command spellings available.
 pub fn is_reserved(name: &str) -> bool {
     let command = format!("/{name}");
-    canonical(&command) != command || COMMANDS.iter().any(|(builtin, _)| *builtin == command)
+    command == DOCTOR_COMMAND
+        || command.starts_with(MCP_PROMPT_PREFIX)
+        || canonical(&command) != command
+        || COMMANDS
+            .iter()
+            .any(|(builtin, _)| builtin.split_whitespace().next() == Some(command.as_str()))
 }

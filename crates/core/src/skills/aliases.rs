@@ -460,7 +460,7 @@ mod tests {
         let work = project(&temp.path().join("app"));
         let directory = data.join("alias/app");
         std::fs::create_dir_all(&directory).unwrap();
-        for name in ["help", "new"] {
+        for name in ["doctor", "help", "mcp__fixture__search", "new"] {
             std::fs::write(directory.join(format!("{name}.md")), "Prompt").unwrap();
             assert!(save(&data, &work, None, name, "", "Prompt")
                 .unwrap_err()
@@ -471,7 +471,8 @@ mod tests {
         assert!(aliases.entries.is_empty());
         assert_eq!(
             aliases.invalid,
-            [directory.join("help.md"), directory.join("new.md")]
+            ["doctor.md", "help.md", "mcp__fixture__search.md", "new.md"]
+                .map(|file| directory.join(file))
         );
     }
 

@@ -407,26 +407,25 @@ impl super::SessionDb {
         content: Option<&Value>,
         origin: &str,
     ) -> Result<String> {
-        self.store_prompt(display, content, origin, origin == "typed")
+        self.admit_prompt_with_literal(display, content, origin, None)
     }
 
-    /// The frontend already recorded the original human input. Its prepared
-    /// content can include file-backed prompts and must not grant authority.
-    pub fn admit_frontend_prompt(
+    /// Admit the expanded message and its literal permission authority in one transaction.
+    pub fn admit_alias(
         &self,
         display: &str,
         content: Option<&Value>,
-        origin: &str,
+        literal: &str,
     ) -> Result<String> {
-        self.store_prompt(display, content, origin, false)
+        self.admit_prompt_with_literal(display, content, "typed", Some(literal))
     }
 
-    fn store_prompt(
+    fn admit_prompt_with_literal(
         &self,
         display: &str,
         content: Option<&Value>,
         origin: &str,
-        record_authority: bool,
+        literal: Option<&str>,
     ) -> Result<String> {
         let _guard = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
@@ -435,13 +434,23 @@ impl super::SessionDb {
                 return w.append_hook_user(display);
             }
             let id = match content {
-                Some(content) => w.append_user_content(display, content, record_authority)?,
+                Some(content) => {
+                    w.append_user_content(display, content, origin == "typed" && literal.is_none())?
+                }
                 None => w.append("user", display)?,
             };
             w.set_prompt_origin(&id, origin)?;
             memory.admit(w.0, &id)?;
             if origin == "typed" {
                 mark_input_pending(w.0, &id)?;
+            }
+            if let Some(literal) = literal {
+                permission_authority::record_conn(
+                    w.0,
+                    w.1,
+                    permission_authority::Source::User,
+                    &Value::from(literal),
+                )?;
             }
             Ok(id)
         })

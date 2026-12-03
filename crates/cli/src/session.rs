@@ -200,6 +200,7 @@ pub struct Session {
     pub(crate) pending_suggestion: std::sync::Mutex<Option<crate::prompt_suggestion::Pending>>,
     pub(crate) sdk_permissions: Option<Arc<crate::sdk::Permissions>>,
     pub(crate) sdk_interrupt: Option<tokio::sync::watch::Receiver<bool>>,
+    pub(crate) sdk_content: Option<Value>,
     /// Stream-json user frames steered into the running turn, keyed by their
     /// handoff message id, replayed when the engine delivers them.
     pub(crate) sdk_steered_replays: Arc<std::sync::Mutex<std::collections::HashMap<String, Value>>>,
@@ -301,6 +302,7 @@ pub(crate) fn recall_queued(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnOrigin<'a> {
     User(&'a str),
+    Alias(&'a str),
     Generated,
     Delegation,
     McpPrompt,
@@ -315,6 +317,9 @@ pub(crate) enum TurnOrigin<'a> {
 
 impl<'a> TurnOrigin<'a> {
     pub(crate) fn command_line(cli: &'a Cli, text: &'a str) -> Self {
+        if let Some(literal) = cli.project_alias_input.as_deref() {
+            return Self::Alias(literal);
+        }
         match cli.generated_continuation {
             Some(crate::args::Continuation::Goal) => Self::GoalContinuation,
             Some(crate::args::Continuation::Resume) => Self::Continuation,
@@ -335,6 +340,10 @@ impl<'a> TurnOrigin<'a> {
         use deepseek_code_core::services::background_sessions::PromptOrigin;
         let mut options = Vec::new();
         let provenance = match self {
+            Self::Alias(literal) => {
+                options.push(format!("--project-alias-input={literal}"));
+                PromptOrigin::Generated
+            }
             Self::User(raw) => {
                 if raw != prompt {
                     options.push(format!("--original-user-input={raw}"));
@@ -366,14 +375,15 @@ impl<'a> TurnOrigin<'a> {
         content: Option<&Value>,
     ) -> Result<String> {
         match self {
+            Self::Alias(literal) => shard.admit_alias(display, content, literal),
             Self::Queue(tag, payload) => shard.admit_prompt(display, Some(payload), tag),
-            _ => shard.admit_frontend_prompt(display, content, self.tag()),
+            _ => shard.admit_prompt(display, content, self.tag()),
         }
     }
 
     fn tag(self) -> &'a str {
         match self {
-            Self::User(_) => "typed",
+            Self::User(_) | Self::Alias(_) => "typed",
             Self::Generated => "generated",
             Self::Delegation => "delegation",
             Self::McpPrompt => "mcp_prompt",
@@ -390,7 +400,6 @@ impl<'a> TurnOrigin<'a> {
 // Attempt data is published only after optional recovery has settled.
 #[derive(Default)]
 struct TurnCompletion<'a> {
-    content: Option<&'a Value>,
     admitted_message: Option<String>,
     queued: Option<&'a deepseek_code_core::services::input_queue::QueueItem>,
     suggestion: Option<(
@@ -1330,6 +1339,7 @@ impl Session {
             full_access: cli.full_access,
             sdk_permissions: None,
             sdk_interrupt: None,
+            sdk_content: None,
             sdk_steered_replays: Default::default(),
             sdk_overrides: Default::default(),
             sdk_hooks: None,
@@ -2400,20 +2410,7 @@ impl Session {
         cli: &Cli,
         prompt: &str,
         input: &mut Option<TerminalInput>,
-        origin: TurnOrigin<'_>,
-    ) -> Result<()> {
-        self.submit_turn(cli, prompt, input, origin, None, None)
-            .await
-    }
-
-    pub(crate) async fn submit_turn(
-        &self,
-        cli: &Cli,
-        prompt: &str,
-        input: &mut Option<TerminalInput>,
         mut origin: TurnOrigin<'_>,
-        blocks: Option<&Value>,
-        initial: Option<&str>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
         // Verify session credentials before opening a turn timer or persisting
@@ -2433,34 +2430,10 @@ impl Session {
         let frontend =
             std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
                 .is_none();
-        let aliased = if frontend && origin == TurnOrigin::User(prompt) {
-            deepseek_code_core::skills::aliases::resolve(
-                &self.paths.data_dir,
-                &self.workspace,
-                prompt,
-            )?
-        } else {
-            None
-        };
-        // Attach only paths from the submitted line. An alias file cannot add
-        // an image on the user's behalf.
-        let paths = if frontend
-            && blocks.is_none()
-            && (origin == TurnOrigin::User(prompt) || origin == TurnOrigin::Scheduled)
-        {
-            crate::images::image_paths(&self.workspace, prompt)
-        } else {
-            Vec::new()
-        };
-        let prompt = aliased.as_deref().unwrap_or(prompt);
-        let prefixed = initial.filter(|s| !s.trim().is_empty()).map(|initial| {
-            if prompt.trim().is_empty() {
-                initial.to_owned()
-            } else {
-                format!("{initial}\n\n{prompt}")
-            }
-        });
-        let prompt = prefixed.as_deref().unwrap_or(prompt);
+        let mentioned = (frontend && self.sdk_content.is_none())
+            .then(|| crate::mentions::expand(&self.workspace, prompt))
+            .flatten();
+        let prompt = mentioned.as_deref().unwrap_or(prompt);
         if frontend {
             crate::extended_commands::record_branch(self);
         }
@@ -2470,44 +2443,17 @@ impl Session {
             deepseek_code_core::services::permission_authority::record_user(
                 &self.store.db,
                 &self.id,
-                blocks.unwrap_or(&json!(raw)),
+                self.sdk_content.as_ref().unwrap_or(&json!(raw)),
             )?;
         }
-        if !paths.is_empty() && self.uses_worker() {
-            return crate::worker_frontend::turn(
-                cli,
-                self,
-                prompt,
-                input,
-                origin,
-                Some(crate::worker_frontend::WorkerInput::Images(paths)),
-            )
-            .await;
+        // Keep engine/goal futures out of the outer host stack. Debug builds on
+        // Windows otherwise exhaust the process stack before a worker can run.
+        if self.sdk_content.is_some() {
+            return Box::pin(self.run_turn_origin(cli, prompt, input, origin, true)).await;
         }
-        let content = if !paths.is_empty() {
-            Some(crate::images::content_from_paths(
-                &self.workspace,
-                prompt,
-                &paths,
-            )?)
-        } else {
-            blocks
-                .filter(|_| aliased.is_some() || prefixed.is_some())
-                .map(|content| crate::images::replace_text(content, prompt))
-        };
-        if let Some(content) = content.as_ref().or(blocks) {
-            return Box::pin(self.run_turn_origin(cli, prompt, input, origin, true, Some(content)))
-                .await;
-        }
-        let mentioned = frontend
-            .then(|| crate::mentions::expand(&self.workspace, prompt))
-            .flatten();
-        let prompt = mentioned.as_deref().unwrap_or(prompt);
         let hook_session = self.id.clone();
         let hook_interactive = input.is_some() && cli.output_format == OutputFormat::Text;
-        let prepared = if aliased.is_some()
-            || (!frontend && matches!(origin, TurnOrigin::User(raw) if raw != prompt))
-        {
+        let prepared = if matches!(origin, TurnOrigin::Alias(_)) {
             crate::skill_commands::PreparedInvocation::NotHandled
         } else {
             tokio::select! {
@@ -2550,7 +2496,7 @@ impl Session {
                 }
             }
             let result = async {
-                Box::pin(self.run_turn_origin(cli, &next, input, origin, true, None)).await?;
+                Box::pin(self.run_turn_origin(cli, &next, input, origin, true)).await?;
                 if (input.is_none() || cli.output_format != OutputFormat::Text)
                     && std::env::var_os(
                         deepseek_code_core::services::background_sessions::CONTROL_ENV,
@@ -2668,7 +2614,7 @@ impl Session {
         if self.uses_worker() {
             return crate::worker_frontend::turn(cli, self, "Async hook feedback", input, TurnOrigin::Generated, Some(crate::worker_frontend::WorkerInput::HookWake)).await;
         }
-        Box::pin(self.run_turn_origin(cli, "", input, TurnOrigin::HookWake, true, None)).await
+        Box::pin(self.run_turn_origin(cli, "", input, TurnOrigin::HookWake, true)).await
     }
 
     #[cfg(test)]
@@ -2679,8 +2625,7 @@ impl Session {
         input: &mut Option<TerminalInput>,
         origin: TurnOrigin<'_>,
     ) -> Result<()> {
-        self.run_turn_origin(cli, prompt, input, origin, true, None)
-            .await
+        self.run_turn_origin(cli, prompt, input, origin, true).await
     }
 
     pub(crate) async fn turn_initial_hook(
@@ -2695,7 +2640,7 @@ impl Session {
         if self.uses_worker() {
             return crate::worker_frontend::turn(cli, self, prompt, input, TurnOrigin::Generated, Some(crate::worker_frontend::WorkerInput::InitialHook { publish })).await;
         }
-        self.run_turn_origin(cli, prompt, input, TurnOrigin::InitialHook, publish, None)
+        self.run_turn_origin(cli, prompt, input, TurnOrigin::InitialHook, publish)
             .await
     }
 
@@ -2766,12 +2711,8 @@ impl Session {
         input: &mut Option<TerminalInput>,
         origin: TurnOrigin<'_>,
         publish: bool,
-        content: Option<&Value>,
     ) -> Result<()> {
-        let mut completion = TurnCompletion {
-            content,
-            ..Default::default()
-        };
+        let mut completion = TurnCompletion::default();
         let result = self
             .run_and_finalize_turn(cli, prompt, input, origin, publish, &mut completion)
             .await;
@@ -3005,7 +2946,7 @@ impl Session {
         let hook_wake = origin == TurnOrigin::HookWake;
         let content = match origin {
             TurnOrigin::Queue(_, content) => Some(content),
-            _ => completion.content,
+            _ => self.sdk_content.as_ref(),
         };
         let transcript = turn.history();
         // Captures the signal count synchronously, before any await. A Ctrl-C

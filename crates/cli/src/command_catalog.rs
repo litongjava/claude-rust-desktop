@@ -45,3 +45,58 @@ fn search_config_is_discoverable() {
         .expect("the command is discoverable");
     assert!(description.contains("search"), "{description}");
 }
+
+/// Audit command literals independently of the catalog, including subcommand
+/// roots and the live and headless dispatchers.
+#[cfg(test)]
+#[test]
+fn native_dispatcher_words_are_reserved_for_project_aliases() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut dispatchers = ["main.rs", "mcp_menu.rs", "repl.rs", "terminal/live.rs"]
+        .map(|file| src.join(file))
+        .to_vec();
+    for entry in std::fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("_commands.rs")
+        {
+            dispatchers.push(path);
+        }
+    }
+    for path in dispatchers {
+        let source = std::fs::read_to_string(&path).unwrap();
+        for line in source.lines().take_while(|line| {
+            !line.starts_with("mod tests {") && !line.starts_with("mod exit_tests {")
+        }) {
+            for literal in line.split('"').skip(1).step_by(2) {
+                let Some(name) = literal
+                    .split_whitespace()
+                    .next()
+                    .and_then(|word| word.strip_prefix('/'))
+                else {
+                    continue;
+                };
+                if !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                {
+                    assert!(
+                        deepseek_code_core::cli_commands::is_reserved(name),
+                        "native /{name} in {} is available as a project alias",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    for name in ["doctor", "mcp__fixture__search"] {
+        assert!(
+            deepseek_code_core::cli_commands::is_reserved(name),
+            "/{name}"
+        );
+    }
+}
