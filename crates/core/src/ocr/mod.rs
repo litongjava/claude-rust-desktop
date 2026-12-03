@@ -6,7 +6,7 @@
 //! outputs keep their original image bytes.
 
 pub mod hardware;
-pub(crate) mod pdf;
+pub mod pdf;
 pub mod policy;
 
 use anyhow::Result;

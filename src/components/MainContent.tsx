@@ -1,4 +1,5 @@
 import { contentBlocks, hasUnavailableImages, readImageDataUrl, replaceUserText, type UserContent } from '../utils/userContent';
+import { appendPdfManifestsToMessage } from '../utils/pdfManifest';
 import { useComposerDrop } from '../features/chat/useComposerDrop';
 import PlanApprovalController from '../features/chat/PlanApprovalController';
 import { useCommittedCallback } from '../features/chat/useCommittedCallback';
@@ -1431,9 +1432,10 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
       activeId,
       pollTitle: true,
     });
+    const outgoingMessageText = appendPdfManifestsToMessage(userMessageText, uploadedFiles);
     await sendMessage(
       conversationId!,
-      userMessageText,
+      outgoingMessageText,
       attachmentsPayload,
       cb.onDelta,
       cb.onDone,

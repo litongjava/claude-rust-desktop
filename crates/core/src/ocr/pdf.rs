@@ -57,6 +57,272 @@ pub fn classify_page(extracted_text: &str, has_image_xobject: bool) -> PageKind 
     PageKind::TextLayer
 }
 
+/// Fast, OCR-free structural summary of a PDF document (page map, rotations,
+/// oversized sheets, and optional P1–P2 text-layer preview).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfManifest {
+    pub total_pages: usize,
+    pub file_size: u64,
+    pub text_layer_pages: Vec<u32>,
+    pub scanned_pages: Vec<u32>,
+    pub rotated_pages: Vec<u32>,
+    pub large_pages: Vec<u32>,
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_text: Option<String>,
+}
+
+/// Scans a PDF in-memory once (zero OCR / zero worker spawn) and classifies
+/// every page into text-layer vs scanned, plus `/Rotate` and oversized sheets.
+pub fn scan_manifest(bytes: &[u8]) -> Result<PdfManifest> {
+    if !bytes.starts_with(b"%PDF-") {
+        bail!("Input is not a valid PDF");
+    }
+    let structure = load_structure(bytes).ok_or_else(|| anyhow!("Cannot parse PDF structure"))?;
+    let pages = structure.document.get_pages();
+    let total_pages = pages.len();
+    if total_pages == 0 {
+        bail!("PDF has no pages");
+    }
+    let mut text_layer_pages = Vec::new();
+    let mut scanned_pages = Vec::new();
+    let mut rotated_pages = Vec::new();
+    let mut large_pages = Vec::new();
+    let mut preview_parts = Vec::new();
+    let mut preview_bytes = 0usize;
+    const MAX_PREVIEW_BYTES: usize = 4096;
+
+    for (&page_num, &page_id) in &pages {
+        if page_rotation_degrees(&structure.document, page_id) != 0 {
+            rotated_pages.push(page_num);
+        }
+        if page_is_large(&structure.document, page_id) {
+            large_pages.push(page_num);
+        }
+        let has_image = page_has_image(&structure.document, page_id);
+        let extracted = if structure.decrypted {
+            extract_page(&structure.document, page_num)
+        } else {
+            ExtractedPage {
+                text: String::new(),
+                failed: true,
+            }
+        };
+        let kind = if extracted.failed {
+            PageKind::Scanned
+        } else {
+            classify_page(&extracted.text, has_image)
+        };
+        match kind {
+            PageKind::TextLayer => {
+                text_layer_pages.push(page_num);
+                if page_num <= 2 && preview_bytes < MAX_PREVIEW_BYTES {
+                    let trimmed = extracted.text.trim();
+                    if !trimmed.is_empty() {
+                        let remaining = MAX_PREVIEW_BYTES - preview_bytes;
+                        let snippet = truncate_utf8(trimmed, remaining);
+                        preview_bytes += snippet.len();
+                        preview_parts.push(format!("--- Page {page_num} ---\n{snippet}"));
+                    }
+                }
+            }
+            PageKind::Scanned => scanned_pages.push(page_num),
+        }
+    }
+
+    let preview_text = if preview_parts.is_empty() {
+        None
+    } else {
+        Some(preview_parts.join("\n\n"))
+    };
+
+    Ok(PdfManifest {
+        total_pages,
+        file_size: bytes.len() as u64,
+        text_layer_pages,
+        scanned_pages,
+        rotated_pages,
+        large_pages,
+        sha256: sha256_hex(bytes),
+        preview_text,
+    })
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn page_rotation_degrees(document: &lopdf::Document, page_id: lopdf::ObjectId) -> i64 {
+    let mut node_id = Some(page_id);
+    let mut seen = HashSet::new();
+    while let Some(id) = node_id {
+        if !seen.insert(id) {
+            return 0;
+        }
+        let Ok(node) = document.get_dictionary(id) else {
+            return 0;
+        };
+        if let Ok(value) = node.get(b"Rotate") {
+            let resolved = match value {
+                lopdf::Object::Reference(r) => document.get_object(*r).ok(),
+                other => Some(other),
+            };
+            if let Some(lopdf::Object::Integer(deg)) = resolved {
+                return deg.rem_euclid(360);
+            }
+        }
+        node_id = node
+            .get(b"Parent")
+            .ok()
+            .and_then(|v| v.as_reference().ok());
+    }
+    0
+}
+
+fn page_is_large(document: &lopdf::Document, page_id: lopdf::ObjectId) -> bool {
+    let mut node_id = Some(page_id);
+    let mut seen = HashSet::new();
+    while let Some(id) = node_id {
+        if !seen.insert(id) {
+            return false;
+        }
+        let Ok(node) = document.get_dictionary(id) else {
+            return false;
+        };
+        for key in [b"CropBox".as_slice(), b"MediaBox".as_slice()] {
+            if let Ok(value) = node.get(key) {
+                let resolved = match value {
+                    lopdf::Object::Reference(r) => document.get_object(*r).ok(),
+                    other => Some(other),
+                };
+                if let Some(lopdf::Object::Array(coords)) = resolved {
+                    if coords.len() == 4 {
+                        let num = |obj: &lopdf::Object| match obj {
+                            lopdf::Object::Real(v) => Some(f64::from(*v)),
+                            lopdf::Object::Integer(v) => Some(*v as f64),
+                            _ => None,
+                        };
+                        if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+                            num(&coords[0]),
+                            num(&coords[1]),
+                            num(&coords[2]),
+                            num(&coords[3]),
+                        ) {
+                            let w = (x1 - x0).abs();
+                            let h = (y1 - y0).abs();
+                            // Larger than A4/Letter (e.g. A3 is 842x1191 pt).
+                            return w > 900.0 || h > 900.0;
+                        }
+                    }
+                }
+            }
+        }
+        node_id = node
+            .get(b"Parent")
+            .ok()
+            .and_then(|v| v.as_reference().ok());
+    }
+    false
+}
+
+/// Formats sorted 1-based page numbers into compact ranges like `"1-3, 5, 7-8"`.
+pub fn format_page_ranges(pages: &[u32]) -> String {
+    if pages.is_empty() {
+        return "none".to_owned();
+    }
+    let mut parts = Vec::new();
+    let mut start = pages[0];
+    let mut prev = pages[0];
+    for &p in &pages[1..] {
+        if p == prev + 1 {
+            prev = p;
+        } else {
+            if start == prev {
+                parts.push(start.to_string());
+            } else {
+                parts.push(format!("{start}-{prev}"));
+            }
+            start = p;
+            prev = p;
+        }
+    }
+    if start == prev {
+        parts.push(start.to_string());
+    } else {
+        parts.push(format!("{start}-{prev}"));
+    }
+    parts.join(", ")
+}
+
+/// Renders a compact, model-friendly Document Manifest for an uploaded or
+/// attached PDF, pointing the model at `Read(file_path, pages=...)` when a
+/// readable local path is available.
+pub fn format_manifest(
+    file_name: &str,
+    readable_path: Option<&str>,
+    manifest: &PdfManifest,
+) -> String {
+    let size_label = if manifest.file_size >= 1024 * 1024 {
+        format!("{:.2} MiB", manifest.file_size as f64 / (1024.0 * 1024.0))
+    } else if manifest.file_size >= 1024 {
+        format!("{:.1} KiB", manifest.file_size as f64 / 1024.0)
+    } else {
+        format!("{} B", manifest.file_size)
+    };
+    let mut lines = vec![
+        format!("Attached PDF manifest: {file_name} ({size_label}, {} pages)", manifest.total_pages),
+        format!(
+            "- Text-layer pages ({}): {}",
+            manifest.text_layer_pages.len(),
+            format_page_ranges(&manifest.text_layer_pages)
+        ),
+        format!(
+            "- Scanned pages needing OCR ({}): {}",
+            manifest.scanned_pages.len(),
+            format_page_ranges(&manifest.scanned_pages)
+        ),
+    ];
+    if !manifest.rotated_pages.is_empty() {
+        lines.push(format!(
+            "- Rotated pages ({}): {}",
+            manifest.rotated_pages.len(),
+            format_page_ranges(&manifest.rotated_pages)
+        ));
+    }
+    if !manifest.large_pages.is_empty() {
+        lines.push(format!(
+            "- Oversized/wide pages ({}): {}",
+            manifest.large_pages.len(),
+            format_page_ranges(&manifest.large_pages)
+        ));
+    }
+    if let Some(path) = readable_path {
+        let suggested = if manifest.total_pages > 10 {
+            "1-5"
+        } else {
+            "1-10"
+        };
+        lines.push(format!("- Read path: {path}"));
+        lines.push(format!(
+            "- Use Read(file_path=\"{path}\", pages=\"{suggested}\") to read specific pages on demand; scanned pages are recognized locally by OCR and cached per page."
+        ));
+    }
+    if let Some(preview) = &manifest.preview_text {
+        lines.push(String::new());
+        lines.push("Preview (text-layer pages 1-2):".to_owned());
+        lines.push(preview.clone());
+    }
+    lines.join("\n")
+}
+
 /// Fixture convenience: whether each page references an image XObject.
 #[cfg(test)]
 pub fn pages_with_images(bytes: &[u8]) -> Option<Vec<bool>> {
@@ -2171,5 +2437,43 @@ mod tests {
         assert!(read_cached_page(&cache, &sha, 1, 150).is_some());
         assert!(read_cached_page(&cache, &sha, 2, 150).is_none());
         assert!(read_cached_page(&cache, &sha, 3, 150).is_some());
+    }
+
+    #[test]
+    fn format_page_ranges_compacts_contiguous_runs() {
+        assert_eq!(format_page_ranges(&[]), "none");
+        assert_eq!(format_page_ranges(&[1]), "1");
+        assert_eq!(format_page_ranges(&[1, 2, 3, 5, 7, 8, 10]), "1-3, 5, 7-8, 10");
+    }
+
+    #[test]
+    fn scan_manifest_classifies_mixed_pdf_and_builds_readable_summary() {
+        let bytes = build_pdf(&[
+            (
+                "BT /F1 12 Tf 72 720 Td (Page one has plenty of extractable text for the preview section.) Tj ET",
+                false,
+            ),
+            ("", true),
+            ("", true),
+            (
+                "BT /F1 12 Tf 72 720 Td (Page four also has enough text to be classified as text layer.) Tj ET",
+                false,
+            ),
+        ]);
+        let manifest = scan_manifest(&bytes).unwrap();
+        assert_eq!(manifest.total_pages, 4);
+        assert_eq!(manifest.file_size, bytes.len() as u64);
+        assert_eq!(manifest.text_layer_pages, vec![1, 4]);
+        assert_eq!(manifest.scanned_pages, vec![2, 3]);
+        assert!(manifest
+            .preview_text
+            .as_deref()
+            .is_some_and(|p| p.contains("Page one has plenty")));
+
+        let formatted = format_manifest("report.pdf", Some("C:/uploads/abc.pdf"), &manifest);
+        assert!(formatted.contains("Attached PDF manifest: report.pdf"), "{formatted}");
+        assert!(formatted.contains("Text-layer pages (2): 1, 4"), "{formatted}");
+        assert!(formatted.contains("Scanned pages needing OCR (2): 2-3"), "{formatted}");
+        assert!(formatted.contains("Read(file_path=\"C:/uploads/abc.pdf\""), "{formatted}");
     }
 }

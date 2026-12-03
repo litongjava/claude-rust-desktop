@@ -2,12 +2,26 @@ import { handleUnauthorized } from '../utils/login';
 import { API_BASE, getToken, detectBridgePort, request } from './client';
 import { bridgeOrigin } from '../services/bridgeConnection';
 
+export interface PdfUploadManifest {
+  totalPages: number;
+  fileSize: number;
+  textLayerPages: number[];
+  scannedPages: number[];
+  rotatedPages: number[];
+  largePages: number[];
+  sha256: string;
+  previewText?: string | null;
+  summary: string;
+}
+
 export interface UploadResult {
   fileId: string;
   fileName: string;
   fileType: 'image' | 'document' | 'text';
   mimeType: string;
   size: number;
+  storedPath?: string;
+  pdfManifest?: PdfUploadManifest;
 }
 
 export async function uploadFile(

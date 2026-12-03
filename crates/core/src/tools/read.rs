@@ -191,12 +191,46 @@ fn resolve_read_target(input: &Value, cwd: &str) -> Result<ResolvedTarget> {
     if let Some(bytes) = crate::skills::bundled_resources::read(Path::new(file_path)) {
         return Ok(ResolvedTarget::Bundled(bytes));
     }
-    let path = if super::screenshot_file::readable(Path::new(file_path)) {
+    let path = if super::screenshot_file::readable(Path::new(file_path))
+        || is_readable_upload_pdf(Path::new(file_path))
+    {
         Path::new(file_path).canonicalize()?
     } else {
         PathBuf::from(super::resolve_read_path(file_path, cwd)?)
     };
     Ok(ResolvedTarget::File(path))
+}
+
+/// Allows read-only `Read` access to PDF files uploaded into `<data>/uploads/`
+/// without expanding writable workspace roots. Only direct regular `.pdf`
+/// children of the canonical uploads directory are permitted.
+fn is_readable_upload_pdf(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if !ext.eq_ignore_ascii_case("pdf") {
+        return false;
+    }
+    let Ok(data_dir) = crate::runtime::resolve_default_data_dir() else {
+        return false;
+    };
+    let uploads = crate::data_layout::DataLayout::from_root(&data_dir).uploads();
+    is_direct_pdf_in_dir(&uploads, path)
+}
+
+fn is_direct_pdf_in_dir(uploads_dir: &Path, path: &Path) -> bool {
+    let Ok(root) = uploads_dir.canonicalize() else {
+        return false;
+    };
+    let Ok(canonical) = path.canonicalize() else {
+        return false;
+    };
+    canonical.is_file()
+        && canonical.parent() == Some(root.as_path())
+        && canonical
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
 fn target_problem(path: &Path) -> Option<Value> {
@@ -1600,5 +1634,26 @@ mod tests {
         .is_err());
         // Reject empty files array.
         assert!(execute(json!({"files": []}), cwd).is_err());
+    }
+
+    #[test]
+    fn upload_pdf_allowlist_only_permits_direct_pdf_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let uploads = dir.path().join("uploads");
+        let nested = uploads.join("sub");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        let ok_pdf = uploads.join("doc-1.pdf");
+        let nested_pdf = nested.join("doc-2.pdf");
+        let txt_file = uploads.join("secret.txt");
+        let outside_pdf = dir.path().join("outside.pdf");
+        for p in [&ok_pdf, &nested_pdf, &txt_file, &outside_pdf] {
+            std::fs::write(p, b"%PDF-1.7\n").unwrap();
+        }
+
+        assert!(is_direct_pdf_in_dir(&uploads, &ok_pdf));
+        assert!(!is_direct_pdf_in_dir(&uploads, &nested_pdf));
+        assert!(!is_direct_pdf_in_dir(&uploads, &txt_file));
+        assert!(!is_direct_pdf_in_dir(&uploads, &outside_pdf));
     }
 }

@@ -1,5 +1,6 @@
 import React from 'react';
 import { X, Loader2, Github, Play, Music } from 'lucide-react';
+import type { PdfUploadManifest } from '../api/upload';
 
 export interface PendingFile {
   id: string;
@@ -14,6 +15,8 @@ export interface PendingFile {
   error?: string;
   previewUrl?: string;
   lineCount?: number;
+  storedPath?: string;
+  pdfManifest?: PdfUploadManifest;
   source?: 'github';
   ghRepo?: string;
   ghRef?: string;

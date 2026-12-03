@@ -1374,12 +1374,16 @@ export async function deleteMessagesTail(
 }
 
 // 文件上传相关
+import type { PdfUploadManifest } from './api/upload';
+
 export interface UploadResult {
   fileId: string;
   fileName: string;
   fileType: 'image' | 'document' | 'text';
   mimeType: string;
   size: number;
+  storedPath?: string;
+  pdfManifest?: PdfUploadManifest;
 }
 
 export async function uploadFile(
