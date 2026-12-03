@@ -2163,14 +2163,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 if scheduled { TurnOrigin::Scheduled } else { TurnOrigin::User(text) }
             }
             let submission = prompt_submission(scheduled, read_only_missing, &mut composer, line);
-            let new_prompt = match &submission {
-                terminal::prompt::Input::Prompt(text) => !text.trim().is_empty(),
-                terminal::prompt::Input::Command(text) => !text.trim().is_empty() && !text.trim_start().starts_with('/'),
-                _ => false,
+            let admit_editor_prompt = || {
+                if explicit && !read_only_missing {
+                    worker_frontend::Shutdown::explicit_prompt(interrupted);
+                }
             };
-            if explicit && !read_only_missing && new_prompt {
-                worker_frontend::Shutdown::explicit_prompt(interrupted);
-            }
             let line = match submission {
                 terminal::prompt::Input::Pending => continue,
                 terminal::prompt::Input::Cancelled => { command_eprintln!("Prompt discarded."); continue; },
@@ -2188,6 +2185,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                 }
                             }
                             Ok(false) => {
+                                admit_editor_prompt();
                                 if let Err(error) = alias_submission::terminal(cli, &mut session, &prompt, &mut input, input_origin(scheduled, &prompt)).await { report_error(error)?; }
                             }
                             Err(error) => command_eprintln!("Session occupancy: {error:#}"),
@@ -2717,7 +2715,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         Ok(true) => command_eprintln!("The session is executing in another process; the skill prompt was not submitted. Use /continue to return to it, /tasks to inspect it, or wait for it to finish."),
                         Ok(false) => {
                             let result = match expanded {
-                                Some(prompt) => prompt_turn(cli, &mut session, &prompt, &mut input, TurnOrigin::Alias(&line)).await,
+                                Some(prompt) => {
+                                    admit_editor_prompt();
+                                    prompt_turn(cli, &mut session, &prompt, &mut input, TurnOrigin::Alias(&line)).await
+                                }
                                 None if scheduled_alias => prompt_turn(cli, &mut session, &line, &mut input, origin).await,
                                 None => session.turn(cli, &line, &mut input, origin).await,
                             };
@@ -2728,7 +2729,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 },
                 _ => match observing_session(&session, observe_announced, observe_state) {
                     Ok(true) => command_eprintln!("The session is executing in another process; the prompt was not submitted. Use /continue to return to it, /tasks to inspect it, or wait for it to finish."),
-                    Ok(false) => if let Err(error) = prompt_turn(cli, &mut session, &line, &mut input, input_origin(scheduled, &line)).await { report_error(error)?; },
+                    Ok(false) => {
+                        admit_editor_prompt();
+                        if let Err(error) = prompt_turn(cli, &mut session, &line, &mut input, input_origin(scheduled, &line)).await { report_error(error)?; }
+                    }
                     Err(error) => command_eprintln!("Session occupancy: {error:#}"),
                 },
             }
