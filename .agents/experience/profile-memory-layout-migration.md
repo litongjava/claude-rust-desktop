@@ -14,3 +14,5 @@ Reserve `memory/profile/` in the host layout. Plan moves for its legacy siblings
 
 ## Verification
 Start the real CLI with an isolated data root containing both `memory/profile/MEMORY.md` and `memory/global/MEMORY.md`. Inspect the recorded first request for the profile marker immediately before the date. Confirm the global file moved to `data/memory/global/` without changing its bytes and that the CLI can edit the profile at its original path.
+
+The same migration rule applies to `knowledge/favorites/`: keep it at the root while moving legacy siblings into `data/knowledge/`. The foundation regression `data_layout::tests::favorite_survives_legacy_knowledge_move_and_restart` exercises a saved whole-directory move and a second startup.

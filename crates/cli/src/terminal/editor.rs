@@ -3367,20 +3367,6 @@ impl PromptEditor {
                                     continue;
                                 }
                             }
-                            if text.trim() == "/subagents" {
-                                if let Some((context, session)) = &self.subagent_context {
-                                    history_view.close()?;
-                                    let mut view = crate::terminal::subagents::View::new(
-                                        context.clone(),
-                                        session.clone(),
-                                    );
-                                    view.enter()?;
-                                    subagents = Some(view);
-                                    buffer.set("");
-                                    menu_hidden = true;
-                                    continue;
-                                }
-                            }
                             if text.trim().is_empty() {
                                 continue;
                             }

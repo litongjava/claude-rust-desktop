@@ -29,6 +29,7 @@ pub enum Action {
     McpMenu(crate::mcp_menu::McpMenuRequest),
     Cancel,
     Detach,
+    Resume(String),
     Draft(String),
     /// Up in an empty input while messages wait: take them back to edit.
     EditQueued,
@@ -557,7 +558,7 @@ struct State {
     status_page: Option<String>,
     inspection_title: String,
     inspection_scroll: usize,
-    subagents_open: bool,
+    agent_center_command: Option<&'static str>,
     agent_detail: Option<crate::background_commands::HistoryAddress>,
     transcript: Vec<change_view::Line>,
     shells: usize,
@@ -607,7 +608,6 @@ const LIVE_COMMANDS: &[&str] = &[
     "/copy-session-id",
     "/background",
     "/goal",
-    "/list-agents",
     "/mcp",
     "/subagents",
     "/status",
@@ -713,7 +713,7 @@ impl State {
             status_page: None,
             inspection_title: "Status".into(),
             inspection_scroll: 0,
-            subagents_open: false,
+            agent_center_command: None,
             agent_detail: None,
             transcript: Vec::new(),
             shells: 0,
@@ -1154,8 +1154,8 @@ impl State {
             let _ = actions.send(Action::SideQuestion(question.trim().into()));
             return Some("Side question submitted; main task continues.".into());
         }
-        if text.trim() == "/subagents" {
-            self.subagents_open = true;
+        if matches!(text.trim(), "/agents" | "/subagents") {
+            self.agent_center_command = Some(if text.trim() == "/subagents" { "/subagents" } else { "/agents" });
             return None;
         }
         if text.trim() == "/mcp" {
@@ -2476,7 +2476,7 @@ fn run(
     let mut selection = super::mouse_selection::Selection::default();
     let mut last_tick = Instant::now();
     let mut last_agents = Instant::now() - Duration::from_secs(1);
-    let mut subagents: Option<super::subagents::View> = None;
+    let mut subagents: Option<super::subagents::Panel> = None;
     let mut agent_context = None;
     let mut agent_preview = String::new();
     let mut agent_click: Option<(usize, Instant)> = None;
@@ -2765,7 +2765,7 @@ fn run(
                 }
                 Ok(Update::Stop(error)) => {
                     drop(subagents.take());
-                    state.subagents_open = false;
+                    state.agent_center_command = None;
                     state.mcp_menu = None;
                     if state.status_page.take().is_some() {
                         execute!(crate::terminal_output::stderr(), terminal::LeaveAlternateScreen)?;
@@ -2844,20 +2844,25 @@ fn run(
             }
         }
         if !selection.retained() { dirty |= state.dismiss_closed_question(); }
-        if state.subagents_open && subagents.is_none() {
+        if let Some(command) = state.agent_center_command.take() {
             if let Some((root, session)) = &state.shell_context {
                 if let Ok(context) = deepseek_code_core::runtime::RuntimePaths::new(root.clone()).and_then(|paths| crate::services::context(&paths)) {
                     screen.history_view.close()?;
-                    let mut view = super::subagents::View::new(context, session.clone());
+                    let parent = (command == "/subagents").then(|| session.clone());
+                    let mut view = crate::agent_commands::center::View::new(context, parent).map_err(io::Error::other)?;
                     view.enter()?;
-                    subagents = Some(view);
+                    subagents = Some(super::subagents::Panel::Center(view));
                 }
             }
-            state.subagents_open = false;
         }
         if let Some(event) = input_reader.next(Duration::from_millis(25))? {
             if let Some(view) = &mut subagents {
                 if view.event(&event) {
+                    if let super::subagents::Panel::Center(center) = view {
+                        if let Some(target) = center.resume.take() {
+                            let _ = actions.send(Action::Resume(target));
+                        }
+                    }
                     subagents = None;
                     screen.lines.clear();
                     screen.pending = screen.scrollback.repaint(screen.top.unwrap_or(0), screen.size.1, screen.size.0);
@@ -2873,7 +2878,7 @@ fn run(
                             screen.history_view.close()?;
                             view.enter()?;
                             view.draw()?;
-                            subagents = Some(view);
+                            subagents = Some(super::subagents::Panel::Family(view));
                         }
                     }
                 }
@@ -4857,7 +4862,6 @@ mod tests {
                 "/btw",
                 "/copy-session-id",
                 "/goal",
-                "/list-agents",
                 "/mcp",
                 "/status",
                 "/subagents",

@@ -231,7 +231,51 @@ impl WorkerDirectory for DbManager {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct AgentChild {
+    pub parent_session_id: String,
+    pub agent_type: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 impl Stores {
+    /// A registered worker or a foreground execution child with its own delegation progress.
+    pub fn agent_children(&self, parent: Option<&str>) -> Result<Vec<(String, String, AgentChild)>> {
+        let candidates = self.global().read(|c| {
+            let mut query = c.prepare("SELECT c.id,c.incarnation,p.id,o.record FROM deepseek_code_child_owners o
+                JOIN deepseek_code_conversations p ON p.incarnation=o.parent_incarnation
+                JOIN deepseek_code_conversations c ON c.incarnation=o.child_incarnation
+                WHERE (?1 IS NULL OR p.id=?1) AND p.archived=0 AND c.archived=0
+                UNION ALL SELECT c.id,c.incarnation,p.id,NULL FROM deepseek_code_session_execution_parents e
+                JOIN deepseek_code_conversations p ON (p.id,p.incarnation)=(e.parent_id,e.parent_incarnation)
+                JOIN deepseek_code_conversations c ON c.id=e.child_id
+                WHERE (?1 IS NULL OR p.id=?1) AND p.archived=0 AND c.archived=0
+                AND NOT EXISTS (SELECT 1 FROM deepseek_code_child_owners o WHERE o.child_incarnation=c.incarnation)
+                ORDER BY 1")?;
+            let rows = query.query_map([parent], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let mut children = Vec::new();
+        for (id, incarnation, parent, record) in candidates {
+            let agent: AgentChild = if let Some(raw) = record {
+                serde_json::from_str(&raw)?
+            } else {
+                let Some(child) = self.selected_child(&id, &incarnation)? else { continue };
+                let Some(progress) = child.read(|r| r.setting(super::settings::CHILD_PROGRESS))? else { continue };
+                if progress.get("session_id").and_then(|id| id.as_str()) != Some(&id) { continue }
+                let mut agent: AgentChild = serde_json::from_value(serde_json::Value::Object(progress))?;
+                if let Some(description) = child.read(|r| r.setting(super::settings::AGENT_DESCRIPTION))? {
+                    agent.description = description;
+                }
+                agent
+            };
+            ensure!(agent.parent_session_id == parent, "Child ownership mismatch");
+            children.push((id, incarnation, agent));
+        }
+        Ok(children)
+    }
+
     pub(crate) fn hold_job_participants(
         &self,
         parent: (&str, &str),

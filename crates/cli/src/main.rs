@@ -654,7 +654,17 @@ async fn run(cli: &mut Cli) -> Result<()> {
         Some(Commands::Remote { request, yes }) => {
             return tokio::select! { result=migration::remote(request,*yes)=>result, _=crate::signals::interrupted()=>anyhow::bail!("Remote operation cancelled") }
         }
-        Some(Commands::Agents { action }) => {
+        Some(Commands::Agents { action: None }) => {
+            let context = services::context(&paths)?;
+            let Some(target) = agent_commands::center::run(&context, None)? else {
+                return Ok(());
+            };
+            anyhow::ensure!(!cli.fork_session && !cli.init_only && !cli.print && !cli.no_interactive, "Select a session in an interactive dcl agents terminal to resume it");
+            cli.resume = Some(target);
+            cli.path = None; // A cross-project selection uses the saved workspace.
+            cli.command = Some(Commands::Repl { prompt: None });
+        }
+        Some(Commands::Agents { action: Some(action) }) => {
             let context = services::context(&paths)?;
             match action {
                 args::AgentCommands::ImportLegacy {

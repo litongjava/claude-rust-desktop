@@ -477,6 +477,25 @@ pub fn member(root: &Path, team_name: &str, name: &str) -> Result<Option<TeamMem
     }))
 }
 
+/// List team identities without recovering or mutating member state for a read-only view.
+pub fn team_session_ids(root: &Path) -> Result<std::collections::HashSet<String>> {
+    let mut ids = std::collections::HashSet::new();
+    let entries = match std::fs::read_dir(root.join("data/teams")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ids),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() { continue; }
+        if let Some(team) = read_team(root, &entry.file_name().to_string_lossy())? {
+            ids.insert(team.lead_session_id);
+            ids.extend(team.members.into_iter().filter_map(|member| member.session_id));
+        }
+    }
+    Ok(ids)
+}
+
 /// Resolves the team a session belongs to, whether as leader or member.
 pub fn team_for_session(root: &Path, session: &str) -> Result<Option<TeamFile>> {
     let directory = root.join("data/teams");
