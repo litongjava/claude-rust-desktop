@@ -2784,7 +2784,6 @@ fn run(
     let mut agent_context = None;
     let mut agent_preview = String::new();
     let mut last_shell_page = None;
-    let mut agent_click: Option<(usize, Instant)> = None;
     let mut copy_click = super::mouse_selection::CopyClick::default();
     let mut copy_feedback_at: Option<Instant> = None;
     let mut selection_copy: Option<(usize, bool)> = None;
@@ -3151,7 +3150,13 @@ fn run(
                     screen.log("")?;
                     let width = crate::terminal::size().0.saturating_sub(1) as usize;
                     let color = std::env::var_os("NO_COLOR").is_none();
-                    for line in super::todos::turn_footer(&state.todos, width, &footer) {
+                    let footer_todos: &[(String, String)] =
+                        if state.agents > 0 && error.is_none() {
+                            &[]
+                        } else {
+                            &state.todos
+                        };
+                    for line in super::todos::turn_footer(footer_todos, width, &footer) {
                         screen.log_rendered(&change_view::render(&line, usize::MAX, color));
                     }
                     if state.agents > 0 && error.is_none() {
@@ -3599,41 +3604,6 @@ fn run(
                             continue;
                         }
                     }
-                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
-                        && state.choice.is_none()
-                    {
-                        let snapshot = if screen.history_view.active() {
-                            screen
-                                .history_view
-                                .screen_rows(screen.size.1 as usize, &screen.lines)
-                        } else {
-                            let mut rows = vec![String::new(); screen.size.1 as usize];
-                            for (index, line) in screen.lines.iter().enumerate() {
-                                if let Some(row) =
-                                    rows.get_mut(screen.top.unwrap_or(0) as usize + index)
-                                {
-                                    *row = line.clone();
-                                }
-                            }
-                            rows
-                        };
-                        if let Some(index) =
-                            agent_row_at(&snapshot, mouse.row as usize, state.agent_panel.len())
-                        {
-                            if agent_click.is_some_and(|(old, when)| {
-                                old == index && when.elapsed() < Duration::from_millis(500)
-                            }) {
-                                state.agent_detail =
-                                    Some(state.agent_panel[index].address.clone());
-                                last_agents = Instant::now() - Duration::from_secs(1);
-                                state.inspection_scroll = 0;
-                                agent_click = None;
-                            } else {
-                                agent_click = Some((index, Instant::now()));
-                            }
-                            continue;
-                        }
-                    }
                     let copy = if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
                         None
                     } else if screen.history_view.active() {
@@ -3717,6 +3687,30 @@ fn run(
                         }
                         if let Some(click) = event {
                             if click.kind == MouseEventKind::Down(MouseButton::Left) {
+                                if state.choice.is_none() {
+                                    if let Some(hit) = agent_panel_hit(
+                                        &snapshot,
+                                        click.row as usize,
+                                        state.agent_panel.len(),
+                                    ) {
+                                        match hit {
+                                            AgentPanelHit::Main => {
+                                                if state.agent_detail.take().is_some() {
+                                                    screen.history_view.invalidate();
+                                                    screen.lines.clear();
+                                                }
+                                            }
+                                            AgentPanelHit::Agent(index) => {
+                                                state.agent_detail =
+                                                    Some(state.agent_panel[index].address.clone());
+                                                last_agents = Instant::now() - Duration::from_secs(1);
+                                                state.inspection_scroll = 0;
+                                            }
+                                        }
+                                        screen.draw(state)?;
+                                        continue;
+                                    }
+                                }
                                 if (click.row as usize) < screen.history_view.header_rows(page) {
                                     let width = screen.size.0.saturating_sub(1) as usize;
                                     let row =
@@ -3768,6 +3762,37 @@ fn run(
                     let Some(mouse) = event else {
                         continue;
                     };
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && state.choice.is_none()
+                    {
+                        if let Some(hit) = agent_panel_hit(
+                            &snapshot,
+                            mouse.row as usize,
+                            state.agent_panel.len(),
+                        ) {
+                            match hit {
+                                AgentPanelHit::Main => {
+                                    if state.agent_detail.take().is_some() {
+                                        screen.history_view.invalidate();
+                                        screen.pending = screen.scrollback.repaint(
+                                            screen.top.unwrap_or(0),
+                                            screen.size.1,
+                                            screen.size.0,
+                                        );
+                                        screen.lines.clear();
+                                        screen.draw(state)?;
+                                    }
+                                }
+                                AgentPanelHit::Agent(index) => {
+                                    state.agent_detail =
+                                        Some(state.agent_panel[index].address.clone());
+                                    last_agents = Instant::now() - Duration::from_secs(1);
+                                    state.inspection_scroll = 0;
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && screen.pinned.click(mouse.row)
                     {
@@ -4012,17 +4037,34 @@ fn run(
     }
 }
 
-pub(super) fn agent_row_at(rows: &[String], row: usize, count: usize) -> Option<usize> {
-    let start = rows
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AgentPanelHit {
+    Main,
+    Agent(usize),
+}
+
+pub(super) fn agent_panel_hit(rows: &[String], row: usize, count: usize) -> Option<AgentPanelHit> {
+    let main = rows
         .iter()
-        .position(|line| super::markdown::plain_rendered(line).trim() == "● main")?
-        + 1;
-    row.checked_sub(start).filter(|index| {
-        *index < count
-            && rows
-                .get(row)
-                .is_some_and(|line| !line.contains("more agents"))
-    })
+        .position(|line| super::markdown::plain_rendered(line).trim() == "● main")?;
+    if row == main {
+        return Some(AgentPanelHit::Main);
+    }
+    row.checked_sub(main + 1)
+        .filter(|index| {
+            *index < count
+                && rows
+                    .get(row)
+                    .is_some_and(|line| !line.contains("more agents"))
+        })
+        .map(AgentPanelHit::Agent)
+}
+
+pub(super) fn agent_row_at(rows: &[String], row: usize, count: usize) -> Option<usize> {
+    match agent_panel_hit(rows, row, count) {
+        Some(AgentPanelHit::Agent(index)) => Some(index),
+        _ => None,
+    }
 }
 
 fn flush_notices(state: &mut State, screen: &mut Frame) -> io::Result<()> {
@@ -4395,6 +4437,9 @@ mod tests {
         assert_eq!(agent_row_at(&rows, 2, 1), Some(0));
         assert_eq!(agent_row_at(&rows, 1, 1), None);
         assert_eq!(agent_row_at(&rows, 3, 3), None);
+        assert_eq!(agent_panel_hit(&rows, 1, 1), Some(AgentPanelHit::Main));
+        assert_eq!(agent_panel_hit(&rows, 2, 1), Some(AgentPanelHit::Agent(0)));
+        assert_eq!(agent_panel_hit(&rows, 3, 3), None);
     }
 
     #[test]
