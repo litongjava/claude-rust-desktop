@@ -420,8 +420,12 @@ pub(in crate::super_agent) async fn completion_fixture(
     let mut snapshot = task.non_git_targets[0].clone();
     snapshot.status = crate::super_agent::NonGitStatus::Completed;
     f.store.save_non_git_target(&snapshot)?;
-    let cmd=script("cmp expected.txt tests/existing.py && echo verified", "if ((Get-Content -Raw expected.txt) -ceq (Get-Content -Raw tests/existing.py)) { 'verified' } else { exit 1 }");
-    let plan=t.submit(json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"contents","target":snapshot.path,"command":cmd,"assertion":"compare contents"}]}}))?;
+    // The plan uses the member's selected shell. This native Git invocation works in each shell.
+    let cmd = "git -c color.grep=false grep --no-index -h -F -e fixture -- tests/existing.py";
+    let plan = t.submit(json!({"kind":"test_plan","payload":{"checks":[{
+        "criterion":"AC","test_id":"contents","target":snapshot.path,"command":cmd,
+        "assertion":"The snapshot test source contains the expected fixture line"
+    }]}}))?;
     let ranges: Vec<_> = task
         .repositories
         .iter()
@@ -551,11 +555,18 @@ pub(in crate::super_agent) async fn completion_fixture(
         Duration::from_secs(15),
     )
     .await?;
+    assert_eq!(
+        r.exit_code,
+        Some(0),
+        "{}: {}",
+        r.executable,
+        fs::read_to_string(&r.log_path)?
+    );
     submission::submit_bound(
         &t.runtime,
         &task,
         &binding,
-        json!({"kind":"test","payload":{"verdict":"PASS","receipts":[{"receipt_id":r.id,"result":"PASS","count":1,"quote":"verified"}]}}),
+        json!({"kind":"test","payload":{"verdict":"PASS","receipts":[{"receipt_id":r.id,"result":"PASS","count":1,"quote":"fixture"}]}}),
         "final-test",
     )?;
     f.store.add_report(

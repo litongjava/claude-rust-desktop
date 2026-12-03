@@ -40,7 +40,7 @@ fn executable() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from("cmd.exe")
     } else {
-        PathBuf::from("/bin/true")
+        PathBuf::from("true")
     }
 }
 
@@ -4680,7 +4680,12 @@ async fn tester_scheduling_and_completion_entry_matrix() -> anyhow::Result<()> {
         let f = Fixture::new();
         let task = f.task();
         let host = f.orchestrator(json!({"agents":{"tester":{"enabled":enabled}}}));
-        host.tick(&f.router).await?;
+        host.tick(&f.router).await.with_context(|| {
+            format!(
+                "Initial Coder launch events: {:?}",
+                f.store().events(&task.task_id)
+            )
+        })?;
         transition_to_reviewing(&f, &task.task_id);
         // The stub executable cannot publish a supervisor exit record.
         let finish = |role| -> anyhow::Result<()> {
