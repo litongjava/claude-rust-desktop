@@ -390,6 +390,11 @@ pub async fn load_for_workspace(
             commands.insert(command, format!("[skill] {}", skill.description));
         }
     }
+    // An alias hides a skill of the same name: the user defined it for this project.
+    let aliases = deepseek_code_core::skills::aliases::load(&paths.data_dir, workspace)?;
+    commands.extend(aliases.entries.into_iter().map(|alias| {
+        (format!("/{}", alias.name), format!("[alias] {}", alias.description))
+    }));
     Ok(commands)
 }
 

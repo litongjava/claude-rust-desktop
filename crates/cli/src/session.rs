@@ -2280,7 +2280,7 @@ impl Session {
         cli: &Cli,
         prompt: &str,
         input: &mut Option<TerminalInput>,
-        mut origin: TurnOrigin<'_>,
+        origin: TurnOrigin<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
         // Verify session credentials before opening a turn timer or persisting
@@ -2300,6 +2300,15 @@ impl Session {
         let frontend =
             std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
                 .is_none();
+        // An alias stands for text the user wrote, so the expansion is the user's input.
+        let aliased = if frontend && self.sdk_content.is_none() && origin == TurnOrigin::User(prompt) {
+            let aliases = deepseek_code_core::skills::aliases::load(&self.paths.data_dir, &self.workspace)?;
+            deepseek_code_core::skills::aliases::expand(&aliases.entries, prompt)?
+        } else {
+            None
+        };
+        let prompt = aliased.as_deref().unwrap_or(prompt);
+        let mut origin = if aliased.is_some() { TurnOrigin::User(prompt) } else { origin };
         let mentioned = (frontend && self.sdk_content.is_none())
             .then(|| crate::mentions::expand(&self.workspace, prompt))
             .flatten();

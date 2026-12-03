@@ -920,3 +920,74 @@ async fn disabled_builtins_are_absent_from_the_model_listing_but_stay_listed_wit
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn project_aliases_expand_alone_and_chained_only_in_their_project() {
+    use deepseek_code_core::skills::aliases;
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let (one, two) = (temp.path().join("one"), temp.path().join("two"));
+    for project in [&one, &two] {
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(project)
+            .status();
+        assert!(git.unwrap().success());
+    }
+    aliases::save(&data, &one, None, "pull", "", "PULL_PROMPT").unwrap();
+    aliases::save(&data, &one, None, "install", "", "INSTALL_PROMPT").unwrap();
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .with_state(requests.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let chain = "Do these steps in order. Start a step only after the previous one succeeded. If a step fails, stop there and report why.\n\n1. pull\nPULL_PROMPT\n\n2. install\nINSTALL_PROMPT";
+    for (directory, prompt, sent) in [
+        (one.join("src"), "/pull", Some("PULL_PROMPT")),
+        (one.clone(), "/pull && /install", Some(chain)),
+        (one.clone(), "run make && make test", Some("run make && make test")),
+        (one.clone(), "/pull && /missing", None),
+        (two.clone(), "/pull && /install", Some("/pull && /install")),
+    ] {
+        requests.lock().unwrap().clear();
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl"));
+        command
+            .current_dir(&directory)
+            .env("CLAUDE_CONFIG_DIR", temp.path().join("user-config"))
+            .env("SKILL_FIXTURE_KEY", "fixture-not-secret")
+            .args(["--data-dir", data.to_str().unwrap(), "--base-url", &endpoint])
+            .args(["--api-format", "openai", "--api-key-env", "SKILL_FIXTURE_KEY"])
+            .args(["--model", "fixture", "--permission-mode", "bypass"])
+            .args(["--print", "--output-format", "json", "--", prompt])
+            .kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x08000000);
+        let output = tokio::time::timeout(Duration::from_secs(30), command.output())
+            .await
+            .unwrap()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.success(), sent.is_some(), "{prompt}: {text}");
+        let requests = requests.lock().unwrap();
+        match sent {
+            Some(sent) => {
+                let body = requests[0]["messages"].to_string();
+                let quoted = serde_json::to_string(sent).unwrap();
+                assert!(body.contains(quoted.trim_matches('"')), "{prompt}: {body}");
+            }
+            None => {
+                assert!(requests.is_empty(), "{prompt}: {requests:?}");
+                assert!(text.contains("is not an alias in this project"), "{text}");
+            }
+        }
+    }
+    server.abort();
+}
