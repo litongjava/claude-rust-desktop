@@ -420,6 +420,10 @@ cargo test --locked -p deepseek-code-cli --bin dcl resume_tests
 4. 没有任务时输出 `No background tasks.`。`/tasks completed`、`/tasks show ID`、`/tasks attach ID` 文本命令照常可用。
 5. `/tasks show ID` 的全屏详情正文在各主题下都使用 `TerminalDefault`（`ESC[0;39;49m`），恢复终端默认前景色和背景色，不使用 `Body` 的主题前景色。自动回归：`cargo test --locked -p deepseek-code-cli --bin dcl task_detail_lines_use_terminal_default_colors`；真实终端另需捕获正文，确认字符属性为默认前景色、默认背景色。
 
+6. Linux PTY 运行 `cargo test --locked -p deepseek-code-cli --test terminal_pty background_panel:: -- --test-threads=1 --nocapture`。用本地模型启动后台 Bash，在运行中和空闲输入框检查状态栏末尾的 `1 shell · ↓ to manage`。宽度足够时所有字段同处一行，溢出时提示跟在第二行字段之后，极窄时按状态栏规则裁切。多行编辑、补全和历史向下移动优先；只有空草稿已在最新位置时，↓ 才打开与 `/tasks` 相同的面板。新面板默认选中 `Earlier in this session (N)`，详情返回时按任务 ID 恢复选中项。检查列表保留状态列，详情完整显示 `Script:` 并按显示列悬挂缩进，← 返回，Esc/Enter/Space 关闭，x 停止最后一个任务。再用两个独立会话对照：在列表中等待 shell 自然结束，一次直接关闭，一次打开已完成的详情后关闭，两次模型都必须各收到 shell 和 monitor 的完成通知一次。保持 monitor 详情打开直到完成，确认状态、耗时、停止键和返回后的历史数量。真实 SQLite 排他写锁持续超过 busy timeout 时，运行中仍可输入，计数保留最后一次成功快照。单测 `background_panel_` 和 `background_footer_` 覆盖 15–120 列的宽字素、两行状态栏、键提示换行、整页翻动与零计数。Windows ConPTY 需在 Windows 单独验证。
+
+7. 在空闲列表刷新时保持任务库的排他事务，确认方向键移动选中项、Esc 清除面板后再回滚。让托管 shell 的 stdout 和 stderr 都超过 64 KiB，在 1 MiB 以内检查 `/tasks show ID` 和 `/tasks logs ID` 均保留两个流的首尾标记。在 28×40、15×40 的真实终端检查长命令详情的完整标题、相邻两页脚本和底部按键；在紧凑视图也检查首末物理行。对已完成的 shell 和 monitor 用 `TaskUpdate` 改名，重新打开详情后耗时须保持一致。
+
 #### I7. Monitor 自动续期
 
 ```bash
@@ -1126,6 +1130,7 @@ SDK 用例通过真实 CLI、本地 OpenAI mock、ToolLoad 与私有 worker 验�
   **明确限制**：全部验证使用本地假 `gh`，未对真实 GitHub 执行任何创建/评论/合并；Windows 与 macOS 上的 `gh` 探测和 CLI 用例未运行（假 `gh` fixture 是 Unix shell 脚本，CLI 用例整体 `#![cfg(unix)]`）；取消/超时只证明自有进程被终止，不证明远端请求是否已被接受，因此写操作一律报 `unknown` 而不是推测结果。
 - `tools/mod.rs` 的 shell 启动、`services/tool_hooks.rs`、`mcp/mod.rs` 的 stdio 启动：`worker_environment`，并按 E4 复核后台与分离命令
 - `tools/monitor.rs`、`tools/monitor_completion.rs`、`tools/mod.rs` 的 Monitor 生命周期、终态写入重试、schema 与分发：I7（含本地脚本和真实终端中的模型通知）
+- Linux PTY 监督记录与任务查询：`cargo test --locked -p deepseek-code-cli --test terminal_pty background_panel::supervisor:: -- --test-threads=1`。混合 shell/monitor 会话包含一个监督文件损坏的已完成 PTY 时，打开 `/tasks` 并用 `/tasks show ID` 检查健康 shell 的两个输出流。恢复仅含失主 PTY 的 `dcl -p` 会话，保留损坏文件，确认模型回答后进程及时退出。用监督记录的 `recorded_ms` 固定 65 秒运行时间，分别先打开面板和先让模型调用 TaskGet，核对物理详情屏与持久化完成时间。
 - `tools/background_shell.rs` 的会话停止扫描、`tools/tasks.rs` 的 Monitor 字段保护与 `native_engine/delegation_task_cleanup_tests.rs`：I7 的子代理清理用例和“子代理结束时停止其后台 shell 任务”。
 - `tools/external_agents.rs`：P
 - `crates/cli/src/signals.rs`、`crates/cli/src/main.rs` 的信号处理：Q，以及 B（运行中排队与撤回）、E3（`Esc` 中断当前一轮）

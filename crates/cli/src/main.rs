@@ -1668,15 +1668,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else {
                 input.as_ref().unwrap().set_context_note(session_commands::context_status(&session).await);
             }
-            input.as_ref().unwrap().set_background(
-                background_commands::running_shells(&paths, &session.id),
-                background_commands::running_monitors(&paths, &session.id),
-            );
-            let (counter_paths, counter_session) = (paths.clone(), session.id.clone());
-            input.as_ref().unwrap().set_background_counter(Box::new(move || (
-                background_commands::running_shells(&counter_paths, &counter_session),
-                background_commands::running_monitors(&counter_paths, &counter_session),
-            )));
+            let counts = session.background_counts();
+            let (shells, monitors) = counts.current();
+            input.as_ref().unwrap().set_background(shells, monitors);
+            input.as_ref().unwrap().set_background_counter(Box::new(move || counts.current()));
             let bar = session_commands::status_bar(&session).await;
             input
                 .as_ref()

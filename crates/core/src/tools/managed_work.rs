@@ -35,14 +35,13 @@ pub fn running(root: &Path, session: &str) -> Vec<RunningTask> {
             // The recorded row alone can be stale: a killed owner leaves its
             // task at `running`. The same heartbeat and owner-lease rule the
             // shell tool uses decides whether anything can still finish.
-            let status = super::background_shell::task_status(root, session, task)
-                .unwrap_or_else(|_| task["status"].as_str().unwrap_or("unknown").to_owned());
             let monitor = task["metadata"]["monitor"] == true;
             // A monitor row is `running` from just after its heartbeat appears
             // until it finishes; a `pending` row without a fresh heartbeat can
             // no longer finish.
-            let active =
-                (monitor || task["metadata"]["managed_shell"] == true) && status == "running";
+            let active = (monitor || task["metadata"]["managed_shell"] == true)
+                && super::background_shell::task_status(root, session, task)
+                    .is_ok_and(|status| status == "running");
             if active {
                 tasks.push(RunningTask {
                     id: id.to_owned(),

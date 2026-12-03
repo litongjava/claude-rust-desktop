@@ -1047,6 +1047,7 @@ mod tests {
             }
             let mut expected = tool("TaskUpdate", changes);
             assert_eq!(expected["status"], "running");
+            assert!(expected.get("finishedAt").is_none());
             if let Some(annotation) = annotation {
                 assert_eq!(
                     expected["output"].as_str(),
@@ -1088,6 +1089,12 @@ mod tests {
             expected["output"] = json!(output.to_string());
             expected["status"] = json!("completed");
             expected["updatedAt"] = json!(timestamp);
+            let finished = chrono::DateTime::parse_from_rfc3339(row["finishedAt"].as_str().unwrap()).unwrap();
+            assert!(finished >= released && finished <= chrono::Utc::now());
+            if future_time.is_none() {
+                assert_eq!(finished, time);
+            }
+            expected["finishedAt"] = row["finishedAt"].clone();
             assert_eq!(row, expected);
             for (key, value) in expected.as_object().unwrap() {
                 assert_eq!(&get[key], value, "TaskGet field {key}");

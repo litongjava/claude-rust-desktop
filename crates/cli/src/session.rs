@@ -179,6 +179,8 @@ pub struct Session {
     /// wake another turn, so stdout stays one JSON document.
     defer_json_result: std::sync::atomic::AtomicBool,
     pending_json_result: std::sync::Mutex<Option<Value>>,
+    background_counts:
+        std::sync::Mutex<Option<(String, crate::background_commands::BackgroundCounts)>>,
     /// Runtime-only options of the latest worker turn, retained for internal wakes.
     pub(crate) idle_launch: Option<(String, Arc<Cli>)>,
     pub(crate) pending_suggestion: std::sync::Mutex<Option<crate::prompt_suggestion::Pending>>,
@@ -437,6 +439,37 @@ fn merge_attempt_results(previous: Option<Value>, next: Option<Value>) -> Value 
 }
 
 impl Session {
+    pub(crate) fn background_counts(&self) -> crate::background_commands::BackgroundCounts {
+        let mut cached = self
+            .background_counts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some((session, counts)) = cached.as_ref() {
+            if session == &self.id {
+                return counts.clone();
+            }
+        }
+        let counts = crate::background_commands::BackgroundCounts::start(
+            self.paths.clone(),
+            self.id.clone(),
+        );
+        *cached = Some((self.id.clone(), counts.clone()));
+        counts
+    }
+
+    /// At handoff, include a shell that started after the last footer poll.
+    pub(crate) async fn closing_shell_count(&self) -> usize {
+        let (paths, id) = (self.paths.clone(), self.id.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::background_commands::background_counts(&paths, &id)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| self.background_counts().current())
+        .0
+    }
+
     /// Remote Control channel for tool approvals and interrupts during turns.
     pub(crate) fn set_remote_relay(
         &self,
@@ -1249,6 +1282,7 @@ impl Session {
             run_model_requests: Default::default(),
             defer_json_result: Default::default(),
             pending_json_result: Default::default(),
+            background_counts: Default::default(),
             binding,
             idle_launch: None,
             pending_suggestion: Default::default(),
@@ -3042,7 +3076,7 @@ impl Session {
             progress.set_status_bar(bar);
         }
         progress.restore_numbers(self)?;
-        progress.set_session_context(&self.paths.data_dir, self.selected_session()?);
+        progress.set_session_context(self, self.selected_session()?);
         if progress.is_live() {
             progress.set_transcript(crate::repl::transcript(self).unwrap_or_default());
             progress.set_todos(crate::background_commands::todo_items(
@@ -3217,6 +3251,7 @@ impl Session {
                                 }));
                             }
                         },
+                        crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
                         crate::terminal::live::Action::McpMenu(req) => {
                             let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                             if mcp_task.is_none() {
@@ -3377,6 +3412,7 @@ impl Session {
                                 if side_request.is_some() { progress.notice("A side question is already running; wait for its answer before sending another."); }
                                 else { side_request=Some(Box::pin(async move { crate::background_commands::side_question(self,&question).await })); }
                             },
+                            crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
                             crate::terminal::live::Action::McpMenu(req) => {
                                 let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                                 if mcp_task.is_none() {
@@ -4179,10 +4215,7 @@ impl Session {
             }
         }
         if progress.is_live() {
-            progress.set_running_shells(crate::background_commands::running_shells(
-                &self.paths,
-                &self.id,
-            ));
+            progress.set_running_shells(self.closing_shell_count().await);
             progress.set_running_agents(
                 crate::background_commands::running_agents(&self.paths, &self.store.db, &self.id)
                     .len(),
@@ -4209,6 +4242,7 @@ impl Session {
                     crate::terminal::live::Action::Cancel
                     | crate::terminal::live::Action::Detach
                     | crate::terminal::live::Action::GoalDecision { .. }
+                    | crate::terminal::live::Action::Tasks(_)
                     | crate::terminal::live::Action::McpMenu(_)
                     | crate::terminal::live::Action::EditQueued
                     | crate::terminal::live::Action::BackgroundShell
@@ -4382,7 +4416,7 @@ async fn wait_answer(
                     Some(crate::terminal::live::Action::Resume(_))=>progress.notice("Answer the pending question before switching sessions."),
                     Some(crate::terminal::live::Action::Detach)=>progress.notice("Answer the pending question before detaching."),
                     Some(crate::terminal::live::Action::GoalDecision { .. })=>progress.notice("Answer the pending question first."),
-                    Some(crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
+                    Some(crate::terminal::live::Action::Tasks(_)|crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
                     Some(crate::terminal::live::Action::Submit(prompt) | crate::terminal::live::Action::Queue(prompt))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(prompt);},
                     Some(crate::terminal::live::Action::SideQuestion(question))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(format!("/btw {question}"));},
                     Some(crate::terminal::live::Action::Draft(draft))=>if let Some(reader)=input.as_ref(){reader.restore_draft(draft);},
