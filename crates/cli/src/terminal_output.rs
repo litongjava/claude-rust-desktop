@@ -27,23 +27,34 @@ impl<W: Write> Write for TerminalWriter<W> {
 pub(crate) fn write_record(out: &mut impl Write, args: fmt::Arguments<'_>) -> io::Result<()> {
     let record = format!("{args}\n");
     if out.write(record.as_bytes())? != record.len() {
-        return Err(io::Error::new(io::ErrorKind::WriteZero, "Incomplete diagnostic record"));
+        return Err(io::Error::new(
+            io::ErrorKind::WriteZero,
+            "Incomplete diagnostic record",
+        ));
     }
     Ok(())
 }
 
 #[test]
 fn diagnostic_record_uses_one_write_and_rejects_short_writes() {
-    struct Probe { calls: Vec<Vec<u8>>, limit: usize }
+    struct Probe {
+        calls: Vec<Vec<u8>>,
+        limit: usize,
+    }
     impl Write for Probe {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.calls.push(bytes.to_vec());
             Ok(bytes.len().min(self.limit))
         }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
     let (stamp, cause) = ("timestamp", "interrupted");
-    let mut probe = Probe { calls: vec![], limit: usize::MAX };
+    let mut probe = Probe {
+        calls: vec![],
+        limit: usize::MAX,
+    };
     write_record(&mut probe, format_args!("{stamp} {cause}")).unwrap();
     assert_eq!(probe.calls, [b"timestamp interrupted\n".to_vec()]);
     probe.calls.clear();

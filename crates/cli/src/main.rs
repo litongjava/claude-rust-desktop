@@ -383,7 +383,9 @@ async fn async_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process
     if let Err(error) = result {
         if !worker_frontend::already_presented(&error) {
             if let Err(output_error) = output::report_startup_error(&cli, &error) {
-                terminal_output::stderr_diagnostic(format_args!("Cannot write error result: {output_error}"));
+                terminal_output::stderr_diagnostic(format_args!(
+                    "Cannot write error result: {output_error}"
+                ));
             }
             terminal_output::stderr_diagnostic(format_args!("Error: {error:#}"));
         }

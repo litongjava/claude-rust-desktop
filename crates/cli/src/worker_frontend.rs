@@ -86,15 +86,27 @@ impl StateRetry {
 }
 
 fn log_job_observation(root: &std::path::Path, id: &str, message: &str) {
-    let _ = append_job_observation(root, id, message);
+    let _ = append_job_observation(root, id, message, None);
 }
 
-fn append_job_observation(root: &std::path::Path, id: &str, message: &str) -> std::io::Result<()> {
+fn append_job_observation(
+    root: &std::path::Path,
+    id: &str,
+    message: &str,
+    deadline: Option<std::time::Instant>,
+) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(root.join("tasks/background").join(id).join("stderr.log"))?;
-    crate::terminal_output::write_record(&mut file, format_args!("{} {message}", chrono::Utc::now().to_rfc3339()))
+    // Opening the log itself may have consumed the remaining budget.
+    if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+        return Err(std::io::ErrorKind::TimedOut.into());
+    }
+    crate::terminal_output::write_record(
+        &mut file,
+        format_args!("{} {message}", chrono::Utc::now().to_rfc3339()),
+    )
 }
 
 #[test]

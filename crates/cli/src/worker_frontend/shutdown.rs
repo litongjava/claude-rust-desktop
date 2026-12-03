@@ -378,12 +378,19 @@ impl Shutdown {
 
     fn write_diagnostic(&self) {
         let state = self.request.borrow().clone();
-        if state.reported() || !state.final_log {
+        if state.reported() || state.sealed || !state.final_log {
             return;
         }
         if let Some(target) = &state.attachment {
             let message = format!("Frontend observed: {}", state.diagnostic());
-            if super::append_job_observation(&target.root, &target.job.id, &message).is_err() {
+            if super::append_job_observation(
+                &target.root,
+                &target.job.id,
+                &message,
+                state.deadline.map(|end| end.0.into_std()),
+            )
+            .is_err()
+            {
                 // No receipt for an open failure or short write. Recheck the
                 // current revision before retrying within the original deadline.
                 if state.deadline.is_some_and(|end| Instant::now() < end.0) {
