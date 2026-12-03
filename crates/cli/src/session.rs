@@ -179,6 +179,7 @@ impl TryFrom<&Cli> for RequestLaunch {
 }
 
 pub struct Session {
+    pub(crate) action: crate::worker_frontend::ActionOrigin,
     request_launch: std::sync::Mutex<RequestLaunch>,
     pub(crate) binding_requester: String,
     launch_binding_rejected: bool,
@@ -1302,6 +1303,7 @@ impl Session {
         });
         let startup_provider=took_launch_selection.then(|| crate::config::StartupProvider::new(&binding.snapshot().provider_id,cli));
         Ok(Self {
+            action: Default::default(),
             binding_requester,
             request_launch: std::sync::Mutex::new(request_launch),
             launch_binding_rejected,
@@ -2412,6 +2414,7 @@ impl Session {
         input: &mut Option<TerminalInput>,
         mut origin: TurnOrigin<'_>,
     ) -> Result<()> {
+        crate::worker_frontend::Shutdown::admit(self.action)?;
         self.ensure_writable_workspace("the prompt")?;
         // Verify session credentials before opening a turn timer or persisting
         // the user prompt into session.db so a rejected launch leaves no orphan
@@ -2953,6 +2956,7 @@ impl Session {
         // delivered while an event is being handled is therefore still seen by
         // the next wait, instead of becoming that wait's baseline.
         let mut interrupt = crate::signals::interrupt_scope();
+        crate::worker_frontend::Shutdown::admit(self.action)?;
 
         // Each later turn start re-observes the workspace even when the path
         // did not change, so a branch checkout made elsewhere becomes visible.

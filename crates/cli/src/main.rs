@@ -174,7 +174,7 @@ const MAIN_STACK_SIZE: usize = 16 * 1024 * 1024;
 enum MainEvent {
     Changed,
     ExitCode(i32),
-    Handoff(std::sync::mpsc::Sender<()>),
+    Handoff(u64, std::sync::mpsc::Sender<()>),
     Finished(std::process::ExitCode),
 }
 
@@ -191,7 +191,7 @@ enum MainDecision {
 fn wait_for_main(events: std::sync::mpsc::Receiver<MainEvent>) -> std::process::ExitCode {
     let mut candidate = None;
     let mut forwarded = None;
-    let mut handoff: Option<std::sync::mpsc::Sender<()>> = None;
+    let mut handoff = None;
     loop {
         let deadline = match worker_frontend::Shutdown::seal(candidate, &mut handoff) {
             MainDecision::Exit(status, clean) => {
@@ -214,7 +214,7 @@ fn wait_for_main(events: std::sync::mpsc::Receiver<MainEvent>) -> std::process::
         match event {
             MainEvent::Changed => {},
             MainEvent::ExitCode(code) => forwarded = Some(code),
-            MainEvent::Handoff(ready) => handoff = Some(ready),
+            MainEvent::Handoff(scope, ready) => handoff = Some((scope, ready)),
             MainEvent::Finished(code) => candidate = Some(code),
         }
     }
@@ -366,7 +366,9 @@ async fn async_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process
         std::env::set_var("DEEPSEEK_CODE_EXPERIMENTAL_AGENT_TEAMS", "1");
     }
     cli.normalize();
-    worker_frontend::Shutdown::single_command(cli.print || cli.print_short || cli.no_interactive || cli.no_interactive_short || !io::stdin().is_terminal());
+    worker_frontend::Shutdown::single_command(
+        single_command(&cli) && cli.input_format != args::InputFormat::StreamJson,
+    );
     terminal::configure_accessibility(cli.ax_screen_reader);
     debug_logging::install(cli.verbose);
     let result = Box::pin(run(&mut cli)).await;
@@ -413,6 +415,7 @@ async fn prompt_turn(
     input: &mut Option<terminal::input::TerminalInput>,
     origin: TurnOrigin<'_>,
 ) -> Result<()> {
+    worker_frontend::Shutdown::admit(session.action)?;
     let typed = match origin {
         TurnOrigin::Alias(literal) => literal,
         _ => prompt,
@@ -530,6 +533,26 @@ fn launch_directory_matches(path: &std::path::Path, cwd: &std::path::Path) -> Re
     }
     Ok(())
 }
+fn single_command(cli: &Cli) -> bool {
+    cli.init_only
+        || cli.input_format == args::InputFormat::StreamJson
+        || cli.print
+        || cli.print_short
+        || cli.no_interactive
+        || cli.no_interactive_short
+        || matches!(
+            cli.command,
+            Some(
+                Commands::Query { .. }
+                    | Commands::Agent { .. }
+                    | Commands::Skills {
+                        action: SkillsCommands::Execute { .. }
+                    }
+            )
+        )
+        || !io::stdin().is_terminal()
+}
+
 async fn run(cli: &mut Cli) -> Result<()> {
     if let Some(Commands::Help { topic, command }) = &cli.command {
         return help::show(topic.as_deref(), command);
@@ -754,7 +777,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             let prepared = local_coordination::prepare_startup(cli, &paths, launch_cwd.as_deref()).await;
             local_coordination::export_child_root(&prepared);
             let workspace = std::env::current_dir()?;
-            let launch = restart::fresh(cli, &paths.data_dir, &workspace);
+            let launch = restart::fresh(cli, &paths.data_dir, &workspace)?;
             let code = remote_host::run(listening, launch, &workspace).await?;
             return forward_exit(code);
         }
@@ -1071,16 +1094,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         !sdk_stream || cli.output_format == OutputFormat::StreamJson,
         "--input-format stream-json requires --output-format stream-json"
     );
-    let single = cli.init_only
-        || sdk_stream
-        || cli.print
-        || cli.print_short
-        || cli.no_interactive
-        || cli.no_interactive_short
-        || matches!(cli.command, Some(Commands::Query { .. }))
-        || skill_prompt.is_some()
-        || !io::stdin().is_terminal();
-    worker_frontend::Shutdown::single_command(single);
+    let single = single_command(cli);
     ensure!(
         !explicit_repl || !single,
         "repl requires interactive stdin; use query or --print for scripts"
@@ -1562,6 +1576,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             terminal::SCROLL_SPEED.store(speed, std::sync::atomic::Ordering::Relaxed);
         }
         'repl: loop {
+            session.action = worker_frontend::ActionOrigin::Automatic;
             if crate::signals::terminating() {
                 observing_exit |=
                     leaving_observing_session(&session, observe_announced, observe_state);
@@ -1655,6 +1670,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else if let Ok(Some(request)) =
                 deepseek_code_core::services::restart_requests::take(&session.store.db, &session.id)
             {
+                if worker_frontend::Shutdown::admit(session.action).is_err() { continue; }
                 use deepseek_code_core::services::restart_requests::Request;
                 let (reason, auto_continue) = match request {
                     Request::Wait(reason) => (reason, false),
@@ -1728,7 +1744,8 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                 }
                 if last_occupancy_error.is_empty() && !session.waiting_for_continue() && !observing {
-                    if let Some(prompt) = remote.take_deferred() {
+                    if let Some((prompt, origin)) = remote.take_deferred() {
+                        session.action = origin;
                         if let Err(error) = session.turn(cli, &prompt, &mut input, TurnOrigin::User(&prompt)).await { report_error(error)?; }
                     }
                 }
@@ -1821,7 +1838,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else {
                 idle_prompt.as_str()
             };
-            let interrupted = worker_frontend::Shutdown::editor_interrupt();
+            let editor_action = worker_frontend::Shutdown::explicit_action();
             let (line, scheduled, explicit) = 'read: loop { tokio::select! {
                 line = input.as_mut().expect("interactive reader").frontend_prompt(prompt) => break 'read match line {
                     Ok(Some((terminal::input::PromptEvent::Line(line), explicit))) => (line, false, explicit),
@@ -2124,13 +2141,13 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                     session.allow_automatic_wake();
                                     if !input.as_mut().expect("interactive reader").yield_prompt().await? {
                                         command_eprintln!("Remote prompt queued until the current input is submitted.");
-                                        remote.defer(prompt);
+                                        remote.defer(prompt, Default::default());
                                     } else if composer.is_pending() {
                                         command_eprintln!("Remote prompt queued until the multiline prompt is finished.");
-                                        remote.defer(prompt);
+                                        remote.defer(prompt, Default::default());
                                     } else {
                                         command_eprintln!("Remote prompt: {}", prompt.lines().next().unwrap_or_default());
-                                        remote.defer(prompt);
+                                        remote.defer(prompt, editor_action);
                                         continue 'repl;
                                     }
                                 }
@@ -2165,11 +2182,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 if scheduled { TurnOrigin::Scheduled } else { TurnOrigin::User(text) }
             }
             let submission = prompt_submission(scheduled, read_only_missing, &mut composer, line);
-            let admit_editor_prompt = || {
-                if explicit && !read_only_missing {
-                    worker_frontend::Shutdown::explicit_prompt(interrupted);
-                }
-            };
+            if explicit && !read_only_missing {
+                session.action = editor_action;
+            }
             let line = match submission {
                 terminal::prompt::Input::Pending => continue,
                 terminal::prompt::Input::Cancelled => { command_eprintln!("Prompt discarded."); continue; },
@@ -2187,7 +2202,6 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                 }
                             }
                             Ok(false) => {
-                                admit_editor_prompt();
                                 if let Err(error) = alias_submission::terminal(cli, &mut session, &prompt, &mut input, input_origin(scheduled, &prompt)).await { report_error(error)?; }
                             }
                             Err(error) => command_eprintln!("Session occupancy: {error:#}"),
@@ -2718,7 +2732,6 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         Ok(false) => {
                             let result = match expanded {
                                 Some(prompt) => {
-                                    admit_editor_prompt();
                                     prompt_turn(cli, &mut session, &prompt, &mut input, TurnOrigin::Alias(&line)).await
                                 }
                                 None if scheduled_alias => prompt_turn(cli, &mut session, &line, &mut input, origin).await,
@@ -2732,7 +2745,6 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 _ => match observing_session(&session, observe_announced, observe_state) {
                     Ok(true) => command_eprintln!("The session is executing in another process; the prompt was not submitted. Use /continue to return to it, /tasks to inspect it, or wait for it to finish."),
                     Ok(false) => {
-                        admit_editor_prompt();
                         if let Err(error) = prompt_turn(cli, &mut session, &line, &mut input, input_origin(scheduled, &line)).await { report_error(error)?; }
                     }
                     Err(error) => command_eprintln!("Session occupancy: {error:#}"),

@@ -19,7 +19,7 @@ mod output;
 mod shutdown;
 use output::WorkerDisplay;
 use shutdown::Attachment;
-pub(crate) use shutdown::{cancel_job, cancel_panel_job, Shutdown};
+pub(crate) use shutdown::{cancel_job, cancel_panel_job, ActionOrigin, Shutdown};
 
 #[derive(Default)]
 struct ProposalRetry {
@@ -214,7 +214,7 @@ enum Entry<'a> {
 }
 
 async fn drive(cli: &Cli, session: &Session, input: &mut Option<TerminalInput>, entry: Entry<'_>) -> Result<()> {
-    let (owner, _signals) = Shutdown::foreground()?;
+    let (owner, _signals) = Shutdown::foreground(session.action)?;
     let mut next = run_entry(cli, session, input, entry, &owner).await?;
     while let Some(prompt) = next {
         next = run_entry(cli, session, input, Entry::Prompt(&prompt, crate::session::TurnOrigin::GoalContinuation, None), &owner).await?;

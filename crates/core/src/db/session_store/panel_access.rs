@@ -2,21 +2,36 @@
 use super::layout;
 use anyhow::Result;
 use std::{
-    cell::RefCell,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Instant,
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
 };
 
+pub struct Budget {
+    until: Cell<Instant>,
+    furthest: Cell<usize>,
+}
+
+impl Budget {
+    pub fn new(until: Instant) -> Self {
+        Self {
+            until: Cell::new(until),
+            furthest: Cell::new(0),
+        }
+    }
+
+    pub fn open(&self) -> bool {
+        Instant::now() < self.until.get()
+    }
+}
+
 thread_local! {
-    static REQUEST: RefCell<Option<(Arc<AtomicBool>, Instant)>> = const { RefCell::new(None) };
+    static REQUEST: RefCell<Option<(Rc<Budget>, Rc<dyn Fn() -> bool>)>> = const { RefCell::new(None) };
 }
 
 pub fn attempt<T>(
-    closed: &Arc<AtomicBool>,
-    until: Instant,
+    budget: Rc<Budget>,
+    authorized: Rc<dyn Fn() -> bool>,
     body: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     struct Reset;
@@ -25,7 +40,7 @@ pub fn attempt<T>(
             REQUEST.replace(None);
         }
     }
-    REQUEST.replace(Some((closed.clone(), until)));
+    REQUEST.replace(Some((budget, authorized)));
     let _reset = Reset;
     checkpoint()?;
     layout::without_lifecycle_wait(body)
@@ -36,11 +51,25 @@ pub fn checkpoint() -> Result<()> {
     Ok(())
 }
 
+/// A retry over the same prefix cannot keep a contended record alive.
+pub(crate) fn scan_progress(completed: usize) -> Result<()> {
+    checkpoint()?;
+    REQUEST.with_borrow(|scope| {
+        if let Some((budget, _)) = scope {
+            if completed > budget.furthest.get() {
+                budget.furthest.set(completed);
+                budget.until.set(Instant::now() + Duration::from_secs(2));
+            }
+        }
+    });
+    Ok(())
+}
+
 fn expired() -> bool {
     REQUEST.with_borrow(|scope| {
-        scope.as_ref().is_some_and(|(closed, until)| {
-            closed.load(Ordering::Acquire) || Instant::now() >= *until
-        })
+        scope
+            .as_ref()
+            .is_some_and(|(budget, authorized)| !budget.open() || !authorized())
     })
 }
 

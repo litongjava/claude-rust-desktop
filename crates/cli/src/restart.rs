@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use std::{ffi::OsString, path::Path};
 
 pub struct Launch {
+    pub(crate) scope: u64,
     pub arguments: Vec<OsString>,
     pub inherit_api_base_url: bool,
     /// A relay resuming an explicit session preserves the terminal presentation.
@@ -28,7 +29,7 @@ fn workspace_args(arguments: &mut Vec<OsString>, data_dir: &Path, workspace: Opt
     }
 }
 
-pub fn fresh(cli: &Cli, data_dir: &Path, workspace: &Path) -> Launch {
+pub fn fresh(cli: &Cli, data_dir: &Path, workspace: &Path) -> Result<Launch> {
     let mut arguments =
         cli.launch_options(&["path", "data_dir", "coordination_dir", "prompt_origin"]);
     // Only an explicit -C constrains a resumed session to the launch directory.
@@ -46,14 +47,16 @@ pub fn fresh(cli: &Cli, data_dir: &Path, workspace: &Path) -> Launch {
         };
         arguments.extend(origin.arguments(prompt).map(OsString::from));
     }
-    Launch {
+    Ok(Launch {
+        scope: crate::worker_frontend::Shutdown::admit(Default::default())?,
         arguments,
         inherit_api_base_url: true,
         resume_terminal: cli.resume.is_some(),
-    }
+    })
 }
 
 pub fn resume(cli: &Cli, session: &Session) -> Result<Launch> {
+    let scope = crate::worker_frontend::Shutdown::admit(session.action)?;
     // Use the active session for identity, model and permissions. Replaying
     // the original startup mutations would overwrite changes made in the REPL.
     let omit = [
@@ -109,6 +112,7 @@ pub fn resume(cli: &Cli, session: &Session) -> Result<Launch> {
         arguments.push("--full-access".into());
     }
     Ok(Launch {
+        scope,
         arguments,
         inherit_api_base_url: false,
         resume_terminal: true,
@@ -129,6 +133,7 @@ fn command(launch: Launch) -> Result<std::process::Command> {
 /// Prepare the replacement now. OS main grants the transfer only after the
 /// application has finished its final output and dropped the runtime.
 pub fn relaunch(launch: Launch) -> Result<()> {
+    let scope = launch.scope;
     let mut command = command(launch)?;
     let events = crate::MAIN_EVENTS.try_with(Clone::clone).context("Missing restart owner")?;
     let (ready, grant) = std::sync::mpsc::channel();
@@ -154,7 +159,7 @@ pub fn relaunch(launch: Launch) -> Result<()> {
         };
         let _ = finish.send(crate::MainEvent::Finished(status));
     })?;
-    events.send(crate::MainEvent::Handoff(ready))?;
+    events.send(crate::MainEvent::Handoff(scope, ready))?;
     Ok(())
 }
 
@@ -191,7 +196,7 @@ mod tests {
         let workspace = std::env::temp_dir().join("absolute workspace");
         let data = std::env::temp_dir().join("absolute data");
         let child =
-            parse(std::iter::once("dcl".into()).chain(fresh(&cli, &data, &workspace).arguments));
+            parse(std::iter::once("dcl".into()).chain(fresh(&cli, &data, &workspace).unwrap().arguments));
         assert!(child.command.is_none());
         assert_eq!(child.path.as_deref(), Some(workspace.as_path()));
         assert_eq!(child.data_dir.as_deref(), Some(data.as_path()));
@@ -215,7 +220,7 @@ mod tests {
             vec!["-r=saved-id"],
         ] {
             let cli = parse(["dcl", "--rc", "listen"].into_iter().chain(selector));
-            let launch = fresh(&cli, &cwd.join("data"), &cwd);
+            let launch = fresh(&cli, &cwd.join("data"), &cwd).unwrap();
             assert!(launch.resume_terminal);
             let child = parse(std::iter::once("dcl".into()).chain(launch.arguments));
             assert_eq!(child.resume.as_deref(), Some("saved-id"));
@@ -227,7 +232,11 @@ mod tests {
             vec!["dcl", "-c", "--rc", "listen"],
         ] {
             let cli = parse(args);
-            assert!(!fresh(&cli, &cwd.join("data"), &cwd).resume_terminal);
+            assert!(
+                !fresh(&cli, &cwd.join("data"), &cwd)
+                    .unwrap()
+                    .resume_terminal
+            );
         }
     }
 
@@ -315,7 +324,7 @@ mod tests {
         ]);
         let child = parse(
             std::iter::once("dcl".into())
-                .chain(fresh(&cli, &std::env::temp_dir(), &workspace).arguments),
+                .chain(fresh(&cli, &std::env::temp_dir(), &workspace).unwrap().arguments),
         );
         assert_eq!(child.path.as_deref(), Some(workspace.as_path()));
         assert!(child.coordination_dir.is_none());

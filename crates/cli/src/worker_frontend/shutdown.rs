@@ -60,6 +60,14 @@ pub(super) fn off_thread<T: Send + 'static>(
     }
 }
 
+/// Captured at input, before command expansion, lock waits or delayed dispatch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActionOrigin {
+    #[default]
+    Automatic,
+    Explicit(u64),
+}
+
 #[derive(Clone, Default)]
 struct Request {
     deadline: Option<Deadline>,
@@ -262,15 +270,24 @@ impl Shutdown {
         });
     }
 
-    pub(super) fn foreground() -> Result<(Self, Option<Arc<crate::signals::SignalObserver>>)> {
+    pub(super) fn foreground(
+        origin: ActionOrigin,
+    ) -> Result<(Self, Option<Arc<crate::signals::SignalObserver>>)> {
         if let Some(owner) = PROCESS.get() {
-            return Ok((owner.for_current_scope(), None));
+            return Ok((
+                Self {
+                    scope: Some(owner.admit_action(origin)?),
+                    ..owner.clone()
+                },
+                None,
+            ));
         }
         // Embedded test frontends don't go through cli_main.
         let (owner, guard) = Self::listen()?;
         Ok((owner, Some(guard)))
     }
 
+    #[cfg(test)]
     fn for_current_scope(&self) -> Self {
         Self {
             scope: Some(self.request.borrow().scope),
@@ -290,40 +307,53 @@ impl Shutdown {
         Ok((this, guard))
     }
 
-    // The editor records the scope it returned to. A signal received after
-    // that point belongs to the new submission and cannot be acknowledged here.
-    pub(crate) fn editor_interrupt() -> Option<u64> {
-        let state = PROCESS.get()?.request.borrow();
-        (state.cancelling() && !state.terminate && state.stdout.is_none()).then_some(state.epoch)
+    pub(crate) fn explicit_action() -> ActionOrigin {
+        ActionOrigin::Explicit(
+            PROCESS
+                .get()
+                .map_or(0, |owner| owner.request.borrow().epoch),
+        )
     }
 
-    pub(crate) fn explicit_prompt(interrupted: Option<u64>) {
-        if let (Some(owner), Some(epoch)) = (PROCESS.get(), interrupted) {
-            owner.rearm(epoch);
-        }
+    pub(crate) fn admit(origin: ActionOrigin) -> Result<u64> {
+        PROCESS
+            .get()
+            .map_or(Ok(0), |owner| owner.admit_action(origin))
     }
 
-    fn rearm(&self, epoch: u64) {
+    fn admit_action(&self, origin: ActionOrigin) -> Result<u64> {
+        let mut admitted = None;
         let mut previous = None;
-        self.request.send_if_modified(|state| {
-            if state.epoch != epoch || state.terminate || state.stdout.is_some() {
+        self.request.send_if_modified(|s| {
+            if s.sealed {
                 return false;
             }
-            if state.deadline.is_some_and(|d| Instant::now() < d.0)
-                && (state.resolving || state.attachment.as_ref().is_some_and(|a| !a.proved()))
+            if s.deadline.is_none() {
+                if origin == ActionOrigin::Automatic || origin == ActionOrigin::Explicit(s.epoch) {
+                    admitted = Some(s.scope);
+                }
+                return false;
+            }
+            if origin != ActionOrigin::Explicit(s.epoch)
+                || s.single
+                || s.terminate
+                || s.stdout.is_some()
+                || !s.proof() && s.deadline.is_some_and(|d| Instant::now() < d.0)
             {
                 return false;
             }
-            previous = state.attachment.take();
-            *state = Request {
-                epoch: epoch.wrapping_add(1),
-                scope: state.scope.wrapping_add(1),
-                revision: state.revision.wrapping_add(1),
+            previous = s.attachment.take();
+            *s = Request {
+                epoch: s.epoch,
+                scope: s.scope.wrapping_add(1),
+                revision: s.revision.wrapping_add(1),
                 ..Request::default()
             };
+            admitted = Some(s.scope);
             true
         });
         drop(previous);
+        admitted.context("Foreground admission is closed")
     }
 
     fn request(&self, at: Instant, update: impl FnOnce(&mut Request)) {
@@ -441,7 +471,7 @@ impl Shutdown {
     /// a marker or the receipt for the current diagnostic is still outstanding.
     pub(crate) fn seal(
         candidate: Option<std::process::ExitCode>,
-        handoff: &mut Option<std::sync::mpsc::Sender<()>>,
+        handoff: &mut Option<(u64, std::sync::mpsc::Sender<()>)>,
     ) -> crate::MainDecision {
         use crate::MainDecision::*;
         use std::process::ExitCode;
@@ -456,9 +486,9 @@ impl Shutdown {
             let end = s.deadline.filter(|_| must_exit || candidate.is_some());
             let expired = end.is_some_and(|d| Instant::now() >= d.0);
             if !stopping && candidate == Some(ExitCode::SUCCESS) {
-                if let Some(ready) = handoff.take() {
+                if let Some((scope, ready)) = handoff.take() {
                     // This nonblocking send consumes the handoff under the stop gate.
-                    decision = if ready.send(()).is_ok() {
+                    decision = if scope == s.scope && ready.send(()).is_ok() {
                         Transferred
                     } else {
                         Exit(ExitCode::FAILURE, false)
@@ -467,7 +497,8 @@ impl Shutdown {
                 }
             }
             if (candidate.is_some() && (!stopping || s.proof() && s.reported())) || expired {
-                let failed = s.terminate
+                let failed = handoff.is_some()
+                    || s.terminate
                     || s.stdout.is_some()
                     || s.single && s.cancelling() && !s.completed();
                 s.sealed = true;
@@ -1049,17 +1080,103 @@ mod owner_tests {
         let first = owner.request.borrow().epoch;
         assert!(view.enqueue(|| ()).is_none());
         view.cancel("Ctrl+C");
-        owner.rearm(first);
+        assert!(owner.admit_action(ActionOrigin::Explicit(first)).is_err());
         assert!(owner.started());
         let latest = owner.request.borrow().epoch;
-        owner.rearm(latest);
+        assert!(owner.admit_action(ActionOrigin::Explicit(latest)).is_ok());
         assert!(view.enqueue(|| ()).is_none());
         view.cancel("stale view");
         assert!(owner.enqueue(|| ()).is_some());
         owner.signal(Instant::now(), true);
         let terminal = owner.request.borrow().epoch;
-        owner.rearm(terminal);
+        assert!(owner
+            .admit_action(ActionOrigin::Explicit(terminal))
+            .is_err());
         assert!(view.enqueue(|| ()).is_none());
+    }
+
+    #[test]
+    fn action_admission_after_handled_stop() {
+        let owner = Shutdown::new().unwrap();
+        let explicit = [
+            "prompt",
+            "images",
+            "alias",
+            "skill",
+            "/continue",
+            "/tasks attach",
+            "/restart",
+            "/remote-control handoff",
+            "/plan",
+            "/goal",
+            "/loop",
+            "/btw",
+            "/compact",
+            "/fork",
+            "/subtask",
+            "/background",
+            "/workflows run",
+            "fresh remote",
+            "voice",
+            "MCP prompt",
+            "SDK user",
+        ];
+        let automatic = [
+            "startup/print",
+            "initial prompt",
+            "initial hook",
+            "hook wake",
+            "goal kickoff",
+            "goal continuation",
+            "restart request",
+            "restart continuation",
+            "reattach continuation",
+            "queued draft/alias",
+            "SDK queued frame",
+            "SDK notification",
+            "background notice",
+            "scheduled/loop",
+            "deferred remote",
+            "title follow-up",
+            "error resume",
+        ];
+        for (name, explicit) in explicit
+            .map(|n| (n, true))
+            .into_iter()
+            .chain(automatic.map(|n| (n, false)))
+        {
+            for terminate in [false, true] {
+                owner.request.send_replace(Request::default());
+                let prior = owner.for_current_scope();
+                owner.signal(Instant::now() - Duration::from_secs(6), terminate);
+                let observed = owner.request.borrow().epoch;
+                let origin = if explicit {
+                    ActionOrigin::Explicit(observed)
+                } else {
+                    ActionOrigin::Automatic
+                };
+                let expected = explicit && !terminate;
+                assert_eq!(
+                    owner.admit_action(origin).is_ok(),
+                    expected,
+                    "{name}, term={terminate}"
+                );
+                assert_eq!(owner.enqueue(|| ()).is_some(), expected, "{name}");
+                assert!(prior.enqueue(|| ()).is_none(), "{name}");
+                assert_eq!(
+                    owner.request.borrow().deadline.is_none(),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+        owner.request.send_replace(Request {
+            single: true,
+            ..Request::default()
+        });
+        owner.signal(Instant::now(), false);
+        let epoch = owner.request.borrow().epoch;
+        assert!(owner.admit_action(ActionOrigin::Explicit(epoch)).is_err());
     }
 
     #[tokio::test]

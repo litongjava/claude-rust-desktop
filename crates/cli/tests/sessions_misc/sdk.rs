@@ -1488,6 +1488,33 @@ fn turn_end_records(data: &Path, session: &str) -> Vec<Value> {
 
 /// A failed model turn must not end SDK input: the host sends its next prompt
 /// only after reading the failure result, and that turn completes normally.
+#[cfg(unix)]
+#[tokio::test]
+async fn sdk_os_interrupt_accepts_next_frame_after_old_deadline() {
+    let root = tempfile::tempdir().unwrap();
+    let server = Server::start(false, Mode::HeldText).await;
+    let mut client = Client::start(root.path(), &server, &[]);
+    client.send(user("first held frame")).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while server.fixture.requests.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        unsafe { libc::kill(client.child.id().unwrap() as i32, libc::SIGINT) },
+        0
+    );
+    assert_eq!(client.result().await["is_error"], true);
+    server.fixture.release.notify_one();
+    tokio::time::sleep(Duration::from_millis(5100)).await;
+    assert!(client.child.try_wait().unwrap().is_none());
+    client.send(user("second explicit frame")).await;
+    assert_eq!(client.result().await["is_error"], false);
+    assert!(!client.finish().await.0.success());
+}
+
 #[tokio::test]
 async fn model_stream_timeout_keeps_sdk_stdin_live_after_failed_result() {
     let root = tempfile::tempdir().unwrap();

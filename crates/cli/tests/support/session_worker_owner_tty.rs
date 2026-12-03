@@ -1032,6 +1032,145 @@ async fn rejected_plugin_write_preserves_setting_and_next_provider_turn() {
     tty.wait_success().await;
 }
 
+async fn editor_action_after_stop(action: &str) {
+    let fixture = OwnerFixture::new().await;
+    let mut tty = fixture.terminal().await;
+    repl(&mut tty, "initialize worker", b"worker result").await;
+    tty.submit("hold owner turn", false).await;
+    tokio::time::timeout(Duration::from_secs(12), fixture.held.notified())
+        .await
+        .unwrap();
+    let root = &fixture.paths.data_dir;
+    let job = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(job) = deepseek_code_core::services::background_sessions::list(root, None)
+                .unwrap()
+                .into_iter()
+                .find(|job| {
+                    job.foreground && job.title == "hold owner turn" && job.finished_ms.is_none()
+                })
+            {
+                break job;
+            }
+            tty.pump(true);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "Foreground state missing: {}",
+            String::from_utf8_lossy(&tty.transcript)
+        )
+    });
+    let dir = root.join("tasks/background").join(&job.id);
+    tty.clear_output();
+    tty.send(b"\x03");
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !dir.join("cancel").exists()
+            || !deepseek_code_core::services::background_sessions::get(root, &job.id)
+                .is_ok_and(|job| job.status == "cancelled")
+        {
+            tty.pump(true);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    fixture.release.notify_one();
+    tty.wait_output(PROMPT, true).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    if action == "/restart" {
+        repl(&mut tty, action, b"Session restored; waiting for input").await;
+        repl(&mut tty, "/scroll-speed 4", b"Scroll speed: 4").await;
+    } else {
+        repl(&mut tty, action, b"worker result").await;
+    }
+    tty.submit("/exit", false).await;
+    tty.wait_output(b"Resume this session with:", true).await;
+    let status = tty.wait_exit_for(Duration::from_secs(5)).await;
+    tty.pump(false);
+    assert!(
+        status.success(),
+        "{status}: {}",
+        String::from_utf8_lossy(&tty.transcript)
+    );
+}
+
+#[tokio::test]
+async fn settled_stop_accepts_explicit_continue() {
+    editor_action_after_stop("/continue").await;
+}
+
+#[tokio::test]
+async fn settled_stop_accepts_explicit_restart() {
+    editor_action_after_stop("/restart").await;
+}
+
+#[tokio::test]
+async fn print_stop_during_resume_lock_sends_no_request() {
+    use std::os::unix::fs::MetadataExt;
+    let fixture = OwnerFixture::new().await;
+    let lock = fs::File::open(
+        fixture
+            .paths
+            .layout()
+            .lock_path("session")
+            .join(&fixture.session),
+    )
+    .unwrap();
+    lock.try_lock().unwrap();
+    let child = tokio::process::Command::new(test_cli_executable())
+        .current_dir(fixture.temp.path().join("work"))
+        .arg("--data-dir")
+        .arg(&fixture.paths.data_dir)
+        .args([
+            "--provider",
+            "fixture",
+            "--model",
+            "fixture-model",
+            "--resume",
+            &fixture.session,
+            "-p",
+            "blocked print",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().unwrap();
+    let inode = lock.metadata().unwrap().ino();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            if fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .any(|line| {
+                    line.contains(" -> ")
+                        && line.contains(&format!(" {pid} "))
+                        && line.contains(&format!(":{inode} "))
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("print process did not block on the saved session lock");
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGINT) }, 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(lock);
+    let output = tokio::time::timeout(Duration::from_secs(6), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(fixture.requests.lock().unwrap().is_empty(), "{output:?}");
+}
+
 #[tokio::test]
 async fn advertised_restart_obeys_turn_admission() {
     let fixture = OwnerFixture::new().await;

@@ -127,6 +127,8 @@ pub struct Job {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct JobOwners {
+    #[serde(default)]
+    foreground: Option<bool>,
     pub(crate) parent: String,
     pub(crate) execution: String,
 }
@@ -162,6 +164,7 @@ impl JobOwners {
         save(
             &Self::path(root, job)?,
             &Self {
+                foreground: Some(job.foreground),
                 parent: owner.incarnation().into(),
                 execution: target.incarnation().into(),
             },
@@ -1318,18 +1321,23 @@ pub fn list(root: &Path, parent: Option<&str>) -> Result<Vec<Job>> {
 }
 
 fn list_matching(root: &Path, include: impl Fn(&Job) -> bool) -> Result<Vec<Job>> {
-    try_list_matching(root, |job| Ok(include(job)))
+    try_list_matching(root, |_| Ok(true), |job| Ok(include(job)))
 }
 
-fn try_list_matching(root: &Path, include: impl Fn(&Job) -> Result<bool>) -> Result<Vec<Job>> {
+fn try_list_matching(
+    root: &Path,
+    directory_visible: impl Fn(&Path) -> Result<bool>,
+    include: impl Fn(&Job) -> Result<bool>,
+) -> Result<Vec<Job>> {
     let directory = root.join("tasks/background");
     if !directory.exists() {
         return Ok(Vec::new());
     }
     let mut jobs = Vec::new();
-    for entry in fs::read_dir(directory)? {
+    for (completed, entry) in fs::read_dir(directory)?.enumerate() {
+        crate::db::session_store::panel_access::scan_progress(completed)?;
         let entry = entry?;
-        if !entry.file_type()?.is_dir() {
+        if !entry.file_type()?.is_dir() || !directory_visible(&entry.path())? {
             continue;
         }
         let job = match read_job(&entry.path()) {
@@ -1357,6 +1365,7 @@ fn try_list_matching(root: &Path, include: impl Fn(&Job) -> Result<bool>) -> Res
             jobs.push(published(&entry.path(), job)?);
         }
     }
+    crate::db::session_store::panel_access::checkpoint()?;
     jobs.sort_by_key(|job| job.started_ms);
     Ok(jobs)
 }
@@ -1417,10 +1426,36 @@ pub fn owned_by_session(
     root: &Path,
     parent: &crate::db::session_store::SessionDb,
 ) -> Result<Vec<Job>> {
+    owned_matching(root, parent, false)
+}
+
+pub fn owned_background(
+    root: &Path,
+    parent: &crate::db::session_store::SessionDb,
+) -> Result<Vec<Job>> {
+    owned_matching(root, parent, true)
+}
+
+fn owned_matching(
+    root: &Path,
+    parent: &crate::db::session_store::SessionDb,
+    background_only: bool,
+) -> Result<Vec<Job>> {
+    use crate::db::session_store::panel_access;
     let _guard = parent.hold_incarnation()?;
-    try_list_matching(root, |job| {
-        use crate::db::session_store::panel_access;
-        panel_access::checkpoint()?;
+    try_list_matching(root, |dir| {
+        if !background_only { return Ok(true); }
+        let Some(id) = dir.file_name().and_then(|name| name.to_str()) else { return Ok(false); };
+        let Ok(Some(owners)) = JobOwners::load_for_id(root, id) else { return Ok(false); };
+        if owners.parent != parent.incarnation() { return Ok(false); }
+        // Older persistent foreground workers ran in the parent's incarnation
+        // without a standalone launch. Child background jobs have their own.
+        Ok(match owners.foreground {
+            Some(foreground) => !foreground,
+            None => owners.execution != owners.parent || dir.join("launch.json").try_exists()?,
+        })
+    }, |job| {
+        if background_only && job.foreground { return Ok(false); }
         match authorize_owned_attachment(root, job, parent.id()) {
             Err(error) if panel_access::active() && panel_access::busy(&error) => Err(error),
             result => Ok(result.is_ok()),
@@ -2901,6 +2936,53 @@ mod tests {
             .unwrap();
         JobOwners::publish(root.path(), &job).unwrap();
         (root, paths, parent, job)
+    }
+
+    #[test]
+    fn slow_panel_scan_skips_finished_foreground_state_and_renews_on_progress() -> Result<()> {
+        use crate::db::session_store::panel_access;
+        use std::{
+            rc::Rc,
+            time::{Duration, Instant},
+        };
+        let (root, paths, parent, background) = completed_report_fixture();
+        let owner = paths.open_stores()?.open_session(&parent)?;
+        let mut job = background.clone();
+        job.foreground = true;
+        job.session_id = parent;
+        let owners = JobOwners {
+            foreground: Some(true),
+            parent: owner.incarnation().into(),
+            execution: owner.incarnation().into(),
+        };
+        for index in 0..240 {
+            job.id = uuid::Uuid::new_v4().to_string();
+            let dir = directory(root.path(), &job.id)?;
+            fs::create_dir(&dir)?;
+            save(&dir.join("session-owners.json"), &owners)?;
+            if index == 0 {
+                // Opening this filtered state would fail the whole snapshot.
+                fs::create_dir(dir.join("state.json"))?;
+            } else {
+                save(&dir.join("state.json"), &job)?;
+            }
+        }
+        let start = Instant::now();
+        let budget = Rc::new(panel_access::Budget::new(start + Duration::from_secs(2)));
+        let tasks = panel_access::attempt(
+            budget,
+            Rc::new(|| {
+                std::thread::sleep(Duration::from_millis(10));
+                true
+            }),
+            || owned_background(root.path(), &owner),
+        )?;
+        assert!(start.elapsed() > Duration::from_secs(2));
+        assert_eq!(
+            tasks.iter().map(|t| &t.id).collect::<Vec<_>>(),
+            [&background.id]
+        );
+        Ok(())
     }
 
     #[test]

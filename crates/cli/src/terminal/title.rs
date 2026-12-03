@@ -118,11 +118,13 @@ pub(crate) fn generate(
     session: &crate::session::Session,
     text: &str,
 ) -> impl std::future::Future<Output = anyhow::Result<String>> + Send + 'static {
+    let action = session.action;
     let engine = session.side_engine();
     let binding = session.binding_state();
     let id = session.id.clone();
     let input: String = text.chars().take(2000).collect();
     async move {
+        crate::worker_frontend::Shutdown::admit(action)?;
         let reply = engine
             .generate_text_for_purpose(Some(&id), "title", &binding.provider_id, &binding.model, PROMPT, &input)
             .await?;

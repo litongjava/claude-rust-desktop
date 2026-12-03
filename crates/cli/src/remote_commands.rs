@@ -30,7 +30,7 @@ pub fn at_startup(data_dir: &std::path::Path) -> bool {
 pub struct Remote {
     bridge: Option<Bridge>,
     published: usize,
-    deferred: std::collections::VecDeque<String>,
+    deferred: std::collections::VecDeque<(String, crate::worker_frontend::ActionOrigin)>,
     /// Remote prompts already shown by the remote client; not echoed back.
     remote_prompts: std::collections::VecDeque<String>,
     /// A bound listener: the REPL hands this session over to `remote_host`.
@@ -59,12 +59,12 @@ impl Remote {
     }
 
     /// Runs a remote prompt once the local prompt is idle.
-    pub fn defer(&mut self, prompt: String) {
+    pub fn defer(&mut self, prompt: String, origin: crate::worker_frontend::ActionOrigin) {
         self.remote_prompts.push_back(prompt.clone());
-        self.deferred.push_back(prompt);
+        self.deferred.push_back((prompt, origin));
     }
 
-    pub fn take_deferred(&mut self) -> Option<String> {
+    pub fn take_deferred(&mut self) -> Option<(String, crate::worker_frontend::ActionOrigin)> {
         self.deferred.pop_front()
     }
 
@@ -546,7 +546,7 @@ mod tests {
     #[tokio::test]
     async fn reset_for_session_change_discards_previous_session_state() {
         let mut remote = Remote::default();
-        remote.defer("old prompt".into());
+        remote.defer("old prompt".into(), Default::default());
         remote.published = 7;
         assert!(!remote.reset_for_session_change().await);
         assert!(remote.take_deferred().is_none());

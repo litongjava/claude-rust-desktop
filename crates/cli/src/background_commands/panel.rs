@@ -69,7 +69,6 @@ impl Request {
         model: String,
         authorize: impl Fn() -> bool,
         claimed: &std::cell::Cell<bool>,
-        deadline: Instant,
     ) -> Result<Response> {
         match self {
             Self::View(view) => view.read(paths, owner),
@@ -103,6 +102,7 @@ impl Request {
                     }
                     drop(_parent);
                     // Allow the owner to publish terminal status before repainting.
+                    let deadline = Instant::now() + Duration::from_secs(2);
                     let mut latest = tasks;
                     loop {
                         if Instant::now() >= deadline {
@@ -252,16 +252,17 @@ impl Client {
         let client = self.clone();
         let until = Instant::now() + Duration::from_secs(2);
         let mut work: Work = Box::new(move || {
-            let open = || !closed.load(Ordering::Acquire) && Instant::now() < until;
-            let authorize = || {
-                client
-                    .shutdown
-                    .as_ref()
+            let budget = std::rc::Rc::new(panel_access::Budget::new(until));
+            let stop = client.shutdown.clone();
+            let authorized: std::rc::Rc<dyn Fn() -> bool> = std::rc::Rc::new(move || {
+                let open = || !closed.load(Ordering::Acquire);
+                stop.as_ref()
                     .map_or_else(open, |stop| stop.enqueue(open).unwrap_or(false))
-            };
+            });
+            let authorize = || budget.open() && authorized();
             let claimed = std::cell::Cell::new(false);
             let result = loop {
-                let attempt = panel_access::attempt(&closed, until, || {
+                let attempt = panel_access::attempt(budget.clone(), authorized.clone(), || {
                     anyhow::ensure!(authorize(), "Task panel closed");
                     request.clone().run(
                         &client.paths,
@@ -270,7 +271,6 @@ impl Client {
                         client.binding.snapshot().model.clone(),
                         authorize,
                         &claimed,
-                        until,
                     )
                 });
                 match attempt {
