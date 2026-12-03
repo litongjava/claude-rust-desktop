@@ -719,18 +719,18 @@ async fn native_window_survives_reload_fork_and_actual_next_request_without_rewr
         assert_eq!(input.len(), 5);
         assert_eq!(&input[..3], window().as_array().unwrap());
         assert_eq!(input[3]["role"], "user");
-        // Replay adds the current global and project indexes before the frozen date.
+        // The resident indexes and the frozen profile precede the date on replay.
         let parts = input[3]["content"].as_array().unwrap();
-        assert_eq!(parts.len(), 8);
+        assert_eq!(parts.len(), 9);
         assert_eq!(&parts[..5], &frozen[..5]);
-        for (part, scope) in parts[5..7].iter().zip(["global", "project"]) {
+        for (part, scope) in parts[5..8].iter().zip(["global", "project", "profile"]) {
             assert_eq!(part["type"], "input_text");
             assert!(part["text"]
                 .as_str()
                 .unwrap()
                 .starts_with(&format!("<system-reminder>\n<{scope}_memory>\n")));
         }
-        assert_eq!(parts[7], frozen[5]);
+        assert_eq!(parts[8], frozen[5]);
         assert_eq!(
             input[4],
             json!({"role":"user","content":[{"type":"input_text","text":"Continue"}]})
