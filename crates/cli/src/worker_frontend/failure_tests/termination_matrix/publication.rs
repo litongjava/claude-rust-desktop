@@ -28,19 +28,6 @@ async fn model_reply(
     }
 }
 
-fn worker_waits_for_publication(pid: u32, lock: &fs::File) -> bool {
-    let inode = lock.metadata().unwrap().ino().to_string();
-    fs::read_to_string("/proc/locks")
-        .unwrap()
-        .lines()
-        .any(|line| {
-            let fields: Vec<_> = line.split_whitespace().collect();
-            matches!(fields.as_slice(), [_, "->", "FLOCK", _, "READ", tid, file, _, _]
-            if file.rsplit(':').next() == Some(inode.as_str())
-                && Path::new(&format!("/proc/{pid}/task/{tid}")).exists())
-        })
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
     Normal,
@@ -129,7 +116,7 @@ async fn submit_with_publication_held(scenario: Scenario) {
         session_worker::current(&data, &session)
             .unwrap()
             .and_then(|w| w.child_pid)
-            .is_some_and(|pid| worker_waits_for_publication(pid, &lock))
+            .is_some_and(|pid| waits_for_shared_lock(pid, &lock))
     });
     let worker = session_worker::current(&data, &session).unwrap().unwrap();
     let generation = session_worker::directory(&worker);

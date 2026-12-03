@@ -59,6 +59,7 @@ struct Request {
     terminate: bool,
     stdout: Option<StdoutWriteFailed>,
     pause_goal: Option<String>,
+    attachment: Option<std::sync::Weak<Attachment>>,
 }
 
 impl Request {
@@ -88,7 +89,7 @@ impl Request {
 }
 
 #[derive(Clone)]
-pub(super) struct Shutdown {
+pub(crate) struct Shutdown {
     request: watch::Sender<Request>,
     process: Option<std::sync::mpsc::Sender<crate::MainEvent>>,
 }
@@ -113,7 +114,7 @@ impl Shutdown {
     }
 
     fn request(&self, at: Instant, update: impl FnOnce(&mut Request)) {
-        self.request.send_modify(|state| {
+        self.update(|state| {
             let deadline = *state
                 .deadline
                 .get_or_insert_with(|| Deadline::from_request(at));
@@ -125,6 +126,41 @@ impl Shutdown {
                 }
             }
         });
+    }
+
+    /// Publication and stop can race. Whichever arrives second starts durable
+    /// cancellation, without waiting for an observer poll or a terminal write.
+    pub(super) fn arm(&self, attachment: &Arc<Attachment>) {
+        self.update(|state| state.attachment = Some(Arc::downgrade(attachment)));
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Request)) {
+        let mut pending = None;
+        self.request.send_modify(|state| {
+            change(state);
+            if state.cancelling() {
+                pending = state
+                    .attachment
+                    .take()
+                    .and_then(|weak| weak.upgrade())
+                    .map(|attachment| (attachment, state.deadline.expect("stop has a deadline")));
+            }
+        });
+        if let Some((attachment, deadline)) = pending {
+            let request = self.request.subscribe();
+            let settlement = attachment.settlement.clone();
+            let started = std::thread::Builder::new()
+                .name("worker-cancel".into())
+                .spawn(move || {
+                    let result = attachment
+                        .settle_cancel(request, deadline)
+                        .map_err(|e| format!("{e:#}"));
+                    attachment.settlement.send_replace(Some(result));
+                });
+            if let Err(error) = started {
+                settlement.send_replace(Some(Err(error.to_string())));
+            }
+        }
     }
 
     pub(super) fn cancel(&self, cause: &'static str) {
@@ -155,8 +191,8 @@ impl Shutdown {
         self.request.borrow().deadline.is_some()
     }
 
-    /// Called only for nonblocking queue sends under the latch's read lock.
-    pub(super) fn enqueue<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
+    /// Admit a nonblocking send or authorization check under the stop latch.
+    pub(crate) fn enqueue<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
         let request = self.request.borrow();
         request.deadline.is_none().then(send)
     }
@@ -248,7 +284,22 @@ impl Shutdown {
         let cancellation = async {
             let settled = match &attachment {
                 Some(attachment) if self.request.borrow().cancelling() => {
-                    Some(self.finish_cancel(attachment.clone(), deadline).await)
+                    let mut settlement = attachment.settlement.subscribe();
+                    let result = match tokio::time::timeout_at(
+                        deadline.cleanup_end(),
+                        settlement.wait_for(Option::is_some),
+                    )
+                    .await
+                    {
+                        Ok(result) => result
+                            .expect("attachment owns sender")
+                            .as_ref()
+                            .expect("settled")
+                            .clone()
+                            .map_err(anyhow::Error::msg),
+                        Err(_) => Ok(None),
+                    };
+                    Some(result)
                 }
                 _ => None,
             };
@@ -322,56 +373,6 @@ impl Shutdown {
             return Err(PresentedFailure(diagnostic).into());
         }
     }
-
-    async fn finish_cancel(
-        &self,
-        attachment: Arc<Attachment>,
-        deadline: Deadline,
-    ) -> Result<Option<jobs::Job>> {
-        let stop = self.clone();
-        let work = off_thread({
-            let attachment = attachment.clone();
-            move || {
-                let mut state = jobs::get(&attachment.root, &attachment.job.id)?;
-                if active(&state) {
-                    attachment.cancel(deadline)?;
-                    let goal = stop.request.borrow().pause_goal.clone();
-                    if let Some(goal) = goal {
-                        deepseek_code_core::services::session_goals::pause(
-                            &attachment.selected,
-                            attachment.selected.id(),
-                            &goal,
-                            "New user input interrupted the retry delay",
-                        )?;
-                    }
-                    while active(&state) {
-                        let remaining = deadline
-                            .cleanup_end()
-                            .saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
-                            return Ok(None);
-                        }
-                        std::thread::sleep(remaining.min(Duration::from_millis(20)));
-                        state = jobs::get(&attachment.root, &attachment.job.id)?;
-                    }
-                }
-                if !stop.request.borrow().terminate
-                    && state.session_id == state.parent_session_id
-                    && matches!(state.status.as_str(), "completed" | "failed" | "cancelled")
-                {
-                    jobs::acknowledge_foreground(
-                        &attachment.root,
-                        &state.id,
-                        &state.parent_session_id,
-                    )?;
-                }
-                Ok(Some(state))
-            }
-        });
-        tokio::time::timeout_at(deadline.cleanup_end(), work)
-            .await
-            .unwrap_or(Ok(None))
-    }
 }
 
 fn active(job: &jobs::Job) -> bool {
@@ -385,6 +386,7 @@ pub(super) struct Attachment {
     selected: SessionDb,
     pub(super) job: jobs::Job,
     _participants: Box<dyn Send + Sync>,
+    settlement: watch::Sender<Option<Result<Option<jobs::Job>, String>>>,
 }
 
 impl Attachment {
@@ -394,6 +396,7 @@ impl Attachment {
             root,
             selected,
             job,
+            settlement: watch::channel(None).0,
             _participants: Box::new(participants),
         }))
     }
@@ -416,6 +419,43 @@ impl Attachment {
             }
             admission = &mut work => admission,
         }
+    }
+
+    fn settle_cancel(
+        &self,
+        request: watch::Receiver<Request>,
+        deadline: Deadline,
+    ) -> Result<Option<jobs::Job>> {
+        let mut state = jobs::get(&self.root, &self.job.id)?;
+        if active(&state) {
+            self.cancel(deadline)?;
+            let goal = request.borrow().pause_goal.clone();
+            if let Some(goal) = goal {
+                deepseek_code_core::services::session_goals::pause(
+                    &self.selected,
+                    self.selected.id(),
+                    &goal,
+                    "New user input interrupted the retry delay",
+                )?;
+            }
+            while active(&state) {
+                let remaining = deadline
+                    .cleanup_end()
+                    .saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(20)));
+                state = jobs::get(&self.root, &self.job.id)?;
+            }
+        }
+        if !request.borrow().terminate
+            && state.session_id == state.parent_session_id
+            && matches!(state.status.as_str(), "completed" | "failed" | "cancelled")
+        {
+            jobs::acknowledge_foreground(&self.root, &state.id, &state.parent_session_id)?;
+        }
+        Ok(Some(state))
     }
 
     fn log(&self, message: &str) {
@@ -465,4 +505,23 @@ pub(crate) async fn cancel_job(session: &Session, id: &str) -> Result<()> {
             Attachment::open(root, selected, job)?.cancel(deadline)
         }))
         .await?
+}
+
+/// Panel selection is a parent-only operation. Retain the participant guards
+/// across admission and cancellation, even if a lifecycle lock delayed opening.
+pub(crate) fn cancel_panel_job(
+    root: PathBuf,
+    selected: SessionDb,
+    job: jobs::Job,
+    authorize: &impl Fn() -> bool,
+) -> Result<()> {
+    anyhow::ensure!(
+        job.parent_session_id == selected.id(),
+        "Task belongs to another parent"
+    );
+    let attachment = Attachment::open(root, selected, job)?;
+    if authorize() {
+        attachment.cancel(Deadline::from_request(Instant::now()))?;
+    }
+    Ok(())
 }

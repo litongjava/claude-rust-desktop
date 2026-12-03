@@ -18,8 +18,8 @@ use serde_json::Value;
 mod output;
 mod shutdown;
 use output::WorkerDisplay;
-pub(crate) use shutdown::cancel_job;
-use shutdown::{Attachment, Shutdown};
+use shutdown::Attachment;
+pub(crate) use shutdown::{cancel_job, cancel_panel_job, Shutdown};
 
 #[derive(Default)]
 struct ProposalRetry {
@@ -469,6 +469,7 @@ async fn single_turn(
         drop(_admission);
         let attachment = Attachment::admit(session, &job, &shutdown).await?;
         let stream = shutdown.submit(session_worker::acknowledge_attachment(stream, &id)).await?;
+        shutdown.arm(&attachment);
         published_attachment = Some(attachment);
         shutdown.submit(session_worker::grant_turn_start(stream, &id)).await
     }).await;
@@ -495,6 +496,7 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
     let (shutdown, _signal_guard) = Shutdown::listen()?;
     let job = jobs::get(&session.paths.data_dir, id)?;
     let attachment = Attachment::admit(session, &job, &shutdown).await?;
+    shutdown.arm(&attachment);
     let main_execution = is_main_execution(&session.paths.data_dir, &job, &session.id)?;
     let mut display = None;
     let setup = shutdown.running(async {
@@ -588,7 +590,17 @@ async fn present(
     shutdown: &Shutdown,
 ) -> Result<()> {
     let job = &attachment.job;
-    let mut remote_interrupts = session.remote_interrupts();
+    // The relay can request a stop while a live command is in synchronous I/O.
+    // Dropping the set unsubscribes when this presentation ends.
+    let mut remote_listener = tokio::task::JoinSet::new();
+    if let Some(relay) = session.remote_relay() {
+        let mut interrupts = relay.interrupts();
+        let stop = shutdown.clone();
+        remote_listener.spawn(async move {
+            interrupts.next().await;
+            stop.cancel("Remote Control");
+        });
+    }
     let mut proposal = proposal.map(std::sync::Arc::new);
     let normal = async {
         let result = observe(
@@ -610,7 +622,6 @@ async fn present(
     let result = tokio::select! {
         biased;
         _ = shutdown.requested() => Ok(()),
-        _ = remote_interrupts.next() => { shutdown.cancel("Remote Control"); Ok(()) }
         result = normal => result,
     };
     if shutdown.started() {
@@ -1100,7 +1111,6 @@ async fn observe(
                         return Ok(true);
                     },
                     Some(Action::Cancel) | None => {
-                        if jobs::get(root, id)?.status == "completed" { return Ok(false); }
                         if !shutdown.started() { shutdown.cancel("terminal input"); }
                         return Ok(false);
                     },
@@ -1108,7 +1118,7 @@ async fn observe(
                         if side.is_none() { side=Some(Box::pin(async move { crate::background_commands::side_question(session, &question).await })); }
                         else { display.notice("A side question is already running."); }
                     },
-                    Some(Action::Tasks(call)) => call.answer(session).await,
+                    Some(Action::Tasks(call)) => call.dispatch(&session.paths, session, Some(shutdown.clone())),
                     Some(Action::McpMenu(req)) => {
                         let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                         if mcp_task.is_none() {
@@ -2070,12 +2080,23 @@ mod failure_tests {
             .join("tasks/background")
             .join(&job.id);
         crate::signals::install().unwrap();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+        let marker = directory.join("cancel");
+        let (armed, ready) = tokio::sync::oneshot::channel();
+        let signal = tokio::spawn(async move {
+            if hold_writer {
+                ready.await.unwrap();
+            } else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
             crate::signals::notify_terminal_loss();
             if hold_writer {
-                // Model time spent finishing an observer tick after the signal.
-                std::thread::sleep(Duration::from_millis(1200));
+                // This test has a current-thread runtime. Settlement must begin even
+                // while neither present nor finish can be polled.
+                let end = std::time::Instant::now() + Duration::from_millis(1200);
+                while !marker.is_file() && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(marker.is_file(), "cancellation depended on an observer poll");
             }
         });
         let writer;
@@ -2087,9 +2108,12 @@ mod failure_tests {
             let display =
                 TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();
             let (shutdown, _signal_guard) = Shutdown::listen().unwrap();
+            let attachment = Attachment::admit(&session, &job, &shutdown).await.unwrap();
+            shutdown.arm(&attachment);
+            armed.send(()).unwrap();
             present(
                 &session,
-                Attachment::admit(&session, &job, &shutdown).await.unwrap(),
+                attachment,
                 &mut None,
                 &mut WorkerDisplay::start(&shutdown, move || Ok(display)).await.unwrap(),
                 false,
@@ -2103,6 +2127,7 @@ mod failure_tests {
                 .await
                 .unwrap_err()
         };
+        signal.await.unwrap();
         let elapsed = crate::signals::termination_started().unwrap().elapsed();
         assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
         assert!(directory.join("cancel").is_file(), "{error:#}");
@@ -2250,9 +2275,11 @@ mod failure_tests {
         .unwrap();
         let (shutdown, _signal_guard) = Shutdown::listen().unwrap();
         let mut display = WorkerDisplay::start(&shutdown, move || Ok(display)).await.unwrap();
+        let attachment = Attachment::admit(&session, &job, &shutdown).await.unwrap();
+        shutdown.arm(&attachment);
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            present(&session, Attachment::admit(&session, &job, &shutdown).await.unwrap(), &mut None, &mut display, false, Some(frontend), &shutdown),
+            present(&session, attachment, &mut None, &mut display, false, Some(frontend), &shutdown),
         )
         .await
         .unwrap();

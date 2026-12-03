@@ -24,6 +24,20 @@ fn blocked(pid: u32, operation: &str) -> bool {
         })
 }
 
+fn waits_for_shared_lock(pid: u32, lock: &fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let inode = lock.metadata().unwrap().ino().to_string();
+    fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .any(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            matches!(fields.as_slice(), [_, "->", "FLOCK", _, "READ", tid, file, _, _]
+            if file.rsplit(':').next() == Some(inode.as_str())
+                && Path::new(&format!("/proc/{pid}/task/{tid}")).exists())
+        })
+}
+
 fn lock_writer(data: &Path, session: &str, held: bool) -> Option<rusqlite::Connection> {
     held.then(|| {
         let writer = crate::fixture_sql::shard_connection(data, session).unwrap();
@@ -168,12 +182,32 @@ struct StartupGate(PathBuf);
 impl Drop for StartupGate {
     fn drop(&mut self) {
         let _ = fs::write(self.0.join("release"), "");
-        // The fixture wrapper is the leader of its own supervisor process group.
-        if let Ok(pid) = fs::read_to_string(self.0.join("entered"))
-            .and_then(|s| s.trim().parse::<i32>().map_err(std::io::Error::other))
-        {
-            unsafe {
-                libc::kill(-pid, libc::SIGKILL);
+        // A completed fixture may already have retired its supervisor. Pin its
+        // PID before checking the unique test environment, including on unwind.
+        let Some(pid) = fs::read_to_string(self.0.join("entered"))
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .filter(|&pid| pid > 1)
+        else {
+            return;
+        };
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } as i32;
+        if fd >= 0 {
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let marker = format!("{}={}", super::super::OBSERVER_HELPER_DIR, self.0.display());
+            if fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|env| env.split(|&c| c == 0).any(|v| v == marker.as_bytes()))
+            {
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        fd.as_raw_fd(),
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0,
+                    );
+                }
             }
         }
     }
@@ -443,6 +477,9 @@ async fn repl_exit_during_startup_free() {
 async fn repl_exit_during_startup_held() {
     repl_startup(true).await;
 }
+
+#[path = "panel.rs"]
+mod panel;
 
 #[path = "publication.rs"]
 mod publication;

@@ -3306,7 +3306,7 @@ impl Session {
                                 }));
                             }
                         },
-                        crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
+                        crate::terminal::live::Action::Tasks(call) => call.dispatch(&self.paths, self, None),
                         crate::terminal::live::Action::McpMenu(req) => {
                             let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                             if mcp_task.is_none() {
@@ -3467,7 +3467,7 @@ impl Session {
                                 if side_request.is_some() { progress.notice("A side question is already running; wait for its answer before sending another."); }
                                 else { side_request=Some(Box::pin(async move { crate::background_commands::side_question(self,&question).await })); }
                             },
-                            crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
+                            crate::terminal::live::Action::Tasks(call) => call.dispatch(&self.paths, self, None),
                             crate::terminal::live::Action::McpMenu(req) => {
                                 let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                                 if mcp_task.is_none() {

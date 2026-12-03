@@ -479,31 +479,6 @@ fn session_tasks(
     Ok(tasks)
 }
 
-async fn stop_task(paths: &RuntimePaths, session: &Session, task: &Task) -> Result<()> {
-    let id = match task {
-        Task::Shell(shell) | Task::Monitor(shell) => {
-            let id = shell["id"].as_str().unwrap_or_default().to_owned();
-            shell_control(paths, &session.id, &id, true).await?;
-            id
-        }
-        Task::Job(job) => {
-            crate::worker_frontend::cancel_job(session, &job.id).await?;
-            job.id.clone()
-        }
-    };
-    // Allow the owner to publish its terminal status before returning to the list.
-    for _ in 0..40 {
-        let gone = !session_tasks(paths, &session.selected_session()?)?
-            .iter()
-            .any(|task| task.active() && task.id() == id);
-        if gone {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    Ok(())
-}
-
 /// Longer titles are cut so the status column stays next to them on a wide
 /// terminal; the details show the full command.
 const TITLE_COLUMNS: usize = 50;

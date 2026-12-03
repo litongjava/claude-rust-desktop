@@ -294,12 +294,26 @@ struct TranscriptEntry {
 
 impl TranscriptSource {
     pub(crate) fn new(session: &Session, id: &str) -> Result<Self> {
-        Ok(Self {
-            owner: session.store.db.open_session(id)?,
-            data_dir: session.paths.data_dir.clone(),
-            workspace: session.workspace.clone(),
-            model: session.binding_state().model.clone(),
-        })
+        Ok(Self::from_owner(
+            session.store.db.open_session(id)?,
+            session.paths.data_dir.clone(),
+            session.workspace.clone(),
+            session.binding_state().model.clone(),
+        ))
+    }
+
+    pub(crate) fn from_owner(
+        owner: deepseek_code_core::db::session_store::SessionDb,
+        data_dir: std::path::PathBuf,
+        workspace: std::path::PathBuf,
+        model: String,
+    ) -> Self {
+        Self {
+            owner,
+            data_dir,
+            workspace,
+            model,
+        }
     }
 
     // Release the session transaction before rendering consults the global inbox,

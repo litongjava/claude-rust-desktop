@@ -1,6 +1,6 @@
 //! Shared interactive /tasks list and details for the idle and running prompts.
 use super::{
-    background_sessions, job_runtime, runtime, safe_output, session_tasks, stop_task, task_rows,
+    background_sessions, job_runtime, runtime, safe_output, session_tasks, task_rows,
     Session, Task,
 };
 use crate::terminal::{
@@ -23,6 +23,7 @@ pub(crate) enum View {
 
 impl View {
     fn read(self, paths: &RuntimePaths, owner: &SessionDb) -> Result<Response> {
+        let _parent = owner.hold_incarnation()?;
         let tasks = session_tasks(paths, owner)?;
         match self {
             Self::List => Ok(Response::List(tasks)),
@@ -55,16 +56,56 @@ pub(crate) enum Response {
 
 impl Request {
     pub(super) async fn execute(self, paths: &RuntimePaths, session: &Session) -> Result<Response> {
-        let owner = session.selected_session()?;
+        let (reply, response) = oneshot::channel();
+        Call(self, reply).dispatch(paths, session, None);
+        response.await?
+    }
+
+    fn run(
+        self,
+        paths: &RuntimePaths,
+        owner: &SessionDb,
+        workspace: std::path::PathBuf,
+        model: String,
+        authorize: impl Fn() -> bool,
+    ) -> Result<Response> {
         match self {
-            Self::View(view) => view.load(paths, &owner).await?,
+            Self::View(view) => view.read(paths, owner),
             Self::Stop { id, from_detail } => {
                 // The last paint may predate a natural exit. Check the same
                 // session and ID again before issuing any cancellation.
-                let tasks = session_tasks(paths, &owner)?;
+                let _parent = owner.hold_incarnation()?;
+                let tasks = session_tasks(paths, owner)?;
+                anyhow::ensure!(authorize(), "Task panel closed");
                 if let Some(task) = tasks.iter().find(|t| t.id() == id && t.active()) {
-                    stop_task(paths, session, task).await?;
-                    Ok(Response::Stopped(session_tasks(paths, &owner)?))
+                    match task {
+                        Task::Job(job) => crate::worker_frontend::cancel_panel_job(
+                            paths.data_dir.clone(),
+                            owner.clone(),
+                            job.clone(),
+                            &authorize,
+                        )?,
+                        Task::Shell(_) | Task::Monitor(_) => {
+                            background_shell::stop_managed_if(
+                                &paths.data_dir,
+                                owner.id(),
+                                &id,
+                                &authorize,
+                            )?;
+                        }
+                    }
+                    // Allow the owner to publish terminal status before repainting.
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    loop {
+                        anyhow::ensure!(authorize(), "Task panel closed");
+                        let tasks = session_tasks(paths, owner)?;
+                        if Instant::now() >= deadline
+                            || !tasks.iter().any(|t| t.id() == id && t.active())
+                        {
+                            return Ok(Response::Stopped(tasks));
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                 } else if from_detail {
                     read_detail(paths, owner.id(), tasks, &id)
                 } else {
@@ -72,14 +113,20 @@ impl Request {
                 }
             }
             Self::Transcript(job) => {
-                let child = background_sessions::owned_execution(&paths.data_dir, &owner, &job)?;
+                let child = background_sessions::owned_execution(&paths.data_dir, owner, &job)?;
                 let _selected = child.hold_incarnation()?;
                 let _participants =
-                    background_sessions::hold_owned_attachment(&paths.data_dir, &job, &owner)?;
-                Ok(Response::Transcript(crate::repl::transcript_of(
-                    session,
-                    child.id(),
-                )?))
+                    background_sessions::hold_owned_attachment(&paths.data_dir, &job, owner)?;
+                anyhow::ensure!(authorize(), "Task panel closed");
+                Ok(Response::Transcript(
+                    crate::repl::TranscriptSource::from_owner(
+                        child.clone(),
+                        paths.data_dir.clone(),
+                        workspace,
+                        model,
+                    )
+                    .details()?,
+                ))
             }
         }
     }
@@ -122,8 +169,52 @@ pub(crate) struct Call(
 );
 
 impl Call {
-    pub(crate) async fn answer(self, session: &Session) {
-        let _ = self.1.send(self.0.execute(&session.paths, session).await);
+    pub(crate) fn dispatch(
+        self,
+        paths: &RuntimePaths,
+        session: &Session,
+        shutdown: Option<crate::worker_frontend::Shutdown>,
+    ) {
+        let (request, reply) = (self.0, self.1);
+        let paths = paths.clone();
+        let binding = session.binding.clone();
+        let id = session.id.clone();
+        let workspace = session.workspace.clone();
+        let name = match request {
+            Request::Stop { .. } => "tasks-stop",
+            _ => "tasks-panel",
+        };
+        let started = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let authorize = || match &shutdown {
+                    Some(stop) => stop.enqueue(|| !reply.is_closed()).unwrap_or(false),
+                    None => !reply.is_closed(),
+                };
+                if !authorize() {
+                    return;
+                }
+                let result = binding.selected_session(&id).and_then(|owner| {
+                    request.run(
+                        &paths,
+                        &owner,
+                        workspace,
+                        binding.snapshot().model.clone(),
+                        authorize,
+                    )
+                });
+                let send = || {
+                    let _ = reply.send(result);
+                };
+                if let Some(stop) = shutdown {
+                    stop.enqueue(send);
+                } else {
+                    send();
+                }
+            });
+        if let Err(error) = started {
+            tracing::warn!("Could not start task panel request: {error}");
+        }
     }
 }
 
