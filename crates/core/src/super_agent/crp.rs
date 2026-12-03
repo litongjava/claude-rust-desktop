@@ -55,7 +55,8 @@ impl ToolRuntime {
 }
 
 pub fn handles(name: &str) -> bool {
-    ROUTER_TOOL_NAMES.contains(&name)
+    name == "CrpRunTest"
+        || ROUTER_TOOL_NAMES.contains(&name)
         || MEMBER_TOOL_NAMES.contains(&name)
         || crate::super_agent::review::handles(name)
 }
@@ -75,7 +76,7 @@ fn report_payload_schema(kind: ReportKind) -> Value {
     });
     let mut properties = common.as_object().cloned().unwrap_or_default();
     match kind {
-        ReportKind::Test => json!(false),
+        ReportKind::TestPlan | ReportKind::TestPatch | ReportKind::Test => json!(false),
         ReportKind::Plan => {
             for (name, schema) in [
                 ("understanding", json!({"type":"string"})),
@@ -365,6 +366,17 @@ pub fn execute(
     ensure!(input.is_object(), "Tool input must be an object");
     if crate::super_agent::review::handles(name) {
         return crate::super_agent::review::execute(runtime, name, input);
+    }
+    if name == "CrpRunTest" {
+        anyhow::bail!("Run the approved test_id through the bound Tester executor");
+    }
+    if name == "CrpSubmit"
+        && matches!(
+            input["kind"].as_str(),
+            Some("test_plan" | "test_patch" | "test")
+        )
+    {
+        return super::tester::submission::submit(runtime, input, tool_use_id);
     }
     let context = runtime.context()?;
     match name {
@@ -779,7 +791,9 @@ fn submit(runtime: &ToolRuntime, input: Value, tool_use_id: &str) -> Result<Valu
             EventType::ReviewSubmitted
         }
         ReportKind::Harness => EventType::HarnessSubmitted,
-        ReportKind::Test => anyhow::bail!("Tester submission is unavailable"),
+        ReportKind::Test | ReportKind::TestPlan | ReportKind::TestPatch => {
+            anyhow::bail!("Use a reserved Tester turn for test submissions")
+        }
     };
     let mut payload = json!({"report_id":report.report_id,"to":member.as_str()});
     if let Some(verdict) = payload_value(&report.body)["verdict"].as_str() {

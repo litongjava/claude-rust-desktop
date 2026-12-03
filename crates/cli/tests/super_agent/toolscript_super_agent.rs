@@ -481,3 +481,75 @@ async fn corrupt_super_authority_fails_private_worker_before_any_call() {
     assert!(!log.contains("start "));
     assert!(!f.workspace.join("write.txt").exists());
 }
+
+#[tokio::test]
+async fn tester_private_worker_obeys_the_same_write_boundary() -> anyhow::Result<()> {
+    use deepseek_code_core::db::session_store::settings::PERMISSIONS;
+    let f = Fixture::new();
+    let r = &f.runtime;
+    let router_workspace = f._temp.path().join("router");
+    std::fs::create_dir(&router_workspace)?;
+    let router = SessionStore::new(r.db.clone()).create(&router_workspace, "fixture", "fixture")?;
+    super_agent::role::set(&r.db, &router, Role::Router)?;
+    let spec = TaskSpec {
+        title: "Verify".into(),
+        workspace: f.workspace.clone(),
+        targets: vec![router_workspace.display().to_string()],
+        goal: "test the workspace".into(),
+        requirements: vec![],
+        acceptance_criteria: vec![],
+        constraints: vec![],
+        out_of_scope: vec![],
+        target_branch: None,
+        repository_target_branches: Default::default(),
+    };
+    let task = r.store().create_task(&router, spec, "task")?;
+    fixture_sql::register_child(&r.db, &router, &r.session_id);
+    r.store().bind_member(
+        &task.task_id,
+        super_agent::MemberRole::Tester,
+        &r.session_id,
+        r.db.open_session(&r.session_id)?.incarnation(),
+    )?;
+    r.db.seed_preference(&router, PERMISSIONS, &json!({"Bash":"Deny"}))?;
+    std::fs::create_dir_all(router_workspace.join(".claude"))?;
+    std::fs::write(
+        router_workspace.join(".claude/settings.json"),
+        r#"{"permissions":{"deny":["Write(**/protected.txt)"]}}"#,
+    )?;
+    let script = r#"
+        await tools.call("Write",{file_path:"tests/smoke.py",content:"assert True"});
+        const results=[];
+        for (const [name,args] of [
+          ["Bash",{command:"printf unauthorized > forbidden"}],
+          ["Write",{file_path:"protected.txt",content:"forbidden"}],
+          ["CrpRunTest",{test_id:"smoke"}],
+          ...["test_plan","test_patch","test"].map(kind=>["CrpSubmit",{kind,payload:{}}])
+        ]) {
+          try { await tools.call(name,args); results.push("allowed"); }
+          catch(e) { results.push(e.message); }
+        }
+        return results;
+    "#;
+    std::fs::create_dir(f.workspace.join("tests"))?;
+    let (state, result, _) = f.worker("nested-tester", script).await;
+    assert_eq!(state["status"], "completed", "{state}");
+    let reasons = result["value"].as_array().unwrap();
+    assert!(reasons[0].as_str().unwrap().contains("deny"), "{reasons:?}");
+    assert_eq!(reasons.len(), 6);
+    assert!(reasons[1].as_str().unwrap().contains("deny"), "{reasons:?}");
+    assert!(!f.workspace.join("protected.txt").exists());
+    for reason in &reasons[2..] {
+        assert!(
+            reason.as_str().unwrap().contains("assigned Tester turn"),
+            "{reason}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(f.workspace.join("tests/smoke.py"))?,
+        "assert True"
+    );
+    assert!(!f.workspace.join("forbidden").exists());
+    assert!(r.store().reports(&task.task_id)?.is_empty());
+    Ok(())
+}

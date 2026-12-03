@@ -9,14 +9,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod assignment;
+pub use assignment::TesterTurn;
 mod evidence;
 mod formats;
 mod promotion;
 mod runner;
+pub(crate) mod schema;
+mod snapshot;
+pub(crate) mod submission;
 pub use formats::{CheckProtocol, Counts, OutputMatch};
 pub use promotion::{prepare_test_checkout, promote_test_range, TestPatch};
 pub(super) use runner::verify_report;
 pub use runner::{reserve_test_plan, run_pinned, Check, InputTarget, RunOutcome, RunReceipt};
+
+const MAX_TEST_FILE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestPathPolicy {
@@ -396,7 +403,7 @@ fn inspect_delta(
                 "Invalid blob identity"
             );
             ensure!(
-                git(path, &["cat-file", "-s", blob])?.parse::<u64>()? <= 4 * 1024 * 1024,
+                git(path, &["cat-file", "-s", blob])?.parse::<u64>()? <= MAX_TEST_FILE_BYTES as u64,
                 "Test file too large"
             );
             let bytes = git_bytes(path, &["cat-file", "blob", blob])?;
@@ -599,4 +606,4 @@ fn import(dest: &Path, source: &Path, tip: &str) -> Result<()> {
 #[cfg(test)]
 mod parser_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

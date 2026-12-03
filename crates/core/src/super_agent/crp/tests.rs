@@ -827,3 +827,8 @@ fn router_operations_require_the_task_creation_incarnation() -> anyhow::Result<(
     );
     Ok(())
 }
+
+#[test]
+fn tester_tool_and_submission_authority_matrix() -> Result<()> {
+    crate::super_agent::tester::tests::authority_matrix()
+}

@@ -420,7 +420,7 @@ impl Stores {
         self.global().read(|c| {
             let mut q = c.prepare("SELECT incarnation FROM deepseek_code_sa_member_sessions WHERE task_id=?1 AND role=?2 AND session_id=?3")?;
             let mut members = Vec::new();
-            for (role, id) in [("coder", &task.coder.session_id), ("reviewer", &task.reviewer.session_id)] {
+            for (role, id) in [("coder", &task.coder.session_id), ("reviewer", &task.reviewer.session_id), ("tester", &task.tester.session_id)] {
                 if let Some(id) = id {
                     let incarnation = q.query_row([&task.task_id, role, id], |r| r.get(0))
                         .with_context(|| format!("Missing recorded {role} incarnation for {id}"))?;

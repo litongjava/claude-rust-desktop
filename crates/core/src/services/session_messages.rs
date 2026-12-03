@@ -136,7 +136,15 @@ const SELECT: &str =
     "SELECT id,sender,recipient,content,created_at,state,read,blocked_reason FROM deepseek_code_session_inbox";
 fn super_agent_pair(conn: &Connection, first: &str, second: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM deepseek_code_sa_tasks WHERE (router_session_id=?1 AND (coder_session_id=?2 OR reviewer_session_id=?2)) OR (router_session_id=?2 AND (coder_session_id=?1 OR reviewer_session_id=?1)) OR (coder_session_id=?1 AND reviewer_session_id=?2) OR (coder_session_id=?2 AND reviewer_session_id=?1))",
+        "SELECT EXISTS(SELECT 1 FROM deepseek_code_sa_tasks t WHERE
+            (?1 IN (router_session_id,coder_session_id,reviewer_session_id)
+             AND ?2 IN (router_session_id,coder_session_id,reviewer_session_id))
+            OR (tester_session_id IN (?1,?2) AND EXISTS (
+                SELECT 1 FROM deepseek_code_sa_member_sessions a
+                JOIN deepseek_code_sa_member_sessions b ON b.task_id=a.task_id
+                JOIN deepseek_code_conversations ca ON (ca.id,ca.incarnation)=(a.session_id,a.incarnation)
+                JOIN deepseek_code_conversations cb ON (cb.id,cb.incarnation)=(b.session_id,b.incarnation)
+                WHERE a.task_id=t.task_id AND ca.id=?1 AND cb.id=?2 AND ca.archived=0 AND cb.archived=0)))",
         params![first, second],
         |row| row.get(0),
     )
@@ -834,6 +842,28 @@ mod lock_observer {
 #[cfg(test)]
 mod tests {
     mod peer_validation;
+
+    #[test]
+    fn shared_tester_peer_requires_the_current_incarnations() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("
+            CREATE TABLE deepseek_code_sa_tasks(task_id,router_session_id,coder_session_id,reviewer_session_id,tester_session_id);
+            CREATE TABLE deepseek_code_sa_member_sessions(task_id,session_id,incarnation);
+            CREATE TABLE deepseek_code_conversations(id,incarnation,archived);
+            INSERT INTO deepseek_code_sa_tasks VALUES('task','router','coder',NULL,'tester');
+            INSERT INTO deepseek_code_conversations VALUES('tester','one',0),('coder','two',0);
+            INSERT INTO deepseek_code_sa_member_sessions VALUES('task','tester','one'),('task','coder','two');
+        ")?;
+        assert!(super_agent_pair(&db, "tester", "coder")?);
+        assert!(super_agent_pair(&db, "coder", "tester")?);
+        assert!(!super_agent_pair(&db, "tester", "outsider")?);
+        db.execute(
+            "UPDATE deepseek_code_conversations SET incarnation='replacement' WHERE id='tester'",
+            [],
+        )?;
+        assert!(!super_agent_pair(&db, "tester", "coder")?);
+        Ok(())
+    }
 
     #[test]
     fn family_excludes_unrelated_saved_sessions_and_notices_include_body_once() {

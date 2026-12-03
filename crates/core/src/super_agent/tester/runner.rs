@@ -31,6 +31,9 @@ pub struct Check {
     pub target: InputTarget,
     pub command: String,
     pub shell: Option<String>,
+    /// Path to host artifact digest for each additional snapshot test source.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub snapshot_files: std::collections::BTreeMap<String, String>,
     pub protocol: CheckProtocol,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,7 +73,7 @@ pub struct RunReceipt {
     pub log_sha256: String,
 }
 
-fn versions(task: &TaskRecord, stage: TestStage) -> Result<Vec<TestedVersion>> {
+pub(super) fn versions(task: &TaskRecord, stage: TestStage) -> Result<Vec<TestedVersion>> {
     let mut versions = Vec::new();
     for r in &task.repositories {
         let sha = match stage {
@@ -95,7 +98,11 @@ fn versions(task: &TaskRecord, stage: TestStage) -> Result<Vec<TestedVersion>> {
     ensure!(!versions.is_empty(), "No pinned inputs");
     Ok(versions)
 }
-fn confirm_inputs(root: &Path, task: &TaskRecord, stage: TestStage) -> Result<Vec<TestedVersion>> {
+pub(super) fn confirm_inputs(
+    root: &Path,
+    task: &TaskRecord,
+    stage: TestStage,
+) -> Result<Vec<TestedVersion>> {
     let values = versions(task, stage)?;
     for (repo, version) in task.repositories.iter().zip(&values) {
         managed_checkout(task, repo)?;
@@ -300,12 +307,23 @@ pub async fn run_pinned(
             selected = Some(idx);
         }
         let payload = dir.join("payload");
+        let extra = if check.target == InputTarget::Snapshot(n.path.clone()) {
+            snapshot::materialize(store.data_dir(), task_id, &check.snapshot_files, &payload)?;
+            Some(&check.snapshot_files)
+        } else {
+            None
+        };
         inputs.push(InputFiles::capture(
             &payload,
             manifest
                 .entries
                 .iter()
-                .map(|entry| PathBuf::from(&entry.path)),
+                .map(|entry| PathBuf::from(&entry.path))
+                .chain(
+                    extra
+                        .into_iter()
+                        .flat_map(|files| files.keys().map(PathBuf::from)),
+                ),
         )?);
         mounts.push(payload);
     }
@@ -315,6 +333,9 @@ pub async fn run_pinned(
     let (observer, mut done) = Observer::new(scratch.clone(), &check.protocol)?;
     let junit = match &check.protocol {
         CheckProtocol::Junit { patterns } => Some(JunitFiles::prepare(&cwd, &scratch, patterns)?),
+        CheckProtocol::Auto { .. } => {
+            Some(JunitFiles::prepare(&cwd, &scratch, &["**/*.xml".into()])?)
+        }
         _ => None,
     };
     let observer = Arc::new(observer);
@@ -356,7 +377,7 @@ pub async fn run_pinned(
         };
         let ended_at = chrono::Utc::now().to_rfc3339();
         let input_check = inputs.iter().try_for_each(InputFiles::verify);
-        let (streams, parsed) = observer.evidence();
+        let (streams, mut recognized, parsed) = observer.evidence();
         let mut log =
             review::redacted_body(&json!({"stdout":output["stdout"],"stderr":output["stderr"],
             "error":output["error"],"streams":streams}));
@@ -366,9 +387,28 @@ pub async fn run_pinned(
             counts = parsed?;
             if let Some(junit) = junit {
                 ensure!(input_check.is_ok(), "Pinned inputs changed");
-                log["reports"] = junit.read(&mut counts)?;
+                let mut xml_counts = Counts::default();
+                log["reports"] = junit.read(
+                    &mut xml_counts,
+                    matches!(check.protocol, CheckProtocol::Auto { .. }),
+                )?;
+                if log["reports"]
+                    .as_array()
+                    .is_some_and(|reports| !reports.is_empty())
+                {
+                    // CLI and XML often describe the same cases. Keep one count
+                    // and retain failures from either source.
+                    if counts.failed == 0 || xml_counts.failed > 0 {
+                        counts = xml_counts;
+                    }
+                    recognized = true;
+                }
             }
-            if let CheckProtocol::Named { expected } = &check.protocol {
+            if let Some(expected) = check
+                .protocol
+                .expectation()
+                .filter(|_| !recognized || matches!(check.protocol, CheckProtocol::Named { .. }))
+            {
                 // A named check must match the retrievable, redacted evidence.
                 let mut parser = super::formats::Parser::new(&check.protocol)?;
                 for stream in log["streams"].as_array().context("Missing log streams")? {
@@ -384,7 +424,7 @@ pub async fn run_pinned(
             }
             ensure!(
                 counts.executed() > 0 || named_check.is_some(),
-                "No executed tests or matching named check"
+                "No executed cases. Run a non-skipped test, or put an expected output line in the plan for a custom check"
             );
             Ok(())
         })();
@@ -508,6 +548,7 @@ pub(crate) fn verify_report(
             ensure!(digest(&raw) == hash, "Receipt artifact changed");
             let r: RunReceipt = serde_json::from_slice(&raw)?;
             verify_binding(c, task, &r)?;
+            snapshot::verify(root, &task.task_id, &r.check.snapshot_files)?;
             let result = match r.outcome {
                 RunOutcome::Passed
                     if r.exit_code == Some(0) && (r.executed > 0 || r.named_check.is_some()) =>

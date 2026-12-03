@@ -1047,6 +1047,14 @@ impl Session {
                 true,
             )?
         };
+        if missing_workspace.is_none()
+            && deepseek_code_core::super_agent::role::load(&db, &id)?.is_router()
+        {
+            store.db.open_session(&id)?.repository().set_preference(
+                deepseek_code_core::db::session_store::settings::ROUTER_LAUNCH_RULES,
+                Some(&launch_rules),
+            )?;
+        }
         let mut merged = launch_rules;
         for (rule, action) in loaded.rules {
             match merged.get(&rule) {

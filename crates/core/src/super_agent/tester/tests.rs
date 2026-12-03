@@ -412,6 +412,7 @@ fn check(task: &TaskRecord, command: &str, protocol: CheckProtocol) -> Check {
         command: command.into(),
         shell: Some(if cfg!(windows) { "powershell" } else { "bash" }.into()),
         protocol,
+        snapshot_files: Default::default(),
     }
 }
 fn named() -> CheckProtocol {
@@ -754,3 +755,7 @@ async fn interrupted_member_tests_have_failure_receipts() -> Result<()> {
     assert_eq!(cancelled.outcome, RunOutcome::Cancelled);
     Ok(())
 }
+
+#[path = "authority_tests.rs"]
+mod authority_tests;
+pub(in crate::super_agent) use authority_tests::authority_matrix;

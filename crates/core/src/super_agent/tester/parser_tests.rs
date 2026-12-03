@@ -35,6 +35,7 @@ fn runner_parser_table() -> Result<()> {
     ];
     for (kind, text, expected) in samples {
         let mut parser = Parser::new(&kind)?;
+        let mut auto = Parser::new(&Auto { expected: None })?;
         for _ in 0..2 {
             let windows = if kind == GoJson {
                 text.to_owned()
@@ -45,9 +46,12 @@ fn runner_parser_table() -> Result<()> {
                 normalize(&format!("\x1b[32m{}\x1b[0m", windows.replace('\n', "\r\n"))).lines()
             {
                 parser.line(line, false)?;
+                auto.line(line, false)?;
             }
         }
         let c = parser.finish()?;
+        assert_eq!(auto.finish()?, c, "auto detection for {kind:?}");
+        assert!(auto.known_suite.is_some(), "unrecognized {kind:?}");
         assert_eq!(
             (c.passed, c.failed, c.skipped),
             (2 * expected.0, 2 * expected.1, 2 * expected.2),

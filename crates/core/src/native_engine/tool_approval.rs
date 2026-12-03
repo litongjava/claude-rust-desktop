@@ -86,12 +86,34 @@ impl ToolLoopExecutor {
         self.super_agent_plan_gate(tool, input)
     }
 
+    pub(super) fn refresh_tester_permissions(&self) -> Result<()> {
+        if self.super_agent_member == Some(crate::super_agent::MemberRole::Tester) {
+            let runtime = self
+                .super_agent
+                .as_ref()
+                .context("Missing Tester session")?;
+            let manager = self
+                .permission_manager
+                .as_ref()
+                .context("Missing Tester permission policy")?;
+            crate::native_engine::toolscript_job::refresh_tester_rules(
+                runtime,
+                std::path::Path::new(&self.workspace_cwd),
+                manager,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn permission_hard_denial_for(
         &self,
         tool: &str,
         input: &Value,
         pre_tool_hook: bool,
     ) -> Option<String> {
+        if let Err(error) = self.refresh_tester_permissions() {
+            return Some(format!("Cannot read current Tester permissions: {error:#}"));
+        }
         if let Some(reason) = self.super_agent_hard_denial(tool, input) {
             return Some(reason);
         }
@@ -281,7 +303,8 @@ impl ToolLoopExecutor {
     ) -> Result<Value> {
         // Hook execution holds a substantial async state machine. Keep it out
         // of every enclosing tool/model-loop future on Windows debug stacks.
-        Box::pin(self.request_tool_approval_inner(tool, input, id, false)).await
+        self.request_tool_approval_inner(tool, input, id, false)
+            .await
     }
 
     pub(super) async fn request_hook_approval_with(
@@ -290,10 +313,21 @@ impl ToolLoopExecutor {
         input: &Value,
         id: &str,
     ) -> Result<Value> {
-        Box::pin(self.request_tool_approval_inner(tool, input, id, true)).await
+        self.request_tool_approval_inner(tool, input, id, true)
+            .await
     }
 
-    async fn request_tool_approval_inner(
+    fn request_tool_approval_inner<'a>(
+        &'a self,
+        tool: &'a str,
+        input: &'a Value,
+        id: &'a str,
+        hook_asks: bool,
+    ) -> futures::future::BoxFuture<'a, Result<Value>> {
+        Box::pin(self.await_tool_approval(tool, input, id, hook_asks))
+    }
+
+    async fn await_tool_approval(
         &self,
         tool: &str,
         input: &Value,
@@ -365,13 +399,16 @@ impl ToolLoopExecutor {
         let hooks = self.hooks.clone();
         let session = self.conv_id.clone().unwrap_or_default();
         let manager = self.permission_manager.clone();
-        let hook = async {
+        let request = json!({"tool_name":tool,"tool_input":input,"tool_use_id":id,"permission_suggestions":[]});
+        let hook = async move {
             let Some(hooks) = hooks else {
                 return None;
             };
             use crate::services::tool_hooks::{HookEvent, HookPermissionResponse};
-            let outcome = match hooks.run(HookEvent::PermissionRequest, &session,
-                json!({"tool_name":tool,"tool_input":input,"tool_use_id":id,"permission_suggestions":[]})).await {
+            let outcome = match hooks
+                .run(HookEvent::PermissionRequest, &session, request)
+                .await
+            {
                 Ok(outcome) => outcome,
                 Err(error) => { tracing::warn!("PermissionRequest hook failed: {error:#}"); return None; }
             };

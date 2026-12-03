@@ -19,6 +19,14 @@ pub(crate) struct ShellStarted {
 }
 
 impl ToolLoopExecutor {
+    fn prepare_pinned<'a>(
+        &'a mut self,
+        input: &'a Value,
+        id: &'a str,
+    ) -> futures::future::BoxFuture<'a, PreparedCall> {
+        Box::pin(self.prepare_tool_call_with("Bash", input, id, id))
+    }
+
     pub(crate) async fn start_pinned_shell(
         &mut self,
         root: &Path,
@@ -57,7 +65,7 @@ impl ToolLoopExecutor {
             input["dangerouslyDisableSandbox"] = json!(true);
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let prepared = Box::pin(self.prepare_tool_call_with("Bash", &input, &id, &id)).await;
+        let prepared = self.prepare_pinned(&input, &id).await;
         let approved = match prepared.step {
             CallStep::Builtin(actual, approved) => {
                 ensure!(
@@ -77,6 +85,17 @@ impl ToolLoopExecutor {
             policy_now() == policy,
             "Member sandbox policy changed during authorization"
         );
+        if self.super_agent_member == Some(crate::super_agent::MemberRole::Tester) {
+            let runtime = self
+                .super_agent
+                .as_ref()
+                .context("Missing Tester runtime")?;
+            crate::super_agent::tester::assignment::authorize_tool(
+                runtime,
+                "CrpRunTest",
+                &Value::Null,
+            )?;
+        }
         let mut actual = input.clone();
         if let Some(policy) = policy {
             if backend.is_some() {
@@ -90,23 +109,24 @@ impl ToolLoopExecutor {
         }
         let asker = backend.and_then(|_| sandbox::register_asker(&actual["__sandbox"]));
         let cwd = cwd.to_str().context("Unrepresentable test directory")?;
-        let launched = background_shell::scope(
-            Some((root.into(), session.into())),
-            bash_process::OBSERVATION.scope(
-                observer,
-                path_scope::with_permissions(
-                    Some(manager),
-                    path_scope::approved_auto_call(
-                        "Bash",
-                        &actual,
-                        cwd,
-                        approved,
-                        crate::tools::execute_tool_async("Bash", actual.clone(), cwd),
+        let launched: futures::future::BoxFuture<'_, Result<Value>> =
+            Box::pin(background_shell::scope(
+                Some((root.into(), session.into())),
+                bash_process::OBSERVATION.scope(
+                    observer,
+                    path_scope::with_permissions(
+                        Some(manager),
+                        path_scope::approved_auto_call(
+                            "Bash",
+                            &actual,
+                            cwd,
+                            approved,
+                            crate::tools::tool_bash_async(actual.clone(), cwd),
+                        ),
                     ),
                 ),
-            ),
-        )
-        .await?;
+            ));
+        let launched = launched.await?;
         let shell_id = launched["task_id"]
             .as_str()
             .with_context(|| format!("Member shell did not start: {launched}"))?

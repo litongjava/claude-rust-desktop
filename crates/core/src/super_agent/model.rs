@@ -133,6 +133,8 @@ text_enum!(CleanupStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReportKind {
+    TestPlan,
+    TestPatch,
     Test,
     Review,
     Harness,
@@ -141,6 +143,7 @@ pub enum ReportKind {
     Plan,
 }
 text_enum!(ReportKind {
+    TestPlan => "TEST_PLAN", TestPatch => "TEST_PATCH",
     Test => "TEST",
     Review => "REVIEW",
     Harness => "HARNESS",
@@ -545,6 +548,9 @@ impl TaskRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EventType {
+    TestPlanSubmitted,
+    TestPatchSubmitted,
+    TestSubmitted,
     TaskCreated,
     DiscoveryCompleted,
     PlanSubmitted,
@@ -578,6 +584,7 @@ pub enum EventType {
     CleanupCompleted,
 }
 text_enum!(EventType {
+    TestPlanSubmitted => "TEST_PLAN_SUBMITTED", TestPatchSubmitted => "TEST_PATCH_SUBMITTED", TestSubmitted => "TEST_SUBMITTED",
     TaskCreated => "TASK_CREATED",
     DiscoveryCompleted => "DISCOVERY_COMPLETED",
     PlanSubmitted => "PLAN_SUBMITTED",

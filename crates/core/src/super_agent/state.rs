@@ -417,6 +417,9 @@ pub fn apply(
         }
         EventType::NewTaskProposed
         | EventType::MessageSent
+        | EventType::TestPlanSubmitted
+        | EventType::TestPatchSubmitted
+        | EventType::TestSubmitted
         | EventType::ReviewSubmitted
         | EventType::HarnessSubmitted => {
             if record.status.is_terminal() {
@@ -694,7 +697,11 @@ pub fn completion_gate(
                     kind: ReportKind::Implementation,
                 }),
             },
-            ReportKind::Plan | ReportKind::Integration | ReportKind::Test => {}
+            ReportKind::Plan
+            | ReportKind::Integration
+            | ReportKind::Test
+            | ReportKind::TestPlan
+            | ReportKind::TestPatch => {}
         }
     }
     let final_review = final_reviews.into_iter().max_by(|left, right| {

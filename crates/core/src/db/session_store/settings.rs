@@ -276,6 +276,8 @@ pub(crate) const MODEL_REQUEST_OPTIONS: Setting<
 > = Setting::new("model.request_options");
 pub const PREFERENCES: Setting<Preferences> = Setting::new("cli.session");
 pub const PERMISSIONS: Setting<HashMap<String, PermissionAction>> = Setting::new("cli.permissions");
+pub const ROUTER_LAUNCH_RULES: Setting<HashMap<String, PermissionAction>> =
+    Setting::new("super-agent.router-launch-rules");
 pub const DISPLAY: Setting<Display> = Setting::new("cli.display");
 pub const EDITOR: Setting<Editor> = Setting::new("cli.ide");
 pub const LIVE_REQUESTS: Setting<Vec<LiveRequest>> = Setting::new("cli.live-requests");

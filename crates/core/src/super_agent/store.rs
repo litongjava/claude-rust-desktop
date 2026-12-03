@@ -616,6 +616,24 @@ impl<D: TaskDatabase> TaskStore<D> {
         round: u32,
         body: Value,
     ) -> Result<Report, StoreError> {
+        self.record_report(operation_id, task_id, kind, spec_version, round, body, None)
+    }
+
+    pub(super) fn record_report(
+        &self,
+        operation_id: &str,
+        task_id: &str,
+        kind: ReportKind,
+        spec_version: u32,
+        round: u32,
+        body: Value,
+        producer: Option<&super::tester::assignment::Assignment>,
+    ) -> Result<Report, StoreError> {
+        if matches!(kind, ReportKind::TestPlan | ReportKind::TestPatch) && producer.is_none() {
+            return Err(StoreError::Invalid(
+                "Submit this report through the reserved Tester job".into(),
+            ));
+        }
         validate_operation_id(operation_id)?;
         if spec_version == 0 {
             return Err(StoreError::Invalid(
@@ -630,6 +648,19 @@ impl<D: TaskDatabase> TaskStore<D> {
             &json!({"task":task_id,"kind":kind,"spec":spec_version,"round":round,"body":body}),
         );
         self.run_tx("super-agent add report", |tx| {
+            if let Some(binding) = producer {
+                let task=load_record_conn(tx,task_id)?.ok_or_else(||StoreError::TaskNotFound(task_id.into()))?;
+                binding.scope.check(&task).map_err(|e| StoreError::Invalid(e.to_string()))?;
+                if task.tester.session_id.as_deref()!=Some(&binding.session) ||
+                    !tx.prepare("SELECT 1 FROM deepseek_code_sa_member_sessions m JOIN deepseek_code_conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation WHERE m.task_id=?1 AND m.role='tester' AND m.session_id=?2 AND m.incarnation=?3 AND c.archived=0 AND EXISTS(
+                        SELECT 1 FROM deepseek_code_child_owners o JOIN deepseek_code_sa_member_sessions r
+                        ON r.incarnation=o.parent_incarnation AND r.role='router' AND r.task_id=m.task_id
+                        JOIN deepseek_code_conversations p ON p.incarnation=r.incarnation AND p.id=r.session_id
+                        WHERE p.archived=0 AND o.child_incarnation=m.incarnation AND json_extract(o.record,'$.job_id')=?4
+                    )")?.exists([task_id,&binding.session,&binding.incarnation,&binding.job.to_string()])? {
+                    return Err(StoreError::Invalid("Tester incarnation changed; resume the current session".into()));
+                }
+            }
             if let Some((stored_kind, stored_task, stored_hash)) =
                 operation_row(tx, operation_id)?
             {
@@ -674,6 +705,19 @@ impl<D: TaskDatabase> TaskStore<D> {
                     report.created_at
                 ],
             )?;
+            if let Some(binding)=producer {
+                let event_type=match kind {
+                    ReportKind::TestPlan=>EventType::TestPlanSubmitted,
+                    ReportKind::TestPatch=>EventType::TestPatchSubmitted,
+                    ReportKind::Test=>EventType::TestSubmitted,
+                    _=>return Err(StoreError::Invalid("Unknown Tester submission kind".into())),
+                };
+                append_event_conn(tx,task_id,&NewEvent {
+                    session_id:Some(binding.session.clone()),run_id:Some(binding.job.to_string()),
+                    event_type,causation_id:Some(report.report_id.clone()),operation_id:format!("tester-event-{operation_id}"),
+                    payload:json!({"report_id":report.report_id,"incarnation":binding.incarnation,"assignment":binding.scope}),
+                })?;
+            }
             Ok(report)
         })
     }
@@ -1772,6 +1816,7 @@ fn validate_report_body(
         Ok(())
     };
     match kind {
+        ReportKind::TestPlan | ReportKind::TestPatch => {} // Validated by the typed producer before insertion.
         ReportKind::Test => {
             let parsed: super::TestReport =
                 serde_json::from_value(body.clone()).map_err(invalid)?;

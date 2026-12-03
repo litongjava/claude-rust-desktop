@@ -169,13 +169,6 @@ pub(crate) async fn prepare_child_session(
     mut config: ChildLaunchConfig,
     spawn: ChildSpawn,
 ) -> Result<PreparedChildLaunch> {
-    ensure!(
-        !matches!(
-            spawn.member_binding,
-            Some((_, crate::super_agent::MemberRole::Tester))
-        ),
-        "Tester launch is unavailable"
-    );
     // Freeze the version at preparation; the independent job owns that selection.
     config.provider = config.provider.current()?;
     ensure!(
@@ -551,6 +544,16 @@ pub(crate) fn launch_prepared_child(prepared: PreparedChildLaunch) -> Result<Chi
         owners,
     } = prepared;
     let _owners = owners.hold(&context.db)?;
+    if matches!(
+        &member_binding,
+        Some((_, crate::super_agent::MemberRole::Tester))
+    ) {
+        ownership.job_id = Some(
+            reserved_job_id
+                .clone()
+                .context("Missing reserved Tester job")?,
+        );
+    }
     ownership.status = "starting".into();
     ownership.updated_at = chrono::Utc::now().to_rfc3339();
     ownership.last_error = None;
@@ -562,6 +565,16 @@ pub(crate) fn launch_prepared_child(prepared: PreparedChildLaunch) -> Result<Chi
         store
             .bind_member(task_id, *member, &session_id, owners.child_incarnation())
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        if *member == crate::super_agent::MemberRole::Tester {
+            crate::super_agent::tester::submission::prepare_workspace(
+                &store,
+                task_id,
+                reserved_job_id
+                    .as_deref()
+                    .context("Missing reserved Tester job")?,
+                &workspace,
+            )?;
+        }
     }
 
     let mut invocation = match &invocation {

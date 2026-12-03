@@ -55,6 +55,7 @@ impl Pipe {
 }
 
 pub(super) struct Observer {
+    auto: bool,
     output_dir: PathBuf,
     pipes: Mutex<[Pipe; 2]>,
     done: Mutex<Option<oneshot::Sender<Value>>>,
@@ -65,6 +66,7 @@ impl Observer {
         let (tx, rx) = oneshot::channel();
         Ok((
             Self {
+                auto: matches!(format, CheckProtocol::Auto { .. }),
                 output_dir: dir,
                 pipes: Mutex::new([Pipe::new(format)?, Pipe::new(format)?]),
                 done: Mutex::new(Some(tx)),
@@ -72,7 +74,7 @@ impl Observer {
             rx,
         ))
     }
-    pub fn evidence(&self) -> (Value, Result<Counts>) {
+    pub fn evidence(&self) -> (Value, bool, Result<Counts>) {
         let mut pipes = self.pipes.lock().unwrap();
         let mut evidence = Vec::new();
         for (i, p) in pipes.iter_mut().enumerate() {
@@ -92,8 +94,9 @@ impl Observer {
             sum.combine(p.parser.finish()?)?;
             Ok(sum)
         });
+        let recognized = !known.is_empty();
         let totals = totals.and_then(|sum| {
-            if !known.is_empty() {
+            if recognized && !self.auto {
                 let mut counts = Counts::default();
                 for c in known {
                     counts.combine(c)?;
@@ -105,7 +108,7 @@ impl Observer {
             }
             Ok(sum)
         });
-        (json!(evidence), totals)
+        (json!(evidence), recognized, totals)
     }
 }
 impl ShellObserver for Observer {
@@ -261,7 +264,7 @@ impl JunitFiles {
         }
         Ok(result)
     }
-    pub fn read(&self, counts: &mut Counts) -> Result<Value> {
+    pub fn read(&self, counts: &mut Counts, auto: bool) -> Result<Value> {
         let mut reports = Vec::new();
         // Scratch was created empty by the host. Checked-in report fixtures
         // are excluded using the pre-command digest from the selected input.
@@ -269,13 +272,33 @@ impl JunitFiles {
             self.visit(root, |path, bytes| {
                 let hash = digest(bytes);
                 if directory == "scratch" || self.before.get(path) != Some(&hash) {
+                    if auto && !is_junit(bytes)? {
+                        return Ok(());
+                    }
                     formats::junit(bytes, counts)?;
                     reports.push(json!({"directory":directory,"path":path,"sha256":hash}));
                 }
                 Ok(())
             })?;
         }
-        ensure!(!reports.is_empty(), "No new JUnit output");
+        ensure!(auto || !reports.is_empty(), "No new JUnit output");
         Ok(json!(reports))
+    }
+}
+
+fn is_junit(bytes: &[u8]) -> Result<bool> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_reader(bytes);
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag) | Event::Empty(tag)) => {
+                return Ok(matches!(
+                    tag.local_name().as_ref(),
+                    b"testsuite" | b"testsuites"
+                ))
+            }
+            Ok(Event::Eof) | Err(_) => return Ok(false),
+            _ => {}
+        }
     }
 }

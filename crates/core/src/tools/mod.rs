@@ -1869,7 +1869,10 @@ fn monitor_input(mut input: serde_json::Value) -> Result<serde_json::Value> {
     Ok(input)
 }
 
-async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_json::Value> {
+pub(crate) async fn tool_bash_async(
+    input: serde_json::Value,
+    cwd: &str,
+) -> Result<serde_json::Value> {
     let command = input["command"]
         .as_str()
         .ok_or_else(|| anyhow!("command required"))?;

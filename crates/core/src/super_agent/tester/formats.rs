@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckProtocol {
+    Auto { expected: Option<OutputMatch> },
     Cargo,
     Vitest,
     Jest,
@@ -359,19 +360,27 @@ pub(super) struct Parser {
     pub witness: Option<String>,
     pub known_suite: Option<Counts>,
 }
+impl CheckProtocol {
+    pub(super) fn expectation(&self) -> Option<&OutputMatch> {
+        match self {
+            Self::Named { expected }
+            | Self::Auto {
+                expected: Some(expected),
+            } => Some(expected),
+            _ => None,
+        }
+    }
+}
+
 impl Parser {
     pub fn new(format: &CheckProtocol) -> Result<Self> {
-        let expression = match format {
-            CheckProtocol::Named {
-                expected: OutputMatch::Expression(s),
-            } => {
+        let expression = match format.expectation() {
+            Some(OutputMatch::Expression(s)) => {
                 let re = Regex::new(s)?;
                 ensure!(!re.is_match(""), "Empty named check");
                 Some(re)
             }
-            CheckProtocol::Named {
-                expected: OutputMatch::Line(s),
-            } => {
+            Some(OutputMatch::Line(s)) => {
                 ensure!(
                     !s.trim().is_empty() && !s.contains(['\r', '\n']),
                     "Expected a single nonempty line"
@@ -399,7 +408,7 @@ impl Parser {
             CheckProtocol::GoVerbose => go_verbose(line, &mut self.totals),
             CheckProtocol::GoJson if !stderr => go_json(line, &mut self.totals).map(|_| ()),
             CheckProtocol::Tap13 if !stderr => self.tap.line(text, &mut self.totals),
-            CheckProtocol::Named { expected } => {
+            CheckProtocol::Named { .. } | CheckProtocol::Auto { .. } => {
                 // A suite cannot turn a recognized zero/skip-only summary into
                 // a named PASS merely by also printing a success marker.
                 if line.starts_with("test result: ok. ")
@@ -450,9 +459,12 @@ impl Parser {
                 {
                     self.known_suite.get_or_insert_default();
                 }
-                let matched = match expected {
-                    OutputMatch::Line(s) => text == s,
-                    OutputMatch::Expression(_) => self.expression.as_ref().unwrap().is_match(text),
+                let matched = match self.format.expectation() {
+                    None => false,
+                    Some(OutputMatch::Line(s)) => text == s,
+                    Some(OutputMatch::Expression(_)) => {
+                        self.expression.as_ref().unwrap().is_match(text)
+                    }
                 };
                 if matched && self.witness.is_none() {
                     self.witness = Some(text.into());
@@ -464,7 +476,11 @@ impl Parser {
     }
     pub fn finish(&self) -> Result<Counts> {
         self.tap.finish()?;
-        Ok(self.totals)
+        Ok(if matches!(self.format, CheckProtocol::Auto { .. }) {
+            self.known_suite.unwrap_or_default()
+        } else {
+            self.totals
+        })
     }
 }
 
