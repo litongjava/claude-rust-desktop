@@ -113,6 +113,7 @@
 1	crates/core/src/db/session_store/runtime.rs	projectless_sessions_resolve_their_private_workspace	open_session(&fixture.id)
 1	crates/core/src/db/session_store/runtime.rs	resume_code	open_session(id)
 1	crates/core/src/db/session_store/runtime.rs	resume_code_for_inspection	open_session(id)
+1	crates/core/src/db/session_store/state.rs	fresh_session	open_session(&id)
 1	crates/core/src/db/session_store/suggestions.rs	accept	open_session(session)
 1	crates/core/src/db/session_store/suggestions.rs	begin	open_session(session)
 1	crates/core/src/db/session_store/suggestions.rs	current	open_session(session)
