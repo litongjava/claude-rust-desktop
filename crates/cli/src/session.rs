@@ -1,4 +1,7 @@
 mod mcp_owner;
+mod submission;
+pub(crate) use submission::enqueue_prompt;
+use submission::UserSubmission;
 pub(crate) use mcp_owner::WorkerMcp;
 #[cfg(test)]
 use crate::fixture_sql::FixtureSql;
@@ -2433,24 +2436,25 @@ impl Session {
         let frontend =
             std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
                 .is_none();
-        let aliased = if frontend && origin == TurnOrigin::User(prompt) {
-            deepseek_code_core::skills::aliases::resolve(
+        let UserSubmission {
+            alias: aliased,
+            images: paths,
+        } = if frontend && origin == TurnOrigin::User(prompt) {
+            UserSubmission::prepare(
                 &self.paths.data_dir,
                 &self.workspace,
                 prompt,
+                blocks
+                    .is_none()
+                    .then(|| crate::images::placeholders(prompt)),
             )?
+        } else if frontend && blocks.is_none() && origin == TurnOrigin::Scheduled {
+            UserSubmission {
+                alias: None,
+                images: crate::images::image_paths(&self.workspace, prompt),
+            }
         } else {
-            None
-        };
-        // Attach only paths from the submitted line. An alias file cannot add
-        // an image on the user's behalf.
-        let paths = if frontend
-            && blocks.is_none()
-            && (origin == TurnOrigin::User(prompt) || origin == TurnOrigin::Scheduled)
-        {
-            crate::images::image_paths(&self.workspace, prompt)
-        } else {
-            Vec::new()
+            UserSubmission::default()
         };
         let prompt = aliased.as_deref().unwrap_or(prompt);
         let prefixed = initial.filter(|s| !s.trim().is_empty()).map(|initial| {
