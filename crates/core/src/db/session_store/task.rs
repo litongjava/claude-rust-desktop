@@ -19,6 +19,8 @@ impl TaskDatabase for Stores {
         self.router.as_ref()
     }
 
+    const CHILD_OWNER: &'static str = "EXISTS (SELECT 1 FROM deepseek_code_child_owners o
+        WHERE o.child_incarnation=c.incarnation AND o.parent_incarnation=p.incarnation)";
     const ROUTED_TASKS: &'static str = "(SELECT t.* FROM deepseek_code_sa_tasks t
         JOIN deepseek_code_sa_member_sessions m ON m.task_id=t.task_id AND m.role='router' AND m.session_id=t.router_session_id
         JOIN deepseek_code_conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation)";
@@ -57,7 +59,8 @@ impl TaskDatabase for Stores {
                 "SELECT m.session_id,m.incarnation FROM (SELECT * FROM {table} WHERE {predicate}) t
                  JOIN deepseek_code_sa_member_sessions m ON m.task_id=t.task_id
                  AND ((m.role='coder' AND m.session_id=t.coder_session_id)
-                   OR (m.role='reviewer' AND m.session_id=t.reviewer_session_id))
+                   OR (m.role='reviewer' AND m.session_id=t.reviewer_session_id)
+                   OR (m.role='tester' AND m.session_id=t.tester_session_id))
                  JOIN deepseek_code_conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation"
             ))?;
             let mut cursor = q.query([value])?;

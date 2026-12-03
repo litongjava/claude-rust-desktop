@@ -12,7 +12,7 @@ pub(super) struct InvalidFormat(pub(super) String);
 
 pub(super) const GLOBAL: i32 = 0x4443_4c47; // DCLG
 pub(super) const SESSION: i32 = 0x4443_4c53; // DCLS
-pub(super) const GLOBAL_VERSION: i32 = 21;
+pub(super) const GLOBAL_VERSION: i32 = 22;
 pub(super) const SESSION_VERSION: i32 = 17;
 
 pub(super) fn canonical_uuid(id: &str) -> bool {
@@ -354,6 +354,9 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             }
             if kind == GLOBAL && version < 21 {
                 migrate_global_to_v21(tx)?;
+            }
+            if kind == GLOBAL && version < 22 {
+                tx.execute_batch(include_str!("global_v22.sql"))?;
             }
             tx.pragma_update(None, "user_version", schema_version(kind))?;
             // Roll back an upgrade that cannot produce the current store layout.
@@ -834,7 +837,12 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     } else {
         &[]
     };
-    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected == GLOBAL_VERSION {
+    let tester: &[(&str, &str)] = if kind == GLOBAL && expected >= 22 {
+        &[("sa_tasks", "tester_session_id tester_agent_status")]
+    } else {
+        &[]
+    };
+    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected >= 21 {
         &[
             (
                 "session_inbox",
@@ -920,6 +928,7 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
         .chain(evidence)
         .chain(parents)
         .chain(inbox)
+        .chain(tester)
         .chain(worker_records)
         .chain(registrations)
         .chain(edits)

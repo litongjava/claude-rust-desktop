@@ -169,6 +169,13 @@ pub(crate) async fn prepare_child_session(
     mut config: ChildLaunchConfig,
     spawn: ChildSpawn,
 ) -> Result<PreparedChildLaunch> {
+    ensure!(
+        !matches!(
+            spawn.member_binding,
+            Some((_, crate::super_agent::MemberRole::Tester))
+        ),
+        "Tester launch is unavailable"
+    );
     // Freeze the version at preparation; the independent job owns that selection.
     config.provider = config.provider.current()?;
     ensure!(
@@ -552,15 +559,9 @@ pub(crate) fn launch_prepared_child(prepared: PreparedChildLaunch) -> Result<Chi
     if let Some((task_id, member)) = &member_binding {
         let store =
             crate::super_agent::TaskStore::new(context.db.clone(), context.paths.data_dir.clone());
-        match member {
-            crate::super_agent::MemberRole::Coder => {
-                store.set_sessions(task_id, Some(&session_id), None)
-            }
-            crate::super_agent::MemberRole::Reviewer => {
-                store.set_sessions(task_id, None, Some(&session_id))
-            }
-        }
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        store
+            .bind_member(task_id, *member, &session_id, owners.child_incarnation())
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     }
 
     let mut invocation = match &invocation {

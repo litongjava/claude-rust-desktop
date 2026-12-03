@@ -173,6 +173,7 @@ fn task_with(repos: Vec<RepoTarget>) -> TaskRecord {
         parent_task_id: None,
         depends_on: vec![],
         coder: SessionRef::default(),
+        tester: SessionRef::default(),
         reviewer: SessionRef::default(),
         cleanup_status: Default::default(),
         permission_policy_version: 1,

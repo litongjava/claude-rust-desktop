@@ -308,10 +308,7 @@ async fn watch_member(
     report: &mut WatchReport,
     reconcile_only: bool,
 ) -> Result<()> {
-    let member = match role {
-        MemberRole::Coder => &task.coder,
-        MemberRole::Reviewer => &task.reviewer,
-    };
+    let member = task.member(role);
     let Some(session) = member.session_id.as_deref() else {
         return Ok(());
     };

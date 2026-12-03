@@ -130,6 +130,7 @@ fn role(record: &TaskRecord, event: &NewEvent) -> Result<AgentRole, StateError> 
         return match value.to_ascii_uppercase().as_str() {
             "CODER" => Ok(AgentRole::Coder),
             "REVIEWER" => Ok(AgentRole::Reviewer),
+            "TESTER" if record.tester.session_id.is_some() => Ok(AgentRole::Tester),
             other => Err(payload_error(
                 &event.event_type,
                 format!("unknown agent role {other}"),
@@ -140,6 +141,9 @@ fn role(record: &TaskRecord, event: &NewEvent) -> Result<AgentRole, StateError> 
     let coder = record.coder.session_id.as_deref();
     let reviewer = record.reviewer.session_id.as_deref();
     match (session, coder, reviewer) {
+        (Some(session), _, _) if Some(session) == record.tester.session_id.as_deref() => {
+            Ok(AgentRole::Tester)
+        }
         (Some(session), Some(coder), _) if session == coder => Ok(AgentRole::Coder),
         (Some(session), _, Some(reviewer)) if session == reviewer => Ok(AgentRole::Reviewer),
         _ => Err(payload_error(
@@ -437,6 +441,7 @@ pub fn apply(
             let previous = match role {
                 AgentRole::Coder => record.coder.agent_status,
                 AgentRole::Reviewer => record.reviewer.agent_status,
+                AgentRole::Tester => record.tester.agent_status,
             };
             if record.status != Status::Recovering
                 && !matches!(previous, AgentStatus::Interrupted | AgentStatus::Stopped)
@@ -689,7 +694,7 @@ pub fn completion_gate(
                     kind: ReportKind::Implementation,
                 }),
             },
-            ReportKind::Plan | ReportKind::Integration => {}
+            ReportKind::Plan | ReportKind::Integration | ReportKind::Test => {}
         }
     }
     let final_review = final_reviews.into_iter().max_by(|left, right| {
@@ -1028,6 +1033,7 @@ pub fn apply_to_record(
         match role {
             AgentRole::Coder => record.coder.agent_status = *status,
             AgentRole::Reviewer => record.reviewer.agent_status = *status,
+            AgentRole::Tester => record.tester.agent_status = *status,
         }
     }
     if let Some(cleanup) = transition.cleanup_status {
@@ -1078,6 +1084,7 @@ mod tests {
                 previous_session_ids: vec![],
                 agent_status: AgentStatus::Idle,
             },
+            tester: SessionRef::default(),
             reviewer: SessionRef {
                 session_id: Some("reviewer".into()),
                 previous_session_ids: vec![],

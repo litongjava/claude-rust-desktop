@@ -52,7 +52,8 @@ pub use model::{
     AcceptanceCriterion, AgentRole, AgentStatus, Approval, ApprovalStatus, ApprovalType,
     CleanupStatus, Event, EventType, HarnessAnalysisReport, IntegrationStatus, NewEvent,
     NonGitStatus, NonGitTarget, Phase, RepoTarget, Report, ReportKind, ReviewStage, ReviewVerdict,
-    SessionRef, Status, TaskRecord, TaskReviewReport, TaskSpec, Unmet, VerificationStatus,
+    SessionRef, Status, TaskRecord, TaskReviewReport, TaskSpec, TestReport, TestVerdict, Unmet,
+    VerificationStatus,
 };
 pub use role::{MemberRole, Role};
 pub use state::{completion_gate, StatePolicy};

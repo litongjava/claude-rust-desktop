@@ -432,6 +432,7 @@ impl Launcher {
         let role = match member {
             MemberRole::Coder => AgentModelRole::Coder,
             MemberRole::Reviewer => AgentModelRole::Reviewer,
+            MemberRole::Tester => anyhow::bail!("Tester recovery is unavailable"),
         };
         let (model, warning) = self.resolve_model(role);
         self.run(LaunchDraft {
@@ -1811,15 +1812,14 @@ impl Launcher {
             "Reserved child session belongs to another workspace"
         );
         let store = self.store();
-        match draft.member {
-            MemberRole::Coder => {
-                store.set_sessions(&draft.task.task_id, Some(&operation.session_id), None)
-            }
-            MemberRole::Reviewer => {
-                store.set_sessions(&draft.task.task_id, None, Some(&operation.session_id))
-            }
-        }
-        .map_err(|error| anyhow!(error.to_string()))?;
+        store
+            .bind_member(
+                &draft.task.task_id,
+                draft.member,
+                child.id(),
+                child.incarnation(),
+            )
+            .map_err(|error| anyhow!(error.to_string()))?;
         crate::native_engine::child_session::record_adopted_ownership(
             &self.context,
             &operation.session_id,
@@ -2271,10 +2271,7 @@ fn state_rank(state: &str) -> u8 {
 }
 
 fn member_session(task: &TaskRecord, member: MemberRole) -> Option<&str> {
-    match member {
-        MemberRole::Coder => task.coder.session_id.as_deref(),
-        MemberRole::Reviewer => task.reviewer.session_id.as_deref(),
-    }
+    task.member(member).session_id.as_deref()
 }
 
 fn outcome_from_record(
@@ -2343,6 +2340,7 @@ pub fn member_instructions(task: &TaskRecord, member: MemberRole) -> String {
             "## Super Agent Task {} / Coder\n\nYou are the Coder for one task. Work only inside the task workspace. The task specification is authoritative:\n\n```json\n{spec}\n```\n\nRepositories and isolated branches:\n{repos}\n\nRules:\n- Start by calling EnterPlanMode. Investigate before proposing changes.\n- Submit your plan with CrpSubmit using kind \"plan\" and a PlanReport payload containing spec_version, round, understanding, scope, steps, verification and risks.\n- Do not edit business code before the plan is approved by the host.\n- When you implement, commit your work in the task workspace. Submit kind \"implementation\" with an ImplementationReport.\n- When the host asks for integration, merge the requested target ref into your task branch, resolve any conflicts, run the required verification, and submit kind \"integration\" with an IntegrationReport. Do not switch or modify the user's target branch.\n- Report unrelated findings with CrpProposeTask instead of expanding this task.\n",
             task.task_id
         ),
+        MemberRole::Tester => String::new(),
         MemberRole::Reviewer => format!(
             "## Super Agent Task {} / Reviewer\n\nYou review one task independently. You have a read-only checkout of the submitted commit. Do not modify files.\n\nThe task specification is authoritative:\n\n```json\n{spec}\n```\n\nRules:\n- Check the submitted commit against every acceptance criterion.\n- Submit kind \"review\" with a TaskReviewReport whose stage matches the one the host asks for: \"IMPLEMENTATION\" for the submitted candidate, \"FINAL_DELIVERY\" for the verified integrated content.\n- Submit kind \"harness\" with a HarnessAnalysisReport carrying the same stage. A Harness-category finding with severity high or critical blocks delivery; efficiency suggestions do not.\n- If the work is incomplete, use verdict \"CHANGES_REQUESTED\" and list concrete issues. Use \"BLOCKED\" only when the task cannot be verified.\n",
             task.task_id

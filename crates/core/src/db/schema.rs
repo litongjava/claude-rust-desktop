@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS deepseek_code_conversation_worktrees (
 
 CREATE TABLE IF NOT EXISTS deepseek_code_conversations (
     id TEXT PRIMARY KEY,
+    incarnation TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
     title TEXT,
     model TEXT,
     provider TEXT,
@@ -489,11 +490,46 @@ CREATE TABLE IF NOT EXISTS deepseek_code_sa_tasks (
     coder_agent_status TEXT NOT NULL DEFAULT 'IDLE',
     reviewer_session_id TEXT,
     reviewer_agent_status TEXT NOT NULL DEFAULT 'IDLE',
+    tester_session_id TEXT,
+    tester_agent_status TEXT NOT NULL DEFAULT 'IDLE',
     cleanup_status TEXT NOT NULL DEFAULT 'NOT_STARTED',
     permission_policy_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS deepseek_code_sa_member_sessions (
+    task_id TEXT NOT NULL REFERENCES deepseek_code_sa_tasks(task_id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    incarnation TEXT NOT NULL,
+    PRIMARY KEY(task_id, role)
+);
+
+CREATE INDEX IF NOT EXISTS sa_member_directory ON deepseek_code_sa_member_sessions(session_id, incarnation, task_id);
+
+CREATE TRIGGER IF NOT EXISTS sa_bind_coder AFTER UPDATE OF coder_session_id ON deepseek_code_sa_tasks
+WHEN NEW.coder_session_id IS NOT OLD.coder_session_id BEGIN
+    DELETE FROM deepseek_code_sa_member_sessions WHERE task_id=NEW.task_id AND role='coder';
+    INSERT INTO deepseek_code_sa_member_sessions SELECT NEW.task_id,'coder',id,incarnation FROM deepseek_code_conversations WHERE id=NEW.coder_session_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS sa_bind_reviewer AFTER UPDATE OF reviewer_session_id ON deepseek_code_sa_tasks
+WHEN NEW.reviewer_session_id IS NOT OLD.reviewer_session_id BEGIN
+    DELETE FROM deepseek_code_sa_member_sessions WHERE task_id=NEW.task_id AND role='reviewer';
+    INSERT INTO deepseek_code_sa_member_sessions SELECT NEW.task_id,'reviewer',id,incarnation FROM deepseek_code_conversations WHERE id=NEW.reviewer_session_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS sa_bind_router AFTER INSERT ON deepseek_code_sa_tasks BEGIN
+    INSERT INTO deepseek_code_sa_member_sessions SELECT NEW.task_id,'router',id,incarnation
+        FROM deepseek_code_conversations WHERE id=NEW.router_session_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS sa_bind_tester AFTER UPDATE OF tester_session_id ON deepseek_code_sa_tasks
+WHEN NEW.tester_session_id IS NOT OLD.tester_session_id BEGIN
+    DELETE FROM deepseek_code_sa_member_sessions WHERE task_id=NEW.task_id AND role='tester';
+    INSERT INTO deepseek_code_sa_member_sessions SELECT NEW.task_id,'tester',id,incarnation FROM deepseek_code_conversations WHERE id=NEW.tester_session_id;
+END;
 
 CREATE TABLE IF NOT EXISTS deepseek_code_scheduled_tasks (
     id TEXT PRIMARY KEY,

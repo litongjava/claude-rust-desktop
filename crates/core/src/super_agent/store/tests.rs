@@ -2071,3 +2071,59 @@ fn isolated_members_require_the_original_router_and_member_incarnations() -> any
     assert!(replacement.send_peer(&coder, "after", "reused").is_err());
     Ok(())
 }
+
+#[test]
+fn v18_task_selection_matrix() -> anyhow::Result<()> {
+    // The v18 prefixed table lookup is exercised on both current opening paths.
+    use crate::db::session_store::Stores;
+    for upgrade in [false, true] {
+        let root = tempfile::tempdir()?;
+        if upgrade {
+            drop(Stores::open(root.path())?);
+            Connection::open(root.path().join("global.db"))?.execute_batch(
+                "DROP TRIGGER sa_bind_tester;
+                 ALTER TABLE deepseek_code_sa_tasks DROP COLUMN tester_session_id;
+                 ALTER TABLE deepseek_code_sa_tasks DROP COLUMN tester_agent_status;
+                 PRAGMA user_version=21;",
+            )?;
+        }
+        let db = Arc::new(Stores::open(root.path())?);
+        let store = TaskStore::new(db.clone(), root.path().into());
+        for router in ["router", "other"] {
+            let r = db.create(router, Default::default())?;
+            let child = db.create(&format!("tester-{router}"), Default::default())?;
+            db.task_write("fixture owner", |tx| {
+                tx.execute(
+                    "INSERT INTO deepseek_code_child_owners VALUES(?1,?2,'{}')",
+                    [child.incarnation(), r.incarnation()],
+                )?;
+                Ok(())
+            })?;
+            let task = store.create_task(router, spec(router), router)?;
+            store.bind_member(
+                &task.task_id,
+                super::super::MemberRole::Tester,
+                child.id(),
+                child.incarnation(),
+            )?;
+            let pending = store.ingest_event(
+                &task.task_id,
+                event(
+                    EventType::TaskCompleted,
+                    &format!("complete-{router}"),
+                    json!({}),
+                ),
+            )?;
+            for decision in [
+                Decision::Task(&task.task_id),
+                Decision::Event(&pending.event.event_id),
+                Decision::Pending(router),
+            ] {
+                let fence = db.fence_decision(decision)?.unwrap();
+                assert_eq!(fence.members.len(), 1);
+                assert_eq!(fence.members[child.id()].incarnation, child.incarnation());
+            }
+        }
+    }
+    Ok(())
+}

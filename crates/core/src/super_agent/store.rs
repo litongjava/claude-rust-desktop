@@ -116,6 +116,10 @@ pub(crate) trait TaskDatabase {
         None
     }
 
+    // Shared child ownership lives in the worker registration JSON.
+    const CHILD_OWNER: &'static str = "EXISTS (SELECT 1 FROM deepseek_code_peripheral_settings o
+        WHERE o.key='child-owner.' || c.id AND json_extract(o.value,'$.child_incarnation')=c.incarnation
+          AND json_extract(o.value,'$.parent_incarnation')=p.incarnation)";
     const ROUTED_TASKS: &'static str = "deepseek_code_sa_tasks";
     fn task_read<T>(&self, f: impl FnOnce(&Connection) -> AnyResult<T>) -> AnyResult<T>;
     fn task_write<T>(
@@ -287,6 +291,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 parent_task_id: None,
                 depends_on: Vec::new(),
                 coder: SessionRef::default(),
+                tester: SessionRef::default(),
                 reviewer: SessionRef::default(),
                 cleanup_status: CleanupStatus::NotStarted,
                 permission_policy_version: 1,
@@ -460,6 +465,61 @@ impl<D: TaskDatabase> TaskStore<D> {
             .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))
     }
 
+    /// Claim a vacant member slot, or confirm the same admitted incarnation.
+    pub fn bind_member(
+        &self,
+        task_id: &str,
+        role: super::MemberRole,
+        session: &str,
+        incarnation: &str,
+    ) -> Result<(), StoreError> {
+        self.run_tx("super-agent bind member", |tx| {
+            let mut task = load_record_conn(tx, task_id)?
+                .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
+            if self.router.as_ref().is_some_and(|scope| scope.session != task.router_session_id ||
+                scope.task.as_deref().is_some_and(|selected| selected != task_id)) {
+                return Err(StoreError::Invalid("Member belongs to another Router task".into()));
+            }
+            if [super::MemberRole::Coder, super::MemberRole::Reviewer, super::MemberRole::Tester]
+                .into_iter().any(|other| other != role && task.member(other).session_id.as_deref() == Some(session)) {
+                return Err(StoreError::Invalid("Member sessions must be distinct".into()));
+            }
+            let admitted: bool = tx.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM deepseek_code_sa_member_sessions r
+                    JOIN deepseek_code_conversations p ON (p.id,p.incarnation)=(r.session_id,r.incarnation)
+                    JOIN deepseek_code_conversations c ON c.id=?3 AND c.incarnation=?4
+                    WHERE r.task_id=?1 AND r.role='router' AND p.id=?2 AND p.id<>c.id
+                      AND p.archived=0 AND c.archived=0 AND {})", D::CHILD_OWNER),
+                params![task_id, task.router_session_id, session, incarnation],
+                |r| r.get(0),
+            )?;
+            if !admitted {
+                return Err(StoreError::Invalid("Member is not a current child of the task Router".into()));
+            }
+            if let Some(id) = task.member(role).session_id.as_deref() {
+                let same = id == session && tx.prepare(
+                    "SELECT 1 FROM deepseek_code_sa_member_sessions WHERE task_id=?1 AND role=?2
+                     AND session_id=?3 AND incarnation=?4",
+                )?.exists([task_id, role.as_str(), session, incarnation])?;
+                return if same { Ok(()) } else {
+                    Err(StoreError::Invalid("Member slot already bound".into()))
+                };
+            }
+            if tx.prepare("SELECT 1 FROM deepseek_code_sa_member_sessions WHERE session_id=?1 AND incarnation=?2")?
+                .exists([session, incarnation])? {
+                return Err(StoreError::Invalid("Session already belongs to a task".into()));
+            }
+            let member = match role {
+                super::MemberRole::Coder => &mut task.coder,
+                super::MemberRole::Reviewer => &mut task.reviewer,
+                super::MemberRole::Tester => &mut task.tester,
+            };
+            member.session_id = Some(session.into());
+            task.updated_at = chrono::Utc::now().to_rfc3339();
+            update_task_conn(tx, &task)
+        })
+    }
+
     pub fn set_sessions(
         &self,
         task_id: &str,
@@ -470,9 +530,11 @@ impl<D: TaskDatabase> TaskStore<D> {
             let mut record = load_record_conn(tx, task_id)?
                 .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
             if let Some(session) = coder_session_id {
+                reject_tester_alias(tx, session)?;
                 record.coder.session_id = Some(session.into());
             }
             if let Some(session) = reviewer_session_id {
+                reject_tester_alias(tx, session)?;
                 record.reviewer.session_id = Some(session.into());
             }
             record.updated_at = chrono::Utc::now().to_rfc3339();
@@ -484,6 +546,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         self.run_tx("super-agent replace coder", |tx| {
             let mut record = load_record_conn(tx, task_id)?
                 .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
+            reject_tester_alias(tx, session_id)?;
             if let Some(previous) = record.coder.session_id.replace(session_id.into()) {
                 record.coder.previous_session_ids.push(previous);
             }
@@ -1702,6 +1765,13 @@ fn validate_report_body(
         Ok(())
     };
     match kind {
+        ReportKind::Test => {
+            let parsed: super::TestReport =
+                serde_json::from_value(body.clone()).map_err(invalid)?;
+            parsed
+                .validate(record)
+                .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        }
         ReportKind::Review => {
             let parsed: TaskReviewReport = serde_json::from_value(body.clone()).map_err(invalid)?;
             check(parsed.spec_version, parsed.round)?;
@@ -2230,6 +2300,7 @@ fn apply_transition_conn(
         match role {
             super::model::AgentRole::Coder => updated.coder.agent_status = *agent_status,
             super::model::AgentRole::Reviewer => updated.reviewer.agent_status = *agent_status,
+            super::model::AgentRole::Tester => updated.tester.agent_status = *agent_status,
         }
     }
     if let Some(cleanup) = transition.cleanup_status {
@@ -2395,6 +2466,16 @@ fn next_task_number(conn: &Connection) -> Result<u32, StoreError> {
         .ok_or_else(|| StoreError::Invalid("Task ID space exhausted".into()))
 }
 
+// The pair-only setter and Coder replacement must preserve a bound Tester's identity.
+fn reject_tester_alias(conn: &Connection, session: &str) -> Result<(), StoreError> {
+    if conn.prepare("SELECT 1 FROM deepseek_code_sa_member_sessions m JOIN deepseek_code_conversations c
+        ON (c.id,c.incarnation)=(m.session_id,m.incarnation) WHERE m.role='tester' AND m.session_id=?1")?
+        .exists([session])? {
+        return Err(StoreError::Invalid("Session is already the Tester".into()));
+    }
+    Ok(())
+}
+
 struct RawTask {
     task_id: String,
     router_session_id: String,
@@ -2410,6 +2491,8 @@ struct RawTask {
     coder_session_id: Option<String>,
     coder_previous_json: String,
     coder_agent_status: String,
+    tester_session_id: Option<String>,
+    tester_agent_status: String,
     reviewer_session_id: Option<String>,
     reviewer_agent_status: String,
     cleanup_status: String,
@@ -2421,7 +2504,7 @@ struct RawTask {
 fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecord>, StoreError> {
     let raw = conn
         .query_row(
-            "SELECT task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at FROM deepseek_code_sa_tasks WHERE task_id=?1",
+            "SELECT task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at,tester_session_id,tester_agent_status FROM deepseek_code_sa_tasks WHERE task_id=?1",
             [task_id],
             |row| {
                 Ok(RawTask {
@@ -2445,6 +2528,8 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
                     permission_policy_version: row.get::<_, i64>(17)? as u32,
                     created_at: row.get(18)?,
                     updated_at: row.get(19)?,
+                    tester_session_id: row.get(20)?,
+                    tester_agent_status: row.get(21)?,
                 })
             },
         )
@@ -2473,6 +2558,11 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
                 .context("Invalid coder session history")?,
             agent_status: AgentStatus::parse(&raw.coder_agent_status)?,
         },
+        tester: SessionRef {
+            session_id: raw.tester_session_id,
+            agent_status: AgentStatus::parse(&raw.tester_agent_status)?,
+            ..SessionRef::default()
+        },
         reviewer: SessionRef {
             session_id: raw.reviewer_session_id,
             previous_session_ids: Vec::new(),
@@ -2493,7 +2583,7 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
 
 fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO deepseek_code_sa_tasks(task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+        "INSERT INTO deepseek_code_sa_tasks(task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at,tester_session_id,tester_agent_status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
         params![
             record.task_id,
             record.router_session_id,
@@ -2514,7 +2604,9 @@ fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
             record.cleanup_status.as_str(),
             record.permission_policy_version,
             record.created_at,
-            record.updated_at
+            record.updated_at,
+            record.tester.session_id,
+            record.tester.agent_status.as_str()
         ],
     )?;
     Ok(())
@@ -2522,7 +2614,7 @@ fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
 
 fn update_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreError> {
     conn.execute(
-        "UPDATE deepseek_code_sa_tasks SET title=?2,spec_json=?3,spec_version=?4,phase=?5,status=?6,review_round=?7,parent_task_id=?8,depends_on_json=?9,coder_session_id=?10,coder_previous_json=?11,coder_agent_status=?12,reviewer_session_id=?13,reviewer_agent_status=?14,cleanup_status=?15,permission_policy_version=?16,updated_at=?17 WHERE task_id=?1",
+        "UPDATE deepseek_code_sa_tasks SET title=?2,spec_json=?3,spec_version=?4,phase=?5,status=?6,review_round=?7,parent_task_id=?8,depends_on_json=?9,coder_session_id=?10,coder_previous_json=?11,coder_agent_status=?12,reviewer_session_id=?13,reviewer_agent_status=?14,cleanup_status=?15,permission_policy_version=?16,updated_at=?17,tester_session_id=?18,tester_agent_status=?19 WHERE task_id=?1",
         params![
             record.task_id,
             record.title,
@@ -2540,7 +2632,9 @@ fn update_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
             record.reviewer.agent_status.as_str(),
             record.cleanup_status.as_str(),
             record.permission_policy_version,
-            record.updated_at
+            record.updated_at,
+            record.tester.session_id,
+            record.tester.agent_status.as_str()
         ],
     )?;
     Ok(())

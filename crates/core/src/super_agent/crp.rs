@@ -75,6 +75,7 @@ fn report_payload_schema(kind: ReportKind) -> Value {
     });
     let mut properties = common.as_object().cloned().unwrap_or_default();
     match kind {
+        ReportKind::Test => json!(false),
         ReportKind::Plan => {
             for (name, schema) in [
                 ("understanding", json!({"type":"string"})),
@@ -324,7 +325,7 @@ pub fn definitions(role: Role, member: Option<MemberRole>) -> Vec<ToolDefinition
             ),
         });
     }
-    if member.is_some() {
+    if matches!(member, Some(MemberRole::Coder | MemberRole::Reviewer)) {
         definitions.push(ToolDefinition {
             summary: None,
             name: "CrpSubmit".into(),
@@ -778,6 +779,7 @@ fn submit(runtime: &ToolRuntime, input: Value, tool_use_id: &str) -> Result<Valu
             EventType::ReviewSubmitted
         }
         ReportKind::Harness => EventType::HarnessSubmitted,
+        ReportKind::Test => anyhow::bail!("Tester submission is unavailable"),
     };
     let mut payload = json!({"report_id":report.report_id,"to":member.as_str()});
     if let Some(verdict) = payload_value(&report.body)["verdict"].as_str() {
@@ -815,6 +817,10 @@ fn propose(runtime: &ToolRuntime, input: Value, tool_use_id: &str) -> Result<Val
     let membership = role::membership(&runtime.db, &runtime.session_id)?
         .context("This session is not a current Coder or Reviewer of any task")?;
     let (task_id, member) = membership;
+    ensure!(
+        member != MemberRole::Tester,
+        "Tester proposals are unavailable"
+    );
     let proposal = input["proposal"].clone();
     ensure!(
         proposal["summary"]
