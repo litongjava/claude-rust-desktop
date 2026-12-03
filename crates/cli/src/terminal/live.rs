@@ -2311,22 +2311,16 @@ impl Frame {
             state.history_index,
             state.history.len(),
         );
-        let footer_extra = match (history_extra.as_deref(), compact_extra) {
-            (Some(history), Some(compact)) => Some(format!("{history} \u{b7} {compact}")),
-            (Some(history), None) => Some(history.to_owned()),
-            (None, Some(compact)) => Some(compact.to_owned()),
-            (None, None) => None,
-        };
         let (footer_rows, use_theme_colors) = if let Some(feedback) = state.copy_feedback.as_deref()
         {
             (vec![clip(feedback, width)], true)
         } else if let Some(bar) = &state.status_bar {
             (
-                bar.render_lines(&state.mode, bg.as_deref(), footer_extra.as_deref(), width),
+                bar.render_lines(&state.mode, bg.as_deref(), compact_extra, width),
                 bar.use_theme_colors,
             )
         } else {
-            let effort = footer_extra.as_deref().map_or_else(
+            let effort = compact_extra.map_or_else(
                 || state.model_label.clone(),
                 |extra| format!("{} · {extra}", state.model_label),
             );
@@ -2377,6 +2371,10 @@ impl Frame {
             }
             content
         };
+        let top_rule = crate::terminal::input::editor::top_border_with_label(
+            width,
+            history_extra.as_deref(),
+        );
         let mut lines = vec![
             String::new(),
             format!(
@@ -2385,7 +2383,7 @@ impl Frame {
                 status
             ),
             clip(&state.input_hint(), width),
-            rule.clone(),
+            top_rule,
         ];
         lines.extend(draft_rows);
         let closing_rule = lines.len();
