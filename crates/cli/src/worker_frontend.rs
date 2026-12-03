@@ -385,7 +385,7 @@ async fn single_turn(
     .with_workspace(&session.workspace);
     display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
-    display.set_session_context(root, session.selected_session()?);
+    display.set_session_context(session, session.selected_session()?);
     if display.is_live() {
         display.set_transcript(crate::repl::transcript(session).unwrap_or_default());
         display.set_todos(crate::background_commands::todo_items(&session.paths, &session.id));
@@ -496,7 +496,10 @@ pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<T
     .with_workspace(&workspace);
     display.set_status_bar(status_bar);
     display.restore_numbers(session)?;
-    display.set_session_context(&session.paths.data_dir, jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?);
+    display.set_session_context(
+        session,
+        jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?,
+    );
     display.notice(&format!(
         "Attached to task {id}. Esc cancels; Ctrl+B or /background detaches without restarting."
     ));
@@ -611,7 +614,7 @@ async fn present(
         error_text.as_deref()
     };
     if display.is_live() {
-        display.set_running_shells(crate::background_commands::running_shells(&session.paths, &session.id));
+        display.set_running_shells(session.closing_shell_count().await);
         display.set_running_agents(crate::background_commands::running_agents(&session.paths, &session.store.db, &session.id).len());
     }
     if !display.is_live() {
@@ -1053,6 +1056,7 @@ async fn observe(
                         if side.is_none() { side=Some(Box::pin(async move { crate::background_commands::side_question(session, &question).await })); }
                         else { display.notice("A side question is already running."); }
                     },
+                    Some(Action::Tasks(call)) => call.answer(session).await,
                     Some(Action::McpMenu(req)) => {
                         let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                         if mcp_task.is_none() {

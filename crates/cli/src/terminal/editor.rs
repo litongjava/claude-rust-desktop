@@ -608,7 +608,7 @@ pub(crate) struct PanelFrame {
     pub(crate) viewport: usize,
 }
 /// Display untrusted tool output as text, never terminal escape instructions.
-fn wrap_detail(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_detail(text: &str, width: usize) -> Vec<String> {
     let text: String = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
@@ -624,16 +624,24 @@ fn wrap_detail(text: &str, width: usize) -> Vec<String> {
             cells = 0;
             continue;
         }
-        let size = grapheme.width();
-        if size > width {
-            continue;
+        let mut append = |part: &str| {
+            let size = part.width();
+            if cells > 0 && cells + size > width {
+                lines.push(String::new());
+                cells = 0;
+            }
+            lines.last_mut().unwrap().push_str(part);
+            cells += size;
+        };
+        if grapheme.width() <= width {
+            append(grapheme);
+        } else {
+            // Some Unicode graphemes contain arbitrarily many full-width
+            // letters. Keep every scalar even when the cluster spans rows.
+            for ch in grapheme.chars() {
+                append(ch.encode_utf8(&mut [0; 4]));
+            }
         }
-        if cells + size > width {
-            lines.push(String::new());
-            cells = 0;
-        }
-        lines.last_mut().unwrap().push_str(grapheme);
-        cells += size;
     }
     lines
 }
@@ -1148,7 +1156,7 @@ impl Screen {
         &mut self,
         text: &str,
         prompt: &str,
-        footer: &DisplayLine,
+        footer: &[DisplayLine],
         width: usize,
         history: &mut crate::terminal::scrollback::Scrollback,
     ) -> io::Result<()> {
@@ -1175,18 +1183,18 @@ impl Screen {
         out: &mut impl Write,
         text: &str,
         prompt: &str,
-        footer: &DisplayLine,
+        footer: &[DisplayLine],
         width: usize,
         cols: usize,
         rows: usize,
         history: &mut crate::terminal::scrollback::Scrollback,
     ) -> io::Result<Option<u16>> {
-        let box_lines: [DisplayLine; crate::terminal::prompt_display::SINGLE_LINE_BOX_ROWS] = [
-            ("\u{2500}".repeat(width), TextStyle::Border),
+        let mut box_lines = vec![
+            ("─".repeat(width), TextStyle::Border),
             (prompt.to_owned(), TextStyle::Plain),
-            ("\u{2500}".repeat(width), TextStyle::Border),
-            footer.clone(),
+            ("─".repeat(width), TextStyle::Border),
         ];
+        box_lines.extend_from_slice(footer);
         let box_height = box_lines.len();
         if !self.pinned || rows < box_height + 1 || text.trim().is_empty() {
             out.write_all(b"\x1b[?2026h")?;
@@ -1587,7 +1595,7 @@ fn combine_footer_hints(a: Option<String>, b: Option<String>) -> Option<String> 
 /// The idle prompt's footer: the permission status, the effort label, and the
 /// background hint. The effort label is shortened so the hint always fits;
 /// without a hint the footer is just the status and the effort.
-fn status_footer(status: &str, effort: &str, label: Option<&str>, width: usize) -> String {
+pub(crate) fn status_footer(status: &str, effort: &str, label: Option<&str>, width: usize) -> String {
     let Some(label) = label else {
         return format!("{status} {effort}");
     };
@@ -2227,9 +2235,7 @@ impl PromptEditor {
                 buffer.cursor.min(chars.len())
             }];
             let max_input = (rows as usize / 3).max(1);
-            // As in the reference CLI one footer line suffices; a tip helps only
-            // before the first prompt and sits above the input box so the bottom
-            // composer rows match the live turn layout without shifting.
+            // The first tip sits above the box, keeping the idle and live composer aligned.
             let show_tip = search.is_none() && rows >= 12 && self.history.is_empty();
             let hint_rows = usize::from(show_tip)
                 + usize::from(!self.details.entries.is_empty())
@@ -2239,15 +2245,146 @@ impl PromptEditor {
                     .map_or(0, |status| status.lines().count());
             let first = cursor_row.saturating_sub(max_input - 1);
             let input_height = input_lines.len().saturating_sub(first).min(max_input);
+            let background = background_label(self.shells, self.monitors);
+            let history_hint = history_position_label(history_pos, self.history.len());
+            let footer = if let Some(query) = search.as_ref() {
+                format!("Search history: {query}  (Ctrl+R next · Enter accept · Esc close)")
+            } else {
+                // As in the reference CLI: the mode label, or "? for shortcuts" in ask mode.
+                let mut parts = vec![if text.starts_with('!') {
+                    "! shell mode: runs in your shell, output joins the conversation".to_owned()
+                } else if text.starts_with("# ") && !text.contains('\n') {
+                    "# memory: saves this line to the project's AGENTS.md or CLAUDE.md".to_owned()
+                } else {
+                    crate::terminal::style::mode_indicator(&self.permission_mode)
+                        .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
+                }];
+                if let Some(label) = &history_hint {
+                    parts.push(label.clone());
+                }
+                if ghost.is_some() {
+                    parts.push("tab to accept suggestion".into());
+                }
+                if self.details.entries.is_empty()
+                    && !self.transcript.is_empty()
+                    && !self.transcript_printed
+                {
+                    parts.push("ctrl+o transcript".into());
+                }
+                if let Some(note) = &self.context_note {
+                    parts.push(note.clone());
+                }
+                if !agents.is_empty() && self.shells == 0 && self.monitors == 0 {
+                    parts.insert(1, "\u{2193} to manage".into());
+                }
+                parts.push("\u{2190} for agents".into());
+                if left_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["Press \u{2190} again to open agents".into()];
+                }
+                if let Some(label) = &background {
+                    parts.insert(1, label.clone());
+                }
+                if kill_hint {
+                    parts.push("Ctrl+Y to paste deleted text".into());
+                }
+                if crate::terminal::stash().0.is_some() {
+                    parts.push("\u{203a} stashed".into());
+                }
+                if restored {
+                    parts.push("Draft restored".into());
+                }
+                if buffer.chars.contains(&'\n') {
+                    parts.push(format!("ctrl+g to edit in {}", external_editor()));
+                }
+                if clear_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["Esc again to clear".into()];
+                }
+                if last_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+                    parts = vec!["esc again to rewind".into()];
+                }
+                // As in the reference CLI: `-- INSERT -- ` leads the footer in
+                // insert mode; normal mode has no label.
+                let left = if self.vim && vim_normal.is_none() {
+                    format!("-- INSERT -- {}", parts.join(" \u{b7} "))
+                } else {
+                    parts.join(" \u{b7} ")
+                };
+                match self
+                    .effort
+                    .as_ref()
+                    .filter(|label| left.width() + 2 + label.width() <= width)
+                {
+                    Some(label) => format!(
+                        "{left}{}{label}",
+                        " ".repeat(width - left.width() - label.width())
+                    ),
+                    None => left,
+                }
+            };
+            let status_bar_data = self.status_bar.as_ref().and_then(|shared| {
+                shared
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+            });
+            let use_status_bar = search.is_none()
+                && !text.starts_with('!')
+                && !text.starts_with("# ")
+                && copy_feedback.is_none();
+            let footer_lines: Vec<DisplayLine> = if use_status_bar {
+                if let Some(data) = status_bar_data {
+                    let style = if data.use_theme_colors {
+                        match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                            Some((_, color)) => TextStyle::Colored(color),
+                            None => TextStyle::Muted,
+                        }
+                    } else {
+                        TextStyle::Muted
+                    };
+                    data.render_lines(
+                        &self.permission_mode,
+                        background.as_deref(),
+                        history_hint.as_deref(),
+                        width,
+                    )
+                    .into_iter()
+                    .map(|row| (clipped(&row, width), style))
+                    .collect()
+                } else {
+                    let combined_hint = combine_footer_hints(background.clone(), history_hint.clone());
+                    let row = status_footer(
+                        crate::terminal::style::status_mode(&self.permission_mode),
+                        self.effort.as_deref().unwrap_or_default(),
+                        combined_hint.as_deref(),
+                        width,
+                    );
+                    let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                        Some((_, color)) => TextStyle::Colored(color),
+                        None => TextStyle::Muted,
+                    };
+                    vec![(clipped(&row, width), style)]
+                }
+            } else {
+                let row = copy_feedback.as_deref().unwrap_or(&footer);
+                let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
+                    Some((_, color)) if search.is_none() => TextStyle::Colored(color),
+                    _ => TextStyle::Muted,
+                };
+                vec![(clipped(row, width), style)]
+            };
+            let footer_rows = footer_lines.len();
             let panel_budget = (rows as usize)
                 .saturating_sub(
-                    input_height + 5 + hint_rows + if items.is_empty() { 0 } else { 4 },
+                    input_height
+                        + 4
+                        + footer_rows
+                        + hint_rows
+                        + if items.is_empty() { 0 } else { 4 },
                 )
                 .min(12);
             let panel = self.details.render(width, panel_budget);
             let panel_height = panel.lines.len();
             let mut lines = panel.lines;
-            let footer_rows = crate::terminal::prompt_display::COMPOSER_FOOTER_ROWS;
             // Five one-line entries at a time above the input box, as in the
             // reference CLI.
             let available = (rows as usize)
@@ -2376,140 +2513,6 @@ impl PromptEditor {
                 ),
             }
             lines.push(("\u{2500}".repeat(width), TextStyle::Border));
-            let history_hint = history_position_label(history_pos, self.history.len());
-            let footer = if let Some(query) = search.as_ref() {
-                format!("Search history: {query}  (Ctrl+R next · Enter accept · Esc close)")
-            } else {
-                // As in the reference CLI: the mode label, or "? for shortcuts" in ask mode.
-                let mut parts = vec![if text.starts_with('!') {
-                    "! shell mode: runs in your shell, output joins the conversation".to_owned()
-                } else if text.starts_with("# ") && !text.contains('\n') {
-                    "# memory: saves this line to the project's AGENTS.md or CLAUDE.md".to_owned()
-                } else {
-                    crate::terminal::style::mode_indicator(&self.permission_mode)
-                        .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
-                }];
-                if let Some(label) = &history_hint {
-                    parts.push(label.clone());
-                }
-                if ghost.is_some() {
-                    parts.push("tab to accept suggestion".into());
-                }
-                if self.details.entries.is_empty()
-                    && !self.transcript.is_empty()
-                    && !self.transcript_printed
-                {
-                    parts.push("ctrl+o transcript".into());
-                }
-                if let Some(note) = &self.context_note {
-                    parts.push(note.clone());
-                }
-                if !agents.is_empty() && self.shells == 0 && self.monitors == 0 {
-                    parts.insert(1, "\u{2193} to manage".into());
-                }
-                parts.push("\u{2190} for agents".into());
-                if left_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["Press \u{2190} again to open agents".into()];
-                }
-                if let Some(label) = background_label(self.shells, self.monitors) {
-                    // Right after the mode label, as in the reference CLI.
-                    parts.insert(1, label);
-                }
-                if kill_hint {
-                    parts.push("Ctrl+Y to paste deleted text".into());
-                }
-                if crate::terminal::stash().0.is_some() {
-                    parts.push("\u{203a} stashed".into());
-                }
-                if restored {
-                    parts.push("Draft restored".into());
-                }
-                if buffer.chars.contains(&'\n') {
-                    parts.push(format!("ctrl+g to edit in {}", external_editor()));
-                }
-                if clear_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["Esc again to clear".into()];
-                }
-                if last_esc.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
-                    parts = vec!["esc again to rewind".into()];
-                }
-                // As in the reference CLI: `-- INSERT -- ` leads the footer in
-                // insert mode; normal mode has no label.
-                let left = if self.vim && vim_normal.is_none() {
-                    format!("-- INSERT -- {}", parts.join(" \u{b7} "))
-                } else {
-                    parts.join(" \u{b7} ")
-                };
-                match self
-                    .effort
-                    .as_ref()
-                    .filter(|label| left.width() + 2 + label.width() <= width)
-                {
-                    Some(label) => format!(
-                        "{left}{}{label}",
-                        " ".repeat(width - left.width() - label.width())
-                    ),
-                    None => left,
-                }
-            };
-            let status_bar_data = self.status_bar.as_ref().and_then(|shared| {
-                shared
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone()
-            });
-            let use_status_bar = search.is_none()
-                && !text.starts_with('!')
-                && !text.starts_with("# ")
-                && copy_feedback.is_none();
-            let footer_lines: Vec<DisplayLine> = if use_status_bar {
-                if let Some(data) = status_bar_data {
-                    let style = if data.use_theme_colors {
-                        match crate::terminal::style::mode_indicator(&self.permission_mode) {
-                            Some((_, color)) => TextStyle::Colored(color),
-                            None => TextStyle::Muted,
-                        }
-                    } else {
-                        TextStyle::Muted
-                    };
-                    data.render_lines(
-                        &self.permission_mode,
-                        background_label(self.shells, self.monitors).as_deref(),
-                        history_hint.as_deref(),
-                        width,
-                    )
-                    .into_iter()
-                    .map(|row| (clipped(&row, width), style))
-                    .collect()
-                } else {
-                    let combined_hint = combine_footer_hints(
-                        background_label(self.shells, self.monitors),
-                        history_hint.clone(),
-                    );
-                    let row = status_footer(
-                        crate::terminal::style::status_mode(&self.permission_mode),
-                        self.effort.as_deref().unwrap_or_default(),
-                        combined_hint.as_deref(),
-                        width,
-                    );
-                    let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
-                        Some((_, color)) => TextStyle::Colored(color),
-                        None => TextStyle::Muted,
-                    };
-                    vec![(clipped(&row, width), style)]
-                }
-            } else {
-                let row = copy_feedback.as_deref().unwrap_or(&footer);
-                let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
-                    Some((_, color)) if search.is_none() => TextStyle::Colored(color),
-                    _ => TextStyle::Muted,
-                };
-                vec![(clipped(row, width), style)]
-            };
-            let footer_line: DisplayLine = footer_lines
-                .first()
-                .cloned()
-                .unwrap_or_else(|| (String::new(), TextStyle::Muted));
             if shortcuts && items.is_empty() && search.is_none() {
                 lines.extend(
                     crate::terminal::style::shortcut_rows(width)
@@ -2517,7 +2520,7 @@ impl PromptEditor {
                         .map(|row| (clipped(&row, width), TextStyle::Muted)),
                 );
             } else {
-                lines.extend(footer_lines);
+                lines.extend_from_slice(&footer_lines);
             }
             let mut input_row = panel_height + menu_height + cursor_row - first + 1;
             if self.observation_status.is_some() && !self.observation_todos_collapsed {
@@ -3484,7 +3487,7 @@ impl PromptEditor {
                                 screen.finish_handoff(
                                     &text,
                                     &prompt,
-                                    &footer_line,
+                                    &footer_lines,
                                     width,
                                     &mut above,
                                 )?;
@@ -3538,8 +3541,6 @@ impl PromptEditor {
                                 buffer.set(&self.history[history_pos]);
                             }
                         }
-                        // As in the reference CLI, ↓ past the newest prompt manages
-                        // the running background shells.
                         KeyCode::Left if buffer.chars.is_empty() && items.is_empty() => {
                             if left_press
                                 .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1))
@@ -3551,7 +3552,8 @@ impl PromptEditor {
                             left_press = Some(std::time::Instant::now());
                         }
                         KeyCode::Down
-                            if (self.shells + self.monitors > 0 || !agents.is_empty())
+                            if key.modifiers.is_empty()
+                                && (self.shells + self.monitors > 0 || !agents.is_empty())
                                 && buffer.chars.is_empty()
                                 && history_pos == self.history.len() =>
                         {
@@ -3995,6 +3997,50 @@ mod tests {
         assert_eq!(
             status_footer(status, "flash", Some("1 shell \u{b7} \u{2193} to manage"), 120),
             "bypass permissions on flash \u{b7} 1 shell \u{b7} \u{2193} to manage"
+        );
+    }
+
+    #[test]
+    fn background_footer_appends_counts_after_configured_fields() {
+        let status = crate::terminal::status_bar::StatusBarData {
+            current_dir: "/project".into(),
+            thread_name: Some("Session".into()),
+            items: ["current-dir", "session-name", "permission-mode"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..Default::default()
+        };
+        for (shells, monitors, expected) in [
+            (0, 0, "/project | Session | bypass"),
+            (1, 0, "/project | Session | bypass | 1 shell · ↓ to manage"),
+            (
+                0,
+                2,
+                "/project | Session | bypass | 2 monitors · ↓ to manage",
+            ),
+            (
+                4,
+                2,
+                "/project | Session | bypass | 4 shells, 2 monitors · ↓ to manage",
+            ),
+        ] {
+            let hint = background_label(shells, monitors);
+            assert_eq!(
+                status.render_lines("bypass", hint.as_deref(), None, 100),
+                [expected]
+            );
+        }
+        let hint = background_label(1, 1);
+        assert_eq!(
+            status.render_lines("bypass", hint.as_deref(), None, 52),
+            [
+                "/project",
+                "Session | bypass | 1 shell, 1 monitor · ↓ to manage"
+            ]
+        );
+        assert_eq!(
+            status.render_lines("bypass", hint.as_deref(), None, 9),
+            ["/project", "bypass | "]
         );
     }
 
@@ -4710,7 +4756,7 @@ mod tests {
                 &mut finish_out,
                 "hello",
                 "❯ ",
-                &footer,
+                std::slice::from_ref(&footer),
                 width,
                 80,
                 24,
@@ -4768,7 +4814,7 @@ mod tests {
                 &mut finish_out,
                 "submitted question",
                 "❯ ",
-                &footer,
+                std::slice::from_ref(&footer),
                 width,
                 60,
                 12,

@@ -209,12 +209,38 @@ pub(crate) fn render_display_line((text, style): &DisplayLine, color: bool) -> S
     }
 }
 
-fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<T>) -> io::Result<T> {
-    crate::terminal::release_handoff();
-    let raw = terminal::is_raw_mode_enabled()?;
-    if !raw {
-        terminal::enable_raw_mode()?;
+/// Restore the caller's terminal mode even when a picker fails or is cancelled.
+pub(crate) struct PickerMode(bool);
+
+impl PickerMode {
+    pub(crate) fn enter() -> io::Result<Self> {
+        crate::terminal::release_handoff();
+        let restore = !terminal::is_raw_mode_enabled()?;
+        if restore {
+            terminal::enable_raw_mode()?;
+        }
+        Ok(Self(restore))
     }
+
+    fn restore(mut self) -> io::Result<()> {
+        if self.0 {
+            terminal::disable_raw_mode()?;
+            self.0 = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PickerMode {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+}
+
+fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<T>) -> io::Result<T> {
+    let mode = PickerMode::enter()?;
     let mut reader = super::paste_input::Reader::new()?;
     let result = run(&mut || reader.next(std::time::Duration::from_millis(100)));
     // A picker returns on key-down. Give the terminal time to deliver the
@@ -228,9 +254,7 @@ fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -
         }
     }
     drop(reader);
-    if !raw {
-        terminal::disable_raw_mode()?;
-    }
+    mode.restore()?;
     result
 }
 
@@ -828,35 +852,47 @@ fn details_window(rows: &[String], room: usize, offset: usize) -> Vec<String> {
 }
 
 /// A paragraph over as many rows as it needs, broken between words.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let width = width.max(1);
     let mut rows = vec![String::new()];
-    for word in text.split(' ') {
+    for word in text.split_whitespace() {
         let row = rows.last_mut().unwrap();
-        if !row.is_empty() && unicode_width::UnicodeWidthStr::width(row.as_str()) + 1 + unicode_width::UnicodeWidthStr::width(word) > width {
-            rows.push(word.to_owned());
-        } else {
-            if !row.is_empty() {
-                row.push(' ');
-            }
+        if !row.is_empty() && row.width() + 1 + word.width() <= width {
+            row.push(' ');
             row.push_str(word);
+        } else {
+            if row.is_empty() {
+                rows.pop();
+            }
+            rows.extend(crate::terminal::input::editor::wrap_detail(word, width));
         }
     }
     rows
 }
 
-/// A key hint over as many rows as it needs, broken between its `·` parts.
-fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
-    let mut rows = vec![String::new()];
-    for part in hint.split(" \u{b7} ") {
-        let row = rows.last_mut().unwrap();
-        let joined = if row.is_empty() { format!(" {part}") } else { format!("{row} \u{b7} {part}") };
-        if row.is_empty() || unicode_width::UnicodeWidthStr::width(joined.as_str()) <= width {
-            *row = joined;
-        } else {
-            rows.push(format!(" {part}"));
+/// Keep an action together when possible, then wrap its words on small screens.
+pub(crate) fn wrap_actions(hint: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let mut rows: Vec<String> = Vec::new();
+    for action in hint.split(" · ") {
+        if let Some(last) = rows.last_mut() {
+            if last.width() + 3 + action.width() <= width {
+                last.push_str(" · ");
+                last.push_str(action);
+                continue;
+            }
         }
+        rows.extend(wrap_words(action, width));
     }
-    rows.into_iter().map(|row| clipped(&row, width)).collect()
+    rows
+}
+
+pub(crate) fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
+    wrap_actions(hint, width.saturating_sub(1))
+        .into_iter()
+        .map(|row| format!(" {row}"))
+        .collect()
 }
 
 #[cfg(test)]
