@@ -293,13 +293,16 @@ pub(crate) async fn load(
     // without its bundled presets nobody changed; the operation routes to the
     // session worker when one owns the servers, so the token estimate and
     // running state come from the authoritative manager.
+    let mut mcp_skipped = 0;
     let mcp: Vec<McpRow> = if scope == Scope::Tools {
         use deepseek_code_core::services::session_worker::{McpOp, McpResult};
         let (server_rows, live_tools) = match session.mcp_call(McpOp::ListServers).await? {
             McpResult::Servers { servers, tools } => (servers, tools),
             _ => anyhow::bail!("MCP server listing returned an unexpected result"),
         };
-        let last_used = session.store.db.mcp_last_used(|| false)?;
+        let mcp_usage = session.store.db.mcp_last_used(|| false)?;
+        mcp_skipped = mcp_usage.failures.len();
+        let last_used = mcp_usage.latest;
         let stored_mcp = mcp_states::load(&paths.data_dir);
         let mut mcp: Vec<McpRow> = server_rows
             .into_iter()
@@ -377,7 +380,8 @@ pub(crate) async fn load(
     };
 
     Ok(Model {
-        skipped_sessions: usages.failures.len(),
+        // Both scans skip the same unreadable sessions; count each once.
+        skipped_sessions: usages.failures.len().max(mcp_skipped),
         skills,
         plugins,
         mcp,
