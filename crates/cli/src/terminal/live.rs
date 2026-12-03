@@ -603,7 +603,6 @@ const THINKING_PREVIEW_ROWS: usize = 2;
 
 /// Commands `submit` accepts while the model works.
 const LIVE_COMMANDS: &[&str] = &[
-    "/agent",
     "/agents",
     "/btw",
     "/copy-session-id",
@@ -1155,7 +1154,7 @@ impl State {
             let _ = actions.send(Action::SideQuestion(question.trim().into()));
             return Some("Side question submitted; main task continues.".into());
         }
-        if matches!(text.trim(), "/agent" | "/agents" | "/subagents") {
+        if matches!(text.trim(), "/agents" | "/subagents") {
             self.agent_center_command = Some(if text.trim() == "/subagents" { "/subagents" } else { "/agents" });
             return None;
         }
@@ -4858,7 +4857,6 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "/agent",
                 "/agents",
                 "/background",
                 "/btw",

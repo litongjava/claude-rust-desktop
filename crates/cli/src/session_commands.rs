@@ -636,7 +636,7 @@ pub(crate) fn is_live_inspection(line: &str) -> bool {
     let line = line.trim();
     matches!(
         line,
-        "/agent" | "/agents"
+        "/agents"
             | "/subagents"
             | "/subagents list"
             | "/subagents inbox"
@@ -662,7 +662,7 @@ pub async fn live_inspection(session: &Session, prompt: &str) -> Option<String> 
         return Some(crate::extended_commands::copy_session_id(&session.id)
             .unwrap_or_else(|error| format!("{error:#}")));
     }
-    if matches!(prompt.trim(), "/agent" | "/agents") {
+    if prompt.trim() == "/agents" {
         return Some(crate::services::context(&session.paths).and_then(|context| crate::agent_commands::center::text(&context, None))
             .unwrap_or_else(|error| format!("Agents: {error:#}")));
     }

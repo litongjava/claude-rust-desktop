@@ -80,7 +80,20 @@ fn center_groups_projects_filters_liveness_and_opens_only_owned_children() {
     assert!(report.contains("Needs you 1"));
     assert!(report.contains("first (2)"));
     assert!(report.contains("second (1)"));
-    assert!(report.contains("main"));
+    let type_column = column_header(84).split_once("Type").unwrap().0.width();
+    for task in &view.tasks {
+        let row = Row::Task(task);
+        let grouped = row.line(Some(true), 84, true);
+        let flat = row.line(Some(true), 84, false);
+        assert!(grouped.starts_with(&format!("›   {} ", task.status.marker())));
+        assert!(flat.starts_with(&format!("› {} ", task.status.marker())));
+        for line in [&grouped, &flat] {
+            let (prefix, _) = line.split_once(&format!(" {} ", task.kind)).unwrap();
+            assert_eq!(prefix.width() + 1, type_column);
+        }
+        let prefix = format!("    {} {}", task.status.marker(), task.title);
+        assert!(report.lines().any(|line| line.starts_with(&prefix)));
+    }
     let children = load(&context, Some(&main)).unwrap();
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].address.session, child);
