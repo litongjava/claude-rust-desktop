@@ -12,7 +12,7 @@ use deepseek_code_core::{
     services::{background_sessions, session_messages, ServiceContext},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, IsTerminal, Write},
     time::{Duration, Instant},
 };
@@ -206,47 +206,109 @@ fn age(time: &str) -> String {
         _ => format!("{}d ago", s / 86400),
     }
 }
-fn table(rows: &[&Task], grouped: bool, selected: usize, width: usize) -> (Vec<String>, usize) {
-    let mut lines = Vec::new();
-    let mut selected_line = 0;
-    let mut prev = None;
-    let mut groups = HashMap::new();
-    for row in rows {
-        *groups.entry(row.group.as_str()).or_insert(0usize) += 1;
-    }
-    for (i, row) in rows.iter().enumerate() {
-        if grouped && prev != Some(&row.group) {
-            lines.push(format!("{} ({})", row.project, groups[row.group.as_str()]));
-            prev = Some(&row.group);
+enum Row<'a> {
+    Project {
+        key: &'a str,
+        name: &'a str,
+        count: usize,
+        folded: bool,
+    },
+    Task(&'a Task),
+}
+
+impl<'a> Row<'a> {
+    fn task(&self) -> Option<&'a Task> {
+        match self {
+            Self::Task(t) => Some(t),
+            _ => None,
         }
-        if i == selected {
-            selected_line = lines.len();
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Project { key: a, .. }, Self::Project { key: b, .. }) => a == b,
+            (Self::Task(a), Self::Task(b)) => a.address == b.address,
+            _ => false,
         }
-        lines.push(format!(
-            "{} {} {} {:4}  {:8}  {}",
-            if i == selected { "›" } else { " " },
-            row.status.marker(),
-            pad(&row.title, width.saturating_sub(30).max(1)),
-            row.kind,
-            row.status.label(),
-            age(&row.updated)
-        ));
     }
-    if lines.is_empty() {
-        lines.push("No tasks.".into());
+
+    fn line(&self, selected: Option<bool>, width: usize, grouped: bool) -> String {
+        let cursor = if selected == Some(true) { "›" } else { " " };
+        match self {
+            Self::Project {
+                name,
+                count,
+                folded,
+                ..
+            } if selected.is_some() => {
+                format!(
+                    "{cursor} {} {name} ({count})",
+                    if *folded { "▸" } else { "▾" }
+                )
+            }
+            Self::Project { name, count, .. } => format!("{name} ({count})"),
+            Self::Task(row) => {
+                let indent = if grouped { "  " } else { "" };
+                format!(
+                    "{cursor} {indent}{} {} {:4}  {:8}  {}",
+                    row.status.marker(),
+                    pad(&row.title, width.saturating_sub(30 + indent.len()).max(1)),
+                    row.kind,
+                    row.status.label(),
+                    age(&row.updated)
+                )
+            }
+        }
     }
-    (lines, selected_line)
+}
+
+fn list_rows<'a>(
+    tasks: &'a [Task],
+    filter: usize,
+    grouped: bool,
+    folded: &HashSet<String>,
+) -> Vec<Row<'a>> {
+    let tasks = visible(tasks, filter, grouped);
+    if !grouped {
+        return tasks.into_iter().map(Row::Task).collect();
+    }
+    let mut rows = Vec::new();
+    for group in tasks.chunk_by(|a, b| a.group == b.group) {
+        let first = group[0];
+        let closed = folded.contains(&first.group);
+        rows.push(Row::Project {
+            key: &first.group,
+            name: &first.project,
+            count: group.len(),
+            folded: closed,
+        });
+        if !closed {
+            rows.extend(group.iter().copied().map(Row::Task));
+        }
+    }
+    rows
+}
+
+// Keep Enter on a task when opening an expanded list, as before.
+fn initial_row(rows: &[Row<'_>]) -> usize {
+    usize::from(matches!(
+        rows.first(),
+        Some(Row::Project { folded: false, .. })
+    ))
 }
 
 pub(crate) fn text(context: &ServiceContext, parent: Option<&str>) -> Result<String> {
     let tasks = load(context, parent)?;
-    let rows = visible(&tasks, 0, true);
+    let rows = list_rows(&tasks, 0, true, &HashSet::new());
     let mut lines = vec![
         "Agent command center  Group: Project".into(),
         counts(&tasks, 0),
         column_header(84),
     ];
-    lines.extend(table(&rows, true, usize::MAX, 84).0);
+    if rows.is_empty() {
+        lines.push("No tasks.".into());
+    }
+    lines.extend(rows.iter().map(|row| row.line(None, 84, true)));
     Ok(lines.join("\n"))
 }
 fn column_header(width: usize) -> String {
@@ -288,8 +350,10 @@ pub(crate) struct View {
     parent: Option<String>,
     tasks: Vec<Task>,
     grouped: bool,
+    folded: HashSet<String>,
     filter: usize,
     selected: usize,
+    pub(crate) resume: Option<String>,
     transcript: bool,
     scroll: usize,
     history: crate::terminal::scrollback::Scrollback,
@@ -304,13 +368,16 @@ pub(crate) struct View {
 impl View {
     pub(crate) fn new(context: ServiceContext, parent: Option<String>) -> Result<Self> {
         let tasks = load(&context, parent.as_deref())?;
+        let selected = usize::from(!tasks.is_empty());
         Ok(Self {
             context,
             parent,
             tasks,
             grouped: true,
+            folded: HashSet::new(),
             filter: 0,
-            selected: 0,
+            selected,
+            resume: None,
             transcript: false,
             scroll: 0,
             history: Default::default(),
@@ -353,10 +420,29 @@ impl View {
                 MouseEventKind::ScrollUp => self.selected = self.selected.saturating_sub(3),
                 MouseEventKind::ScrollDown => {
                     self.selected = (self.selected + 3).min(
-                        visible(&self.tasks, self.filter, self.grouped)
+                        list_rows(&self.tasks, self.filter, self.grouped, &self.folded)
                             .len()
                             .saturating_sub(1),
                     )
+                }
+                MouseEventKind::Down(MouseButton::Left) if !self.transcript && self.grouped => {
+                    let width = usize::from(self.size.0.saturating_sub(1));
+                    let left = if width >= 76 { width * 3 / 5 } else { width };
+                    if mouse.row >= 4
+                        && mouse.row + 1 < self.size.1
+                        && usize::from(mouse.column) < left
+                    {
+                        let body = usize::from(self.size.1.saturating_sub(5));
+                        let i =
+                            (self.selected + 1).saturating_sub(body) + usize::from(mouse.row - 4);
+                        let rows = list_rows(&self.tasks, self.filter, true, &self.folded);
+                        if let Some(Row::Project { key, .. }) = rows.get(i) {
+                            self.selected = i;
+                            if !self.folded.remove(*key) {
+                                self.folded.insert((*key).into());
+                            }
+                        }
+                    }
                 }
                 MouseEventKind::Down(MouseButton::Left)
                     if self.transcript && mouse.row >= 4 && mouse.row + 1 < self.size.1 =>
@@ -378,7 +464,9 @@ impl View {
             return false;
         }
         self.dirty = true;
-        let len = visible(&self.tasks, self.filter, self.grouped).len();
+        let rows = list_rows(&self.tasks, self.filter, self.grouped, &self.folded);
+        let len = rows.len();
+        let row = rows.get(self.selected);
         let page = usize::from(self.size.1.saturating_sub(5)).max(1);
         if self.transcript && crate::terminal::scrollback::compact_key(*key) {
             crate::terminal::scrollback::toggle_compact();
@@ -388,16 +476,22 @@ impl View {
             && key.modifiers.contains(KeyModifiers::ALT)
             && matches!(key.code, KeyCode::Left | KeyCode::Right)
         {
-            self.selected = (self.selected
-                + if key.code == KeyCode::Left {
-                    len - 1
-                } else {
-                    1
-                })
-                % len;
-            self.transcript = true;
-            self.scroll = 0;
-            self.history_text = None;
+            let step = if key.code == KeyCode::Left {
+                len - 1
+            } else {
+                1
+            };
+            let mut i = self.selected;
+            for _ in 0..len {
+                i = (i + step) % len;
+                if rows[i].task().is_some() {
+                    self.selected = i;
+                    self.transcript = true;
+                    self.scroll = 0;
+                    self.history_text = None;
+                    break;
+                }
+            }
             return false;
         }
         match key.code {
@@ -427,11 +521,21 @@ impl View {
                         1
                     })
                     % 5;
-                self.selected = 0;
+                self.selected = initial_row(&list_rows(
+                    &self.tasks,
+                    self.filter,
+                    self.grouped,
+                    &self.folded,
+                ));
             }
             KeyCode::Char('g') => {
                 self.grouped = !self.grouped;
-                self.selected = 0;
+                self.selected = initial_row(&list_rows(
+                    &self.tasks,
+                    self.filter,
+                    self.grouped,
+                    &self.folded,
+                ));
             }
             KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => {
@@ -441,7 +545,40 @@ impl View {
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(page),
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = len.saturating_sub(1),
-            KeyCode::Enter if len > 0 => {
+            KeyCode::Left if self.grouped && row.is_some() => {
+                if let Some(i) = rows[..=self.selected]
+                    .iter()
+                    .rposition(|r| matches!(r, Row::Project { .. }))
+                {
+                    if let Row::Project { key, .. } = rows[i] {
+                        self.selected = i;
+                        self.folded.insert(key.into());
+                    }
+                }
+            }
+            KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ')
+                if matches!(row, Some(Row::Project { .. })) =>
+            {
+                if let Some(Row::Project {
+                    key: project,
+                    folded,
+                    ..
+                }) = row
+                {
+                    if *folded {
+                        self.folded.remove(*project);
+                    } else if key.code == KeyCode::Right {
+                        self.selected += 1;
+                    } else {
+                        self.folded.insert((*project).into());
+                    }
+                }
+            }
+            KeyCode::Enter => {
+                self.resume = row.and_then(Row::task).map(|t| t.address.session.clone());
+                return self.resume.is_some();
+            }
+            KeyCode::Char(' ') if row.and_then(Row::task).is_some() => {
                 self.transcript = true;
                 self.history_text = None;
             }
@@ -453,14 +590,12 @@ impl View {
         let size = crate::terminal::size();
         let refresh = self.refreshed.elapsed() >= Duration::from_secs(3);
         if refresh {
-            let old = visible(&self.tasks, self.filter, self.grouped)
-                .get(self.selected)
-                .map(|t| t.address.clone());
+            let old_rows = list_rows(&self.tasks, self.filter, self.grouped, &self.folded);
             let tasks = load(&self.context, self.parent.as_deref()).map_err(io::Error::other)?;
-            let rows = visible(&tasks, self.filter, self.grouped);
-            let pos = old
-                .as_ref()
-                .and_then(|id| rows.iter().position(|r| &r.address == id));
+            let rows = list_rows(&tasks, self.filter, self.grouped, &self.folded);
+            let pos = old_rows
+                .get(self.selected)
+                .and_then(|old| rows.iter().position(|r| r.same(old)));
             if pos.is_none() {
                 self.transcript = false;
                 self.scroll = 0;
@@ -478,8 +613,9 @@ impl View {
         self.dirty = false;
         let width = usize::from(size.0.saturating_sub(1));
         let height = usize::from(size.1);
-        let rows = visible(&self.tasks, self.filter, self.grouped);
-        let task = rows.get(self.selected);
+        let rows = list_rows(&self.tasks, self.filter, self.grouped, &self.folded);
+        let row = rows.get(self.selected);
+        let task = row.and_then(Row::task);
         let mut lines = vec![
             format!(
                 "Agent command center  Group: {}  g",
@@ -530,9 +666,8 @@ impl View {
             } else {
                 header
             });
-            let (list, pos) = table(&rows, self.grouped, self.selected, left);
-            let start = (pos + 1).saturating_sub(body);
-            more = list.len() > start + body;
+            let start = (self.selected + 1).saturating_sub(body);
+            more = rows.len() > start + body;
             let detail: Vec<_> = if split {
                 task.map(|r| details(&self.context, r))
                     .unwrap_or_default()
@@ -543,24 +678,35 @@ impl View {
                 Vec::new()
             };
             for i in 0..body {
-                let line = list.get(start + i).map(String::as_str).unwrap_or("");
+                let index = start + i;
+                let line = match rows.get(index) {
+                    Some(r) => r.line(Some(index == self.selected), left, self.grouped),
+                    None if index == 0 => "No tasks.".into(),
+                    _ => String::new(),
+                };
                 lines.push(if split {
                     format!(
                         "{} │ {}",
-                        pad(line, left),
+                        pad(&line, left),
                         detail.get(i).map(String::as_str).unwrap_or("")
                     )
                 } else {
-                    line.into()
+                    line
                 });
             }
         }
         let hint = if self.transcript {
             "↑/↓ scroll · click expand · alt+m compact · alt+←/→ switch · Esc back"
+        } else if matches!(row, Some(Row::Project { .. })) {
+            "Enter toggle project · ← collapse · → expand · ↑/↓ select · Esc close"
+        } else if self.grouped && more {
+            "← collapse project · Enter resume · Space preview · ↓ Show more · Esc close"
+        } else if self.grouped {
+            "← collapse project · Enter resume · Space preview · ↑/↓ select · Esc close"
         } else if more {
-            "↓ Show more · PgDn scroll · Enter details/transcript · Esc close"
+            "Enter resume · Space preview · ↓ Show more · Esc close"
         } else {
-            "↑/↓ select · PgUp/PgDn scroll · Enter details/transcript · Esc close"
+            "Enter resume · Space preview · ↑/↓ select · Esc close"
         };
         let mut out = crate::terminal_output::stderr_locked();
         for i in 0..height {
@@ -604,10 +750,10 @@ impl Drop for View {
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn run(context: &ServiceContext, parent: Option<&str>) -> Result<()> {
+pub(crate) fn run(context: &ServiceContext, parent: Option<&str>) -> Result<Option<String>> {
     if !crate::terminal::picker::available() || !io::stdout().is_terminal() {
         command_println!("{}", text(context, parent)?);
-        return Ok(());
+        return Ok(None);
     }
     let mut view = View::new(context.clone(), parent.map(str::to_owned))?;
     view.enter()?;
@@ -619,8 +765,7 @@ pub(crate) fn run(context: &ServiceContext, parent: Option<&str>) -> Result<()> 
             .as_ref()
             .is_some_and(|e| view.event(e))
         {
-            break;
+            return Ok(view.resume.take());
         }
     }
-    Ok(())
 }

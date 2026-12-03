@@ -9,6 +9,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
+
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -34,19 +35,28 @@ struct Row {
 }
 
 /// Wraps each line at `width` cells; continuation rows keep the line's style.
-fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
+fn default_rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     for line in lines {
         let plain = change_view::plain(std::slice::from_ref(line));
         let plain = plain.trim_end_matches('\n');
         if plain.width() <= width {
-            rows.push(Row { styled: change_view::render(line, width, color), plain: plain.to_owned() });
+            rows.push(Row {
+                styled: change_view::render(line, width, color),
+                plain: plain.to_owned(),
+            });
             continue;
         }
-        let style = line.0.first().map(|span| span.style).unwrap_or(change_view::Style::Body);
+        let style = line
+            .0
+            .first()
+            .map(|span| span.style)
+            .unwrap_or(change_view::Style::Body);
         // Continuation rows keep the line's indent: two cells after a `●` or
         // `❯` marker, otherwise its leading spaces.
-        let indent = if plain.starts_with('\u{25cf}') || plain.starts_with(crate::terminal::prompt_glyph()) {
+        let indent = if plain.starts_with('\u{25cf}')
+            || plain.starts_with(crate::terminal::prompt_glyph())
+        {
             2
         } else {
             plain.chars().take_while(|ch| *ch == ' ').count()
@@ -57,16 +67,73 @@ fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
         for grapheme in plain.graphemes(true) {
             let size = grapheme.width();
             if used + size > width {
-                rows.push(Row { styled: change_view::render(&change_view::styled(&current, style), width, color), plain: std::mem::take(&mut current) });
+                rows.push(Row {
+                    styled: change_view::render(
+                        &change_view::styled(&current, style),
+                        width,
+                        color,
+                    ),
+                    plain: std::mem::take(&mut current),
+                });
                 current = " ".repeat(indent);
                 used = indent;
             }
             current.push_str(grapheme);
             used += size;
         }
-        rows.push(Row { styled: change_view::render(&change_view::styled(&current, style), width, color), plain: current });
+        rows.push(Row {
+            styled: change_view::render(&change_view::styled(&current, style), width, color),
+            plain: current,
+        });
     }
     rows
+}
+
+fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
+    if !super::presentation::current().compact {
+        return default_rows(lines, width, color);
+    }
+    let mut rows = Vec::new();
+    for line in lines {
+        let plain = change_view::plain(std::slice::from_ref(line));
+        let plain = plain.trim_end_matches('\n');
+        if plain.width() <= width {
+            rows.push(Row { styled: change_view::render(line, width, color), plain: plain.to_owned() });
+            continue;
+        }
+        // Continuation rows keep the line's indent: two cells after a `●` or
+        // `❯` marker, otherwise its leading spaces.
+        let indent = if plain.starts_with('\u{25cf}') || plain.starts_with(crate::terminal::prompt_glyph()) {
+            2
+        } else {
+            plain.chars().take_while(|ch| *ch == ' ').count()
+        }
+        .min(width / 2);
+        let styled = change_view::render(line, usize::MAX, color);
+        for styled in super::markdown::wrap_styled(&styled, "", &" ".repeat(indent), width) {
+            let plain = super::markdown::plain_rendered(&styled);
+            rows.push(Row { styled, plain });
+        }
+    }
+    rows
+}
+
+pub(crate) fn styled_rows(lines: &[Line], width: usize, color: bool) -> Vec<String> {
+    rows(lines, width, color)
+        .into_iter()
+        .map(|row| row.styled)
+        .collect()
+}
+
+pub(super) fn printed_rows(lines: &[Line], width: usize, color: bool) -> Vec<String> {
+    if super::presentation::current().compact {
+        styled_rows(lines, width, color)
+    } else {
+        lines
+            .iter()
+            .map(|line| super::change_view::render(line, width, color))
+            .collect()
+    }
 }
 
 fn append_rows(rows: &mut Vec<Row>, text: &str, width: usize) {
@@ -972,4 +1039,12 @@ mod tests {
         assert!(screen.contains("line 90"), "search moved to the match");
         assert!(screen.contains("Showing detailed transcript"));
     }
+}
+
+#[cfg(test)]
+pub(super) fn golden_rows(lines: &[Line], logged: &[String]) -> Vec<String> {
+    transcript_rows(lines, logged, 99, true)
+        .into_iter()
+        .map(|row| row.styled)
+        .collect()
 }

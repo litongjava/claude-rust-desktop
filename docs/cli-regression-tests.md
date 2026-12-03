@@ -152,6 +152,10 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 同一数据目录准备两个项目、一个主会话及其直接启动的子代理。分别打开 `/agents` 和 `dcl agents`，核对 `Tasks / Type / Status / Updated`、项目分组、筛选计数及所选任务的详情。切换 Tab、Shift+Tab、上下键及 `g`，用 Esc 退出。打开 `/subagents`，重复检查列、计数与详情：只有该会话的直属子代理，不包含主会话、其他会话的子代理或同项目的无关任务。再从没有子代理的会话确认空列表。
 
+在项目分组视图里，主会话和子代理应比工程名缩进两格；按 `g` 平铺后，任务行不再缩进，`Type`、`Status` 和 `Updated` 列不移动。从任务行按 `←` 收起当前工程，再点击另一个工程名。两个工程都收起后，任务总数不能改变；`Tab` 切换筛选再返回、`g` 切到平铺再返回，都应保留折叠状态。在工程名上按 Enter 只展开或收起，不能恢复被隐藏的会话；按 `→` 展开后才可选中具体任务。`dcl agents` 重定向到文件时仍应列出所有任务。
+
+任务中心在命令菜单中只有 `/agents` 一个入口，没有单数别名。在 `/agents` 选中另一个项目的空闲子代理。空格必须只预览，Esc 返回同一行；再按 Enter 必须恢复其历史，不自动发起模型请求。发送唯一的后续消息，检查请求带入子代理历史，且消息只写入目标会话。用 `/subagents` 和独立 `dcl agents` 重复恢复；在另一个终端占用目标，再按 Enter 应只读，退出观察后原任务仍能完成。
+
 ### `/effort` 跨启动记忆
 
 用独立数据目录和本地模拟提供商启动 `dcl`。输入 `/effort high` 后退出，不带参数重开新会话：`/effort` 和状态栏都应显示 `high`，主请求也应携带该档位。另起 `dcl --effort low` 只覆盖本次；下一次普通启动仍为 `high`。用快捷键或 `/model` 调整强度后，新会话应沿用确认的档位。执行 `/effort default` 后再新开会话，应回到模型默认；恢复之前设为 `high` 的会话应仍是 `high`。
@@ -245,13 +249,35 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 ### C. 点击展开和合并
 
-1. 编辑文件后，修改行显示 `● #N Updated 路径 (+x -y) (click to expand)` 和最多 4 行 diff。
+在独立数据目录中打开 `/config` 的 Config 页。**Color scheme** 和 **Tool display** 初始均为 `default`。输入名称筛选条目，检查说明和两个可选值，按 Enter 或空格循环切换。也可以执行 `/config color-scheme default|e-ink` 和 `/config tool-display default|compact`。分别设置后检查 `<data>/config/settings.json` 的顶层 `colorScheme`、`toolDisplay`，保留另一项和已有设置。在打开一个 Read 的情况下切换配色，再来回切换布局。核对文件末行仍可见，另一条同名 Read 仍关闭。重启后用 `--resume` 再次检查。
+
+| Color scheme | Tool display | 应看到的结果 |
+|---|---|---|
+| default | default | 对照 `0df5fabd` 检查 Todo 的清单、Edit 的 diff 预览，以及 Read 等工具最多四行的结果预览。发送消息显示 To 和 Delivery，收信使用原来的标题和正文。 |
+| e-ink | default | 预览和消息布局相同。在 dark 和 dark-daltonized 主题下，Todo、Edit 标题和后台输出中的近白文字使用终端前景色。逐一核对六个主题的文字颜色和 diff 底色。 |
+| default | compact | 保留主题前景色，使用下面的单行工具标题、点击展开和消息格式。 |
+| e-ink | compact | 同时启用上述白底配色和单行布局。 |
+
+按每个组合在回合中和空闲时分别打开 `Ctrl+O`，重启后再用 `--resume` 检查同一份记录。compact 模式下核对每个已完成的调用只出现一次。default/default 以 0df5fabd 各视图各自的字节输出为准，运行时的原始回执、空闲记录和恢复记录分别用 `default_transcript_matches_main_in_all_four_views` 对照。对每个组合另读一次 SDK stream-json 的 SendMessage 回执，核对原生的收件人字段和正文。自动用例为 `presentation_matrix`、`presentation_settings_round_trip`、`saved_send_resolves_the_recipient`。以下单行布局场景先选 `Tool display = compact`，第 8 项另选 `Color scheme = e-ink`。Alt+M 仍独立控制工具分组。
+
+1. 编辑文件后，修改行显示 `● #N Updated 路径 (+x -y) (click to expand)`，默认只有一行。
 2. 点击后显示完整 diff，末尾有 `(click to collapse)`；再点击回到折叠状态。
-3. Bash 结果超过 3 行时显示 `+N lines (click to expand)`，展开后可收起。
+3. Bash、Python、PowerShell 的结果默认只留带 `(click to expand)` 的标题。点击显示完整多行命令和输出，收起后恢复一行。
 4. `--resume` 后，修改行的显示和点击效果与上面相同。
 5. 思考内容 `Thought ... (click to expand)` 和较长的用户消息也能展开、收起。
 6. `Ctrl+O` 的详细记录不受影响，也不出现点击提示。
 7. `cargo test --locked -p deepseek-code-cli --bin dcl running_status_tests -- --nocapture --test-threads=1`：本地模拟一段 11 行思考，然后分别启动 1、2、3 个调用，最后一个为 Bash。对比第 2 秒和第 3 秒（出现 Ctrl+B 提示）的渲染行；80×15 的两个调用和 80×24 的三个调用都应各有一个 `⎿  Running…`，紧跟自己的编号标题，不能挂在 `Thought for …` 下。缩到 12 行时只能隐藏整个调用；逆序完成后，相应状态消失，结果只显示一次。
+
+8. 白底终端上检查编号 Todo 的复选框和文字、Edit 标题的路径与计数、Python 输出和展开的后台 Bash 日志。六种主题下均应可读，进行中的 Todo 保持粗体，已完成项仍有删除线，diff 保留自己的底色。用多行脚本分别运行 Python、Bash 和 PowerShell，点击折叠标题应先看到含空行和缩进的完整命令，再看到输出；再点标题或收起提示，标题回到一行。自动检查：`cargo test --locked -p deepseek-code-cli --bin dcl terminal::scrollback::transcript_tests`。
+
+9. 成功发送的消息显示 `● #N SendMessage(收件人,queued)`，收到的通知显示 `● Message from Agent (发件人) · queued`，两者在 `⎿` 后保留全文。没有发件人名称时显示会话 ID。普通工具默认一行；Read 显示 `(click to preview)`，缩窄窗口时长路径按终端列宽缩成 `...)` 并保留提示。点击预览应读到最后一行，再次点击恢复原样。
+
+在同一 Linux PTY 中验证详细记录的以下边界。用本地模型夹具将第二次响应暂停，分别在回合进行中和结束后按 `Ctrl+O`。
+
+- 让 TodoWrite 返回无效状态，再拒绝一次有效调用。点击和详细记录都显示各自的失败或审批决定。成功 Read 的文件中间即使有完整的拒绝提示语，仍能查看其前后两行。
+- 让 Bash 输出两行，在结束前展开一次。重启 `--resume` 后，点击和详细记录显示当前任务状态、命令及输出。查看不消费完成通知；超时转后台前捕获的文本仍可见。
+- 让两个已命名的会话互发多行消息。收件人的空闲详细记录、模型消费前后重启的记录，都只显示一份带原名称、状态和正文的消息。另用 `--print --verbose --output-format stream-json` 对照原有原生和 SDK 回执字段。
+- 两次打开详细记录都只应看到每个工具一次。窄屏换行后命令与 diff 尾部可达，Edit 保留增删配色。子代理的 Agent execution 面板直接显示 Read 正文。展开 405 行的已批准计划，检查最后一行。
 
 ### C2. 紧凑工具组与复制不跳动
 
@@ -299,7 +325,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 `--print` 和 `--output-format json` 直接执行时，回合以执行租约标为“运行中”，并按秒发布已生成的公开文本和工具行（每个回合只有消息行和工具行，不写逐 token 文件）。恢复时必须按租约和 `execution_turns` 判断真实状态，不能只查 worker 任务；部分回答不能显示成已完成的 `Previous turn`。
 
-1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、`⎿` 结果摘要、编辑 diff 预览、`(click to expand)`/`(click to collapse)`、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
+1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、默认的结果预览或 compact 设置下的单行标题和 Read 的 `(click to preview)`、点击后的结果和编辑 diff、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
 2. **观察期间的新进度**：只有观察开始之后发布的内容才算增量。助手文本按完整行经 Markdown 流提交；没有换行且超过约 200 字符的文本先显示一段并以 `…` 结尾，不能无限缓冲。`output` 为空（仍在执行）的工具只出现在输入框上方的常驻活动提示（如 `Running Bash(...)`），有结果后才一次性提交富文本块；回合结束或中断时仍未完成的工具按历史规则提交 `No result recorded`。
 3. **每段独立游标**：一个回合因恢复或压缩包含多个 assistant 段时，每段各自记住已显示位置；重复轮询不重放任何一段。`--resume`/`/resume` 已由 `show_resumed` 渲染的文本和已完成工具通过 `ResumedView` 移交给观察器，后续工具继续按会话中真实的 `#N` 编号，不重复显示。切换到别的会话（`/resume`）会清空状态，空闲会话不显示上一会话的完成信息。
 4. **占用期间输入 `/continue`**：只提示继续观察（`Progress appears here as it is published`），不提交新回合。

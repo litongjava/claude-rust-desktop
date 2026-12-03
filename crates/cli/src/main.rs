@@ -654,11 +654,18 @@ async fn run(cli: &mut Cli) -> Result<()> {
         Some(Commands::Remote { request, yes }) => {
             return tokio::select! { result=migration::remote(request,*yes)=>result, _=crate::signals::interrupted()=>anyhow::bail!("Remote operation cancelled") }
         }
-        Some(Commands::Agents { action }) => {
+        Some(Commands::Agents { action: None }) => {
             let context = services::context(&paths)?;
-            let Some(action) = action else {
-                return agent_commands::center::run(&context, None);
+            let Some(target) = agent_commands::center::run(&context, None)? else {
+                return Ok(());
             };
+            anyhow::ensure!(!cli.fork_session && !cli.init_only && !cli.print && !cli.no_interactive, "Select a session in an interactive dcl agents terminal to resume it");
+            cli.resume = Some(target);
+            cli.path = None; // A cross-project selection uses the saved workspace.
+            cli.command = Some(Commands::Repl { prompt: None });
+        }
+        Some(Commands::Agents { action: Some(action) }) => {
+            let context = services::context(&paths)?;
             match action {
                 args::AgentCommands::ImportLegacy {
                     source,
@@ -1320,6 +1327,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         session.activate_coordination(prepared).await;
         if !single {
+            terminal::presentation::Presentation::load(&paths)?.apply();
+            let display = display_commands::load(&session)?;
+            terminal::style::configure(&display.theme, &display.color);
             if std::env::var_os(remote_host::HANDOFF_ENV).is_none() {
                 let banner = terminal::banner(&session.binding_state().model, &session.workspace);
                 let search_reminder = terminal::web_search_startup_reminder(
@@ -1367,8 +1377,6 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         if !sdk_stream && !prompt.trim().is_empty() {
             if !single {
-                let display = display_commands::load(&session)?;
-                terminal::style::configure(&display.theme, &display.color);
                 if io::stderr().is_terminal() && !terminal::screen_reader() {
                     let mut history = terminal::scrollback::Scrollback::take();
                     terminal::prompt_display::write_recorded(
@@ -1692,7 +1700,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else {
                 input.as_mut().unwrap().set_details(vec![]);
             }
-            input.as_mut().unwrap().set_transcript(if display.focus || display.diff_panel { vec![] } else { repl::transcript(&session)? });
+            let transcript = if display.focus || display.diff_panel { None } else {
+                Some(repl::TranscriptSource::new(&session, &session.id)?)
+            };
+            input.as_ref().unwrap().set_transcript(transcript)?;
             match display_commands::statusline(&session, &display).await {
                 Ok(Some(line)) => command_eprintln!("{line}"),
                 Ok(None) => {},
@@ -2440,7 +2451,22 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 Err(error) => { command_eprintln!("Error: {error:#}"); continue; },
                 Ok(false) => {},
             }
-            match interactive_config::handle(line.trim(), &paths, &mut session, input.as_mut().unwrap()).await {
+            let previous_presentation = terminal::presentation::current();
+            let config_result = interactive_config::handle(line.trim(), &paths, &mut session, input.as_mut().unwrap()).await;
+            let presentation = terminal::presentation::current();
+            if presentation != previous_presentation {
+                terminal::release_handoff();
+                let layout_changed = presentation.compact != previous_presentation.compact;
+                match repl::refresh_transcript(&session, layout_changed) {
+                    Ok(()) => {
+                        if let Some(view) = repl::take_resumed_view(&session.id) {
+                            execution_observer.seed_from_resumed(view);
+                        }
+                    }
+                    Err(error) => command_eprintln!("Could not redraw the transcript: {error:#}"),
+                }
+            }
+            match config_result {
                 Ok(true) => {
                     if let Some(input) = &input {
                         input.set_provider_ids(interactive_config::provider_ids(&paths));

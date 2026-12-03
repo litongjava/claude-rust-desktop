@@ -105,7 +105,7 @@ pub(crate) fn allowed_in_missing_workspace_readonly(command: &str, argument: &st
         "/resume" | "/history" | "/export" | "/copy" | "/copy-session-id" | "/context"
         | "/cost" | "/usage" | "/status" | "/sessions" | "/help" | "/vim"
         | "/scroll-speed" => true,
-        "/exit" | "/quit" => argument.is_empty(),
+        "/exit" | "/quit" | "/agents" | "/subagents" => argument.is_empty(),
         "/theme" | "/color" | "/output-style" => argument.is_empty(),
         "/tasks" => {
             let mut parts = argument.split_whitespace();
@@ -171,6 +171,8 @@ pub struct Session {
     pub(crate) binding: deepseek_code_core::native_engine::session_binding::ActiveBinding,
     /// Restored sessions wait for explicit input before allowing idle model work.
     waiting_for_continue: std::sync::atomic::AtomicBool,
+    /// Claimed notices may arrive just after a resumed screen displayed their committed rows.
+    pub(crate) replayed_peer_notices: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Model requests spent in the current user-submitted run, for `--max-turns`.
     run_model_requests: std::sync::atomic::AtomicU64,
     /// `-p --output-format json` holds each result until no managed work can
@@ -1243,6 +1245,7 @@ impl Session {
             binding_requester,
             launch_binding_rejected,
             waiting_for_continue: std::sync::atomic::AtomicBool::new(resumed_id.is_some()),
+            replayed_peer_notices: Default::default(),
             run_model_requests: Default::default(),
             defer_json_result: Default::default(),
             pending_json_result: Default::default(),
@@ -3154,6 +3157,10 @@ impl Session {
                         crate::terminal::live::Action::GoalDecision { .. } => {
                             progress.notice("Goal proposals require the attached session frontend.");
                         },
+                        crate::terminal::live::Action::Resume(target) => {
+                            if let Some(reader) = input.as_mut() { reader.queue_prompt(format!("/resume {target}")); }
+                            progress.notice("The selected session will open after this turn.");
+                        },
                         crate::terminal::live::Action::Detach => {
                             progress.notice("This turn is not owned by a background worker.");
                         },
@@ -3322,6 +3329,10 @@ impl Session {
                             },
                             crate::terminal::live::Action::Cancel => bail!("Interrupted"),
                             crate::terminal::live::Action::GoalDecision { .. } => progress.notice("Goal proposals require the attached session frontend."),
+                            crate::terminal::live::Action::Resume(target) => {
+                                if let Some(reader) = input.as_mut() { reader.queue_prompt(format!("/resume {target}")); }
+                                progress.notice("The selected session will open after this turn.");
+                            },
                             crate::terminal::live::Action::Detach => progress.notice("This turn is not owned by a background worker."),
                             crate::terminal::live::Action::Queue(prompt) => {
                                 // Tracked with steered input so a later update keeps it on screen.
@@ -4177,6 +4188,9 @@ impl Session {
                     .len(),
             );
         }
+        if error.is_some() {
+            progress.finish_interrupted_calls();
+        }
         let save_completion = progress.is_live();
         for action in progress.finish(error.as_deref()) {
             if let Some(reader) = input.as_mut() {
@@ -4187,6 +4201,7 @@ impl Session {
                         reader.queue_prompt(format!("/btw {question}"))
                     }
                     crate::terminal::live::Action::Draft(draft) => reader.restore_draft(draft),
+                    crate::terminal::live::Action::Resume(target) => reader.queue_prompt(format!("/resume {target}")),
                     crate::terminal::live::Action::CyclePermission => {
                         self.cycle_permission_mode().await?;
                     }
@@ -4364,6 +4379,7 @@ async fn wait_answer(
                         }
                     },
                     Some(crate::terminal::live::Action::Cancel)|None=>bail!("Interrupted"),
+                    Some(crate::terminal::live::Action::Resume(_))=>progress.notice("Answer the pending question before switching sessions."),
                     Some(crate::terminal::live::Action::Detach)=>progress.notice("Answer the pending question before detaching."),
                     Some(crate::terminal::live::Action::GoalDecision { .. })=>progress.notice("Answer the pending question first."),
                     Some(crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
@@ -6625,6 +6641,8 @@ mod missing_workspace_tests {
             ("/help", ""),
             ("/vim", ""),
             ("/scroll-speed", "5"),
+            ("/agents", ""),
+            ("/subagents", ""),
             ("/exit", ""),
             ("/quit", ""),
             ("/theme", ""),
@@ -6663,7 +6681,9 @@ mod missing_workspace_tests {
             ("/memory", ""),
             ("/lsp", ""),
             ("/mcp", ""),
-            ("/agents", ""),
+            ("/agent", ""),
+            ("/agents", "model general other"),
+            ("/subagents", "message other hey"),
             ("/skills", ""),
             ("/plugins", ""),
             ("/tools", ""),

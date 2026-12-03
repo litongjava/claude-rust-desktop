@@ -141,7 +141,10 @@ enum Message {
     Commands(Vec<(String, String)>),
     ProviderIds(Vec<String>),
     Details(Vec<(String, String)>),
-    Transcript(Vec<super::change_view::Line>),
+    Transcript(
+        Option<crate::repl::TranscriptSource>,
+        Vec<super::change_view::Line>,
+    ),
     Panel(Vec<(String, String)>, bool),
     History(Vec<String>),
     Draft(String),
@@ -248,11 +251,11 @@ impl TerminalInput {
                         editor.set_details(details);
                         continue;
                     }
-                    Message::Transcript(lines) => {
+                    Message::Transcript(source, lines) => {
                         *thread_transcript
                             .lock()
                             .unwrap_or_else(|error| error.into_inner()) = lines.clone();
-                        editor.set_transcript(lines);
+                        editor.set_transcript(source, lines);
                         continue;
                     }
                     Message::Keybindings(bindings) => {
@@ -483,8 +486,17 @@ impl TerminalInput {
     }
 
     /// The last turn's tool calls, printed into scrollback on Ctrl+O.
-    pub fn set_transcript(&self, lines: Vec<super::change_view::Line>) {
-        let _ = self.requests.send(Message::Transcript(lines));
+    pub fn set_transcript(
+        &self,
+        source: Option<crate::repl::TranscriptSource>,
+    ) -> anyhow::Result<()> {
+        let lines = source
+            .as_ref()
+            .map(crate::repl::TranscriptSource::details)
+            .transpose()?
+            .unwrap_or_default();
+        let _ = self.requests.send(Message::Transcript(source, lines));
+        Ok(())
     }
 
     pub fn set_history(&self, history: Vec<String>) {

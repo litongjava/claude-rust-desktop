@@ -41,6 +41,7 @@ pub enum State {
 /// summary, elapsed time and copy bindings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolUpdate {
+    pub id: String,
     /// Assistant message id whose text preceded this call.
     pub segment: String,
     pub number: usize,
@@ -371,8 +372,9 @@ impl Observer {
         for (segment, cursor) in self.segments.iter_mut() {
             cursor.flush_all(segment, updates);
             for (id, (tool, number)) in std::mem::take(&mut cursor.running) {
-                cursor.tools.insert(id, true);
+                cursor.tools.insert(id.clone(), true);
                 updates.push(Update::Tool(ToolUpdate {
+                    id,
                     segment: segment.clone(),
                     number,
                     name: tool.name,
@@ -417,6 +419,7 @@ impl Cursor {
                     .observed_tool_duration(&tool.id)?
                     .map(Duration::from_millis);
                 updates.push(Update::Tool(ToolUpdate {
+                    id: tool.id.clone(),
                     segment: segment.to_owned(),
                     number,
                     name: tool.name.clone(),

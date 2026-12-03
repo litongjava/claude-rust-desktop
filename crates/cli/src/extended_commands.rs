@@ -13,6 +13,11 @@ use std::{
     process::{Command, Stdio},
 };
 
+async fn resume_session(paths: &RuntimePaths, session: &mut Session, target: &str) -> Result<()> {
+    session.resume_saved(paths, target).await?;
+    crate::repl::show_resumed(session, true)
+}
+
 pub async fn handle(
     command: &str,
     argument: &str,
@@ -175,8 +180,7 @@ pub async fn handle(
                     match picker.run_keys_with_search(&keys, &query, fallback)? {
                         SearchPicked::Entry(index) => {
                             let target_id = found[index].0.clone();
-                            session.resume_saved(paths, &target_id).await?;
-                            crate::repl::show_resumed(session, true)?;
+                            resume_session(paths, session, &target_id).await?;
                             return Ok(true);
                         }
                         SearchPicked::EmptyAction(search_query) => {
@@ -262,8 +266,7 @@ pub async fn handle(
                 command_println!("{}", serde_json::to_string_pretty(&sessions)?);
                 command_eprintln!("Use /resume ID to switch conversations.");
             } else {
-                session.resume_saved(paths, argument).await?;
-                crate::repl::show_resumed(session, true)?;
+                resume_session(paths, session, argument).await?;
             }
         }
         "/plan" => {
@@ -293,13 +296,18 @@ pub async fn handle(
             ensure!(argument.is_empty(), "Usage: /terminal-setup");
             command_eprintln!("{}", terminal_setup());
         }
+        "/agents" | "/subagents" if argument.is_empty() => {
+            let parent = (command == "/subagents").then_some(session.id.as_str());
+            if let Some(target) = crate::agent_commands::center::run(&crate::services::context(paths)?, parent)? {
+                resume_session(paths, session, &target).await?;
+            }
+        }
         "/agents" => {
             let usage = "Usage: /agents [definitions|model [TYPE [MODEL|default]]]";
             let (verb, rest) = argument
                 .split_once(char::is_whitespace)
                 .unwrap_or((argument, ""));
             match verb {
-                "" => crate::agent_commands::center::run(&crate::services::context(paths)?, None)?,
                 "definitions" if rest.trim().is_empty() => {
                     for agent in
                         deepseek_code_core::services::agents::list(&crate::services::context(paths)?)?
@@ -334,13 +342,9 @@ pub async fn handle(
                     .split_once(char::is_whitespace)
                     .unwrap_or((argument, ""));
                 let request = match verb {
-                    "" | "list" => {
+                    "list" => {
                         ensure!(rest.trim().is_empty(), "Usage: /subagents [list]");
-                        if verb.is_empty() {
-                            crate::agent_commands::center::run(&context, Some(&session.id))?;
-                        } else {
-                            command_println!("{}", crate::agent_commands::center::text(&context, Some(&session.id))?);
-                        }
+                        command_println!("{}", crate::agent_commands::center::text(&context, Some(&session.id))?);
                         None
                     }
                     "message" => {

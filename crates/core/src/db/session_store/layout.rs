@@ -353,6 +353,10 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
                 migrate_global_to_v18(tx)?;
             }
             tx.pragma_update(None, "user_version", schema_version(kind))?;
+            // Roll back an upgrade that cannot produce the current store layout.
+            if kind == GLOBAL {
+                verify_version(tx, kind, GLOBAL_VERSION)?;
+            }
             Ok(())
         },
     )
@@ -785,8 +789,23 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     } else {
         &[]
     };
-    let parents:&[(&str,&str)]=if kind==GLOBAL && expected>=9 { &[("session_execution_parents","child_id parent_id parent_incarnation")] } else { &[] };
-    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected >= 11 {
+    let parents: &[(&str, &str)] = if kind == GLOBAL && expected >= 9 {
+        &[(
+            "session_execution_parents",
+            "child_id parent_id parent_incarnation",
+        )]
+    } else {
+        &[]
+    };
+    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected == GLOBAL_VERSION {
+        &[
+            (
+                "session_inbox",
+                "recipient_source notified notice_sender notice_state notice_title",
+            ),
+            ("transcript_recipients", "sender message_id label"),
+        ]
+    } else if kind == GLOBAL && expected >= 11 {
         &[("session_inbox", "recipient_source notified")]
     } else {
         &[]

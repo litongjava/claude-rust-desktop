@@ -22,6 +22,10 @@ pub use notifications::{
 };
 tokio::task_local! { pub(super) static CONTEXT: Option<(PathBuf, String)>; }
 
+// The UI can inspect concurrent commands independently. The marker contains an
+// opaque call ID, never a path supplied by the provider.
+tokio::task_local! { pub(crate) static FOREGROUND_CALL: String; }
+
 /// A shell task's log directory: its task ID, or the directory of a
 /// foreground call that was moved to the background.
 fn directory(root: &Path, session: &str, task: &Value) -> Result<PathBuf> {
@@ -801,6 +805,14 @@ impl Drop for AbortOnDrop {
 /// Read bounded output from foreground calls owned by this session.
 /// Background calls are excluded by their absent active marker.
 pub fn foreground_output(root: &Path, session: &str) -> Result<String> {
+    read_foreground(root, session, None)
+}
+
+pub fn foreground_call_output(root: &Path, session: &str, call: &str) -> Result<String> {
+    read_foreground(root, session, Some(call))
+}
+
+fn read_foreground(root: &Path, session: &str, call: Option<&str>) -> Result<String> {
     let base = root
         .join("tasks/shell")
         .join(uuid::Uuid::parse_str(session)?.to_string());
@@ -810,10 +822,14 @@ pub fn foreground_output(root: &Path, session: &str) -> Result<String> {
     };
     for entry in entries.flatten() {
         let directory = entry.path();
-        if !directory.join("foreground-active").exists() {
+        let marker = directory.join("foreground-active");
+        if let Some(id) = call {
+            if std::fs::read_to_string(&marker).ok().as_deref() != Some(id) {
+                continue;
+            }
+        } else if !marker.exists() {
             continue;
-        }
-        if let Ok(command) = std::fs::read_to_string(directory.join("command.txt")) {
+        } else if let Ok(command) = std::fs::read_to_string(directory.join("command.txt")) {
             output.push_str(&format!("{command}\n"));
         }
         for stream in ["stdout", "stderr"] {
@@ -884,7 +900,10 @@ pub(super) async fn run_foreground(
     std::fs::create_dir_all(&directory)?;
     std::fs::write(directory.join("command.txt"), command_text)?;
     let marker = directory.join("foreground-active");
-    std::fs::write(&marker, b"running")?;
+    std::fs::write(
+        &marker,
+        FOREGROUND_CALL.try_with(Clone::clone).unwrap_or_default(),
+    )?;
     let _foreground_marker = ForegroundMarker(marker);
     let signal = session_directory.join("background-now");
     let started = std::time::SystemTime::now();
@@ -1423,29 +1442,7 @@ pub(super) fn control(
                 json!({"task_id":id,"status":status,"cancellation_requested":true,"message":"Monitor stop requested; you will get a final 'stopped' notification."}),
             ));
         }
-        let (stdout, size) = crate::performance::command_output::SnapshotSize::read_log(
-            &directory.join("stdout.log"),
-            64 * 1024,
-            true,
-        )?;
-        super::bash_process::publish_snapshot(
-            [size, Default::default()],
-            [stdout.len(), 0],
-        );
-        let events = std::fs::File::open(directory.join("events.jsonl"))
-            .ok()
-            .map(|file| {
-                std::io::BufRead::lines(std::io::BufReader::new(file))
-                    .filter(|line| line.is_ok())
-                    .count()
-            })
-            .unwrap_or(0);
-        let mut snapshot = task;
-        snapshot["task_id"] = json!(id);
-        snapshot["status"] = status;
-        snapshot["stdout"] = json!(stdout);
-        snapshot["events"] = json!(events);
-        return Ok(Some(snapshot));
+        return monitor_snapshot(task, &id, &directory, &status).map(Some);
     }
     if name == "TaskStop" {
         let active = task["status"] == "running";
@@ -1467,6 +1464,55 @@ pub(super) fn control(
         claim_finished(root, &session.to_string(), &id, &status);
         return Ok(Some(value));
     }
+    let mut snapshot = shell_snapshot(task, &id, &directory, &status)?;
+    if let Some(facts) = owner_loss {
+        snapshot["owner_loss"] = facts;
+    }
+    claim_finished(root, &session.to_string(), &id, &status);
+    Ok(Some(snapshot))
+}
+
+/// Inspect a session-owned shell without acknowledging its completion notification.
+pub fn inspect(root: &Path, session: &str, id: &str) -> Result<Value> {
+    let task = super::tasks::read_for_session(id, root, session)?;
+    let monitor = task["metadata"]["monitor"] == true;
+    anyhow::ensure!(
+        monitor || task["metadata"]["managed_shell"] == true,
+        "Not a managed shell or monitor"
+    );
+    let path = directory(root, session, &task)?;
+    let status = json!(task_status(root, session, &task)?);
+    if monitor {
+        monitor_snapshot(task, id, &path, &status)
+    } else {
+        shell_snapshot(task, id, &path, &status)
+    }
+}
+
+fn monitor_snapshot(task: Value, id: &str, directory: &Path, status: &Value) -> Result<Value> {
+    let (stdout, size) = crate::performance::command_output::SnapshotSize::read_log(
+        &directory.join("stdout.log"),
+        64 * 1024,
+        true,
+    )?;
+    super::bash_process::publish_snapshot([size, Default::default()], [stdout.len(), 0]);
+    let events = std::fs::File::open(directory.join("events.jsonl"))
+        .ok()
+        .map(|file| {
+            std::io::BufRead::lines(std::io::BufReader::new(file))
+                .filter(|line| line.is_ok())
+                .count()
+        })
+        .unwrap_or(0);
+    let mut snapshot = task;
+    snapshot["task_id"] = json!(id);
+    snapshot["status"] = status.clone();
+    snapshot["stdout"] = json!(stdout);
+    snapshot["events"] = json!(events);
+    Ok(snapshot)
+}
+
+fn shell_snapshot(task: Value, id: &str, directory: &Path, status: &Value) -> Result<Value> {
     let read = |name| {
         crate::performance::command_output::SnapshotSize::read_log(
             &directory.join(name),
@@ -1506,16 +1552,12 @@ pub(super) fn control(
         }
     }
     snapshot["block"] = json!(false);
-    snapshot["retrieval_status"] = json!(if terminal(&status) {
+    snapshot["retrieval_status"] = json!(if terminal(status) {
         "success"
     } else {
         "not_ready"
     });
-    if let Some(facts) = owner_loss {
-        snapshot["owner_loss"] = facts;
-    }
-    claim_finished(root, &session.to_string(), &id, &status);
-    Ok(Some(snapshot))
+    Ok(snapshot)
 }
 
 /// A final snapshot returned by TaskGet is the completion report itself. Mark
@@ -6145,6 +6187,30 @@ mod foreground_output_tests {
         assert!(output.contains("fixture"), "{output}");
         assert!(output.contains("diagnostic"), "{output}");
         assert!(!output.contains("[stdout]"), "{output}");
+    }
+
+    #[test]
+    fn foreground_inspection_reads_only_the_selected_calls_streams() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        for call in ["first", "second"] {
+            let dir = root.path().join("tasks/shell").join(&session).join(call);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (file, text) in [
+                ("foreground-active", call),
+                ("command.txt", "wrapper"),
+                ("stdout.log", call),
+            ] {
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+        }
+        assert_eq!(
+            foreground_call_output(root.path(), &session, "second").unwrap(),
+            "[stdout]\nsecond\n"
+        );
+        assert!(foreground_call_output(root.path(), &session, "other")
+            .unwrap()
+            .is_empty());
     }
 
     fn paged_fixture(

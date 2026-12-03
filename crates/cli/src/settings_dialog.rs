@@ -147,6 +147,7 @@ fn outcome_notice(label: &str, result: &Result<()>) -> Option<String> {
 /// The Config tab: each setting with its value; Enter changes it.
 async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut TerminalInput, selected: usize, notice: Option<&str>, frame: &mut Screen) -> Result<ConfigOutcome> {
     let display = crate::display_commands::load(session)?;
+    let presentation = crate::terminal::presentation::Presentation::load(paths)?;
     let effort = crate::session_commands::session_effort(session)?.unwrap_or_else(|| "default".into());
     let autocompact = crate::session_commands::autocompact_label(session)?;
     let compact_reminder = crate::session_commands::compact_reminder_label(session)?;
@@ -174,6 +175,16 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("memory.profile", "Profile memory", on_off(memory.profile_enabled)),
         ("experience", "Experience", if experience { "on" } else { "off" }.into()),
         ("theme", "Theme", display.theme.clone()),
+        (
+            "color-scheme",
+            "Color scheme",
+            presentation.color_scheme().into(),
+        ),
+        (
+            "tool-display",
+            "Tool display",
+            presentation.tool_display().into(),
+        ),
         // As in the reference CLI; /vim toggles the same setting.
         ("editor", "Editor mode", if crate::terminal::vim::enabled(&paths.data_dir) { "vim" } else { "normal" }.into()),
         ("color", "Prompt color", display.color.clone()),
@@ -187,7 +198,24 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     let width = settings.iter().map(|(_, label, _)| label.len()).max().unwrap_or(0) + 4;
     let (search_keys, entries): (Vec<_>, Vec<_>) = settings
         .iter()
-        .map(|(key, label, value)| (*key, Entry { title: format!("{label:<width$}{value}"), detail: String::new() }))
+        .map(|(key, label, value)| {
+            let detail = match *key {
+                "color-scheme" => {
+                    "default uses theme colors · e-ink uses the terminal foreground for pale text"
+                }
+                "tool-display" => {
+                    "default shows result previews · compact shows clickable tool headers"
+                }
+                _ => "",
+            };
+            (
+                *key,
+                Entry {
+                    title: format!("{label:<width$}{value}"),
+                    detail: detail.into(),
+                },
+            )
+        })
         .unzip();
     let bar = tab_bar(1);
     let picker = Picker { heading: &bar, subtitle: notice, entries: &entries, search: true, hint: "Type to filter \u{b7} Enter/Space to change \u{b7} \u{2190}/\u{2192} to switch tabs \u{b7} Esc to close", selected };
@@ -206,6 +234,8 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         key if key.starts_with("memory.") => &["on", "off"],
         "experience" => &["on", "off"],
         "theme" => &["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"],
+        "color-scheme" => &["default", "e-ink"],
+        "tool-display" => &["default", "compact"],
         "color" => &["default", "red", "orange", "yellow", "green", "blue", "purple", "pink", "cyan"],
         "focus" => &["on", "off"],
         "editor" => &["normal", "vim"],
@@ -240,6 +270,9 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         let choice = choices.iter().position(|choice| choice == value).map_or(0, |current| (current + 1) % choices.len());
         match Some(choice) {
             Some(choice) if choices[choice] != value => match *key {
+                "color-scheme" | "tool-display" => {
+                    crate::terminal::presentation::set(paths, key, choices[choice])
+                }
                 "permissions" => session.set_permission_mode(choices[choice]).await,
                 "editor" => crate::terminal::vim::set_enabled(&paths.data_dir, choices[choice] == "vim").map(|()| input.set_vim(choices[choice] == "vim")),
                 key if key.starts_with("memory.") => crate::config::set_memory_switch(paths, &key["memory.".len()..], choices[choice] == "on"),

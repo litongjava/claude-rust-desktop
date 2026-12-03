@@ -27,10 +27,26 @@ pub fn menu(question: &str, input: &Value) -> Option<Menu> {
         None => label.clone(),
     }).collect();
     entries.push(OTHER.into());
-    let mut previews: Vec<Vec<Line>> = options.iter().map(|option| match option["preview"].as_str().filter(|text| !text.trim().is_empty()) {
-        Some(preview) => preview.lines().map(|line| change_view::styled(&format!("  \u{2502} {}", expand_tabs(line)), Style::Body)).collect(),
-        None => Vec::new(),
-    }).collect();
+    let mut previews: Vec<Vec<Line>> = options
+        .iter()
+        .map(|option| {
+            match option["preview"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+            {
+                Some(preview) => preview
+                    .lines()
+                    .map(|line| {
+                        change_view::styled(
+                            &format!("  \u{2502} {}", change_view::expand_tabs(line)),
+                            Style::Body,
+                        )
+                    })
+                    .collect(),
+                None => Vec::new(),
+            }
+        })
+        .collect();
     previews.push(Vec::new());
     // The call's own question; `question` may be a frontend's full text prompt.
     let question = input["question"].as_str().unwrap_or(question);
@@ -39,21 +55,6 @@ pub fn menu(question: &str, input: &Value) -> Option<Menu> {
         None => question.to_owned(),
     };
     Some(Menu { question, options: entries, previews, multi: input["multiSelect"] == true, labels })
-}
-
-/// Tabs as a terminal shows them, to the next multiple of eight columns, so
-/// a tab-indented preview keeps its shape.
-fn expand_tabs(line: &str) -> String {
-    let mut out = String::new();
-    for ch in line.chars() {
-        if ch == '\t' {
-            let width = unicode_width::UnicodeWidthStr::width(out.as_str());
-            out.push_str(&" ".repeat(8 - width % 8));
-        } else {
-            out.push(ch);
-        }
-    }
-    out
 }
 
 impl Menu {

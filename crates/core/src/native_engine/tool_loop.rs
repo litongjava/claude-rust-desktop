@@ -3553,7 +3553,16 @@ impl ToolLoopExecutor {
         approved: bool,
     ) -> Result<Value> {
         let run = self.run_builtin_inner_with_id(tool_name, tool_input, Some(id), cwd, approved);
-        self.retain_command_metadata(tool_name, id, run).await
+        if matches!(tool_name, "Bash" | "PowerShell" | "Python") {
+            crate::tools::background_shell::FOREGROUND_CALL
+                .scope(
+                    id.to_owned(),
+                    self.retain_command_metadata(tool_name, id, run),
+                )
+                .await
+        } else {
+            self.retain_command_metadata(tool_name, id, run).await
+        }
     }
 
     async fn retain_command_metadata(

@@ -4261,6 +4261,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn presentation_settings_round_trip_through_config_and_apply_immediately() {
+        use crate::terminal::presentation::{self, Presentation};
+        let _settings = presentation::scoped(false, false);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
+        let mut session = config_test_session(&paths).await;
+        let mut input = answers(&[]);
+        assert_eq!(Presentation::load(&paths).unwrap(), Presentation::default());
+        paths.set_user_setting("editorMode", "vim".into()).unwrap();
+        for (command, e_ink, compact) in [
+            ("/config color-scheme e-ink", true, false),
+            ("/config tool-display compact", true, true),
+            ("/config color-scheme default", false, true),
+            ("/config tool-display default", false, false),
+        ] {
+            handle(command, &paths, &mut session, &mut input)
+                .await
+                .unwrap();
+            let expected = Presentation { e_ink, compact };
+            assert_eq!(presentation::current(), expected);
+            assert_eq!(Presentation::load(&paths).unwrap(), expected);
+            assert_eq!(paths.user_settings().unwrap()["editorMode"], "vim");
+        }
+        let saved = paths.user_settings().unwrap();
+        assert_eq!(saved["colorScheme"], "default");
+        assert_eq!(saved["toolDisplay"], "default");
+        for command in ["/config tool-display e-ink", "/config color-scheme compact"] {
+            assert!(handle(command, &paths, &mut session, &mut input)
+                .await
+                .is_err());
+            assert_eq!(paths.user_settings().unwrap(), saved);
+            assert_eq!(presentation::current(), Presentation::default());
+        }
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn memory_switches_in_text_settings_use_the_saved_config() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
@@ -4381,7 +4418,13 @@ async fn settings_menu(
         } else {
             let display = crate::display_commands::load(session)?;
             let saved = paths.read_config()?;
-            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
+            let presentation = crate::terminal::presentation::Presentation::load(paths)?;
+            command_eprintln!(
+                "Color scheme: {} (default|e-ink) · Tool display: {} (default|compact)",
+                presentation.color_scheme(),
+                presentation.tool_display()
+            );
+            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | color-scheme | tool-display | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
             command_eprintln!("Assistant name: {}\n{} [NAME|clear]", assistant_name::load(&paths.data_dir)?, assistant_name::KEY);
             command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session|profile [on|off]]", memory_status(paths, &session.id, None)?);
             ask(input, "Setting").await?
@@ -4399,6 +4442,8 @@ async fn settings_menu(
                 "model",
                 "permissions",
                 "theme",
+                "color-scheme",
+                "tool-display",
                 "color",
                 "focus",
                 "output-style",
@@ -4434,6 +4479,8 @@ async fn settings_menu(
                 input,
             ))
             .await?;
+        } else if matches!(setting, "color-scheme" | "tool-display") {
+            crate::terminal::presentation::set(paths, setting, &value)?;
         } else if setting == "memory" {
             let words = value.split_whitespace().collect::<Vec<_>>();
             match words.as_slice() {

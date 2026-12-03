@@ -18,6 +18,7 @@ pub struct ResumedMessage {
 
 #[derive(Debug, Clone, Default)]
 pub struct ResumedView {
+    incoming: std::collections::HashSet<String>,
     pub identity: String,
     pub messages: std::collections::BTreeMap<String, ResumedMessage>,
 }
@@ -59,6 +60,25 @@ pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
     *crate::terminal::TURN_COMPLETION
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
+    draw_history(session, clear, true)
+}
+
+pub(crate) fn refresh_transcript(session: &Session, layout_changed: bool) -> Result<()> {
+    if !layout_changed {
+        let mut history = crate::terminal::scrollback::Scrollback::take();
+        history.rerender_blocks(crate::terminal::size().0 as usize);
+        eprint!(
+            "\x1b[2J\x1b[H{}\n{}\n",
+            crate::terminal::banner(&session.binding_state().model, &session.workspace),
+            history.all().join("\n")
+        );
+        history.save();
+        return Ok(());
+    }
+    draw_history(session, true, false)
+}
+
+fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
     use std::io::IsTerminal;
     if !std::io::stderr().is_terminal() {
         return Ok(());
@@ -91,7 +111,7 @@ pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
         .unwrap_or_default();
     let mut view = ResumedView {
         identity,
-        messages: Default::default(),
+        ..Default::default()
     };
     let mut out = String::new();
     if clear {
@@ -109,16 +129,25 @@ pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
         running_turn.as_deref(),
         Some(&mut view),
     )?;
+    if !restoring {
+        recorded.restore_disclosures(&crate::terminal::scrollback::Scrollback::take());
+    }
     for row in recorded.all() {
         out.push_str(&row);
         out.push('\n');
     }
     eprint!("{out}");
     recorded.save();
+    *session
+        .replayed_peer_notices
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = std::mem::take(&mut view.incoming);
     *RESUMED_VIEW
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) =
-        Some((session.id.clone(), view));
+        .unwrap_or_else(|error| error.into_inner()) = Some((session.id.clone(), view));
+    if !restoring {
+        return Ok(());
+    }
     if let Some(notice) = session.missing_workspace_banner_notice() {
         command_eprintln!("{notice}");
         return Ok(());
@@ -220,9 +249,116 @@ fn completion_for_message(
     )
 }
 
+pub(crate) struct TranscriptSource {
+    owner: deepseek_code_core::db::session_store::SessionDb,
+    data_dir: std::path::PathBuf,
+    workspace: std::path::PathBuf,
+    model: String,
+}
+
+struct TranscriptEntry {
+    message: deepseek_code_core::db::message_repo::MessageRow,
+    tools: Vec<(
+        deepseek_code_core::db::message_repo::ToolCallRow,
+        Option<std::time::Duration>,
+    )>,
+    turn: Option<deepseek_code_core::db::turn_repo::TurnRecord>,
+    peer: bool,
+}
+
+impl TranscriptSource {
+    pub(crate) fn new(session: &Session, id: &str) -> Result<Self> {
+        Ok(Self {
+            owner: session.store.db.open_session(id)?,
+            data_dir: session.paths.data_dir.clone(),
+            workspace: session.workspace.clone(),
+            model: session.binding_state().model.clone(),
+        })
+    }
+
+    // Release the session transaction before rendering consults the global inbox,
+    // recipient directory or background task state.
+    fn entries(&self, inline: bool) -> Result<Vec<TranscriptEntry>> {
+        self.owner.read(|history| {
+            let mut entries = Vec::new();
+            for message in history.messages()? {
+                let peer = message.role == "user"
+                    && history.message_origin(&message.id)?.as_deref() == Some("peer");
+                let (tools, turn) = if message.role != "user" && !message.is_compact_boundary {
+                    (
+                        history
+                            .tools(&message.id)?
+                            .into_iter()
+                            .map(|tool| {
+                                let elapsed = if inline {
+                                    history
+                                        .tool_duration(&tool.id)?
+                                        .map(std::time::Duration::from_millis)
+                                } else {
+                                    None
+                                };
+                                Ok((tool, elapsed))
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                        history.message_turn(&message.id)?,
+                    )
+                } else {
+                    (Vec::new(), None)
+                };
+                entries.push(TranscriptEntry {
+                    message,
+                    tools,
+                    turn,
+                    peer,
+                });
+            }
+            Ok(entries)
+        })
+    }
+
+    pub(crate) fn details(&self) -> Result<Vec<crate::terminal::change_view::Line>> {
+        read_conversation(self, true, None, false, None, None)
+    }
+}
+
 fn conversation(
     session: &Session,
     id: &str,
+    detailed: bool,
+    recorded: Option<&mut crate::terminal::scrollback::Scrollback>,
+    read_only: bool,
+    running_turn: Option<&str>,
+    resumed: Option<&mut ResumedView>,
+) -> Result<Vec<crate::terminal::change_view::Line>> {
+    read_conversation(
+        &TranscriptSource::new(session, id)?,
+        detailed,
+        recorded,
+        read_only,
+        running_turn,
+        resumed,
+    )
+}
+
+mod default_history;
+
+fn read_conversation(
+    source: &TranscriptSource,
+    detailed: bool,
+    recorded: Option<&mut crate::terminal::scrollback::Scrollback>,
+    read_only: bool,
+    running_turn: Option<&str>,
+    resumed: Option<&mut ResumedView>,
+) -> Result<Vec<crate::terminal::change_view::Line>> {
+    if crate::terminal::presentation::current().compact {
+        compact_conversation(source, detailed, recorded, read_only, running_turn, resumed)
+    } else {
+        default_history::render(source, detailed, recorded, read_only, running_turn, resumed)
+    }
+}
+
+fn compact_conversation(
+    source: &TranscriptSource,
     detailed: bool,
     mut recorded: Option<&mut crate::terminal::scrollback::Scrollback>,
     read_only: bool,
@@ -231,284 +367,375 @@ fn conversation(
 ) -> Result<Vec<crate::terminal::change_view::Line>> {
     use crate::terminal::{change_view, tool_view};
     let width = crate::terminal::size().0.saturating_sub(1) as usize;
-    session.store.db.open_session(id)?.read(|history| {
-        let rows = history.messages()?;
-        let mut lines = Vec::new();
-        let mut tool_number = 0;
-        // Replay writes in order: today's session list must not rewrite an older footer.
-        let mut todos = Vec::new();
-        for message in &rows {
-            if detailed {
-                separate_block(&mut lines);
-            }
-            let message_start = lines.len();
-            if message.is_compact_boundary {
-                lines.push(change_view::muted("\u{273b} Conversation compacted"));
-                lines.extend(
-                    message
-                        .content
-                        .lines()
-                        .map(|line| change_view::muted(&format!("  {line}"))),
+    let owner = &source.owner;
+    let rows = source.entries(recorded.is_some())?;
+    let notices = owner.peer_notice_history()?;
+    let committed: std::collections::HashSet<_> = rows
+        .iter()
+        .filter(|row| row.message.role == "user")
+        .map(|row| row.message.id.as_str())
+        .collect();
+    let peer_rows: std::collections::HashMap<_, _> =
+        notices.iter().map(|n| (n.id.as_str(), n)).collect();
+    let mut pending = notices
+        .iter()
+        .filter(|n| !committed.contains(n.id.as_str()))
+        .peekable();
+    let mut lines = Vec::new();
+    let mut tool_number = 0;
+    // Replay writes in order: today's session list must not rewrite an older footer.
+    let mut todos = Vec::new();
+    for (index, entry) in rows.iter().enumerate() {
+        let message = &entry.message;
+        while let Some(notice) = pending.next_if(|n| n.created_at <= message.created_at) {
+            record_incoming(
+                notice,
+                &mut lines,
+                recorded.as_deref_mut(),
+                resumed.as_deref_mut(),
+                width,
+            );
+        }
+        if message.role == "user" {
+            let behind_ack;
+            let notice = if let Some(notice) = peer_rows.get(message.id.as_str()) {
+                Some(*notice)
+            } else if entry.peer {
+                behind_ack = committed_peer_notice(
+                    owner,
+                    &message.id,
+                    &message.created_at,
+                    &message.content,
+                )?;
+                behind_ack.as_ref()
+            } else {
+                None
+            };
+            if let Some(notice) = notice {
+                record_incoming(
+                    notice,
+                    &mut lines,
+                    recorded.as_deref_mut(),
+                    resumed.as_deref_mut(),
+                    width,
                 );
+                continue;
+            }
+        }
+        if detailed {
+            separate_block(&mut lines);
+        }
+        let message_start = lines.len();
+        if message.is_compact_boundary {
+            lines.push(change_view::muted("\u{273b} Conversation compacted"));
+            lines.extend(
+                message
+                    .content
+                    .lines()
+                    .map(|line| change_view::muted(&format!("  {line}"))),
+            );
+            if let Some(recorded) = recorded.as_deref_mut() {
+                record_lines(recorded, &lines[message_start..], width);
+            }
+            continue;
+        }
+        if message.role == "user" {
+            if let Some(summary) = crate::background_commands::notification_text(&message.content) {
+                lines.extend(summary.lines().map(change_view::body));
                 if let Some(recorded) = recorded.as_deref_mut() {
                     record_lines(recorded, &lines[message_start..], width);
                 }
                 continue;
             }
-            if message.role == "user" {
-                if let Some(summary) =
-                    crate::background_commands::notification_text(&message.content)
-                {
-                    lines.extend(summary.lines().map(change_view::body));
-                    if let Some(recorded) = recorded.as_deref_mut() {
-                        record_lines(recorded, &lines[message_start..], width);
-                    }
-                    continue;
-                }
-                let mut text = message.content.lines();
-                lines.push(change_view::body(&format!(
-                    "{} {}",
-                    crate::terminal::prompt_glyph(),
-                    text.next().unwrap_or_default()
-                )));
-                lines.extend(text.map(|line| change_view::body(&format!("  {line}"))));
-                if let Some(recorded) = recorded.as_deref_mut() {
-                    recorded.record_prompt(&message.content);
-                }
-                continue;
+            let mut text = message.content.lines();
+            lines.push(change_view::body(&format!(
+                "{} {}",
+                crate::terminal::prompt_glyph(),
+                text.next().unwrap_or_default()
+            )));
+            lines.extend(text.map(|line| change_view::body(&format!("  {line}"))));
+            if let Some(recorded) = recorded.as_deref_mut() {
+                recorded.record_prompt(&message.content);
             }
-            if detailed {
-                let time = chrono::DateTime::parse_from_rfc3339(&message.created_at)
-                    .map(|time| {
-                        time.with_timezone(&chrono::Local)
-                            .format("%I:%M %p")
-                            .to_string()
-                    })
-                    .unwrap_or_default();
-                let header = format!("{time} {}", session.binding_state().model);
-                lines.push(change_view::muted(&format!("{header:>width$}")));
+            continue;
+        }
+        if detailed {
+            let time = chrono::DateTime::parse_from_rfc3339(&message.created_at)
+                .map(|time| {
+                    time.with_timezone(&chrono::Local)
+                        .format("%I:%M %p")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let header = format!("{time} {}", source.model);
+            lines.push(change_view::muted(&format!("{header:>width$}")));
+        }
+        if let (Some(recorded), Some(thinking)) = (
+            recorded.as_deref_mut(),
+            message
+                .thinking
+                .as_deref()
+                .filter(|text| !text.trim().is_empty()),
+        ) {
+            if recorded.needs_separator() {
+                recorded.push(String::new(), None);
             }
-            if let (Some(recorded), Some(thinking)) = (
-                recorded.as_deref_mut(),
-                message
-                    .thinking
+            let (short, full) = tool_view::thought(thinking, None);
+            let (id, rows) = recorded.block(short, full);
+            for row in rows {
+                recorded.push(row, Some(id));
+            }
+        }
+        if let Some(thinking) = message
+            .thinking
+            .as_deref()
+            .filter(|text| detailed && !text.trim().is_empty())
+        {
+            separate_block(&mut lines);
+            let mut text = thinking.lines();
+            lines.push(change_view::muted(&format!(
+                "\u{2234} {}",
+                text.next().unwrap_or_default()
+            )));
+            lines.extend(
+                text.take(400)
+                    .map(|line| change_view::muted(&format!("  {line}"))),
+            );
+        }
+        if let Some(recorded) = recorded.as_deref_mut() {
+            record_lines(recorded, &lines[message_start..], width);
+        }
+        let in_running_turn = read_only
+            && running_turn.is_some_and(|turn| {
+                entry
+                    .turn
+                    .as_ref()
+                    .is_some_and(|record| record.turn_id == turn)
+            });
+        for (tool, elapsed) in &entry.tools {
+            tool_number += 1;
+            let number = Some(tool_number);
+            let input = tool
+                .input
+                .as_deref()
+                .and_then(|input| serde_json::from_str(input).ok())
+                .unwrap_or_default();
+            // A call still executing under the other owner is rendered by
+            // the observer once it has a result; saving it as "No result
+            // recorded" here would claim a completion that never happened.
+            let skip_running = recorded.is_some() && in_running_turn && tool.output.is_none();
+            // Neutral on purpose: the call may have been cut off or may still be running.
+            if tool.name == "TodoWrite" && !tool.is_error {
+                if let Some(items) = tool
+                    .output
                     .as_deref()
-                    .filter(|text| !text.trim().is_empty()),
-            ) {
+                    .and_then(|output| crate::terminal::todos::from_write(&input, output))
+                {
+                    todos = items;
+                }
+            }
+            let output = tool.output.as_deref().unwrap_or("No result recorded");
+            let display_output = tool_view::display_receipt(&tool.name, output, Some(owner));
+            let output = display_output.as_ref();
+            let receipt = tool_view::shell_receipt(&tool.name, output, tool.is_error);
+            if let (Some(recorded), false) = (recorded.as_deref_mut(), skip_running) {
+                let short = tool_view::finished(
+                    &tool.name,
+                    &input,
+                    output,
+                    tool.is_error,
+                    None,
+                    Some(&source.workspace),
+                );
+                let full = tool_view::expanded_block(
+                    &tool.name,
+                    &input,
+                    output,
+                    tool.is_error,
+                    *elapsed,
+                    Some(&source.workspace),
+                );
                 if recorded.needs_separator() {
                     recorded.push(String::new(), None);
                 }
-                let (short, full) = tool_view::thought(thinking, None);
-                let (id, rows) = recorded.block(short, full);
+                let (id, rows) = recorded.tool_block(
+                    &tool_view::compact_label(&tool.name, &input),
+                    tool.is_error,
+                    tool_view::numbered(short, number),
+                    tool_view::numbered(full, number),
+                );
+                recorded.bind_stored_call(id, &message.id, &tool.id);
+                if let Some(task) = &receipt {
+                    recorded.bind_background(
+                        id,
+                        source.data_dir.clone(),
+                        owner.id().into(),
+                        task.clone(),
+                    );
+                }
+                recorded.bind_copy(
+                    id,
+                    tool_view::copy_command(&tool.name, &input),
+                    tool_view::result_text(output),
+                );
                 for row in rows {
                     recorded.push(row, Some(id));
-                }
-            }
-            if let Some(thinking) = message
-                .thinking
-                .as_deref()
-                .filter(|text| detailed && !text.trim().is_empty())
-            {
-                separate_block(&mut lines);
-                let mut text = thinking.lines();
-                lines.push(change_view::muted(&format!(
-                    "\u{2234} {}",
-                    text.next().unwrap_or_default()
-                )));
-                lines.extend(
-                    text.take(400)
-                        .map(|line| change_view::muted(&format!("  {line}"))),
-                );
-            }
-            if let Some(recorded) = recorded.as_deref_mut() {
-                record_lines(recorded, &lines[message_start..], width);
-            }
-            let in_running_turn = read_only
-                && running_turn.is_some_and(|turn| {
-                    history
-                        .message_turn(&message.id)
-                        .ok()
-                        .flatten()
-                        .is_some_and(|record| record.turn_id == turn)
-                });
-            for tool in
-                history.tools(&message.id)?
-            {
-                tool_number += 1;
-                let number = Some(tool_number);
-                let input = tool
-                    .input
-                    .as_deref()
-                    .and_then(|input| serde_json::from_str(input).ok())
-                    .unwrap_or_default();
-                // A call still executing under the other owner is rendered by
-                // the observer once it has a result; saving it as "No result
-                // recorded" here would claim a completion that never happened.
-                let skip_running = recorded.is_some()
-                    && in_running_turn
-                    && tool.output.is_none();
-                // Neutral on purpose: the call may have been cut off or may still be running.
-                if tool.name == "TodoWrite" && !tool.is_error {
-                    if let Some(items) = tool.output.as_deref().and_then(|output| crate::terminal::todos::from_write(&input, output)) {
-                        todos = items;
-                    }
-                }
-                let output = tool.output.as_deref().unwrap_or("No result recorded");
-                if let (Some(recorded), false) = (recorded.as_deref_mut(), skip_running) {
-                    // A saved edit looks as it did live: summary and diff preview, click for the rest.
-                    let change = matches!(
-                        tool.name.as_str(),
-                        "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
-                    )
-                    .then(|| {
-                        change_view::change_in_workspace(
-                            output,
-                            tool.is_error,
-                            Some(&session.workspace),
-                        )
-                    })
-                    .flatten()
-                    .filter(|lines| lines.len() > 1);
-                    let (short, full) = if let Some(lines) = change {
-                        let short = change_view::collapsed_change(&lines);
-                        let mut full = lines;
-                        full.push(change_view::muted(tool_view::COLLAPSE_HINT));
-                        (short, full)
-                    } else {
-                        let elapsed =
-                            history.tool_duration(&tool.id)?
-                                .map(std::time::Duration::from_millis);
-                        (
-                            tool_view::finished(
-                                &tool.name,
-                                &input,
-                                output,
-                                tool.is_error,
-                                None,
-                                Some(&session.workspace),
-                            ),
-                            tool_view::expanded_block(
-                                &tool.name,
-                                &input,
-                                output,
-                                tool.is_error,
-                                elapsed,
-                                Some(&session.workspace),
-                            ),
-                        )
-                    };
-                    if recorded.needs_separator() {
-                        recorded.push(String::new(), None);
-                    }
-                    let (id, rows) = recorded.tool_block(
-                        &tool_view::compact_label(&tool.name, &input),
-                        tool.is_error,
-                        tool_view::numbered(short, number),
-                        tool_view::numbered(full, number),
-                    );
-                    recorded.bind_copy(
-                        id,
-                        tool_view::copy_command(&tool.name, &input),
-                        tool_view::result_text(output),
-                    );
-                    for row in rows {
-                        recorded.push(row, Some(id));
-                    }
-                    if let Some(view) = resumed.as_deref_mut() {
-                        view.messages
-                            .entry(message.id.clone())
-                            .or_default()
-                            .tools
-                            .insert(tool.id.clone());
-                    }
-                }
-                if detailed {
-                    separate_block(&mut lines);
-                }
-                lines.extend(tool_view::numbered(
-                    if detailed {
-                        tool_view::expanded(
-                            &tool.name,
-                            &input,
-                            output,
-                            tool.is_error,
-                            Some(&session.workspace),
-                        )
-                    } else {
-                        tool_view::finished(
-                            &tool.name,
-                            &input,
-                            output,
-                            tool.is_error,
-                            None,
-                            Some(&session.workspace),
-                        )
-                    },
-                    number,
-                ));
-            }
-            let answer_start = lines.len();
-            let mut text = message.content.lines();
-            if let Some(first) = text.next() {
-                if detailed {
-                    separate_block(&mut lines);
-                }
-                lines.push(change_view::body(&format!("\u{25cf} {first}")));
-                lines.extend(text.map(|line| change_view::body(&format!("  {line}"))));
-            }
-            if let Some(recorded) = recorded.as_deref_mut() {
-                if lines.len() > answer_start && recorded.needs_separator() {
-                    recorded.push(String::new(), None);
-                }
-                let mut markdown = crate::terminal::markdown::MarkdownStream::new(
-                    std::env::var_os("NO_COLOR").is_none(),
-                );
-                markdown.set_width(width.saturating_sub(2));
-                let mut rendered: Vec<_> = message
-                    .content
-                    .lines()
-                    .flat_map(|line| markdown.line(line))
-                    .collect();
-                rendered.extend(markdown.finish());
-                for (index, line) in rendered.iter().enumerate() {
-                    let indent = " ".repeat(2 + crate::terminal::markdown::hanging_indent(line));
-                    recorded.push_flow(line, if index == 0 { "● " } else { "  " }, &indent, width);
                 }
                 if let Some(view) = resumed.as_deref_mut() {
                     view.messages
                         .entry(message.id.clone())
                         .or_default()
-                        .text_seen = message.content.len();
+                        .tools
+                        .insert(tool.id.clone());
                 }
             }
-            let saved = session
-                .paths
-                .data_dir
-                .join("state/turn-completions")
-                .join(hex_message_id(&message.id));
-            // Only the final legacy message has a fallback; intermediate tool
-            // messages must not be presented as completed turns.
-            if saved.is_file() || rows.last().is_some_and(|last| last.id == message.id) {
-                let turn = history.message_turn(&message.id)
-                    .ok()
-                    .flatten();
-                if let Some(status) =
-                    completion_for_message(&session.paths.data_dir, message, turn.as_ref())
-                {
-                    separate_block(&mut lines);
-                    let footer = crate::terminal::todos::turn_footer(&todos, width, &status);
-                    if let Some(recorded) = recorded.as_deref_mut() {
-                        if recorded.needs_separator() {
-                            recorded.push(String::new(), None);
-                        }
-                        record_lines(recorded, &footer, width);
+            if detailed {
+                separate_block(&mut lines);
+            }
+            lines.extend(tool_view::numbered(
+                if detailed {
+                    let full = tool_view::expanded(
+                        &tool.name,
+                        &input,
+                        output,
+                        tool.is_error,
+                        Some(&source.workspace),
+                    );
+                    match &receipt {
+                        Some(task) => task.details(
+                            tool_view::full_header(&full),
+                            &source.data_dir,
+                            owner.id(),
+                            false,
+                        ),
+                        None => full,
                     }
-                    lines.extend(footer);
-                }
+                } else {
+                    tool_view::finished(
+                        &tool.name,
+                        &input,
+                        output,
+                        tool.is_error,
+                        None,
+                        Some(&source.workspace),
+                    )
+                },
+                number,
+            ));
+        }
+        let answer_start = lines.len();
+        let mut text = message.content.lines();
+        if let Some(first) = text.next() {
+            if detailed {
+                separate_block(&mut lines);
+            }
+            lines.push(change_view::body(&format!("\u{25cf} {first}")));
+            lines.extend(text.map(|line| change_view::body(&format!("  {line}"))));
+        }
+        if let Some(recorded) = recorded.as_deref_mut() {
+            if lines.len() > answer_start && recorded.needs_separator() {
+                recorded.push(String::new(), None);
+            }
+            let mut markdown = crate::terminal::markdown::MarkdownStream::new(
+                std::env::var_os("NO_COLOR").is_none(),
+            );
+            markdown.set_width(width.saturating_sub(2));
+            let mut rendered: Vec<_> = message
+                .content
+                .lines()
+                .flat_map(|line| markdown.line(line))
+                .collect();
+            rendered.extend(markdown.finish());
+            for (index, line) in rendered.iter().enumerate() {
+                let indent = " ".repeat(2 + crate::terminal::markdown::hanging_indent(line));
+                recorded.push_flow(line, if index == 0 { "● " } else { "  " }, &indent, width);
+            }
+            if let Some(view) = resumed.as_deref_mut() {
+                view.messages
+                    .entry(message.id.clone())
+                    .or_default()
+                    .text_seen = message.content.len();
             }
         }
-        Ok(lines)
-    })
+        let saved = source
+            .data_dir
+            .join("state/turn-completions")
+            .join(hex_message_id(&message.id));
+        // Only the final legacy message has a fallback; intermediate tool
+        // messages must not be presented as completed turns.
+        if saved.is_file() || index + 1 == rows.len() {
+            if let Some(status) =
+                completion_for_message(&source.data_dir, message, entry.turn.as_ref())
+            {
+                separate_block(&mut lines);
+                let footer = crate::terminal::todos::turn_footer(&todos, width, &status);
+                if let Some(recorded) = recorded.as_deref_mut() {
+                    if recorded.needs_separator() {
+                        recorded.push(String::new(), None);
+                    }
+                    record_lines(recorded, &footer, width);
+                }
+                lines.extend(footer);
+            }
+        }
+    }
+    for notice in pending {
+        record_incoming(
+            notice,
+            &mut lines,
+            recorded.as_deref_mut(),
+            resumed.as_deref_mut(),
+            width,
+        );
+    }
+    Ok(lines)
+}
+
+/// A current fork can contain the committed model envelope without the source session's inbox.
+pub(crate) fn committed_peer_notice(
+    owner: &deepseek_code_core::db::session_store::SessionDb,
+    id: &str,
+    created_at: &str,
+    text: &str,
+) -> Result<Option<deepseek_code_core::services::session_messages::PeerNotice>> {
+    Ok(owner.peer_notice_for_message(id)?.or_else(|| {
+        let (_, envelope) = text.split_once('\n')?;
+        let envelope: serde_json::Value = serde_json::from_str(envelope).ok()?;
+        // A branch assigns a new local row ID and preserves the original envelope.
+        let peer = envelope["from_session"].as_str()?;
+        let (display_name, sender_title) = owner
+            .peer_labels(peer)
+            .unwrap_or_else(|| (None, "Agent".into()));
+        Some(deepseek_code_core::services::session_messages::PeerNotice {
+            id: envelope["message_id"].as_str()?.to_owned(),
+            created_at: created_at.to_owned(),
+            sender_title,
+            sender: display_name.unwrap_or_else(|| peer.to_owned()),
+            state: "context_committed".into(),
+            content: envelope["content"].as_str()?.to_owned(),
+        })
+    }))
+}
+
+fn record_incoming(
+    notice: &deepseek_code_core::services::session_messages::PeerNotice,
+    lines: &mut Vec<crate::terminal::change_view::Line>,
+    recorded: Option<&mut crate::terminal::scrollback::Scrollback>,
+    resumed: Option<&mut ResumedView>,
+    width: usize,
+) {
+    if let Some(view) = resumed {
+        view.incoming.insert(notice.id.clone());
+    }
+    let message = crate::terminal::tool_view::incoming_rows(notice);
+    separate_block(lines);
+    if let Some(history) = recorded {
+        if history.needs_separator() {
+            history.push(String::new(), None);
+        }
+        record_lines(history, &message, width);
+    }
+    lines.extend(message);
 }
 
 /// User-typed prompts for this session only, in chronological order, for
@@ -1113,6 +1340,106 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saved_send_resolves_the_recipient_after_reading_the_session() {
+        use deepseek_code_core::db::message_repo::ToolCallRow;
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let sender = store.create(dir.path(), "model", "provider").unwrap();
+        let peer = store.create(dir.path(), "model", "provider").unwrap();
+        store.db.rename_session(&peer, "Recipient").unwrap();
+        let owner = store.db.open_session(&sender).unwrap();
+        let context = crate::services::context(&paths).unwrap();
+        let sent = deepseek_code_core::services::session_messages::send(
+            &context,
+            &sender,
+            &peer,
+            "saved message",
+        )
+        .unwrap();
+        let receipt = json!({"recipient_name":"Agent", "state":"queued", "message":sent});
+        store.db.rename_session(&peer, "After").unwrap();
+        owner
+            .write(|history| {
+                history.append("user", "send the message")?;
+                let message_id = history.append("assistant", "")?;
+                history.tool(
+                    &ToolCallRow {
+                        id: "send-1".into(),
+                        message_id,
+                        name: "SendMessage".into(),
+                        input: Some(
+                            json!({"operation":"send","to":peer,"content":"saved message"})
+                                .to_string(),
+                        ),
+                        output: Some(receipt.to_string()),
+                        is_error: false,
+                        sort_order: 0,
+                    },
+                    None,
+                )
+            })
+            .unwrap();
+        let source = TranscriptSource {
+            owner,
+            data_dir: paths.data_dir,
+            workspace: dir.path().to_owned(),
+            model: "model".into(),
+        };
+        for compact in [false, true] {
+            for e_ink in [false, true] {
+                let _settings = crate::terminal::presentation::scoped(e_ink, compact);
+                let mut replay = crate::terminal::scrollback::Scrollback::default();
+                read_conversation(&source, false, Some(&mut replay), false, None, None).unwrap();
+                let idle = crate::terminal::change_view::plain(&source.details().unwrap());
+                let active = crate::terminal::tool_view::plain_terminal_text(
+                    &replay.detailed_rows(120, false).join("\n"),
+                );
+                let inline =
+                    crate::terminal::tool_view::plain_terminal_text(&replay.all().join("\n"));
+                let block = if compact {
+                    "● #1 SendMessage(Recipient,queued)\n  ⎿  saved message"
+                } else {
+                    "● #1 SendMessage(send)\n  ⎿  To: Agent\n     Delivery: queued\n     saved message"
+                };
+                for text in [&idle, &active, &inline] {
+                    assert_eq!(text.matches(block).count(), 1, "{text}");
+                }
+            }
+        }
+        use deepseek_code_core::db::session_store::Branch;
+        let receipt_id = receipt["message"]["id"].as_str().unwrap();
+        let before_call = source
+            .owner
+            .branch(
+                "before-send",
+                Branch::Through {
+                    message: None,
+                    index: Some(0),
+                },
+            )
+            .unwrap();
+        assert_eq!(before_call.sent_recipient_label(receipt_id).unwrap(), None);
+        let fork = source.owner.branch("full-fork", Branch::Full).unwrap();
+        assert_eq!(
+            fork.sent_recipient_label(receipt_id).unwrap().as_deref(),
+            Some("Recipient")
+        );
+        source.owner.delete().unwrap();
+        let descendant = fork.branch("second-fork", Branch::Full).unwrap();
+        fork.delete().unwrap();
+        assert_eq!(
+            descendant
+                .sent_recipient_label(receipt_id)
+                .unwrap()
+                .as_deref(),
+            Some("Recipient")
+        );
+    }
+
+    #[test]
     fn durations_use_seconds_minutes_and_hours() {
         assert_eq!(format_duration(0), "<1s");
         assert_eq!(format_duration(999), "<1s");
@@ -1349,4 +1676,20 @@ mod block_spacing_tests {
             .trim()
             .is_empty());
     }
+}
+
+#[cfg(test)]
+pub(crate) fn golden_resumed_rows(session: &Session) -> Vec<String> {
+    let mut history = crate::terminal::scrollback::Scrollback::default();
+    conversation(
+        session,
+        &session.id,
+        false,
+        Some(&mut history),
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    history.all()
 }
