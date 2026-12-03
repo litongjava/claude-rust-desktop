@@ -1,6 +1,6 @@
 //! Interactive session settings persisted alongside the shared conversation.
 use deepseek_code_core::db::session_store::{settings, SessionAccess, Stores};
-use crate::session::Session;
+use crate::{args::OutputFormat, compaction::compaction_notice, session::Session};
 use deepseek_code_core::services::compaction::{
     AutoCompactionGate, CompactionTracker, GenerationFailure,
 };
@@ -987,6 +987,7 @@ pub async fn reactive_compact(
     admitted: Option<&str>,
     turn: &mut deepseek_code_core::db::turn_repo::TurnTimer,
     gate: &AutoCompactionGate,
+    format: OutputFormat,
 ) -> Result<Option<String>> {
     if let Some(error) = gate.provider_rejection() {
         return Err(error);
@@ -1007,9 +1008,18 @@ pub async fn reactive_compact(
     if !rows.iter().skip(start + 2).any(|row| row.id == input) {
         return Ok(None);
     }
-    crate::compaction::notice("Context limit reached; compacting the conversation and retrying…");
-    if let Err(error) =
-        compact_automatic(gate, session, "", CompactionTracker::before_input(&input)).await
+    compaction_notice(
+        format,
+        "Context limit reached; compacting the conversation and retrying…",
+    )?;
+    if let Err(error) = compact_automatic(
+        gate,
+        session,
+        "",
+        CompactionTracker::before_input(&input),
+        format,
+    )
+    .await
     {
         if let Some(stop) = gate.provider_rejection() {
             return Err(stop);
@@ -1028,23 +1038,28 @@ pub async fn prepare_turn(
     context_window: Option<u32>,
     lease: Option<std::sync::Arc<deepseek_code_core::services::session_messages::ExecutionLease>>,
     gate: &AutoCompactionGate,
+    format: OutputFormat,
 ) -> Result<bool> {
     if !gate.may_start() {
         return Ok(false);
     }
     // A request the model queued is honored before this prompt even when the
     // history is below the automatic threshold. It is consumed exactly once.
-    let shard=session.selected_session()?;
-    if let Some(lease)=lease {
-        let claim=shard.delivery_under_lease(lease)?.claim_compaction()?;
-        if let Some(claim)=claim {
-            crate::compaction::notice("Compacting the conversation as the model requested…");
+    let shard = session.selected_session()?;
+    if let Some(lease) = lease {
+        let claim = shard.delivery_under_lease(lease)?.claim_compaction()?;
+        if let Some(claim) = claim {
+            compaction_notice(
+                format,
+                "Compacting the conversation as the model requested…",
+            )?;
             return defer_generation_failure(
                 compact_automatic(
                     gate,
                     session,
                     &claim.keep,
                     CompactionTracker::for_claim(&claim),
+                    format,
                 )
                 .await,
             );
@@ -1064,11 +1079,14 @@ pub async fn prepare_turn(
     if messages < 2 || (estimated as u64) < threshold {
         return Ok(false);
     }
-    crate::compaction::notice(&format!(
-        "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
-    ));
+    compaction_notice(
+        format,
+        &format!(
+            "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
+        ),
+    )?;
     defer_generation_failure(
-        compact_automatic(gate, session, "", CompactionTracker::default()).await,
+        compact_automatic(gate, session, "", CompactionTracker::default(), format).await,
     )
 }
 
@@ -1090,6 +1108,7 @@ async fn compact_automatic(
     session: &Session,
     instructions: &str,
     tracker: CompactionTracker,
+    format: OutputFormat,
 ) -> Result<()> {
     use deepseek_code_core::services::compaction::compact_with_hooks_tracked;
     anyhow::ensure!(gate.may_start(), "Automatic compaction is in cooldown");
@@ -1119,14 +1138,18 @@ async fn compact_automatic(
         )?.report, true),
     };
     gate.committed();
-    for warning in &report.warnings {
-        crate::compaction::notice(&format!("Hook: {warning}"));
+    if format == OutputFormat::StreamJson {
+        crate::compaction::emit_reset(&session.id, &report.message_id, "auto_compact")?;
     }
-    crate::compaction::notice(&crate::compaction::completion_report(&report));
+    for warning in &report.warnings {
+        compaction_notice(format, &format!("Hook: {warning}"))?;
+    }
+    compaction_notice(format, &crate::compaction::completion_report(&report))?;
     if cancelled {
-        crate::compaction::notice(
+        compaction_notice(
+            format,
             "Stopped the remaining post-compaction steps; summary already saved.",
-        );
+        )?;
         anyhow::bail!("Interrupted: automatic compaction cancelled after commit");
     }
     Ok(())

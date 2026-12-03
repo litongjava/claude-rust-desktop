@@ -2174,6 +2174,26 @@ impl Session {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(crate) fn configure_turn_host(&self, terminal_input: bool) -> Result<()> {
+        let approval_available = terminal_input
+            || (self.sdk_permissions.is_some() && !self.sdk_overrides.disable_tool_approval)
+            || std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
+                .is_some();
+        self.engine.set_auto_manual_interactive(approval_available);
+        self.engine
+            .set_permission_host_available(approval_available);
+        self.engine.set_local_goal_frontend(
+            deepseek_code_core::services::background_sessions::worker_directory(
+                &self.paths.data_dir,
+                &self.id,
+            )?
+            .is_some(),
+        );
+        self.permissions
+            .set_session_rules(&self.id, crate::permission_commands::load(self)?);
+        Ok(())
+    }
+
     /// Whether a local terminal owns this turn: it either passed its input
     /// reader, or the turn runs in the session worker of a live terminal, whose
     /// control directory proves ownership. The worker case has no `input`.
@@ -2625,7 +2645,7 @@ impl Session {
                         crate::compaction::notice(&format!("Could not save request attempt log: {log_error}"));
                     }
                     // Recovery errors must reach the same finalization as requests.
-                    match crate::session_commands::reactive_compact(self, completion.admitted_message.as_deref(), &mut turn, &compaction_gate).await {
+                    match crate::session_commands::reactive_compact(self, completion.admitted_message.as_deref(), &mut turn, &compaction_gate, cli.output_format).await {
                         Ok(None) => {
                             recovery_requests.clear();
                             Err(error)
@@ -2820,19 +2840,19 @@ impl Session {
             let init = self.sdk_init_message().await?;
             crate::sdk_messages::emit_init_once(|| init)?;
         }
+        self.configure_turn_host(input.is_some())?;
         let compaction_failed = if completion.admitted_message.is_none() {
             crate::session_commands::prepare_turn(
                 self,
                 self.context_window().await,
                 execution_lease.clone(),
                 compaction_gate,
+                cli.output_format,
             )
             .await?
         } else {
             false
         };
-        self.permissions
-            .set_session_rules(&self.id, crate::permission_commands::load(self)?);
         // Read the history and its compaction boundary in one store view, so the
         // request reports the context it actually sends.
         let (mut history, context_boundary) = self.store.model_history_with_boundary(
@@ -2929,27 +2949,6 @@ impl Session {
             && !cli.print
             && !cli.print_short
             && !crate::display_commands::load(self)?.focus;
-        self.engine.set_auto_manual_interactive(
-            input.is_some()
-                || (self.sdk_permissions.is_some() && !self.sdk_overrides.disable_tool_approval)
-                || std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
-                    .is_some(),
-        );
-        self.engine.set_permission_host_available(
-            input.is_some()
-                || (self.sdk_permissions.is_some() && !self.sdk_overrides.disable_tool_approval)
-                || std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
-                    .is_some(),
-        );
-        // A host flag and a live, session-owned frontend lease are both required.
-        // SDK/Desktop engines never enable this local terminal tool.
-        self.engine.set_local_goal_frontend(
-            deepseek_code_core::services::background_sessions::worker_directory(
-                &self.paths.data_dir,
-                &self.id,
-            )?
-            .is_some(),
-        );
         // The model may only ask for a compaction when a local terminal owns the
         // next prompt; SDK and print runs keep the tool unavailable.
         let local_terminal = self.local_terminal_owns_turn(input)?;

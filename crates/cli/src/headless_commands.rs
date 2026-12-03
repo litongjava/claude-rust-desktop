@@ -120,6 +120,7 @@ fn emit_result(cli: &Cli, session: &Session, message: &str) -> Result<()> {
 
 async fn manual_compact(session: &Session, focus: &str, stream: bool) -> Result<String> {
     let _lease = session.selected_session()?.acquire_execution()?;
+    session.configure_turn_host(false)?;
     let mut progress = deepseek_code_core::services::hook_progress::subscribe(&session.id);
     let future = repl::compact(&session.paths, session, focus, None);
     tokio::pin!(future);
@@ -147,8 +148,7 @@ async fn manual_compact(session: &Session, focus: &str, stream: bool) -> Result<
         );
     }
     if stream {
-        emit_json(&json!({"type":"context_reset","reason":"manual_compact",
-            "session_id":session.id,"boundary_id":report.message_id}))?;
+        crate::compaction::emit_reset(&session.id, &report.message_id, "manual_compact")?;
         for notice in report.warnings.iter().chain(std::iter::once(&message)) {
             emit_json(&json!({"type":"compaction_notice","message":notice}))?;
         }

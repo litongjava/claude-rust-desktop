@@ -1,4 +1,8 @@
-use crate::{args::Cli, config};
+use crate::{
+    args::{Cli, OutputFormat},
+    config,
+    session::emit_json,
+};
 use anyhow::Result;
 use deepseek_code_core::{
     cache::FileCache,
@@ -49,6 +53,21 @@ pub(crate) fn notice(message: &str) {
     ) {
         eprintln!("{message}");
     }
+}
+
+pub(crate) fn compaction_notice(format: OutputFormat, message: &str) -> Result<()> {
+    if format == OutputFormat::StreamJson {
+        emit_json(&serde_json::json!({"type":"compaction_notice","message":message}))
+    } else {
+        notice(message);
+        Ok(())
+    }
+}
+
+pub(crate) fn emit_reset(session: &str, boundary: &str, reason: &str) -> Result<()> {
+    emit_json(&serde_json::json!({
+        "type": "context_reset", "session_id": session, "boundary_id": boundary, "reason": reason,
+    }))
 }
 
 /// Completion details shared by the manual, automatic, overflow-retry and

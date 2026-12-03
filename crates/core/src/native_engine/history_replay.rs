@@ -306,9 +306,10 @@ impl ToolLoopExecutor {
         Ok((cut, microcompact_changed, explicit))
     }
 
-    fn build_mid_turn_summary_wire<M: serde::Serialize>(
+    fn build_window_wire<M: serde::Serialize>(
         &self,
         window: &[M],
+        response_schema: Option<&Value>,
     ) -> Result<super::super::followup::WireRequest> {
         let raw = window
             .iter()
@@ -321,13 +322,14 @@ impl ToolLoopExecutor {
                     .into_iter()
                     .map(serde_json::from_value)
                     .collect::<serde_json::Result<_>>()?;
-                let body = self.anthropic_client.request_body(
+                let body = AnthropicClient::request_body(
                     &self.provider,
                     messages,
                     prepared.system_prompt.as_deref(),
                     prepared.tools,
                     self.max_tokens,
                     matches!(self.reasoning_mode, ReasoningMode::Deep),
+                    response_schema,
                 )?;
                 Ok(super::super::followup::WireRequest {
                     api: "anthropic-messages".into(),
@@ -340,20 +342,23 @@ impl ToolLoopExecutor {
                     .into_iter()
                     .map(serde_json::from_value)
                     .collect::<serde_json::Result<_>>()?;
-                self.openai_client.request_body(
+                OpenAIClient::request_body(
                     &self.provider,
                     messages,
                     prepared.system_prompt.as_deref(),
                     prepared.tools,
                     self.max_tokens,
                     self.conv_id.as_deref(),
+                    response_schema,
                 )
             }
         }
     }
 
     fn window_input_tokens<M: serde::Serialize>(&self, rows: &[M]) -> Option<u64> {
-        let wire = self.build_mid_turn_summary_wire(rows).ok()?;
+        let wire = self
+            .build_window_wire(rows, self.response_schema.as_ref())
+            .ok()?;
         let native = self
             .messages
             .iter()
@@ -435,7 +440,7 @@ impl ToolLoopExecutor {
     }
 
     fn ensure_request_fits(&self, rows: &[Value], cause: &str) -> Result<()> {
-        let wire = self.build_mid_turn_summary_wire(rows)?;
+        let wire = self.build_window_wire(rows, self.response_schema.as_ref())?;
         let model = &self.provider.model;
         let usage = super::super::request_context::ContextUsage::from_body(
             &wire.api,
@@ -716,7 +721,11 @@ impl ToolLoopExecutor {
             summarized_count,
             &generated,
         );
-        report.context_tokens_before = before;
+        report.context_tokens_before = generated
+            .native
+            .as_ref()
+            .and_then(|window| window["usage"]["input_tokens"].as_u64())
+            .or(before);
         if let Some(root) = data_root {
             report.export(root, &conv_id);
         }
@@ -810,7 +819,7 @@ impl ToolLoopExecutor {
         encode: WireRowEncoder<M>,
     ) -> Result<(Vec<Value>, super::super::followup::WireRequest)> {
         let rendered = self.render_canonical_history(canonical, encode)?;
-        let wire = self.build_mid_turn_summary_wire(&rendered.wire_rows)?;
+        let wire = self.build_window_wire(&rendered.wire_rows, None)?;
         Ok((rendered.normalized, wire))
     }
 
@@ -862,7 +871,7 @@ impl ToolLoopExecutor {
                 }
             }
             self.remove_compaction_indexes(&mut rows);
-            let wire = self.build_mid_turn_summary_wire(&rows)?;
+            let wire = self.build_window_wire(&rows, None)?;
             let result = native::generate(
                 &rows,
                 shard.id(),

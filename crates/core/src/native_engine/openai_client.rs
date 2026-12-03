@@ -507,13 +507,14 @@ impl OpenAIClient {
         } else {
             "user"
         };
-        let wire = self.request_body(
+        let wire = Self::request_body(
             provider,
             messages,
             system_prompt,
             tools,
             max_tokens,
             self.request_options.session_id.as_deref(),
+            self.response_schema.as_ref(),
         )?;
         if let Some(vision) = wire.builtin_vision {
             let client = if budget.is_single_post() {
@@ -540,13 +541,13 @@ impl OpenAIClient {
     }
 
     pub(super) fn request_body(
-        &self,
         provider: &ResolvedProvider,
         messages: Vec<OpenAIMessage>,
         system_prompt: Option<&str>,
         tools: Vec<ToolDefinition>,
         max_tokens: u32,
         session: Option<&str>,
+        response_schema: Option<&Value>,
     ) -> Result<super::followup::WireRequest> {
         anyhow::ensure!(!crate::services::anthropic_auth::is_oauth_marker(&provider.provider.api_key), "Anthropic OAuth credentials require Anthropic messages API");
         if provider.provider.builtin_id.is_some() {
@@ -556,7 +557,7 @@ impl OpenAIClient {
                 system_prompt,
                 tools,
                 max_tokens,
-                self.response_schema.as_ref(),
+                response_schema,
                 session,
             );
         }
@@ -600,7 +601,7 @@ impl OpenAIClient {
         }
 
         apply_effort(&mut body, provider.model.effort.as_deref(), &provider.provider.base_url);
-        if let Some(schema) = &self.response_schema {
+        if let Some(schema) = response_schema {
             if crate::structured_output::provider_enforces_schema(&provider.provider.base_url) {
                 body["response_format"] = json!({"type":"json_schema","json_schema":{"name":"structured_response","strict":true,"schema":schema}});
             } else {

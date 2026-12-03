@@ -105,13 +105,14 @@ fn image_request(
             role: "user".into(),
             content: multimodal::anthropic_content(&content)?,
         };
-        let body = AnthropicClient::new().request_body(
+        let body = AnthropicClient::request_body(
             provider,
             vec![message],
             Some(system),
             vec![],
             output,
             false,
+            None,
         )?;
         WireRequest {
             api: "anthropic-messages".into(),
@@ -120,13 +121,14 @@ fn image_request(
         }
     } else {
         let message = serde_json::from_value(json!({"role":"user", "content":content}))?;
-        OpenAIClient::new().request_body(
+        OpenAIClient::request_body(
             provider,
             vec![message],
             Some(system),
             vec![],
             output,
             Some(session),
+            None,
         )?
     };
     let usage = ContextUsage::from_body(&wire.api, &wire.body, None, output);
