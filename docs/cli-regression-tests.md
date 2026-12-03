@@ -567,6 +567,8 @@ Linux 前台 worker 的五秒期限从本次观察首次收到中断、终止或
 
 同一命令还运行 Linux 生命周期矩阵。启动格在 supervisor 就绪前停住它，经 40×100 原始 PTY 输入 Ctrl+C 或发 SIGTERM，前端退出后才放行 supervisor，探活并检查未提交任务。观察格把事件文件换成 FIFO，在读取阻塞时按真实 Ctrl+C，也覆盖随后到达的 SIGTERM。通知格填满 stderr 管道，验证 monitor 事件已持久认领后再发信号。最终排空格在同一批次阻塞通知、确认任务已取消，再允许文本写入 /dev/full；检查返回的 stdout 错误类型、ENOSPC 和持久日志中的全部原因。每种情况都在 SQLite 写锁空闲及持有至观察进程退出两种条件下运行，从第一次输入计时，取消标记限 950 ms，退出限 5.6 秒。另用完整 REPL 运行一个真实 worker，保持 stderr 管道填满，在 SIGTERM 后验证取消标记、进程退出时间、日志中的终止原因，并在 worker 确认取消后持锁至退出，验证同一 worker 仍能响应 Ping。若在取消前就锁住实际会话分片，另查 supervisor 对两秒内无法持久化完成状态的 worker 的升级取消记录。普通权限提问中的 Ctrl+C 必须只取消当前回合，回到编辑器后可提交下一条提示。
 
+`monitor_term_held` 分别检查附着调用返回的错误和真实退出判定，在 stderr 管道保持写满时记录到取消标记、退出判定和子进程退出的时间。REPL 用例在编辑器提示、supervisor 启动、worker 就绪和模型收到流式请求后才填满 stderr。需要验证协作完成时，看到取消标记后才放行模型响应。
+
 发布阶段的四格使用真实 REPL 和 worker。独占 `state/locks/publication.lock`，确认 worker 正在等待同一把锁，且该代 worker 已有这条提示的持久记录。分别在此时、前台报告 `Session worker IPC timed out` 后、前台文件描述符软限制降为零时发送 SIGTERM。第三格在 500 ms 后恢复限制。三格都将锁持有到前台退出，核对原记录，释放锁并等待同一 worker 响应 Ping，再确认没有已发布任务、活动标记或模型请求。对照格直接放行，前台接入后记录清除，提示完成且仅产生一次流式回合请求。串行运行本节矩阵时加 `--test-threads=1`。
 
 #### Q1. Linux PTY 断开
@@ -1489,6 +1491,8 @@ env -u DEEPSEEK_CODE_BACKGROUND_CONTROL -u DEEPSEEK_CODE_BACKGROUND_JOB \
 ### Linux PTY 模型入口（Codex P3）
 
 `cargo test --locked -p deepseek-code-cli --test terminal_pty pty_worker:: -- --nocapture` 使用本地 OpenAI mock、真实 CLI 持久 worker 与隔离会话库：模型通过 ToolLoad/Bash/TaskInput/TaskGet/TaskStop 运行完整链路，日志输出 `PTY_WORKER`、`PTY_ID`、`PTY_CLEANUP`、`PTY_DB_CALLS`、`PTY_TERMINAL` 作为本次精确身份和清理证据。核心回归保留 `tools::pty_owner::tests` 当前 HEAD 的 38 个独立用例（旧任务草稿写 39；backlog 子进程复跑不重复计数）、`owner_loss` 过滤器实际匹配的 4 项、`tools::pty_supervisor::tests` 3 项；另覆盖 `tools::pty_bash`、`tools::shell_input`、`tools::tasks` 与 `permissions::manager::session_rule_tests`。普通管道运行 `task_input`、`task_input_worker`、`task_input_owner_death`，TaskGet 回归运行 `taskget_backends`、`taskget_background`。按本文必跑命令完成 core/CLI 全套及 Desktop all-targets 编译。
+
+PTY worker 的连续回合按原任务 ID 等待 host 释放准入。提交失败时输出同一 UUID 的 accept、admission、reply 和 release 时间（Unix 微秒）、客户端发起时间、worker 状态和 stderr。未到达的阶段标为 unseen；IPC 超时后不重发。
 
 - Linux Bash `interaction:"pty"` 必须同时 `run_in_background:true`；初始 `rows` 1..500（默认 24）、`cols` 1..1000（默认 80）。使用普通 Bash 构造完成的 program/argv/environment/cwd，保留 shell 配置、session environment、权限、hooks、path scope。当前配置了 sandbox、显式 Bash 进程 timeout 或 Monitor 时明确拒绝；不回退到无 sandbox。TaskGet 的等待 timeout 不终止进程。
 - OwnerGuard 由运行时持有到真实退出；活跃计数沿用 worker 生命周期。真实 tty 检查覆盖 stdin/stdout/stderr、`/dev/tty`、初始 `stty size`，模型 resize 后必须读到 `40 120`，下一 resume turn 继续输入。活跃时拒绝 worker shutdown；TaskStop 后确认任务 cancelled、清理完成和 PID/start tick 对应的进程退出，再关闭 worker。

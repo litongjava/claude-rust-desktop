@@ -4,7 +4,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Child, ChildStderr},
+    process::ChildStderr,
     time::{Duration, Instant},
 };
 
@@ -33,14 +33,27 @@ struct Observer {
 
 impl Observer {
     fn start(fail_stdout: bool) -> Self {
+        Self::with_monitor(fail_stdout, None)
+    }
+
+    fn with_monitor(fail_stdout: bool, sealed: Option<bool>) -> Self {
         let dir = tempfile::tempdir().unwrap();
+        if let Some(sealed) = sealed {
+            fs::write(
+                dir.path().join("monitor-fixture"),
+                if sealed { "seal" } else { "return" },
+            )
+            .unwrap();
+        }
         if fail_stdout {
             fs::write(dir.path().join("fail-stdout"), b"").unwrap();
         }
         let mut helper = HelperChild::spawn(dir.path());
         let stderr = helper.child().stderr.take().unwrap();
+        let startup_log = dir.path().join("child.stderr");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let mut captured = fs::File::create(startup_log).unwrap();
             let mut reader = BufReader::new(stderr);
             let mut line = Vec::new();
             while reader.read_until(b'\n', &mut line).unwrap() != 0 {
@@ -51,13 +64,19 @@ impl Observer {
                     let _ = tx.send(reader);
                     return;
                 }
+                captured.write_all(&line).unwrap();
                 line.clear();
             }
         });
         let (id, data) = signal_helper_job(dir.path());
         let stderr = rx
             .recv_timeout(Duration::from_secs(20))
-            .expect("observer never rendered its first event");
+            .unwrap_or_else(|e| {
+                panic!(
+                    "no first event: {e}; stderr={:?}",
+                    fs::read_to_string(dir.path().join("child.stderr"))
+                )
+            });
         let job = data.join("tasks/background").join(id);
         Self {
             dir,
@@ -112,21 +131,59 @@ impl Observer {
     }
 
     fn exit(&mut self, start: Instant) -> Duration {
-        let child: &mut Child = self.helper.child();
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let child = self.helper.child();
+        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) } as i32;
+        assert!(fd >= 0, "pidfd_open: {}", std::io::Error::last_os_error());
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut pfd = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                assert!(status.success(), "helper crashed: {status}");
-                break;
+            let remaining = (GRACE + MARGIN).saturating_sub(start.elapsed());
+            let ready =
+                unsafe { libc::poll(&mut pfd, 1, remaining.as_nanos().div_ceil(1_000_000) as i32) };
+            if ready < 0
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
             }
-            assert!(
-                start.elapsed() < GRACE + MARGIN,
-                "observer still running at {:?}",
-                start.elapsed()
-            );
-            std::thread::sleep(Duration::from_millis(10));
+            assert!(ready > 0, "observer still running at {:?}", start.elapsed());
+            break;
         }
-        assert!(start.elapsed() < GRACE + MARGIN);
-        start.elapsed()
+        let elapsed = start.elapsed();
+        assert!(elapsed < GRACE + MARGIN, "exit observed at {elapsed:?}");
+        let status = child.wait().unwrap();
+        let sealed = fs::read_to_string(self.dir.path().join("monitor-fixture"))
+            .is_ok_and(|mode| mode == "seal");
+        assert_eq!(
+            status.code(),
+            Some(i32::from(sealed)),
+            "helper exit: {status}"
+        );
+        elapsed
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            for path in [
+                self.dir.path().join("child.stdout"),
+                self.dir.path().join("observer-result"),
+                self.dir.path().join("seal-decision"),
+                self.dir.path().join("child.stderr"),
+                self.job.join("stderr.log"),
+            ] {
+                eprintln!(
+                    "{}: {}",
+                    path.display(),
+                    fs::read_to_string(&path).unwrap_or_default()
+                );
+            }
+        }
     }
 }
 

@@ -131,9 +131,18 @@ impl Harness {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let wrapper = temp.path().join("trace-worker");
+        symlink(env!("CARGO_BIN_EXE_dcl"), temp.path().join("dcl")).unwrap();
+        crate::test_executable::write(
+            &wrapper,
+            "#!/bin/sh\nexport DCL_TEST_TRACE_SUBMIT=1\nexec \"${0%/*}/dcl\" \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
         let host = worker::ensure_worker(
             &data,
-            &PathBuf::from(env!("CARGO_BIN_EXE_dcl")),
+            &wrapper,
             &session,
             &workspace,
         )
@@ -159,6 +168,33 @@ impl Harness {
             sequence: 0,
         }
     }
+    fn submit_evidence(&self, id: &str, sent: i64) -> String {
+        let dir = worker::directory(&self.host);
+        let log = std::fs::read_to_string(dir.join("stderr.log")).unwrap_or_default();
+        let stages: Vec<_> = [
+            "accept",
+            "admission",
+            "reply_start",
+            "reply",
+            "reply_error",
+            "release",
+        ]
+        .iter()
+        .map(|phase| {
+            let prefix = format!("submit {id} {phase} ");
+            format!(
+                "{phase}={}",
+                log.lines()
+                    .find_map(|l| l.strip_prefix(&prefix))
+                    .unwrap_or("unseen")
+            )
+        })
+        .collect();
+        format!("job={id} client_send_us={sent} observed_us={} {}\nworker={:?} active={:?} job={:?}\nhost stderr:\n{log}",
+            chrono::Utc::now().timestamp_micros(), stages.join(" "), worker::current(&self.data, &self.host.session_id),
+            std::fs::read_to_string(dir.join("active.json")), deepseek_code_core::services::background_sessions::inspect(&self.data, id))
+    }
+
     async fn turn(&mut self, mode: &str, actions: Vec<(&str, &str, Value)>) {
         self.sequence += 1;
         {
@@ -195,7 +231,8 @@ impl Harness {
             "--".into(),
             prompt.clone(),
         ];
-        worker::call(
+        let sent = chrono::Utc::now().timestamp_micros();
+        let reply = worker::call(
             &self.host,
             &worker::Request::Submit {
                 id: id.clone(),
@@ -208,17 +245,64 @@ impl Harness {
             },
         )
         .await
-        .unwrap();
+        .unwrap_or_else(|error| {
+            panic!(
+                "Submit failed: {error:#}\n{}",
+                self.submit_evidence(&id, sent)
+            )
+        });
+        assert_eq!(
+            reply.job_id.as_deref(),
+            Some(id.as_str()),
+            "{}",
+            self.submit_evidence(&id, sent)
+        );
         let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             let job =
                 deepseek_code_core::services::background_sessions::get(&self.data, &id).unwrap();
             if job.finished_ms.is_some() {
-                assert_eq!(job.status, "completed", "{job:?}");
+                assert_eq!(
+                    job.status,
+                    "completed",
+                    "{}",
+                    self.submit_evidence(&id, sent)
+                );
                 break;
             }
-            assert!(Instant::now() < deadline, "turn timed out: {job:?}");
+            assert!(
+                Instant::now() < deadline,
+                "turn timed out: {}",
+                self.submit_evidence(&id, sent)
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        // The supervisor commits finished_ms before the host releases admission.
+        // Observe that release for this UUID before sending the next turn.
+        let release = format!("submit {id} release ");
+        let log = worker::directory(&self.host).join("stderr.log");
+        while !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.starts_with(&release))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "host did not release admission: {}",
+                self.submit_evidence(&id, sent)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let trace = std::fs::read_to_string(&log).unwrap();
+        for phase in ["accept", "admission", "reply"] {
+            let prefix = format!("submit {id} {phase} ");
+            assert!(
+                trace.lines().any(|line| line
+                    .strip_prefix(&prefix)
+                    .is_some_and(|t| t.parse::<i64>().is_ok())),
+                "missing {phase} time: {}",
+                self.submit_evidence(&id, sent)
+            );
         }
         assert!(self.model.lock().unwrap().actions.is_empty());
     }

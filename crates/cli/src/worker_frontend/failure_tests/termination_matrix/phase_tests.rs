@@ -68,7 +68,15 @@ fn assert_causes(text: &str, order: Order, stdout: bool) {
 }
 
 fn pipe_phase(final_drain: bool, order: Order, held: bool) {
-    let mut observer = Observer::start(final_drain);
+    let monitor = !final_drain && order == Order::Term && held;
+    pipe_phase_once(final_drain, order, held, monitor.then_some(false));
+    if monitor {
+        pipe_phase_once(final_drain, order, held, Some(true));
+    }
+}
+
+fn pipe_phase_once(final_drain: bool, order: Order, held: bool, monitor: Option<bool>) {
+    let mut observer = Observer::with_monitor(final_drain, monitor);
     let state = observer.state();
     let session = state["session_id"].as_str().unwrap();
     let pid = observer.helper.child().id();
@@ -129,6 +137,9 @@ fn pipe_phase(final_drain: bool, order: Order, held: bool) {
     });
     wait_for(&observer.job.join("cancel"), |s| s == "cancel", start);
     let marker = start.elapsed();
+    if monitor.is_some() {
+        println!("monitor signal to visible marker {marker:?}");
+    }
     if order == Order::IntTerm {
         std::thread::sleep(SECOND_SIGNAL.saturating_sub(start.elapsed()));
         observer.send(libc::SIGTERM);
@@ -148,12 +159,17 @@ fn pipe_phase(final_drain: bool, order: Order, held: bool) {
     }
     let elapsed = observer.exit(start);
     check_writer(&writer);
-    let result = fs::read_to_string(observer.dir.path().join("observer-result")).unwrap();
-    assert!(
-        result.contains(&format!("stdout_failed={final_drain}")),
-        "{result}"
-    );
-    assert_causes(&result, order, final_drain);
+    if monitor == Some(true) {
+        let decision = fs::read_to_string(observer.dir.path().join("seal-decision")).unwrap();
+        println!("{decision}; signal to child exit {elapsed:?}");
+    } else {
+        let result = fs::read_to_string(observer.dir.path().join("observer-result")).unwrap();
+        assert!(
+            result.contains(&format!("stdout_failed={final_drain}")),
+            "{result}"
+        );
+        assert_causes(&result, order, final_drain);
+    }
     let log = fs::read_to_string(observer.job.join("stderr.log")).unwrap();
     assert_causes(log.lines().last().unwrap(), order, final_drain);
     if !final_drain {
@@ -494,7 +510,79 @@ enum ReplWriter {
     AfterAcknowledgement,
 }
 
+// Keep startup stderr for a failure report. Once the pipe has been filled,
+// even the readiness probes must leave its read end alone.
+struct ReplProbe<'a> {
+    tty: Terminal,
+    pipe: fs::File,
+    stderr: Vec<u8>,
+    filled: bool,
+    root: &'a Path,
+    session: &'a str,
+}
+
+impl ReplProbe<'_> {
+    async fn until<T>(
+        &mut self,
+        label: &str,
+        end: Instant,
+        mut ready: impl FnMut(&[u8]) -> Option<T>,
+    ) -> T {
+        use std::io::Read;
+        loop {
+            self.tty.pump(true);
+            if !self.filled {
+                match self.pipe.read_to_end(&mut self.stderr) {
+                    Err(error) if error.kind() != std::io::ErrorKind::WouldBlock => {
+                        panic!("{label}: {error}")
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(value) = ready(&self.stderr) {
+                return value;
+            }
+            assert!(Instant::now() < end, "REPL did not reach {label}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+impl Drop for ReplProbe<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let data = self.root.join("data");
+        eprintln!(
+            "REPL stdout/PTY: {}\nstderr before fill: {}",
+            String::from_utf8_lossy(&self.tty.transcript),
+            String::from_utf8_lossy(&self.stderr)
+        );
+        let worker = session_worker::current(&data, self.session);
+        eprintln!("worker: {worker:?}");
+        if let Ok(Some(worker)) = worker {
+            let dir = session_worker::directory(&worker);
+            for file in ["stderr.log", "active.json"] {
+                eprintln!("worker {file}: {:?}", fs::read_to_string(dir.join(file)));
+            }
+        }
+        if let Ok(jobs) = fs::read_dir(data.join("tasks/background")) {
+            for job in jobs.flatten() {
+                for file in ["state.json", "completion.json", "stderr.log"] {
+                    eprintln!(
+                        "{} {file}: {:?}",
+                        job.file_name().to_string_lossy(),
+                        fs::read_to_string(job.path().join(file))
+                    );
+                }
+            }
+        }
+    }
+}
+
 async fn repl_blocked_stderr(stage: ReplWriter) {
+    use axum::response::IntoResponse;
     use deepseek_code_core::services::background_sessions as jobs;
     use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
@@ -505,7 +593,7 @@ async fn repl_blocked_stderr(stage: ReplWriter) {
     let pipe_path = root.join("stderr.fifo");
     let name = CString::new(pipe_path.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let mut pipe = OpenOptions::new()
+    let pipe = OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -514,44 +602,76 @@ async fn repl_blocked_stderr(stage: ReplWriter) {
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", server.local_addr().unwrap());
     let (started, mut streaming) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = tokio::sync::watch::channel(false);
     let model = axum::Router::new().route(
         "/v1/chat/completions",
         axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| {
             let started = started.clone();
+            let mut gate = gate.clone();
             async move {
                 if body["stream"] == true {
                     let _ = started.send(());
-                    return std::future::pending().await;
+                    let _ = gate.wait_for(|released| *released).await;
+                    return ([("content-type", "text/event-stream")],
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"fixture\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").into_response();
                 }
                 axum::Json(serde_json::json!({"choices":[{
                     "message":{"role":"assistant","content":"fixture"},"finish_reason":"stop"
-                }]}))
+                }]})).into_response()
             }
         }),
     );
     tokio::spawn(async move { axum::serve(server, model).await.unwrap() });
-    fs::write(root.join("release"), "").unwrap();
-    let (_gate, mut tty) = start_repl(
+    let (_gate, tty) = start_repl(
         root,
         &session,
         &endpoint,
         Some(ReplRedirect::Stderr(&pipe_path)),
     );
 
-    // Plain stdin is canonical. This line stays available until the editor reads it.
-    tty.send(b"Hold this foreground worker open\n");
-    tokio::time::timeout(Duration::from_secs(15), streaming.recv())
-        .await
-        .expect("real worker never reached the streaming provider")
-        .unwrap();
-    let worker = session_worker::current(&data, &session).unwrap().unwrap();
+    let mut probe = ReplProbe {
+        tty,
+        pipe,
+        stderr: Vec::new(),
+        filled: false,
+        root,
+        session: &session,
+    };
+    let setup_end = || Instant::now() + Duration::from_secs(15);
+    probe
+        .until("idle editor prompt", setup_end(), |bytes| {
+            bytes.ends_with("\n❯ ".as_bytes()).then_some(())
+        })
+        .await;
+    probe.tty.send(b"Hold this foreground worker open\n");
+    probe
+        .until(
+            "accepted prompt starting its supervisor",
+            setup_end(),
+            |_| root.join("entered").is_file().then_some(()),
+        )
+        .await;
+    fs::write(root.join("release"), "").unwrap();
+    let worker = probe
+        .until("running worker", setup_end(), |_| {
+            session_worker::current(&data, &session)
+                .unwrap()
+                .filter(|w| w.status == "running" && w.child_pid.is_some())
+        })
+        .await;
+    probe
+        .until("streaming provider request", setup_end(), |_| {
+            streaming.try_recv().ok()
+        })
+        .await;
     let jobs = jobs::list(&data, Some(&session)).unwrap();
     assert_eq!(jobs.len(), 1);
     let directory = data.join("tasks/background").join(&jobs[0].id);
     let mut writer = lock_writer(&data, &session, stage == ReplWriter::DuringCancellation);
+    probe.filled = true;
     for bytes in [&[b'x'; 4096][..], &[b'x']] {
         loop {
-            match pipe.write(bytes) {
+            match probe.pipe.write(bytes) {
                 Ok(n) => assert!(n > 0),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) => panic!("fill frontend stderr: {e}"),
@@ -559,18 +679,34 @@ async fn repl_blocked_stderr(stage: ReplWriter) {
         }
     }
     let start = Instant::now();
-    assert_eq!(unsafe { libc::kill(tty.pid() as i32, libc::SIGTERM) }, 0);
-    until("REPL cancel marker", || directory.join("cancel").is_file());
+    assert_eq!(
+        unsafe { libc::kill(probe.tty.pid() as i32, libc::SIGTERM) },
+        0
+    );
+    probe
+        .until("cancel marker", start + Duration::from_millis(950), |_| {
+            directory.join("cancel").is_file().then_some(())
+        })
+        .await;
     let marker = start.elapsed();
     assert!(marker < Duration::from_millis(950), "{marker:?}");
     if stage == ReplWriter::AfterAcknowledgement {
-        until("cooperative worker acknowledgement", || {
-            directory.join("completion.json").is_file()
-                && jobs::get(&data, &jobs[0].id).unwrap().finished_ms.is_some()
-        });
+        release.send_replace(true);
+        probe
+            .until(
+                "cooperative worker acknowledgement",
+                start + GRACE + MARGIN,
+                |_| {
+                    (directory.join("completion.json").is_file()
+                        && jobs::get(&data, &jobs[0].id).unwrap().finished_ms.is_some())
+                    .then_some(())
+                },
+            )
+            .await;
         writer = lock_writer(&data, &session, true);
     }
-    let status = tty
+    let status = probe
+        .tty
         .wait_exit_for((GRACE + MARGIN).saturating_sub(start.elapsed()))
         .await;
     let elapsed = start.elapsed();

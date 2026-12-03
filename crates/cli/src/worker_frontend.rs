@@ -2557,6 +2557,28 @@ mod failure_tests {
             return;
         };
         let dir = std::path::PathBuf::from(dir);
+        let mode = std::fs::read_to_string(dir.join("monitor-fixture")).unwrap_or_default();
+        let main = (mode == "seal").then(|| {
+            let (events, receive) = std::sync::mpsc::channel();
+            crate::MAIN_EVENTS.sync_scope(events.clone(), || Shutdown::install().unwrap());
+            Shutdown::single_command(true);
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let status = crate::wait_for_main(receive);
+                let since_signal = crate::signals::termination_started().unwrap().elapsed();
+                std::fs::write(
+                    dir.join("seal-decision"),
+                    format!("ingress to seal {since_signal:?}, {status:?}"),
+                )
+                .unwrap();
+                std::process::exit(if status == std::process::ExitCode::FAILURE {
+                    1
+                } else {
+                    0
+                });
+            });
+            events
+        });
         // The real listeners, in this process only: the parent signals this pid.
         crate::signals::install().unwrap();
         let paths = deepseek_code_core::runtime::RuntimePaths::new(dir.join("data")).unwrap();
@@ -2655,6 +2677,16 @@ mod failure_tests {
             format!("{result:?}\nstdout_failed={stdout_failed}"),
         )
         .unwrap();
+        if let Some(main) = main {
+            main.send(crate::MainEvent::Finished(std::process::ExitCode::FAILURE))
+                .unwrap();
+            std::future::pending::<()>().await;
+        }
+        if mode == "return" {
+            // The companion run measures OS main. End the typed-result probe
+            // here so libtest and Tokio teardown are outside that measurement.
+            std::process::exit(0);
+        }
         println!("observer helper finished: {result:?}");
     }
 
@@ -2677,7 +2709,7 @@ mod failure_tests {
                 .env(OBSERVER_HELPER_DIR, dir)
                 .env_remove("DEEPSEEK_CODE_DATA_DIR")
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
+                .stdout(std::fs::File::create(dir.join("child.stdout")).unwrap())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -2757,7 +2789,9 @@ mod failure_tests {
     fn signal_helper_job(dir: &std::path::Path) -> (String, std::path::PathBuf) {
         assert!(
             signal_wait_for_path(&dir.join("ready"), 20),
-            "the observer helper never became ready"
+            "observer never became ready: stdout={:?} stderr={:?}",
+            std::fs::read_to_string(dir.join("child.stdout")),
+            std::fs::read_to_string(dir.join("child.stderr"))
         );
         let id = std::fs::read_to_string(dir.join("job-id")).unwrap();
         let data = std::path::PathBuf::from(std::fs::read_to_string(dir.join("data-dir")).unwrap());

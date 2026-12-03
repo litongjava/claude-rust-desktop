@@ -155,6 +155,35 @@ fn begin_selected_job(
     service::begin_job_with_target(worker, id, prompt, child)
 }
 
+// The PTY fixture opts in on its own host process. Only request IDs and
+// timestamps reach the host log; Submit arguments and credentials stay private.
+#[derive(Clone, Copy)]
+struct SubmitTiming(Option<uuid::Uuid>);
+
+impl SubmitTiming {
+    fn event(self, phase: &str) {
+        if let Some(id) = self.0 {
+            let _ = crate::terminal_output::write_record(
+                &mut std::io::stderr().lock(),
+                format_args!(
+                    "submit {id} {phase} {}",
+                    chrono::Utc::now().timestamp_micros()
+                ),
+            );
+        }
+    }
+
+    async fn reply(self, stream: service::LocalStream, reply: &Reply) {
+        self.event("reply_start");
+        let result = service::reply(stream, reply).await;
+        self.event(if result.is_ok() {
+            "reply"
+        } else {
+            "reply_error"
+        });
+    }
+}
+
 pub async fn run_from_env() -> Result<bool> {
     let Some(value) = std::env::var_os(service::HOST_ENV) else {
         return Ok(false);
@@ -205,6 +234,8 @@ pub async fn run_from_env() -> Result<bool> {
     // Bind first: a failed listener leaves no registry row behind. One Executor
     // host guard then covers this process from before any Session exists until
     // teardown; the per-turn Session never registers a second row.
+    let trace_submits = std::env::var_os("DCL_TEST_TRACE_SUBMIT").is_some();
+    std::env::remove_var("DCL_TEST_TRACE_SUBMIT");
     let mut listener = service::Listener::bind(&worker)?;
     let mut coordination = crate::local_coordination::register_worker(&worker)
         .await
@@ -277,8 +308,16 @@ pub async fn run_from_env() -> Result<bool> {
                 },
                 stream=listener.accept()=>{
                     let stream=stream?;
+                    let accepted_at = trace_submits.then(|| chrono::Utc::now().timestamp_micros());
                     let parsed=tokio::time::timeout(Duration::from_secs(5),service::read_request(stream)).await;
                     let Ok(Ok((mut stream,request)))=parsed else{continue};
+                    let timing = SubmitTiming(match (&request, accepted_at) {
+                        (Request::Submit { id, .. }, Some(at)) => uuid::Uuid::parse_str(id).ok().inspect(|id| {
+                            let _ = crate::terminal_output::write_record(&mut std::io::stderr().lock(),
+                                format_args!("submit {id} accept {at}"));
+                        }),
+                        _ => None,
+                    });
                     let foreground = matches!(&request, Request::ForegroundSubmit { .. });
                     let submitting = foreground || matches!(&request, Request::Submit { .. });
                     if submitting || matches!(&request, Request::Shutdown) {
@@ -293,7 +332,7 @@ pub async fn run_from_env() -> Result<bool> {
                             // replayed: it is answered as unsubmitted, exactly as any
                             // other refusal, and the turn keeps its admission.
                             if admission==Admission::Expired && submitting {
-                                let _=service::reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
+                                timing.reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
                             }
                     }
                     match request {
@@ -386,10 +425,11 @@ pub async fn run_from_env() -> Result<bool> {
                             else {let _=service::reply(stream,&Reply::ok(None)).await;eprintln!("Worker exit: explicit shutdown");break;}
                         },
                         Request::ForegroundSubmit{id,prompt,arguments,environment} | Request::Submit{id,prompt,arguments,environment}=>{
-                            if fatal.load(Ordering::Acquire) {let _=service::reply(stream,&Reply::error("Session worker is shutting down; prompt was not submitted")).await;continue;}
+                            if fatal.load(Ordering::Acquire) {timing.reply(stream,&Reply::error("Session worker is shutting down; prompt was not submitted")).await;continue;}
                             if active.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {
-                                let _=service::reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
+                                timing.reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
                             }
+                            timing.event("admission");
                             let incoming = environment.iter().find(|(k,_)| k == crate::worker_binding::SNAPSHOT_ENV);
                             let accepted = match incoming {
                                 Some((_,data)) => serde_json::from_str(data).map_err(anyhow::Error::from).and_then(|state| { let paths = RuntimePaths::new(worker.root.clone())?; crate::worker_binding::validate_worker_snapshot(&paths, &worker.session_id, &state)?; binding.install(state) }),
@@ -397,7 +437,7 @@ pub async fn run_from_env() -> Result<bool> {
                             };
                             if let Err(error) = accepted {
                                 active.store(false,Ordering::Release);
-                                let _=service::reply(stream,&Reply::error(error)).await;
+                                timing.reply(stream,&Reply::error(error)).await;
                                 continue;
                             }
                             *current_turn.lock().unwrap_or_else(|e|e.into_inner())=Some(id.clone());
@@ -411,10 +451,10 @@ pub async fn run_from_env() -> Result<bool> {
                             };
                             if let Err(error) = begun {
                                 if let Some(pending) = error.downcast_ref::<service::PendingForegroundCompletion>() {
-                                    let _ = service::reply(stream, &Reply::error(format!("{error:#}"))).await;
+                                    timing.reply(stream, &Reply::error(format!("{error:#}"))).await;
                                     pending.finish(&worker, &id).await?;
                                 } else {
-                                    let _ = service::reply(stream, &Reply::error(error)).await;
+                                    timing.reply(stream, &Reply::error(error)).await;
                                 }
                                 *current_turn.lock().unwrap_or_else(|e|e.into_inner())=None;
                                 active.store(false,Ordering::Release);
@@ -443,6 +483,7 @@ pub async fn run_from_env() -> Result<bool> {
                                 service::set_event_sink(None);
                                 std::env::remove_var(jobs::CONTROL_ENV);
                                 active.store(false,Ordering::Release);
+                                timing.event("release");
                                 admission_released.notify_one();
                                 // Clear this turn's identity only while it still names
                                 // this turn. Admission is already open here, so a newer
@@ -455,7 +496,7 @@ pub async fn run_from_env() -> Result<bool> {
                             });
                             // A lost acknowledgement never causes replay: the job ID is durable.
                             if !foreground {
-                                let _ = service::reply(stream, &Reply::ok(Some(id))).await;
+                                timing.reply(stream, &Reply::ok(Some(id))).await;
                             }
                             idle=Instant::now();
                         },
