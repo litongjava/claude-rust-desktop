@@ -2575,23 +2575,51 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     };
                     if let Err(error) = result { command_eprintln!("Tools: {error:#}"); }
                 },
-                command if deepseek_code_core::skills::aliases::invoked_name(command)
-                    .and_then(|name| skills.get(&format!("/{name}")))
-                    .is_some_and(|description| description.starts_with("[alias] ")) => {
-                    match observing_session(&session, observe_announced, observe_state) {
-                        Ok(true) => command_eprintln!("The session is executing in another process; the prompt was not submitted."),
-                        Ok(false) => if let Err(error) = alias_submission::terminal(cli, &mut session, &line, &mut input, input_origin(scheduled, &line)).await { report_error(error)?; },
-                        Err(error) => command_eprintln!("Session occupancy: {error:#}"),
+                command if command.starts_with('/') => {
+                    let word = command.split_whitespace().next().unwrap_or(command);
+                    let expanded = if scheduled {
+                        None
+                    } else {
+                        match deepseek_code_core::skills::aliases::resolve(&paths.data_dir, &session.workspace, &line) {
+                            Ok(expanded) => expanded,
+                            Err(error) => { report_error(error)?; continue; }
+                        }
+                    };
+                    let scheduled_alias = scheduled && deepseek_code_core::skills::aliases::invoked_name(command)
+                        .and_then(|name| skills.get(&format!("/{name}")))
+                        .is_some_and(|description| description.starts_with("[alias] "));
+                    let origin = input_origin(scheduled, &line);
+                    if expanded.is_none() && !scheduled_alias {
+                        // Discovery for the menu can hide a same-name skill behind an alias
+                        // that was removed while this line was being edited.
+                        let skill = match skills.get(word) {
+                            Some(description) if !scheduled && description.starts_with("[alias] ") => {
+                                match services::context(&paths).and_then(|ctx| skill_commands::discover_commands(&ctx, &session.workspace)) {
+                                    Ok(commands) => commands.get(&word[1..]).is_some_and(|skill| skill.user_invocable),
+                                    Err(error) => { report_error(error)?; continue; }
+                                }
+                            }
+                            entry => entry.is_some(),
+                        };
+                        if !skill {
+                            command_eprintln!("Unknown command: {word}. Use /help; use /multiline to send text starting with /.");
+                            continue;
+                        }
                     }
-                },
-                command if skills.contains_key(command.split_whitespace().next().unwrap_or(command)) => {
                     match observing_session(&session, observe_announced, observe_state) {
+                        Ok(true) if expanded.is_some() || scheduled_alias => command_eprintln!("The session is executing in another process; the prompt was not submitted."),
                         Ok(true) => command_eprintln!("The session is executing in another process; the skill prompt was not submitted. Use /continue to return to it, /tasks to inspect it, or wait for it to finish."),
-                        Ok(false) => if let Err(error) = session.turn(cli, &line, &mut input, input_origin(scheduled, &line)).await { report_error(error)?; },
+                        Ok(false) => {
+                            let result = match expanded {
+                                Some(prompt) => prompt_turn(cli, &mut session, &prompt, &mut input, TurnOrigin::Alias(&line)).await,
+                                None if scheduled_alias => prompt_turn(cli, &mut session, &line, &mut input, origin).await,
+                                None => session.turn(cli, &line, &mut input, origin).await,
+                            };
+                            if let Err(error) = result { report_error(error)?; }
+                        }
                         Err(error) => command_eprintln!("Session occupancy: {error:#}"),
                     }
                 },
-                command if command.starts_with('/') => command_eprintln!("Unknown command: {}. Use /help; use /multiline to send text starting with /.", command.split_whitespace().next().unwrap_or(command)),
                 _ => match observing_session(&session, observe_announced, observe_state) {
                     Ok(true) => command_eprintln!("The session is executing in another process; the prompt was not submitted. Use /continue to return to it, /tasks to inspect it, or wait for it to finish."),
                     Ok(false) => if let Err(error) = prompt_turn(cli, &mut session, &line, &mut input, input_origin(scheduled, &line)).await { report_error(error)?; },

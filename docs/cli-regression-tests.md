@@ -820,6 +820,7 @@ cargo test --locked -p deepseek-code-cli --test sessions_misc project_alias_sdk_
 5. `project_aliases_submission_matrix` 对 print、SDK 文本与图片块、Linux worker 终端提交相同输入，核对别名与普通消息的请求、图片、授权行和无效图片拒绝。SDK 只传显式图片块；使用 agent initialPrompt 时仍保留普通消息的图文顺序。在终端执行 `/subtask /pull sample.png`，子任务应收到原文和有效图片。另以 `sessions send` 投递别名原文，按 Desktop 编辑后再次交付，并验证旧版能依次消费该条和后续文字。运行中输入 `/pull 图片路径 && /install` 按 Enter，待当前回合结束后应仅发送一次；用 Tab 排队结果相同。
 6. 两个同名项目并发打开手写目录时只允许一个取得原目录。用 CRLF 编辑 `.workspace` 后重新打开原项目；同名项目仍隔离。在目标路径建一个目录，再尝试改名，核对原文件内容及目录均保留。手写 `help.md`、`new.md` 在面板和文本列表中显示为无效。
 7. 将别名目录设为不可读，检查终端启动、命令列表和普通消息。只有打开 `/alias` 时应显示读取错误。
+8. 在终端输入 `/a sample.png`，保留草稿。按 Enter 前新增同名别名时，请求应含别名正文和图片；删除别名时，应执行已安装的同名技能，只把文件名作为技能参数。没有同名技能则提示未知命令，不发送请求。
 
 ### N1. 运行中会话的 MCP 与技能重载（I54）
 

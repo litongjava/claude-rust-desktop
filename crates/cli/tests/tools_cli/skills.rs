@@ -997,6 +997,120 @@ async fn project_aliases_expand_alone_and_chained_only_in_their_project() {
 #[path = "../support/linux_terminal.rs"]
 mod alias_terminal;
 
+#[cfg(target_os = "linux")]
+async fn change_alias_during_draft(add: bool, skill_installed: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("project");
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(&work).unwrap();
+    if skill_installed {
+        let skill = work.join(".claude/skills/a");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: a\ndescription: Test skill\n---\nSKILL_BODY $ARGUMENTS",
+        )
+        .unwrap();
+    }
+    alias_terminal::image_prompt(&work, "");
+    std::fs::rename(work.join("pixel.png"), work.join("sample.png")).unwrap();
+    let save = || {
+        deepseek_code_core::skills::aliases::save(&data, &work, None, "a", "", "ALIAS_BODY")
+            .unwrap()
+    };
+    if !add {
+        save();
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    alias_terminal::write_provider(&data, &format!("http://{}", listener.local_addr().unwrap()));
+    std::fs::write(
+        data.join("config/startup-prompts.json"),
+        json!({"trusted_folders":[work]}).to_string(),
+    )
+    .unwrap();
+    let app = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .with_state(requests.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let cmd = alias_terminal::Terminal::command(
+        portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl")),
+        &work,
+        &data,
+        &temp.path().join("coord"),
+        true,
+        true,
+    );
+    let mut tty = alias_terminal::Terminal::spawn_at(cmd, 40, 100);
+    tty.wait_output(b"> ", true).await;
+    tty.send(b"/a sample.png");
+    tty.wait_output(b"sample.png", true).await;
+    if add {
+        save();
+    } else {
+        std::fs::remove_file(data.join("alias/project/a.md")).unwrap();
+    }
+    tty.send(b"\r");
+    let notice: &[u8] = if add || skill_installed {
+        b"Verified skill result"
+    } else {
+        b"Unknown command: /a"
+    };
+    tty.wait_output(notice, true).await;
+    let end = tty
+        .transcript
+        .windows(notice.len())
+        .position(|s| s == notice)
+        .unwrap()
+        + notice.len();
+    tty.wait_output_since(end, b"> ", true).await;
+    tty.submit("/exit", true).await;
+    tty.wait_success().await;
+    server.abort();
+
+    let requests = requests.lock().unwrap();
+    let turns: Vec<_> = requests
+        .iter()
+        .filter(|request| request["stream"] == true)
+        .collect();
+    assert_eq!(turns.len(), usize::from(add || skill_installed));
+    if let Some(turn) = turns.first() {
+        let content = &turn["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rfind(|m| m["role"] == "user")
+            .unwrap()["content"];
+        let wire = content.to_string();
+        let has_image = content
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "image_url"));
+        assert_eq!(
+            (
+                wire.contains("ALIAS_BODY"),
+                wire.contains("SKILL_BODY"),
+                has_image
+            ),
+            (add, !add, add),
+            "{wire}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_aliases_added_during_draft_takes_precedence_over_skill() {
+    change_alias_during_draft(true, true).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_aliases_removed_during_draft_falls_back_to_skill_or_unknown_command() {
+    change_alias_during_draft(false, true).await;
+    change_alias_during_draft(false, false).await;
+}
+
 /// Exercise the same typed line through each frontend. Capture its request
 /// and ledger separately: a matching transcript alone proves neither.
 #[cfg(target_os = "linux")]
