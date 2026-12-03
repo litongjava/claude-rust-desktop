@@ -51,7 +51,7 @@ pub fn transcript_of(
     session: &Session,
     id: &str,
 ) -> Result<Vec<crate::terminal::change_view::Line>> {
-    conversation(session, id, true, None, false, None, None)
+    TranscriptSource::new(session, id)?.details()
 }
 
 /// Print the readable /history transcript through the same presenter as Ctrl+O.
@@ -335,7 +335,7 @@ impl TranscriptSource {
         })
     }
 
-    pub(crate) fn observed_details(&self) -> Result<Vec<crate::terminal::change_view::Line>> {
+    pub(crate) fn details(&self) -> Result<Vec<crate::terminal::change_view::Line>> {
         let repo = self.owner.repository();
         let running = if repo.execution_active(&self.data_dir)? {
             repo.running_turn()?
@@ -350,10 +350,6 @@ impl TranscriptSource {
             running.as_ref().map(|turn| turn.turn_id.as_str()),
             None,
         )
-    }
-
-    pub(crate) fn details(&self) -> Result<Vec<crate::terminal::change_view::Line>> {
-        read_conversation(self, true, None, false, None, None)
     }
 }
 
@@ -862,8 +858,13 @@ fn resumed_answers_keep_markdown_colors_and_flush_tables() {
         .contains("\x1b["));
 }
 
-#[tokio::test]
-async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
+#[cfg(test)]
+async fn pending_read_fixture() -> (
+    tempfile::TempDir,
+    Session,
+    deepseek_code_core::db::turn_repo::TurnTimer,
+    String,
+) {
     use clap::Parser;
     use deepseek_code_core::db::{message_repo, turn_repo};
     let root = tempfile::tempdir().unwrap();
@@ -911,6 +912,44 @@ async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
         })
         .unwrap()
         .unwrap();
+    (root, session, timer, message)
+}
+
+#[tokio::test]
+async fn active_session_preview_marks_only_the_owned_unfinished_call() {
+    let (root, mut session, _timer, _) = pending_read_fixture().await;
+    let owner = session.selected_session().unwrap();
+    let other = session
+        .store
+        .create(root.path(), "fixture", "fixture")
+        .unwrap();
+    session
+        .resume_saved(&session.paths.clone(), &other)
+        .await
+        .unwrap();
+    for compact in [false, true] {
+        let _layout = crate::terminal::presentation::scoped(false, compact);
+        let preview =
+            || crate::terminal::change_view::plain(&transcript_of(&session, owner.id()).unwrap());
+        let lease = owner.acquire_execution().unwrap();
+        let active = preview();
+        assert!(active.contains("○ #2 Read(running.txt)"), "{active}");
+        assert!(active.contains("● #1 Read(completed.txt)"), "{active}");
+        drop(lease);
+        let stored = preview();
+        assert!(
+            stored.contains("● #2 Read(running.txt)") && !stored.contains('○'),
+            "{stored}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
+    use deepseek_code_core::db::message_repo;
+    let (root, session, timer, message) = pending_read_fixture().await;
+    let paths = &session.paths;
+    let id = session.id.clone();
     let turn = timer.record().turn_id.clone();
     let mut recorded = crate::terminal::scrollback::Scrollback::default();
     let mut view = ResumedView {
@@ -960,12 +999,6 @@ async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
         .unwrap()
         .acquire_execution()
         .unwrap();
-    for compact in [false, true] {
-        let _layout = crate::terminal::presentation::scoped(false, compact);
-        let source = TranscriptSource::new(&session, &id).unwrap();
-        let details = crate::terminal::change_view::plain(&source.observed_details().unwrap());
-        assert!(details.contains("○ #2 Read(running.txt)"), "{details}");
-    }
     let first = observer
         .poll_at(&paths.data_dir, &session.store.db, &id, Some(root.path()))
         .unwrap();

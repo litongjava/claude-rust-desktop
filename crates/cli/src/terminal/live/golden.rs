@@ -165,7 +165,7 @@ async fn default_transcript_matches_main_in_all_four_views() {
     let result = json!({
         "running":running,
         "inline":frame.scrollback.all(),
-        "mid_turn_ctrl_o":super::super::transcript_pager::golden_rows(&[],&frame.detailed_log(&state,99,true,true)),
+        "mid_turn_ctrl_o":super::super::transcript_pager::golden_rows(&[],&frame.detailed_log(&state,99,true)),
         "idle_ctrl_o":super::super::transcript_pager::golden_rows(&idle,&[]),
         "resume":crate::repl::golden_resumed_rows(&session),
     });

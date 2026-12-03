@@ -366,10 +366,8 @@ pub(super) fn mark_running(line: &mut Line) {
 }
 
 pub(crate) fn running_tool_call(label: &str, number: Option<usize>) -> Line {
-    let mut line = Line(vec![
-        span(RUNNING_MARKER, Style::TerminalDefault),
-        span(label, Style::TerminalDefault),
-    ]);
+    let mut line = tool_call(label, "", false);
+    mark_running(&mut line);
     if let Some(number) = number {
         number_header(&mut line, number);
     }

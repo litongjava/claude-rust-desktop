@@ -615,16 +615,6 @@ struct Running {
     shell: bool,
 }
 
-impl Running {
-    fn finished_header(&self) -> change_view::Line {
-        let mut header = self.header.clone();
-        if let Some(marker) = header.0.first_mut() {
-            marker.text = change_view::FINISHED_MARKER.into();
-        }
-        header
-    }
-}
-
 /// Rows of reasoning shown under `● Thinking for 2s…` while it streams.
 const THINKING_PREVIEW_ROWS: usize = 2;
 
@@ -1515,8 +1505,12 @@ fn compact_running_header(call: &Running, width: usize, color: bool) -> String {
     )
 }
 
-fn detail_heading(state: &State, id: &str, title: &str) -> change_view::Line {
-    let marker = if state.running.iter().any(|call| call.id == id) {
+fn detail_heading(
+    running: &std::collections::HashSet<&str>,
+    id: &str,
+    title: &str,
+) -> change_view::Line {
+    let marker = if running.contains(id) {
         change_view::RUNNING_MARKER
     } else {
         change_view::FINISHED_MARKER
@@ -1780,115 +1774,34 @@ struct Frame {
     history_view: super::transcript_pager::HistoryView,
     composer_height: usize,
 }
-// Row ranges belong to tool occurrences, so transcript text containing the
-// same glyphs or command cannot be mistaken for a pending header.
-#[derive(Default)]
-struct PagerCalls {
-    ranges: Vec<(String, std::ops::Range<usize>)>,
-    results: std::collections::HashMap<String, Vec<String>>,
-}
-
-impl PagerCalls {
-    fn track(&mut self, id: &str, range: std::ops::Range<usize>) {
-        self.ranges.push((id.to_owned(), range));
-    }
-
-    fn update(&mut self, update: &Update, running: &[Running], width: usize, color: bool) -> bool {
-        let (id, lines) = match update {
-            Update::Finished(id, _, _, short, full) => (id, full.as_ref().unwrap_or(short)),
-            Update::BackgroundFinished(id, _, _, _, full, _) => (id, full),
-            Update::Stop(_) | Update::DetachPending => {
-                let mut changed = false;
-                for call in running {
-                    if self.results.contains_key(&call.id) {
-                        continue;
-                    }
-                    let rows = if matches!(update, Update::DetachPending) {
-                        Vec::new()
-                    } else {
-                        vec![change_view::render(&call.finished_header(), width, color)]
-                    };
-                    self.results.insert(call.id.clone(), rows);
-                    changed = true;
-                }
-                return changed;
-            }
-            _ => return false,
-        };
-        if !self.ranges.iter().any(|(call, _)| call == id) {
-            return false;
-        }
-        self.results.insert(
-            id.clone(),
-            super::transcript_pager::styled_rows(
-                super::tool_view::detail_lines(lines),
-                width,
-                color,
-            ),
-        );
-        true
-    }
-
-    fn replace(&self, original: &[String]) -> Vec<String> {
-        let mut rows = Vec::new();
-        let mut copied = 0;
-        let mut shown = std::collections::HashSet::new();
-        for (id, range) in &self.ranges {
-            if let Some(result) = self.results.get(id) {
-                rows.extend_from_slice(&original[copied..range.start]);
-                if shown.insert(id) {
-                    rows.extend_from_slice(result);
-                }
-                copied = range.end;
-            }
-        }
-        rows.extend_from_slice(&original[copied..]);
-        rows
-    }
-}
 impl Frame {
     fn default_detailed_log(
         &self,
         state: &State,
         width: usize,
         color: bool,
-        include_running: bool,
-        calls: &mut PagerCalls,
+        running: &std::collections::HashSet<&str>,
     ) -> Vec<String> {
-        let mut logged = Vec::new();
-        for (block, text) in &self.logged {
-            if let Some((id, _)) =
-                block.and_then(|block| self.tool_blocks.iter().find(|(_, b)| **b == block))
-            {
-                if !include_running {
-                    continue;
-                }
-                calls.track(id, logged.len()..logged.len() + 1);
-            }
-            logged.push(text.clone());
-        }
+        let mut logged = self
+            .logged
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect::<Vec<_>>();
         for (id, title, body) in &state.detail_entries {
-            if !include_running && state.running.iter().any(|call| call.id == *id) {
-                continue;
-            }
             if logged
                 .last()
                 .is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty())
             {
                 logged.push(String::new());
             }
-            let start = logged.len();
             logged.push(change_view::render(
-                &detail_heading(state, id, title),
+                &detail_heading(running, id, title),
                 width,
                 color,
             ));
             logged.extend(body.lines().map(|line| {
                 change_view::render(&change_view::body(&format!("  {line}")), width, color)
             }));
-            if state.running.iter().any(|call| call.id == *id) {
-                calls.track(id, start..logged.len());
-            }
         }
         if !state.markdown.preview(&state.partial, width).is_empty() {
             if logged
@@ -1907,58 +1820,24 @@ impl Frame {
         );
         logged
     }
-    fn detailed_log(
-        &self,
-        state: &State,
-        width: usize,
-        color: bool,
-        include_running: bool,
-    ) -> Vec<String> {
-        self.tracked_detailed_log(
-            state,
-            width,
-            color,
-            include_running,
-            &mut PagerCalls::default(),
-        )
-    }
-
-    fn tracked_detailed_log(
-        &self,
-        state: &State,
-        width: usize,
-        color: bool,
-        include_running: bool,
-        calls: &mut PagerCalls,
-    ) -> Vec<String> {
+    fn detailed_log(&self, state: &State, width: usize, color: bool) -> Vec<String> {
+        let running = state.running.iter().map(|call| call.id.as_str()).collect();
         if !super::presentation::current().compact {
-            return self.default_detailed_log(state, width, color, include_running, calls);
+            return self.default_detailed_log(state, width, color, &running);
         }
         let mut logged = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for (block, text) in &self.logged {
             match block {
-                Some(id)
-                    if seen.insert(*id)
-                        && (include_running
-                            || !self.tool_blocks.values().any(|pending| pending == id)) =>
-                {
-                    let start = logged.len();
-                    logged.extend(self.scrollback.detail_block(*id, width, color));
-                    if let Some((call, _)) = self.tool_blocks.iter().find(|(_, block)| *block == id)
-                    {
-                        calls.track(call, start..logged.len());
-                    }
+                Some(id) if seen.insert(*id) => {
+                    logged.extend(self.scrollback.detail_block(*id, width, color))
                 }
                 Some(_) => {}
                 None => logged.push(text.clone()),
             }
         }
         for (id, title, body) in &state.detail_entries {
-            if self.completed_calls.contains(id)
-                || self.tool_blocks.contains_key(id)
-                || (!include_running && state.running.iter().any(|call| call.id == *id))
-            {
+            if self.completed_calls.contains(id) || self.tool_blocks.contains_key(id) {
                 continue;
             }
             if logged
@@ -1967,23 +1846,18 @@ impl Frame {
             {
                 logged.push(String::new());
             }
-            let start = logged.len();
             if let Some(snapshot) = inspected_command(state, id) {
                 for line in snapshot.lines() {
                     logged.extend(super::markdown::wrap_styled(line, "", "", width));
                 }
-                calls.track(id, start..logged.len());
                 continue;
             }
-            let mut lines = vec![detail_heading(state, id, title)];
+            let mut lines = vec![detail_heading(&running, id, title)];
             lines.extend(
                 body.lines()
                     .map(|line| change_view::body(&format!("  {line}"))),
             );
             logged.extend(super::transcript_pager::styled_rows(&lines, width, color));
-            if state.running.iter().any(|call| call.id == *id) {
-                calls.track(id, start..logged.len());
-            }
         }
         if !state.markdown.preview(&state.partial, width).is_empty() {
             if logged.last().is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty()) { logged.push(String::new()); }
@@ -2256,23 +2130,11 @@ impl Frame {
             let block = self.log_block(vec![short], full);
             self.scrollback.bind_call(block, &id);
             self.tool_blocks.insert(id.clone(), block);
-        } else {
-            self.log_wrapped_mcp_header(&id, &header, crate::terminal::size().0);
+        } else if super::tool_view::is_mcp_header(&header) {
+            let block = self.log_block(vec![header.clone()], vec![header.clone()]);
+            self.tool_blocks.insert(id.clone(), block);
         }
         state.running.push(Running { id, header, started: Instant::now(), shell });
-    }
-
-    // A single-row MCP header fits in the transient frame. Only commit early
-    // when the original multiline input must remain available in scrollback.
-    fn log_wrapped_mcp_header(&mut self, id: &str, header: &change_view::Line, columns: u16) {
-        if super::tool_view::is_mcp_header(header)
-            && !self.tool_blocks.contains_key(id)
-            && change_view::plain(std::slice::from_ref(header)).width()
-                > usize::from(columns.saturating_sub(1))
-        {
-            let block = self.log_block(vec![header.clone()], vec![header.clone()]);
-            self.tool_blocks.insert(id.to_owned(), block);
-        }
     }
 
     fn finish_call(
@@ -2314,20 +2176,12 @@ impl Frame {
                     .replace_block(block, short.clone(), full.clone(), bottom)
             {
                 if !super::presentation::current().compact {
-                    // The detailed log keeps this turn only. Preserve block IDs
-                    // and replace the original rows, including any offscreen part.
-                    if let Some(first) = self.logged.iter().position(|(id, _)| *id == Some(block)) {
-                        let count = self.logged[first..]
-                            .iter()
-                            .take_while(|(id, _)| *id == Some(block))
-                            .count();
-                        self.logged.splice(
-                            first..first + count,
-                            self.scrollback
-                                .block_rows(block)
-                                .map(|row| (Some(block), row.to_owned())),
-                        );
-                    }
+                    self.logged = self
+                        .scrollback
+                        .all()
+                        .into_iter()
+                        .map(|row| (None, row))
+                        .collect();
                 }
                 // A fast call can finish before its pending header is painted. Keep
                 // queued rows preceding it, including other calls completed this tick.
@@ -2492,11 +2346,6 @@ impl Frame {
     }
 
     fn draw_at(&mut self, state: &mut State, size: (u16, u16)) -> io::Result<()> {
-        if self.size.0 != size.0 && !super::presentation::current().compact {
-            for call in &state.running {
-                self.log_wrapped_mcp_header(&call.id, &call.header, size.0);
-            }
-        }
         let width = (size.0 as usize).saturating_sub(1).max(4);
         let color = std::env::var_os("NO_COLOR").is_none();
         let prompt = if state.answer.is_some() { "Answer \u{203a} ".to_owned() } else { format!("{} ", crate::terminal::prompt_glyph()) };
@@ -2965,7 +2814,6 @@ fn run(
     let mut drag_mouse = None;
     let mut last_drag = Instant::now();
     let mut input_reader = super::paste_input::Reader::new()?;
-    let mut deferred = std::collections::VecDeque::new();
     screen.draw(state)?;
     loop {
         let mut dirty = false;
@@ -2983,7 +2831,7 @@ fn run(
             selection_copy_at = None;
         }
         while !selection.retained() {
-            match deferred.pop_front().map_or_else(|| updates.try_recv(), Ok) {
+            match updates.try_recv() {
                 Ok(Update::Copy(number, command, body)) => {
                     screen.scrollback.bind_tool_copy(number, command, body)
                 }
@@ -3291,7 +3139,10 @@ fn run(
                         let _ = actions.send(Action::Draft(draft));
                     }
                     for call in std::mem::take(&mut state.running) {
-                        let header = call.finished_header();
+                        let mut header = call.header;
+                        if let Some(marker) = header.0.first_mut() {
+                            marker.text = change_view::FINISHED_MARKER.into();
+                        }
                         screen.finish_tool_block(&call.id, vec![header.clone()], vec![header]);
                     }
                     // As in the reference CLI, after a blank line:
@@ -3590,30 +3441,9 @@ fn run(
                         // calls included, in the full-screen pager.
                         let width = crate::terminal::size().0.saturating_sub(1) as usize;
                         let color = std::env::var_os("NO_COLOR").is_none();
-                        let mut calls = PagerCalls::default();
-                        let logged =
-                            screen.tracked_detailed_log(state, width, color, true, &mut calls);
-                        let outcome = super::transcript_pager::run_with_logged(
-                            &state.transcript,
-                            &logged,
-                            &mut || input_reader.next(Duration::from_millis(100)),
-                            &mut || {
-                                if calls.ranges.is_empty() {
-                                    return None;
-                                }
-                                let mut changed = false;
-                                for update in updates.try_iter() {
-                                    changed |= calls.update(&update, &state.running, width, color);
-                                    // Replay every event in order when the inline frame resumes.
-                                    deferred.push_back(update);
-                                }
-                                changed.then(|| (state.transcript.clone(), calls.replace(&logged)))
-                            },
-                        )?;
+                        let logged = screen.detailed_log(state, width, color);
+                        let outcome = super::transcript_pager::run_with_logged(&state.transcript, &logged, &mut || input_reader.next(Duration::from_millis(100)))?;
                         if matches!(outcome, super::transcript_pager::Outcome::PrintToScrollback) {
-                            // The frame still owns pending calls. Copy only settled
-                            // entries to a permanent snapshot in native scrollback.
-                            let settled = screen.detailed_log(state, width, color, false);
                             for row in super::transcript_pager::printed_rows(
                                 &state.transcript,
                                 width,
@@ -3621,8 +3451,8 @@ fn run(
                             ) {
                                 screen.log_rendered(&row);
                             }
-                            for line in settled {
-                                screen.log_rendered(&line);
+                            for line in &logged {
+                                screen.log_rendered(line);
                             }
                         }
                         screen.size = (0, 0);
@@ -4442,7 +4272,7 @@ mod tests {
                 && pending.contains("Running"),
             "{pending}"
         );
-        let details = frame.detailed_log(&state, 80, false, true).join("\n");
+        let details = frame.detailed_log(&state, 80, false).join("\n");
         assert_eq!(details.matches("file_path").count(), 1);
         frame
             .finish_call(
@@ -4606,7 +4436,7 @@ mod tests {
             );
             snapshot.trim_end().to_owned()
         });
-        let rows = Frame::default().detailed_log(&state, 100, false, true);
+        let rows = Frame::default().detailed_log(&state, 100, false);
         assert_eq!(rows.join("\n"), snapshots.join("\n\n"));
     }
 
@@ -5261,7 +5091,7 @@ mod tests {
         finish_text(&mut state, &mut screen);
         screen.log("NOTICE_SENTINEL").unwrap();
         stream_text(&mut state, &mut screen, "PARTIAL_SENTINEL");
-        let logged = screen.detailed_log(&state, 80, false, true).join("\n");
+        let logged = screen.detailed_log(&state, 80, false).join("\n");
         for text in ["ANSWER_SENTINEL", "NOTICE_SENTINEL", "PARTIAL_SENTINEL"] {
             assert_eq!(logged.matches(text).count(), 1);
         }
@@ -5289,7 +5119,7 @@ mod tests {
             "Edit - completed".into(),
             "Input: raw payload".into(),
         ));
-        let live = frame.detailed_log(&state, 16, true, true);
+        let live = frame.detailed_log(&state, 16, true);
         let idle = super::super::transcript_pager::styled_rows(
             &tool_view::expanded("Edit", &input, &output, false, None),
             16,

@@ -207,44 +207,66 @@ fn tool_markers_follow_results_errors_and_interrupts_in_both_layouts() {
                         .unwrap()
                         .starts_with("○ #1 Bash("));
                 }
-                let mut page = PagerCalls::default();
-                let original = frame.tracked_detailed_log(&state, 40, false, true, &mut page);
-                assert!(original.join("\n").contains("○ "));
-                assert!(!frame
-                    .detailed_log(&state, 40, false, false)
+                assert!(frame
+                    .detailed_log(&state, 40, false)
                     .join("\n")
-                    .contains('○'));
+                    .contains("○ "));
 
                 if outcome == "interrupt" {
                     display.finish_interrupted_calls();
                 } else {
                     display.tool_finished("one", name, &input, "marker result", outcome == "error");
                 }
-                let (defer, replay) = mpsc::channel();
-                for event in receive.try_iter() {
-                    page.update(&event, &state.running, 40, false);
-                    defer.send(event).unwrap();
-                }
-                let updated = page.replace(&original).join("\n");
-                assert!(
-                    updated.contains("● #1")
-                        && !updated.contains('○')
-                        && !updated.contains("click to collapse"),
-                    "{updated}"
-                );
-                dispatch(&replay, &mut frame, &mut state);
+                dispatch(&receive, &mut frame, &mut state);
                 assert!(state.running.is_empty());
                 let rows =
                     super::super::markdown::plain_rendered(&frame.scrollback.all().join("\n"));
                 assert_eq!(rows.matches("● #1 ").count(), 1, "{outcome} {name}: {rows}");
                 assert!(!rows.contains('○'));
                 assert!(!frame
-                    .detailed_log(&state, 40, false, true)
+                    .detailed_log(&state, 40, false)
                     .join("\n")
                     .contains('○'));
             }
         }
     }
+}
+
+#[test]
+fn short_and_wrapped_mcp_calls_keep_their_copy_targets_and_start_order() {
+    let _layout = crate::terminal::presentation::scoped(false, false);
+    let temp = tempfile::tempdir().unwrap();
+    let (mut display, receive) = scripted_display(&temp.path().join("keys"));
+    let mut frame = Frame::default();
+    let mut state = State::new("ask".into());
+    let name = "mcp__fixture__echo";
+    let short = serde_json::json!({"q":"one"});
+    let long = serde_json::json!({"q":"界".repeat(120)});
+    display.tool_started("short", name, &short);
+    display.tool_started("long", name, &long);
+    dispatch(&receive, &mut frame, &mut state);
+    let block = frame.tool_blocks["short"];
+    assert_eq!(
+        frame.scrollback.copy_presentation(0, 80).unwrap(),
+        format!("○ #1 {name}({short})")
+    );
+    assert!(frame.tool_blocks["long"] > block);
+    display.tool_finished("long", name, &long, "second", false);
+    dispatch(&receive, &mut frame, &mut state);
+    let text = super::super::markdown::plain_rendered(&frame.scrollback.all().join("\n"));
+    assert!(
+        text.starts_with("○ #1 ") && text.contains("● #2 "),
+        "{text}"
+    );
+    display.tool_finished("short", name, &short, "first", false);
+    dispatch(&receive, &mut frame, &mut state);
+    let text = super::super::markdown::plain_rendered(&frame.scrollback.all().join("\n"));
+    assert!(
+        text.starts_with("● #1 ") && text.contains("● #2 "),
+        "{text}"
+    );
+    assert_eq!(text.matches(name).count(), 2);
+    assert!(!text.contains('○'));
 }
 
 #[test]

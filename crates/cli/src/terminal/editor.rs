@@ -192,9 +192,6 @@ fn repaint_main_viewport(
 pub struct PromptEditor {
     notices: Option<std::sync::mpsc::Receiver<String>>,
     observations: Option<std::sync::mpsc::Receiver<super::ObservationMessage>>,
-    // A turn may yield the current prompt while its pager is open. Keep the
-    // consumed notifications until the next inline frame has applied them.
-    deferred_observations: Vec<super::ObservationMessage>,
     /// Persistent read-only line shown directly above the composer.
     observation_status: Option<String>,
     /// Ctrl+T in the observer applies only to this stretch of read-only input.
@@ -252,7 +249,6 @@ impl Default for PromptEditor {
         Self {
             notices: None,
             observations: None,
-            deferred_observations: Vec::new(),
             observation_status: None,
             observation_todos_collapsed: false,
             observed_text: Vec::new(),
@@ -2095,10 +2091,17 @@ impl PromptEditor {
                     screen.align_transcript = !above.has_welcome();
                 }
             }
-            let mut observations = std::mem::take(&mut self.deferred_observations);
-            if let Some(receiver) = &self.observations {
-                observations.extend(receiver.try_iter());
-            }
+            let observations: Vec<_> = self
+                .observations
+                .as_ref()
+                .map(|observations| {
+                    let mut messages = Vec::new();
+                    while let Ok(message) = observations.try_recv() {
+                        messages.push(message);
+                    }
+                    messages
+                })
+                .unwrap_or_default();
             if !observations.is_empty() {
                 if observations_refresh_todos(&observations) {
                     todo_list = self.read_todos();
@@ -3356,47 +3359,25 @@ impl PromptEditor {
                     }
                     shortcuts = false;
                     if control && key.code == KeyCode::Char('o') {
-                        let observing = self.observation_status.is_some();
-                        let mut observed = None;
-                        if self.details.entries.is_empty() {
-                            if let Some(source) = &self.transcript_source {
-                                if observing {
-                                    observed = source.observed_details().ok();
-                                } else if crate::terminal::presentation::current().compact {
-                                    if let Ok(lines) = source.details() {
-                                        self.transcript = lines;
-                                    }
-                                }
+                        if (self.observation_status.is_some()
+                            || crate::terminal::presentation::current().compact)
+                            && self.details.entries.is_empty()
+                        {
+                            if let Some(lines) = self
+                                .transcript_source
+                                .as_ref()
+                                .and_then(|source| source.details().ok())
+                            {
+                                self.transcript = lines;
                             }
                         }
-                        // Pending rows belong to this snapshot. The observer appends
-                        // settled results to the persistent transcript on its next poll.
-                        let transcript = observed.as_deref().unwrap_or(&self.transcript);
-                        if self.details.entries.is_empty() && !transcript.is_empty() {
+                        if self.details.entries.is_empty() && !self.transcript.is_empty() {
                             // As in the reference CLI: a full-screen pager over the
                             // whole conversation; `[` prints it into scrollback.
-                            let mut updated = None;
-                            let outcome = crate::terminal::transcript_pager::run_with_logged(
-                                transcript,
-                                &[],
+                            let outcome = crate::terminal::transcript_pager::run(
+                                &self.transcript,
                                 &mut || read_editor_event(&mut input_reader),
-                                &mut || {
-                                    if !observing {
-                                        return None;
-                                    }
-                                    let receiver = self.observations.as_ref()?;
-                                    let before = self.deferred_observations.len();
-                                    self.deferred_observations.extend(receiver.try_iter());
-                                    if self.deferred_observations.len() == before {
-                                        return None;
-                                    }
-                                    let lines =
-                                        self.transcript_source.as_ref()?.observed_details().ok()?;
-                                    updated = Some(lines.clone());
-                                    Some((lines, Vec::new()))
-                                },
                             )?;
-                            let transcript = updated.as_deref().unwrap_or(transcript);
                             screen.invalidated = true;
                             self.transcript_printed = true;
                             if matches!(outcome, crate::terminal::transcript_pager::Outcome::Closed)
@@ -3408,7 +3389,7 @@ impl PromptEditor {
                             let color = std::env::var_os("NO_COLOR").is_none();
                             let mut text = String::from("\x1b[?2026h");
                             for row in crate::terminal::transcript_pager::printed_rows(
-                                transcript,
+                                &self.transcript,
                                 width,
                                 color,
                             ) {

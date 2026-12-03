@@ -178,13 +178,6 @@ pub(crate) fn compact_key(key: crossterm::event::KeyEvent) -> bool {
 }
 
 impl Scrollback {
-    pub(super) fn block_rows(&self, id: usize) -> impl Iterator<Item = &str> {
-        self.logged
-            .iter()
-            .filter(move |row| row.block == Some(id))
-            .map(|row| row.text.as_str())
-    }
-
     pub(super) fn last_block(&self) -> Option<usize> {
         self.logged.back()?.block
     }
@@ -757,7 +750,18 @@ impl Scrollback {
             fresh = task.details(block.full_header(), root, session, false);
             &fresh[..]
         } else {
-            super::tool_view::detail_lines(&block.full)
+            let mut full = &block.full[..];
+            if full.last().is_some_and(|line| {
+                change_view::plain(std::slice::from_ref(line)) == super::tool_view::COLLAPSE_HINT
+            }) {
+                full = &full[..full.len() - 1];
+                // Elapsed time belongs to the inline disclosure. Saved tool rows
+                // do not carry it when reopening the detailed transcript.
+                if full.last().is_some_and(|row| matches!(row.0.as_slice(), [span] if matches!(span.style, change_view::Style::Muted) && span.text.starts_with("  • "))) {
+                    full = &full[..full.len()-1];
+                }
+            }
+            full
         };
         super::transcript_pager::styled_rows(lines, width, color)
     }

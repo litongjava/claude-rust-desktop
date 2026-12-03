@@ -63,7 +63,7 @@ fn default_rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
             .first()
             .map(|span| span.style)
             .unwrap_or(change_view::Style::Body);
-        // Continuation rows keep the line's indent: two cells after a call marker or
+        // Continuation rows keep the line's indent: two cells after a `●` or
         // `❯` marker, otherwise its leading spaces.
         let indent = if change_view::strip_call_marker(plain).is_some()
             || plain.starts_with(crate::terminal::prompt_glyph())
@@ -112,7 +112,7 @@ fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
             rows.push(Row { styled: change_view::render(line, width, color), plain: plain.to_owned() });
             continue;
         }
-        // Continuation rows keep the line's indent: two cells after a call marker or
+        // Continuation rows keep the line's indent: two cells after a `●` or
         // `❯` marker, otherwise its leading spaces.
         let indent = if change_view::strip_call_marker(plain).is_some()
             || plain.starts_with(crate::terminal::prompt_glyph())
@@ -139,25 +139,14 @@ pub(crate) fn styled_rows(lines: &[Line], width: usize, color: bool) -> Vec<Stri
 }
 
 pub(super) fn printed_rows(lines: &[Line], width: usize, color: bool) -> Vec<String> {
-    let compact = super::presentation::current().compact;
-    lines
-        .iter()
-        // The observer's pending call remains in the editable area above the prompt.
-        .filter(|line| {
-            !(line.0.len() > 1
-                && line
-                    .0
-                    .first()
-                    .is_some_and(|span| span.text == change_view::RUNNING_MARKER))
-        })
-        .flat_map(|line| {
-            if compact {
-                styled_rows(std::slice::from_ref(line), width, color)
-            } else {
-                vec![change_view::render(line, width, color)]
-            }
-        })
-        .collect()
+    if super::presentation::current().compact {
+        styled_rows(lines, width, color)
+    } else {
+        lines
+            .iter()
+            .map(|line| super::change_view::render(line, width, color))
+            .collect()
+    }
 }
 
 fn append_rows(rows: &mut Vec<Row>, text: &str, width: usize) {
@@ -502,14 +491,7 @@ fn view_page(lines: &[Line], from_start: bool, footer: &str) -> io::Result<Outco
         terminal::enable_raw_mode()?;
     }
     let mut reader = super::paste_input::Reader::new()?;
-    let result = run_page(
-        lines,
-        &[],
-        &mut || reader.next(std::time::Duration::from_millis(100)),
-        from_start,
-        footer,
-        &mut || None,
-    );
+    let result = run_page(lines, &[], &mut || reader.next(std::time::Duration::from_millis(100)), from_start, footer);
     drop(reader);
     if !raw {
         execute!(crate::terminal_output::stderr(), DisableMouseCapture)?;
@@ -518,15 +500,19 @@ fn view_page(lines: &[Line], from_start: bool, footer: &str) -> io::Result<Outco
     result
 }
 
-type PageRefresh<'a> = dyn FnMut() -> Option<(Vec<Line>, Vec<String>)> + 'a;
+pub fn run(
+    lines: &[Line],
+    next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
+) -> io::Result<Outcome> {
+    run_with_logged(lines, &[], next_event)
+}
 
 pub(super) fn run_with_logged(
     lines: &[Line],
     logged: &[String],
     next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
-    refresh: &mut PageRefresh,
 ) -> io::Result<Outcome> {
-    run_page(lines, logged, next_event, false, FOOTER, refresh)
+    run_page(lines, logged, next_event, false, FOOTER)
 }
 
 fn run_page(
@@ -535,14 +521,11 @@ fn run_page(
     next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
     from_start: bool,
     footer: &str,
-    refresh: &mut PageRefresh,
 ) -> io::Result<Outcome> {
     let mut out = crate::terminal_output::stderr();
     // Capture scrolling and use the shared retained drag selection.
     execute!(out, EnterAlternateScreen, Hide, EnableMouseCapture)?;
-    let result = pager(
-        lines, logged, next_event, &mut out, from_start, footer, refresh,
-    );
+    let result = pager(lines, logged, next_event, &mut out, from_start, footer);
     execute!(out, Show, LeaveAlternateScreen, EnableMouseCapture)?;
     result
 }
@@ -554,12 +537,10 @@ fn pager(
     out: &mut impl Write,
     from_start: bool,
     footer: &str,
-    refresh: &mut PageRefresh,
 ) -> io::Result<Outcome> {
     let color = std::env::var_os("NO_COLOR").is_none();
     let mut size = crate::terminal::measured_size().unwrap_or((100, 24));
     let mut all = transcript_rows(lines, logged, (size.0 as usize).saturating_sub(1), color);
-    let mut updated = None;
     // Opens at the end, where the latest turn is.
     let mut top = if from_start { 0 } else { usize::MAX };
     let mut help = false;
@@ -569,18 +550,6 @@ fn pager(
     let mut copy_feedback: Option<String> = None;
     let mut selection = super::mouse_selection::Selection::default();
     loop {
-        if !selection.retained() {
-            if let Some((lines, logged)) = refresh() {
-                all = transcript_rows(
-                    &lines,
-                    &logged,
-                    usize::from(size.0.saturating_sub(1)),
-                    color,
-                );
-                updated = Some((lines, logged));
-                redraw = true;
-            }
-        }
         let footer_rows = if help { HELP.len() + 1 } else { 2 };
         let page = (size.1 as usize).saturating_sub(footer_rows).max(1);
         top = top.min(all.len().saturating_sub(page));
@@ -617,10 +586,6 @@ fn pager(
                 copy_feedback = None;
                 selection.discard();
                 size = (cols, rows_count);
-                let (lines, logged) = updated
-                    .as_ref()
-                    .map(|(l, g)| (l.as_slice(), g.as_slice()))
-                    .unwrap_or((lines, logged));
                 all = transcript_rows(lines, logged, (cols as usize).saturating_sub(1), color);
                 continue;
             }
@@ -835,9 +800,7 @@ mod tests {
                 assert!(running.len() > 1);
                 assert_eq!(running[1..], finished[1..]);
                 assert!(
-                    running[1..]
-                        .iter()
-                        .all(|row| row.starts_with("  ") && row.width() <= 9),
+                    running[1..].iter().all(|row| row.starts_with("  ")),
                     "{running:?}"
                 );
             }
@@ -1093,16 +1056,7 @@ mod tests {
         let lines: Vec<Line> = (0..100).map(|row| change_view::body(&format!("command {row}"))).collect();
         let mut next = || Ok(Some(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))));
         let mut screen = Vec::new();
-        let outcome = pager(
-            &lines,
-            &[],
-            &mut next,
-            &mut screen,
-            true,
-            "Help · Esc to close",
-            &mut || None,
-        )
-        .unwrap();
+        let outcome = pager(&lines, &[], &mut next, &mut screen, true, "Help · Esc to close").unwrap();
         assert!(matches!(outcome, Outcome::Closed));
         let screen = String::from_utf8_lossy(&screen);
         assert!(screen.contains("command 0"));
@@ -1126,16 +1080,7 @@ mod tests {
         .collect::<Vec<_>>();
         let mut next = || Ok(keys.pop().map(Event::Key));
         let mut screen = Vec::new();
-        let outcome = pager(
-            &lines,
-            &[],
-            &mut next,
-            &mut screen,
-            false,
-            FOOTER,
-            &mut || None,
-        )
-        .unwrap();
+        let outcome = pager(&lines, &[], &mut next, &mut screen, false, FOOTER).unwrap();
         assert!(matches!(outcome, Outcome::PrintToScrollback));
         let screen = String::from_utf8_lossy(&screen);
         assert!(screen.contains("line 90"), "search moved to the match");

@@ -800,20 +800,6 @@ pub fn expanded(
 /// The footer of a block that a click expanded.
 pub const COLLAPSE_HINT: &str = "     (click to collapse)";
 
-/// Strip the inline disclosure controls before displaying an expanded tool in the pager.
-pub(super) fn detail_lines(mut full: &[Line]) -> &[Line] {
-    if full
-        .last()
-        .is_some_and(|line| change_view::plain(std::slice::from_ref(line)) == COLLAPSE_HINT)
-    {
-        full = &full[..full.len() - 1];
-        if full.last().is_some_and(|row| matches!(row.0.as_slice(), [span] if matches!(span.style, change_view::Style::Muted) && span.text.starts_with("  • "))) {
-            full = &full[..full.len() - 1];
-        }
-    }
-    full
-}
-
 /// Expanded inline block, with timing and a clickable collapse footer.
 pub fn expanded_block(
     name: &str, input: &Value, output: &str, failed: bool,
