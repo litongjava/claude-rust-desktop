@@ -1287,7 +1287,10 @@ impl QueryEngine {
                 .read(|r| r.edit_tool_profile())?
                 .unwrap_or(crate::services::customization::EditToolProfile::Legacy)
         } else {
-            selected.resolve_edit_tool_profile(&effective_model)?
+            selected.resolve_edit_tool_profile(
+                &effective_model,
+                request.assistant_message_id.as_deref(),
+            )?
         };
         let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?
             .with_edit_profile(edit_tool_profile);
