@@ -6432,8 +6432,6 @@ impl TurnDisplay {
     pub(crate) fn detach_pending(&mut self) {
         if let Some(live) = &self.live {
             let _ = live.updates.send(Update::DetachPending);
-        } else {
-            self.fallback.detach_pending();
         }
     }
 
