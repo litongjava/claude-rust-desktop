@@ -75,7 +75,7 @@ crates/core/src/services/session_goals.rs	with_conn	5	42c803895bcbd7f09e1d72128b
 crates/core/src/services/session_import.rs	with_conn	2	9d1d401517c9554bbfebada705c25a32659f0936d25f048a0ae46ce69b25d6e4	DbManager backup/import adapter
 crates/core/src/services/session_messages.rs	Connection::open	2	a529641487af3ff9c39fee1733d900e51bceb8fbe925dd95bdfd9f7de09996f8	DbManager mailbox and family adapters and lock fixtures
 crates/core/src/services/session_messages.rs	peripheral_settings	1	4b1ece4f0055ccad4f8093703a3668c36c026f2fc3feceb3286e58c39f69e5d3	DbManager mailbox and family adapters and lock fixtures
-crates/core/src/services/session_messages.rs	with_conn	8	97e541982da72a00b6f79cbd85ecc609ef7cec940c2d3e02568a73b445efb750	DbManager mailbox and family adapters and lock fixtures
+crates/core/src/services/session_messages.rs	with_conn	8	c6ce85d7ae5f3d743e312192de0b6bed7f8513a523ac7496c8f92731912da981	DbManager mailbox and family adapters and lock fixtures
 crates/core/src/services/session_parking.rs	peripheral_settings	1	df4385ddb55df9691f1051b21adf5beefdbcc6e897f9738d243c038b724039aa	Colocated session_parking repository fixture
 crates/core/src/services/session_permission_mode.rs	with_conn	1	5fccce3241cc33e69ef29a1490594d753a17c94c7751afdedb3f559a50461c8f	Repository retry budget fixture
 crates/core/src/services/session_workspace.rs	with_conn	2	fa6bf7ddfdcbef622fe1c9ab2792af3e9cfdbea800de28b6d15541eb8fccc73a	Workspace binding repository fixture
