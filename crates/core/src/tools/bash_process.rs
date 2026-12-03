@@ -418,7 +418,7 @@ fn shell_metadata(
 /// preview, so a caller can parse complete JSON inside that explicit cap.
 /// Anything larger is reported as overflow instead of being handed on as a
 /// silently mangled document.
-pub(super) async fn run_raw(
+pub(crate) async fn run_raw(
     command: &mut Command,
     timeout: Duration,
     limit: usize,

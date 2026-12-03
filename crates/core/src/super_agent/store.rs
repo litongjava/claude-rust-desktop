@@ -216,7 +216,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         &self.data_dir
     }
 
-    fn run_tx<T>(
+    pub(super) fn run_tx<T>(
         &self,
         label: &str,
         mut operation: impl FnMut(&Transaction<'_>) -> Result<T, StoreError>,
@@ -634,6 +634,11 @@ impl<D: TaskDatabase> TaskStore<D> {
                 operation_row(tx, operation_id)?
             {
                 if stored_kind == "report.add" && stored_task == task_id && stored_hash == hash {
+                    if kind == ReportKind::Test {
+                        let record = load_record_conn(tx, task_id)?
+                            .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
+                        validate_report_body(tx, &self.data_dir, &record, kind, spec_version, round, &body)?;
+                    }
                     return report_by_operation(tx, operation_id)?
                         .ok_or_else(|| StoreError::Invalid("report operation is missing".into()));
                 }
@@ -644,7 +649,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             }
             let record = load_record_conn(tx, task_id)?
                 .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
-            validate_report_body(&record, kind, spec_version, round, &body)?;
+            validate_report_body(tx, &self.data_dir, &record, kind, spec_version, round, &body)?;
             let report = Report {
                 report_id: uuid::Uuid::new_v4().to_string(),
                 task_id: task_id.into(),
@@ -1735,6 +1740,8 @@ impl<D: TaskDatabase> TaskStore<D> {
 /// A report that describes another specification version or review round is
 /// rejected instead of being stored where a later gate could trust it.
 fn validate_report_body(
+    conn: &Connection,
+    data_dir: &Path,
     record: &TaskRecord,
     kind: ReportKind,
     spec_version: u32,
@@ -1770,6 +1777,7 @@ fn validate_report_body(
                 serde_json::from_value(body.clone()).map_err(invalid)?;
             parsed
                 .validate(record)
+                .and_then(|()| super::tester::verify_report(conn, data_dir, record, &parsed))
                 .map_err(|e| StoreError::Invalid(e.to_string()))?;
         }
         ReportKind::Review => {
@@ -2406,7 +2414,7 @@ fn event_hash(task_id: &str, event: &NewEvent) -> String {
     }))
 }
 
-fn operation_row(
+pub(super) fn operation_row(
     conn: &Connection,
     operation_id: &str,
 ) -> Result<Option<(String, String, String)>, StoreError> {
@@ -2419,7 +2427,7 @@ fn operation_row(
         .optional()?)
 }
 
-fn claim_operation(
+pub(super) fn claim_operation(
     conn: &Connection,
     operation_id: &str,
     kind: &str,
@@ -2501,7 +2509,10 @@ struct RawTask {
     updated_at: String,
 }
 
-fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecord>, StoreError> {
+pub(super) fn load_record_conn(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<TaskRecord>, StoreError> {
     let raw = conn
         .query_row(
             "SELECT task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at,tester_session_id,tester_agent_status FROM deepseek_code_sa_tasks WHERE task_id=?1",

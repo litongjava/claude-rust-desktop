@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 mod test_report;
 pub use test_report::*;
+pub use test_report::TestResult as ReportedTestResult;
 
 macro_rules! text_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -1140,19 +1141,22 @@ mod tests {
             "stage":"SUBMISSION","plan_id":"plan-1","tested_versions":versions,
             "acceptance_results":[{"criterion":"AC-001","tests":[{"test_id":"login","command_ref":"cmd",
             "result":"PASS","evidence_ref":"log"}]}],"defects":[]});
-        let save = |op, body| {
-            store.add_report(
-                op,
+        let validate = |body: Value| -> Result<TestReport> {
+            let report: TestReport = serde_json::from_value(body)?;
+            report.validate(&store.get_task(&task.task_id)?.unwrap())?;
+            Ok(report)
+        };
+        assert!(store
+            .add_report(
+                "unattested",
                 &task.task_id,
                 ReportKind::Test,
                 task.spec_version,
                 task.review_round,
-                body,
+                pass.clone(),
             )
-        };
-        save("pass", pass.clone())?;
-        let saved = store.reports(&task.task_id)?.pop().unwrap();
-        let typed: TestReport = decode_body(&saved)?;
+            .is_err());
+        let typed = validate(pass.clone())?;
         assert_eq!(typed.verdict, TestVerdict::Pass);
         assert_eq!(
             serde_json::to_value(&typed.tested_versions)?,
@@ -1167,12 +1171,9 @@ mod tests {
         fail["acceptance_results"][0]["tests"][0]["result"] = json!("FAIL");
         fail["defects"] = json!([{"criterion":"AC-001","test_id":"login","location":"login.rs",
             "reproduction":"run login","expected":"reject","observed":"accepted","evidence_ref":"log"}]);
-        assert_eq!(
-            decode_body::<TestReport>(&save("fail", fail.clone())?)?.verdict,
-            TestVerdict::Fail
-        );
+        assert_eq!(validate(fail.clone())?.verdict, TestVerdict::Fail);
         fail["defects"][0]["test_id"] = json!("missing");
-        assert!(save("invalid", fail).is_err());
+        assert!(validate(fail).is_err());
         for (pointer, value) in [
             ("/verdict", json!("APPROVED")),
             ("/spec_version", json!(2)),
@@ -1193,9 +1194,9 @@ mod tests {
         ] {
             let mut bad = pass.clone();
             *bad.pointer_mut(pointer).unwrap() = value;
-            assert!(save("invalid", bad).is_err(), "accepted {pointer}");
+            assert!(validate(bad).is_err(), "accepted {pointer}");
         }
-        assert_eq!(store.reports(&task.task_id)?.len(), 2);
+        assert!(store.reports(&task.task_id)?.is_empty());
         let path = tmp.path().join("assets");
         let sha = "f".repeat(64);
         store.save_non_git_target(&NonGitTarget {
@@ -1222,7 +1223,7 @@ mod tests {
                 skipped_unmapped: false,
             }),
         })?;
-        assert!(save("missing-snapshot", pass.clone()).is_err());
+        assert!(validate(pass.clone()).is_err());
         let mut mixed = pass;
         mixed["tested_versions"]
             .as_array_mut()
@@ -1230,9 +1231,9 @@ mod tests {
             .push(json!({
                 "target_id": path, "artifact_id":"asset-1", "content_hash":sha
             }));
-        save("mixed", mixed.clone())?;
+        validate(mixed.clone())?;
         mixed["tested_versions"][2]["content_hash"] = json!("a".repeat(64));
-        assert!(save("wrong-snapshot", mixed).is_err());
+        assert!(validate(mixed).is_err());
         Ok(())
     }
 

@@ -18,6 +18,7 @@ pub mod review;
 pub mod role;
 pub mod state;
 pub mod store;
+pub mod tester;
 pub mod watcher;
 
 /// Absolute, slash-separated fixture root for logical task specs. Windows has

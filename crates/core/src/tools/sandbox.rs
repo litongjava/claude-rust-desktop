@@ -560,6 +560,85 @@ fn bridge_executable() -> Result<PathBuf> {
     }
 }
 
+fn bubblewrap() -> Option<PathBuf> {
+    super::lsp_servers::find_on_path("bwrap")
+}
+
+/// Execute a verification command with only the system runtime and sealed inputs
+/// mounted. The general Bash profile exposes the host filesystem for reading.
+pub(crate) fn pinned_command(
+    inputs: &[PathBuf],
+    selected: usize,
+    argv: &[String],
+) -> Result<tokio::process::Command> {
+    anyhow::ensure!(
+        cfg!(target_os = "linux"),
+        "Pinned verification requires Linux Bubblewrap isolation"
+    );
+    anyhow::ensure!(
+        selected < inputs.len() && !argv.is_empty(),
+        "Invalid pinned command"
+    );
+    let mut cmd = tokio::process::Command::new(
+        bubblewrap().context("Pinned verification requires bubblewrap (bwrap)")?,
+    );
+    cmd.env_clear().current_dir("/").args([
+        "--unshare-user",
+        "--unshare-all",
+        "--disable-userns",
+        "--new-session",
+        "--die-with-parent",
+        "--cap-drop",
+        "ALL",
+        "--clearenv",
+    ]);
+    for path in [
+        "/usr/bin",
+        "/usr/lib",
+        "/usr/lib64",
+        "/bin",
+        "/lib",
+        "/lib64",
+    ] {
+        if Path::new(path).is_dir() {
+            cmd.args(["--ro-bind", path, path]);
+        }
+    }
+    cmd.args([
+        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/out", "--dir",
+        "/inputs",
+    ]);
+    for (index, path) in inputs.iter().enumerate() {
+        cmd.arg("--ro-bind")
+            .arg(path)
+            .arg(format!("/inputs/{index}"));
+    }
+    cmd.args([
+        "--setenv",
+        "LC_ALL",
+        "C",
+        "--setenv",
+        "PATH",
+        "/usr/bin:/bin",
+        "--setenv",
+        "HOME",
+        "/tmp",
+        "--setenv",
+        "TMPDIR",
+        "/tmp",
+        "--setenv",
+        "TEST_OUTPUT_DIR",
+        "/out",
+        "--remount-ro",
+        "/",
+        "--chdir",
+    ])
+    .arg(format!("/inputs/{selected}"))
+    .arg("--")
+    .args(argv);
+    Ok(cmd)
+}
+
 /// The program and leading arguments that run `shell` inside the sandbox.
 pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
     let writable: Vec<&str> = policy["writable"]
@@ -572,9 +651,7 @@ pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
     let network = policy["network"] != false;
     let filtered = network && policy["network_rules"].is_object();
     if cfg!(target_os = "linux") {
-        let Some(bwrap) = super::lsp_servers::find_on_path("bwrap") else {
-            bail!("The sandbox is enabled but bubblewrap (bwrap) is not installed; install it or set sandbox.enabled to false");
-        };
+        let bwrap = bubblewrap().context("The sandbox is enabled but bubblewrap (bwrap) is not installed; install it or set sandbox.enabled to false")?;
         let mut args: Vec<String> = [
             "--ro-bind",
             "/",
