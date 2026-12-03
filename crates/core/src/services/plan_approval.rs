@@ -204,7 +204,9 @@ pub fn commit_approved_boundary_mode(
     expected: crate::permissions::manager::ModeSnapshot,
     mode: crate::permissions::PermissionMode,
 ) -> Result<String> {
-    commit_boundary_inner(context, session, content, Some((manager, expected, mode)))
+    manager.change_policy(session, || {
+        commit_boundary_inner(context, session, content, Some((manager, expected, mode)))
+    })
 }
 pub fn commit_approved_mode(
     context: &ServiceContext<impl SessionAccess>,
@@ -214,8 +216,14 @@ pub fn commit_approved_mode(
     mode: crate::permissions::PermissionMode,
     approved_plan: &str,
 ) -> Result<()> {
-    context.db.select_session(session)?.accept_plan(approved_plan, false, Some((manager, expected, mode)))?;
-    Ok(())
+    manager.change_policy(session, || {
+        context.db.select_session(session)?.accept_plan(
+            approved_plan,
+            false,
+            Some((manager, expected, mode)),
+        )?;
+        Ok(())
+    })
 }
 fn commit_boundary_inner(
     context: &ServiceContext<impl SessionAccess>,

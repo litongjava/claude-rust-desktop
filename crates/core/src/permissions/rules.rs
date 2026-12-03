@@ -24,7 +24,7 @@ pub enum PermissionLevel {
     Admin,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PermissionRule {
     pub id: String,
     pub tool_name: Option<String>,
@@ -71,7 +71,7 @@ impl PermissionRule {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PermissionRuleset {
     pub rules: Vec<PermissionRule>,
 }
