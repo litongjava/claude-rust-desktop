@@ -284,7 +284,11 @@ async fn cli_test_cycle(cycle: Cycle) {
             terminal
                 .wait_output(b"Create the specified acceptance task.", true)
                 .await;
+            let offset = terminal.transcript.len();
             terminal.send(b"\r");
+            if interrupt_tester {
+                wait_for_next_editor(&mut terminal, offset, b"\x1b[?1049l").await;
+            }
             prompted = true;
         } else if prompted && !store.list_tasks(&router, None).unwrap().is_empty() {
             if cycle == Cycle::Reopen
@@ -316,13 +320,7 @@ async fn cli_test_cycle(cycle: Cycle) {
                     .filter(|key| state.released(&format!("entered-{key}")))
                 {
                     let foreground = format!("interrupt-{key}");
-                    let offset = terminal.transcript.len();
-                    terminal
-                        .send(format!("\x1b[200~Hold foreground {foreground}\x1b[201~").as_bytes());
-                    terminal
-                        .wait_output_since(offset, foreground.as_bytes(), true)
-                        .await;
-                    terminal.send(b"\r");
+                    submit_when_idle(&mut terminal, &format!("Hold foreground {foreground}")).await;
                     while !state.released(&format!("entered-{foreground}")) {
                         assert!(
                             std::time::Instant::now() < deadline,
@@ -353,6 +351,7 @@ async fn cli_test_cycle(cycle: Cycle) {
                     terminal.send(b"\x03");
                     terminal.wait_output_since(offset, b"nterrupt", true).await;
                     state.release(&foreground);
+                    wait_for_next_editor(&mut terminal, offset, b"\x1b[?1049l").await;
                     state.release(key);
                     loop {
                         terminal.pump(true);
@@ -388,9 +387,15 @@ async fn cli_test_cycle(cycle: Cycle) {
                     barriers.next();
                 }
             }
-            terminal.send(b"\x1b[200~/role\x1b[201~");
-            tokio::time::sleep(Duration::from_millis(65)).await;
-            terminal.send(b"\r");
+            if interrupt_tester {
+                let offset = terminal.transcript.len();
+                submit_when_idle(&mut terminal, "/role").await;
+                wait_for_next_editor(&mut terminal, offset, b"Role: router.").await;
+            } else {
+                terminal.send(b"\x1b[200~/role\x1b[201~");
+                tokio::time::sleep(Duration::from_millis(65)).await;
+                terminal.send(b"\r");
+            }
         }
         if let Some(task) = store.list_tasks(&router, None).unwrap().pop() {
             let stage = format!(
@@ -602,6 +607,33 @@ async fn cli_test_cycle(cycle: Cycle) {
         }
     }
     server.abort();
+}
+
+// The working editor can paint the same empty prompt as the idle editor. Wait for
+// handoff and the next bracketed-paste enable before submitting the next action.
+#[cfg(target_os = "linux")]
+async fn wait_for_next_editor(
+    tty: &mut crate::linux_terminal::Terminal,
+    offset: usize,
+    boundary: &[u8],
+) {
+    tty.wait_output_since(offset, boundary, true).await;
+    let end = tty.transcript[offset..]
+        .windows(boundary.len())
+        .position(|w| w == boundary)
+        .unwrap()
+        + offset
+        + boundary.len();
+    tty.wait_output_since(end, b"\x1b[?2004h", true).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn submit_when_idle(tty: &mut crate::linux_terminal::Terminal, line: &str) {
+    let offset = tty.transcript.len();
+    tty.send(format!("\x1b[200~{line}\x1b[201~").as_bytes());
+    tty.wait_output_since(offset, format!("❯ {line}").as_bytes(), true)
+        .await;
+    tty.send(b"\r");
 }
 
 #[cfg(target_os = "linux")]
