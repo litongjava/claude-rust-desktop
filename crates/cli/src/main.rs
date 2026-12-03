@@ -171,7 +171,9 @@ fn report_error(error: anyhow::Error) -> Result<()> {
 const MAIN_STACK_SIZE: usize = 16 * 1024 * 1024;
 
 enum MainEvent {
-    ExitBy(std::time::Instant),
+    Changed,
+    ExitCode(i32),
+    Handoff(std::sync::mpsc::Sender<()>),
     Finished(std::process::ExitCode),
 }
 
@@ -179,23 +181,47 @@ tokio::task_local! {
     static MAIN_EVENTS: std::sync::mpsc::Sender<MainEvent>;
 }
 
+enum MainDecision {
+    Wait(Option<std::time::Instant>),
+    Transferred,
+    Exit(std::process::ExitCode, bool),
+}
+
 fn wait_for_main(events: std::sync::mpsc::Receiver<MainEvent>) -> std::process::ExitCode {
-    let mut deadline: Option<std::time::Instant> = None;
+    let mut candidate = None;
+    let mut forwarded = None;
+    let mut handoff: Option<std::sync::mpsc::Sender<()>> = None;
     loop {
+        let deadline = match worker_frontend::Shutdown::seal(candidate, &mut handoff) {
+            MainDecision::Exit(status, clean) => {
+                if clean && status == std::process::ExitCode::SUCCESS {
+                    if let Some(code) = forwarded { std::process::exit(code); }
+                }
+                return status;
+            }
+            MainDecision::Transferred => { candidate = None; continue; }
+            MainDecision::Wait(deadline) => deadline,
+        };
         let event = match deadline {
-            Some(end) => events
-                .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
-                .ok(),
-            None => events.recv().ok(),
+            Some(end) => match events.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
+                Ok(event) => event,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return std::process::ExitCode::FAILURE,
+            },
+            None => match events.recv() { Ok(event) => event, Err(_) => return std::process::ExitCode::FAILURE },
         };
         match event {
-            Some(MainEvent::Finished(status)) => return status,
-            Some(MainEvent::ExitBy(end)) => {
-                deadline.get_or_insert(end);
-            }
-            None => return std::process::ExitCode::FAILURE,
+            MainEvent::Changed => {},
+            MainEvent::ExitCode(code) => forwarded = Some(code),
+            MainEvent::Handoff(ready) => handoff = Some(ready),
+            MainEvent::Finished(code) => candidate = Some(code),
         }
     }
+}
+
+fn forward_exit(code: i32) -> Result<()> {
+    MAIN_EVENTS.try_with(|events| events.send(MainEvent::ExitCode(code))).context("Missing frontend exit owner")??;
+    Ok(())
 }
 
 fn main() -> std::process::ExitCode {
@@ -212,7 +238,7 @@ pub(crate) fn worker_executable() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 
-fn cli_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
+fn cli_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process::ExitCode {
     terminal_output::capture_terminals();
     // Internal managed-PTY roles are separate execs of this executable and must
     // run before the Tokio runtime, argument parsing or any database handle
@@ -274,7 +300,7 @@ fn cli_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
     }
 }
 
-async fn async_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
+async fn async_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process::ExitCode {
     #[cfg(windows)]
     let _console_modes = terminal::screen_mode::ConsoleModes::capture();
     // Inside a sandbox with a domain allowlist: carry the proxy, then run the command.
@@ -327,18 +353,27 @@ async fn async_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
         eprintln!("Error: {error}");
         return std::process::ExitCode::FAILURE;
     }
-    let mut cli = parse_cli();
+    let mut cli = match parse_cli() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = error.exit_code();
+            if error.print().is_err() || forward_exit(code).is_err() { return std::process::ExitCode::FAILURE; }
+            return std::process::ExitCode::SUCCESS;
+        }
+    };
     if cli.agent_teams {
         std::env::set_var("DEEPSEEK_CODE_EXPERIMENTAL_AGENT_TEAMS", "1");
     }
     cli.normalize();
+    worker_frontend::Shutdown::single_command(cli.print || cli.print_short || cli.no_interactive || cli.no_interactive_short || !io::stdin().is_terminal());
     terminal::configure_accessibility(cli.ax_screen_reader);
     debug_logging::install(cli.verbose);
     let result = Box::pin(run(&mut cli)).await;
+    let result = result.and_then(|()| worker_frontend::Shutdown::output_result());
     terminal::release_handoff();
     // A termination request ends the process nonzero even when the interrupted
     // command or prompt swallowed the turn's cancellation error.
-    if signals::terminating() {
+    if signals::terminating() && !result.as_ref().is_err_and(|e| e.is::<terminal_output::StdoutWriteFailed>()) {
         if result.is_ok() {
             eprintln!("Interrupted.");
         }
@@ -714,7 +749,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             let workspace = std::env::current_dir()?;
             let launch = restart::fresh(cli, &paths.data_dir, &workspace);
             let code = remote_host::run(listening, launch, &workspace).await?;
-            std::process::exit(code);
+            return forward_exit(code);
         }
         Some(Commands::Remote { request, yes }) => {
             return tokio::select! { result=migration::remote(request,*yes)=>result, _=crate::signals::interrupted()=>anyhow::bail!("Remote operation cancelled") }
@@ -1038,6 +1073,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         || matches!(cli.command, Some(Commands::Query { .. }))
         || skill_prompt.is_some()
         || !io::stdin().is_terminal();
+    worker_frontend::Shutdown::single_command(single);
     ensure!(
         !explicit_repl || !single,
         "repl requires interactive stdin; use query or --print for scripts"
@@ -2511,7 +2547,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     // handing it off, so its row closes before the transfer.
                     session.close_coordination().await;
                     let code = remote_host::run(listening, launch, &session.workspace).await?;
-                    std::process::exit(code);
+                    return forward_exit(code);
                 }
                 continue;
             }

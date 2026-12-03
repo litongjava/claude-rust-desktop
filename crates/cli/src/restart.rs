@@ -126,18 +126,36 @@ fn command(launch: Launch) -> Result<std::process::Command> {
     Ok(command)
 }
 
-/// Replaces this process so stdin, the console and signals stay with one dcl.
-#[cfg(unix)]
+/// Prepare the replacement now. OS main grants the transfer only after the
+/// application has finished its final output and dropped the runtime.
 pub fn relaunch(launch: Launch) -> Result<()> {
-    use std::os::unix::process::CommandExt;
-    Err(command(launch)?.exec()).context("Cannot restart dcl")
-}
-
-/// Windows stays as a thin wrapper so the shell waits for the restarted dcl.
-#[cfg(not(unix))]
-pub fn relaunch(launch: Launch) -> Result<()> {
-    let status = command(launch)?.status().context("Cannot restart dcl")?;
-    std::process::exit(status.code().unwrap_or(1));
+    let mut command = command(launch)?;
+    let events = crate::MAIN_EVENTS.try_with(Clone::clone).context("Missing restart owner")?;
+    let (ready, grant) = std::sync::mpsc::channel();
+    let finish = events.clone();
+    std::thread::Builder::new().name("dcl-restart".into()).spawn(move || {
+        if grant.recv().is_err() { return; }
+        #[cfg(unix)]
+        let result: std::io::Result<i32> = {
+            use std::os::unix::process::CommandExt;
+            Err(command.exec())
+        };
+        #[cfg(not(unix))]
+        let result = command.status().map(|status| status.code().unwrap_or(1));
+        let status = match result {
+            Ok(code) => {
+                let _ = finish.send(crate::MainEvent::ExitCode(code));
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("Cannot restart dcl: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+        let _ = finish.send(crate::MainEvent::Finished(status));
+    })?;
+    events.send(crate::MainEvent::Handoff(ready))?;
+    Ok(())
 }
 
 #[cfg(test)]

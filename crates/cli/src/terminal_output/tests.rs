@@ -106,7 +106,7 @@ fn instrumented_cli() {
             Ok(lines) => lines.lines().map(str::to_owned).collect(),
             Err(_) => serde_json::from_str(&std::env::var("DCL_TEST_ARGV").unwrap()).unwrap(),
         };
-        crate::Cli::try_parse_with_mode_source(args).unwrap()
+        crate::Cli::try_parse_with_mode_source(args)
     });
     if status == ExitCode::FAILURE {
         std::process::exit(1);

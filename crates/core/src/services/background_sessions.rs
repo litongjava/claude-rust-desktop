@@ -1475,6 +1475,11 @@ impl ForegroundCancelMarker {
         let dir = directory(root, id)?;
         let mut stage = tempfile::Builder::new().prefix(".cancel-").tempfile_in(&dir)?;
         stage.write_all(b"cancel")?;
+        // Some volumes allow ordinary files but cannot publish hard links.
+        // Discover that limitation before the worker receives either acknowledgement.
+        let probe = stage.path().with_extension("link");
+        fs::hard_link(stage.path(), &probe)?;
+        fs::remove_file(probe)?;
         Ok(Self { stage: stage.into_temp_path(), destination: dir.join("cancel") })
     }
 

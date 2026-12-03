@@ -78,14 +78,14 @@ impl Stream {
         if matches!(self, Self::Stdout)
             && !matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock)
         {
-            STDOUT_LISTENER.with_borrow(|listener| {
-                if let Some(publish) = listener {
-                    let cause = match error.raw_os_error() {
-                        Some(code) => io::Error::from_raw_os_error(code),
-                        None => io::Error::new(error.kind(), error.to_string()),
-                    };
-                    publish(StdoutWriteFailed(cause.into()));
-                }
+            let cause = match error.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => io::Error::new(error.kind(), error.to_string()),
+            };
+            let cause = StdoutWriteFailed(cause.into());
+            STDOUT_LISTENER.with_borrow(|listener| match listener {
+                Some(publish) => publish(cause),
+                None => crate::worker_frontend::Shutdown::process_stdout(cause),
             });
         }
         error
@@ -295,7 +295,7 @@ macro_rules! eprintln {
 }
 
 pub(crate) fn print_stdout(args: std::fmt::Arguments<'_>) {
-    if STDOUT_LISTENER.with_borrow(Option::is_some) {
+    if crate::worker_frontend::Shutdown::installed() || STDOUT_LISTENER.with_borrow(Option::is_some) {
         // The foreground coordinator delivers the typed error to its caller.
         let _ = stdout_locked().write_fmt(args);
     } else if Stream::Stdout.endpoint().is_terminal() {

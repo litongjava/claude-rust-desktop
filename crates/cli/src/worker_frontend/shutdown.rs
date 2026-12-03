@@ -64,6 +64,12 @@ pub(super) fn off_thread<T: Send + 'static>(
 struct Request {
     deadline: Option<Deadline>,
     epoch: u64,
+    scope: u64,
+    revision: u64,
+    reported: Option<u64>,
+    final_log: bool,
+    single: bool,
+    sealed: bool,
     cancel: Vec<&'static str>,
     terminate: bool,
     stdout: Option<StdoutWriteFailed>,
@@ -99,12 +105,56 @@ impl Request {
         }
         reasons.join(". ")
     }
+    fn proof(&self) -> bool {
+        !self.cancelling()
+            || (!self.resolving && self.attachment.as_ref().is_none_or(|a| a.proved()))
+    }
+
+    fn reported(&self) -> bool {
+        self.attachment.is_none() || self.reported == Some(self.revision)
+    }
+
+    fn diagnostic(&self) -> String {
+        let reason = self.reason();
+        if let Some(target) = self.attachment.as_ref().filter(|_| self.cancelling()) {
+            let settled = target.settlement.borrow();
+            if let Some(Err(error)) = settled.as_ref() {
+                let cause = if self.terminate {
+                    "termination"
+                } else {
+                    "interrupt"
+                };
+                return format!("Could not cancel worker on {cause}: {error}. {reason}");
+            }
+            if matches!(settled.as_ref(), Some(Ok(None)))
+                || (settled.is_none() && Instant::now() >= self.deadline.unwrap().cleanup_end())
+            {
+                if !target.proved() {
+                    if let Some(error) = target.marker_error.lock().unwrap().as_ref() {
+                        return format!(
+                            "Timed out publishing worker cancellation: {error}. {reason}"
+                        );
+                    }
+                }
+                return format!("Timed out waiting for worker cancellation. {reason}");
+            }
+        }
+        reason
+    }
+
+    fn completed(&self) -> bool {
+        self.attachment
+            .as_ref()
+            .and_then(|a| a.terminal_job.get())
+            .is_some_and(|job| job.status == "completed")
+    }
 }
 
-type CancelWork = (Arc<Attachment>, watch::Receiver<Request>, Deadline);
+type CancelWork = (Arc<Attachment>, Shutdown, Deadline);
 
 struct CancelDriver {
     pending: Arc<AtomicUsize>,
+    diagnostics: std::sync::mpsc::SyncSender<Shutdown>,
     marker: std::sync::mpsc::Sender<CancelWork>,
     observer: std::sync::mpsc::Sender<CancelWork>,
 }
@@ -118,8 +168,9 @@ impl CancelDriver {
         std::thread::Builder::new()
             .name("worker-cancel".into())
             .spawn(move || {
-                for (target, _, deadline) in writes {
+                for (target, owner, deadline) in writes {
                     target.publish_marker(deadline);
+                    owner.notify_main();
                     writing.fetch_sub(1, Ordering::Release);
                 }
             })?;
@@ -129,18 +180,27 @@ impl CancelDriver {
         std::thread::Builder::new()
             .name("worker-settle".into())
             .spawn(move || {
-                for (target, request, deadline) in stops {
+                for (target, owner, deadline) in stops {
                     let result = target
-                        .settle_cancel(request, deadline)
+                        .settle_cancel(owner.request.subscribe(), deadline)
                         .map_err(|e| format!("{e:#}"));
                     observing.fetch_sub(1, Ordering::Release);
-                    target.settlement.send_replace(Some(result));
+                    owner.settled(&target, result);
+                }
+            })?;
+        let (diagnostics, dirty) = std::sync::mpsc::sync_channel::<Shutdown>(1);
+        std::thread::Builder::new()
+            .name("worker-cleanup".into())
+            .spawn(move || {
+                for owner in dirty {
+                    owner.write_diagnostic();
                 }
             })?;
         Ok(Self {
             marker,
             observer,
             pending,
+            diagnostics,
         })
     }
 
@@ -154,18 +214,28 @@ impl CancelDriver {
 #[derive(Clone)]
 pub(crate) struct Shutdown {
     request: watch::Sender<Request>,
+    scope: Option<u64>,
     process: Option<std::sync::mpsc::Sender<crate::MainEvent>>,
     driver: Arc<CancelDriver>,
+    restore: Option<std::sync::mpsc::SyncSender<std::time::Instant>>,
 }
 
 static PROCESS: std::sync::OnceLock<Shutdown> = std::sync::OnceLock::new();
 
 impl Shutdown {
     fn new() -> Result<Self> {
+        let process = crate::MAIN_EVENTS.try_with(Clone::clone).ok();
+        let restore = if process.is_some() {
+            crate::terminal::screen_mode::reserve_exit_restore()?
+        } else {
+            None
+        };
         Ok(Self {
+            restore,
+            scope: None,
             driver: Arc::new(CancelDriver::start()?),
             request: watch::channel(Request::default()).0,
-            process: crate::MAIN_EVENTS.try_with(Clone::clone).ok(),
+            process,
         })
     }
 
@@ -194,11 +264,22 @@ impl Shutdown {
 
     pub(super) fn foreground() -> Result<(Self, Option<Arc<crate::signals::SignalObserver>>)> {
         if let Some(owner) = PROCESS.get() {
-            return Ok((owner.clone(), None));
+            return Ok((owner.for_current_scope(), None));
         }
         // Embedded test frontends don't go through cli_main.
         let (owner, guard) = Self::listen()?;
         Ok((owner, Some(guard)))
+    }
+
+    fn for_current_scope(&self) -> Self {
+        Self {
+            scope: Some(self.request.borrow().scope),
+            ..self.clone()
+        }
+    }
+
+    fn current(&self, state: &Request) -> bool {
+        !state.sealed && self.scope.is_none_or(|scope| scope == state.scope)
     }
 
     pub(super) fn listen() -> Result<(Self, Arc<crate::signals::SignalObserver>)> {
@@ -236,6 +317,8 @@ impl Shutdown {
             previous = state.attachment.take();
             *state = Request {
                 epoch: epoch.wrapping_add(1),
+                scope: state.scope.wrapping_add(1),
+                revision: state.revision.wrapping_add(1),
                 ..Request::default()
             };
             true
@@ -245,18 +328,153 @@ impl Shutdown {
 
     fn request(&self, at: Instant, update: impl FnOnce(&mut Request)) {
         self.update(|state| {
-            let deadline = *state
+            state
                 .deadline
                 .get_or_insert_with(|| Deadline::from_request(at));
-            let was_exiting = state.terminate || state.stdout.is_some();
             update(state);
             state.epoch = state.epoch.wrapping_add(1);
-            if !was_exiting && (state.terminate || state.stdout.is_some()) {
-                if let Some(process) = &self.process {
-                    let _ = process.send(crate::MainEvent::ExitBy(deadline.0.into_std()));
-                }
+            state.revision = state.revision.wrapping_add(1);
+        });
+    }
+
+    fn notify_main(&self) {
+        if let Some(main) = &self.process {
+            let _ = main.send(crate::MainEvent::Changed);
+        }
+    }
+
+    fn wake(&self) {
+        self.notify_main();
+        if let Some(restore) = &self.restore {
+            let state = self.request.borrow();
+            if let Some(d) = state
+                .deadline
+                .filter(|_| state.terminate || state.stdout.is_some() || state.single)
+            {
+                let _ = restore.try_send(d.cleanup_end().into_std());
+            }
+        }
+        let log = {
+            let s = self.request.borrow();
+            s.final_log && !s.reported()
+        };
+        if log {
+            let _ = self.driver.diagnostics.try_send(self.clone());
+        }
+    }
+
+    fn settled(&self, target: &Arc<Attachment>, result: Result<Option<jobs::Job>, String>) {
+        self.request.send_modify(|s| {
+            target.settlement.send_replace(Some(result));
+            if s.attachment
+                .as_ref()
+                .is_some_and(|a| Arc::ptr_eq(a, target))
+            {
+                s.revision = s.revision.wrapping_add(1);
             }
         });
+        self.wake();
+    }
+
+    fn write_diagnostic(&self) {
+        let state = self.request.borrow().clone();
+        if state.reported() || !state.final_log {
+            return;
+        }
+        if let Some(target) = &state.attachment {
+            target.log(&state.diagnostic());
+        }
+        self.request.send_if_modified(|s| {
+            if s.revision != state.revision {
+                return false;
+            }
+            s.reported = Some(state.revision);
+            true
+        });
+        self.notify_main();
+    }
+
+    pub(crate) fn single_command(single: bool) {
+        if let Some(owner) = PROCESS.get() {
+            owner.request.send_modify(|s| s.single = single);
+            owner.wake();
+        }
+    }
+
+    pub(crate) fn output_result() -> Result<()> {
+        if let Some(owner) = PROCESS.get() {
+            let state = owner.request.borrow();
+            if let Some(error) = &state.stdout {
+                return Err(anyhow::Error::new(error.clone()).context(state.diagnostic()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn process_stdout(error: StdoutWriteFailed) {
+        if let Some(owner) = PROCESS.get() {
+            owner.stdout_failed(error);
+        }
+    }
+
+    pub(crate) fn installed() -> bool {
+        PROCESS.get().is_some()
+    }
+
+    /// OS main alone can seal an exit. A completed runtime is a candidate while
+    /// a marker or the receipt for the current diagnostic is still outstanding.
+    pub(crate) fn seal(
+        candidate: Option<std::process::ExitCode>,
+        handoff: &mut Option<std::sync::mpsc::Sender<()>>,
+    ) -> crate::MainDecision {
+        use crate::MainDecision::*;
+        use std::process::ExitCode;
+        let Some(owner) = PROCESS.get() else {
+            return candidate.map_or(Wait(None), |c| Exit(c, true));
+        };
+        let mut decision = Wait(None);
+        let mut log = false;
+        owner.request.send_modify(|s| {
+            let stopping = s.deadline.is_some();
+            let must_exit = s.terminate || s.stdout.is_some() || s.single && s.cancelling();
+            let end = s.deadline.filter(|_| must_exit || candidate.is_some());
+            let expired = end.is_some_and(|d| Instant::now() >= d.0);
+            if !stopping && candidate == Some(ExitCode::SUCCESS) {
+                if let Some(ready) = handoff.take() {
+                    // This nonblocking send consumes the handoff under the stop gate.
+                    decision = if ready.send(()).is_ok() {
+                        Transferred
+                    } else {
+                        Exit(ExitCode::FAILURE, false)
+                    };
+                    return;
+                }
+            }
+            if (candidate.is_some() && (!stopping || s.proof() && s.reported())) || expired {
+                let failed = s.terminate
+                    || s.stdout.is_some()
+                    || s.single && s.cancelling() && !s.completed();
+                s.sealed = true;
+                decision = Exit(
+                    if failed {
+                        ExitCode::FAILURE
+                    } else {
+                        candidate.unwrap_or(ExitCode::FAILURE)
+                    },
+                    !stopping,
+                );
+            } else {
+                if candidate.is_some() && stopping && !s.reported() {
+                    s.final_log = true;
+                    log = true;
+                }
+                decision = Wait(end.map(|d| d.0.into_std()));
+            }
+        });
+        if log {
+            let _ = owner.driver.diagnostics.try_send(owner.clone());
+        }
+        decision
     }
 
     pub(super) fn begin_entry(&self) -> Result<impl Drop + '_> {
@@ -267,7 +485,7 @@ impl Shutdown {
             }
         }
         let entered = self.request.send_if_modified(|state| {
-            if state.deadline.is_some() || state.in_entry {
+            if !self.current(state) || state.deadline.is_some() || state.in_entry {
                 return false;
             }
             state.in_entry = true;
@@ -314,20 +532,23 @@ impl Shutdown {
     }
 
     fn update(&self, change: impl FnOnce(&mut Request)) {
-        let request = self.request.subscribe();
         self.request.send_modify(|state| {
+            if !self.current(state) {
+                return;
+            }
             change(state);
             if state.cancelling() && !state.dispatched {
                 if let Some(target) = &state.attachment {
                     state.dispatched = true;
                     self.driver.dispatch((
                         target.clone(),
-                        request,
+                        self.clone(),
                         state.deadline.expect("stop deadline"),
                     ));
                 }
             }
         });
+        self.wake();
     }
 
     pub(super) fn cancel(&self, cause: &'static str) {
@@ -351,7 +572,9 @@ impl Shutdown {
 
     pub(super) async fn requested(&self) {
         let mut rx = self.request.subscribe();
-        let _ = rx.wait_for(|s| s.deadline.is_some()).await;
+        let _ = rx
+            .wait_for(|s| !self.current(s) || s.deadline.is_some())
+            .await;
     }
 
     pub(super) fn started(&self) -> bool {
@@ -373,7 +596,7 @@ impl Shutdown {
     /// Admit a nonblocking send or authorization check under the stop latch.
     pub(crate) fn enqueue<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
         let request = self.request.borrow();
-        request.deadline.is_none().then(send)
+        (self.current(&request) && request.deadline.is_none()).then(send)
     }
 
     /// Both entry and wakeup are stop-biased, including a stop already latched
@@ -392,7 +615,7 @@ impl Shutdown {
         tokio::pin!(work);
         self.running(std::future::poll_fn(|cx| {
             let request = self.request.borrow();
-            if request.deadline.is_some() {
+            if !self.current(&request) || request.deadline.is_some() {
                 return std::task::Poll::Ready(Err(PresentedFailure(request.reason()).into()));
             }
             work.as_mut().poll(cx)
@@ -420,10 +643,19 @@ impl Shutdown {
         let target = Attachment::admit(session, &job, self).await?;
         self.arm(&target);
         let stream = self.submit(ipc::acknowledge_attachment(stream, id)).await?;
-        // From here even a failed flush can mean all sixteen bytes reached the worker.
-        self.request.send_modify(|state| state.may_run = true);
-        self.submit(ipc::grant_turn_start(stream, id)).await?;
+        self.grant(stream, id).await?;
         Ok(target)
+    }
+
+    async fn grant(
+        &self,
+        stream: deepseek_code_core::services::session_worker::LocalStream,
+        id: &str,
+    ) -> Result<()> {
+        // Even an error from flush can mean the worker received all sixteen bytes.
+        self.request.send_modify(|state| state.may_run = true);
+        self.submit(deepseek_code_core::services::session_worker::grant_turn_start(stream, id))
+            .await
     }
 
     pub(super) async fn finish_entry(
@@ -453,149 +685,91 @@ impl Shutdown {
         proposal: Option<Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
     ) -> Result<()> {
         let first = self.request.borrow().clone();
-        let deadline = first.deadline.expect("shutdown was requested");
+        let deadline = first.deadline.expect("shutdown requested");
         if let Some(reader) = input.as_mut() {
             reader.abandon_answer();
         }
         let reason = first.reason();
-        let (report_settlement, settlement) = std::sync::mpsc::channel();
-        let output = view
-            .as_ref()
-            .map(|view| view.drain(reason.clone(), first.cancelling().then_some(settlement)));
-        let release = off_thread({
-            let attachment = attachment.clone();
-            let detach = !first.cancelling();
-            move || {
-                if let Some(attachment) = attachment {
-                    attachment.log(&reason);
-                    if detach {
-                        let _ = jobs::detach(
-                            &attachment.root,
-                            &attachment.job.id,
-                            &attachment.job.parent_session_id,
-                        );
-                    }
+        let target = attachment.clone();
+        let output = view.as_ref().map(|v| v.drain(reason.clone(), move || {
+            let Some(target) = target.filter(|_| first.cancelling()) else { return false };
+            loop {
+                if let Some(result) = target.settlement.borrow().as_ref() {
+                    return matches!(result, Ok(Some(job)) if matches!(job.status.as_str(), "cancelled" | "failed"));
                 }
-                drop(proposal);
-                Ok(())
+                if Instant::now() >= deadline.cleanup_end() { return false; }
+                std::thread::sleep(Duration::from_millis(10));
             }
+        }));
+        let detach = !self.request.borrow().cancelling();
+        let release = off_thread(move || {
+            if let Some(target) = attachment {
+                target.log(&reason);
+                if detach {
+                    let _ =
+                        jobs::detach(&target.root, &target.job.id, &target.job.parent_session_id);
+                }
+            }
+            drop(proposal);
+            Ok(())
         });
-        let drain = async {
-            let actions = async {
-                match output {
-                    Some(output) => output.await.ok().flatten().unwrap_or_default(),
-                    None => Vec::new(),
-                }
-            };
-            let (_, actions) = tokio::join!(release, actions);
-            actions
-        };
-        tokio::pin!(drain);
-
-        // A view-only exit may be promoted while an output operation is
-        // pending. Once promoted, cancellation and rendering run independently.
-        let mut rx = self.request.subscribe();
-        let mut actions = None;
-        if !first.cancelling() {
-            tokio::select! {
-                biased;
-                _ = rx.wait_for(Request::cancelling) => {}
-                drained = tokio::time::timeout_at(deadline.cleanup_end(), &mut drain) => {
-                    actions = Some(drained.unwrap_or_default());
-                }
-            }
-        }
-        let cancellation = async {
-            let settled = match &attachment {
-                Some(attachment) if self.request.borrow().cancelling() => {
-                    let mut settlement = attachment.settlement.subscribe();
-                    let result = match tokio::time::timeout_at(
-                        deadline.cleanup_end(),
-                        settlement.wait_for(Option::is_some),
-                    )
-                    .await
-                    {
-                        Ok(result) => result
-                            .expect("attachment owns sender")
-                            .as_ref()
-                            .expect("settled")
-                            .clone()
-                            .map_err(anyhow::Error::msg),
-                        Err(_) => Ok(None),
-                    };
-                    Some(result)
-                }
-                _ => None,
-            };
-            let interrupted = matches!(
-                &settled,
-                Some(Ok(Some(job))) if matches!(job.status.as_str(), "failed" | "cancelled")
-            );
-            let _ = report_settlement.send(interrupted);
-            settled
-        };
-        let remaining_output = async {
-            match actions {
-                Some(actions) => actions,
-                None => tokio::time::timeout_at(deadline.cleanup_end(), &mut drain)
-                    .await
-                    .unwrap_or_default(),
+        let output = async {
+            match output {
+                Some(done) => done.await.ok().flatten().unwrap_or_default(),
+                None => Vec::new(),
             }
         };
-        let (settled, actions) = tokio::join!(cancellation, remaining_output);
+        let (actions, _) = tokio::join!(
+            tokio::time::timeout_at(deadline.cleanup_end(), output),
+            tokio::time::timeout_at(deadline.cleanup_end(), release),
+        );
         for action in actions
+            .unwrap_or_default()
             .into_iter()
             .chain(view.as_mut().into_iter().flat_map(|v| v.pending_actions()))
         {
             restore(input, action);
         }
-        // A pending batch can fail on stdout after the worker has acknowledged
-        // cancellation. Select both the durable diagnostic and the result here.
-        let timed_out = matches!(settled, Some(Ok(None)));
-        let completed = matches!(&settled, Some(Ok(Some(job))) if job.status == "completed");
-        loop {
-            let state = rx.borrow_and_update().clone();
-            let reason = state.reason();
-            let diagnostic = match &settled {
-                Some(Err(e)) => format!(
-                    "Could not cancel worker on {}: {e:#}. {reason}",
-                    if state.terminate {
-                        "termination"
-                    } else {
-                        "interrupt"
-                    }
-                ),
-                _ if timed_out => format!("Timed out waiting for worker cancellation. {reason}"),
-                _ => reason,
-            };
-            if let Some(attachment) = attachment.clone() {
-                let log = diagnostic.clone();
-                let _ = deadline
-                    .wait(off_thread(move || {
-                        attachment.log(&log);
-                        Ok(())
-                    }))
-                    .await;
-            }
-            if timed_out && Instant::now() < deadline.0 && deadline.wait(rx.changed()).await.is_ok()
-            {
-                continue;
-            }
-            if let Some(error) = state.stdout {
-                let error = anyhow::Error::new(error);
-                return Err(
-                    if settled.is_some() || state.terminate || !state.cancel.is_empty() {
-                        error.context(diagnostic)
-                    } else {
-                        error
-                    },
-                );
-            }
-            if completed && !state.terminate {
-                return Ok(());
-            }
-            return Err(PresentedFailure(diagnostic).into());
+        let mut changes = self.request.subscribe();
+        // Start the final diagnostic once the initial write and detach have drained.
+        // A later signal or settlement invalidates its receipt, including after this
+        // future returns and the application runs its final writes and destructors.
+        self.request.send_modify(|s| s.final_log = true);
+        self.wake();
+        let settled = |s: &Request| {
+            !s.cancelling()
+                || s.attachment
+                    .as_ref()
+                    .is_none_or(|a| a.settlement.borrow().is_some())
+        };
+        if tokio::time::timeout_at(
+            deadline.cleanup_end(),
+            changes.wait_for(|s| settled(s) && s.proof() && s.reported()),
+        )
+        .await
+        .is_err()
+        {
+            self.request
+                .send_modify(|s| s.revision = s.revision.wrapping_add(1));
+            self.wake();
+            let _ = deadline
+                .wait(changes.wait_for(|s| settled(s) && s.proof() && s.reported()))
+                .await;
         }
+        let state = self.request.borrow().clone();
+        let diagnostic = state.diagnostic();
+        if let Some(error) = &state.stdout {
+            let error = anyhow::Error::new(error.clone());
+            return Err(if state.cancelling() {
+                error.context(diagnostic)
+            } else {
+                error
+            });
+        }
+        if state.completed() && !state.terminate {
+            return Ok(());
+        }
+        Err(PresentedFailure(diagnostic).into())
     }
 }
 
@@ -612,7 +786,7 @@ pub(super) struct Attachment {
     _participants: Box<dyn Send + Sync>,
     marker: Option<jobs::ForegroundCancelMarker>,
     visible: AtomicBool,
-    terminal_seen: AtomicBool,
+    terminal_job: std::sync::OnceLock<jobs::Job>,
     marker_error: std::sync::Mutex<Option<String>>,
     settlement: watch::Sender<Option<Result<Option<jobs::Job>, String>>>,
 }
@@ -628,10 +802,14 @@ impl Attachment {
         let marker = (reserve && !terminal(&job))
             .then(|| jobs::ForegroundCancelMarker::reserve(&root, &job.id))
             .transpose()?;
+        let terminal_job = std::sync::OnceLock::new();
+        if terminal(&job) {
+            let _ = terminal_job.set(job.clone());
+        }
         Ok(Arc::new(Self {
             marker,
             visible: Default::default(),
-            terminal_seen: AtomicBool::new(terminal(&job)),
+            terminal_job,
             marker_error: Default::default(),
             root,
             selected,
@@ -658,7 +836,7 @@ impl Attachment {
     }
 
     fn proved(&self) -> bool {
-        self.visible.load(Ordering::Acquire) || self.terminal_seen.load(Ordering::Acquire)
+        self.visible.load(Ordering::Acquire) || self.terminal_job.get().is_some()
     }
 
     /// Pin the requested identity before the first fallible state read. A stop
@@ -676,42 +854,40 @@ impl Attachment {
             true
         });
         anyhow::ensure!(accepted, "Foreground attachment is closed");
-        let root = session.paths.data_dir.clone();
-        let binding = session.binding.clone();
-        let (session_id, id) = (session.id.clone(), id.to_owned());
-        let stop = shutdown.clone();
-        let work = off_thread(move || loop {
-            let result = (|| {
+        loop {
+            let root = session.paths.data_dir.clone();
+            let binding = session.binding.clone();
+            let (session_id, id) = (session.id.clone(), id.to_owned());
+            let driver = shutdown.driver.clone();
+            let work = off_thread(move || {
                 let job = jobs::get(&root, &id)?;
                 let parent = binding.selected_session(&session_id)?;
                 anyhow::ensure!(
-                    stop.driver.pending.load(Ordering::Acquire) == 0,
+                    driver.pending.load(Ordering::Acquire) == 0,
                     "Previous cancellation driver is busy"
                 );
-                Self::open(root.clone(), parent, job, true)
-            })();
-            let retry = {
-                let state = stop.request.borrow();
-                result.is_err()
-                    && state.cancelling()
-                    && state.deadline.is_some_and(|d| Instant::now() < d.0)
-            };
-            if !retry {
-                return result;
+                Self::open(root, parent, job, true)
+            });
+            match shutdown.await_reservation(work).await {
+                Ok(target) => {
+                    shutdown.arm(&target);
+                    shutdown.request.send_modify(|state| state.may_run = true);
+                    return Ok(target);
+                }
+                Err(error) => {
+                    let mut retry = None;
+                    shutdown.request.send_modify(|state| {
+                        retry = state
+                            .deadline
+                            .filter(|d| state.cancelling() && Instant::now() < d.0);
+                        state.resolving = retry.is_some();
+                    });
+                    let Some(end) = retry else { return Err(error) };
+                    tokio::time::sleep_until(end.0.min(Instant::now() + Duration::from_millis(20)))
+                        .await;
+                }
             }
-            std::thread::sleep(Duration::from_millis(20));
-        });
-        let result = shutdown.await_reservation(work).await;
-        match &result {
-            Ok(target) => {
-                shutdown.arm(target);
-                shutdown.request.send_modify(|state| state.may_run = true);
-            }
-            Err(_) => shutdown
-                .request
-                .send_modify(|state| state.resolving = false),
         }
-        result
     }
 
     fn publish_marker(&self, deadline: Deadline) {
@@ -739,9 +915,15 @@ impl Attachment {
             let visible = self.visible.load(std::sync::atomic::Ordering::Acquire);
             if let Ok(job) = jobs::get(&self.root, &self.job.id) {
                 if job.id == self.job.id && terminal(&job) {
-                    self.terminal_seen.store(true, Ordering::Release);
+                    let _ = self.terminal_job.set(job.clone());
                     if !request.borrow().terminate && job.session_id == job.parent_session_id {
-                        jobs::acknowledge_foreground(&self.root, &job.id, &job.parent_session_id)?;
+                        if let Err(error) = jobs::acknowledge_foreground(
+                            &self.root,
+                            &job.id,
+                            &job.parent_session_id,
+                        ) {
+                            self.log(&format!("Could not acknowledge finished task: {error:#}"));
+                        }
                     }
                     return Ok(Some(job));
                 }
@@ -759,12 +941,7 @@ impl Attachment {
                     )?;
                 }
             }
-            let end = if visible {
-                deadline.cleanup_end()
-            } else {
-                deadline.0
-            };
-            let remaining = end.saturating_duration_since(Instant::now());
+            let remaining = deadline.0.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 if !visible {
                     if let Some(error) = self.marker_error.lock().unwrap().as_ref() {
@@ -851,7 +1028,7 @@ mod owner_tests {
     #[test]
     fn explicit_prompt_acknowledges_only_the_interrupt_seen_by_the_editor() {
         let owner = Shutdown::new().unwrap();
-        let view = owner.clone();
+        let view = owner.for_current_scope();
         owner.cancel("Ctrl+C");
         let first = owner.request.borrow().epoch;
         assert!(view.enqueue(|| ()).is_none());
@@ -860,11 +1037,54 @@ mod owner_tests {
         assert!(owner.started());
         let latest = owner.request.borrow().epoch;
         owner.rearm(latest);
-        assert!(view.enqueue(|| ()).is_some());
+        assert!(view.enqueue(|| ()).is_none());
+        view.cancel("stale view");
+        assert!(owner.enqueue(|| ()).is_some());
         owner.signal(Instant::now(), true);
         let terminal = owner.request.borrow().epoch;
         owner.rearm(terminal);
         assert!(view.enqueue(|| ()).is_none());
+    }
+
+    #[tokio::test]
+    async fn full_grant_with_failed_flush_retains_execution_uncertainty() {
+        use std::{
+            io,
+            pin::Pin,
+            task::{Context, Poll},
+        };
+        use tokio::io::AsyncWrite;
+        struct FailedFlush(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl AsyncWrite for FailedFlush {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                bytes: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Poll::Ready(Ok(bytes.len()))
+            }
+            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        let owner = Shutdown::new().unwrap();
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stream = tokio::io::join(tokio::io::empty(), FailedFlush(received.clone()));
+        let id = uuid::Uuid::new_v4();
+        let error = owner
+            .grant(Box::new(stream), &id.to_string())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<io::Error>().unwrap().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(received.lock().unwrap().as_slice(), id.as_bytes());
+        assert!(owner.request.borrow().may_run);
     }
 
     #[tokio::test]

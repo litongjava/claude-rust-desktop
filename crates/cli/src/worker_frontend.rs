@@ -377,13 +377,18 @@ struct ForegroundView {
 }
 
 impl ForegroundView {
-    async fn proposal(&mut self, session: &Session, main_execution: bool) {
+    async fn proposal(&mut self, session: &Session, main_execution: bool, attached: Option<&str>) {
         let Some(display) = self.display.as_ref().filter(|d| main_execution && d.live.is_some()) else { return };
         match acquire_proposal_frontend(session).await {
             Ok(frontend) => self.proposal = Some(std::sync::Arc::new(frontend)),
             Err(error) => {
-                tracing::warn!("Goal proposal frontend unavailable for {}: {error:#}", session.id);
-                display.notice("Goal proposal controls are unavailable; the turn continues.");
+                if let Some(id) = attached {
+                    log_job_observation(&session.paths.data_dir, id, &format!("Goal proposal frontend unavailable: {error:#}"));
+                    display.notice("Goal proposal controls are unavailable; task output continues.");
+                } else {
+                    tracing::warn!("Goal proposal frontend unavailable for {}: {error:#}", session.id);
+                    display.notice("Goal proposal controls are unavailable; the turn continues.");
+                }
             }
         }
     }
@@ -414,7 +419,7 @@ async fn prepare_turn(
         if settled.recovered {
             display.notice("Recovered interrupted worker state; previous work was preserved and will not be replayed.");
         }
-        view.proposal(session, true).await;
+        view.proposal(session, true, None).await;
         let owner = session.binding.selected_session(&session.id)?;
         let _admission = owner.hold_incarnation()?;
         use deepseek_code_core::services::session_worker::{self, Request};
@@ -493,7 +498,7 @@ async fn run_entry(
                     let workspace = session.store.workspace(&job.session_id, &root.join("data/workspaces"))?;
                     let execution = jobs::participant_execution(root, &session.selected_session()?, job)?;
                     view.display = Some(open_display(session, &workspace, execution, None, shutdown).await?);
-                    view.proposal(session, main).await;
+                    view.proposal(session, main, Some(id)).await;
                     Ok(main)
                 }).await?;
                 (target, false, main)
