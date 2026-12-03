@@ -98,6 +98,10 @@ pub(crate) fn lines(task: &TaskStatus) -> String {
     if let Some(reason) = &tester.wait_reason {
         let _ = write!(text, "\nWaiting: {reason}");
     }
+    if !tester.report_current && !tester.pinned_versions.is_empty() {
+        text.push_str("\nPinned candidate");
+        write_versions(&mut text, &tester.pinned_versions);
+    }
     if let Some(report) = &tester.report {
         let label = if tester.report_current {
             "Result"
@@ -109,23 +113,7 @@ pub(crate) fn lines(task: &TaskStatus) -> String {
             "\n{label}: {} · {} · spec {} round {}",
             report.verdict, report.stage, report.spec_version, report.round
         );
-        for pin in &report.tested_versions {
-            match pin {
-                TestedVersion::Git {
-                    repository_id,
-                    tested_commit_sha,
-                } => {
-                    let _ = write!(text, "\n{repository_id} {tested_commit_sha}");
-                }
-                TestedVersion::Snapshot {
-                    target_id,
-                    artifact_id,
-                    ..
-                } => {
-                    let _ = write!(text, "\n{} {artifact_id}", target_id.display());
-                }
-            }
-        }
+        write_versions(&mut text, &report.tested_versions);
         for criterion in &report.acceptance_results {
             for check in &criterion.tests {
                 let _ = write!(
@@ -149,6 +137,27 @@ pub(crate) fn lines(task: &TaskStatus) -> String {
         }
     }
     crate::background_commands::safe_output(&text)
+}
+
+fn write_versions(text: &mut String, versions: &[TestedVersion]) {
+    use std::fmt::Write;
+    for pin in versions {
+        match pin {
+            TestedVersion::Git {
+                repository_id,
+                tested_commit_sha,
+            } => {
+                let _ = write!(text, "\n{repository_id} {tested_commit_sha}");
+            }
+            TestedVersion::Snapshot {
+                target_id,
+                artifact_id,
+                ..
+            } => {
+                let _ = write!(text, "\n{} {artifact_id}", target_id.display());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -175,6 +184,10 @@ mod tests {
                 stage: "SUBMISSION",
                 state: "DISABLED",
                 wait_reason: Some("Enable Tester".into()),
+                pinned_versions: vec![TestedVersion::Git {
+                    repository_id: "repo".into(),
+                    tested_commit_sha: "0123456789abcdef0123456789abcdef01234567".into(),
+                }],
                 report_id: None,
                 report: None,
                 report_current: false,
@@ -187,6 +200,7 @@ mod tests {
             "Tester SUBMISSION · DISABLED",
             "spec 2 round 1",
             "Waiting: Enable Tester",
+            "Pinned candidate\nrepo 0123456789abcdef0123456789abcdef01234567",
         ] {
             assert!(text.contains(expected), "{text}");
         }

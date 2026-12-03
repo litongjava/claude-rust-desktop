@@ -1,6 +1,8 @@
 //! Read-only Router view shared by CRP tools and terminal inspection.
 use super::{
-    model::{AgentStatus, EventType, Phase, Report, ReportKind, TestReport, TestStage},
+    model::{
+        AgentStatus, EventType, Phase, Report, ReportKind, TestReport, TestStage, TestedVersion,
+    },
     role,
     tester::assignment::Assignment,
     tester::TesterTurn,
@@ -18,6 +20,7 @@ pub struct TesterStatus {
     pub stage: &'static str,
     pub state: &'static str,
     pub wait_reason: Option<String>,
+    pub pinned_versions: Vec<TestedVersion>,
     pub report_id: Option<String>,
     pub report: Option<TestReport>,
     pub report_current: bool,
@@ -177,6 +180,11 @@ pub(crate) fn project(
         }),
         state,
         wait_reason,
+        // A task may be waiting for its first candidate. Active turns already have immutable pins.
+        pinned_versions: active.map_or_else(
+            || super::tester::versions(task, stage).unwrap_or_default(),
+            |a| a.scope.pins,
+        ),
         report_id: latest.map(|r| r.report_id.clone()),
         report,
         report_current: current,

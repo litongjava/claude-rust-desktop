@@ -69,7 +69,10 @@ pub struct RunReceipt {
     pub log_sha256: String,
 }
 
-pub(super) fn versions(task: &TaskRecord, stage: TestStage) -> Result<Vec<TestedVersion>> {
+pub(in crate::super_agent) fn versions(
+    task: &TaskRecord,
+    stage: TestStage,
+) -> Result<Vec<TestedVersion>> {
     let mut versions = Vec::new();
     for r in &task.repositories {
         let sha = match stage {

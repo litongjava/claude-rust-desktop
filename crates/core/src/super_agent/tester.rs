@@ -19,8 +19,8 @@ pub(crate) mod schema;
 mod snapshot;
 pub(crate) mod submission;
 pub use promotion::{prepare_test_checkout, promote_test_range, TestPatch};
-pub(super) use runner::verify_report;
 pub use runner::{reserve_test_plan, run_pinned, Check, InputTarget, RunOutcome, RunReceipt};
+pub(super) use runner::{verify_report, versions};
 
 const MAX_TEST_FILE_BYTES: usize = 4 * 1024 * 1024;
 

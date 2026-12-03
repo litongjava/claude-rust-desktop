@@ -907,6 +907,12 @@ async fn tester_status_and_send_projection() -> Result<()> {
         crate::super_agent::SuperAgentConfig::set_member(&context, "tester.enabled", enabled)?;
         let shown = execute(&runtime, "CrpShow", input.clone(), "read-stale")?;
         assert_eq!(shown["tester"]["state"], state);
+        let current_sha = &shown["tester"]["pinned_versions"][0]["tested_commit_sha"];
+        assert_eq!(current_sha.as_str(), repo.integrated_commit.as_deref());
+        assert_ne!(
+            *current_sha,
+            shown["tester"]["report"]["tested_versions"][0]["tested_commit_sha"]
+        );
         assert_eq!(shown["tester"]["report_current"], false);
         assert!(store
             .complete_task(
