@@ -275,7 +275,7 @@ pub async fn run(
                 }
                 (bytes, "audio/wav")
             };
-            crate::worker_frontend::Shutdown::admit(action)?;
+            crate::worker_frontend::Shutdown::dispatch(action)?;
             eprintln!("Transcribing…");
             let text = deepseek_code_core::services::voice::transcribe(context, bytes, mime).await?;
             if let Some(session) = &session {

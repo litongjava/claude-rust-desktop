@@ -615,6 +615,7 @@ pub(crate) fn execute_for_shell_owner(
         matches!(name, "TaskCreate" | "TaskUpdate"),
         "Invalid shell owner operation"
     );
+    if name == "TaskCreate" { crate::foreground::check()?; }
     let session = uuid::Uuid::parse_str(session).context("Invalid task session ID")?;
     execute_at_owned(
         name,

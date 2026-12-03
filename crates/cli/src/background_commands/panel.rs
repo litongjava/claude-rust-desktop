@@ -104,6 +104,7 @@ impl Request {
                     // Allow the owner to publish terminal status before repainting.
                     let deadline = Instant::now() + Duration::from_secs(2);
                     let mut latest = tasks;
+                    panel_access::begin_refresh();
                     loop {
                         if Instant::now() >= deadline {
                             return Ok(Response::Stopped(latest));
@@ -124,6 +125,7 @@ impl Request {
                             return Ok(Response::Stopped(tasks));
                         }
                         latest = tasks;
+                        panel_access::begin_refresh();
                         std::thread::sleep(Duration::from_millis(25));
                     }
                 } else if from_detail {

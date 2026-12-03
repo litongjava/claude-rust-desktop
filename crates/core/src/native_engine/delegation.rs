@@ -1718,7 +1718,7 @@ impl ToolLoopExecutor {
             // Boxing alone still polls the child on the parent's deep tool-call stack.
             // JoinSet schedules it independently and aborts it if this owner is dropped.
             let mut execution = tokio::task::JoinSet::new();
-            execution.spawn(async move {
+            execution.spawn(crate::foreground::inherit(async move {
                 // The cleanup guard lives inside the child's own task. An abort
                 // therefore drops it only after this future stopped publishing
                 // tasks, so work started late cannot slip past the sweep.
@@ -1726,7 +1726,7 @@ impl ToolLoopExecutor {
                 let result = child.execute().await;
                 let stop = cleanup.stop().await;
                 (child, result, stop)
-            });
+            }));
             let joined = loop {
                 tokio::select! {
                     biased;

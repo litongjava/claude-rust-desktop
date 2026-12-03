@@ -706,6 +706,7 @@ async fn run_inner(
             &json!({"type":"user","message":{"role":"user","content":text}}).to_string(),
         )?;
         message.source = UserSource::CommandLine;
+        message.action = Default::default();
         queue.push_back(message);
     }
     let mut eof = false;
@@ -719,9 +720,8 @@ async fn run_inner(
     // frame, a turn or a control reply is being handled still ends the input
     // loop instead of becoming the next wait's baseline.
     let mut signal_scope = crate::signals::interrupt_scope();
-    crate::worker_frontend::Shutdown::admit(Default::default())?;
+    deepseek_code_core::foreground::check()?;
     loop {
-        session.action = Default::default();
         for (uuid, id) in std::mem::take(&mut answered) {
             session.sdk_overrides.message_ids.insert(uuid, id);
         }
@@ -748,6 +748,7 @@ async fn run_inner(
                     &json!({"type":"user","message":{"role":"user","content":text}}).to_string(),
                 )?;
                 message.source = UserSource::SessionStartHook;
+                message.action = Default::default();
                 message.envelope["origin"] = json!({"type":"hook","hookEvent":"SessionStart"});
                 queue.push_front(message);
             }
@@ -774,10 +775,8 @@ async fn run_inner(
                     .is_none_or(|id| id.is_empty() || id == "default" || id == session.id),
                 "Input session_id differs from active session"
             );
-            if message.source == UserSource::Frame {
-                session.action = message.action;
-            }
-            if let Err(error) = crate::worker_frontend::Shutdown::admit(session.action) {
+            if let Err(error) = crate::worker_frontend::Shutdown::dispatch(message.action) {
+                if matches!(message.action, crate::worker_frontend::ActionOrigin::Automatic(_)) { continue; }
                 crate::session::emit_json(&crate::sdk_messages::error_result(
                     &session.id,
                     &error.to_string(),
@@ -1003,7 +1002,7 @@ async fn run_inner(
             }
             let pending = session.pending_suggestion.lock().unwrap().take();
             if let Some(pending) = pending.filter(|_| !turn_failed && queue.is_empty()) {
-                suggestions.spawn(pending.generate());
+                suggestions.spawn(deepseek_code_core::foreground::inherit(pending.generate()));
             }
             // Signals the turn handled must not end the session; one that
             // arrived after the turn stopped watching still does.

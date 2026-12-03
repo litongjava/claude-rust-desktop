@@ -423,8 +423,7 @@ async fn run_bound_agent(agent: &Agent, program: &Path, input: &Value, cwd: &str
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let started = std::time::Instant::now();
-    let mut child = command
-        .spawn()
+    let mut child = crate::foreground::launch(|| command.spawn())
         .with_context(|| format!("Cannot start {}", program.display()))?;
     // Stops the agent and everything it started when the call is cancelled.
     let _tree = crate::services::tool_hooks::ProcessTree::new(

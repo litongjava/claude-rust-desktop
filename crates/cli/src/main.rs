@@ -159,7 +159,7 @@ fn report_error(error: anyhow::Error) -> Result<()> {
     if error.is::<terminal_output::StdoutWriteFailed>() {
         return Err(error);
     }
-    if !worker_frontend::already_presented(&error) {
+    if !worker_frontend::already_presented(&error) && !deepseek_code_core::foreground::refused(&error) {
         terminal::release_handoff();
         command_eprintln!("Error: {error:#}");
     }
@@ -371,7 +371,7 @@ async fn async_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process
     );
     terminal::configure_accessibility(cli.ax_screen_reader);
     debug_logging::install(cli.verbose);
-    let result = Box::pin(run(&mut cli)).await;
+    let result = deepseek_code_core::foreground::inherit(Box::pin(run(&mut cli))).await;
     let result = result.and_then(|()| worker_frontend::Shutdown::output_result());
     terminal::release_handoff();
     // A termination request ends the process nonzero even when the interrupted
@@ -383,7 +383,7 @@ async fn async_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process
         return std::process::ExitCode::FAILURE;
     }
     if let Err(error) = result {
-        if !worker_frontend::already_presented(&error) {
+        if !worker_frontend::already_presented(&error) && !deepseek_code_core::foreground::refused(&error) {
             if let Err(output_error) = output::report_startup_error(&cli, &error) {
                 terminal_output::stderr_diagnostic(format_args!(
                     "Cannot write error result: {output_error}"
@@ -415,7 +415,6 @@ async fn prompt_turn(
     input: &mut Option<terminal::input::TerminalInput>,
     origin: TurnOrigin<'_>,
 ) -> Result<()> {
-    worker_frontend::Shutdown::admit(session.action)?;
     let typed = match origin {
         TurnOrigin::Alias(literal) => literal,
         _ => prompt,
@@ -1576,7 +1575,6 @@ async fn run(cli: &mut Cli) -> Result<()> {
             terminal::SCROLL_SPEED.store(speed, std::sync::atomic::Ordering::Relaxed);
         }
         'repl: loop {
-            session.action = worker_frontend::ActionOrigin::Automatic;
             if crate::signals::terminating() {
                 observing_exit |=
                     leaving_observing_session(&session, observe_announced, observe_state);
@@ -1659,6 +1657,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                 }
             };
+            let automatic_work = !read_only_missing && deepseek_code_core::foreground::check().is_ok();
             let occupied = occupancy.is_some();
             let observing =
                 occupied || (observe_announced && observe_state == observe::State::Running);
@@ -1670,7 +1669,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else if let Ok(Some(request)) =
                 deepseek_code_core::services::restart_requests::take(&session.store.db, &session.id)
             {
-                if worker_frontend::Shutdown::admit(session.action).is_err() { continue; }
+                if deepseek_code_core::foreground::check().is_err() { continue; }
                 use deepseek_code_core::services::restart_requests::Request;
                 let (reason, auto_continue) = match request {
                     Request::Wait(reason) => (reason, false),
@@ -1724,7 +1723,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             // Router sessions advance their tasks between turns. Normal Agent
             // sessions pay only one setting read. A read-only history view never
             // advances tasks or starts hooks.
-            if !read_only_missing {
+            if automatic_work {
                 if let Err(error) = super_agent_tick::tick(&session).await {
                     command_eprintln!("Super Agent: {error:#}");
                 }
@@ -1736,7 +1735,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 for notice in background_commands::collect_completed(&session)? { command_eprintln!("{notice}"); }
                 // A background command that finished meanwhile starts a turn, as in
                 // the reference CLI.
-                if last_occupancy_error.is_empty() && !composer.is_pending() && !observing {
+                if automatic_work && last_occupancy_error.is_empty() && !composer.is_pending() && !observing {
                     match background_commands::wake_for_notifications(cli, &mut session, &mut input).await {
                         Ok(true) => continue 'repl,
                         Ok(false) => {},
@@ -1745,7 +1744,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 }
                 if last_occupancy_error.is_empty() && !session.waiting_for_continue() && !observing {
                     if let Some((prompt, origin)) = remote.take_deferred() {
-                        session.action = origin;
+                        if worker_frontend::Shutdown::dispatch(origin).is_err() { continue; }
                         if let Err(error) = session.turn(cli, &prompt, &mut input, TurnOrigin::User(&prompt)).await { report_error(error)?; }
                     }
                 }
@@ -1838,11 +1837,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else {
                 idle_prompt.as_str()
             };
-            let editor_action = worker_frontend::Shutdown::explicit_action();
-            let (line, scheduled, explicit) = 'read: loop { tokio::select! {
+            let (line, scheduled, action) = 'read: loop { tokio::select! {
                 line = input.as_mut().expect("interactive reader").frontend_prompt(prompt) => break 'read match line {
-                    Ok(Some((terminal::input::PromptEvent::Line(line), explicit))) => (line, false, explicit),
-                    Ok(Some((terminal::input::PromptEvent::Scheduled(line), _))) => (line, true, false),
+                    Ok(Some((terminal::input::PromptEvent::Line(line), origin))) => (line, false, origin),
+                    Ok(Some((terminal::input::PromptEvent::Scheduled(line), action))) => (line, true, action),
                     Ok(Some((terminal::input::PromptEvent::StepEffort(up), _))) => {
                         if read_only_missing {
                             input.as_ref().unwrap().notice(session.missing_workspace_notice("changing reasoning effort"));
@@ -2129,6 +2127,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     let reader = input.as_ref().expect("interactive reader");
                     match remote.handle(update, &mut session, |line| reader.notice(line)).await {
                         Ok(remote_commands::Action::Prompt(prompt)) => {
+                            let origin = worker_frontend::Shutdown::explicit_action();
                             if read_only_missing {
                                 command_eprintln!("{}", session.missing_workspace_notice("the remote prompt"));
                                 continue 'repl;
@@ -2147,7 +2146,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                         remote.defer(prompt, Default::default());
                                     } else {
                                         command_eprintln!("Remote prompt: {}", prompt.lines().next().unwrap_or_default());
-                                        remote.defer(prompt, editor_action);
+                                        remote.defer(prompt, origin);
                                         continue 'repl;
                                     }
                                 }
@@ -2182,8 +2181,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 if scheduled { TurnOrigin::Scheduled } else { TurnOrigin::User(text) }
             }
             let submission = prompt_submission(scheduled, read_only_missing, &mut composer, line);
-            if explicit && !read_only_missing {
-                session.action = editor_action;
+            use terminal::prompt::Input;
+            if !read_only_missing && matches!(&submission, Input::Prompt(p) | Input::Command(p) if !p.trim().is_empty())
+                && worker_frontend::Shutdown::dispatch(action).is_err()
+            {
+                continue;
             }
             let line = match submission {
                 terminal::prompt::Input::Pending => continue,

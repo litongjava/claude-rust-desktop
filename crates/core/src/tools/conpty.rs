@@ -290,7 +290,7 @@ pub(super) fn start(
             .spawn(move || capture(reader, output, reader_owner))?;
         // Every fallible step after spawn must terminate the job before closing
         // the console. Resources below handle both startup and thread failure.
-        let child = pair.slave.spawn_command(command);
+        let child = crate::foreground::launch(|| pair.slave.spawn_command(command));
         drop(pair.slave);
         let mut owned = Owned {
             control: control.clone(),

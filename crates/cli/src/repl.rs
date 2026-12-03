@@ -1194,7 +1194,6 @@ pub async fn compact(
     instructions: &str,
     mut cancel: Option<crate::terminal::input::CancelWatch>,
 ) -> Result<Compacted> {
-    crate::worker_frontend::Shutdown::admit(session.action)?;
     use deepseek_code_core::services::compaction::CompactionTracker;
     let context = crate::services::context(paths)?;
     let tracker = CompactionTracker::default();

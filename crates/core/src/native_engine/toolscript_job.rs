@@ -327,6 +327,7 @@ pub(super) async fn start_bound_job(
     mut spec: JobSpec,
     provider: Option<&ResolvedProvider>,
 ) -> Result<StartOutcome> {
+    crate::foreground::check()?;
     // A job can outlive the submitting session. Freeze only its selected model
     // and provider. The durable job spec and task record contain no credential.
     let frozen = provider.map(freeze_launch).transpose()?.flatten();
@@ -415,7 +416,7 @@ pub(super) async fn start_bound_job(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000 | 0x00000200);
     }
-    let mut child = match command.spawn() {
+    let mut child = match crate::foreground::launch(|| command.spawn()) {
         Ok(child) => child,
         Err(error) => {
             let message = format!("Starting the ToolScript owner: {error}");

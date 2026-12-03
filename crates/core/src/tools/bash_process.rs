@@ -492,7 +492,7 @@ async fn run_captured(
     };
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().context("Starting shell command")?;
+    let mut child = crate::foreground::launch(|| command.spawn()).context("Starting shell command")?;
     let tree = crate::services::tool_hooks::ProcessTree::new(
         child.id().context("Shell process ID missing")?,
     )?;
@@ -560,14 +560,14 @@ pub(super) fn start_detached(mut command: Command, directory: &Path, shell: &str
     let (pid, breakaway) = {
         configure_detached(&mut command, &stdout, &stderr)?;
         command.creation_flags(detached_flags(true));
-        match command.spawn() {
+        match crate::foreground::launch(|| command.spawn()) {
             Ok(child) => (child.id().unwrap_or(0), true),
             // A Job without JOB_OBJECT_LIMIT_BREAKAWAY_OK refuses the flag. Start
             // anyway and report the weaker guarantee rather than failing outright.
             Err(error) if error.raw_os_error() == Some(5) => {
                 configure_detached(&mut command, &stdout, &stderr)?;
                 command.creation_flags(detached_flags(false));
-                let child = command.spawn().context("Starting the detached command")?;
+                let child = crate::foreground::launch(|| command.spawn()).context("Starting the detached command")?;
                 (child.id().unwrap_or(0), false)
             }
             Err(error) => return Err(error).context("Starting the detached command"),
@@ -585,14 +585,14 @@ pub(super) fn start_detached(mut command: Command, directory: &Path, shell: &str
                 Ok(())
             });
         }
-        let child = command.spawn().context("Starting the detached command")?;
+        let child = crate::foreground::launch(|| command.spawn()).context("Starting the detached command")?;
         (child.id().unwrap_or(0), true)
     };
 
     #[cfg(not(any(windows, unix)))]
     let (pid, breakaway) = {
         configure_detached(&mut command, &stdout, &stderr)?;
-        let child = command.spawn().context("Starting the detached command")?;
+        let child = crate::foreground::launch(|| command.spawn()).context("Starting the detached command")?;
         (child.id().unwrap_or(0), false)
     };
 

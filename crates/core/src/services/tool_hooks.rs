@@ -1236,8 +1236,8 @@ fn prepare_command(
         use std::os::unix::process::CommandExt;
         command.as_std_mut().process_group(0);
     }
-    let mut child = command
-        .spawn()
+    let mut start = || command.spawn();
+    let mut child = if hook.asynchronous { crate::foreground::launch(start) } else { start() }
         .with_context(|| format!("Starting {} hook", hook.event.name()))?;
     let _tree = ProcessTree::new(child.id().context("Hook has no process ID")?)?;
     #[cfg(windows)]

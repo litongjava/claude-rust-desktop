@@ -142,7 +142,7 @@ pub(super) fn start_with_runtime_limit(
         &completion.session,
     )?;
     let cap_started = max_runtime.map(|_| tokio::time::Instant::now());
-    let mut child = match command.spawn() {
+    let mut child = match crate::foreground::launch(|| command.spawn()) {
         Ok(child) => child,
         Err(error) => {
             completion.finish(
