@@ -172,7 +172,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 在独立数据目录启动 CLI，使用本地模拟提供商检查请求，而不是根据模型回答的名字判断。首次请求的内置提示词以 `You are deepseek code,` 开头；打开 `/config`，输入完整键 `assistant_name`，应只剩 **Assistant name**。选中后输入 `星河 助手`，下一轮应以 `You are 星河 助手,` 开头。追加提示词时保留该名称和追加文本；完整替换时只使用用户提供的提示词，不额外添加身份段。用 `/config assistant_name` 查看，`/config assistant_name clear` 清除，再打开面板应显示默认名；其他设置保留。
 
-### I50：父轮次转入后台后的子代理树
+### I56：父轮次转入后台后的子代理树
 
 - `cargo test --locked -p deepseek-code-cli --bin dcl -- idle_panel_`：同一父会话下的前台、后台子代理各占一行；没有独立后台任务的前台子代理也按子会话身份区分，重复的启动事件不增加行，失去执行租约后移除对应行。
 - 在真实终端用本地模拟模型一次返回两个 `Agent` 调用（同类型，描述分别为 A、B），分别阻塞两个子请求。两个后台调用、或先后台后前台时，应同时看到 A、B；依次放行后应只剩 B、再无子行。混合模式下另起一轮，在两个请求均阻塞时按 Ctrl+B 返回输入框，重复检查这三个状态。
@@ -2254,27 +2254,38 @@ npx tsc --noEmit
 
 ### I55. 扫描 PDF 混合 OCR（步骤 2 / M3）
 
-改动范围：`crates/ocr-protocol/src/lib.rs`、`crates/ocr-worker/src/{main,pdf}.rs`、`crates/ocr-worker/Cargo.toml`、`crates/core/src/ocr/{mod,pdf}.rs`、`crates/core/src/tools/read.rs`、`crates/core/src/native_engine/tool_loop.rs`、`scripts/prepare-ocr-package.mjs`、`Cargo.lock`。
+改动范围：`crates/ocr-protocol/src/lib.rs`、`crates/ocr-worker/src/{main,pdf}.rs`、`crates/ocr-worker/tests/fixtures/pdfium_shim.rs`、`crates/ocr-worker/Cargo.toml`、`crates/core/src/ocr/{mod,pdf}.rs`、`crates/core/src/tools/read.rs`、`crates/core/src/db/session_store/state.rs`、`crates/core/src/native_engine/tool_loop.rs`、`scripts/prepare-ocr-package.mjs`、`Cargo.lock`。
 
-1. 协议兼容：旧图片请求不出现 `pdf_path`/`page`/`dpi` 键；`ocr_pdf_page` 往返保留中文路径、页码与 DPI；`#65` 的旧字段测试继续通过。
-2. worker：`render_size` 在 A0/A3/极端长条下都不超过 3200 px 边长和 `min(8 MP, max_det×2)` 像素；DPI clamp 到 72–300；页码 1-based 且 0/越界被拒绝；空路径、缺页码、文件不存在均返回 `unsupported_input`；缺失或损坏的 PDFium 返回 `unavailable` 且错误信息包含库文件名。
-3. 宿主分类：≥20 个非空白字符为文字层；空白/带图像/仅页码扫描页为扫描页；极简无图封面保留为文字层；`lopdf` 能区分带 `/Subtype /Image` XObject 的页与纯文字页；损坏 PDF 不 panic。
-4. 缓存：`p0003_dpi150_v1.json` 路径、原子写入无 `.tmp` 残留、损坏 JSON 视为未命中、不同 DPI/页码互不串用。
-5. `Read`：纯文字 PDF 的异步输出与旧同步输出完全相等且不带任何 OCR 事件；扫描页缓存命中输出 `(OCR)` 并发出 `starting → cached → done`；缺 OCR 包时保留文字层页、输出 `(OCR failed)`、`partial: true`、`ocr_unavailable`，且零进度事件；未缓存扫描页超批次上限时只尝试前 N 页，其余输出 `(OCR deferred)` 并返回 `deferred_ocr_pages`；单页失败不丢已成功页。
-6. 真实 worker：`ocr_pdf_page` 在无 PDFium 时返回 `unavailable`，之后图片 OCR 仍复用同一 worker 成功。
+1. 协议兼容与 capability 标记：旧图片请求不出现 `pdf_path`/`page`/`dpi` 键；旧版错误 JSON 可解码（`capability: None`）；仅 `PdfRuntime` 初始库获取失败（含缓存复发与不支持的 32 位/未钉扎目标）附加 `capability: "pdfium"`；宿主仅对 `ocr_pdf_page` + 完整响应 + `unavailable` + `capability == "pdfium"` 复用 worker，普通图片/未标记 `unavailable`/EOF/超时/错 ID 仍销毁 worker。
+2. worker 与 ABI 钉扎：仅启用已钉扎的 64 位桌面目标（Windows x64 钉扎非 V8 `bblanchon/pdfium-binaries` `chromium/8179` `pdfium-win-x64.tgz`，archive SHA-256 `836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6`）；32 位/未钉扎目标在 `Library::new` 前 fail-closed；离线校验同目录归档 SHA 与唯一常规库成员 SHA；`FPDFBitmap_FillRect` 返回 `c_int` 且校验 `!= 0`；文档/页/位图均由 RAII Guard 按 `bitmap → page → document → file` 顺序释放；`render_size` 在取整后用整数乘法保证 `w * h <= min(8 MP, max_det * 2)` 且单边 `<= 3200`。
+3. 宿主分类、快照与 `v2` 缓存：所有引擎 `Read` 经 `execute_bound_async` 走单次 `spawn_blocking`；失败 PDF Read 不提交 `FileReadStamp`；`lopdf` 单次解析 + `pdf_extract::output_doc_page` 逐页独立抽取 + `catch_unwind` 隔离，单页故障不丢后续页；最近祖先 `/Resources` 继承与最大剩余深度 Form 递归；渲染传私有快照路径且与 `display_path` 分离；缓存使用 `p0003_dpi150_v2.json` 并忽略旧 `v1`；终态 `done: true` 进度通过 `reserve_owned` 保证在满通道与取消下必达。
 
-自动回归：
+分环境验证配方（逐项记录实际匹配用例数、跳过项、PID 序列与前提条件，不得以 `node --check` 或 ABI shim 替代真实 PDFium 验收）：
 
-```bash
-cargo test --locked -p deepseek-code-ocr-protocol
-cargo test --locked -p deepseek-code-ocr-worker
-cargo test --locked -p deepseek-code-core --lib "ocr::"
-cargo test --locked -p deepseek-code-core --lib "tools::read"
-cargo test --locked -p deepseek-code-core --lib "tools::ocr"
-DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
-DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
-cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
-node --check scripts/prepare-ocr-package.mjs
-```
-
-手工检查（需要把 `pdfium.dll` 放入 `ocr-package/runtime/` 或设置 `DC_OCR_PDFIUM_DLL`）：读取一个「前面是带 `/Rotate 270` 的扫描页、中间是文字层、含 A3 宽幅页」的 PDF，确认扫描页输出 `(OCR)` 且文字方向正确、文字层页零 OCR 耗时、A3 页不被放大到超限尺寸、总耗时与内存可接受；中途 Ctrl+C 后重新读取，已完成页应从缓存秒回；删除 `pdfium.dll` 后同一页给出包含库文件名的安装提示，而普通截图 OCR 不受影响。
+1. **宿主与协议单元测试（离线，无外置依赖）**：
+   ```bash
+   cargo test --offline --locked -p deepseek-code-ocr-protocol
+   cargo test --offline --locked -p deepseek-code-core --lib "ocr::"
+   cargo test --offline --locked -p deepseek-code-core --lib "tools::read"
+   cargo test --offline --locked -p deepseek-code-core --lib "tools::ocr"
+   ```
+2. **Worker 与独立 `cdylib` ABI shim 测试（离线，依赖本机 `rustc`）**：
+   ```bash
+   cargo test --offline --locked -p deepseek-code-ocr-worker
+   ```
+   确认 `abi_shim_verifies_unicode_callbacks_stride_bgr_fill_failure_nulls_and_unwind`、`archive_proof_verifies_member_and_rejects_corrupt_different_or_duplicate`、`pdf_runtime_caches_initial_load_failure_with_pdfium_capability`、`pdf_dispatch_rejects_non_empty_payload_before_progress_or_render` 与 `render_size_enforces_exact_integer_pixel_budget_after_rounding` 均实际执行且通过（无 skip）。
+3. **真实图片 worker + 显式缺失 PDFium 复用验证（需先 `cargo build --offline --locked -p deepseek-code-ocr-worker` 并设置本地 ONNX 模型与 `onnxruntime.dll`）**：
+   ```bash
+   DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+   DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> DC_OCR_TEST_IMAGE=<sample.png> \
+   cargo test --offline --locked -p deepseek-code-core --lib "real_worker_keeps_same_pid_across_missing_pdfium_and_uncached_image_b" -- --nocapture
+   DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+   DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+   cargo test --offline --locked -p deepseek-code-core --test ocr_worker_pipeline -- --nocapture
+   ```
+   确认同一非空 worker PID 在图片 A、两次缺失 PDFium 请求及未缓存图片 B 之后保持一致，且图片 B 触发实际 worker 进度事件。
+4. **打包脚本语法检查与真实归档打包（区分对待）**：
+   - 语法检查（不等同于打包验收）：`node --check scripts/prepare-ocr-package.mjs`
+   - 真实打包验收（需具备 `chromium/8179` `pdfium-win-x64.tgz` 与匹配的 `pdfium.dll`）：运行 `node scripts/prepare-ocr-package.mjs --from <dir>`，分别核对日志中的 `archive_sha256` 与 `member_sha256`。
+5. **真实 PDFium 与 Desktop 手工验收（缺本地已校验归档时标记 `Unverified`）**：
+   - 在已放入已校验 `pdfium.dll` + `pdfium-win-x64.tgz` 的环境中，读取含中文路径、`/Rotate 270` 扫描页、文字层页与 A3 宽幅页的真实 PDF，确认扫描页 `(OCR)` 方向正确、文字层零 OCR 耗时、中途 Ctrl+C 取消后句柄立即释放且再次读取从 `v2` 缓存秒回；Desktop 窗口中确认 OCR 进度条在完成或取消后可靠消失。

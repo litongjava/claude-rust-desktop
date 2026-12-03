@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 use tokio::sync::mpsc;
 
-use super::{sha256_hex, OcrError, OcrService, OcrText};
+#[cfg(test)]
+use super::{OcrError, OcrText};
+use super::{sha256_hex, OcrService};
 use crate::native_engine::tool_loop::{ocr_stage_label, EngineEvent, OcrProgressEvent};
 
 const MAX_PAGES: usize = 20;

@@ -176,14 +176,28 @@ impl WorkerProgress {
     }
 }
 
+/// Capability tag attached to `ErrorCode::Unavailable` when optional PDFium
+/// library acquisition fails while the worker and ONNX models remain healthy.
+pub const CAPABILITY_PDFIUM: &str = "pdfium";
+
 impl Response {
     pub fn failure(id: u64, code: ErrorCode, message: impl Into<String>) -> Self {
+        Self::failure_with_capability(id, code, message, None)
+    }
+
+    pub fn failure_with_capability(
+        id: u64,
+        code: ErrorCode,
+        message: impl Into<String>,
+        capability: Option<String>,
+    ) -> Self {
         Self {
             id,
             ok: false,
             error: Some(ErrorBody {
                 code,
                 message: message.into(),
+                capability,
             }),
             width: None,
             height: None,
@@ -205,6 +219,8 @@ impl Response {
 pub struct ErrorBody {
     pub code: ErrorCode,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,6 +366,30 @@ mod tests {
         let response = Response::failure(5, ErrorCode::NoText, "none");
         let json = serde_json::to_string(&response).unwrap();
         assert!(!json.contains("\"type\""), "{json}");
+        assert!(!json.contains("\"capability\""), "{json}");
+    }
+
+    #[test]
+    fn error_capability_is_optional_on_the_wire() {
+        let legacy = r#"{"id":9,"ok":false,"error":{"code":"unavailable","message":"old worker"}}"#;
+        let parsed: Response = serde_json::from_str(legacy).unwrap();
+        let error = parsed.error.unwrap();
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert_eq!(error.capability, None);
+
+        let tagged = Response::failure_with_capability(
+            10,
+            ErrorCode::Unavailable,
+            "missing pdfium",
+            Some(CAPABILITY_PDFIUM.to_owned()),
+        );
+        let wire = serde_json::to_string(&tagged).unwrap();
+        assert!(wire.contains("\"capability\":\"pdfium\""), "{wire}");
+        let roundtrip: Response = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            roundtrip.error.unwrap().capability.as_deref(),
+            Some(CAPABILITY_PDFIUM)
+        );
     }
 
     #[test]

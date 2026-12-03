@@ -10,14 +10,177 @@
 
 use std::ffi::c_void;
 use std::fs::File;
-use std::io;
+use std::io::{self, Cursor, Read};
+use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int, c_ulong};
 use std::path::{Path, PathBuf};
 
 use deepseek_code_ocr_protocol::ErrorCode;
+use flate2::read::GzDecoder;
 use libloading::Library;
+use sha2::{Digest, Sha256};
 
 use crate::image_input::BgrImage;
+
+/// Product-owned allowlist entry for an upstream non-V8 `bblanchon/pdfium-binaries`
+/// release archive. The archive SHA-256 is verified offline before inspecting
+/// its unique library member; unpinned targets fail closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PinnedArtifact {
+    target: &'static str,
+    tag: &'static str,
+    archive_name: &'static str,
+    archive_sha256: &'static str,
+    library_name: &'static str,
+}
+
+const PINNED_WIN_X64: PinnedArtifact = PinnedArtifact {
+    target: "x86_64-pc-windows-msvc",
+    tag: "chromium/8179",
+    archive_name: "pdfium-win-x64.tgz",
+    archive_sha256: "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6",
+    library_name: "pdfium.dll",
+};
+
+fn current_pinned_artifact() -> Option<PinnedArtifact> {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        Some(PINNED_WIN_X64)
+    }
+    #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+    {
+        None
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Verifies `library_path` offline against the matching release archive seated
+/// beside it. Reads the archive once into memory, authenticates its SHA-256
+/// against `pin`, locates the unique regular library member without extracting
+/// to disk, and verifies that `library_path`'s bytes match that member.
+fn verify_library_against_pin(library_path: &Path, pin: PinnedArtifact) -> Result<(), PdfError> {
+    let parent = library_path.parent().ok_or_else(|| {
+        PdfError::unavailable(format!(
+            "PDFium library path {} has no parent directory for proof archive {}",
+            library_path.display(),
+            pin.archive_name
+        ))
+    })?;
+    let archive_path = parent.join(pin.archive_name);
+    if !archive_path.is_file() {
+        return Err(PdfError::unavailable(format!(
+            "PDFium proof archive {} ({}) is missing beside {}; place the verified non-V8 {} release archive next to {}",
+            pin.archive_name,
+            pin.tag,
+            library_path.display(),
+            pin.tag,
+            pin.library_name
+        )));
+    }
+    let archive_bytes = std::fs::read(&archive_path).map_err(|error| {
+        PdfError::unavailable(format!(
+            "cannot read PDFium proof archive {}: {error}",
+            archive_path.display()
+        ))
+    })?;
+    let actual_archive_sha = sha256_hex(&archive_bytes);
+    if actual_archive_sha != pin.archive_sha256 {
+        return Err(PdfError::unavailable(format!(
+            "PDFium proof archive {} SHA-256 mismatch (expected {}, got {})",
+            archive_path.display(),
+            pin.archive_sha256,
+            actual_archive_sha
+        )));
+    }
+    let member_sha = extract_unique_library_member_sha256(&archive_bytes, pin.library_name)?;
+    let candidate_bytes = std::fs::read(library_path).map_err(|error| {
+        PdfError::unavailable(format!(
+            "cannot read PDFium library {}: {error}",
+            library_path.display()
+        ))
+    })?;
+    let candidate_sha = sha256_hex(&candidate_bytes);
+    if candidate_sha != member_sha {
+        return Err(PdfError::unavailable(format!(
+            "PDFium library {} does not match authenticated {} member {} (expected {}, got {})",
+            library_path.display(),
+            pin.archive_name,
+            pin.library_name,
+            member_sha,
+            candidate_sha
+        )));
+    }
+    Ok(())
+}
+
+fn extract_unique_library_member_sha256(
+    archive_bytes: &[u8],
+    library_name: &str,
+) -> Result<String, PdfError> {
+    let decoder = GzDecoder::new(Cursor::new(archive_bytes));
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive.entries().map_err(|error| {
+        PdfError::unavailable(format!("corrupt PDFium proof archive: {error}"))
+    })?;
+    let mut matched_sha: Option<String> = None;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| {
+            PdfError::unavailable(format!("corrupt PDFium proof archive entry: {error}"))
+        })?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path().map_err(|error| {
+            PdfError::unavailable(format!("invalid PDFium proof archive path: {error}"))
+        })?;
+        let is_match = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(library_name));
+        if !is_match {
+            continue;
+        }
+        if matched_sha.is_some() {
+            return Err(PdfError::unavailable(format!(
+                "PDFium proof archive contains duplicate {library_name} members"
+            )));
+        }
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = entry.read(&mut buf).map_err(|error| {
+                PdfError::unavailable(format!(
+                    "failed reading {library_name} from PDFium proof archive: {error}"
+                ))
+            })?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for byte in digest {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{byte:02x}");
+        }
+        matched_sha = Some(hex);
+    }
+    matched_sha.ok_or_else(|| {
+        PdfError::unavailable(format!(
+            "PDFium proof archive does not contain regular member {library_name}"
+        ))
+    })
+}
 
 /// Largest rendered side. An A0 engineering sheet or a scan at 300 DPI must
 /// not allocate a gigapixel bitmap just because the PDF says so.
@@ -41,7 +204,7 @@ impl PdfError {
         }
     }
 
-    fn unavailable(message: impl Into<String>) -> Self {
+    pub(crate) fn unavailable(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::Unavailable, message)
     }
 
@@ -149,19 +312,33 @@ pub fn render_size(
         width *= scale;
         height *= scale;
     }
-    let pixel_cap = max_det_pixels
+    let pixel_cap_u64 = max_det_pixels
         .saturating_mul(2)
-        .clamp(1_048_576, MAX_PDF_RENDER_PIXELS) as f64;
+        .clamp(1_048_576, MAX_PDF_RENDER_PIXELS);
+    let pixel_cap = pixel_cap_u64 as f64;
     let pixels = width * height;
     if pixels > pixel_cap {
         let scale = (pixel_cap / pixels).sqrt();
         width *= scale;
         height *= scale;
     }
-    (
-        (width.round().max(1.0) as u32).max(1),
-        (height.round().max(1.0) as u32).max(1),
-    )
+    let mut final_width = (width.round().max(1.0) as u32).clamp(1, MAX_PDF_RENDER_SIDE);
+    let mut final_height = (height.round().max(1.0) as u32).clamp(1, MAX_PDF_RENDER_SIDE);
+    // Rounding both axes up can push the integer product slightly past the
+    // pixel budget (e.g. 2290x2290 > 5_242_880). Trim the larger axis in
+    // integer arithmetic so both the side cap and pixel cap always hold.
+    if u64::from(final_width) * u64::from(final_height) > pixel_cap_u64 {
+        if final_width >= final_height {
+            final_width = ((pixel_cap_u64 / u64::from(final_height)).max(1) as u32)
+                .min(MAX_PDF_RENDER_SIDE);
+        } else {
+            final_height = ((pixel_cap_u64 / u64::from(final_width)).max(1) as u32)
+                .min(MAX_PDF_RENDER_SIDE);
+        }
+    }
+    debug_assert!(final_width <= MAX_PDF_RENDER_SIDE && final_height <= MAX_PDF_RENDER_SIDE);
+    debug_assert!(u64::from(final_width) * u64::from(final_height) <= pixel_cap_u64);
+    (final_width, final_height)
 }
 
 /// One C ABI callback table entry. pdfium reads the whole file through this
@@ -274,7 +451,8 @@ type ClosePage = unsafe extern "C" fn(*mut c_void);
 type GetPageWidthF = unsafe extern "C" fn(*mut c_void) -> f32;
 type GetPageHeightF = unsafe extern "C" fn(*mut c_void) -> f32;
 type BitmapCreate = unsafe extern "C" fn(c_int, c_int, c_int) -> *mut c_void;
-type BitmapFillRect = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int, c_ulong);
+type BitmapFillRect =
+    unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int, c_ulong) -> c_int;
 type RenderPageBitmap =
     unsafe extern "C" fn(*mut c_void, *mut c_void, c_int, c_int, c_int, c_int, c_int, c_int);
 type BitmapGetBuffer = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
@@ -336,10 +514,48 @@ impl Api {
     }
 }
 
+struct DocumentGuard<'a> {
+    handle: *mut c_void,
+    close: CloseDocument,
+    _file: PhantomData<&'a File>,
+}
+
+impl Drop for DocumentGuard<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.close)(self.handle) };
+    }
+}
+
+struct PageGuard<'a> {
+    handle: *mut c_void,
+    close: ClosePage,
+    _doc: PhantomData<&'a DocumentGuard<'a>>,
+}
+
+impl Drop for PageGuard<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.close)(self.handle) };
+    }
+}
+
+struct BitmapGuard {
+    handle: *mut c_void,
+    destroy: BitmapDestroy,
+}
+
+impl Drop for BitmapGuard {
+    fn drop(&mut self) {
+        unsafe { (self.destroy)(self.handle) };
+    }
+}
+
 /// An initialized pdfium library. Dropping it calls `FPDF_DestroyLibrary`.
 pub struct Pdfium {
     api: Api,
     // Function pointers stay valid only while the library is loaded.
+    // Rust drops fields in declaration order, and `Drop::drop` runs before any
+    // field is dropped, so `FPDF_DestroyLibrary` always runs before `_library`
+    // is unloaded.
     _library: Library,
 }
 
@@ -348,10 +564,36 @@ impl Pdfium {
     /// argument; the environment and the two default directories are searched
     /// when it is absent.
     pub fn load(explicit: Option<&Path>, runtime_dir: Option<&Path>) -> Result<Self, PdfError> {
+        Self::load_with_pin(current_pinned_artifact(), explicit, runtime_dir, |path| {
+            Self::load_verified_path(path)
+        })
+    }
+
+    fn load_with_pin<T, F>(
+        pin: Option<PinnedArtifact>,
+        explicit: Option<&Path>,
+        runtime_dir: Option<&Path>,
+        loader: F,
+    ) -> Result<T, PdfError>
+    where
+        F: FnOnce(&Path) -> Result<T, PdfError>,
+    {
+        let pin = pin.ok_or_else(|| {
+            PdfError::unavailable(
+                "PDF OCR is only supported on pinned 64-bit desktop targets (32-bit and unpinned targets are disabled)",
+            )
+        })?;
         let path = resolve_library(explicit, runtime_dir)?;
-        // SAFETY: loading an arbitrary user-supplied DLL is the documented
-        // opt-in for PDF support; it is never loaded for image OCR.
-        let library = unsafe { Library::new(&path) }.map_err(|error| {
+        verify_library_against_pin(&path, pin)?;
+        loader(&path)
+    }
+
+    /// Loads a library path that has already been verified against the pinned
+    /// archive proof (or an in-module test ABI shim).
+    fn load_verified_path(path: &Path) -> Result<Self, PdfError> {
+        // SAFETY: production callers verify the archive proof before reaching
+        // this function; in-module tests pass a freshly compiled ABI shim.
+        let library = unsafe { Library::new(path) }.map_err(|error| {
             PdfError::unavailable(format!("cannot load {}: {error}", path.display()))
         })?;
         // SAFETY: every symbol below is a pdfium C export with the declared
@@ -374,6 +616,17 @@ impl Pdfium {
         page: u32,
         dpi: u16,
         max_det_pixels: u64,
+    ) -> Result<BgrImage, PdfError> {
+        self.render_page_with_hook(path, page, dpi, max_det_pixels, || {})
+    }
+
+    fn render_page_with_hook(
+        &self,
+        path: &Path,
+        page: u32,
+        dpi: u16,
+        max_det_pixels: u64,
+        after_bitmap: impl FnOnce(),
     ) -> Result<BgrImage, PdfError> {
         if page == 0 {
             return Err(PdfError::unsupported("page must be 1 or greater"));
@@ -408,11 +661,12 @@ impl Pdfium {
         if document.is_null() {
             return Err(self.document_error());
         }
-        let result = self.render_document(document, page, dpi, max_det_pixels);
-        // Close the document before returning so a cancelled request never
-        // leaves the user's PDF locked.
-        unsafe { (self.api.close_document)(document) };
-        result
+        let document_guard = DocumentGuard {
+            handle: document,
+            close: self.api.close_document,
+            _file: PhantomData,
+        };
+        self.render_document(&document_guard, page, dpi, max_det_pixels, after_bitmap)
     }
 
     fn document_error(&self) -> PdfError {
@@ -428,32 +682,37 @@ impl Pdfium {
 
     fn render_document(
         &self,
-        document: *mut c_void,
+        document: &DocumentGuard<'_>,
         page: u32,
         dpi: u16,
         max_det_pixels: u64,
+        after_bitmap: impl FnOnce(),
     ) -> Result<BgrImage, PdfError> {
-        let page_count = unsafe { (self.api.get_page_count)(document) };
+        let page_count = unsafe { (self.api.get_page_count)(document.handle) };
         let page_index = checked_page(page, page_count)?;
-        let c_page = unsafe { (self.api.load_page)(document, page_index) };
+        let c_page = unsafe { (self.api.load_page)(document.handle, page_index) };
         if c_page.is_null() {
             return Err(PdfError::unsupported(format!(
                 "cannot load PDF page {page}"
             )));
         }
-        let rendered = self.render_loaded_page(c_page, dpi, max_det_pixels);
-        unsafe { (self.api.close_page)(c_page) };
-        rendered
+        let page_guard = PageGuard {
+            handle: c_page,
+            close: self.api.close_page,
+            _doc: PhantomData,
+        };
+        self.render_loaded_page(&page_guard, dpi, max_det_pixels, after_bitmap)
     }
 
     fn render_loaded_page(
         &self,
-        page: *mut c_void,
+        page: &PageGuard<'_>,
         dpi: u16,
         max_det_pixels: u64,
+        after_bitmap: impl FnOnce(),
     ) -> Result<BgrImage, PdfError> {
-        let width_points = unsafe { (self.api.get_page_width_f)(page) };
-        let height_points = unsafe { (self.api.get_page_height_f)(page) };
+        let width_points = unsafe { (self.api.get_page_width_f)(page.handle) };
+        let height_points = unsafe { (self.api.get_page_height_f)(page.handle) };
         if !(width_points > 0.0) || !(height_points > 0.0) {
             return Err(PdfError::unsupported("the PDF page has no size"));
         }
@@ -466,15 +725,33 @@ impl Pdfium {
                 format!("cannot allocate a {width}x{height} PDF page bitmap"),
             ));
         }
+        let bitmap_guard = BitmapGuard {
+            handle: bitmap,
+            destroy: self.api.bitmap_destroy,
+        };
+        after_bitmap();
         // White background: transparent pixels in the page become paper white
         // instead of garbage when the alpha channel is dropped.
-        unsafe {
-            (self.api.bitmap_fill_rect)(bitmap, 0, 0, width as c_int, height as c_int, 0xFFFF_FFFF);
+        let fill_ok = unsafe {
+            (self.api.bitmap_fill_rect)(
+                bitmap_guard.handle,
+                0,
+                0,
+                width as c_int,
+                height as c_int,
+                0xFFFF_FFFF,
+            )
+        };
+        if fill_ok == 0 {
+            return Err(PdfError::new(
+                ErrorCode::Internal,
+                "pdfium failed to fill the page bitmap background",
+            ));
         }
         unsafe {
             (self.api.render_page_bitmap)(
-                bitmap,
-                page,
+                bitmap_guard.handle,
+                page.handle,
                 0,
                 0,
                 width as c_int,
@@ -483,9 +760,7 @@ impl Pdfium {
                 RENDER_FLAGS,
             );
         }
-        let copied = self.copy_bitmap(bitmap, width, height);
-        unsafe { (self.api.bitmap_destroy)(bitmap) };
-        copied
+        self.copy_bitmap(bitmap_guard.handle, width, height)
     }
 
     fn copy_bitmap(
@@ -744,11 +1019,252 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let fake = directory.path().join(library_file_name());
         std::fs::write(&fake, b"not a pdfium").unwrap();
-        let error = match Pdfium::load(Some(&fake), Some(directory.path())) {
+        let error = match Pdfium::load_verified_path(&fake) {
             Ok(_) => panic!("a non-library file must not load"),
             Err(error) => error,
         };
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(error.message.contains("cannot load"), "{}", error.message);
+    }
+
+    #[test]
+    fn render_size_enforces_exact_integer_pixel_budget_after_rounding() {
+        // 2290 x 2290 = 5_244_100 > 5_242_880 (2 * 2_621_440).
+        let (w, h) = render_size(2290.0, 2290.0, 72, 2_621_440);
+        assert!(u64::from(w) * u64::from(h) <= 5_242_880, "{w}x{h}");
+        assert!(w <= MAX_PDF_RENDER_SIDE && h <= MAX_PDF_RENDER_SIDE);
+
+        // Transpose cases (wide vs tall).
+        let (w1, h1) = render_size(3000.0, 2000.0, 72, 2_621_440);
+        let (w2, h2) = render_size(2000.0, 3000.0, 72, 2_621_440);
+        assert!(u64::from(w1) * u64::from(h1) <= 5_242_880, "{w1}x{h1}");
+        assert!(u64::from(w2) * u64::from(h2) <= 5_242_880, "{w2}x{h2}");
+        assert_eq!((w1, h1), (h2, w2));
+
+        // Thin extreme rectangles stay within side cap and pixel budget.
+        let (tw, th) = render_size(50_000.0, 2.0, 300, 2_621_440);
+        assert!(tw <= MAX_PDF_RENDER_SIDE && th >= 1);
+        assert!(u64::from(tw) * u64::from(th) <= 5_242_880);
+    }
+
+    #[test]
+    fn unsupported_target_fails_closed_before_loader_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join(library_file_name());
+        std::fs::write(&fake, b"stub").unwrap();
+        let mut loader_calls = 0usize;
+        let err = Pdfium::load_with_pin(None, Some(&fake), Some(dir.path()), |_| {
+            loader_calls += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert_eq!(loader_calls, 0);
+    }
+
+    fn build_tgz(members: &[(&str, &[u8])]) -> Vec<u8> {
+        use flate2::{write::GzEncoder, Compression};
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut encoder);
+            for (path, data) in members {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, *path, *data).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn archive_proof_verifies_member_and_rejects_corrupt_different_or_duplicate() {
+        let lib_bytes = b"synthetic-pdfium-binary-v1";
+        let tgz = build_tgz(&[("bin/pdfium.dll", lib_bytes)]);
+        let tgz_sha: &'static str = Box::leak(sha256_hex(&tgz).into_boxed_str());
+        let pin = PinnedArtifact {
+            target: "test",
+            tag: "chromium/test",
+            archive_name: "pdfium-test.tgz",
+            archive_sha256: tgz_sha,
+            library_name: "pdfium.dll",
+        };
+
+        // Valid pair succeeds.
+        let dir = tempfile::tempdir().unwrap();
+        let dll = dir.path().join("pdfium.dll");
+        let archive = dir.path().join("pdfium-test.tgz");
+        std::fs::write(&dll, lib_bytes).unwrap();
+        std::fs::write(&archive, &tgz).unwrap();
+        verify_library_against_pin(&dll, pin).unwrap();
+
+        // Different library bytes fail.
+        std::fs::write(&dll, b"tampered-binary").unwrap();
+        let err = verify_library_against_pin(&dll, pin).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert!(err.message.contains("does not match"), "{}", err.message);
+        std::fs::write(&dll, lib_bytes).unwrap();
+
+        // Corrupt archive fails SHA check before parsing.
+        std::fs::write(&archive, b"corrupt-tgz").unwrap();
+        let err = verify_library_against_pin(&dll, pin).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert!(err.message.contains("SHA-256 mismatch"), "{}", err.message);
+
+        // Duplicate library member in archive fails even when archive SHA matches.
+        let dup_tgz = build_tgz(&[("bin/pdfium.dll", lib_bytes), ("lib/pdfium.dll", lib_bytes)]);
+        let dup_sha: &'static str = Box::leak(sha256_hex(&dup_tgz).into_boxed_str());
+        let dup_pin = PinnedArtifact {
+            archive_sha256: dup_sha,
+            ..pin
+        };
+        std::fs::write(&archive, &dup_tgz).unwrap();
+        let err = verify_library_against_pin(&dll, dup_pin).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert!(err.message.contains("duplicate"), "{}", err.message);
+    }
+
+    fn compile_abi_shim(out_dir: &Path, extra_args: &[&str]) -> PathBuf {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("pdfium_shim.rs");
+        let ext = if cfg!(windows) {
+            "dll"
+        } else if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
+        let out = out_dir.join(format!("pdfium_shim.{ext}"));
+        let status = std::process::Command::new("rustc")
+            .arg("--edition=2021")
+            .arg("--crate-type=cdylib")
+            .arg(&src)
+            .arg("-o")
+            .arg(&out)
+            .args(extra_args)
+            .status()
+            .expect("invoke rustc for ABI shim");
+        assert!(status.success(), "rustc failed building pdfium_shim");
+        out
+    }
+
+    fn take_shim_log(pdfium: &Pdfium) -> Vec<String> {
+        type TakeLog = unsafe extern "C" fn(*mut u8, usize) -> usize;
+        let func: libloading::Symbol<'_, TakeLog> =
+            unsafe { pdfium._library.get(b"shim_take_global_log\0") }.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = unsafe { func(buf.as_mut_ptr(), buf.len()) };
+        String::from_utf8_lossy(&buf[..n])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn abi_shim_verifies_unicode_callbacks_stride_bgr_fill_failure_nulls_and_unwind() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim_path = compile_abi_shim(dir.path(), &[]);
+
+        // Production loader must reject the unpinned shim.
+        let prod_err = match Pdfium::load(Some(&shim_path), Some(dir.path())) {
+            Ok(_) => panic!("production loader must reject unpinned shim"),
+            Err(err) => err,
+        };
+        assert_eq!(prod_err.code, ErrorCode::Unavailable);
+
+        // Load through private verified loader and exercise full render path.
+        let pdfium = Pdfium::load_verified_path(&shim_path).expect("load ABI shim");
+        let log_after_init = take_shim_log(&pdfium);
+        assert_eq!(log_after_init, vec!["init_library"]);
+
+        // 1. Happy path: Unicode path, 1-based page 2 -> 0-based 1, padded stride, BGR copy.
+        let unicode_pdf = dir.path().join("河南省测试文档.pdf");
+        std::fs::write(&unicode_pdf, b"%SHIM-PDF\nmode=ok\npages=3\nwidth_pt=12\nheight_pt=8\n")
+            .unwrap();
+        let bgr = pdfium.render_page(&unicode_pdf, 2, 72, 4_194_304).unwrap();
+        assert_eq!((bgr.width, bgr.height), (12, 8));
+        // Pixel (0,0) for page_index=1: B=0x10, G=0x20, R=0x31
+        assert_eq!(&bgr.pixels[0..3], &[0x10, 0x20, 0x31]);
+        // Pixel (3,2) for page_index=1: B=0x13, G=0x22, R=0x31
+        let idx = (2 * 12 + 3) * 3;
+        assert_eq!(&bgr.pixels[idx..idx + 3], &[0x13, 0x22, 0x31]);
+        let log = take_shim_log(&pdfium);
+        assert!(log.iter().any(|l| l == "load_page:1"), "{log:?}");
+        assert!(
+            log.iter().any(|l| l == "fill_rect:0,0,12,8,color=0xffffffff"),
+            "{log:?}"
+        );
+        assert!(log.iter().any(|l| l == "render_page:1:12x8"), "{log:?}");
+        let destroy_pos = log.iter().position(|l| l == "bitmap_destroy").unwrap();
+        let close_page_pos = log.iter().position(|l| l == "close_page:1").unwrap();
+        let close_doc_pos = log.iter().position(|l| l == "close_document").unwrap();
+        assert!(destroy_pos < close_page_pos && close_page_pos < close_doc_pos, "{log:?}");
+
+        // 2. Fill failure (sentinel width_pt=19): zero render calls, exact cleanup order.
+        let fill_fail_pdf = dir.path().join("fill-fail.pdf");
+        std::fs::write(
+            &fill_fail_pdf,
+            b"%SHIM-PDF\nmode=ok\npages=2\nwidth_pt=19\nheight_pt=8\n",
+        )
+        .unwrap();
+        let err = pdfium.render_page(&fill_fail_pdf, 1, 72, 4_194_304).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
+        let log = take_shim_log(&pdfium);
+        assert!(!log.iter().any(|l| l.starts_with("render_page:")), "{log:?}");
+        let destroy_pos = log.iter().position(|l| l == "bitmap_destroy").unwrap();
+        let close_page_pos = log.iter().position(|l| l == "close_page:0").unwrap();
+        let close_doc_pos = log.iter().position(|l| l == "close_document").unwrap();
+        assert!(destroy_pos < close_page_pos && close_page_pos < close_doc_pos, "{log:?}");
+
+        // 3. Null page: document closed, no close_page.
+        let null_page_pdf = dir.path().join("null-page.pdf");
+        std::fs::write(&null_page_pdf, b"%SHIM-PDF\nmode=null_page\npages=2\n").unwrap();
+        let err = pdfium.render_page(&null_page_pdf, 1, 72, 4_194_304).unwrap_err();
+        assert_eq!(err.code, ErrorCode::UnsupportedInput);
+        let log = take_shim_log(&pdfium);
+        assert!(!log.iter().any(|l| l.starts_with("close_page:")), "{log:?}");
+        assert!(log.iter().any(|l| l == "close_document"), "{log:?}");
+
+        // 4. Null bitmap (sentinel width_pt=17): page and doc closed, no bitmap_destroy.
+        let null_bm_pdf = dir.path().join("null-bm.pdf");
+        std::fs::write(
+            &null_bm_pdf,
+            b"%SHIM-PDF\nmode=ok\npages=2\nwidth_pt=17\nheight_pt=8\n",
+        )
+        .unwrap();
+        let err = pdfium.render_page(&null_bm_pdf, 1, 72, 4_194_304).unwrap_err();
+        assert_eq!(err.code, ErrorCode::LimitExceeded);
+        let log = take_shim_log(&pdfium);
+        assert!(!log.iter().any(|l| l == "bitmap_destroy"), "{log:?}");
+        let close_page_pos = log.iter().position(|l| l == "close_page:0").unwrap();
+        let close_doc_pos = log.iter().position(|l| l == "close_document").unwrap();
+        assert!(close_page_pos < close_doc_pos, "{log:?}");
+
+        // 5. Rust-side unwind after bitmap acquisition drops bitmap -> page -> doc.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = pdfium.render_page_with_hook(&unicode_pdf, 1, 72, 4_194_304, || {
+                panic!("simulated rust unwind after bitmap creation");
+            });
+        }));
+        assert!(unwound.is_err());
+        let log = take_shim_log(&pdfium);
+        let destroy_pos = log.iter().position(|l| l == "bitmap_destroy").unwrap();
+        let close_page_pos = log.iter().position(|l| l == "close_page:0").unwrap();
+        let close_doc_pos = log.iter().position(|l| l == "close_document").unwrap();
+        assert!(destroy_pos < close_page_pos && close_page_pos < close_doc_pos, "{log:?}");
+
+        // 6. Missing required export fails before FPDF_InitLibrary runs.
+        let missing_dir = tempfile::tempdir().unwrap();
+        let missing_shim = compile_abi_shim(missing_dir.path(), &["--cfg", "omit_fill_rect"]);
+        let err = match Pdfium::load_verified_path(&missing_shim) {
+            Ok(_) => panic!("missing export must fail"),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert!(err.message.contains("FPDFBitmap_FillRect"), "{}", err.message);
     }
 }

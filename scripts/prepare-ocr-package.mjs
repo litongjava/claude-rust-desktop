@@ -16,9 +16,10 @@
 //   DirectML.dll, onnxruntime_providers_{cuda,directml,openvino,qnn}.dll (runtime/)
 // The result is `ocr-package/{models,runtime}` next to this repository root.
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -40,28 +41,88 @@ const required = new Map([
 
 // Optional models and provider runtimes. They are copied as-is when the source
 // directory contains them, so a CPU-only package stays byte-identical.
+// PDFium is handled separately with offline archive-proof validation below.
 const optional = new Map([
   ['PP-LCNet_x1_0_doc_ori.onnx', 'models'],
   ['PP-LCNet_x0_25_textline_ori.onnx', 'models'],
   ['ch_ppocr_mobile_v2.0_cls.onnx', 'models'],
   ['DirectML.dll', 'runtime'],
-  // Optional PDF rendering library. Without it, scanned PDF pages report a
-  // clear "place pdfium here" error and everything else is unaffected.
-  ['pdfium.dll', 'runtime'],
-  ['libpdfium.so', 'runtime'],
-  ['libpdfium.dylib', 'runtime'],
   ['onnxruntime_providers_cuda.dll', 'runtime'],
   ['onnxruntime_providers_directml.dll', 'runtime'],
   ['onnxruntime_providers_openvino.dll', 'runtime'],
   ['onnxruntime_providers_qnn.dll', 'runtime'],
 ]);
 
+// Pinned non-V8 bblanchon/pdfium-binaries release archive (Windows x64).
+const PDFIUM_PIN = {
+  target: 'win-x64',
+  tag: 'chromium/8179',
+  archiveName: 'pdfium-win-x64.tgz',
+  archiveSha256: '836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6',
+  libraryName: 'pdfium.dll',
+};
+
+const PDF_STAGED_FILES = [
+  'pdfium.dll',
+  'libpdfium.so',
+  'libpdfium.dylib',
+  PDFIUM_PIN.archiveName,
+];
+
+function extractUniqueTarMemberSha256(tgzBytes, libraryName) {
+  const tar = gunzipSync(tgzBytes);
+  let offset = 0;
+  let matchedSha = null;
+  while (offset + 512 <= tar.length) {
+    const header = tar.subarray(offset, offset + 512);
+    if (header.every((b) => b === 0)) break;
+    const rawName = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const rawPrefix = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '');
+    const fullName = rawPrefix ? `${rawPrefix}/${rawName}` : rawName;
+    const typeFlag = header[156];
+    const sizeText = header.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim();
+    const size = sizeText ? Number.parseInt(sizeText, 8) : 0;
+    if (!Number.isFinite(size) || size < 0) {
+      throw new Error(`corrupt tar size for ${fullName}`);
+    }
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    if (dataEnd > tar.length) {
+      throw new Error(`truncated tar entry ${fullName}`);
+    }
+    const isRegularFile = typeFlag === 0 || typeFlag === 0x30; // '\0' or '0'
+    if (isRegularFile && basename(fullName).toLowerCase() === libraryName.toLowerCase()) {
+      if (matchedSha !== null) {
+        throw new Error(`archive ${PDFIUM_PIN.archiveName} contains duplicate ${libraryName} members`);
+      }
+      matchedSha = createHash('sha256').update(tar.subarray(dataStart, dataEnd)).digest('hex');
+    }
+    offset = dataStart + Math.ceil(size / 512) * 512;
+  }
+  if (matchedSha === null) {
+    throw new Error(`archive ${PDFIUM_PIN.archiveName} does not contain regular member ${libraryName}`);
+  }
+  return matchedSha;
+}
+
+function cleanStalePdfArtifacts(runtimeDir) {
+  for (const name of PDF_STAGED_FILES) {
+    const target = join(runtimeDir, name);
+    if (existsSync(target)) {
+      rmSync(target, { force: true });
+    }
+  }
+}
+
 function walk(directory, found) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) walk(path, found);
     else if (
-      (required.has(entry.name) || optional.has(entry.name)) &&
+      (required.has(entry.name) ||
+        optional.has(entry.name) ||
+        entry.name === PDFIUM_PIN.libraryName ||
+        entry.name === PDFIUM_PIN.archiveName) &&
       !found.has(entry.name)
     ) {
       found.set(entry.name, path);
@@ -95,9 +156,52 @@ for (const [name, directory] of optional) {
   if (!source) continue;
   mkdirSync(join(output, directory), { recursive: true });
   const bytes = statSync(source).size;
-  const data = await import('node:fs').then(fs => fs.readFileSync(source));
+  const data = readFileSync(source);
   const digest = createHash('sha256').update(data).digest('hex');
   copyFileSync(source, join(output, directory, name));
   console.log(`${directory}/${name}  ${bytes} bytes  sha256 ${digest}  (optional)`);
+}
+
+// Validate optional PDFium pair before copying either; always remove stale
+// unverified PDF artifacts from prior staging.
+const runtimeDir = join(output, 'runtime');
+mkdirSync(runtimeDir, { recursive: true });
+const pdfLibSource = found.get(PDFIUM_PIN.libraryName);
+const pdfArchiveSource = found.get(PDFIUM_PIN.archiveName);
+if (pdfLibSource || pdfArchiveSource) {
+  if (!pdfLibSource || !pdfArchiveSource) {
+    cleanStalePdfArtifacts(runtimeDir);
+    throw new Error(
+      `PDFium requires both ${PDFIUM_PIN.libraryName} and its verified proof archive ${PDFIUM_PIN.archiveName} (${PDFIUM_PIN.tag})`
+    );
+  }
+  const archiveBytes = readFileSync(pdfArchiveSource);
+  const archiveSha = createHash('sha256').update(archiveBytes).digest('hex');
+  if (archiveSha !== PDFIUM_PIN.archiveSha256) {
+    cleanStalePdfArtifacts(runtimeDir);
+    throw new Error(
+      `${PDFIUM_PIN.archiveName} SHA-256 mismatch (expected ${PDFIUM_PIN.archiveSha256}, got ${archiveSha})`
+    );
+  }
+  const memberSha = extractUniqueTarMemberSha256(archiveBytes, PDFIUM_PIN.libraryName);
+  const libBytes = readFileSync(pdfLibSource);
+  const libSha = createHash('sha256').update(libBytes).digest('hex');
+  if (libSha !== memberSha) {
+    cleanStalePdfArtifacts(runtimeDir);
+    throw new Error(
+      `${PDFIUM_PIN.libraryName} SHA-256 (${libSha}) does not match authenticated ${PDFIUM_PIN.archiveName} member (${memberSha})`
+    );
+  }
+  cleanStalePdfArtifacts(runtimeDir);
+  copyFileSync(pdfArchiveSource, join(runtimeDir, PDFIUM_PIN.archiveName));
+  copyFileSync(pdfLibSource, join(runtimeDir, PDFIUM_PIN.libraryName));
+  console.log(
+    `runtime/${PDFIUM_PIN.archiveName}  ${archiveBytes.length} bytes  archive_sha256 ${archiveSha}  (${PDFIUM_PIN.tag}, ${PDFIUM_PIN.target})`
+  );
+  console.log(
+    `runtime/${PDFIUM_PIN.libraryName}  ${libBytes.length} bytes  member_sha256 ${libSha}  (verified optional)`
+  );
+} else {
+  cleanStalePdfArtifacts(runtimeDir);
 }
 console.log(`OCR package ready: ${output}`);

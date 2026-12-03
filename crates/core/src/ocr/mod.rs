@@ -297,6 +297,26 @@ impl Drop for Worker {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkerDisposition {
+    Reuse,
+    Discard,
+}
+
+fn failure_disposition(
+    allow_pdfium_capability_reuse: bool,
+    body: &deepseek_code_ocr_protocol::ErrorBody,
+) -> WorkerDisposition {
+    let pdfium_capability = allow_pdfium_capability_reuse
+        && body.code == ErrorCode::Unavailable
+        && body.capability.as_deref() == Some(deepseek_code_ocr_protocol::CAPABILITY_PDFIUM);
+    if worker_is_reusable(body.code) || pdfium_capability {
+        WorkerDisposition::Reuse
+    } else {
+        WorkerDisposition::Discard
+    }
+}
+
 impl Worker {
     async fn spawn(config: &OcrConfig) -> Result<Self, OcrError> {
         let mut command = Command::new(&config.worker);
@@ -370,9 +390,9 @@ impl Worker {
         image_sha256: &str,
         options: OcrOptions,
         on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
-    ) -> Result<OcrText, OcrError> {
+    ) -> Result<OcrText, (OcrError, WorkerDisposition)> {
         let header = request_header(request_id, "ocr", image_sha256, options);
-        self.exchange_header(request_id, header, image, on_progress)
+        self.exchange_header(request_id, header, image, false, on_progress)
             .await
     }
 
@@ -389,9 +409,9 @@ impl Worker {
         dpi: u16,
         options: OcrOptions,
         on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
-    ) -> Result<OcrText, OcrError> {
+    ) -> Result<OcrText, (OcrError, WorkerDisposition)> {
         let header = pdf_request_header(request_id, pdf_path, pdf_sha256, page, dpi, options);
-        self.exchange_header(request_id, header, &[], on_progress)
+        self.exchange_header(request_id, header, &[], true, on_progress)
             .await
     }
 
@@ -400,53 +420,73 @@ impl Worker {
         request_id: u64,
         header: serde_json::Value,
         payload: &[u8],
+        allow_pdfium_capability_reuse: bool,
         mut on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
-    ) -> Result<OcrText, OcrError> {
-        let frame = request_frame(&header, payload)?;
+    ) -> Result<OcrText, (OcrError, WorkerDisposition)> {
+        let frame = request_frame(&header, payload)
+            .map_err(|error| (error, WorkerDisposition::Discard))?;
         self.stdin.write_all(&frame).await.map_err(|error| {
-            OcrError::new(
-                ErrorCode::WorkerCrashed,
-                format!("OCR worker write failed: {error}"),
+            (
+                OcrError::new(
+                    ErrorCode::WorkerCrashed,
+                    format!("OCR worker write failed: {error}"),
+                ),
+                WorkerDisposition::Discard,
             )
         })?;
         self.stdin.flush().await.map_err(|error| {
-            OcrError::new(
-                ErrorCode::WorkerCrashed,
-                format!("OCR worker flush failed: {error}"),
+            (
+                OcrError::new(
+                    ErrorCode::WorkerCrashed,
+                    format!("OCR worker flush failed: {error}"),
+                ),
+                WorkerDisposition::Discard,
             )
         })?;
         loop {
             let mut line = String::new();
             let read = self.stdout.read_line(&mut line).await.map_err(|error| {
-                OcrError::new(
-                    ErrorCode::WorkerCrashed,
-                    format!("OCR worker read failed: {error}"),
+                (
+                    OcrError::new(
+                        ErrorCode::WorkerCrashed,
+                        format!("OCR worker read failed: {error}"),
+                    ),
+                    WorkerDisposition::Discard,
                 )
             })?;
             if read == 0 || line.trim().is_empty() {
                 let tail = self.stderr_tail.lock().await.clone();
-                return Err(OcrError::new(
-                    ErrorCode::WorkerCrashed,
-                    format!("OCR worker exited before replying: {}", tail.trim()),
+                return Err((
+                    OcrError::new(
+                        ErrorCode::WorkerCrashed,
+                        format!("OCR worker exited before replying: {}", tail.trim()),
+                    ),
+                    WorkerDisposition::Discard,
                 ));
             }
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
-                return Err(OcrError::new(
-                    ErrorCode::WorkerCrashed,
-                    "invalid OCR worker response",
+                return Err((
+                    OcrError::new(ErrorCode::WorkerCrashed, "invalid OCR worker response"),
+                    WorkerDisposition::Discard,
                 ));
             };
             if value.get("type").and_then(|kind| kind.as_str()) == Some("progress") {
                 let progress: WorkerProgress = serde_json::from_value(value).map_err(|error| {
-                    OcrError::new(
-                        ErrorCode::WorkerCrashed,
-                        format!("invalid OCR progress frame: {error}"),
+                    (
+                        OcrError::new(
+                            ErrorCode::WorkerCrashed,
+                            format!("invalid OCR progress frame: {error}"),
+                        ),
+                        WorkerDisposition::Discard,
                     )
                 })?;
                 if progress.id != request_id {
-                    return Err(OcrError::new(
-                        ErrorCode::WorkerCrashed,
-                        "OCR worker reported progress for a different request",
+                    return Err((
+                        OcrError::new(
+                            ErrorCode::WorkerCrashed,
+                            "OCR worker reported progress for a different request",
+                        ),
+                        WorkerDisposition::Discard,
                     ));
                 }
                 if let Some(callback) = on_progress.as_deref_mut() {
@@ -455,15 +495,21 @@ impl Worker {
                 continue;
             }
             let response: Response = serde_json::from_value(value).map_err(|error| {
-                OcrError::new(
-                    ErrorCode::WorkerCrashed,
-                    format!("invalid OCR worker response: {error}"),
+                (
+                    OcrError::new(
+                        ErrorCode::WorkerCrashed,
+                        format!("invalid OCR worker response: {error}"),
+                    ),
+                    WorkerDisposition::Discard,
                 )
             })?;
             if response.id != request_id {
-                return Err(OcrError::new(
-                    ErrorCode::WorkerCrashed,
-                    "OCR worker replied to a different request",
+                return Err((
+                    OcrError::new(
+                        ErrorCode::WorkerCrashed,
+                        "OCR worker replied to a different request",
+                    ),
+                    WorkerDisposition::Discard,
                 ));
             }
             if !response.ok {
@@ -472,8 +518,10 @@ impl Worker {
                     .unwrap_or(deepseek_code_ocr_protocol::ErrorBody {
                         code: ErrorCode::Internal,
                         message: "OCR worker failed without details".into(),
+                        capability: None,
                     });
-                return Err(OcrError::new(error.code, error.message));
+                let disposition = failure_disposition(allow_pdfium_capability_reuse, &error);
+                return Err((OcrError::new(error.code, error.message), disposition));
             }
             return Ok(OcrText {
                 text: response.text.unwrap_or_default(),
@@ -800,7 +848,11 @@ impl OcrService {
         // The two requests are distinct async functions; box them so the match
         // yields one future type for the shared timeout.
         let exchange: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<OcrText, OcrError>> + Send + '_>,
+            Box<
+                dyn std::future::Future<Output = Result<OcrText, (OcrError, WorkerDisposition)>>
+                    + Send
+                    + '_,
+            >,
         > = match body {
             RequestBody::Image { image, digest } => {
                 Box::pin(worker.exchange(request_id, image, digest, options, on_progress))
@@ -829,11 +881,11 @@ impl OcrService {
                 self.schedule_idle_reclaim(generation);
                 Ok(text)
             }
-            Ok(Err(error)) => {
+            Ok(Err((error, disposition))) => {
                 // The worker writes a complete error response and stays in
-                // protocol sync for these business errors; reuse it instead of
-                // reloading the ONNX models for every blank image.
-                if worker_is_reusable(error.code) {
+                // protocol sync for reusable errors; keep it warm instead of
+                // reloading the ONNX models.
+                if disposition == WorkerDisposition::Reuse {
                     *worker_slot = Some(worker);
                     let generation = self.bump_worker_generation();
                     drop(worker_slot);
@@ -1485,5 +1537,142 @@ mod tests {
         assert_eq!(found_worker.as_deref(), Some(worker.as_path()));
         assert_eq!(found_models.as_deref(), Some(models.as_path()));
         assert_eq!(found_dll.as_deref(), Some(dll.as_path()));
+    }
+
+    #[test]
+    fn failure_disposition_keeps_unavailable_conservative_except_pdfium_on_pdf() {
+        use deepseek_code_ocr_protocol::{ErrorBody, CAPABILITY_PDFIUM};
+
+        assert!(!worker_is_reusable(ErrorCode::Unavailable));
+        let untagged_unavailable = ErrorBody {
+            code: ErrorCode::Unavailable,
+            message: "protocol mismatch".into(),
+            capability: None,
+        };
+        assert_eq!(
+            failure_disposition(false, &untagged_unavailable),
+            WorkerDisposition::Discard
+        );
+        assert_eq!(
+            failure_disposition(true, &untagged_unavailable),
+            WorkerDisposition::Discard
+        );
+
+        let pdfium_unavailable = ErrorBody {
+            code: ErrorCode::Unavailable,
+            message: "missing pdfium".into(),
+            capability: Some(CAPABILITY_PDFIUM.into()),
+        };
+        // A capability tag on an image response must never convert an image
+        // failure into worker reuse.
+        assert_eq!(
+            failure_disposition(false, &pdfium_unavailable),
+            WorkerDisposition::Discard
+        );
+        assert_eq!(
+            failure_disposition(true, &pdfium_unavailable),
+            WorkerDisposition::Reuse
+        );
+
+        let other_capability = ErrorBody {
+            code: ErrorCode::Unavailable,
+            message: "other".into(),
+            capability: Some("other".into()),
+        };
+        assert_eq!(
+            failure_disposition(true, &other_capability),
+            WorkerDisposition::Discard
+        );
+    }
+
+    #[tokio::test]
+    async fn real_worker_keeps_same_pid_across_missing_pdfium_and_uncached_image_b() {
+        let (Ok(worker), Ok(models), Ok(image_path)) = (
+            std::env::var("DC_OCR_TEST_WORKER"),
+            std::env::var("DC_OCR_TEST_MODEL_DIR"),
+            std::env::var("DC_OCR_TEST_IMAGE"),
+        ) else {
+            return;
+        };
+        let mut config = OcrConfig {
+            worker: PathBuf::from(worker),
+            model_dir: PathBuf::from(models),
+            ..OcrConfig::default()
+        };
+        if let Ok(ort) = std::env::var("DC_OCR_TEST_ORT_DLL") {
+            if !ort.trim().is_empty() {
+                config.ort_dll = Some(PathBuf::from(ort));
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Force a missing PDFium path even if the host has one installed.
+        config.pdfium_dll = Some(dir.path().join("intentionally-missing-pdfium.dll"));
+        let image_a = std::fs::read(image_path).unwrap();
+        // Append a benign PNG tEXt-like trailing byte or build a distinct
+        // uncached valid PNG (modify nothing in IDAT; appending a valid PNG
+        // chunk before IEND is not needed if we re-encode or use a distinct
+        // valid PNG). Simplest: flip one byte inside a fresh solid-color PNG
+        // with a different digest or use `image_a` with a distinct valid PNG
+        // chunk? Even cleaner: append a trailing comment? PNG decoders ignore
+        // trailing bytes after IEND, so image_b is a valid PNG with a distinct
+        // SHA-256 cache key!
+        let mut image_b = image_a.clone();
+        image_b.extend_from_slice(b"uncached-image-b-marker");
+
+        let service = OcrService::new(config);
+        let _first = service.recognize(&image_a).await.expect("image A");
+        let pid_after_a = service
+            .worker
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|w| w.child.id())
+            .expect("worker running after image A");
+
+        let pdf_path = dir.path().join("missing-pdfium-test.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.7\n").unwrap();
+        for page in [1u32, 2u32] {
+            let err = service
+                .ocr_pdf_page_with_progress(
+                    &pdf_path,
+                    "0000",
+                    page,
+                    150,
+                    OcrOptions::default(),
+                    &mut |_| {},
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, ErrorCode::Unavailable, "{err:?}");
+            let pid_after_pdf = service
+                .worker
+                .lock()
+                .await
+                .as_ref()
+                .and_then(|w| w.child.id())
+                .expect("worker still running after missing pdfium");
+            assert_eq!(pid_after_pdf, pid_after_a);
+        }
+
+        let mut progress_b = Vec::new();
+        let _second = service
+            .recognize_with_progress(&image_b, OcrOptions::default(), &mut |frame| {
+                progress_b.push(frame.stage);
+            })
+            .await
+            .expect("uncached image B");
+        assert!(
+            !progress_b.is_empty(),
+            "image B must run through the worker, not hit cache"
+        );
+        let pid_after_b = service
+            .worker
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|w| w.child.id())
+            .expect("worker running after image B");
+        assert_eq!(pid_after_b, pid_after_a);
+        service.shutdown().await;
     }
 }

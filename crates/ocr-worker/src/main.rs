@@ -235,9 +235,12 @@ fn run() -> Result<()> {
                 )
             })) {
                 Ok(Ok(response)) => response,
-                Ok(Err(error)) => {
-                    Response::failure(request.id, error.code, format!("{:#}", error.source))
-                }
+                Ok(Err(error)) => Response::failure_with_capability(
+                    request.id,
+                    error.code,
+                    format!("{:#}", error.source),
+                    error.capability,
+                ),
                 Err(_) => Response::failure(
                     request.id,
                     ErrorCode::Internal,
@@ -252,13 +255,51 @@ fn run() -> Result<()> {
 
 /// Lazily initialized pdfium. A failure is cached so a missing library does
 /// not retry loading for every page of a large document.
-#[derive(Default)]
-struct PdfRuntime {
-    loaded: Option<pdf::Pdfium>,
+struct PdfRuntime<P = pdf::Pdfium> {
+    loaded: Option<P>,
     error: Option<pdf::PdfError>,
 }
 
-impl PdfRuntime {
+impl<P> Default for PdfRuntime<P> {
+    fn default() -> Self {
+        Self {
+            loaded: None,
+            error: None,
+        }
+    }
+}
+
+impl<P> PdfRuntime<P> {
+    fn get_or_load_with<F>(&mut self, load: F) -> std::result::Result<&P, WorkerError>
+    where
+        F: FnOnce() -> std::result::Result<P, pdf::PdfError>,
+    {
+        if self.loaded.is_none() {
+            if let Some(error) = &self.error {
+                return Err(WorkerError::with_capability(
+                    error.code,
+                    deepseek_code_ocr_protocol::CAPABILITY_PDFIUM,
+                    anyhow::anyhow!(error.message.clone()),
+                ));
+            }
+            match load() {
+                Ok(loaded) => self.loaded = Some(loaded),
+                Err(error) => {
+                    let result = WorkerError::with_capability(
+                        error.code,
+                        deepseek_code_ocr_protocol::CAPABILITY_PDFIUM,
+                        anyhow::anyhow!(error.message.clone()),
+                    );
+                    self.error = Some(error);
+                    return Err(result);
+                }
+            }
+        }
+        Ok(self.loaded.as_ref().expect("pdfium was just loaded"))
+    }
+}
+
+impl PdfRuntime<pdf::Pdfium> {
     fn render(
         &mut self,
         options: &Options,
@@ -267,24 +308,8 @@ impl PdfRuntime {
         page: u32,
         dpi: u16,
     ) -> std::result::Result<image_input::BgrImage, WorkerError> {
-        if self.loaded.is_none() {
-            if let Some(error) = &self.error {
-                return Err(WorkerError::new(
-                    error.code,
-                    anyhow::anyhow!(error.message.clone()),
-                ));
-            }
-            match pdf::Pdfium::load(options.pdfium_dll.as_deref(), runtime_dir) {
-                Ok(loaded) => self.loaded = Some(loaded),
-                Err(error) => {
-                    let result =
-                        WorkerError::new(error.code, anyhow::anyhow!(error.message.clone()));
-                    self.error = Some(error);
-                    return Err(result);
-                }
-            }
-        }
-        let pdfium = self.loaded.as_ref().expect("pdfium was just loaded");
+        let pdfium =
+            self.get_or_load_with(|| pdf::Pdfium::load(options.pdfium_dll.as_deref(), runtime_dir))?;
         pdfium
             .render_page(path, page, dpi, options.max_det_pixels)
             .map_err(|error| WorkerError::new(error.code, anyhow::anyhow!(error.message)))
@@ -294,6 +319,7 @@ impl PdfRuntime {
 #[derive(Debug)]
 struct WorkerError {
     code: ErrorCode,
+    capability: Option<String>,
     source: anyhow::Error,
 }
 
@@ -301,9 +327,45 @@ impl WorkerError {
     fn new(code: ErrorCode, source: impl Into<anyhow::Error>) -> Self {
         Self {
             code,
+            capability: None,
             source: source.into(),
         }
     }
+
+    fn with_capability(
+        code: ErrorCode,
+        capability: impl Into<String>,
+        source: impl Into<anyhow::Error>,
+    ) -> Self {
+        Self {
+            code,
+            capability: Some(capability.into()),
+            source: source.into(),
+        }
+    }
+}
+
+/// Validates and dispatches an `ocr_pdf_page` request before touching the
+/// target path, emitting progress, or invoking the PDF renderer.
+fn dispatch_pdf_render<F>(
+    request: &Request,
+    payload: &[u8],
+    progress: &mut dyn FnMut(&str, usize, usize),
+    render: F,
+) -> std::result::Result<image_input::BgrImage, WorkerError>
+where
+    F: FnOnce(&std::path::Path, u32, u16) -> std::result::Result<image_input::BgrImage, WorkerError>,
+{
+    if !payload.is_empty() {
+        return Err(WorkerError::new(
+            ErrorCode::UnsupportedInput,
+            anyhow::anyhow!("ocr_pdf_page takes an empty payload"),
+        ));
+    }
+    let (path, page) = pdf_target(request)?;
+    // Rendering is the first observable stage of a PDF page.
+    progress("rendering", 0, 0);
+    render(&path, page, request.dpi.unwrap_or(150))
 }
 
 fn handle(
@@ -352,22 +414,9 @@ fn handle(
                 )
             }
             "ocr_pdf_page" => {
-                if !payload.is_empty() {
-                    return Err(WorkerError::new(
-                        ErrorCode::UnsupportedInput,
-                        anyhow::anyhow!("ocr_pdf_page takes an empty payload"),
-                    ));
-                }
-                let (path, page) = pdf_target(request)?;
-                // Rendering is the first observable stage of a PDF page.
-                progress("rendering", 0, 0);
-                let image = pdf_runtime.render(
-                    options,
-                    runtime_dir,
-                    &path,
-                    page,
-                    request.dpi.unwrap_or(150),
-                )?;
+                let image = dispatch_pdf_render(request, payload, progress, |path, page, dpi| {
+                    pdf_runtime.render(options, runtime_dir, path, page, dpi)
+                })?;
                 let (width, height) = (image.width, image.height);
                 let result = recognize(pipeline, image, None, &recognize_options, progress)?;
                 (
@@ -823,5 +872,70 @@ mod tests {
         assert_eq!(text.lines().count(), MAX_LINES);
         assert!(truncated);
         assert!(!text.contains("line-200"), "{text}");
+    }
+
+    #[test]
+    fn pdf_runtime_caches_initial_load_failure_with_pdfium_capability() {
+        let mut runtime: PdfRuntime<()> = PdfRuntime::default();
+        let mut calls = 0usize;
+        let first = runtime
+            .get_or_load_with(|| {
+                calls += 1;
+                Err(pdf::PdfError::unavailable("missing pdfium.dll"))
+            })
+            .unwrap_err();
+        let second = runtime
+            .get_or_load_with(|| {
+                calls += 1;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(first.code, ErrorCode::Unavailable);
+        assert_eq!(
+            first.capability.as_deref(),
+            Some(deepseek_code_ocr_protocol::CAPABILITY_PDFIUM)
+        );
+        assert_eq!(second.code, ErrorCode::Unavailable);
+        assert_eq!(
+            second.capability.as_deref(),
+            Some(deepseek_code_ocr_protocol::CAPABILITY_PDFIUM)
+        );
+    }
+
+    #[test]
+    fn pdf_dispatch_rejects_non_empty_payload_before_progress_or_render() {
+        let request = Request {
+            version: PROTOCOL_VERSION,
+            id: 42,
+            op: "ocr_pdf_page".into(),
+            image_sha256: None,
+            min_confidence: None,
+            region: None,
+            scale: None,
+            use_doc_ori: None,
+            use_cls: None,
+            use_unwarp: None,
+            rotate: None,
+            pdf_path: Some("missing.pdf".into()),
+            page: Some(1),
+            dpi: Some(150),
+        };
+        let mut progress_calls = 0usize;
+        let mut render_calls = 0usize;
+        let error = dispatch_pdf_render(
+            &request,
+            b"abc",
+            &mut |_, _, _| progress_calls += 1,
+            |_, _, _| {
+                render_calls += 1;
+                unreachable!("render must not run for non-empty payload")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnsupportedInput);
+        assert_eq!(error.capability, None);
+        assert_eq!(progress_calls, 0);
+        assert_eq!(render_calls, 0);
     }
 }

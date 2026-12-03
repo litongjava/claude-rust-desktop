@@ -460,52 +460,46 @@ async fn automatic_ocr_reports_progress_from_the_real_worker() {
 /// ordinary image path.
 #[tokio::test]
 async fn a_missing_pdfium_is_reported_without_breaking_image_ocr() {
-    let (Some(config), Some(image)) = (test_config(), sample_png()) else {
+    let (Some(mut config), Some(image)) = (test_config(), sample_png()) else {
         eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/IMAGE to run");
         return;
     };
-    let pdfium = if cfg!(windows) {
-        "pdfium.dll"
-    } else if cfg!(target_os = "macos") {
-        "libpdfium.dylib"
-    } else {
-        "libpdfium.so"
-    };
-    let discovered = [
-        config.ort_dll.as_deref().and_then(std::path::Path::parent),
-        config.worker.parent(),
-        config.pdfium_dll.as_deref().and_then(std::path::Path::parent),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|directory| directory.join(pdfium).is_file());
-    if discovered || config.pdfium_dll.is_some() {
-        eprintln!("skipped: pdfium is installed, the unavailable path cannot be observed");
-        return;
-    }
-    let service = OcrService::new(config);
-    let first = service.recognize(&image).await.expect("image OCR");
     let directory = tempfile::tempdir().unwrap();
+    // Force an explicit missing library path even on hosts that have pdfium installed.
+    config.pdfium_dll = Some(directory.path().join("intentionally-missing-pdfium.dll"));
+    let service = OcrService::new(config);
+    let first = service.recognize(&image).await.expect("image OCR A");
     let path = directory.path().join("河南省自然资源厅报告.pdf");
     std::fs::write(&path, b"%PDF-1.7\n").unwrap();
-    let error = service
-        .ocr_pdf_page_with_progress(
-            &path,
-            "0000",
-            1,
-            150,
-            OcrOptions::default(),
-            &mut |_progress| {},
-        )
+    for page in [1u32, 2u32] {
+        let error = service
+            .ocr_pdf_page_with_progress(
+                &path,
+                "0000",
+                page,
+                150,
+                OcrOptions::default(),
+                &mut |_progress| {},
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            deepseek_code_ocr_protocol::ErrorCode::Unavailable,
+            "{error:?}"
+        );
+    }
+    // Recognize a distinct uncached image B and confirm worker progress fires.
+    let mut image_b = image.clone();
+    image_b.extend_from_slice(b"uncached-image-b");
+    let mut stages_b = Vec::new();
+    let second = service
+        .recognize_with_progress(&image_b, OcrOptions::default(), &mut |progress| {
+            stages_b.push(progress.stage);
+        })
         .await
-        .unwrap_err();
-    assert!(
-        error.code == deepseek_code_ocr_protocol::ErrorCode::Unavailable,
-        "{error:?}"
-    );
-    assert!(error.message.contains(pdfium), "{}", error.message);
-    // The worker survived the business error and is still reusable.
-    let second = service.recognize(&image).await.expect("image OCR after PDF");
+        .expect("image OCR B after PDF");
+    assert!(!stages_b.is_empty(), "expected worker progress on uncached image B");
     assert_eq!(first.text, second.text);
     service.shutdown().await;
 }
