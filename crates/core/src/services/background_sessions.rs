@@ -1222,9 +1222,17 @@ fn supervise(dir: &Path, job: &mut Job) -> Result<Option<std::process::Child>> {
     let mut cancel_started: Option<std::time::Instant> = None;
     let mut heartbeat_failure = None;
     loop {
+        if completion.as_ref().is_some_and(|path| path.exists()) {
+            job.status = "completed".into();
+            job.exit_code = Some(0);
+            return Ok(Some(child));
+        }
         if let Some(status) = child.try_wait()? {
             job.exit_code = status.code();
-            job.status = if dir.join("cancel").exists() {
+            job.status = if completion.as_ref().is_some_and(|path| path.exists()) {
+                job.exit_code = Some(0);
+                "completed"
+            } else if dir.join("cancel").exists() {
                 "cancelled"
             } else if status.success() {
                 "completed"
@@ -1272,11 +1280,6 @@ fn supervise(dir: &Path, job: &mut Job) -> Result<Option<std::process::Child>> {
             job.exit_code = child.wait()?.code();
             job.status = "cancelled".into();
             break;
-        }
-        if cancel_started.is_none() && completion.as_ref().is_some_and(|path| path.exists()) {
-            job.status = "completed".into();
-            job.exit_code = Some(0);
-            return Ok(Some(child));
         }
         job.heartbeat_ms = now();
         if let Err(error) = save(&dir.join("state.json"), job) {
@@ -1459,6 +1462,32 @@ pub fn get(root: &Path, id: &str) -> Result<Job> {
     let dir = directory(root, id)?;
     published(&dir, read_job(&dir)?)
 }
+/// Private until a controlling frontend publishes it. Keeping both names in
+/// the same job directory makes publication atomic without opening another file.
+pub struct ForegroundCancelMarker {
+    stage: tempfile::TempPath,
+    destination: PathBuf,
+}
+
+impl ForegroundCancelMarker {
+    pub fn reserve(root: &Path, id: &str) -> Result<Self> {
+        use std::io::Write;
+        let dir = directory(root, id)?;
+        let mut stage = tempfile::Builder::new().prefix(".cancel-").tempfile_in(&dir)?;
+        stage.write_all(b"cancel")?;
+        Ok(Self { stage: stage.into_temp_path(), destination: dir.join("cancel") })
+    }
+
+    pub fn publish(&self) -> std::io::Result<()> {
+        match fs::hard_link(&self.stage, &self.destination) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if fs::symlink_metadata(&self.destination)?.is_file() { Ok(()) } else { Err(error) }
+            }
+            result => result,
+        }
+    }
+}
+
 pub fn cancel(root: &Path, id: &str) -> Result<Job> {
     let dir = directory(root, id)?;
     let job = observed(read_job(&dir)?);
@@ -2046,6 +2075,28 @@ pub fn collect_completed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_cancel_reservation_is_private_and_can_retry_publication() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        assert!(ForegroundCancelMarker::reserve(root.path(), &id).is_err());
+        let dir = directory(root.path(), &id)?;
+        fs::create_dir_all(&dir)?;
+        let first = ForegroundCancelMarker::reserve(root.path(), &id)?;
+        let other = ForegroundCancelMarker::reserve(root.path(), &id)?;
+        let final_name = dir.join("cancel");
+        assert!(!final_name.exists());
+        fs::create_dir(&final_name)?;
+        assert!(first.publish().is_err());
+        fs::remove_dir(&final_name)?;
+        first.publish()?;
+        other.publish()?;
+        drop((first, other));
+        assert_eq!(fs::read(final_name)?, b"cancel");
+        assert_eq!(fs::read_dir(dir)?.count(), 1);
+        Ok(())
+    }
 
     /// Production supervisor entry for reserved-job tests. The wrapper fixture
     /// execs the test binary with `--exact` on this ignored test, so the tests

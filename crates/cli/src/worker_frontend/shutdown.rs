@@ -5,7 +5,15 @@ use super::{
 use crate::terminal_output::StdoutWriteFailed;
 use anyhow::{Context, Result};
 use deepseek_code_core::db::session_store::SessionDb;
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::{
     sync::{oneshot, watch},
     time::Instant,
@@ -60,7 +68,9 @@ struct Request {
     terminate: bool,
     stdout: Option<StdoutWriteFailed>,
     pause_goal: Option<String>,
-    attachment: Option<std::sync::Weak<Attachment>>,
+    attachment: Option<Arc<Attachment>>,
+    dispatched: bool,
+    resolving: bool,
 }
 
 impl Request {
@@ -89,24 +99,78 @@ impl Request {
     }
 }
 
+type CancelWork = (Arc<Attachment>, watch::Receiver<Request>, Deadline);
+
+struct CancelDriver {
+    pending: Arc<AtomicUsize>,
+    marker: std::sync::mpsc::Sender<CancelWork>,
+    observer: std::sync::mpsc::Sender<CancelWork>,
+}
+
+impl CancelDriver {
+    fn start() -> Result<Self> {
+        let pending = Arc::new(AtomicUsize::new(0));
+        let writing = pending.clone();
+        let observing = pending.clone();
+        let (marker, writes) = std::sync::mpsc::channel::<CancelWork>();
+        std::thread::Builder::new()
+            .name("worker-cancel".into())
+            .spawn(move || {
+                for (target, _, deadline) in writes {
+                    target.publish_marker(deadline);
+                    writing.fetch_sub(1, Ordering::Release);
+                }
+            })?;
+        // State reads and ancillary cleanup can block independently of a marker
+        // retry. Neither lane allocates a thread after execution is granted.
+        let (observer, stops) = std::sync::mpsc::channel::<CancelWork>();
+        std::thread::Builder::new()
+            .name("worker-settle".into())
+            .spawn(move || {
+                for (target, request, deadline) in stops {
+                    let result = target
+                        .settle_cancel(request, deadline)
+                        .map_err(|e| format!("{e:#}"));
+                    observing.fetch_sub(1, Ordering::Release);
+                    target.settlement.send_replace(Some(result));
+                }
+            })?;
+        Ok(Self {
+            marker,
+            observer,
+            pending,
+        })
+    }
+
+    fn dispatch(&self, work: CancelWork) {
+        self.pending.fetch_add(2, Ordering::AcqRel);
+        let _ = self.marker.send(work.clone());
+        let _ = self.observer.send(work);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Shutdown {
     request: watch::Sender<Request>,
     process: Option<std::sync::mpsc::Sender<crate::MainEvent>>,
+    driver: Arc<CancelDriver>,
 }
 
 static PROCESS: std::sync::OnceLock<Shutdown> = std::sync::OnceLock::new();
 
 impl Shutdown {
-    fn new() -> Self {
-        Self {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            driver: Arc::new(CancelDriver::start()?),
             request: watch::channel(Request::default()).0,
             process: crate::MAIN_EVENTS.try_with(Clone::clone).ok(),
-        }
+        })
     }
 
     pub(crate) fn install() -> Result<()> {
-        PROCESS.get_or_init(Self::new);
+        if PROCESS.get().is_none() {
+            let _ = PROCESS.set(Self::new()?);
+        }
         crate::signals::install().map_err(anyhow::Error::msg)
     }
 
@@ -136,7 +200,7 @@ impl Shutdown {
     }
 
     pub(super) fn listen() -> Result<(Self, Arc<crate::signals::SignalObserver>)> {
-        let this = Self::new();
+        let this = Self::new()?;
         let signals = this.clone();
         let guard =
             crate::signals::observe_signals(move |at, terminate| signals.signal(at, terminate))?;
@@ -157,16 +221,24 @@ impl Shutdown {
     }
 
     fn rearm(&self, epoch: u64) {
+        let mut previous = None;
         self.request.send_if_modified(|state| {
             if state.epoch != epoch || state.terminate || state.stdout.is_some() {
                 return false;
             }
+            if state.deadline.is_some_and(|d| Instant::now() < d.0)
+                && (state.resolving || state.attachment.as_ref().is_some_and(|a| !a.proved()))
+            {
+                return false;
+            }
+            previous = state.attachment.take();
             *state = Request {
                 epoch: epoch.wrapping_add(1),
                 ..Request::default()
             };
             true
         });
+        drop(previous);
     }
 
     fn request(&self, at: Instant, update: impl FnOnce(&mut Request)) {
@@ -188,36 +260,41 @@ impl Shutdown {
     /// Publication and stop can race. Whichever arrives second starts durable
     /// cancellation, without waiting for an observer poll or a terminal write.
     pub(super) fn arm(&self, attachment: &Arc<Attachment>) {
-        self.update(|state| state.attachment = Some(Arc::downgrade(attachment)));
+        self.update(|state| {
+            debug_assert!(state.attachment.is_none());
+            state.attachment = Some(attachment.clone());
+            state.resolving = false;
+            state.dispatched = false;
+        });
+    }
+
+    /// Only ordinary completed views and intentional handoffs give up their
+    /// target. A failed stdout remains promotable through final diagnostics.
+    pub(super) fn release(&self) {
+        let mut released = None;
+        self.request.send_modify(|state| {
+            if state.deadline.is_none() {
+                released = state.attachment.take();
+            }
+        });
+        drop(released);
     }
 
     fn update(&self, change: impl FnOnce(&mut Request)) {
-        let mut pending = None;
+        let request = self.request.subscribe();
         self.request.send_modify(|state| {
             change(state);
-            if state.cancelling() {
-                pending = state
-                    .attachment
-                    .take()
-                    .and_then(|weak| weak.upgrade())
-                    .map(|attachment| (attachment, state.deadline.expect("stop has a deadline")));
+            if state.cancelling() && !state.dispatched {
+                if let Some(target) = &state.attachment {
+                    state.dispatched = true;
+                    self.driver.dispatch((
+                        target.clone(),
+                        request,
+                        state.deadline.expect("stop deadline"),
+                    ));
+                }
             }
         });
-        if let Some((attachment, deadline)) = pending {
-            let request = self.request.subscribe();
-            let settlement = attachment.settlement.clone();
-            let started = std::thread::Builder::new()
-                .name("worker-cancel".into())
-                .spawn(move || {
-                    let result = attachment
-                        .settle_cancel(request, deadline)
-                        .map_err(|e| format!("{e:#}"));
-                    attachment.settlement.send_replace(Some(result));
-                });
-            if let Err(error) = started {
-                settlement.send_replace(Some(Err(error.to_string())));
-            }
-        }
     }
 
     pub(super) fn cancel(&self, cause: &'static str) {
@@ -246,6 +323,18 @@ impl Shutdown {
 
     pub(super) fn started(&self) -> bool {
         self.request.borrow().deadline.is_some()
+    }
+
+    async fn await_reservation<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            _ = self.requested() => {
+                let deadline = self.request.borrow().deadline.expect("requested stop");
+                deadline.wait(work).await?
+            }
+            result = &mut work => result,
+        }
     }
 
     /// Admit a nonblocking send or authorization check under the stop latch.
@@ -432,8 +521,8 @@ impl Shutdown {
     }
 }
 
-fn active(job: &jobs::Job) -> bool {
-    matches!(job.status.as_str(), "starting" | "running")
+fn terminal(job: &jobs::Job) -> bool {
+    job.finished_ms.is_some() && matches!(job.status.as_str(), "completed" | "failed" | "cancelled")
 }
 
 /// All control and off-thread cleanup retain the exact participants authorized
@@ -443,13 +532,29 @@ pub(super) struct Attachment {
     selected: SessionDb,
     pub(super) job: jobs::Job,
     _participants: Box<dyn Send + Sync>,
+    marker: Option<jobs::ForegroundCancelMarker>,
+    visible: AtomicBool,
+    terminal_seen: AtomicBool,
+    marker_error: std::sync::Mutex<Option<String>>,
     settlement: watch::Sender<Option<Result<Option<jobs::Job>, String>>>,
 }
 
 impl Attachment {
-    fn open(root: PathBuf, selected: SessionDb, job: jobs::Job) -> Result<Arc<Self>> {
+    fn open(
+        root: PathBuf,
+        selected: SessionDb,
+        job: jobs::Job,
+        reserve: bool,
+    ) -> Result<Arc<Self>> {
         let participants = jobs::hold_attachment(&root, &job, &selected)?;
+        let marker = (reserve && !terminal(&job))
+            .then(|| jobs::ForegroundCancelMarker::reserve(&root, &job.id))
+            .transpose()?;
         Ok(Arc::new(Self {
+            marker,
+            visible: Default::default(),
+            terminal_seen: AtomicBool::new(terminal(&job)),
+            marker_error: Default::default(),
             root,
             selected,
             job,
@@ -463,18 +568,83 @@ impl Attachment {
         job: &jobs::Job,
         shutdown: &Shutdown,
     ) -> Result<Arc<Self>> {
+        anyhow::ensure!(
+            shutdown.driver.pending.load(Ordering::Acquire) == 0,
+            "Previous foreground cancellation is still using its reserved driver"
+        );
         let root = session.paths.data_dir.clone();
         let selected = session.selected_session()?;
         let job = job.clone();
-        let work = off_thread(move || Self::open(root, selected, job));
-        tokio::pin!(work);
-        tokio::select! {
-            biased;
-            _ = shutdown.requested() => {
-                let deadline = shutdown.request.borrow().deadline.expect("shutdown was requested");
-                deadline.wait(work).await?
+        let work = off_thread(move || Self::open(root, selected, job, true));
+        shutdown.await_reservation(work).await
+    }
+
+    fn proved(&self) -> bool {
+        self.visible.load(Ordering::Acquire) || self.terminal_seen.load(Ordering::Acquire)
+    }
+
+    /// Pin the requested identity before the first fallible state read. A stop
+    /// during resolution may finish authorization and cancel only this job.
+    pub(super) async fn resolve(
+        session: &Session,
+        id: &str,
+        shutdown: &Shutdown,
+    ) -> Result<Arc<Self>> {
+        let accepted = shutdown.request.send_if_modified(|state| {
+            if state.deadline.is_some() || state.attachment.is_some() || state.resolving {
+                return false;
             }
-            admission = &mut work => admission,
+            state.resolving = true;
+            true
+        });
+        anyhow::ensure!(accepted, "Foreground attachment is closed");
+        let root = session.paths.data_dir.clone();
+        let binding = session.binding.clone();
+        let (session_id, id) = (session.id.clone(), id.to_owned());
+        let stop = shutdown.clone();
+        let work = off_thread(move || loop {
+            let result = (|| {
+                let job = jobs::get(&root, &id)?;
+                let parent = binding.selected_session(&session_id)?;
+                anyhow::ensure!(
+                    stop.driver.pending.load(Ordering::Acquire) == 0,
+                    "Previous cancellation driver is busy"
+                );
+                Self::open(root.clone(), parent, job, true)
+            })();
+            let retry = {
+                let state = stop.request.borrow();
+                result.is_err()
+                    && state.cancelling()
+                    && state.deadline.is_some_and(|d| Instant::now() < d.0)
+            };
+            if !retry {
+                return result;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        });
+        let result = shutdown.await_reservation(work).await;
+        match &result {
+            Ok(target) => shutdown.arm(target),
+            Err(_) => shutdown
+                .request
+                .send_modify(|state| state.resolving = false),
+        }
+        result
+    }
+
+    fn publish_marker(&self, deadline: Deadline) {
+        let Some(marker) = &self.marker else { return };
+        while Instant::now() < deadline.0 && !self.proved() {
+            match marker.publish() {
+                Ok(()) => {
+                    self.visible
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    break;
+                }
+                Err(error) => *self.marker_error.lock().unwrap() = Some(error.to_string()),
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -483,36 +653,47 @@ impl Attachment {
         request: watch::Receiver<Request>,
         deadline: Deadline,
     ) -> Result<Option<jobs::Job>> {
-        let mut state = jobs::get(&self.root, &self.job.id)?;
-        if active(&state) {
-            self.cancel(deadline)?;
-            let goal = request.borrow().pause_goal.clone();
-            if let Some(goal) = goal {
-                deepseek_code_core::services::session_goals::pause(
-                    &self.selected,
-                    self.selected.id(),
-                    &goal,
-                    "New user input interrupted the retry delay",
-                )?;
-            }
-            while active(&state) {
-                let remaining = deadline
-                    .cleanup_end()
-                    .saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    return Ok(None);
+        let mut cleanup = true;
+        loop {
+            let visible = self.visible.load(std::sync::atomic::Ordering::Acquire);
+            if let Ok(job) = jobs::get(&self.root, &self.job.id) {
+                if job.id == self.job.id && terminal(&job) {
+                    self.terminal_seen.store(true, Ordering::Release);
+                    if !request.borrow().terminate && job.session_id == job.parent_session_id {
+                        jobs::acknowledge_foreground(&self.root, &job.id, &job.parent_session_id)?;
+                    }
+                    return Ok(Some(job));
                 }
-                std::thread::sleep(remaining.min(Duration::from_millis(20)));
-                state = jobs::get(&self.root, &self.job.id)?;
             }
+            if visible && cleanup {
+                cleanup = false;
+                self.after_marker(&self.job, deadline)?;
+                let goal = request.borrow().pause_goal.clone();
+                if let Some(goal) = goal {
+                    deepseek_code_core::services::session_goals::pause(
+                        &self.selected,
+                        self.selected.id(),
+                        &goal,
+                        "New user input interrupted the retry delay",
+                    )?;
+                }
+            }
+            let end = if visible {
+                deadline.cleanup_end()
+            } else {
+                deadline.0
+            };
+            let remaining = end.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                if !visible {
+                    if let Some(error) = self.marker_error.lock().unwrap().as_ref() {
+                        anyhow::bail!("Publishing cancel marker: {error}");
+                    }
+                }
+                return Ok(None);
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
         }
-        if !request.borrow().terminate
-            && state.session_id == state.parent_session_id
-            && matches!(state.status.as_str(), "completed" | "failed" | "cancelled")
-        {
-            jobs::acknowledge_foreground(&self.root, &state.id, &state.parent_session_id)?;
-        }
-        Ok(Some(state))
     }
 
     fn log(&self, message: &str) {
@@ -529,8 +710,12 @@ impl Attachment {
             "Foreground cancellation deadline expired"
         );
         let job = jobs::cancel(&self.root, &self.job.id)?;
+        self.after_marker(&job, deadline)
+    }
+
+    fn after_marker(&self, job: &jobs::Job, deadline: Deadline) -> Result<()> {
         let execution =
-            deepseek_code_core::services::session_worker::job_execution_session(&self.root, &job)?;
+            deepseek_code_core::services::session_worker::job_execution_session(&self.root, job)?;
         deepseek_code_core::services::async_hooks::signal_cancel(&self.root, &execution);
         if job.session_id == self.selected.id() && execution == self.selected.id() {
             deepseek_code_core::services::goal_proposals::discard_before(
@@ -554,7 +739,7 @@ pub(crate) async fn cancel_job(session: &Session, id: &str) -> Result<()> {
     deadline
         .wait(off_thread(move || {
             let job = jobs::get(&root, &id)?;
-            Attachment::open(root, selected, job)?.cancel(deadline)
+            Attachment::open(root, selected, job, false)?.cancel(deadline)
         }))
         .await?
 }
@@ -571,7 +756,7 @@ pub(crate) fn cancel_panel_job(
         job.parent_session_id == selected.id(),
         "Task belongs to another parent"
     );
-    let attachment = Attachment::open(root, selected, job)?;
+    let attachment = Attachment::open(root, selected, job, false)?;
     if authorize() {
         attachment.cancel(Deadline::from_request(Instant::now()))?;
     }
@@ -584,7 +769,7 @@ mod owner_tests {
 
     #[test]
     fn explicit_prompt_acknowledges_only_the_interrupt_seen_by_the_editor() {
-        let owner = Shutdown::new();
+        let owner = Shutdown::new().unwrap();
         let view = owner.clone();
         owner.cancel("Ctrl+C");
         let first = owner.request.borrow().epoch;

@@ -1556,15 +1556,18 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
                 let cancel = job_dir.join("cancel").exists();
                 let complete = fs::read(job_dir.join("completion.json")).ok();
                 if complete.is_some() || exited.is_some() {
-                    let error: Option<String> = complete
+                    let completion: Option<Option<String>> = complete
                         .map(|bytes| serde_json::from_slice(&bytes))
-                        .transpose()?
-                        .flatten();
+                        .transpose()?;
+                    let successful = matches!(completion, Some(None));
+                    let error = completion.flatten();
                     // A bare "No" to an approval stops the turn like Esc does.
                     let declined = error
                         .as_deref()
                         .is_some_and(|error| error.contains("Tool permission interrupted the turn"));
-                    job.status = if cancel || (declined && exited.is_none()) {
+                    job.status = if successful {
+                        "completed"
+                    } else if cancel || (declined && exited.is_none()) {
                         "cancelled"
                     } else if exited.is_some() || error.is_some() {
                         "failed"
@@ -1573,7 +1576,7 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
                     }
                     .into();
                     job.error = error.or_else(|| {
-                        exited.map(|status| format!("Session worker exited unexpectedly: {status}"))
+                        exited.filter(|_| !successful).map(|status| format!("Session worker exited unexpectedly: {status}"))
                     });
                     job.exit_code = Some(if job.status == "completed" { 0 } else { 1 });
                     job.finished_ms = Some(jobs::now());

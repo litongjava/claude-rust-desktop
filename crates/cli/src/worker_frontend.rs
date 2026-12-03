@@ -468,9 +468,9 @@ async fn single_turn(
         };
         drop(_admission);
         let attachment = Attachment::admit(session, &job, &shutdown).await?;
-        let stream = shutdown.submit(session_worker::acknowledge_attachment(stream, &id)).await?;
         shutdown.arm(&attachment);
         published_attachment = Some(attachment);
+        let stream = shutdown.submit(session_worker::acknowledge_attachment(stream, &id)).await?;
         shutdown.submit(session_worker::grant_turn_start(stream, &id)).await
     }).await;
     if shutdown.started() {
@@ -479,7 +479,10 @@ async fn single_turn(
             .await?;
         return Ok(None);
     }
-    startup?;
+    if let Err(error) = startup {
+        shutdown.release();
+        return Err(error);
+    }
     let attachment = published_attachment.expect("successful submit attached to the published job");
     present(session, attachment, input, display.as_mut().expect("startup opened the view"), true, proposal, &shutdown).await?;
     if !shutdown.started() && jobs::get(root, &id)?.status == "completed" { activate_goal_proposal(session, &id) } else { Ok(None) }
@@ -494,9 +497,8 @@ fn activate_goal_proposal(session: &Session, job: &str) -> Result<Option<String>
 /// Attach to durable events only: never submit or recreate a worker request.
 pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<TerminalInput>) -> Result<()> {
     let (shutdown, _signal_guard) = Shutdown::foreground()?;
-    let job = jobs::get(&session.paths.data_dir, id)?;
-    let attachment = Attachment::admit(session, &job, &shutdown).await?;
-    shutdown.arm(&attachment);
+    let attachment = Attachment::resolve(session, id, &shutdown).await?;
+    let job = attachment.job.clone();
     let main_execution = is_main_execution(&session.paths.data_dir, &job, &session.id)?;
     let mut display = None;
     let setup = shutdown.running(async {
@@ -627,6 +629,7 @@ async fn present(
     if shutdown.started() {
         shutdown.finish(Some(attachment), Some(display), input, proposal).await
     } else {
+        shutdown.release();
         result
     }
 }
