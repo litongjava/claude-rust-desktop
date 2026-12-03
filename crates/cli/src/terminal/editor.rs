@@ -1584,12 +1584,16 @@ pub(crate) fn history_position_label(index: usize, total: usize) -> Option<Strin
     (total > 0 && index < total).then(|| format!("History {}/{total}", index + 1))
 }
 
-fn combine_footer_hints(a: Option<String>, b: Option<String>) -> Option<String> {
-    match (a, b) {
-        (Some(left), Some(right)) => Some(format!("{left} \u{b7} {right}")),
-        (Some(one), None) | (None, Some(one)) => Some(one),
-        (None, None) => None,
+pub(crate) fn top_border_with_label(width: usize, label: Option<&str>) -> String {
+    let Some(label) = label.filter(|s| !s.is_empty()) else {
+        return "\u{2500}".repeat(width);
+    };
+    let tag = format!("\u{2500}\u{2500} {label} ");
+    let tag_width = tag.width();
+    if tag_width >= width {
+        return clipped(&tag, width);
     }
+    format!("{tag}{}", "\u{2500}".repeat(width - tag_width))
 }
 
 /// The idle prompt's footer: the permission status, the effort label, and the
@@ -2259,9 +2263,6 @@ impl PromptEditor {
                     crate::terminal::style::mode_indicator(&self.permission_mode)
                         .map_or_else(|| "? for shortcuts".to_owned(), |(label, _)| label)
                 }];
-                if let Some(label) = &history_hint {
-                    parts.push(label.clone());
-                }
                 if ghost.is_some() {
                     parts.push("tab to accept suggestion".into());
                 }
@@ -2344,18 +2345,17 @@ impl PromptEditor {
                     data.render_lines(
                         &self.permission_mode,
                         background.as_deref(),
-                        history_hint.as_deref(),
+                        None,
                         width,
                     )
                     .into_iter()
                     .map(|row| (clipped(&row, width), style))
                     .collect()
                 } else {
-                    let combined_hint = combine_footer_hints(background.clone(), history_hint.clone());
                     let row = status_footer(
                         crate::terminal::style::status_mode(&self.permission_mode),
                         self.effort.as_deref().unwrap_or_default(),
-                        combined_hint.as_deref(),
+                        background.as_deref(),
                         width,
                     );
                     let style = match crate::terminal::style::mode_indicator(&self.permission_mode) {
@@ -2497,7 +2497,10 @@ impl PromptEditor {
             // Reserved composer spacing, even for new or resumed sessions.
             lines.push((String::new(), TextStyle::Plain));
             let menu_height = lines.len() - panel_height;
-            lines.push(("\u{2500}".repeat(width), TextStyle::Border));
+            lines.push((
+                top_border_with_label(width, history_hint.as_deref()),
+                TextStyle::Border,
+            ));
             match &ghost {
                 // The suggestion is placeholder text: dim, with the cursor before it.
                 Some(suggestion) => lines.push((
@@ -4045,20 +4048,16 @@ mod tests {
     }
 
     #[test]
-    fn history_position_label_formats_active_index_and_combines_with_footer() {
+    fn history_position_label_renders_inside_top_border() {
         assert_eq!(history_position_label(0, 0), None);
         assert_eq!(history_position_label(100, 100), None);
         assert_eq!(history_position_label(0, 100).as_deref(), Some("History 1/100"));
         assert_eq!(history_position_label(83, 100).as_deref(), Some("History 84/100"));
         assert_eq!(history_position_label(99, 100).as_deref(), Some("History 100/100"));
-        let combined = combine_footer_hints(
-            background_label(1, 0),
-            history_position_label(83, 100),
-        );
-        assert_eq!(
-            combined.as_deref(),
-            Some("1 shell \u{b7} \u{2193} to manage \u{b7} History 84/100")
-        );
+        assert_eq!(top_border_with_label(10, None), "\u{2500}".repeat(10));
+        let border = top_border_with_label(30, history_position_label(83, 100).as_deref());
+        assert!(border.starts_with("\u{2500}\u{2500} History 84/100 "), "{border:?}");
+        assert_eq!(border.width(), 30);
     }
 
     #[test]
