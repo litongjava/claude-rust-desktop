@@ -166,6 +166,23 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
             None => format!("{name}({pattern})"),
         };
     }
+    if name == "Read" {
+        if let Some(files) = input.get("files").and_then(Value::as_array) {
+            let names: Vec<String> = files
+                .iter()
+                .filter_map(|entry| entry.get("file_path").and_then(Value::as_str))
+                .map(|path| printable(&super::display_path::label(path, workspace)))
+                .collect();
+            if !names.is_empty() {
+                let summary = if names.len() <= 3 {
+                    names.join(", ")
+                } else {
+                    format!("{}, {}, +{} more", names[0], names[1], names.len() - 2)
+                };
+                return format!("Read({summary})");
+            }
+        }
+    }
     // Preserve the file name even when its directory is longer than the preview limit.
     if let Some(path) = input["file_path"].as_str().or_else(|| input["path"].as_str()) {
         return format!("{}({})", printable(name), printable(&super::display_path::label(path, workspace)));
@@ -1782,5 +1799,20 @@ mod result_regressions {
             None
         ))
         .contains("中文内容"));
+    }
+
+    #[test]
+    fn multi_file_read_renders_compact_label() {
+        let two = serde_json::json!({"files": [{"file_path": "a.rs"}, {"file_path": "b.rs"}]});
+        assert_eq!(label("Read", &two, None), "Read(a.rs, b.rs)");
+        let four = serde_json::json!({
+            "files": [
+                {"file_path": "a.rs"},
+                {"file_path": "b.rs"},
+                {"file_path": "c.rs"},
+                {"file_path": "d.rs"}
+            ]
+        });
+        assert_eq!(label("Read", &four, None), "Read(a.rs, b.rs, +2 more)");
     }
 }

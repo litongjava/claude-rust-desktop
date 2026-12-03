@@ -2034,6 +2034,9 @@ impl PromptEditor {
                 if let Some(event) = read_editor_event(&mut input_reader)? {
                     if view.event(&event) {
                         subagents = None;
+                        let (cols, rows) = crate::terminal::size();
+                        let composer_lines = screen.height.max(5);
+                        repaint_main_viewport(&above, &mut screen, composer_lines, cols, rows)?;
                         screen.invalidated = true;
                         history_view.invalidate();
                     }

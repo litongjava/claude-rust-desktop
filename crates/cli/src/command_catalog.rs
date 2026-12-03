@@ -40,6 +40,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/fast", "Check and toggle first-party Opus fast mode: [on|off]"),
     ("/keybindings", "Edit and reload keyboard shortcuts"),
     ("/ide", "Connect an editor, inspect selection and diagnostics, or query LSP"),
+    ("/init", "Initialize a new AGENTS.md file with codebase documentation"),
     ("/rewind", "List turn checkpoints or restore: preview|code|conversation|both ID"),
     (
         "/branch",

@@ -178,7 +178,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             summary: Some("Create a file or replace its whole contents".into()),
             name: "Write".to_string(),
-            description: "Create a file or replace its whole contents with UTF-8 text. Missing parent directories are created. If the path already exists, read it in this conversation first and leave it unchanged since, or the call is refused. For a partial change to an existing file, use Edit or MultiEdit instead. The result reports the resolved path and how many bytes were written.".to_string(),
+            description: "Create a file or replace its whole contents with UTF-8 text. Missing parent directories are created. If the path already exists, read it in this conversation first and leave it unchanged since, or the call is refused. For a partial change to an existing file, use Edit instead. The result reports the resolved path and how many bytes were written.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -190,18 +190,33 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         ToolDefinition {
-            summary: Some("Replace one exact string in a workspace file".into()),
+            summary: Some("Replace one or more exact strings in a workspace file".into()),
             name: "Edit".to_string(),
-            description: "Change a file by replacing one exact string. If you need two or more non-adjacent edits in the same file, use MultiEdit in one call instead of sequential Edit calls; batch edits to independent files in parallel in one turn. Read the file first in this conversation and leave it unchanged since, or the call is refused. old_string must match exactly once, indentation included, unless replace_all is true. LF and CRLF compare as equal, and replacements keep the file's existing line-ending style. A miss or duplicate match returns an error and writes nothing. Exclude the line-number prefix that Read adds; match only the file text.".to_string(),
+            description: "Change a file by replacing one or more exact strings. For a single change, pass old_string and new_string (and optional replace_all). For two or more non-adjacent changes to the same file, pass edits as an ordered array of {old_string, new_string, replace_all?} in one call instead of sequential Edit calls; edits run in order and are applied atomically (one failure writes nothing). Batch edits to independent files in parallel in one turn. Read the file first in this conversation and leave it unchanged since, or the call is refused. Each old_string must match exactly once, indentation included, unless replace_all is true. LF and CRLF compare as equal, and replacements keep the file's existing line-ending style. Exclude the line-number prefix that Read adds; match only the file text.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "file_path": { "description": "Path of the file to change.", "type": "string" },
-                    "old_string": { "description": "Exact text to find, without Read's line-number prefix.", "type": "string" },
-                    "new_string": { "description": "Replacement text; it must differ from old_string.", "type": "string" },
-                    "replace_all": { "description": "Replace every match instead of requiring a unique one; default false.", "default": false, "type": "boolean" }
+                    "old_string": { "description": "Exact text to find for a single edit, without Read's line-number prefix.", "type": "string" },
+                    "new_string": { "description": "Replacement text for a single edit; it must differ from old_string.", "type": "string" },
+                    "replace_all": { "description": "Replace every match instead of requiring a unique one; default false.", "default": false, "type": "boolean" },
+                    "edits": {
+                        "type": "array",
+                        "description": "Ordered list of exact replacements to apply atomically to the same file. Provide either edits or old_string+new_string.",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_string": { "type": "string" },
+                                "new_string": { "type": "string" },
+                                "replace_all": { "type": "boolean", "default": false }
+                            },
+                            "required": ["old_string", "new_string"],
+                            "additionalProperties": false
+                        }
+                    }
                 },
-                "required": ["file_path", "old_string", "new_string"],
+                "required": ["file_path"],
                 "additionalProperties": false
             }),
         },
@@ -288,29 +303,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         apply_patch_tool::definition(),
-        ToolDefinition {
-            summary: Some("Apply several exact replacements to one file in a single call".into()),
-            name: "MultiEdit".to_string(),
-            description: "Apply several exact replacements to one file in a single call. Prefer MultiEdit over sequential Edit calls whenever making two or more non-adjacent changes to the same file (e.g. imports + logic + tests in one call: {\"file_path\":\"src/lib.rs\",\"edits\":[{\"old_string\":\"...\",\"new_string\":\"...\"},{\"old_string\":\"...\",\"new_string\":\"...\"}]}). Edits run in order against the working text, and the file is written only if every edit succeeds; one failure returns the failing edit's error and leaves the file unchanged. Read the file first and leave it unchanged since. Each old_string must be unique unless its replace_all is true, and LF and CRLF compare as equal.".to_string(),
-            input_schema: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "file_path": { "type": "string", "description": "Path of the file to edit." },
-                    "edits": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "old_string": { "type": "string" },
-                                "new_string": { "type": "string" },
-                                "replace_all": { "type": "boolean", "default": false }
-                            }
-                        }
-                    }
-                },
-                "required": ["file_path", "edits"]
-            }),
-        },
+        // `MultiEdit` stays dispatchable as a legacy alias folded into `Edit`.
         ToolDefinition {
             summary: Some("Ask the user up to four questions and wait for the answers".into()),
             name: "AskUserQuestion".to_string(),
@@ -1618,6 +1611,14 @@ fn tool_write(input: serde_json::Value, cwd: &str) -> Result<serde_json::Value> 
 }
 
 fn tool_edit(input: serde_json::Value, cwd: &str) -> Result<serde_json::Value> {
+    if input.get("edits").is_some_and(|v| !v.is_null()) {
+        anyhow::ensure!(
+            input.get("old_string").is_none_or(serde_json::Value::is_null)
+                && input.get("new_string").is_none_or(serde_json::Value::is_null),
+            "Provide either edits or old_string/new_string, not both"
+        );
+        return tool_multi_edit(input, cwd);
+    }
     let file_path = input["file_path"]
         .as_str()
         .ok_or_else(|| anyhow!("file_path required"))?;
@@ -1659,6 +1660,7 @@ fn tool_multi_edit(input: serde_json::Value, cwd: &str) -> Result<serde_json::Va
     let edits = input["edits"]
         .as_array()
         .ok_or_else(|| anyhow!("edits array required"))?;
+    anyhow::ensure!(!edits.is_empty(), "edits must not be empty");
     let path = resolve_path(file_path, cwd)?;
 
     let content = fs::read_to_string(&path)?;

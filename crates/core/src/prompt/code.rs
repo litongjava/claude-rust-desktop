@@ -8,9 +8,9 @@ pub fn adapt_tools(mut tools: Vec<ToolDefinition>, profile: PromptProfile) -> Ve
     }
     for tool in &mut tools {
         let guidance = match tool.name.as_str() {
-            "Read" => "Read whole files or substantial ranges in parallel before editing; avoid small line-by-line slices. Returned line-number prefixes are not file content.",
-            "Edit" => "Inspect success/error in the result. Use MultiEdit for multiple edits in one file, and batch independent files in parallel.",
-            "MultiEdit" => "Prefer this over sequential Edit calls for multiple non-adjacent edits in one file; inspect success/error in the result.",
+            "Read" => "Read whole files or substantial ranges in one multi-file call or in parallel before editing; avoid small line-by-line slices. Returned line-number prefixes are not file content.",
+            "Edit" => "Inspect success/error in the result. Pass edits as an array for multiple non-adjacent edits in one file, and batch independent files in parallel.",
+            "ApplyPatch" => "Read every existing target file first and leave it unchanged since; if a call fails with File has been modified since read, re-read the file before retrying.",
             "Write" => "Overwrites an existing file: read it first. Prefer Edit for targeted changes. Create only files needed for the request.",
             "Glob" => "Scope path to the relevant directory.",
             "Grep" => "Scope the search before widening it.",
@@ -58,8 +58,8 @@ mod tests {
         assert!(desc("Read").contains("cat/sed/head/tail"));
         assert!(desc("Glob").contains("in parallel in one turn"));
         assert!(desc("Grep").contains("in parallel in one turn"));
-        assert!(desc("Edit").contains("MultiEdit"));
-        assert!(desc("MultiEdit").contains("Prefer MultiEdit over sequential Edit calls"));
+        assert!(desc("Edit").contains("edits"));
+        assert!(desc("ApplyPatch").contains("File has been modified since read"));
         assert!(desc("Bash").contains("Read`, `Grep`, and `Glob`"));
         assert!(desc("Bash").contains("do not repeat a leading `cd`"));
         assert!(desc("Bash").contains("Never poll with foreground `sleep` loops"));

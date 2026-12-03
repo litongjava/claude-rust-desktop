@@ -48,7 +48,7 @@ pub async fn quit_worker(paths: &RuntimePaths, id: &str) -> anyhow::Result<()> {
             .await?;
         }
     }
-    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+    tokio::time::timeout(std::time::Duration::from_secs(25), async {
         loop {
             match session_worker::shutdown(&paths.data_dir, id).await {
                 Ok(()) => return Ok(()),

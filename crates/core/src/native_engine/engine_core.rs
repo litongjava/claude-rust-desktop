@@ -1267,7 +1267,30 @@ impl QueryEngine {
             )
             .await?;
         }
-        let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?;
+        let effective_model = {
+            let pm = self.provider_manager.lock().await;
+            if let Some(active) = pm.binding.resolve(None).filter(|_| !replay) {
+                active.model.id
+            } else if let Some(id) = request.provider_id.as_deref() {
+                pm.resolve_selected(id, &request.model)
+                    .map(|p| p.model.id)
+                    .unwrap_or_else(|| request.model.clone())
+            } else {
+                pm.resolve_provider(&request.model)
+                    .await
+                    .map(|p| p.model.id)
+                    .unwrap_or_else(|| request.model.clone())
+            }
+        };
+        let edit_tool_profile = if replay {
+            selected
+                .read(|r| r.edit_tool_profile())?
+                .unwrap_or(crate::services::customization::EditToolProfile::Legacy)
+        } else {
+            selected.resolve_edit_tool_profile(&effective_model)?
+        };
+        let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?
+            .with_edit_profile(edit_tool_profile);
         let memory = match crate::services::memory_files::config(&plugin_context) {
             Ok(config) => config,
             Err(error) => {
@@ -2040,6 +2063,7 @@ impl QueryEngine {
         .with_allowed_tools(agent.as_ref().and_then(|d| d.tools.clone()))
         .with_read_only_shell(agent.as_ref().is_some_and(|d| d.read_only_shell))
         .with_prompt_profile(prompt_profile)
+        .with_edit_tool_profile(edit_tool_profile)
         .with_session_reminders(context_reminders)
         .with_turn_context(turn_context)
         .with_bundled_resources(self.bundled_resources.clone())

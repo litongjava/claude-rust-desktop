@@ -1019,9 +1019,13 @@ impl McpServerManager {
                 .collect()
         };
 
-        for id in server_ids {
+        let results = futures::future::join_all(server_ids.into_iter().map(|id| async move {
             tracing::info!(module = "MCP", "Shutting down server: {}", id);
-            self.stop_server_inner(&id).await?;
+            self.stop_server_inner(&id).await
+        }))
+        .await;
+        for result in results {
+            result?;
         }
 
         Ok(())

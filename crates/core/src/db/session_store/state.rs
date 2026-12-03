@@ -138,6 +138,11 @@ impl SessionRead<'_> {
     pub fn git_branch(&self) -> Result<Option<String>> {
         local(self.0, "git.branch")
     }
+    pub fn edit_tool_profile(&self) -> Result<Option<crate::services::customization::EditToolProfile>> {
+        Ok(local(self.0, "session.edit_tool_profile")?
+            .as_deref()
+            .and_then(crate::services::customization::EditToolProfile::parse))
+    }
     pub fn approved_plan_boundary(&self) -> Result<Option<String>> {
         Ok(self.0.query_row("SELECT m.id FROM deepseek_code_messages m JOIN deepseek_code_approved_plan_boundaries b ON b.message_id=m.id ORDER BY sort_order DESC,m.rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?)
     }
@@ -149,6 +154,54 @@ impl SessionRead<'_> {
     }
 }
 impl SessionDb {
+    /// Returns this session's locked edit tool profile.
+    ///
+    /// - If already stored in `deepseek_code_peripheral_settings`, returns it unchanged
+    ///   (preserving behavior across resume, model switches, and forks).
+    /// - If absent and the session already has prior model requests or assistant
+    ///   messages, treats it as a resumed legacy session (`Legacy`) without changing it.
+    /// - If absent on a fresh session, locks `EditToolProfile::from_model(model)`.
+    pub fn resolve_edit_tool_profile(
+        &self,
+        model: &str,
+    ) -> Result<crate::services::customization::EditToolProfile> {
+        use crate::services::customization::EditToolProfile;
+        if let Some(existing) = self.read(|r| r.edit_tool_profile())? {
+            return Ok(existing);
+        }
+        let has_prior_turn = self.read(|r| {
+            let has_req: bool = r
+                .0
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deepseek_code_model_requests LIMIT 1)",
+                    [],
+                    |row| row.get(0),
+                )?;
+            if has_req {
+                return Ok(true);
+            }
+            let has_assistant: bool = r.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_messages WHERE role='assistant' LIMIT 1)",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(has_assistant)
+        })?;
+        if has_prior_turn {
+            return Ok(EditToolProfile::Legacy);
+        }
+        let profile = EditToolProfile::from_model(model);
+        self.write_named("save edit tool profile", |w| {
+            if local(w.0, "session.edit_tool_profile")?.is_none() {
+                set_local(w.0, "session.edit_tool_profile", profile.as_str())?;
+            }
+            Ok(())
+        })?;
+        Ok(self
+            .read(|r| r.edit_tool_profile())?
+            .unwrap_or(profile))
+    }
+
     pub fn approve_plan(&self, content: &str) -> Result<String> {
         let _locks = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
