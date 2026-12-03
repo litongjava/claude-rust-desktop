@@ -152,6 +152,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 同一数据目录准备两个项目、一个主会话及其直接启动的子代理。分别打开 `/agents` 和 `dcl agents`，核对 `Tasks / Type / Status / Updated`、项目分组、筛选计数及所选任务的详情。切换 Tab、Shift+Tab、上下键及 `g`，用 Esc 退出。打开 `/subagents`，重复检查列、计数与详情：只有该会话的直属子代理，不包含主会话、其他会话的子代理或同项目的无关任务。再从没有子代理的会话确认空列表。
 
+在 `/agent` 选中另一个项目的空闲子代理。空格必须只预览，Esc 返回同一行；再按 Enter 必须恢复其历史，不自动发起模型请求。发送唯一的后续消息，检查请求带入子代理历史，且消息只写入目标会话。用 `/subagents` 和独立 `dcl agents` 重复恢复；在另一个终端占用目标，再按 Enter 应只读，退出观察后原任务仍能完成。
+
 ### `/effort` 跨启动记忆
 
 用独立数据目录和本地模拟提供商启动 `dcl`。输入 `/effort high` 后退出，不带参数重开新会话：`/effort` 和状态栏都应显示 `high`，主请求也应携带该档位。另起 `dcl --effort low` 只覆盖本次；下一次普通启动仍为 `high`。用快捷键或 `/model` 调整强度后，新会话应沿用确认的档位。执行 `/effort default` 后再新开会话，应回到模型默认；恢复之前设为 `high` 的会话应仍是 `high`。

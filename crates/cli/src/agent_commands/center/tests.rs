@@ -44,8 +44,8 @@ fn center_groups_projects_filters_liveness_and_opens_only_owned_children() {
     );
     let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
     view.event(&key(KeyCode::Tab));
-    view.event(&key(KeyCode::Enter));
-    assert!(!view.transcript);
+    assert!(!view.event(&key(KeyCode::Enter)));
+    assert!(view.resume.is_none());
     view.event(&key(KeyCode::Tab));
     let rows = visible(&view.tasks, view.filter, true);
     assert_eq!(rows.len(), 1);
@@ -54,10 +54,13 @@ fn center_groups_projects_filters_liveness_and_opens_only_owned_children() {
     let info = details(&context, rows[0]);
     assert!(info.contains(&"Inspect a fixture".into()));
     assert!(info.contains(&"Model: model-child".into()));
-    view.event(&key(KeyCode::Enter));
+    view.event(&key(KeyCode::Char(' ')));
     assert!(view.transcript);
     assert!(!view.event(&key(KeyCode::Esc)));
     assert!(!view.transcript);
+    assert!(view.resume.is_none());
+    assert!(view.event(&key(KeyCode::Enter)));
+    assert_eq!(view.resume.as_deref(), Some(child.as_str()));
     view.event(&key(KeyCode::BackTab));
     assert_eq!(view.filter, 1);
     view.event(&key(KeyCode::Char('g')));

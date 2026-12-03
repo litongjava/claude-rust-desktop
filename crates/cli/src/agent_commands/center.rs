@@ -290,6 +290,7 @@ pub(crate) struct View {
     grouped: bool,
     filter: usize,
     selected: usize,
+    pub(crate) resume: Option<String>,
     transcript: bool,
     scroll: usize,
     history: crate::terminal::scrollback::Scrollback,
@@ -311,6 +312,7 @@ impl View {
             grouped: true,
             filter: 0,
             selected: 0,
+            resume: None,
             transcript: false,
             scroll: 0,
             history: Default::default(),
@@ -378,7 +380,8 @@ impl View {
             return false;
         }
         self.dirty = true;
-        let len = visible(&self.tasks, self.filter, self.grouped).len();
+        let rows = visible(&self.tasks, self.filter, self.grouped);
+        let len = rows.len();
         let page = usize::from(self.size.1.saturating_sub(5)).max(1);
         if self.transcript && crate::terminal::scrollback::compact_key(*key) {
             crate::terminal::scrollback::toggle_compact();
@@ -442,6 +445,10 @@ impl View {
             KeyCode::Home => self.selected = 0,
             KeyCode::End => self.selected = len.saturating_sub(1),
             KeyCode::Enter if len > 0 => {
+                self.resume = Some(rows[self.selected].address.session.clone());
+                return true;
+            }
+            KeyCode::Char(' ') if len > 0 => {
                 self.transcript = true;
                 self.history_text = None;
             }
@@ -558,9 +565,9 @@ impl View {
         let hint = if self.transcript {
             "↑/↓ scroll · click expand · alt+m compact · alt+←/→ switch · Esc back"
         } else if more {
-            "↓ Show more · PgDn scroll · Enter details/transcript · Esc close"
+            "Enter resume · Space preview · ↓ Show more · Esc close"
         } else {
-            "↑/↓ select · PgUp/PgDn scroll · Enter details/transcript · Esc close"
+            "Enter resume · Space preview · ↑/↓ select · Esc close"
         };
         let mut out = crate::terminal_output::stderr_locked();
         for i in 0..height {
@@ -604,10 +611,10 @@ impl Drop for View {
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn run(context: &ServiceContext, parent: Option<&str>) -> Result<()> {
+pub(crate) fn run(context: &ServiceContext, parent: Option<&str>) -> Result<Option<String>> {
     if !crate::terminal::picker::available() || !io::stdout().is_terminal() {
         command_println!("{}", text(context, parent)?);
-        return Ok(());
+        return Ok(None);
     }
     let mut view = View::new(context.clone(), parent.map(str::to_owned))?;
     view.enter()?;
@@ -619,8 +626,7 @@ pub(crate) fn run(context: &ServiceContext, parent: Option<&str>) -> Result<()> 
             .as_ref()
             .is_some_and(|e| view.event(e))
         {
-            break;
+            return Ok(view.resume.take());
         }
     }
-    Ok(())
 }

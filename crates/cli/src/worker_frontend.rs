@@ -637,6 +637,7 @@ fn restore(input: &mut Option<TerminalInput>, action: Action) {
     if let Some(input) = input {
         match action {
             Action::CyclePermission => input.queue_permission_cycle(),
+            Action::Resume(target) => input.queue_prompt(format!("/resume {target}")),
             Action::Draft(draft) => input.restore_draft(draft),
             Action::Submit(prompt) | Action::Queue(prompt) => input.queue_prompt(prompt),
             Action::SideQuestion(question) => input.queue_prompt(format!("/btw {question}")),
@@ -1024,6 +1025,13 @@ async fn observe(
                         match change {
                             Ok(mode) => display.set_permission_mode(mode),
                             Err(error) => display.notice(&format!("Permission mode unchanged: {error:#}")),
+                        }
+                    },
+                    Some(Action::Resume(target)) => {
+                        if target != session.id {
+                            jobs::detach(root, id, owner)?;
+                            restore(input, Action::Resume(target));
+                            return Ok(true);
                         }
                     },
                     Some(Action::Detach) => {
