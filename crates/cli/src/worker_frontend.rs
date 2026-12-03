@@ -185,16 +185,26 @@ pub async fn turn(
     session: &Session,
     prompt: &str,
     input: &mut Option<TerminalInput>,
-    mut origin: crate::session::TurnOrigin<'_>,
-    mut kind: Option<WorkerInput>,
+    origin: crate::session::TurnOrigin<'_>,
+    kind: Option<WorkerInput>,
 ) -> Result<()> {
-    let mut next = prompt.to_owned();
-    while !crate::signals::terminating() {
-        let Some(kickoff) = Box::pin(single_turn(cli, session, &next, input, origin, kind.take())).await? else {
-            return Ok(());
-        };
-        next = kickoff;
-        origin = crate::session::TurnOrigin::GoalContinuation;
+    drive(cli, session, input, Entry::Prompt(prompt, origin, kind)).await
+}
+
+pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<TerminalInput>) -> Result<()> {
+    drive(cli, session, input, Entry::Existing(id)).await
+}
+
+enum Entry<'a> {
+    Prompt(&'a str, crate::session::TurnOrigin<'a>, Option<WorkerInput>),
+    Existing(&'a str),
+}
+
+async fn drive(cli: &Cli, session: &Session, input: &mut Option<TerminalInput>, entry: Entry<'_>) -> Result<()> {
+    let (owner, _signals) = Shutdown::foreground()?;
+    let mut next = run_entry(cli, session, input, entry, &owner).await?;
+    while let Some(prompt) = next {
+        next = run_entry(cli, session, input, Entry::Prompt(&prompt, crate::session::TurnOrigin::GoalContinuation, None), &owner).await?;
     }
     Ok(())
 }
@@ -360,21 +370,32 @@ pub(crate) fn observation_status_with_since(
     Some(format!("{header}\n{detail}"))
 }
 
-async fn single_turn(
-    cli: &Cli,
-    session: &Session,
-    prompt: &str,
-    input: &mut Option<TerminalInput>,
-    origin: crate::session::TurnOrigin<'_>,
-    kind: Option<WorkerInput>,
-) -> Result<Option<String>> {
-    let (shutdown, _signal_guard) = Shutdown::foreground()?;
+#[derive(Default)]
+struct ForegroundView {
+    display: Option<WorkerDisplay>,
+    proposal: Option<std::sync::Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
+}
+
+impl ForegroundView {
+    async fn proposal(&mut self, session: &Session, main_execution: bool) {
+        let Some(display) = self.display.as_ref().filter(|d| main_execution && d.live.is_some()) else { return };
+        match acquire_proposal_frontend(session).await {
+            Ok(frontend) => self.proposal = Some(std::sync::Arc::new(frontend)),
+            Err(error) => {
+                tracing::warn!("Goal proposal frontend unavailable for {}: {error:#}", session.id);
+                display.notice("Goal proposal controls are unavailable; the turn continues.");
+            }
+        }
+    }
+}
+
+async fn prepare_turn(
+    cli: &Cli, session: &Session, prompt: &str, origin: crate::session::TurnOrigin<'_>,
+    kind: Option<WorkerInput>, view: &mut ForegroundView, shutdown: &Shutdown,
+) -> Result<std::sync::Arc<Attachment>> {
     let root = &session.paths.data_dir;
     let id = uuid::Uuid::new_v4().to_string();
-    let mut published_attachment = None;
-    let mut display = None;
-    let mut proposal = None;
-    let startup = shutdown.running(async {
+    shutdown.running(async {
         let data = root.clone();
         let owner_id = session.id.clone();
         let settled = shutdown::off_thread(move || deepseek_code_core::services::session_worker::settle_session(&data, &owner_id)).await?;
@@ -389,29 +410,15 @@ async fn single_turn(
         }
         let provider = session.launch_provider().await?;
         let executable = crate::worker_executable()?;
-        let view = display.insert(open_display(session, &session.workspace, session.selected_session()?, Some(prompt.to_owned()), &shutdown).await?);
+        let display = view.display.insert(open_display(session, &session.workspace, session.selected_session()?, Some(prompt.to_owned()), shutdown).await?);
         if settled.recovered {
-            view.notice("Recovered interrupted worker state; previous work was preserved and will not be replayed.");
+            display.notice("Recovered interrupted worker state; previous work was preserved and will not be replayed.");
         }
-        proposal = if view.live.is_some() {
-            match acquire_proposal_frontend(session).await {
-                Ok(frontend) => Some(frontend),
-                Err(error) => {
-                    // Goal proposals are auxiliary UI; losing their frontend must
-                    // never abort the turn itself.
-                    tracing::warn!(
-                        "Goal proposal frontend unavailable for session {}: {error:#}",
-                        session.id
-                    );
-                    view.notice("Goal proposal controls are unavailable; the turn continues.");
-                    None
-                }
-            }
-        } else { None };
+        view.proposal(session, true).await;
         let owner = session.binding.selected_session(&session.id)?;
         let _admission = owner.hold_incarnation()?;
         use deepseek_code_core::services::session_worker::{self, Request};
-        let (stream, job) = {
+        {
             let ready = || {
                 // Readiness also opens the session store and repairs the worker
                 // directory. Keep synchronous lock and filesystem waits off the coordinator.
@@ -461,83 +468,50 @@ async fn single_turn(
                 arguments,
                 environment,
             };
-            let intent_worker = worker.clone();
-            let intent_id = id.clone();
-            shutdown::off_thread(move || session_worker::record_unattached_submit(&intent_worker, &intent_id)).await?;
-            shutdown.submit(session_worker::submit_for_attachment(&worker, &request)).await?
-        };
-        drop(_admission);
-        let attachment = Attachment::admit(session, &job, &shutdown).await?;
-        shutdown.arm(&attachment);
-        published_attachment = Some(attachment);
-        let stream = shutdown.submit(session_worker::acknowledge_attachment(stream, &id)).await?;
-        shutdown.submit(session_worker::grant_turn_start(stream, &id)).await
-    }).await;
-    if shutdown.started() {
-        shutdown
-            .finish(published_attachment, display.as_mut(), input, proposal.map(std::sync::Arc::new))
-            .await?;
-        return Ok(None);
-    }
-    if let Err(error) = startup {
-        shutdown.release();
-        return Err(error);
-    }
-    let attachment = published_attachment.expect("successful submit attached to the published job");
-    present(session, attachment, input, display.as_mut().expect("startup opened the view"), true, proposal, &shutdown).await?;
-    if !shutdown.started() && jobs::get(root, &id)?.status == "completed" { activate_goal_proposal(session, &id) } else { Ok(None) }
+            shutdown.submit_turn(session, &worker, &request, &id, _admission).await
+        }
+    }).await
 }
 
-fn activate_goal_proposal(session: &Session, job: &str) -> Result<Option<String>> {
-    let kickoff = deepseek_code_core::services::goal_proposals::activate_from_job(&session.store.db, &session.id, &session.paths.data_dir, &session.workspace, &session.permissions, job)?;
-    if kickoff.is_some() { crate::session_commands::goal_notice("Approved session goal is now active."); }
-    Ok(kickoff)
-}
-
-/// Attach to durable events only: never submit or recreate a worker request.
-pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<TerminalInput>) -> Result<()> {
-    let (shutdown, _signal_guard) = Shutdown::foreground()?;
-    let attachment = Attachment::resolve(session, id, &shutdown).await?;
-    let job = attachment.job.clone();
-    let main_execution = is_main_execution(&session.paths.data_dir, &job, &session.id)?;
-    let mut display = None;
-    let setup = shutdown.running(async {
-        let workspace = session.store.workspace(&job.session_id, &session.paths.data_dir.join("data/workspaces"))?;
-        let execution = jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?;
-        let view = display.insert(open_display(session, &workspace, execution, None, &shutdown).await?);
-        Ok(if view.live.is_some() && main_execution {
-            match acquire_proposal_frontend(session).await {
-                Ok(frontend) => Some(frontend),
-                Err(error) => {
-                    log_job_observation(
-                        &session.paths.data_dir,
-                        id,
-                        &format!("Goal proposal frontend unavailable: {error:#}"),
-                    );
-                    view.notice("Goal proposal controls are unavailable; task output continues.");
-                    None
-                }
+async fn run_entry(
+    cli: &Cli, session: &Session, input: &mut Option<TerminalInput>, entry: Entry<'_>, shutdown: &Shutdown,
+) -> Result<Option<String>> {
+    let _entry = shutdown.begin_entry()?;
+    let mut view = ForegroundView::default();
+    let outcome = async {
+        let (target, fresh, main) = match entry {
+            Entry::Prompt(prompt, origin, kind) => {
+                let target = prepare_turn(cli, session, prompt, origin, kind, &mut view, shutdown).await?;
+                (target, true, true)
             }
-        } else { None })
-    }).await;
-    if shutdown.started() {
-        return shutdown.finish(Some(attachment), display.as_mut(), input, setup.ok().flatten().map(std::sync::Arc::new)).await;
-    }
-    let proposal = setup?;
-    present(session, attachment, input, display.as_mut().expect("attachment opened the view"), false, proposal, &shutdown).await?;
-    let kickoff = if !shutdown.started() && main_execution && jobs::get(&session.paths.data_dir, &job.id)?.status == "completed" { activate_goal_proposal(session, &job.id)? } else { None };
-    if let Some(kickoff) = kickoff {
-        Box::pin(turn(
-            cli,
-            session,
-            &kickoff,
-            input,
-            crate::session::TurnOrigin::GoalContinuation,
-            None,
-        ))
-        .await?;
-    }
-    Ok(())
+            Entry::Existing(id) => {
+                let target = Attachment::resolve(session, id, shutdown).await?;
+                let job = &target.job;
+                let main = shutdown.running(async {
+                    let root = &session.paths.data_dir;
+                    let main = is_main_execution(root, job, &session.id)?;
+                    let workspace = session.store.workspace(&job.session_id, &root.join("data/workspaces"))?;
+                    let execution = jobs::participant_execution(root, &session.selected_session()?, job)?;
+                    view.display = Some(open_display(session, &workspace, execution, None, shutdown).await?);
+                    view.proposal(session, main).await;
+                    Ok(main)
+                }).await?;
+                (target, false, main)
+            }
+        };
+        shutdown.running(async {
+            present(session, &target, input, view.display.as_mut().expect("foreground view opened"), fresh, &mut view.proposal, shutdown).await?;
+            if main && jobs::get(&session.paths.data_dir, &target.job.id)?.status == "completed" {
+                let kickoff = deepseek_code_core::services::goal_proposals::activate_if_running(
+                    &session.store.db, &session.id, &session.paths.data_dir, &session.workspace,
+                    &session.permissions, &target.job.id, || shutdown.enqueue(|| ()).context("Goal activation interrupted"),
+                )?;
+                if kickoff.is_some() { crate::session_commands::goal_notice("Approved session goal is now active."); }
+                Ok(kickoff)
+            } else { Ok(None) }
+        }).await
+    }.await;
+    shutdown.finish_entry(outcome, view.display.as_mut(), input, view.proposal).await
 }
 
 async fn open_display(
@@ -584,11 +558,11 @@ fn is_main_execution(root: &std::path::Path, job: &jobs::Job, session: &str) -> 
 
 async fn present(
     session: &Session,
-    attachment: std::sync::Arc<Attachment>,
+    attachment: &Attachment,
     input: &mut Option<TerminalInput>,
     display: &mut WorkerDisplay,
     sync_plan_mode: bool,
-    proposal: Option<deepseek_code_core::services::goal_proposals::Frontend>,
+    proposal: &mut Option<std::sync::Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
     shutdown: &Shutdown,
 ) -> Result<()> {
     let job = &attachment.job;
@@ -603,35 +577,21 @@ async fn present(
             stop.cancel("Remote Control");
         });
     }
-    let mut proposal = proposal.map(std::sync::Arc::new);
-    let normal = async {
-        let result = observe(
-            session,
-            &job.id,
-            &job.parent_session_id,
-            input,
-            display,
-            sync_plan_mode,
-            &mut proposal,
-            shutdown,
-        )
-        .await;
-        if shutdown.started() {
-            return Ok(());
-        }
-        finish_observation(session, job, input, display, result).await
-    };
-    let result = tokio::select! {
-        biased;
-        _ = shutdown.requested() => Ok(()),
-        result = normal => result,
-    };
-    if shutdown.started() {
-        shutdown.finish(Some(attachment), Some(display), input, proposal).await
-    } else {
+    let result = observe(
+        session,
+        &job.id,
+        &job.parent_session_id,
+        input,
+        display,
+        sync_plan_mode,
+        proposal,
+        shutdown,
+    )
+    .await;
+    if matches!(result, Ok(true)) {
         shutdown.release();
-        result
     }
+    finish_observation(session, job, input, display, result).await
 }
 
 async fn finish_observation(
@@ -2114,16 +2074,10 @@ mod failure_tests {
             let attachment = Attachment::admit(&session, &job, &shutdown).await.unwrap();
             shutdown.arm(&attachment);
             armed.send(()).unwrap();
-            present(
-                &session,
-                attachment,
-                &mut None,
-                &mut WorkerDisplay::start(&shutdown, move || Ok(display)).await.unwrap(),
-                false,
-                Some(frontend),
-                &shutdown,
-            )
-            .await
+            let mut display = WorkerDisplay::start(&shutdown, move || Ok(display)).await.unwrap();
+            let mut proposal = Some(std::sync::Arc::new(frontend));
+            let outcome = shutdown.running(present(&session, &attachment, &mut None, &mut display, false, &mut proposal, &shutdown)).await;
+            shutdown.finish_entry(outcome.map(|_| None), Some(&mut display), &mut None, proposal).await
             .unwrap_err()
         } else {
             attach(&cli, &session, &job.id, &mut None)
@@ -2282,7 +2236,7 @@ mod failure_tests {
         shutdown.arm(&attachment);
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            present(&session, attachment, &mut None, &mut display, false, Some(frontend), &shutdown),
+            present(&session, &attachment, &mut None, &mut display, false, &mut Some(std::sync::Arc::new(frontend)), &shutdown),
         )
         .await
         .unwrap();

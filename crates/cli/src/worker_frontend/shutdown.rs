@@ -70,6 +70,8 @@ struct Request {
     pause_goal: Option<String>,
     attachment: Option<Arc<Attachment>>,
     dispatched: bool,
+    may_run: bool,
+    in_entry: bool,
     resolving: bool,
 }
 
@@ -257,6 +259,36 @@ impl Shutdown {
         });
     }
 
+    pub(super) fn begin_entry(&self) -> Result<impl Drop + '_> {
+        struct Entry<'a>(&'a Shutdown);
+        impl Drop for Entry<'_> {
+            fn drop(&mut self) {
+                self.0.request.send_modify(|state| state.in_entry = false);
+            }
+        }
+        let entered = self.request.send_if_modified(|state| {
+            if state.deadline.is_some() || state.in_entry {
+                return false;
+            }
+            state.in_entry = true;
+            true
+        });
+        anyhow::ensure!(entered, "Foreground admission is closed");
+        let entry = Entry(self);
+        let previous = self.request.borrow().attachment.clone();
+        if let Some(previous) = previous {
+            // A lost grant reply can leave the job executing. Reuse the slot
+            // only after the original supervisor has published terminal proof.
+            let job = jobs::get(&previous.root, &previous.job.id)?;
+            anyhow::ensure!(
+                terminal(&job),
+                "Previous foreground job may still be executing"
+            );
+            self.release();
+        }
+        Ok(entry)
+    }
+
     /// Publication and stop can race. Whichever arrives second starts durable
     /// cancellation, without waiting for an observer poll or a terminal write.
     pub(super) fn arm(&self, attachment: &Arc<Attachment>) {
@@ -265,6 +297,7 @@ impl Shutdown {
             state.attachment = Some(attachment.clone());
             state.resolving = false;
             state.dispatched = false;
+            state.may_run = false;
         });
     }
 
@@ -365,6 +398,51 @@ impl Shutdown {
             work.as_mut().poll(cx)
         }))
         .await
+    }
+
+    /// No caller can obtain the execution grant without reserving and installing
+    /// this stream's exact prepared UUID. Each write is polled under admission.
+    pub(super) async fn submit_turn(
+        &self,
+        session: &Session,
+        worker: &deepseek_code_core::services::session_worker::Worker,
+        request: &deepseek_code_core::services::session_worker::Request,
+        id: &str,
+        admission: impl Drop,
+    ) -> Result<Arc<Attachment>> {
+        use deepseek_code_core::services::session_worker as ipc;
+        let (generation, intent) = (worker.clone(), id.to_owned());
+        off_thread(move || ipc::record_unattached_submit(&generation, &intent)).await?;
+        let (stream, job) = self
+            .submit(ipc::submit_for_attachment(worker, request))
+            .await?;
+        drop(admission);
+        let target = Attachment::admit(session, &job, self).await?;
+        self.arm(&target);
+        let stream = self.submit(ipc::acknowledge_attachment(stream, id)).await?;
+        // From here even a failed flush can mean all sixteen bytes reached the worker.
+        self.request.send_modify(|state| state.may_run = true);
+        self.submit(ipc::grant_turn_start(stream, id)).await?;
+        Ok(target)
+    }
+
+    pub(super) async fn finish_entry(
+        &self,
+        result: Result<Option<String>>,
+        display: Option<&mut WorkerDisplay>,
+        input: &mut Option<TerminalInput>,
+        proposal: Option<Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
+    ) -> Result<Option<String>> {
+        let may_run = self.request.borrow().may_run;
+        if result.is_ok() || !may_run {
+            self.release();
+        }
+        if self.started() {
+            let target = self.request.borrow().attachment.clone();
+            self.finish(target, display, input, proposal).await?;
+            return Ok(None);
+        }
+        result
     }
 
     pub(super) async fn finish(
@@ -625,7 +703,10 @@ impl Attachment {
         });
         let result = shutdown.await_reservation(work).await;
         match &result {
-            Ok(target) => shutdown.arm(target),
+            Ok(target) => {
+                shutdown.arm(target);
+                shutdown.request.send_modify(|state| state.may_run = true);
+            }
             Err(_) => shutdown
                 .request
                 .send_modify(|state| state.resolving = false),
@@ -784,6 +865,32 @@ mod owner_tests {
         let terminal = owner.request.borrow().epoch;
         owner.rearm(terminal);
         assert!(view.enqueue(|| ()).is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_between_grant_bytes_revokes_the_remaining_write() {
+        use deepseek_code_core::services::session_worker::grant_turn_start;
+        use tokio::io::AsyncReadExt;
+        for prefix in [1, 7, 15] {
+            let owner = Shutdown::new().unwrap();
+            let (stream, mut peer) = tokio::io::duplex(prefix);
+            let id = uuid::Uuid::new_v4();
+            let text = id.to_string();
+            let mut bytes = vec![0; prefix];
+            let grant = owner.submit(grant_turn_start(Box::new(stream), &text));
+            tokio::pin!(grant);
+            tokio::select! {
+                biased;
+                result = &mut grant => panic!("premature grant: {result:?}"),
+                result = peer.read_exact(&mut bytes) => result.unwrap(),
+            };
+            assert_eq!(&bytes, &id.as_bytes()[..prefix]);
+            owner.cancel("Ctrl+C");
+            assert!(grant.await.is_err());
+            let mut rest = Vec::new();
+            peer.read_to_end(&mut rest).await.unwrap();
+            assert!(rest.is_empty());
+        }
     }
 
     #[cfg(unix)]

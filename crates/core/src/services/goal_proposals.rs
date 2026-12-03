@@ -539,7 +539,7 @@ pub fn activate(
     workspace: &Path,
     permissions: &PermissionManager,
 ) -> Result<Option<String>> {
-    activate_at_boundary(db, session, root, workspace, permissions, None)
+    activate_at_boundary(db, session, root, workspace, permissions, None, || Ok(()))
 }
 
 /// A frontend may only complete consent originating from the job it observed.
@@ -552,7 +552,16 @@ pub fn activate_from_job(
     permissions: &PermissionManager,
     job: &str,
 ) -> Result<Option<String>> {
-    activate_at_boundary(db, session, root, workspace, permissions, Some(job))
+    activate_at_boundary(db, session, root, workspace, permissions, Some(job), || Ok(()))
+}
+
+/// The transaction claims consent after its last policy read. A stop winning
+/// this claim rolls back the transaction; the subsequent kickoff needs its own grant.
+pub fn activate_if_running(
+    db: &impl SessionAccess, session: &str, root: &Path, workspace: &Path,
+    permissions: &PermissionManager, job: &str, claim: impl Fn() -> Result<()>,
+) -> Result<Option<String>> {
+    activate_at_boundary(db, session, root, workspace, permissions, Some(job), claim)
 }
 
 fn activate_at_boundary(
@@ -562,6 +571,7 @@ fn activate_at_boundary(
     workspace: &Path,
     permissions: &PermissionManager,
     expected_job: Option<&str>,
+    claim: impl Fn() -> Result<()>,
 ) -> Result<Option<String>> {
     let owner = db.select_session(session)?;
     let pending = owner.inspect_proposal(|conn| -> Result<_> {
@@ -607,6 +617,7 @@ fn activate_at_boundary(
             state.pending = None;
             return Ok(None);
         }
+        claim()?;
         let condition = proposal.condition.clone();
         super::session_goals::set_conn(conn, session, &condition)?;
         super::permission_authority::record_conn(conn, session, super::permission_authority::Source::User, &json!(format!("I approved this proposed session goal: {condition}. Work within my existing constraints; this approval does not grant additional tool permissions.")))?;
