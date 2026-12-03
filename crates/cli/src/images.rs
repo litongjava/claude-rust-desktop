@@ -93,7 +93,7 @@ pub fn placeholder_numbers(prompt: &str) -> Vec<usize> {
 }
 
 /// The pasted images a prompt names with `[Image #N]`, in order.
-pub(crate) fn placeholders(prompt: &str) -> Vec<PathBuf> {
+fn placeholders(prompt: &str) -> Vec<PathBuf> {
     let numbers = placeholder_numbers(prompt);
     let pasted = PASTED.lock().unwrap_or_else(|error| error.into_inner());
     numbers.into_iter().map(|number| pasted[number - 1].clone()).collect()
@@ -128,16 +128,8 @@ fn image_path_words(prompt: &str) -> impl Iterator<Item = &str> {
 
 /// Image paths written in the prompt: plain, quoted or after @.
 pub(crate) fn image_paths(workspace: &Path, prompt: &str) -> Vec<PathBuf> {
-    image_paths_with_pasted(workspace, prompt, placeholders(prompt))
-}
-
-pub(crate) fn image_paths_with_pasted(
-    workspace: &Path,
-    prompt: &str,
-    pasted: Vec<PathBuf>,
-) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    for path in pasted {
+    for path in placeholders(prompt) {
         if path.is_file() && !paths.contains(&path) {
             paths.push(path);
         }

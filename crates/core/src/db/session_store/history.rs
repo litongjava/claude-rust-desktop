@@ -500,17 +500,6 @@ impl SessionWrite<'_> {
         origin: &str,
         memory: Option<&crate::services::memory_files::prompt::Admission>,
     ) -> Result<()> {
-        self.append_prepared_user(id, content, origin, memory, content)
-    }
-
-    pub(super) fn append_prepared_user(
-        &self,
-        id: &str,
-        content: &Value,
-        origin: &str,
-        memory: Option<&crate::services::memory_files::prompt::Admission>,
-        authority: &Value,
-    ) -> Result<()> {
         ensure!(
             !self
                 .0
@@ -536,7 +525,7 @@ impl SessionWrite<'_> {
                 self.0,
                 self.1,
                 permission_authority::Source::User,
-                authority,
+                content,
             )?;
         }
         self.2.set(true);

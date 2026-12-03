@@ -1042,55 +1042,12 @@ async fn project_aliases_submission_matrix() {
         ("plain && /b", Some("plain && /b")),
         ("/unlisted && /b", Some("/unlisted && /b")),
     ];
-    for entry in ["send", "print", "sdk", "worker"] {
+    for entry in ["print", "sdk", "worker"] {
         for (typed, expected) in cases {
             let id = store.create(&work, "fixture-model", "fixture").unwrap();
             requests.lock().unwrap().clear();
             let has_image = typed.contains("pixel.png");
-            let mut delivered = Vec::new();
-            if entry == "send" {
-                use deepseek_code_core::services::input_queue::QueueMode;
-                let sent = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl"))
-                    .current_dir(temp.path())
-                    .arg("--data-dir")
-                    .arg(&data)
-                    .args(["sessions", "send", &id, "--mode", "next-turn", "--", typed])
-                    .output()
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    sent.status.success(),
-                    expected.is_some(),
-                    "{typed}: {}",
-                    String::from_utf8_lossy(&sent.stderr)
-                );
-                if expected.is_none() {
-                    assert!(String::from_utf8_lossy(&sent.stderr).contains("nothing was sent"));
-                }
-                let shard = store.db.open_session(&id).unwrap();
-                let listed = shard.queue_items().unwrap();
-                assert_eq!(listed.len(), usize::from(expected.is_some()));
-                if let Some(want) = expected {
-                    let preview = &listed[0].content;
-                    assert_eq!(
-                        preview.as_str().or_else(|| preview[0]["text"].as_str()),
-                        Some(typed)
-                    );
-                    let next = store.db.next_desktop_input(&id).unwrap().unwrap();
-                    let (model_text, _) =
-                        deepseek_code_core::db::message_repo::prepare_user_message(&next.content)
-                            .unwrap();
-                    assert!(model_text.contains(want), "{typed}: {model_text}");
-                }
-                let handoff = shard
-                    .delivery_owner()
-                    .unwrap()
-                    .next_queue(QueueMode::NextTurn, None)
-                    .unwrap();
-                if let Some(handoff) = handoff {
-                    delivered.push(shard.read(|r| r.user_content(&handoff.id)).unwrap());
-                }
-            } else if entry == "worker" {
+            if entry == "worker" {
                 let mut cmd = alias_terminal::Terminal::command(
                     portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl")),
                     &work,
@@ -1176,7 +1133,7 @@ async fn project_aliases_submission_matrix() {
                 }
             }
             let captured = requests.lock().unwrap();
-            let user_messages: Vec<_> = delivered.into_iter().chain(captured
+            let user_messages: Vec<_> = captured
                 .iter()
                 .filter(|r| r["stream"] == true)
                 .map(|r| {
@@ -1187,7 +1144,7 @@ async fn project_aliases_submission_matrix() {
                         .rfind(|m| m["role"] == "user")
                         .unwrap()["content"]
                         .clone()
-                }))
+                })
                 .collect();
             assert_eq!(
                 user_messages.len(),
@@ -1208,12 +1165,7 @@ async fn project_aliases_submission_matrix() {
                 });
                 assert!(wire.contains(want), "{entry} {typed}: {wire}");
                 assert_eq!(
-                    content
-                        .as_array()
-                        .is_some_and(|blocks| blocks.iter().any(|block| matches!(
-                            block["type"].as_str(),
-                            Some("image_url" | "image")
-                        ))),
+                    content.to_string().contains("image_url"),
                     has_image,
                     "{entry} {typed}"
                 );

@@ -85,13 +85,6 @@ pub struct Admission {
     delivery: String,
     prompt_origin: String,
 }
-// Ordinary and legacy payloads are normalized strings or block arrays. Only
-// the CLI alias sender stores an envelope, addressed by the digest of both
-// the model content and the original user text.
-fn queue_model_content(payload: &Value) -> &Value {
-    payload.get("model_content").unwrap_or(payload)
-}
-
 const QUEUE_COLUMNS: &str = "id,revision,state,request_id,payload,mode,delivery_id,prompt_origin";
 
 impl Admission {
@@ -107,32 +100,14 @@ impl Admission {
             prompt_origin: row.get(7)?,
         })
     }
-    /// Editors show the original text. The owner dispatches the prepared content.
-    fn resolve(self, session: &SessionDb, for_dispatch: bool) -> Result<input_queue::QueueItem> {
-        let mut payload = session.stores.payload(&self.payload)?;
-        let content = if let Some(prepared) = payload.get_mut("model_content") {
-            let mut content = prepared.take();
-            if !for_dispatch {
-                let literal = payload["user_text"].take();
-                if let Some(blocks) = content.as_array_mut() {
-                    if let Some(text) = blocks.iter_mut().find(|block| block["type"] == "text") {
-                        text["text"] = literal;
-                    }
-                } else {
-                    content = literal;
-                }
-            }
-            content
-        } else {
-            payload
-        };
+    fn resolve(self, session: &SessionDb) -> Result<input_queue::QueueItem> {
         Ok(input_queue::QueueItem {
             id: self.id,
             revision: self.revision,
             request_id: self.request,
             prompt_origin: self.prompt_origin,
             session_id: session.id.clone(),
-            content,
+            content: session.stores.payload(&self.payload)?,
             mode: serde_json::from_value(Value::String(self.mode))?,
             handoff_id: (self.state == "handoff").then_some(self.delivery),
             state: serde_json::from_value(Value::String(self.state))?,
@@ -166,7 +141,7 @@ impl super::SessionRepository<'_> {
                 input_queue::shared_enqueue(db, id, request, content, mode, origin)
             }
             super::owned::Backend::Admitted(s) => {
-                s.enqueue(request, &content, mode, origin)?.resolve(s, false)
+                s.enqueue(request, &content, mode, origin)?.resolve(s)
             }
         }
     }
@@ -190,9 +165,7 @@ impl super::SessionRepository<'_> {
                 QueueEdit::Cancel => input_queue::mutate(db, session, id, revision, "remove", None),
                 QueueEdit::Steer => input_queue::mutate(db, session, id, revision, "steer", None),
             },
-            super::owned::Backend::Admitted(s) => {
-                s.edit_queue(id, revision, edit)?.resolve(s, false)
-            }
+            super::owned::Backend::Admitted(s) => s.edit_queue(id, revision, edit)?.resolve(s),
         }
     }
     pub(crate) fn cancel_unclaimed_inputs(
@@ -225,7 +198,7 @@ impl super::SessionRepository<'_> {
                 }
                 Ok(rows)
             })?;
-        rows.into_iter().map(|row| row.resolve(s, false)).collect()
+        rows.into_iter().map(|row| row.resolve(s)).collect()
     }
     pub(crate) fn inputs_paused(&self) -> Result<bool> {
         match &self.0 {
@@ -262,27 +235,7 @@ impl SessionDb {
         if request.starts_with("internal-cli:") {
             return Err(QueueError::InvalidContent.into());
         }
-        self.enqueue_content(request, content, mode, origin, None)
-            .map(|(item, _)| item)
-    }
-
-    /// Store the literal submission alongside the prepared alias. Authority is
-    /// recorded only when the owner actually delivers it, including after restart.
-    pub fn enqueue_cli_alias(
-        &self,
-        literal: &str,
-        content: &Value,
-        mode: QueueMode,
-    ) -> Result<Admission> {
-        let request = format!("cli-send:{}", uuid::Uuid::new_v4());
-        self.enqueue_content(
-            &request,
-            content,
-            mode,
-            input_queue::QueueOrigin::User,
-            Some(literal),
-        )
-        .map(|(item, _)| item)
+        self.enqueue_content(request, content, mode, origin).map(|(item, _)| item)
     }
 
     pub fn enqueue_cli_input(&self, origin: input_queue::QueueOrigin, text: &str) -> Result<()> {
@@ -299,7 +252,7 @@ impl SessionDb {
             }
         };
         let request = format!("internal-cli:{kind}:{}", uuid::Uuid::new_v4());
-        self.enqueue_content(&request, &content, QueueMode::Steer, origin, None)?;
+        self.enqueue_content(&request, &content, QueueMode::Steer, origin)?;
         Ok(())
     }
 
@@ -337,7 +290,7 @@ impl SessionDb {
 
     pub(crate) fn enqueue_worker_notice(&self, task: &str, text: String) -> Result<bool> {
         self.enqueue_content(&format!("internal-cli:notice:worker:{task}"), &Value::String(text),
-            QueueMode::Steer, input_queue::QueueOrigin::TaskNotification, None).map(|(_, inserted)| inserted)
+            QueueMode::Steer, input_queue::QueueOrigin::TaskNotification).map(|(_, inserted)| inserted)
     }
 
     fn enqueue_content(
@@ -346,7 +299,6 @@ impl SessionDb {
         content: &Value,
         mode: QueueMode,
         origin: input_queue::QueueOrigin,
-        literal: Option<&str>,
     ) -> Result<(Admission, bool)> {
         if request.trim().is_empty() {
             return Err(QueueError::InvalidContent.into());
@@ -366,11 +318,7 @@ impl SessionDb {
             .map_err(|_| QueueError::InvalidContent)?;
         let _guard = self.stores.key_lock(&self.key, false, false)?;
         self.check_directory()?;
-        let payload = match literal {
-            Some(text) => serde_json::json!({"user_text": text, "model_content": content}),
-            None => content,
-        };
-        let hash = self.stores.put_payload(&payload)?;
+        let hash = self.stores.put_payload(&content)?;
         let mode = mode_name(mode);
         let original = digest(format!("{mode}/{hash}").as_bytes());
         self.stores.global().write("enqueue", &self.id, false, |c| {
@@ -416,7 +364,7 @@ impl SessionDb {
             Ok(if let Some(delivery)=ready.as_deref(){q.query_row([self.id(),delivery],Admission::read).optional()?}
                 else{q.query_row([self.id()],Admission::read).optional()?})
         })?;
-        item.map(|item| item.resolve(self, true)).transpose()
+        item.map(|item| item.resolve(self)).transpose()
     }
     pub fn queue_items(&self) -> Result<Vec<input_queue::QueueItem>> {
         let _guards = self.stores.key_lock(&self.key, false, false)?;
@@ -430,7 +378,7 @@ impl SessionDb {
         })?;
         envelopes
             .into_iter()
-            .map(|item| item.resolve(self, false))
+            .map(|item| item.resolve(self))
             .collect()
     }
     pub fn edit_queue(&self, id: i64, revision: i64, edit: QueueEdit<'_>) -> Result<Admission> {
@@ -445,8 +393,7 @@ impl SessionDb {
                 }
                 Ok(item.payload)
             })?;
-            let stored = self.stores.payload(&before)?;
-            let value = queue_model_content(&stored);
+            let value = self.stores.payload(&before)?;
             if !value.is_string()
                 && !value
                     .as_array()
@@ -1404,15 +1351,7 @@ impl DeliveryOwner {
             if claim.sender.is_none() {
                 s.stores.global().read(|c| authorize_queue(c, &s.id))?;
             }
-            let stored = s.stores.payload(&claim.hash)?;
-            let (payload, authority) = if claim.sender.is_none() {
-                (
-                    queue_model_content(&stored),
-                    stored.get("user_text").unwrap_or(&stored),
-                )
-            } else {
-                (&stored, &stored)
-            };
+            let payload = s.stores.payload(&claim.hash)?;
             let _parent = if claim.sender.is_some() {
                 s.peer_parent_fence()?
             } else {
@@ -1471,10 +1410,10 @@ impl DeliveryOwner {
                     if let Some(memory) = &memory {
                         memory.admit(tx.0, &claim.id)?;
                         super::history::mark_input_pending(tx.0,&claim.id)?;
-                        crate::services::permission_authority::record_conn(tx.0,&s.id,crate::services::permission_authority::Source::User,authority)?;
+                        crate::services::permission_authority::record_conn(tx.0,&s.id,crate::services::permission_authority::Source::User,&payload)?;
                     }
                 } else {
-                    tx.append_prepared_user(&claim.id, payload, &claim.prompt_origin, memory.as_ref(), authority)?;
+                    tx.append_user(&claim.id, &payload, &claim.prompt_origin, memory.as_ref())?;
                     // The running loop consumes in-turn steers directly.
                     tx.0.execute(
                         "INSERT INTO deepseek_code_delivery_generations(delivery_id)

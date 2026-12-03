@@ -265,48 +265,6 @@ fn tool(id: &str, message: &str, n: i64) -> ToolCallRow {
     }
 }
 #[test]
-fn queued_alias_records_only_the_delivered_literal() -> Result<()> {
-    let root = tempdir()?;
-    let stores = Stores::open(root.path())?;
-    let shard = stores.create(B, project(root.path()))?;
-    let cancelled = shard.enqueue_cli_alias("/cancel", &json!("discarded"), QueueMode::Steer)?;
-    shard.edit_queue(cancelled.id, cancelled.revision, QueueEdit::Cancel)?;
-    let edited = shard.enqueue_cli_alias("/edit", &json!("obsolete"), QueueMode::Steer)?;
-    assert_eq!(shard.queue_items()?[1].content, json!("/edit"));
-    shard.edit_queue(edited.id, edited.revision, QueueEdit::Text("new user text"))?;
-    shard.enqueue_cli_alias("/a && /b", &json!("expanded steps"), QueueMode::Steer)?;
-    assert!(shard.read(|r| r.authority())?.is_empty());
-    shard.write(|w| {
-        let m = w.append("assistant", "using tool")?;
-        w.tool(&tool("frozen", &m, 0), None)
-    })?;
-    drop(shard);
-    drop(stores);
-    let reopened = Stores::open(root.path())?.open_session(B)?;
-    let mut owner = reopened.delivery_owner()?;
-    for _ in 0..2 {
-        assert!(
-            owner
-                .next_queue(QueueMode::Steer, Some("frozen"))?
-                .unwrap()
-                .applied
-        );
-    }
-    assert!(owner
-        .next_queue(QueueMode::Steer, Some("frozen"))?
-        .is_none());
-    drop(owner);
-    let delivered = reopened.read(|r| r.delivered_inputs("frozen"))?;
-    assert_eq!(delivered[0].content, json!("new user text"));
-    assert_eq!(delivered[1].content, json!("expanded steps"));
-    assert_eq!(
-        reopened.read(|r| r.authority())?,
-        [json!(["new user text"]), json!(["/a && /b"])]
-    );
-    Ok(())
-}
-
-#[test]
 fn queue_revision_pause_tool_delivery_and_peer_revocation() -> Result<()> {
     let root = tempdir()?;
     let s = Stores::open(root.path())?;
