@@ -1086,15 +1086,21 @@ async fn editor_action_after_stop(action: &str) {
     } else {
         repl(&mut tty, action, b"worker result").await;
     }
+    let started = std::time::Instant::now();
     tty.submit("/exit", false).await;
     tty.wait_output(b"Resume this session with:", true).await;
     let status = tty.wait_exit_for(Duration::from_secs(5)).await;
+    let elapsed = started.elapsed();
     tty.pump(false);
     assert!(
         status.success(),
         "{status}: {}",
         String::from_utf8_lossy(&tty.transcript)
     );
+    if action == "/restart" {
+        assert!(elapsed < Duration::from_secs(5), "/exit took {elapsed:?}");
+        eprintln!("/restart, /scroll-speed 4, /exit: exited in {elapsed:?} from /exit submission");
+    }
 }
 
 #[tokio::test]

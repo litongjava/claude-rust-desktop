@@ -879,7 +879,7 @@ async fn wait_stopped(worker: &Worker) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if read_worker(&dir)?.status == "stopped"
-                && worker.supervisor_pid.is_none_or(recovery::exited)
+                && worker.supervisor_pid.is_none_or(supervisor_exited)
             {
                 return Ok::<_, anyhow::Error>(());
             }
@@ -1224,11 +1224,27 @@ pub async fn shutdown_worker(worker: &Worker) -> Result<()> {
     Ok(())
 }
 
+// /restart execs the frontend, preserving its child supervisor but losing the
+// thread that waited for it. A zombie still passes the ordinary existence probe.
+fn supervisor_exited(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::process::{waitpid, Pid, WaitOptions};
+        let Some(child) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            return false;
+        };
+        if let Ok(status) = waitpid(Some(child), WaitOptions::NOHANG) {
+            return status.is_some_and(|(_, status)| status.exited() || status.signaled());
+        }
+    }
+    recovery::exited(pid)
+}
+
 async fn wait_for_worker_stopped(worker: &Worker, timeout: Duration) -> Result<()> {
     tokio::time::timeout(timeout, async {
         loop {
             if read_worker(&directory(worker))?.status == "stopped"
-                && worker.supervisor_pid.is_none_or(recovery::exited)
+                && worker.supervisor_pid.is_none_or(supervisor_exited)
                 && worker.child_pid.is_none_or(recovery::exited)
             {
                 return Ok::<_, anyhow::Error>(());
@@ -1838,6 +1854,63 @@ mod settle_tests {
         let pid = child.id();
         child.wait().unwrap();
         pid
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_parent_reaps_only_its_exited_supervisor() {
+        use rustix::process::{waitpid, Pid, WaitOptions};
+        use std::{os::unix::process::CommandExt, process::Command, time::Instant};
+
+        const STAGE: &str = "DCL_TEST_SUPERVISOR_EXEC_STAGE";
+        const TEST: &str =
+            "services::session_worker::settle_tests::exec_parent_reaps_only_its_exited_supervisor";
+        let mut helper = Command::new(std::env::current_exe().unwrap());
+        helper.args(["--exact", TEST, "--nocapture"]);
+        match std::env::var(STAGE).as_deref() {
+            Ok("launch") => {
+                let sibling = Command::new("sh").args(["-c", "exit 42"]).spawn().unwrap();
+                let supervisor = Command::new("true").spawn().unwrap();
+                let error = helper
+                    .env(STAGE, "reap")
+                    .env("DCL_TEST_SUPERVISOR_PID", supervisor.id().to_string())
+                    .env("DCL_TEST_SIBLING_PID", sibling.id().to_string())
+                    .exec();
+                panic!("exec failed: {error}");
+            }
+            Ok("reap") => {
+                let pid = |key| std::env::var(key).unwrap().parse::<i32>().unwrap();
+                let supervisor = pid("DCL_TEST_SUPERVISOR_PID");
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !supervisor_exited(supervisor as u32) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "supervisor {supervisor} still present"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let supervisor = Pid::from_raw(supervisor).unwrap();
+                assert!(matches!(
+                    waitpid(Some(supervisor), WaitOptions::NOHANG),
+                    Err(rustix::io::Errno::CHILD)
+                ));
+                let sibling = Pid::from_raw(pid("DCL_TEST_SIBLING_PID")).unwrap();
+                let (reaped, status) = waitpid(Some(sibling), WaitOptions::empty())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((reaped, status.exit_status()), (sibling, Some(42)));
+                println!("verified both child statuses after exec");
+            }
+            _ => {
+                let output = helper.env(STAGE, "launch").output().unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout)
+                            .contains("verified both child statuses after exec"),
+                    "{output:?}"
+                );
+            }
+        }
     }
 
     fn job(root: &Path, session: &str, pid: u32, status: &str, heartbeat_ms: u64) -> Job {
