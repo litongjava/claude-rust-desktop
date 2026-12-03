@@ -17,6 +17,41 @@ fn text(content: &OpenAIContent) -> String {
     }
 }
 
+// A persisted native reply can replace the generic row only while it still
+// describes that row. Edits and legacy calls without a provider ID must keep
+// their current text and their matching call/result IDs.
+fn matches_responses_row(items: &[Value], message: &OpenAIMessage) -> bool {
+    let native_calls = items
+        .iter()
+        .filter(|item| item["type"] == "function_call")
+        .map(|item| (item["call_id"].as_str(), item["name"].as_str()));
+    let row_calls = message
+        .tool_calls
+        .iter()
+        .flatten()
+        .map(|call| (Some(call.id.as_str()), Some(call.function.name.as_str())));
+    let content = text(&message.content);
+    if !native_calls.eq(row_calls) {
+        return false;
+    }
+    let mut remaining = content.as_str();
+    for block in items
+        .iter()
+        .filter(|item| item["type"] == "message")
+        .flat_map(|item| item["content"].as_array().into_iter().flatten())
+        .filter(|block| block["type"] == "output_text")
+    {
+        let Some(tail) = block["text"]
+            .as_str()
+            .and_then(|s| remaining.strip_prefix(s))
+        else {
+            return false;
+        };
+        remaining = tail;
+    }
+    remaining.is_empty()
+}
+
 fn parts(content: &OpenAIContent, api: &str, assistant: bool) -> Result<Vec<Value>> {
     let source = match content {
         OpenAIContent::Text(s) => vec![OpenAIContentPart::Text { text: s.clone() }],
@@ -249,7 +284,12 @@ pub(in crate::native_engine) fn conversation_input(
                         let issued_here = native["provider"].as_str() == Some(provider_id)
                             && native["model"].as_str() == Some(model_id);
                         if api == "openai-responses" {
-                            if native["reasoning_only"] == true {
+                            // Compact windows have already passed the session boundary issuer check.
+                            if (!issued_here && native["compaction"] != true)
+                                || native["reasoning_only"] == true
+                                || (native["reasoning_only"] == false
+                                    && !matches_responses_row(items, &message))
+                            {
                                 input.extend(items.iter().filter_map(|item| {
                                     replay_reasoning_item(item, issued_here, reasoning_replay)
                                 }));
@@ -335,7 +375,11 @@ pub(in crate::native_engine) fn conversation_input(
         if api == "google-generative-ai" {
             input.push(json!({"role":if message.role == "assistant" {"model"} else {"user"},"parts":content}));
         } else if !content.is_empty() && !skip_empty_tool_assistant {
-            input.push(json!({"role":message.role,"content":content}));
+            let mut item = json!({"role":message.role,"content":content});
+            if api == "openai-responses" && message.role == "assistant" {
+                item["type"] = json!("message");
+            }
+            input.push(item);
         }
         if api == "openai-responses" {
             if let Some(calls) = message.tool_calls {

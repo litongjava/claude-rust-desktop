@@ -122,6 +122,54 @@ async fn fixture(
 }
 
 #[tokio::test]
+async fn segmented_chat_summary_excludes_the_previous_responses_providers_metadata() {
+    use deepseek_code_core::native_engine::provider_manager::ApiFormat;
+
+    let (_dir, store, id, engine, requests, server) = fixture("openai", 0, false).await;
+    let visible = "The final note has been verified.";
+    let message = store.append(&id, "assistant", visible).unwrap();
+    let native = json!({"api":"openai-responses","provider":"previous","model":"previous-model",
+        "reasoning_only":false,"items":[{"type":"message","role":"assistant","id":"msg_private",
+            "content":[{"type":"output_text","text":visible,
+                "annotations":[{"url":"https://issuer.invalid/private"}]}]}]});
+    store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .write(|w| {
+            w.snapshots(
+                &message,
+                &json!([{
+                    "id":"request-source","status":"completed","number":1,"providerId":"previous",
+                    "responseBlocks":[{"type":"text","text":visible}],"providerReasoning":native,
+                }]),
+            )
+        })
+        .unwrap();
+    let history = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+    assert_eq!(history.last().unwrap()["provider_content"], native);
+
+    compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "")
+        .await
+        .unwrap();
+    let bodies = requests.lock().unwrap();
+    let messages: Vec<_> = bodies
+        .iter()
+        .map(|body| body["messages"].to_string())
+        .collect();
+    let fragments: Vec<_> = messages
+        .iter()
+        .filter(|text| text.contains("Conversation fragment:"))
+        .collect();
+    assert!(fragments.len() > 1);
+    assert!(fragments.iter().any(|text| text.contains(visible)));
+    assert!(messages
+        .iter()
+        .all(|text| !text.contains("msg_private") && !text.contains("issuer.invalid")));
+    server.abort();
+}
+
+#[tokio::test]
 async fn oversized_compaction_is_bounded_and_persists_only_the_final_summary() {
     for format in ["openai", "anthropic"] {
         let (dir, store, id, engine, requests, server) = fixture(format, 0, false).await;

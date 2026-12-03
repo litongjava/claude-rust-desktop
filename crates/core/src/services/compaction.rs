@@ -1128,25 +1128,24 @@ pub(crate) fn apply_persisted_boundary(
     messages: &mut Vec<Value>,
 ) -> Result<Option<String>> {
     let session = db.select_session(id)?;
-    let has_reasoning_only = messages.iter().any(|message| {
+    let has_native_output = messages.iter().any(|message| {
         message["role"] == "assistant"
             && message
                 .get("provider_content")
-                .is_some_and(|value| value["reasoning_only"] == true)
+                .is_some_and(crate::runtime::valid_trajectory_provider_output)
     });
-    let persisted_reasonings = if has_reasoning_only {
-        session.persisted_provider_reasonings()?
+    let persisted_outputs = if has_native_output {
+        session.persisted_provider_outputs()?
     } else {
-        Vec::new()
+        Default::default()
     };
     // Native blocks are accepted only from persisted DB records, never host-supplied JSON.
     for message in messages.iter_mut() {
-        let keep_reasoning = message["role"] == "assistant"
+        let keep_output = message["role"] == "assistant"
             && message
                 .get("provider_content")
-                .and_then(crate::runtime::valid_trajectory_provider_reasoning)
-                .is_some_and(|candidate| persisted_reasonings.contains(&candidate));
-        if !keep_reasoning {
+                .is_some_and(|candidate| persisted_outputs.contains(candidate));
+        if !keep_output {
             if let Some(object) = message.as_object_mut() {
                 object.remove("provider_content");
             }

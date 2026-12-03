@@ -683,7 +683,7 @@ impl QueryEngine {
             anyhow::bail!("Cannot prepare a summary request");
         };
         turn.executor.restore_request_context().await?;
-        let durable = turn.executor.compaction_history(..);
+        let durable = turn.executor.compaction_history(..)?;
         if !native {
             turn.executor.apply_reasoning_prompt();
         }

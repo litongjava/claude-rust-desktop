@@ -318,28 +318,30 @@ struct ModelRequestStep {
     thinking: Option<String>,
     text: String,
     calls: Vec<(String, Option<String>)>,
-    provider_reasoning: Option<Value>,
+    provider_output: Option<Value>,
 }
 
-pub(crate) fn valid_trajectory_provider_reasoning(value: &Value) -> Option<Value> {
-    if value["api"] != "openai-responses" || value["reasoning_only"] != true {
-        return None;
-    }
-    value["provider"].as_str().filter(|s| !s.is_empty())?;
-    value["model"].as_str().filter(|s| !s.is_empty())?;
-    let items = value["items"]
-        .as_array()
-        .filter(|items| !items.is_empty())?;
-    if !items
-        .iter()
-        .all(crate::native_engine::reasoning::replayable)
+/// New envelopes carry the complete native output. Older ones carry only replayable reasoning.
+pub(crate) fn valid_trajectory_provider_output(value: &Value) -> bool {
+    if value["api"] != "openai-responses"
+        || !value["provider"].as_str().is_some_and(|s| !s.is_empty())
+        || !value["model"].as_str().is_some_and(|s| !s.is_empty())
     {
-        return None;
+        return false;
     }
-    Some(value.clone())
+    let Some(items) = value["items"].as_array().filter(|items| !items.is_empty()) else {
+        return false;
+    };
+    match value["reasoning_only"].as_bool() {
+        Some(true) => items
+            .iter()
+            .all(crate::native_engine::reasoning::replayable),
+        Some(false) => items.iter().all(|item| item["type"].is_string()),
+        None => false,
+    }
 }
 
-fn load_trajectory_provider_reasoning(
+fn load_trajectory_provider_output(
     conn: &rusqlite::Connection,
     message_id: &str,
 ) -> Result<(HashMap<String, Value>, HashMap<i64, Value>)> {
@@ -369,14 +371,14 @@ fn load_trajectory_provider_reasoning(
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        let Some(reasoning) = valid_trajectory_provider_reasoning(&value) else {
+        if !valid_trajectory_provider_output(&value) {
             continue;
-        };
+        }
         if let Some(id) = request_id.filter(|id| !id.is_empty()) {
-            by_id.insert(id, reasoning.clone());
+            by_id.insert(id, value.clone());
         }
         if let Some(number) = request_number {
-            by_number.insert(number, reasoning);
+            by_number.insert(number, value);
         }
     }
     Ok((by_id, by_number))
@@ -399,7 +401,7 @@ fn load_model_request_steps(
         }
         Err(err) => return Err(err.into()),
     };
-    let (by_id, by_number) = load_trajectory_provider_reasoning(conn, message_id)?;
+    let (by_id, by_number) = load_trajectory_provider_output(conn, message_id)?;
     let rows = stmt.query_map([message_id], |row| {
         Ok((
             row.get::<_, Option<String>>(0)?.unwrap_or_default(),
@@ -455,7 +457,7 @@ fn load_model_request_steps(
                 _ => {}
             }
         }
-        let provider_reasoning = (!request_id.is_empty())
+        let provider_output = (!request_id.is_empty())
             .then(|| by_id.get(&request_id).cloned())
             .flatten()
             .or_else(|| request_number.and_then(|n| by_number.get(&n).cloned()));
@@ -464,7 +466,7 @@ fn load_model_request_steps(
             thinking: (!thinking_parts.is_empty()).then(|| thinking_parts.join("\n\n")),
             text: text_parts.concat(),
             calls,
-            provider_reasoning,
+            provider_output,
         });
     }
     Ok(steps)
@@ -477,7 +479,7 @@ fn emit_tool_step(
     step_calls: &[crate::db::model_results::ModelCall],
     step_thinking: Option<&str>,
     step_text: &str,
-    step_provider_reasoning: Option<&Value>,
+    step_provider_output: Option<&Value>,
     history: &mut Vec<Value>,
 ) -> Result<bool> {
     let mut thinking_replayed = false;
@@ -487,7 +489,7 @@ fn emit_tool_step(
                 .iter()
                 .map(|t| {
                     json!({
-                        "id": t.id,
+                        "id": t.wire_id(),
                         "type": "function",
                         "function": {
                             "name": t.name,
@@ -505,16 +507,16 @@ fn emit_tool_step(
                 assistant["reasoning_content"] = json!(thinking);
                 thinking_replayed = true;
             }
-            if let Some(pr) = step_provider_reasoning {
+            if let Some(pr) = step_provider_output {
                 assistant["provider_content"] = pr.clone();
             }
             history.push(assistant);
             for tool in step_calls {
-                history.push(json!({
+                history.push(tool.replay_result(json!({
                     "role": "tool",
-                    "tool_call_id": tool.id,
+                    "tool_call_id": tool.wire_id(),
                     "content": tool.text.as_deref().unwrap_or(message_repo::UNFINISHED_TOOL_RESULT)
-                }));
+                })));
             }
             for tool in step_calls {
                 if let Some(note) = message_repo::tool_call_note(conn, &tool.id)? {
@@ -531,7 +533,7 @@ fn emit_tool_step(
             blocks.extend(step_calls.iter().map(|t| {
                 json!({
                     "type": "tool_use",
-                    "id": t.id,
+                    "id": t.wire_id(),
                     "name": t.name,
                     "input": t.input
                         .as_deref()
@@ -543,12 +545,12 @@ fn emit_tool_step(
             let mut results: Vec<_> = step_calls
                 .iter()
                 .map(|t| {
-                    json!({
+                    t.replay_result(json!({
                         "type": "tool_result",
-                        "tool_use_id": t.id,
+                        "tool_use_id": t.wire_id(),
                         "content": t.text.as_deref().unwrap_or(message_repo::UNFINISHED_TOOL_RESULT),
                         "is_error": t.is_error || t.text.is_none()
-                    })
+                    }))
                 })
                 .collect();
             // Approval notes follow the results as the user's own text.
@@ -640,8 +642,10 @@ pub(crate) fn replay_rows(
         let mut thinking_replayed = false;
         let mut any_step_matched = false;
         let mut ended_on_tool_step = false;
+        let mut segment_tail = Some(message.content.as_str());
+        let mut final_step_text = None;
         let mut final_step_thinking: Option<String> = None;
-        let mut final_step_provider_reasoning: Option<Value> = None;
+        let mut final_step_provider_output: Option<Value> = None;
         if message.role == "assistant" {
             let steps = load_model_request_steps(conn, &message.id)?;
             if !calls.is_empty() {
@@ -708,7 +712,13 @@ pub(crate) fn replay_rows(
                         any_step_matched = true;
                         ended_on_tool_step = true;
                         final_step_thinking = None;
-                        final_step_provider_reasoning = None;
+                        final_step_provider_output = None;
+                        // Hosts keep either joined text deltas or paragraphs in
+                        // the segment. Count only text this step actually emits.
+                        segment_tail = segment_tail.and_then(|tail| {
+                            tail.strip_prefix(&step.text)
+                                .or_else(|| tail.strip_prefix("\n\n")?.strip_prefix(&step.text))
+                        });
                         if emit_tool_step(
                             conn,
                             id,
@@ -716,7 +726,7 @@ pub(crate) fn replay_rows(
                             &step_calls,
                             step.thinking.as_deref(),
                             &step.text,
-                            step.provider_reasoning.as_ref(),
+                            step.provider_output.as_ref(),
                             &mut history,
                         )? {
                             thinking_replayed = true;
@@ -724,7 +734,16 @@ pub(crate) fn replay_rows(
                     } else {
                         ended_on_tool_step = false;
                         final_step_thinking = step.thinking;
-                        final_step_provider_reasoning = step.provider_reasoning;
+                        final_step_provider_output = step.provider_output;
+                        // Keep edited or legacy segment text intact unless the
+                        // recorded final response accounts for the exact tail.
+                        final_step_text = segment_tail
+                            .filter(|tail| {
+                                !step.text.is_empty()
+                                    && (*tail == step.text
+                                        || tail.strip_prefix("\n\n") == Some(step.text.as_str()))
+                            })
+                            .map(|_| step.text);
                     }
                 }
                 if !remaining.is_empty() {
@@ -733,7 +752,7 @@ pub(crate) fn replay_rows(
                     }
                     let fallback_thinking = if !any_step_matched {
                         final_step_thinking = None;
-                        final_step_provider_reasoning = None;
+                        final_step_provider_output = None;
                         message.thinking.as_deref()
                     } else if !thinking_replayed && final_step_thinking.is_none() {
                         message.thinking.as_deref()
@@ -754,8 +773,8 @@ pub(crate) fn replay_rows(
                     }
                 }
             } else {
-                final_step_provider_reasoning =
-                    steps.into_iter().rev().find_map(|s| s.provider_reasoning);
+                final_step_provider_output =
+                    steps.into_iter().rev().find_map(|s| s.provider_output);
             }
         }
         if message.role == "assistant" && ended_on_tool_step {
@@ -787,7 +806,7 @@ pub(crate) fn replay_rows(
             }
             content
         } else if !message.content.is_empty() {
-            Value::String(message.content.clone())
+            Value::String(final_step_text.unwrap_or_else(|| message.content.clone()))
         } else {
             continue;
         };
@@ -805,7 +824,7 @@ pub(crate) fn replay_rows(
                 item["reasoning_content"] = json!(thinking);
             }
             if matches!(format, ApiFormat::OpenAI) {
-                if let Some(pr) = final_step_provider_reasoning {
+                if let Some(pr) = final_step_provider_output {
                     item["provider_content"] = pr;
                 }
             }
@@ -1586,7 +1605,9 @@ mod model_history_step_replay_tests {
         let store = SessionStore::new(paths.open_database().unwrap());
         let id = store.create(root.path(), "model", "provider").unwrap();
         store.append(&id, "user", "Run bash across steps").unwrap();
-        let assistant_id = store.append(&id, "assistant", "All done").unwrap();
+        let assistant_id = store
+            .append(&id, "assistant", "Running both.\n\nAll done")
+            .unwrap();
 
         let conn = open_session_db(&store, &id);
         let inv_step2_first = format!("{assistant_id}:inv-step2-first");
@@ -1624,6 +1645,7 @@ mod model_history_step_replay_tests {
         .to_string();
         let req2 = json!([
             {"type": "thinking", "text": "Step 2 two bashes"},
+            {"type": "text", "text": "Running both."},
             {"type": "tool_call", "id": "call_step2_first", "name": "Bash", "arguments": "{}"},
             {"type": "tool_call", "id": "call_step2_second", "name": "Bash", "arguments": "{}"}
         ])
@@ -1662,17 +1684,41 @@ mod model_history_step_replay_tests {
         assert_eq!(history.len(), 5);
         assert_eq!(history[1]["role"], "assistant");
         assert_eq!(history[1]["reasoning_content"], "Step 2 two bashes");
+        assert_eq!(history[1]["content"], "Running both.");
         assert_eq!(history[1]["tool_calls"].as_array().unwrap().len(), 2);
         // Order follows step 2's provider_call_id order (`first` then `second`).
-        assert_eq!(history[1]["tool_calls"][0]["id"], inv_step2_first);
-        assert_eq!(history[1]["tool_calls"][1]["id"], inv_step2_second);
-        assert_eq!(history[2]["tool_call_id"], inv_step2_first);
+        assert_eq!(history[1]["tool_calls"][0]["id"], "call_step2_first");
+        assert_eq!(history[1]["tool_calls"][1]["id"], "call_step2_second");
+        assert_eq!(history[2]["tool_call_id"], "call_step2_first");
         assert_eq!(history[2]["content"], "first");
-        assert_eq!(history[3]["tool_call_id"], inv_step2_second);
+        assert_eq!(history[3]["tool_call_id"], "call_step2_second");
         assert_eq!(history[3]["content"], "second");
         assert_eq!(history[4]["role"], "assistant");
         assert_eq!(history[4]["reasoning_content"], "Step 3 summary");
         assert_eq!(history[4]["content"], "All done");
+
+        let history = store.model_history(&id, &ApiFormat::Anthropic).unwrap();
+        for (index, (provider, occurrence)) in [
+            ("call_step2_first", inv_step2_first),
+            ("call_step2_second", inv_step2_second),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let call = &history[1]["content"][index + 1];
+            let result = &history[2]["content"][index];
+            assert_eq!(call["id"], provider);
+            assert_eq!(result["tool_use_id"], provider);
+            assert_eq!(
+                crate::db::model_results::result_occurrence(result, "tool_use_id"),
+                Some(occurrence.as_str())
+            );
+        }
+        let conn = open_session_db(&store, &id);
+        message_repo::update_message_content(&conn, &assistant_id, "Edited intro. All done")
+            .unwrap();
+        let edited = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
+        assert_eq!(edited.last().unwrap()["content"], "Edited intro. All done");
     }
 
     #[test]

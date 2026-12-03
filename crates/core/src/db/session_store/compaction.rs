@@ -2,6 +2,7 @@ use super::*;
 use crate::services::{compaction, compaction_requests};
 use rusqlite::params;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Only digests of provider configuration and fragment inputs reach SQLite.
 pub struct CheckpointKey {
@@ -879,9 +880,9 @@ impl SessionRepository<'_> {
 
     /// Reads all valid persisted `providerReasoning` envelopes from
     /// `deepseek_code_message_trajectory_requests` for this conversation so
-    /// boundary sanitization can keep DB-backed reasoning while stripping
+    /// boundary sanitization can keep DB-backed Responses output while stripping
     /// host-forged `provider_content`.
-    pub(crate) fn persisted_provider_reasonings(&self) -> Result<Vec<Value>> {
+    pub(crate) fn persisted_provider_outputs(&self) -> Result<HashSet<Value>> {
         self.read(|c, id| {
             let mut stmt = match c.prepare(
                 "SELECT t.provider_reasoning_json
@@ -894,23 +895,22 @@ impl SessionRepository<'_> {
                 Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
                     if msg.contains("no such table") =>
                 {
-                    return Ok(Vec::new());
+                    return Ok(HashSet::new());
                 }
                 Err(err) => return Err(err.into()),
             };
             let rows = stmt.query_map([id], |r| r.get::<_, String>(0))?;
-            let mut reasonings = Vec::new();
+            let mut outputs = HashSet::new();
             for raw in rows {
                 let raw = raw?;
                 let Ok(value) = serde_json::from_str::<Value>(&raw) else {
                     continue;
                 };
-                if let Some(reasoning) = crate::runtime::valid_trajectory_provider_reasoning(&value)
-                {
-                    reasonings.push(reasoning);
+                if crate::runtime::valid_trajectory_provider_output(&value) {
+                    outputs.insert(value);
                 }
             }
-            Ok(reasonings)
+            Ok(outputs)
         })
     }
 }

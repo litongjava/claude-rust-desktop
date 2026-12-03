@@ -6,10 +6,11 @@ const MID_TURN_CONTINUATION_FOCUS: &str = "This automatic compaction runs mid-tu
 const NATIVE_MID_TURN_CONTINUATION_PROMPT: &str = "Context was automatically compacted mid-turn. Continue executing the current task immediately from where you left off without waiting for a new user prompt.";
 
 /// A selection from the executor's canonical model history, before wire rendering.
-#[derive(Default)]
 pub(in crate::native_engine) struct CompactionHistory {
     rows: Vec<Value>,
     protected_input: Option<usize>,
+    // Freeze the successful live step before reloading flushes its trajectory.
+    request: Option<PreparedRequest>,
 }
 
 impl CompactionHistory {
@@ -303,6 +304,7 @@ impl ToolLoopExecutor {
             source: CompactionHistory {
                 rows: previous,
                 protected_input: None,
+                request: None,
             },
             rendered_len,
         });
@@ -317,16 +319,16 @@ impl ToolLoopExecutor {
         Ok((cut, microcompact_changed, explicit))
     }
 
-    fn build_mid_turn_summary_wire<M: serde::Serialize>(
+    fn build_history_wire<M: serde::Serialize>(
         &self,
         window: &[M],
+        prepared: PreparedRequest,
     ) -> Result<super::super::followup::WireRequest> {
         let raw = window
             .iter()
             .map(serde_json::to_value)
             .collect::<serde_json::Result<Vec<_>>>()?;
-        let prepared = self.prepare_request()?;
-        match self.provider.provider.api_format {
+        let mut wire = match self.provider.provider.api_format {
             ApiFormat::Anthropic => {
                 let messages: Vec<AnthropicMessage> = raw
                     .into_iter()
@@ -340,11 +342,11 @@ impl ToolLoopExecutor {
                     self.max_tokens,
                     matches!(self.reasoning_mode, ReasoningMode::Deep),
                 )?;
-                Ok(super::super::followup::WireRequest {
+                super::super::followup::WireRequest {
                     api: "anthropic-messages".into(),
                     body,
                     builtin_vision: None,
-                })
+                }
             }
             ApiFormat::OpenAI => {
                 let messages: Vec<OpenAIMessage> = raw
@@ -358,9 +360,15 @@ impl ToolLoopExecutor {
                     prepared.tools,
                     self.max_tokens,
                     self.conv_id.as_deref(),
-                )
+                )?
+            }
+        };
+        if wire.api == "anthropic-messages" {
+            if let Some(breakpoints) = prepared.anthropic_cache_breakpoints {
+                breakpoints.restore(&mut wire.body);
             }
         }
+        Ok(wire)
     }
 
     fn opaque_responses_window(
@@ -420,7 +428,7 @@ impl ToolLoopExecutor {
     }
 
     fn ensure_request_fits(&self, rows: &[Value], cause: &str) -> Result<()> {
-        let wire = self.build_mid_turn_summary_wire(rows)?;
+        let wire = self.build_history_wire(rows, self.prepare_request()?)?;
         let model = &self.provider.model;
         let usage = super::super::request_context::ContextUsage::from_body(
             &wire.api,
@@ -526,9 +534,9 @@ impl ToolLoopExecutor {
 
         // Flush the active segment's tool calls and text before reloading so
         // both microcompact and full summarization see the latest progress.
+        let mut snapshot = self.compaction_history(..0)?;
         self.flush_replay_segment(&shard, Some(current_text))?;
         let additions = window.split_off(durable_len.min(window.len()));
-        let mut snapshot = CompactionHistory::default();
         let (_, microcompact_changed, _) =
             self.reload_with_cut(&shard, false, Some(&mut snapshot))?;
         *window = self
@@ -788,20 +796,71 @@ impl ToolLoopExecutor {
     pub(in crate::native_engine) fn compaction_history(
         &self,
         cut: impl std::slice::SliceIndex<[Value], Output = [Value]>,
-    ) -> CompactionHistory {
-        CompactionHistory {
+    ) -> Result<CompactionHistory> {
+        let latest = self
+            .replay_snapshots
+            .iter()
+            .rev()
+            .find(|s| s["status"] == "completed");
+        Ok(CompactionHistory {
             rows: self.messages[cut].to_vec(),
             protected_input: None,
+            request: latest
+                .map(|s| self.snapshot_request(s))
+                .transpose()?
+                .flatten(),
+        })
+    }
+
+    // Both fields belong to one successful main request. An empty tool list
+    // or an explicitly absent system prompt is a valid captured header.
+    fn snapshot_request(&self, snapshot: &Value) -> Result<Option<PreparedRequest>> {
+        if snapshot["tools"].is_null() {
+            return Ok(None);
         }
+        Ok(Some(PreparedRequest {
+            tools: serde::Deserialize::deserialize(&snapshot["tools"])
+                .context("Invalid tools in main request snapshot")?,
+            system_prompt: snapshot_system_prompt(snapshot, || self.request_system_prompt())?,
+            anthropic_cache_breakpoints: if snapshot["providerId"] == self.provider.provider.id
+                && snapshot["model"] == self.provider.model.id
+            {
+                snapshot
+                    .get("anthropicCacheBreakpoints")
+                    .and_then(|value| serde::Deserialize::deserialize(value).ok())
+            } else {
+                None
+            },
+        }))
+    }
+
+    fn prepare_summary_request(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        live_request: Option<PreparedRequest>,
+    ) -> Result<PreparedRequest> {
+        if let Some(request) = live_request {
+            return Ok(request);
+        }
+        if let Some(snapshot) = shard
+            .repository()
+            .matching_snapshot(|s| s["status"] == "completed")?
+        {
+            if let Some(request) = self.snapshot_request(&snapshot)? {
+                return Ok(request);
+            }
+        }
+        self.prepare_request()
     }
 
     fn text_summary_input<M: serde::Serialize>(
         &self,
         canonical: &[Value],
         encode: WireRowEncoder<M>,
+        prepared: PreparedRequest,
     ) -> Result<(Vec<Value>, super::super::followup::WireRequest)> {
         let rendered = self.render_canonical_history(canonical, encode)?;
-        let wire = self.build_mid_turn_summary_wire(&rendered.wire_rows)?;
+        let wire = self.build_history_wire(&rendered.wire_rows, prepared)?;
         Ok((rendered.normalized, wire))
     }
 
@@ -810,7 +869,7 @@ impl ToolLoopExecutor {
     pub(in crate::native_engine) async fn generate_compaction_snapshot(
         &self,
         shard: &crate::db::session_store::SessionDb,
-        history: CompactionHistory,
+        mut history: CompactionHistory,
         native_transport: bool,
         system: &str,
         focus: &str,
@@ -819,6 +878,7 @@ impl ToolLoopExecutor {
     ) -> Result<crate::services::compaction::GeneratedSummary> {
         use crate::services::compaction::{checkpoint::Checkpoint, native, STATE_INSTRUCTIONS};
         let system = format!("{system}\n\n{STATE_INSTRUCTIONS}");
+        let prepared = self.prepare_summary_request(shard, history.request.take())?;
         let canonical = history.with_consolidated_rows(
             shard,
             self.parent_message_id.is_some(),
@@ -831,10 +891,10 @@ impl ToolLoopExecutor {
         let (mut rows, mut wire, native_result) = if !native_transport {
             let (rows, wire) = match self.provider.provider.api_format {
                 ApiFormat::Anthropic => {
-                    self.text_summary_input(&canonical, Self::render_anthropic_rows)?
+                    self.text_summary_input(&canonical, Self::render_anthropic_rows, prepared)?
                 }
                 ApiFormat::OpenAI => {
-                    self.text_summary_input(&canonical, Self::render_openai_rows)?
+                    self.text_summary_input(&canonical, Self::render_openai_rows, prepared)?
                 }
             };
             (rows, wire, None)
@@ -853,7 +913,7 @@ impl ToolLoopExecutor {
                 }
             }
             self.remove_compaction_indexes(&mut rows);
-            let wire = self.build_mid_turn_summary_wire(&rows)?;
+            let wire = self.build_history_wire(&rows, prepared)?;
             let result = native::generate(
                 &rows,
                 shard.id(),
@@ -1007,7 +1067,7 @@ impl ToolLoopExecutor {
         {
             return Ok(false);
         }
-        let mut snapshot = CompactionHistory::default();
+        let mut snapshot = self.compaction_history(..0)?;
         let mut physical_cut = None;
         let mut microcompact_changed = false;
         let mut persisted_len = window.len();
@@ -1015,7 +1075,7 @@ impl ToolLoopExecutor {
         let mut refreshed_prefix = None;
         if let Some(end) = host_cut {
             explicit_history = Some(ExplicitHistory {
-                source: self.compaction_history(..end),
+                source: self.compaction_history(..end)?,
                 rendered_len: end,
             });
         } else if let (Some(durable_len), Some(ExecutorHistory::Session(shard))) =
@@ -1404,5 +1464,42 @@ impl ToolLoopExecutor {
             .map(serde_json::from_value)
             .collect::<serde_json::Result<_>>()?;
         Ok(microcompact_changed)
+    }
+}
+
+fn snapshot_system_prompt(
+    snapshot: &Value,
+    rebuild: impl FnOnce() -> Option<String>,
+) -> Result<Option<String>> {
+    match snapshot.get("systemPrompt") {
+        Some(value) => serde::Deserialize::deserialize(value)
+            .context("Invalid system prompt in main request snapshot"),
+        None => Ok(rebuild()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_header_restores_the_main_prompt_including_an_explicitly_absent_prompt() {
+        for prompt in [json!("Saved headless instructions\n"), Value::Null] {
+            let snapshot = json!({"tools": [], "systemPrompt": prompt});
+            let restored =
+                snapshot_system_prompt(&snapshot, || panic!("saved prompt must win")).unwrap();
+            assert_eq!(restored.as_deref(), prompt.as_str());
+        }
+    }
+
+    #[test]
+    fn missing_system_prompt_rebuilds_only_the_missing_header() {
+        for snapshot in [
+            json!({"tools":[]}),
+            json!({"tools":[],"systemPromptRef":"missing-blob"}),
+        ] {
+            let restored = snapshot_system_prompt(&snapshot, || Some("rebuilt".into())).unwrap();
+            assert_eq!(restored.as_deref(), Some("rebuilt"));
+        }
     }
 }

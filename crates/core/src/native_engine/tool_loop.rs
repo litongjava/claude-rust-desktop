@@ -529,6 +529,7 @@ struct Continuation<M> {
 
 /// Tools and system prompt for a single provider request.
 struct PreparedRequest {
+    anthropic_cache_breakpoints: Option<crate::performance::AnthropicCacheBreakpoints>,
     tools: Vec<crate::tools::ToolDefinition>,
     system_prompt: Option<String>,
 }
@@ -4175,6 +4176,7 @@ impl ToolLoopExecutor {
         let tools = self.prepare_tool_definitions(&customization, catalog)?;
         let system_prompt = self.request_system_prompt();
         Ok(PreparedRequest {
+            anthropic_cache_breakpoints: None,
             tools,
             system_prompt,
         })
@@ -6597,7 +6599,6 @@ impl ToolLoopExecutor {
             if self.response_schema.is_some() {
                 full_text.clear();
             }
-            let round_text_start = full_text.len();
             tracing::info!(
                 module = "AnthropicLoop",
                 "Iteration {}/{:?} starting, base_url={}, model={}",
@@ -6653,12 +6654,14 @@ impl ToolLoopExecutor {
                 conversation_messages = request_messages.clone();
             }
 
+            let round_text_start = full_text.len();
             // One snapshot per request: the definitions, the request snapshot
             // and the tool directory all come from the same settings and
             // catalog read, so a hot change cannot make them disagree.
             let PreparedRequest {
                 tools,
                 system_prompt,
+                ..
             } = self.prepare_request()?;
             self.exposed_tools = Some(tools.iter().map(|tool| tool.name.clone()).collect());
             self.streaming_tool_args.clear();
@@ -7517,7 +7520,6 @@ impl ToolLoopExecutor {
             if self.response_schema.is_some() {
                 full_text.clear();
             }
-            let round_text_start = full_text.len();
             tracing::info!(
                 module = "OpenAILoop",
                 "Iteration {}/{:?} starting, base_url={}, model={}",
@@ -7573,6 +7575,7 @@ impl ToolLoopExecutor {
                 conversation_messages = request_messages.clone();
             }
 
+            let round_text_start = full_text.len();
             // One snapshot per request: the definitions, the request snapshot
             // and the tool directory all come from the same settings and
             // catalog read, so a hot change cannot make them disagree.
@@ -7580,6 +7583,7 @@ impl ToolLoopExecutor {
             let PreparedRequest {
                 tools,
                 system_prompt,
+                ..
             } = prepared;
             self.exposed_tools = Some(tools.iter().map(|tool| tool.name.clone()).collect());
             // One attempt of this model step. A stalled attempt that is replaced
@@ -7900,7 +7904,7 @@ impl ToolLoopExecutor {
                                 object.insert("provider".into(), json!(self.provider.provider.id));
                                 object.insert("model".into(), json!(self.provider.model.id));
                             }
-                            request_trace.set_provider_reasoning(&native);
+                            request_trace.set_responses_output(&native);
                             assistant_provider_content = Some(native);
                         }
                         // Usage-only final chunks have no choices and must still be recorded.
@@ -8459,8 +8463,9 @@ impl ToolLoopExecutor {
     ) -> Result<RenderedHistory<M>> {
         // Saved turn context is keyed by the original content and its occurrence.
         let additions = self.message_additions(canonical);
-        let mut normalized = multimodal::normalize_messages(canonical)?;
+        let mut normalized = canonical.to_vec();
         self.render_history(&mut normalized)?;
+        multimodal::normalize_rows(&mut normalized)?;
         let wire_rows = encode(self, &normalized, &additions)?;
         Ok(RenderedHistory {
             normalized,

@@ -24,19 +24,39 @@ fn has_plaintext(item: &Value) -> bool {
     })
 }
 
-/// Only the encrypted blob and its ID are bound to the issuer. A foreign model
-/// receives the plaintext parts without them, because an unknown ID is rejected
-/// by upstreams that resolve items server-side. The item is dropped when there
-/// is no plaintext.
+/// Only the normalized text of a reasoning block is portable across issuers.
+pub(crate) fn plaintext_parts<'a>(
+    item: &'a Value,
+    field: &'static str,
+) -> impl Iterator<Item = &'a str> {
+    item[field]
+        .as_array()
+        .filter(|_| item["type"] == "reasoning")
+        .into_iter()
+        .flatten()
+        .filter(move |part| {
+            matches!(
+                (field, part["type"].as_str()),
+                ("summary", Some("summary_text") | None)
+                    | ("content", Some("reasoning_text") | None)
+            )
+        })
+        .filter_map(|part| part["text"].as_str())
+        .filter(|text| !text.trim().is_empty())
+}
+
 pub(crate) fn plaintext_only(item: &Value) -> Option<Value> {
-    if !replayable(item) || !has_plaintext(item) {
-        return None;
+    let mut portable = serde_json::json!({"type":"reasoning"});
+    for (field, kind) in [("summary", "summary_text"), ("content", "reasoning_text")] {
+        if !item[field].is_array() {
+            continue;
+        }
+        let parts: Vec<_> = plaintext_parts(item, field)
+            .map(|text| serde_json::json!({"type":kind,"text":text}))
+            .collect();
+        portable[field] = Value::Array(parts);
     }
-    let mut item = item.clone();
-    let object = item.as_object_mut()?;
-    object.remove("encrypted_content");
-    object.remove("id");
-    Some(item)
+    has_plaintext(&portable).then_some(portable)
 }
 
 #[cfg(test)]
@@ -82,12 +102,15 @@ mod tests {
         let item = json!({
             "type": "reasoning",
             "id": "rs_1",
-            "summary": [{"type": "summary_text", "text": "plan"}],
+            "metadata": {"trace":"issuer only"},
+            "summary": [{"type": "summary_text", "text": "plan", "annotations":[{"url":"private"}]}],
             "encrypted_content": "opaque"
         });
         let portable = plaintext_only(&item).unwrap();
-        assert_eq!(portable["type"], "reasoning");
-        assert_eq!(portable["summary"][0]["text"], "plan");
+        assert_eq!(
+            portable,
+            json!({"type":"reasoning","summary":[{"type":"summary_text","text":"plan"}]})
+        );
         assert!(portable.get("encrypted_content").is_none());
         // An ID the target never issued makes Codex-style upstreams reject the
         // whole request with `Item with id ... not found`.

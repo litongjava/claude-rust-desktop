@@ -207,11 +207,25 @@ impl ContextUsage {
     }
 }
 
+pub(super) struct TransportContext {
+    usage: ContextUsage,
+    breakpoints: Option<crate::performance::AnthropicCacheBreakpoints>,
+}
+
+impl TransportContext {
+    fn annotate(&self, snapshot: &mut Value) {
+        snapshot["contextUsage"] = serde_json::json!(self.usage);
+        if let Some(breakpoints) = &self.breakpoints {
+            snapshot["anthropicCacheBreakpoints"] = serde_json::json!(breakpoints);
+        }
+    }
+}
+
 /// Per-request capture: never shared across simultaneous child requests.
 #[derive(Clone, Default)]
 pub struct ContextCapture {
     pub(super) suggestion: Option<super::suggestion::SuggestionCapture>,
-    pub(super) latest: Arc<Mutex<Option<ContextUsage>>>,
+    pub(super) latest: Arc<Mutex<Option<TransportContext>>>,
     pub(super) event: Option<(
         tokio::sync::mpsc::Sender<super::tool_loop::EngineEvent>,
         Value,
@@ -219,7 +233,18 @@ pub struct ContextCapture {
 }
 impl ContextCapture {
     pub fn snapshot(&self) -> Option<ContextUsage> {
-        self.latest.lock().ok()?.clone()
+        self.latest
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|capture| capture.usage.clone())
+    }
+    pub(super) fn annotate_snapshot(&self, snapshot: &mut Value) {
+        if let Ok(current) = self.latest.lock() {
+            if let Some(capture) = current.as_ref() {
+                capture.annotate(snapshot);
+            }
+        }
     }
     pub(super) async fn record_transport(
         &self,
@@ -237,13 +262,20 @@ impl ContextCapture {
         self.record(protocol, body, window, requested).await;
     }
     pub async fn record(&self, protocol: &str, body: &Value, window: Option<u32>, requested: u32) {
-        let usage = ContextUsage::from_body(protocol, body, window, requested);
-        if let Ok(mut current) = self.latest.lock() {
-            *current = Some(usage.clone());
-        }
-        if let Some((sender, initial)) = &self.event {
+        let capture = TransportContext {
+            usage: ContextUsage::from_body(protocol, body, window, requested),
+            breakpoints: (protocol == "anthropic-messages")
+                .then(|| crate::performance::AnthropicCacheBreakpoints::capture(body)),
+        };
+        let event = self.event.as_ref().map(|(sender, initial)| {
             let mut snapshot = initial.clone();
-            snapshot["contextUsage"] = serde_json::to_value(usage).unwrap_or(Value::Null);
+            capture.annotate(&mut snapshot);
+            (sender, snapshot)
+        });
+        if let Ok(mut current) = self.latest.lock() {
+            *current = Some(capture);
+        }
+        if let Some((sender, snapshot)) = event {
             let _ = sender
                 .send(super::tool_loop::EngineEvent::RequestSnapshot(snapshot))
                 .await;
