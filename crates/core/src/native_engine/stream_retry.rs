@@ -201,7 +201,9 @@ where
     let stream = Box::pin(async_stream::try_stream! {
         let mut next = Some(first);
         for attempt in 0..total {
-            let stream = decode(next.take().expect("attempt response"));
+            let response = next.take().expect("attempt response");
+            let target_url = Some(crate::performance::sanitize_url(response.url()));
+            let stream = decode(response);
             futures::pin_mut!(stream);
             let mut pending = String::new();
             let mut unparsed = String::new();
@@ -282,7 +284,8 @@ where
                 if !pending.is_empty() { yield pending; }
                 if let Some(ref error) = failure {
                     let detail = RequestFailure::stream(error, Some(budget.used()), attempts.status(), exposed)
-                        .with_terminal_marker(terminal);
+                        .with_terminal_marker(terminal)
+                        .with_endpoint(target_url.clone(), None);
                     crate::performance::retry_events::emit(&budget, "stream_failed", Some(detail.as_json()), None, false, None).await;
                     Err(anyhow::Error::new(detail))?;
                 }
@@ -292,8 +295,10 @@ where
                 if !pending.is_empty() { yield pending; }
                 let detail = match &failure {
                     Some(error) => RequestFailure::stream(error, Some(budget.used()), attempts.status(), false)
-                        .with_terminal_marker(terminal),
-                    None => RequestFailure::stream_exhausted(budget.used(), attempts.status()),
+                        .with_terminal_marker(terminal)
+                        .with_endpoint(target_url.clone(), None),
+                    None => RequestFailure::stream_exhausted(budget.used(), attempts.status())
+                        .with_endpoint(target_url.clone(), None),
                 };
                 crate::performance::retry_events::emit(&budget, "stream_failed", Some(detail.as_json()), None, false, None).await;
                 Err(anyhow::Error::new(detail))?;
@@ -301,8 +306,10 @@ where
             let retry_after = retryable_stream.and_then(|error| error.retry_after);
             let delay = crate::performance::retry_events::delay(budget.used(), retry_after);
             let detail = match &failure {
-                Some(error) => RequestFailure::stream(error, Some(budget.used()), attempts.status(), false),
-                None => RequestFailure::stream_exhausted(budget.used(), attempts.status()),
+                Some(error) => RequestFailure::stream(error, Some(budget.used()), attempts.status(), false)
+                    .with_endpoint(target_url.clone(), None),
+                None => RequestFailure::stream_exhausted(budget.used(), attempts.status())
+                    .with_endpoint(target_url.clone(), None),
             };
             crate::performance::retry_events::emit(&budget, "retry_wait", Some(detail.as_json()), Some(delay), retry_after.is_some(), None).await;
             // Dropping the consumer cancels this delay and the next attempt.

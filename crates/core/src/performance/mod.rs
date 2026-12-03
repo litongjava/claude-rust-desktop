@@ -12,6 +12,7 @@ pub use request_failure::{
     find_failure, parse_failure_summary, sanitize_message, sanitize_remote_text, sanitized_chain,
     AttemptBudget, FailureSummary, RequestFailure, RequestStage,
 };
+pub(crate) use request_failure::sanitize_url;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ErrorClass {
     Authentication,
@@ -70,7 +71,9 @@ pub fn is_context_overflow(error: &anyhow::Error) -> bool {
     {
         return false;
     }
-    if find_failure(error).is_some() || error.is::<ApiError>() {
+    if find_failure(error).is_some()
+        || request_failure::find_in_chain::<ApiError>(error).is_some()
+    {
         return classify(error) == ErrorClass::ContextLimit;
     }
     if let Some(summary) = parse_failure_summary(&text) {
@@ -217,6 +220,7 @@ pub async fn checked_response(mut response: reqwest::Response) -> Result<reqwest
         return Ok(response);
     }
     let status = response.status().as_u16();
+    let target_url = response.url().clone();
     let retry_after = response
         .headers()
         .get("retry-after")
@@ -243,14 +247,14 @@ pub async fn checked_response(mut response: reqwest::Response) -> Result<reqwest
             .and_then(|value| body_request_id(value))
     });
     let remote_code = parsed.as_ref().and_then(remote_error_code);
-    Err(ApiError {
+    Err(anyhow::Error::new(ApiError {
         status,
         retry_after,
         message: safe_remote_error(&body, &content_type),
         server_request_id,
         remote_code,
-    }
-    .into())
+    })
+    .context(request_failure::RequestTargetUrl(target_url)))
 }
 
 /// Only a recognized media type may leave this function; parameters and any

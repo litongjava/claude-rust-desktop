@@ -45,6 +45,19 @@ impl fmt::Display for RequestStage {
     }
 }
 
+/// Carries the request target URL through `anyhow::Error` chains without
+/// altering `sanitized_chain` or breaking `ApiError` struct literals.
+#[derive(Debug, Clone)]
+pub(crate) struct RequestTargetUrl(pub reqwest::Url);
+
+impl fmt::Display for RequestTargetUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&sanitize_url(&self.0))
+    }
+}
+
+impl std::error::Error for RequestTargetUrl {}
+
 /// Typed failure retained through the retry layer and the tool loop.
 ///
 /// `source()` intentionally returns `None`: the raw transport chain may contain
@@ -66,6 +79,10 @@ pub struct RequestFailure {
     cause: String,
     /// Validated correlation ID from the response, when one was provided.
     server_request_id: Option<String>,
+    /// Sanitized `scheme://host[:port]` of the failed request endpoint, if known.
+    target_url: Option<String>,
+    /// Sanitized `scheme://host[:port]` of the proxy when the failure was a proxy error.
+    proxy_url: Option<String>,
 }
 
 impl RequestFailure {
@@ -78,6 +95,7 @@ impl RequestFailure {
             return existing;
         }
         let api = find_in_chain::<super::ApiError>(error);
+        let (target_url, proxy_url) = endpoint_from_error(error);
         Self {
             stage: stage_of(error),
             class: super::classify_raw(error),
@@ -88,6 +106,8 @@ impl RequestFailure {
             terminal_marker: None,
             cause: sanitized_chain(error),
             server_request_id: api.and_then(|api| api.server_request_id.clone()),
+            target_url,
+            proxy_url,
         }
     }
 
@@ -110,6 +130,7 @@ impl RequestFailure {
             return existing;
         }
         let api = find_in_chain::<super::ApiError>(error);
+        let (target_url, proxy_url) = endpoint_from_error(error);
         Self {
             stage: RequestStage::Stream,
             class: super::classify_raw(error),
@@ -120,6 +141,8 @@ impl RequestFailure {
             terminal_marker: Some(false),
             cause: sanitized_chain(error),
             server_request_id: api.and_then(|api| api.server_request_id.clone()),
+            target_url,
+            proxy_url,
         }
     }
 
@@ -144,6 +167,8 @@ impl RequestFailure {
                 idle.as_secs()
             ),
             server_request_id: None,
+            target_url: None,
+            proxy_url: None,
         }
     }
 
@@ -161,6 +186,8 @@ impl RequestFailure {
                 "stream closed before any content or completion marker after {attempts} attempts"
             ),
             server_request_id: None,
+            target_url: None,
+            proxy_url: None,
         }
     }
 
@@ -182,6 +209,8 @@ impl RequestFailure {
             terminal_marker: Some(false),
             cause: "provider stream closed without a completion marker".to_owned(),
             server_request_id: None,
+            target_url: None,
+            proxy_url: None,
         }
     }
 
@@ -204,6 +233,8 @@ impl RequestFailure {
             terminal_marker: Some(false),
             cause: super::safe_remote_value(value),
             server_request_id: super::remote_event_request_id(value),
+            target_url: None,
+            proxy_url: None,
         }
     }
 
@@ -211,6 +242,21 @@ impl RequestFailure {
     pub fn with_observation(mut self, attempts: Option<u32>, status: Option<u16>) -> Self {
         self.attempts = self.attempts.or(attempts);
         self.status = self.status.or(status);
+        self
+    }
+
+    /// Attach sanitized target/proxy endpoints if not already present.
+    pub(crate) fn with_endpoint(
+        mut self,
+        target_url: Option<String>,
+        proxy_url: Option<String>,
+    ) -> Self {
+        if self.target_url.is_none() {
+            self.target_url = target_url;
+        }
+        if self.proxy_url.is_none() {
+            self.proxy_url = proxy_url;
+        }
         self
     }
 
@@ -227,6 +273,8 @@ impl RequestFailure {
             terminal_marker: None,
             cause: format!("model request attempt budget exhausted after {attempts} attempts"),
             server_request_id: None,
+            target_url: None,
+            proxy_url: None,
         }
     }
 
@@ -279,6 +327,14 @@ impl RequestFailure {
 
     pub fn server_request_id(&self) -> Option<&str> {
         self.server_request_id.as_deref()
+    }
+
+    pub fn target_url(&self) -> Option<&str> {
+        self.target_url.as_deref()
+    }
+
+    pub fn proxy_url(&self) -> Option<&str> {
+        self.proxy_url.as_deref()
     }
 
     pub fn cause(&self) -> &str {
@@ -338,6 +394,8 @@ impl RequestFailure {
             "contentStarted": self.content_started,
             "cause": self.cause,
             "serverRequestId": self.server_request_id,
+            "targetUrl": self.target_url,
+            "proxyUrl": self.proxy_url,
         })
     }
 }
@@ -470,6 +528,9 @@ fn stream_body_timeout_in_chain(error: &anyhow::Error) -> bool {
 pub fn sanitized_chain(error: &anyhow::Error) -> String {
     let mut parts: Vec<String> = Vec::new();
     for cause in error.chain() {
+        if cause.downcast_ref::<RequestTargetUrl>().is_some() {
+            continue;
+        }
         // `ApiError.message` is remote text. Sanitizing its Display text is not
         // enough: a server can echo the request body, which no credential rule
         // matches, so the message itself goes through the remote-text policy.
@@ -596,6 +657,162 @@ fn redact_inline_headers(text: &str) -> String {
     });
     let text = quoted.replace_all(text, "[REDACTED]").into_owned();
     rest.replace_all(&text, "[REDACTED]").into_owned()
+}
+
+/// Keep only scheme, host and port: userinfo, paths and queries can carry credentials.
+pub(crate) fn sanitize_url(url: &reqwest::Url) -> String {
+    let host = url.host_str().unwrap_or("[redacted-host]");
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
+}
+
+fn sanitize_url_str(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .or_else(|_| reqwest::Url::parse(&format!("http://{trimmed}")))
+        .ok()?;
+    parsed.host_str()?;
+    Some(sanitize_url(&parsed))
+}
+
+fn urls_in_chain(error: &anyhow::Error) -> Vec<reqwest::Url> {
+    static URL: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = URL.get_or_init(|| {
+        regex::Regex::new(r#"(?i)(?:https?|socks5h?|socks4a?)://[^\s)\]}>\"'<,]+"#)
+            .expect("constant URL pattern")
+    });
+    let mut urls = Vec::new();
+    for cause in error.chain() {
+        if cause.downcast_ref::<RequestTargetUrl>().is_some()
+            || cause.downcast_ref::<super::ApiError>().is_some()
+        {
+            continue;
+        }
+        let text = cause.to_string();
+        for capture in pattern.find_iter(&text) {
+            if let Ok(url) = reqwest::Url::parse(capture.as_str()) {
+                urls.push(url);
+            }
+        }
+    }
+    urls
+}
+
+fn host_matches_no_proxy(url: &reqwest::Url, no_proxy: &str) -> bool {
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let port = url.port_or_known_default();
+    for raw_entry in no_proxy.split(',') {
+        let entry = raw_entry.trim().to_ascii_lowercase();
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "*" {
+            return true;
+        }
+        let (entry_host, entry_port) = match entry.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => (h, p.parse::<u16>().ok()),
+            _ => (entry.as_str(), None),
+        };
+        if entry_port.is_some() && entry_port != port {
+            continue;
+        }
+        let trimmed = entry_host.trim_start_matches('.');
+        if host == trimmed || host.ends_with(&format!(".{trimmed}")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn env_var_nonempty(names: &[&str]) -> Option<String> {
+    names
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.trim().is_empty()))
+}
+
+fn resolve_env_proxy(target: &reqwest::Url) -> Option<String> {
+    if let Some(no_proxy) = env_var_nonempty(&["NO_PROXY", "no_proxy"]) {
+        if host_matches_no_proxy(target, &no_proxy) {
+            return None;
+        }
+    }
+    let vars: &[&str] = match target.scheme() {
+        "https" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        "http" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        _ => &["ALL_PROXY", "all_proxy"],
+    };
+    let raw = env_var_nonempty(vars)?;
+    sanitize_url_str(&raw)
+}
+
+fn resolve_any_env_proxy() -> Option<String> {
+    let raw = env_var_nonempty(&[
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ])?;
+    sanitize_url_str(&raw)
+}
+
+fn chain_mentions_proxy(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        if cause.downcast_ref::<super::ApiError>().is_some() {
+            return false;
+        }
+        let lower = cause.to_string().to_ascii_lowercase();
+        lower.contains("proxy")
+            || lower.contains("unsuccessful tunnel")
+            || lower.contains("tunnel")
+            || lower.contains("socks")
+    })
+}
+
+fn endpoint_from_error(error: &anyhow::Error) -> (Option<String>, Option<String>) {
+    if let Some(existing) = find_in_chain::<RequestFailure>(error) {
+        return (existing.target_url.clone(), existing.proxy_url.clone());
+    }
+    let parsed_target = find_in_chain::<RequestTargetUrl>(error)
+        .map(|target| target.0.clone())
+        .or_else(|| {
+            find_in_chain::<reqwest::Error>(error)
+                .and_then(reqwest::Error::url)
+                .cloned()
+        });
+    let chain_urls = urls_in_chain(error);
+    let parsed_target = parsed_target.or_else(|| chain_urls.first().cloned());
+    let target_url = parsed_target.as_ref().map(sanitize_url);
+
+    let env_proxy = parsed_target
+        .as_ref()
+        .and_then(resolve_env_proxy);
+    let is_connect_or_send_timeout = find_in_chain::<reqwest::Error>(error)
+        .is_some_and(|http| http.is_connect() || (http.is_timeout() && !http.is_body()));
+    let proxy_indicated = status_of(error) == Some(407)
+        || chain_mentions_proxy(error)
+        || (is_connect_or_send_timeout && env_proxy.is_some());
+
+    let proxy_url = if proxy_indicated {
+        chain_urls
+            .iter()
+            .map(sanitize_url)
+            .find(|candidate| target_url.as_deref() != Some(candidate.as_str()))
+            .or(env_proxy)
+            .or_else(resolve_any_env_proxy)
+    } else {
+        None
+    };
+
+    (target_url, proxy_url)
 }
 
 fn scrub_urls(text: &str) -> String {
@@ -747,6 +964,8 @@ mod tests {
             terminal_marker: None,
             cause: "body [stage=send; class=permanent] trailing".into(),
             server_request_id: None,
+            target_url: None,
+            proxy_url: None,
         };
         let summary = parse_failure_summary(&failure.diagnostic()).unwrap();
         assert_eq!(summary.stage, "stream");
@@ -770,5 +989,30 @@ mod tests {
         assert_eq!(budget.used(), 3);
         assert_eq!(budget.remaining(), 0);
         assert_eq!(AttemptBudget::new(0).max(), 1);
+    }
+
+    #[test]
+    fn endpoint_extraction_sanitizes_target_and_proxy_urls() {
+        let error = anyhow::anyhow!(
+            "error sending request for url (https://user:secret@api.example.com:8443/v1/chat?key=123): proxy connect error via http://proxyuser:proxypass@127.0.0.1:7890/path"
+        );
+        let failure = RequestFailure::from_error(&error, 1);
+        assert_eq!(failure.target_url(), Some("https://api.example.com:8443"));
+        assert_eq!(failure.proxy_url(), Some("http://127.0.0.1:7890"));
+        let json = failure.as_json();
+        assert_eq!(json["targetUrl"], "https://api.example.com:8443");
+        assert_eq!(json["proxyUrl"], "http://127.0.0.1:7890");
+        assert!(!json.to_string().contains("secret"));
+        assert!(!json.to_string().contains("proxypass"));
+    }
+
+    #[test]
+    fn no_proxy_matching_respects_wildcards_and_suffixes() {
+        let target = reqwest::Url::parse("https://api.internal.example.com:8443/v1").unwrap();
+        assert!(host_matches_no_proxy(&target, "localhost, .example.com"));
+        assert!(host_matches_no_proxy(&target, "*"));
+        assert!(host_matches_no_proxy(&target, "api.internal.example.com:8443"));
+        assert!(!host_matches_no_proxy(&target, "api.internal.example.com:9000"));
+        assert!(!host_matches_no_proxy(&target, "other.com"));
     }
 }

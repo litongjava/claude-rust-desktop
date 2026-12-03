@@ -633,6 +633,456 @@ impl Picker<'_> {
     }
 }
 
+/// One tabular setting row with aligned `name`, `value`, and `description` columns.
+pub struct TableRow {
+    pub name: String,
+    pub value: String,
+    pub description: String,
+    pub alias: String,
+}
+
+/// A full-height tabular picker with aligned Name / Value / Description columns,
+/// wrapped descriptions, an overflow scroll hint, and a bottom-pinned key hint.
+pub struct TablePicker<'a> {
+    pub heading: &'a str,
+    pub subtitle: Option<&'a str>,
+    pub rows: &'a [TableRow],
+    pub search: bool,
+    pub hint: &'a str,
+    pub selected: usize,
+}
+
+impl TablePicker<'_> {
+    pub fn run_keys_with(&self, keys: &[Key], screen: &mut Screen) -> io::Result<Picked> {
+        with_raw(|next| self.drive_keys_with(keys, screen, next))
+    }
+
+    fn drive_keys_with(
+        &self,
+        keys: &[Key],
+        screen: &mut Screen,
+        next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
+    ) -> io::Result<Picked> {
+        let mut selected = self.selected;
+        let mut query = String::new();
+        loop {
+            let shown = self.matching(&query);
+            selected = selected.min(shown.len().saturating_sub(1));
+            let (cols, rows) = crate::terminal::size();
+            let (lines, cursor_row, cursor_col) = self.lines_with_cursor(
+                &shown,
+                selected,
+                &query,
+                cols as usize,
+                rows as usize,
+            );
+            screen.draw(&lines, cursor_row, cursor_col)?;
+            let key = match next_event()? {
+                Some(Event::Key(key)) => key,
+                Some(Event::Paste(text)) if self.search => {
+                    let clean: String = text
+                        .chars()
+                        .filter(|ch| !matches!(ch, '\r' | '\n'))
+                        .collect();
+                    if !clean.is_empty() {
+                        query.push_str(&clean);
+                        selected = 0;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if query.is_empty() && super::shortcuts::requested(&Event::Key(key)) {
+                screen.shortcut_popup(super::shortcuts::Context::Picker, next_event)?;
+                continue;
+            }
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            let extra = match key.code {
+                KeyCode::Char(' ') if query.is_empty() && !control => Some(Key::Space),
+                KeyCode::Char(ch) if control => Some(Key::Ctrl(ch)),
+                KeyCode::Char(ch) if query.is_empty() => Some(Key::Char(ch)),
+                KeyCode::Tab => Some(Key::Tab),
+                KeyCode::Left => Some(Key::Left),
+                KeyCode::Right => Some(Key::Right),
+                _ => None,
+            };
+            if let Some(extra) = extra.filter(|extra| keys.contains(extra)) {
+                return Ok(Picked::Key(extra, shown.get(selected).copied()));
+            }
+            match key.code {
+                KeyCode::Esc => break,
+                KeyCode::Char('c') if control => break,
+                KeyCode::Enter => {
+                    if let Some(index) = shown.get(selected) {
+                        screen.suspend()?;
+                        return Ok(Picked::Entry(*index));
+                    }
+                }
+                KeyCode::Up => selected = selected.saturating_sub(1),
+                KeyCode::Down => selected = (selected + 1).min(shown.len().saturating_sub(1)),
+                KeyCode::PageUp => selected = selected.saturating_sub(10),
+                KeyCode::PageDown => {
+                    selected = (selected + 10).min(shown.len().saturating_sub(1));
+                }
+                KeyCode::Home => selected = 0,
+                KeyCode::End => selected = shown.len().saturating_sub(1),
+                KeyCode::Char('u') if self.search && control => {
+                    query.clear();
+                    selected = 0;
+                }
+                KeyCode::Backspace if self.search => {
+                    query.pop();
+                    selected = 0;
+                }
+                KeyCode::Char(ch) if self.search && !control => {
+                    query.push(ch);
+                    selected = 0;
+                }
+                _ => {}
+            }
+        }
+        screen.suspend()?;
+        Ok(Picked::Cancel)
+    }
+
+    fn matching(&self, query: &str) -> Vec<usize> {
+        let query = query.to_lowercase();
+        (0..self.rows.len())
+            .filter(|index| {
+                let row = &self.rows[*index];
+                query.is_empty()
+                    || row.name.to_lowercase().contains(&query)
+                    || row.value.to_lowercase().contains(&query)
+                    || row.description.to_lowercase().contains(&query)
+                    || row.alias.to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    pub(crate) fn render_lines(
+        &self,
+        selected: usize,
+        query: &str,
+        width: usize,
+        height: usize,
+    ) -> (Vec<DisplayLine>, usize, usize) {
+        let shown = self.matching(query);
+        let selected = selected.min(shown.len().saturating_sub(1));
+        self.lines_with_cursor(&shown, selected, query, width, height)
+    }
+
+    fn lines_with_cursor(
+        &self,
+        shown: &[usize],
+        selected: usize,
+        query: &str,
+        width: usize,
+        height: usize,
+    ) -> (Vec<DisplayLine>, usize, usize) {
+        let width = width.saturating_sub(1).max(20);
+        let mut lines = vec![(clipped(&format!(" {}", self.heading), width), TextStyle::Accent)];
+        if let Some(subtitle) = self.subtitle {
+            for paragraph in subtitle.split('\n') {
+                for row in wrap_words(paragraph, width.saturating_sub(1)) {
+                    lines.push((clipped(&format!(" {row}"), width), TextStyle::Muted));
+                }
+            }
+        }
+        let mut search_cursor: Option<(usize, usize)> = None;
+        if self.search {
+            let active = !query.is_empty();
+            let border_style = if active { TextStyle::Selected } else { TextStyle::Border };
+            let inner_width = width.saturating_sub(4).max(16);
+            let rule = "─".repeat(inner_width);
+            lines.push((format!("  ╭{rule}╮"), border_style));
+            let content_row = lines.len();
+            let content_max = inner_width.saturating_sub(2);
+            let raw_text = if active {
+                format!("\u{2315} {query}\u{258f}")
+            } else {
+                "\u{2315} Search\u{2026}".to_owned()
+            };
+            let display_text = clipped(&raw_text, content_max);
+            let text_width = unicode_width::UnicodeWidthStr::width(display_text.as_str());
+            let pad = content_max.saturating_sub(text_width);
+            let input_line = format!("  │ {display_text}{} │", " ".repeat(pad));
+            lines.push((
+                input_line,
+                if active { TextStyle::Plain } else { TextStyle::Muted },
+            ));
+            let cursor_col = if active {
+                let prefix_width = unicode_width::UnicodeWidthStr::width(
+                    clipped(&format!("\u{2315} {query}"), content_max).as_str(),
+                );
+                (4 + prefix_width).min(4 + content_max)
+            } else {
+                6.min(4 + content_max)
+            };
+            search_cursor = Some((content_row, cursor_col));
+            lines.push((format!("  ╰{rule}╯"), border_style));
+        }
+
+        // Compute stable column widths across all rows so filtering does not shift columns.
+        let marker_w = 3usize;
+        let max_name = self
+            .rows
+            .iter()
+            .map(|r| unicode_width::UnicodeWidthStr::width(r.name.as_str()))
+            .max()
+            .unwrap_or(4)
+            .max(unicode_width::UnicodeWidthStr::width("Name"));
+        let name_col = max_name + 2;
+        let max_val = self
+            .rows
+            .iter()
+            .map(|r| unicode_width::UnicodeWidthStr::width(r.value.as_str()))
+            .max()
+            .unwrap_or(5)
+            .max(unicode_width::UnicodeWidthStr::width("Value"));
+        let val_cap = width.saturating_sub(marker_w + name_col + 16).clamp(8, 28);
+        let val_col = max_val.min(val_cap) + 2;
+        let desc_col = marker_w + name_col + val_col;
+        let desc_w = width.saturating_sub(desc_col);
+
+        let header = if desc_w >= 4 {
+            format!(
+                "   {}{}Description",
+                pad_right("Name", name_col),
+                pad_right("Value", val_col)
+            )
+        } else {
+            format!("   {}Value", pad_right("Name", name_col))
+        };
+        lines.push((clipped(&header, width), TextStyle::Muted));
+
+        let hint_rows: Vec<DisplayLine> = if self.hint.is_empty() {
+            Vec::new()
+        } else {
+            wrap_hint(self.hint, width)
+                .into_iter()
+                .map(|row| (row, TextStyle::Muted))
+                .collect()
+        };
+
+        let body_height = height.saturating_sub(lines.len() + hint_rows.len()).max(1);
+        let mut list_cursor = lines.len();
+
+        let format_row = |row: &TableRow, current: bool| -> Vec<DisplayLine> {
+            let marker = if current { " \u{276f} " } else { "   " };
+            let primary_style = if current { TextStyle::Selected } else { TextStyle::Plain };
+            let desc_style = if current { TextStyle::Selected } else { TextStyle::Muted };
+            let name_part = pad_right(&row.name, name_col);
+            let value_w = unicode_width::UnicodeWidthStr::width(row.value.as_str());
+            if row.description.is_empty() {
+                return vec![(
+                    clipped(&format!("{marker}{name_part}{}", row.value), width),
+                    primary_style,
+                )];
+            }
+            if desc_w >= 12 {
+                let wrapped = wrap_display_width(&row.description, desc_w);
+                let mut out = Vec::with_capacity(wrapped.len() + 1);
+                if marker_w + name_col + value_w + 2 <= desc_col {
+                    let val_part = pad_right(&row.value, val_col);
+                    out.push((
+                        clipped(&format!("{marker}{name_part}{val_part}{}", wrapped[0]), width),
+                        primary_style,
+                    ));
+                    let indent = " ".repeat(desc_col);
+                    for cont in &wrapped[1..] {
+                        out.push((clipped(&format!("{indent}{cont}"), width), desc_style));
+                    }
+                } else {
+                    out.push((
+                        clipped(&format!("{marker}{name_part}{}", row.value), width),
+                        primary_style,
+                    ));
+                    let indent = " ".repeat(desc_col);
+                    for cont in &wrapped {
+                        out.push((clipped(&format!("{indent}{cont}"), width), desc_style));
+                    }
+                }
+                out
+            } else {
+                let mut out = vec![(
+                    clipped(&format!("{marker}{name_part}{}", row.value), width),
+                    primary_style,
+                )];
+                let wrap_w = width.saturating_sub(3).max(8);
+                for cont in wrap_display_width(&row.description, wrap_w) {
+                    out.push((clipped(&format!("   {cont}"), width), desc_style));
+                }
+                out
+            }
+        };
+
+        let mut body_lines: Vec<DisplayLine> = Vec::new();
+        if shown.is_empty() {
+            body_lines.push((clipped("   No matches", width), TextStyle::Muted));
+        } else {
+            let rendered: Vec<Vec<DisplayLine>> = shown
+                .iter()
+                .enumerate()
+                .map(|(pos, index)| format_row(&self.rows[*index], pos == selected))
+                .collect();
+            let total_item_lines: usize = rendered.iter().map(Vec::len).sum();
+            let overflow = total_item_lines > body_height;
+            let list_budget = if overflow {
+                body_height.saturating_sub(1).max(1)
+            } else {
+                body_height
+            };
+
+            let (start, end) = if !overflow {
+                (0, shown.len())
+            } else {
+                // Find the smallest `start <= selected` so `rendered[start..=selected]` fits in `list_budget`.
+                let mut start = selected;
+                let mut used = rendered[selected].len();
+                while start > 0 && used + rendered[start - 1].len() <= list_budget {
+                    start -= 1;
+                    used += rendered[start].len();
+                }
+                // Expand downward as long as subsequent items fit.
+                let mut end = selected + 1;
+                while end < shown.len() && used + rendered[end].len() <= list_budget {
+                    used += rendered[end].len();
+                    end += 1;
+                }
+                (start, end)
+            };
+
+            for (pos, item_lines) in rendered.iter().enumerate().take(end).skip(start) {
+                if pos == selected {
+                    list_cursor = lines.len() + body_lines.len();
+                }
+                for line in item_lines {
+                    if body_lines.len() >= list_budget {
+                        break;
+                    }
+                    body_lines.push(line.clone());
+                }
+            }
+
+            if overflow {
+                while body_lines.len() < list_budget {
+                    body_lines.push((String::new(), TextStyle::Plain));
+                }
+                let above = start;
+                let below = shown.len().saturating_sub(end);
+                let first_num = start + 1;
+                let last_num = end;
+                let total = shown.len();
+                let indicator = overflow_indicator(first_num, last_num, total, above, below);
+                body_lines.push((clipped(&indicator, width), TextStyle::Muted));
+            }
+        }
+
+        // Pad middle area so the footer hint stays pinned to the bottom of the screen.
+        while body_lines.len() < body_height {
+            body_lines.push((String::new(), TextStyle::Plain));
+        }
+
+        lines.extend(body_lines);
+        lines.extend(hint_rows);
+        let (cursor_row, cursor_col) = search_cursor.unwrap_or((list_cursor, 3));
+        (lines, cursor_row, cursor_col)
+    }
+}
+
+fn overflow_indicator(
+    first: usize,
+    last: usize,
+    total: usize,
+    above: usize,
+    below: usize,
+) -> String {
+    if deepseek_code_core::config::ui_language::is_chinese() {
+        match (above > 0, below > 0) {
+            (true, true) => format!(
+                "   显示 {first}-{last}/{total} \u{b7} \u{2191} 上方还有 {above} 项 \u{b7} \u{2193} 下方还有 {below} 项（\u{2191}/\u{2193} 滚动）"
+            ),
+            (false, true) => format!(
+                "   显示 {first}-{last}/{total} \u{b7} \u{2193} 下方还有 {below} 项（\u{2191}/\u{2193} 滚动）"
+            ),
+            (true, false) => format!(
+                "   显示 {first}-{last}/{total} \u{b7} \u{2191} 上方还有 {above} 项（\u{2191}/\u{2193} 滚动）"
+            ),
+            (false, false) => format!("   显示 {first}-{last}/{total}"),
+        }
+    } else {
+        match (above > 0, below > 0) {
+            (true, true) => format!(
+                "   Showing {first}-{last} of {total} \u{b7} \u{2191} {above} more above \u{b7} \u{2193} {below} more below (\u{2191}/\u{2193} to scroll)"
+            ),
+            (false, true) => format!(
+                "   Showing {first}-{last} of {total} \u{b7} \u{2193} {below} more below (\u{2191}/\u{2193} to scroll)"
+            ),
+            (true, false) => format!(
+                "   Showing {first}-{last} of {total} \u{b7} \u{2191} {above} more above (\u{2191}/\u{2193} to scroll)"
+            ),
+            (false, false) => format!("   Showing {first}-{last} of {total}"),
+        }
+    }
+}
+
+fn pad_right(text: &str, target_width: usize) -> String {
+    let w = unicode_width::UnicodeWidthStr::width(text);
+    if w >= target_width {
+        text.to_owned()
+    } else {
+        format!("{text}{}", " ".repeat(target_width - w))
+    }
+}
+
+/// Wrap text into lines whose display width does not exceed `max_width`.
+/// Prefers breaking at spaces and falls back to character boundaries for long tokens/CJK.
+fn wrap_display_width(text: &str, max_width: usize) -> Vec<String> {
+    let max_width = max_width.max(1);
+    let mut rows: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_w = 0usize;
+
+    for word in text.split_whitespace() {
+        let word_w = unicode_width::UnicodeWidthStr::width(word);
+        if word_w <= max_width {
+            if current.is_empty() {
+                current.push_str(word);
+                current_w = word_w;
+            } else if current_w + 1 + word_w <= max_width {
+                current.push(' ');
+                current.push_str(word);
+                current_w += 1 + word_w;
+            } else {
+                rows.push(std::mem::take(&mut current));
+                current.push_str(word);
+                current_w = word_w;
+            }
+        } else {
+            if !current.is_empty() {
+                rows.push(std::mem::take(&mut current));
+                current_w = 0;
+            }
+            for ch in word.chars() {
+                let ch_w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if current_w + ch_w > max_width && !current.is_empty() {
+                    rows.push(std::mem::take(&mut current));
+                    current_w = 0;
+                }
+                current.push(ch);
+                current_w += ch_w;
+            }
+        }
+    }
+    if !current.is_empty() || rows.is_empty() {
+        rows.push(current);
+    }
+    rows
+}
+
 /// One line of text input, as the reference CLI's "Rename session:".
 /// Enter returns the text, Esc returns None.
 pub fn text_input(heading: &str, initial: &str) -> io::Result<Option<String>> {
@@ -1225,5 +1675,96 @@ mod tests {
         assert!(plain.contains("Search\u{2026}"), "{plain}");
         assert!(plain.contains("java-llm-proxy:gpt-6.2-astra(default) \u{2714}"), "{plain}");
         assert!(plain.contains("Enter to switch \u{b7} Esc to cancel \u{b7} \u{2190}/\u{2192} to adjust effort"), "{plain}");
+    }
+
+    #[test]
+    fn table_picker_aligns_columns_wraps_description_and_pins_footer_with_overflow_hint() {
+        let rows: Vec<TableRow> = vec![
+            TableRow {
+                name: "Model".into(),
+                value: "deepseek-v4.1".into(),
+                description: String::new(),
+                alias: "model".into(),
+            },
+            TableRow {
+                name: "Language".into(),
+                value: "auto".into(),
+                description: "auto follows system locale \u{b7} en English \u{b7} zh 中文".into(),
+                alias: "language".into(),
+            },
+            TableRow {
+                name: "Color scheme".into(),
+                value: "default".into(),
+                description: "default uses theme colors \u{b7} e-ink uses the terminal foreground for pale text".into(),
+                alias: "color-scheme".into(),
+            },
+            TableRow {
+                name: "Tool display".into(),
+                value: "default".into(),
+                description: "default shows result previews \u{b7} compact shows clickable tool headers".into(),
+                alias: "tool-display".into(),
+            },
+            TableRow {
+                name: "Theme".into(),
+                value: "dark".into(),
+                description: String::new(),
+                alias: "theme".into(),
+            },
+            TableRow {
+                name: "Focus mode".into(),
+                value: "false".into(),
+                description: String::new(),
+                alias: "focus".into(),
+            },
+        ];
+        let hint = "Type to filter \u{b7} Enter/Space to change \u{b7} \u{2190}/\u{2192} to switch tabs \u{b7} Esc to close";
+        let picker = TablePicker {
+            heading: "Settings   Status   [Config]   Usage    Stats",
+            subtitle: None,
+            rows: &rows,
+            search: true,
+            hint,
+            selected: 0,
+        };
+
+        // 1) Wide screen where all rows fit: footer is still pinned at bottom, no overflow hint.
+        let (lines, _, _) = picker.render_lines(0, "", 120, 20);
+        assert_eq!(lines.len(), 20);
+        assert_eq!(lines.last().unwrap().0.trim(), hint);
+        let header_line = &lines[4].0;
+        let desc_col = header_line.find("Description").expect("Description header");
+        let color_line = lines
+            .iter()
+            .find(|(t, _)| t.contains("Color scheme"))
+            .expect("Color scheme row");
+        assert_eq!(
+            color_line.0.find("default uses theme colors"),
+            Some(desc_col),
+            "description must align with Description header: {color_line:?}"
+        );
+        assert!(!lines.iter().any(|(t, _)| t.contains("more below") || t.contains("下方还有")));
+
+        // 2) Narrower width forces long descriptions to wrap, aligned at desc_col.
+        let (narrow, _, _) = picker.render_lines(2, "", 80, 20);
+        let narrow_desc_col = narrow[4].0.find("Description").expect("Description header");
+        let cs_idx = narrow
+            .iter()
+            .position(|(t, _)| t.contains("Color scheme"))
+            .expect("Color scheme row");
+        let cont = &narrow[cs_idx + 1].0;
+        assert!(
+            cont.starts_with(&" ".repeat(narrow_desc_col)),
+            "wrapped description must indent to desc_col ({narrow_desc_col}): {cont:?}"
+        );
+
+        // 3) Short terminal height triggers overflow indicator right above the bottom footer.
+        let (short, _, _) = picker.render_lines(0, "", 120, 10);
+        assert_eq!(short.len(), 10);
+        assert_eq!(short.last().unwrap().0.trim(), hint);
+        let overflow_line = &short[short.len() - 2].0;
+        assert!(
+            overflow_line.contains("more below") || overflow_line.contains("下方还有"),
+            "expected overflow hint above footer, got: {overflow_line:?}"
+        );
     }
 }

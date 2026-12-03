@@ -436,6 +436,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
         None => deepseek_code_core::runtime::resolve_default_data_dir()?,
     };
     let paths = RuntimePaths::new(absolute(data_dir)?)?;
+    if let Ok(saved) = paths.read_config() {
+        deepseek_code_core::config::ui_language::set_language(saved.language.as_deref());
+    }
     // Read-only commands must not initialize a data directory the user only
     // pointed at. Export migrates an existing v1 root before reading it.
     if cli.info {

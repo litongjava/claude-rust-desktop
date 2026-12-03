@@ -1,20 +1,77 @@
 //! User-facing messages follow the application preference, then the OS locale.
-pub fn text<'a>(english: &'a str, chinese: &'a str) -> &'a str {
-    static CHINESE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let chinese_selected = CHINESE.get_or_init(|| {
-        let language = crate::runtime::resolve_default_data_dir()
-            .ok()
-            .and_then(|root| {
-                std::fs::read(
-                    crate::data_layout::DataLayout::from_root(&root).config_file("config.json"),
-                )
+use std::sync::atomic::{AtomicU8, Ordering};
+
+const UNSET: u8 = 0;
+const ENGLISH: u8 = 1;
+const CHINESE: u8 = 2;
+
+static CACHED: AtomicU8 = AtomicU8::new(UNSET);
+
+/// Supported values for `config.language` in the CLI.
+pub const CHOICES: [&str; 3] = ["auto", "en", "zh"];
+
+/// Normalize a stored or user-entered language preference for display.
+pub fn display_value(setting: Option<&str>) -> String {
+    match setting.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("auto" | "system") => "auto".to_owned(),
+        Some(value) => value.to_owned(),
+    }
+}
+
+/// Validate and normalize a language preference for persistence (`None` means auto).
+pub fn normalize_setting(raw: &str) -> anyhow::Result<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
+        return Ok(None);
+    }
+    if trimmed.eq_ignore_ascii_case("en") || trimmed.to_ascii_lowercase().starts_with("en-") {
+        return Ok(Some("en".to_owned()));
+    }
+    if trimmed.eq_ignore_ascii_case("zh") || trimmed.to_ascii_lowercase().starts_with("zh-") {
+        return Ok(Some(if trimmed.eq_ignore_ascii_case("zh") {
+            "zh".to_owned()
+        } else {
+            trimmed.to_owned()
+        }));
+    }
+    anyhow::bail!("Unknown language '{trimmed}'; choose auto, en, or zh")
+}
+
+/// Update the active UI language immediately for the running process.
+pub fn set_language(setting: Option<&str>) {
+    let zh = is_chinese_for(setting);
+    CACHED.store(if zh { CHINESE } else { ENGLISH }, Ordering::Release);
+}
+
+/// Whether user-facing CLI/core messages should use Chinese.
+pub fn is_chinese() -> bool {
+    match CACHED.load(Ordering::Acquire) {
+        CHINESE => true,
+        ENGLISH => false,
+        _ => {
+            let language = crate::runtime::resolve_default_data_dir()
                 .ok()
-            })
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|value| value["language"].as_str().map(str::to_owned));
-        select(language.as_deref(), &system_language(), "en", "zh") == "zh"
-    });
-    if *chinese_selected {
+                .and_then(|root| {
+                    std::fs::read(
+                        crate::data_layout::DataLayout::from_root(&root).config_file("config.json"),
+                    )
+                    .ok()
+                })
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|value| value["language"].as_str().map(str::to_owned));
+            let zh = is_chinese_for(language.as_deref());
+            CACHED.store(if zh { CHINESE } else { ENGLISH }, Ordering::Release);
+            zh
+        }
+    }
+}
+
+pub fn is_chinese_for(setting: Option<&str>) -> bool {
+    select(setting, &system_language(), "en", "zh") == "zh"
+}
+
+pub fn text<'a>(english: &'a str, chinese: &'a str) -> &'a str {
+    if is_chinese() {
         chinese
     } else {
         english

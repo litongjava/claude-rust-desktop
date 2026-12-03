@@ -10,6 +10,18 @@ disable-model-invocation: false
 
 DeepSeek Code 的命令行端（dcl）与桌面端（dcd）共用 Rust 引擎、数据目录、权限规则、MCP 配置和工具。dcl 可独立运行，无需启动 Desktop 或端口 30085 的 Bridge。
 
+> **重要约定：优先直接调用本技能 `$SKILL_DIR/scripts/` 中的测试与诊断脚本**
+>
+> 执行测试、驱动 REPL 面板、审查会话/请求或探测 MCP 时，**必须先检查并直接调用下表中的现有脚本**（均位于本次加载的 `SKILL.md` 同级 `scripts/` 目录），**禁止临时手写一次性 PTY/tmux/管道/日志解析脚本或手工拼装 `config.json`**。若现有脚本缺少某项通用能力，应先向其补充能力再调用，而不是绕开脚本重写一遍。
+>
+> | 任务场景 | 直接调用的脚本 | 典型用法 |
+> | --- | --- | --- |
+> | 驱动 REPL 面板（`/config`、`/skills`、`/plugins`、`/tools` 等）并截屏验证（跨平台：macOS/Linux 用 `tmux`，Windows 用 ConPTY） | `scripts/drive_dcl.py` | `python3 "$SKILL_DIR/scripts/drive_dcl.py" --bin "$DCL" --mock-provider --outdir /tmp/shots --rows 20 --cols 120 --steps '/config' '=language' '@Enter' '@Esc'` |
+> | 审计会话耗时/缓存命中、解析 `stream-json` 日志、检查发往模型的原始请求/推理块/前缀 diff | `scripts/inspect_dcl.py` | `python3 "$SKILL_DIR/scripts/inspect_dcl.py" stream run.jsonl --tail 15` / `session "$SESSION_ID"` / `requests "$SESSION_ID"` |
+> | 启动可监督的委派编码回合（带锁重试与日志分流） | `scripts/launch_round.py` | `python3 "$SKILL_DIR/scripts/launch_round.py" --dcl "$DCL" --worktree "$PROJECT" --prompt-file task.md --out records/round-01` |
+> | 双向 `stream-json` 运行与运行中插队引导 | `scripts/steer_run.py` | `python3 "$SKILL_DIR/scripts/steer_run.py" run ...` / `send PREFIX "引导指示"` |
+> | 探测 stdio MCP 服务器握手、工具列表与单次调用 | `scripts/probe_mcp.py` | `python3 "$SKILL_DIR/scripts/probe_mcp.py" --command "$SERVER" --arg mcp` |
+
 ## 1. 选择并安装 dcl 构建
 
 | 平台 | 临时／开发安装 | 正式安装 |
@@ -317,7 +329,7 @@ cargo build --release --locked -p deepseek-code-cli --bin dcl
 | 核心解析、状态、发现 | `cargo test --locked -p deepseek-code-core --lib <filter>` |
 | CLI 格式化、状态文件、斜杠派发 | `cargo test --locked -p deepseek-code-cli --bin dcl <filter>` |
 | 真实进程、HTTP 形状、会话 DB | `cargo test --locked -p deepseek-code-cli --test <group> <module>::<filter>`（`<group>` 含 `tools_cli`、`terminal_pty`、`sessions_misc`、`worker_sessions`、`hooks_security`、`super_agent`、`sandbox`、`diagnostics`） |
-| REPL 提示、面板渲染、按键处理 | Linux/macOS 优先 `cargo test --locked -p deepseek-code-cli --test terminal_pty` 或 `tmux`；Windows 用 `$SKILL_DIR/scripts/drive_dcl.py`（见 §10 与 `references/pty-harness.md`） |
+| REPL 提示、面板渲染、按键处理 | 优先直接运行 `$SKILL_DIR/scripts/drive_dcl.py`（macOS/Linux 自动用 `tmux`，Windows 自动用 ConPTY；加 `--mock-provider` 自动预置合法 mock 配置与信任，见 §10 与 `references/pty-harness.md`）或 `cargo test --locked -p deepseek-code-cli --test terminal_pty` |
 
 **复用现有测试基础设施，勿手写一次性测试脚手架**：
 
@@ -339,13 +351,22 @@ env -u DEEPSEEK_CODE_DATA_DIR -u DEEPSEEK_CODE_BACKGROUND_CONTROL -u DEEPSEEK_CO
 
 `/skills`、`/plugins`、`/tools` 打开整页面板。`←/→` 切标签，`Space` 切启用状态，`Tab` 切换按需加载（仅 Tools → Built-in），`Enter` 打开详情或状态选择，`Esc` 关闭。
 
-非终端可用 `"$DCL" skills list`、`"$DCL" config show`、`"$DCL" plugin list`、`"$DCL" mcp list`；技能列表含完整正文，可用 Python 或 jq 汇总。管道 stdin 启动 REPL 会报 `repl requires interactive stdin`。Linux、macOS 可分配 PTY 或使用 tmux；Windows 用已有 `$DCL` 驱动 ConPTY，例如：
+非终端可用 `"$DCL" skills list`、`"$DCL" config show`、`"$DCL" plugin list`、`"$DCL" mcp list`；技能列表含完整正文，可用 Python 或 jq 汇总。管道 stdin 启动 REPL 会报 `repl requires interactive stdin`。验证 REPL 面板时**直接使用跨平台的 `$SKILL_DIR/scripts/drive_dcl.py`**（macOS/Linux 自动用 `tmux`，无需额外 Python 依赖；Windows 自动用 ConPTY，需 `pywinpty` 与 `pyte`）：
 
-```powershell
-python "$SKILL_DIR/scripts/drive_dcl.py" --bin "$DCL" --cwd "$PROJECT" --data-dir "$TEST_DATA" --config "$MOCK_CONFIG" --outdir "$SHOTS" --steps '/skills' '@Esc'
+```bash
+# macOS / Linux（无需手写 config.json，--mock-provider 自动预置合法 providers.json 与信任）
+python3 "$SKILL_DIR/scripts/drive_dcl.py" --bin "$DCL" --cwd "$PROJECT" --mock-provider \
+  --outdir "$SHOTS" --rows 20 --cols 120 \
+  --steps '/config' '=color-scheme' '@Ctrl+U' '=language' '@Enter' '@Esc'
 ```
 
-`TEST_DATA`、`SHOTS` 是临时目录，`MOCK_CONFIG` 指向本地模拟端点配置。Windows 驱动需要 pywinpty 和 pyte；TUI 绘制在 stderr，采集两路输出并对渲染后的屏幕做断言。临时目录预置、Win32 按键、滚屏及 `/config` 四个记忆开关的面板、持久化与实际请求验收见 [PTY 驱动说明](references/pty-harness.md)。
+```powershell
+# Windows ConPTY（同样支持 --mock-provider，或用 --data-dir + --config 指定自定义配置）
+python "$SKILL_DIR/scripts/drive_dcl.py" --bin "$DCL" --cwd "$PROJECT" --mock-provider `
+  --outdir "$SHOTS" --steps '/skills' '@Esc'
+```
+
+步骤语法：`'/cmd'` 输入并回车、`'=text'` 仅输入字面文本不回车（适合面板内搜索过滤）、`'@Key'` 发送按键（支持 `Enter`、`Esc`、`Space`、`Tab`、`Left`、`Right`、`Up`、`Down`、`Ctrl+U`）。`TEST_DATA`、`SHOTS` 是临时目录；临时目录预置、Win32 按键、滚屏及 `/config` 四个记忆开关的面板、持久化与实际请求验收见 [PTY 驱动说明](references/pty-harness.md)。
 
 ## 11. 排查配置、技能与 MCP
 
