@@ -419,6 +419,7 @@ fn apply_runtime_rules(
     session: &str,
     rules: &[&Prepared],
     publish: bool,
+    member_session: Option<&crate::db::session_store::SessionDb>,
 ) -> Result<()> {
     manager.update_runtime_rules(session, publish, |next| {
         for prepared in rules {
@@ -451,6 +452,18 @@ fn apply_runtime_rules(
                 }
             }
         }
+        if let Some(shard) = member_session.filter(|_| publish) {
+            // Layers are ordered allow, ask, deny, matching runtime precedence.
+            let rules: HashMap<_, _> = next
+                .iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            shard.repository().set_preference(
+                crate::db::session_store::settings::ROUTER_SDK_RULES,
+                Some(&rules),
+            )?;
+        }
         Ok(())
     })
 }
@@ -482,6 +495,7 @@ fn apply_session_directories(
 }
 
 pub struct Updates {
+    member_session: Option<crate::db::session_store::SessionDb>,
     manager: Arc<PermissionManager>,
     session: String,
     settings: Option<SettingsScope>,
@@ -493,7 +507,13 @@ impl Updates {
             manager,
             session,
             settings: None,
+            member_session: None,
         }
+    }
+
+    pub fn with_member_session(mut self, session: crate::db::session_store::SessionDb) -> Self {
+        self.member_session = Some(session);
+        self
     }
 
     pub fn with_settings(mut self, settings: SettingsScope) -> Self {
@@ -579,7 +599,7 @@ impl Updates {
             }
         }
         let rules: Vec<&Prepared> = prepared.iter().collect();
-        apply_runtime_rules(&self.manager, &self.session, &rules, false)?;
+        apply_runtime_rules(&self.manager, &self.session, &rules, false, None)?;
         if !publish {
             return Ok(());
         }
@@ -594,7 +614,13 @@ impl Updates {
             written.push((edit.path.clone(), edit.original.clone()));
         }
         let result = (|| {
-            apply_runtime_rules(&self.manager, &self.session, &rules, true)?;
+            apply_runtime_rules(
+                &self.manager,
+                &self.session,
+                &rules,
+                true,
+                self.member_session.as_ref(),
+            )?;
             for update in &prepared {
                 if let Prepared::Mode { mode, .. } = update {
                     self.manager.set_mode(*mode);
@@ -620,6 +646,14 @@ impl Updates {
 
     pub fn clear(&self) {
         self.manager.clear_runtime_rules(&self.session);
+        if let Some(shard) = &self.member_session {
+            if let Err(error) = shard
+                .repository()
+                .set_preference(crate::db::session_store::settings::ROUTER_SDK_RULES, None)
+            {
+                tracing::warn!("Could not clear member SDK rules: {error}");
+            }
+        }
     }
 }
 pub struct Cleanup(pub Arc<Updates>);

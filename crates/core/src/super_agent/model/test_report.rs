@@ -110,9 +110,11 @@ impl TestReport {
             ensure!(!row.tests.is_empty(), "No tests for {}", row.criterion);
             for test in &row.tests {
                 ensure!(
-                    [&test.test_id, &test.command_ref, &test.evidence_ref]
+                    [&test.test_id, &test.command_ref]
                         .iter()
-                        .all(|s| !s.trim().is_empty()),
+                        .all(|s| !s.trim().is_empty())
+                        && (test.result == TestResult::NotRun
+                            || !test.evidence_ref.trim().is_empty()),
                     "Incomplete test evidence for {}",
                     row.criterion
                 );

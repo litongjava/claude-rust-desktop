@@ -1676,7 +1676,16 @@ async fn tester_worker(dir: &Path) -> Result<()> {
         PermissionMode::BypassPermissions,
     )?;
     if author {
-        let request = json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"smoke","target":repo.repository_id,"command":"printf 'TAP version 13\\n1..1\\nok 1 - smoke\\n'","assertion":"one passing test"}]}});
+        let request = json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"smoke","target":repo.repository_id,"command":"git ls-files --error-unmatch file.txt","expected_line":"file.txt","assertion":"file.txt is tracked"}]}});
+        child_policy.set_launch_rules(
+            &b.session,
+            [("CrpSubmit".to_string(), PermissionAction::Deny)].into(),
+        )?;
+        let (_, local, denied) = engine
+            .execute_tool_call("CrpSubmit", &request, "local-deny")
+            .await;
+        ensure!(denied && local.contains("deny"), "{local}");
+        child_policy.set_launch_rules(&b.session, Default::default())?;
         let rules = [("CrpSubmit".to_string(), PermissionAction::Deny)].into();
         router
             .repository()
@@ -1723,7 +1732,7 @@ async fn tester_worker(dir: &Path) -> Result<()> {
             .await;
         ensure!(!err, "{msg}");
         let receipt: serde_json::Value = serde_json::from_str(&msg)?;
-        ensure!(receipt["executed"] == 1, "{receipt}");
+        ensure!(receipt["named_check"] == "file.txt", "{receipt}");
         let (_,msg,err)=engine.execute_tool_call("CrpSubmit",&json!({"kind":"test","payload":{"verdict":"PASS","receipts":[receipt["receipt_id"]]}}),"report").await;
         ensure!(!err, "{msg}");
     }

@@ -684,6 +684,7 @@ async fn run_inner(
     let mcp = session.sdk_mcp_transport.as_ref().context("SDK MCP transport unavailable")?.broker.clone();
     let updates = Arc::new(
         permission_updates::Updates::new(session.permissions.clone(), session.id.clone())
+            .with_member_session(session.store.db.open_session(&session.id)?)
             .with_settings(permission_updates::SettingsScope {
                 data_dir: session.paths.data_dir.clone(),
                 workspace: session.workspace.clone(),

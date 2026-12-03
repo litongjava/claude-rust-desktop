@@ -1446,39 +1446,23 @@ fn read_permission_snapshot(
     let mut snapshot = read_local_permissions(data_dir, workspace, db, session)?;
     if let Some(shard) = db.select_session(session)?.selected_shard() {
         let stores = std::sync::Arc::new(shard.scoped_stores());
-        if let Some((id, crate::super_agent::MemberRole::Tester)) =
-            crate::super_agent::role::membership(&stores, session)?
-        {
+        if let Some((id, _member)) = crate::super_agent::role::membership(&stores, session)? {
             let task = crate::super_agent::TaskStore::new(stores.clone(), data_dir.into())
                 .get_task(&id)?
-                .context("Missing Tester task")?;
+                .context("Missing member task")?;
             let router = stores.open_session(&task.router_session_id)?;
             let router_workspace = crate::runtime::SessionStore::new(stores.clone())
                 .workspace(router.id(), &data_dir.join("data/workspaces"))?;
             let mut parent =
                 read_local_permissions(data_dir, &router_workspace, &router, router.id())?;
-            let flags = router
-                .repository()
-                .preference(crate::db::session_store::settings::ROUTER_LAUNCH_RULES)?
-                .unwrap_or_default();
-            for (key, action) in flags {
-                if action == crate::permissions::rules::PermissionAction::Deny {
-                    parent.rules.insert(key, action);
-                } else {
-                    parent.rules.entry(key).or_insert(action);
+            use crate::db::session_store::settings::{ROUTER_LAUNCH_RULES, ROUTER_SDK_RULES};
+            for setting in [ROUTER_LAUNCH_RULES, ROUTER_SDK_RULES] {
+                for (key, action) in router.repository().preference(setting)?.unwrap_or_default() {
+                    merge_member_rule(&mut parent.rules, key, action);
                 }
             }
             for (pattern, action) in parent.rules {
-                use crate::permissions::rules::PermissionAction::*;
-                snapshot
-                    .rules
-                    .entry(pattern)
-                    .and_modify(|child| {
-                        if action == Deny || (*child == Allow && action == Confirm) {
-                            *child = action.clone();
-                        }
-                    })
-                    .or_insert(action);
+                merge_member_rule(&mut snapshot.rules, pattern, action);
             }
             snapshot.directories.extend(parent.directories);
             snapshot.directories.sort();
@@ -1489,21 +1473,34 @@ fn read_permission_snapshot(
     Ok(snapshot)
 }
 
-/// Refresh restrictions for each direct Tester call, including approval rechecks.
+fn merge_member_rule(
+    rules: &mut HashMap<String, crate::permissions::rules::PermissionAction>,
+    key: String,
+    action: crate::permissions::rules::PermissionAction,
+) {
+    use crate::permissions::rules::PermissionAction::*;
+    let old = rules.entry(key).or_insert(Allow);
+    if *old == Allow || action == Deny {
+        *old = action;
+    }
+}
+
+/// Refresh restrictions for each direct member call, including approval rechecks.
 /// Live native mode transitions use the ordinary child control channel.
-pub(super) fn refresh_tester_rules(
+pub(super) fn refresh_member_rules(
     runtime: &crate::super_agent::crp::ToolRuntime,
     workspace: &Path,
     manager: &crate::permissions::PermissionManager,
 ) -> Result<()> {
-    let mut snapshot = read_permission_snapshot(
+    let snapshot = read_permission_snapshot(
         &runtime.data_dir,
         workspace,
         &runtime.db,
         &runtime.session_id,
     )?;
-    snapshot.mode = None;
-    apply_permission_snapshot(manager, &runtime.session_id, snapshot)
+    manager.set_router_rules(&runtime.session_id, snapshot.rules)?;
+    manager.set_session_directories(&runtime.session_id, snapshot.directories);
+    Ok(())
 }
 
 fn read_local_permissions(

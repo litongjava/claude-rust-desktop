@@ -1,5 +1,5 @@
 use super::{
-    formats::{self, CheckProtocol, Counts, Parser},
+    formats::{self, Counts, OutputMatch, Parser},
     *,
 };
 use crate::tools::bash_process::ShellObserver;
@@ -18,12 +18,12 @@ struct Pipe {
     error: Option<String>,
 }
 impl Pipe {
-    fn new(format: &CheckProtocol) -> Result<Self> {
+    fn new(expected: &Option<OutputMatch>) -> Result<Self> {
         Ok(Self {
             pending: Vec::new(),
             first: Vec::new(),
             hash: Sha256::new(),
-            parser: Parser::new(format)?,
+            parser: Parser::new(expected)?,
             error: None,
         })
     }
@@ -55,26 +55,27 @@ impl Pipe {
 }
 
 pub(super) struct Observer {
-    auto: bool,
     output_dir: PathBuf,
     pipes: Mutex<[Pipe; 2]>,
     done: Mutex<Option<oneshot::Sender<Value>>>,
 }
 impl Observer {
-    pub fn new(dir: PathBuf, format: &CheckProtocol) -> Result<(Self, oneshot::Receiver<Value>)> {
+    pub fn new(
+        dir: PathBuf,
+        expected: &Option<OutputMatch>,
+    ) -> Result<(Self, oneshot::Receiver<Value>)> {
         fs::create_dir(&dir)?;
         let (tx, rx) = oneshot::channel();
         Ok((
             Self {
-                auto: matches!(format, CheckProtocol::Auto { .. }),
                 output_dir: dir,
-                pipes: Mutex::new([Pipe::new(format)?, Pipe::new(format)?]),
+                pipes: Mutex::new([Pipe::new(expected)?, Pipe::new(expected)?]),
                 done: Mutex::new(Some(tx)),
             },
             rx,
         ))
     }
-    pub fn evidence(&self) -> (Value, bool, Result<Counts>) {
+    pub fn evidence(&self) -> (Value, Result<Option<Counts>>) {
         let mut pipes = self.pipes.lock().unwrap();
         let mut evidence = Vec::new();
         for (i, p) in pipes.iter_mut().enumerate() {
@@ -83,32 +84,16 @@ impl Observer {
             }
             evidence.push(json!({"sha256":format!("{:x}",p.hash.clone().finalize()),"first_output":String::from_utf8_lossy(&p.first),"matched_line":p.parser.witness}));
         }
-        let known = pipes
-            .iter()
-            .filter_map(|p| p.parser.known_suite)
-            .collect::<Vec<_>>();
-        let totals = pipes.iter().try_fold(Counts::default(), |mut sum, p| {
+        let counts = pipes.iter().try_fold(None::<Counts>, |mut total, p| {
             if let Some(error) = &p.error {
                 anyhow::bail!("{error}");
             }
-            sum.combine(p.parser.finish()?)?;
-            Ok(sum)
-        });
-        let recognized = !known.is_empty();
-        let totals = totals.and_then(|sum| {
-            if recognized && !self.auto {
-                let mut counts = Counts::default();
-                for c in known {
-                    counts.combine(c)?;
-                }
-                ensure!(
-                    counts.executed() > 0 && counts.failed == 0,
-                    "Named check contradicts suite results"
-                );
+            if let Some(c) = p.parser.finish()? {
+                total.get_or_insert_default().combine(c)?;
             }
-            Ok(sum)
+            Ok(total)
         });
-        (json!(evidence), recognized, totals)
+        (json!(evidence), counts)
     }
 }
 impl ShellObserver for Observer {
@@ -195,28 +180,13 @@ fn file_identity(root: &Path, rel: &Path) -> Result<(u32, Vec<u8>)> {
 }
 
 pub(super) struct JunitFiles {
-    pattern: globset::GlobSet,
     checkout: PathBuf,
     scratch: PathBuf,
     before: BTreeMap<PathBuf, String>,
 }
 impl JunitFiles {
-    pub fn prepare(root: &Path, scratch: &Path, patterns: &[String]) -> Result<Self> {
-        let mut builder = globset::GlobSetBuilder::new();
-        ensure!(!patterns.is_empty(), "Missing JUnit report pattern");
-        for p in patterns {
-            ensure!(
-                super::super::discovery::is_plain_relative_path(p) && p.ends_with(".xml"),
-                "Expected relative JUnit XML pattern"
-            );
-            builder.add(
-                globset::GlobBuilder::new(p)
-                    .literal_separator(true)
-                    .build()?,
-            );
-        }
+    pub fn prepare(root: &Path, scratch: &Path) -> Result<Self> {
         let mut files = Self {
-            pattern: builder.build()?,
             checkout: root.canonicalize()?,
             scratch: scratch.canonicalize()?,
             before: BTreeMap::new(),
@@ -249,7 +219,7 @@ impl JunitFiles {
         {
             let entry = entry?;
             let rel = entry.path().strip_prefix(root)?;
-            if !entry.file_type().is_file() || !self.pattern.is_match(rel) {
+            if !entry.file_type().is_file() || rel.extension().is_none_or(|ext| ext != "xml") {
                 continue;
             }
             let mut bytes = Vec::new();
@@ -264,7 +234,7 @@ impl JunitFiles {
         }
         Ok(result)
     }
-    pub fn read(&self, counts: &mut Counts, auto: bool) -> Result<Value> {
+    pub fn read(&self, counts: &mut Counts) -> Result<Value> {
         let mut reports = Vec::new();
         // Scratch was created empty by the host. Checked-in report fixtures
         // are excluded using the pre-command digest from the selected input.
@@ -272,7 +242,7 @@ impl JunitFiles {
             self.visit(root, |path, bytes| {
                 let hash = digest(bytes);
                 if directory == "scratch" || self.before.get(path) != Some(&hash) {
-                    if auto && !is_junit(bytes)? {
+                    if !is_junit(bytes)? {
                         return Ok(());
                     }
                     formats::junit(bytes, counts)?;
@@ -281,7 +251,6 @@ impl JunitFiles {
                 Ok(())
             })?;
         }
-        ensure!(auto || !reports.is_empty(), "No new JUnit output");
         Ok(json!(reports))
     }
 }

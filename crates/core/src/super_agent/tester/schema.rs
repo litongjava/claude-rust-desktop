@@ -30,11 +30,11 @@ pub(crate) fn definitions(turn: &TesterTurn) -> Vec<ToolDefinition> {
             ],
         );
         (
-            "Submit test with every CrpRunTest receipt and a defect for each failure.",
+            "Submit receipts and a defect for each failure. For FAIL, list dependent checks in not_run with test_id and reason.",
             envelope(
                 "test",
                 object(
-                    json!({"verdict":{"type":"string","enum":["PASS","FAIL"]},"receipts":array(string.clone()),"defects":array(defect)}),
+                    json!({"verdict":{"type":"string","enum":["PASS","FAIL"]},"receipts":array(string.clone()),"defects":array(defect),"not_run":array(object(json!({"test_id":string,"reason":string}),&["test_id","reason"]))}),
                     &["verdict", "receipts"],
                 ),
             ),

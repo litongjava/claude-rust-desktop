@@ -1047,15 +1047,7 @@ impl Session {
                 true,
             )?
         };
-        if missing_workspace.is_none()
-            && deepseek_code_core::super_agent::role::load(&db, &id)?.is_router()
-        {
-            store.db.open_session(&id)?.repository().set_preference(
-                deepseek_code_core::db::session_store::settings::ROUTER_LAUNCH_RULES,
-                Some(&launch_rules),
-            )?;
-        }
-        let mut merged = launch_rules;
+        let mut merged = launch_rules.clone();
         for (rule, action) in loaded.rules {
             match merged.get(&rule) {
                 Some(deepseek_code_core::permissions::rules::PermissionAction::Deny) => {}
@@ -1119,6 +1111,16 @@ impl Session {
         if let Some(job) = &active_job {
             anyhow::ensure!(cli.allowed_tools.is_empty() && cli.disallowed_tools.is_empty(), "This session has active background work; attach without launch tool rules, or stop the worker before changing them");
             anyhow::ensure!(!explicit_mode, "This session has active background work; resume without an explicit permission mode and use /tasks attach {} to change its mode", job.id);
+        }
+        if missing_workspace.is_none() && active_job.is_none() && !internal_worker {
+            use deepseek_code_core::db::session_store::settings::{
+                ROUTER_LAUNCH_RULES, ROUTER_SDK_RULES,
+            };
+            let shard = store.db.open_session(&id)?;
+            shard
+                .repository()
+                .set_preference(ROUTER_LAUNCH_RULES, Some(&launch_rules))?;
+            shard.repository().set_preference(ROUTER_SDK_RULES, None)?;
         }
         let selected_mode = if missing_workspace.is_some() {
             PermissionMode::AskPermissions
@@ -5244,6 +5246,46 @@ mod event_tests {
             super::event_json(&pipeline).unwrap()["input"]["file_path"],
             "file.txt"
         );
+    }
+
+    #[tokio::test]
+    async fn agent_launch_deny_survives_role_switch_and_router_attachment() -> anyhow::Result<()> {
+        use deepseek_code_core::{
+            db::session_store::settings::ROUTER_LAUNCH_RULES, permissions::rules::PermissionAction,
+            super_agent::role,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+        let selection = || {
+            Selection {
+            providers: vec![serde_json::from_value(json!({"id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1","api_key":"unused","api_format":"openai","enabled":true,"models":[{"id":"fixture","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]})).unwrap()],
+            provider_id:"fixture".into(), model:"fixture".into(),
+        }
+        };
+        let flags = Cli::try_parse_with_mode_source(["dcl", "--disallowed-tools", "Bash"])?;
+        let first = Session::open(&flags, &paths, selection(), None).await?;
+        let id = first.id.clone();
+        let shard = first.store.db.open_session(&id)?;
+        role::set(&first.store.db, &id, role::Role::Router)?;
+        let saved = || shard.repository().preference(ROUTER_LAUNCH_RULES);
+        assert_eq!(saved()?.unwrap().get("Bash"), Some(&PermissionAction::Deny));
+        first.close().await?;
+        let job = uuid::Uuid::new_v4();
+        let dir = paths
+            .data_dir
+            .join("tasks/background")
+            .join(job.to_string());
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("session-owners.json"),
+            json!({"parent":shard.incarnation(),"execution":shard.incarnation()}).to_string(),
+        )?;
+        std::fs::write(dir.join("state.json"),json!({"id":job,"session_id":id,"parent_session_id":id,"title":"fixture","status":"running","started_ms":0,"heartbeat_ms":0,"supervisor_pid":std::process::id(),"launched":true}).to_string())?;
+        let cli = Cli::try_parse_with_mode_source(["dcl"])?;
+        let attached = Session::open(&cli, &paths, selection(), Some(&id)).await?;
+        assert_eq!(saved()?.unwrap().get("Bash"), Some(&PermissionAction::Deny));
+        attached.close().await?;
+        Ok(())
     }
 
     #[tokio::test]

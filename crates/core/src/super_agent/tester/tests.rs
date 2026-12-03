@@ -172,6 +172,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(repos: usize, snapshot: bool) -> Result<Self> {
+        Self::with_attributes(repos, snapshot, None)
+    }
+    fn with_attributes(repos: usize, snapshot: bool, attributes: Option<&str>) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let data = root.path().join("data");
         let db = Arc::new(Stores::open(&data)?);
@@ -181,6 +184,10 @@ impl Fixture {
         for index in 0..repos {
             let path = root.path().join(format!("repo {index}"));
             source(&path)?;
+            if let Some(attributes) = attributes {
+                fs::write(path.join(".gitattributes"), attributes)?;
+                commit(&path)?;
+            }
             paths.push(path);
         }
         if snapshot {
@@ -397,7 +404,7 @@ fn engine(
     .with_permission_host(false))
 }
 
-fn check(task: &TaskRecord, command: &str, protocol: CheckProtocol) -> Check {
+fn check(task: &TaskRecord, command: &str, expected: Option<OutputMatch>) -> Check {
     let target = if let Some(n) = task.non_git_targets.first() {
         InputTarget::Snapshot(n.path.clone())
     } else {
@@ -411,14 +418,12 @@ fn check(task: &TaskRecord, command: &str, protocol: CheckProtocol) -> Check {
         target,
         command: command.into(),
         shell: Some(if cfg!(windows) { "powershell" } else { "bash" }.into()),
-        protocol,
+        expected,
         snapshot_files: Default::default(),
     }
 }
-fn named() -> CheckProtocol {
-    CheckProtocol::Named {
-        expected: OutputMatch::Line("verified".into()),
-    }
+fn named() -> Option<OutputMatch> {
+    Some(OutputMatch::Line("verified".into()))
 }
 fn script(unix: &str, windows: &str) -> String {
     if cfg!(windows) { windows } else { unix }.into()
@@ -529,20 +534,12 @@ async fn pinned_run_evidence_matrix() -> Result<()> {
         .await?;
         assert_eq!(invalid.outcome, RunOutcome::InvalidEvidence, "{invalid:?}");
         assert!(save("overlay", report(&task, &invalid)).is_err());
-        let zero = run(
-            &f,
-            &mut e,
-            &check(&task, "echo 1..0", CheckProtocol::Tap13),
-            timeout,
-        )
-        .await?;
+        let zero = run(&f, &mut e, &check(&task, "echo 1..0", None), timeout).await?;
         assert_eq!(zero.outcome, RunOutcome::InvalidEvidence);
         // Stale XML cannot attest a run; newly generated reports are parsed on
         // the host and the report hashes are bound to the log.
         let xml = "<testsuite><testcase name='real'/></testsuite>";
-        let junit = CheckProtocol::Junit {
-            patterns: vec!["**/TEST-*.xml".into()],
-        };
+        let junit = None;
         // Use each supported report root in a different pin scenario.
         let cmd = if snapshot {
             script(
@@ -636,8 +633,8 @@ async fn real_cargo_and_script_with_member_sandbox() -> Result<()> {
         } else {
             "unsandboxed"
         };
-        for (command, protocol) in [(script, named()), (cargo.as_str(), CheckProtocol::Cargo)] {
-            let is_named = matches!(protocol, CheckProtocol::Named { .. });
+        for (command, protocol) in [(script, named()), (cargo.as_str(), None)] {
+            let is_named = protocol.is_some();
             let r = run(
                 &f,
                 &mut e,
@@ -658,7 +655,7 @@ async fn real_cargo_and_script_with_member_sandbox() -> Result<()> {
             assert_eq!(r.isolation, expected);
             eprintln!(
                 "pinned command {:?} isolation={} exit={:?} cases={} named_check={:?}",
-                r.check.protocol, r.isolation, r.exit_code, r.executed, r.named_check
+                r.check.expected, r.isolation, r.exit_code, r.executed, r.named_check
             );
         }
         assert!(
@@ -671,9 +668,7 @@ async fn real_cargo_and_script_with_member_sandbox() -> Result<()> {
     } else {
         "awk 'BEGIN {for(i=0;i<7000;i++) printf \"%0100d\\n\", i; print \"checked-42\"; for(i=0;i<7000;i++) printf \"%0100d\\n\", i}'"
     };
-    let expression = CheckProtocol::Named {
-        expected: OutputMatch::Expression("^checked-[0-9]+$".into()),
-    };
+    let expression = Some(OutputMatch::Expression("^checked-[0-9]+$".into()));
     let large = run(
         &f,
         &mut e,
@@ -759,3 +754,130 @@ async fn interrupted_member_tests_have_failure_receipts() -> Result<()> {
 #[path = "authority_tests.rs"]
 mod authority_tests;
 pub(in crate::super_agent) use authority_tests::authority_matrix;
+
+#[test]
+fn build_configuration_is_never_an_admissible_fixture() {
+    for name in [
+        "CMakeLists.txt",
+        "Makefile",
+        "build.rs",
+        "package.json",
+        "conftest.py",
+        "vitest.config.ts",
+    ] {
+        let path = format!("tests/{name}");
+        let policy = TestPathPolicy {
+            additional_paths: [path.clone()].into(),
+        };
+        assert!(!policy.permits(&path), "{path}");
+    }
+    assert!(TestPathPolicy::default().permits("tests/data.txt"));
+}
+
+#[test]
+fn launch_ignores_build_output_and_rejects_foreign_checkout_commands() -> Result<()> {
+    let f = Fixture::new(1, false)?;
+    let task = f.record()?;
+    let repo = &task.repositories[0];
+    let info = git(
+        &repo.worktree_path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "info/exclude",
+        ],
+    )?;
+    fs::create_dir_all(Path::new(&info).parent().unwrap())?;
+    fs::write(info, "/build-output/\n")?;
+    fs::create_dir(repo.worktree_path.join("build-output"))?;
+    fs::write(repo.worktree_path.join("build-output/cache"), "unchanged")?;
+    runner::confirm_inputs(f.store.data_dir(), &task, TestStage::Submission)?;
+    let author = prepare_test_checkout(
+        &f.store,
+        &f.task,
+        &repo.repository_id,
+        uuid::Uuid::new_v4(),
+        &Default::default(),
+    )?;
+    let reviewer =
+        session::prepare_review_worktree(&repo.repo_root, &repo.base_commit, &f.task, 1)?;
+    for path in [
+        &author,
+        &repo.worktree_path,
+        &reviewer.worktree_root,
+        &repo.repo_root,
+    ] {
+        let cmd = format!("pytest \"{}/tests\"", path.display());
+        assert!(runner::relative_command(&f.store, &task, &cmd)
+            .unwrap_err()
+            .to_string()
+            .contains("relative to the repository root"));
+    }
+    runner::relative_command(&f.store, &task, "pytest tests")?;
+    fs::write(repo.worktree_path.join("untracked"), "dirty")?;
+    assert!(runner::confirm_inputs(f.store.data_dir(), &task, TestStage::Submission).is_err());
+    Ok(())
+}
+
+#[test]
+fn promotion_compares_and_writes_git_checkout_form() -> Result<()> {
+    let f = Fixture::with_attributes(1, false, Some("tests/*.txt text eol=crlf\n"))?;
+    let task = f.record()?;
+    let r = &task.repositories[0];
+    let file = r.worktree_path.join("tests/existing.txt");
+    assert_eq!(fs::read(&file)?, b"fixture\r\n");
+    check_clean(&r.worktree_path, false).context("initial CRLF checkout")?;
+    let author = prepare_test_checkout(
+        &f.store,
+        &f.task,
+        &r.repository_id,
+        uuid::Uuid::new_v4(),
+        &Default::default(),
+    )?;
+    identity(&author)?;
+    fs::write(author.join("tests/existing.txt"), "replacement\n")?;
+    promote_test_range(
+        &f.store,
+        &f.task,
+        &[TestPatch {
+            repository_id: r.repository_id.clone(),
+            tip: commit(&author)?,
+        }],
+    )
+    .with_context(|| {
+        format!(
+            "promotion status {:?}",
+            git(&r.worktree_path, &["status", "--porcelain"])
+        )
+    })?;
+    assert_eq!(fs::read(file)?, b"replacement\r\n");
+    check_clean(&r.worktree_path, false)
+}
+
+#[cfg(windows)]
+#[test]
+fn git_import_uses_the_drive_qualified_path() -> Result<()> {
+    assert_eq!(path_text(Path::new(r"\\?\C:\repo"))?, r"C:\repo");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshot_run_accepts_a_symlinked_temporary_directory() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let target = root.path().join("scratch");
+    fs::create_dir(&target)?;
+    let alias = root.path().join("linked-scratch");
+    std::os::unix::fs::symlink(&target, &alias)?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .env("TMPDIR",&alias)
+        .args(["--exact","super_agent::tester::tests::authority_tests::snapshot_patch_runs_only_its_versioned_sources"])
+        .output()?;
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && output.contains("1 passed"),
+        "{output}"
+    );
+    Ok(())
+}

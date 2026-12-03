@@ -51,7 +51,15 @@ struct PatchRow {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Unrun {
+    test_id: String,
+    reason: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ResultSubmission {
+    #[serde(default)]
+    not_run: Vec<Unrun>,
     verdict: TestVerdict,
     receipts: Vec<uuid::Uuid>,
     #[serde(default)]
@@ -120,8 +128,8 @@ fn checks(plan: &TestPlan, task: &TaskRecord, scope: &Scope, plan_id: &str) -> R
             (None, None) => None,
             _ => bail!("Choose either expected_line or expected_pattern for a custom check"),
         };
-        let protocol = CheckProtocol::Auto { expected };
-        formats::Parser::new(&protocol).context("Correct the named check line or expression")?;
+
+        formats::Parser::new(&expected).context("Correct the named check line or expression")?;
         result.push(Check {
             plan_id: plan_id.into(),
             criterion: row.criterion.clone(),
@@ -131,7 +139,7 @@ fn checks(plan: &TestPlan, task: &TaskRecord, scope: &Scope, plan_id: &str) -> R
             command: row.command.clone(),
             shell: None,
             snapshot_files: Default::default(),
-            protocol,
+            expected,
         });
     }
     ensure!(
@@ -191,7 +199,11 @@ fn patch_files(
         patch.body["snapshot_files"].clone(),
     )?)
 }
-fn plan_checks(store: &TaskStore, task: &TaskRecord, b: &Assignment) -> Result<Vec<Check>> {
+pub(super) fn plan_checks(
+    store: &TaskStore,
+    task: &TaskRecord,
+    b: &Assignment,
+) -> Result<Vec<Check>> {
     let id = b
         .scope
         .turn
@@ -342,7 +354,9 @@ pub(super) fn submit_bound(
                 request.payload,
                 "test_plan: supply checks with criterion, test_id, target, command and assertion",
             )?;
-            checks(&plan, task, &b.scope, "author")?;
+            for check in checks(&plan, task, &b.scope, "author")? {
+                runner::relative_command(&store, task, &check.command)?;
+            }
             for repo in &task.repositories {
                 let path = prepare_test_checkout(
                     &store,
@@ -410,6 +424,24 @@ pub(super) fn submit_bound(
                 "test: supply PASS or FAIL, receipt IDs and defects for failures",
             )?;
             let mut rows = BTreeMap::<String, Vec<Value>>::new();
+            if !result.not_run.is_empty() {
+                ensure!(
+                    result.verdict == TestVerdict::Fail,
+                    "Only FAIL may list a planned check as not run"
+                );
+                let planned = plan_checks(&store, task, b)?;
+                for unrun in result.not_run {
+                    ensure!(
+                        !unrun.reason.trim().is_empty(),
+                        "Give a reason for each check not run"
+                    );
+                    let check = planned
+                        .iter()
+                        .find(|c| c.test_id == unrun.test_id)
+                        .context("Use a planned test_id for each check not run")?;
+                    rows.entry(check.criterion.clone()).or_default().push(json!({"test_id":check.test_id,"result":"NOT_RUN","reason":unrun.reason,"command_ref":digest(&serde_json::to_vec(check)?),"evidence_ref":""}));
+                }
+            }
             for id in result.receipts {
                 let bytes = fs::read(
                     store
@@ -489,7 +521,38 @@ async fn run_selected(
     )
     .await?;
     assignment::authorize_tool(runtime, "CrpRunTest", &serde_json::Value::Null)?;
-    Ok(
-        json!({"receipt_id":receipt.id,"test_id":check.test_id,"criterion":check.criterion,"outcome":receipt.outcome,"exit_code":receipt.exit_code,"executed":receipt.executed,"named_check":receipt.named_check,"reason":receipt.reason}),
-    )
+    run_output(&store, &task, &receipt)
+}
+
+pub(super) fn run_output(
+    store: &TaskStore,
+    task: &TaskRecord,
+    receipt: &RunReceipt,
+) -> Result<Value> {
+    let check = &receipt.check;
+    let log_path =
+        runner::artifacts(store.data_dir(), task).join(format!("test-{}.log", receipt.id));
+    let mut response = json!({"receipt_id":receipt.id,"test_id":check.test_id,"criterion":check.criterion,"outcome":receipt.outcome,"exit_code":receipt.exit_code,"executed":receipt.executed,"counts":receipt.counts,"named_check":receipt.named_check,"reason":receipt.reason,"log_path":log_path});
+    if receipt.outcome != RunOutcome::Passed {
+        let log: Value = serde_json::from_slice(&fs::read(log_path)?)?;
+        response["excerpt"] = json!(failure_excerpt(&log));
+    }
+    Ok(response)
+}
+
+fn failure_excerpt(log: &Value) -> String {
+    let output = ["stderr", "stdout", "error"]
+        .iter()
+        .filter_map(|k| log[*k].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    output
+        .chars()
+        .rev()
+        .take(800)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
 }

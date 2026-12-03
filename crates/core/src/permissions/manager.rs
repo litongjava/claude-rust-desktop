@@ -85,6 +85,12 @@ enum AutoPolicy {
     Classify,
 }
 
+#[derive(Clone, Default, serde::Serialize)]
+struct LaunchRules {
+    local: HashMap<String, PermissionAction>,
+    router: HashMap<String, PermissionAction>,
+}
+
 pub struct PermissionManager {
     bypass_available: std::sync::atomic::AtomicBool,
     full_access_available: std::sync::atomic::AtomicBool,
@@ -99,7 +105,7 @@ pub struct PermissionManager {
     mode: Mutex<ModeSnapshot>,
     session_rules: Mutex<HashMap<String, HashMap<String, PermissionAction>>>,
     runtime_rules: Mutex<HashMap<String, Vec<HashMap<String, PermissionAction>>>>,
-    launch_rules: Mutex<HashMap<String, HashMap<String, PermissionAction>>>,
+    launch_rules: Mutex<HashMap<String, LaunchRules>>,
     session_directories: Mutex<HashMap<String, Vec<PathBuf>>>,
     always_allow_checker: Mutex<Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>>,
 }
@@ -135,7 +141,7 @@ impl PermissionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(conversation)
-            .cloned()
+            .map(|rules| rules.local.clone())
             .unwrap_or_default()
     }
 
@@ -145,6 +151,22 @@ impl PermissionManager {
         conversation: &str,
         rules: HashMap<String, PermissionAction>,
     ) -> anyhow::Result<()> {
+        self.replace_launch_rules(conversation, rules, |r| &mut r.local)
+    }
+    pub(crate) fn set_router_rules(
+        &self,
+        session: &str,
+        rules: HashMap<String, PermissionAction>,
+    ) -> anyhow::Result<()> {
+        self.replace_launch_rules(session, rules, |r| &mut r.router)
+    }
+
+    fn replace_launch_rules(
+        &self,
+        conversation: &str,
+        rules: HashMap<String, PermissionAction>,
+        layer: impl FnOnce(&mut LaunchRules) -> &mut HashMap<String, PermissionAction>,
+    ) -> anyhow::Result<()> {
         for pattern in rules.keys() {
             super::patterns::validate(pattern)?;
         }
@@ -153,17 +175,17 @@ impl PermissionManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let mut current = self.launch_rules.lock().unwrap_or_else(|e| e.into_inner());
-        if current
-            .get(conversation)
-            .is_some_and(|value| *value == rules)
-            || (rules.is_empty() && !current.contains_key(conversation))
-        {
+        if rules.is_empty() && !current.contains_key(conversation) {
             return Ok(());
         }
-        if rules.is_empty() {
+        let layers = current.entry(conversation.into()).or_default();
+        let previous = layer(layers);
+        if *previous == rules {
+            return Ok(());
+        }
+        *previous = rules;
+        if layers.local.is_empty() && layers.router.is_empty() {
             current.remove(conversation);
-        } else {
-            current.insert(conversation.into(), rules);
         }
         *revision = revision.wrapping_add(1);
         Ok(())
@@ -927,13 +949,18 @@ impl PermissionManager {
             .chain(explicit)
             .collect();
         drop(runtime);
-        actions.extend(
-            self.launch_rules
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&context.conversation_id)
-                .and_then(action),
-        );
+        if let Some(launch) = self
+            .launch_rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&context.conversation_id)
+        {
+            actions.extend(
+                [&launch.local, &launch.router]
+                    .into_iter()
+                    .filter_map(action),
+            );
+        }
         // This ruleset contains explicit overrides only. Defaults are evaluated
         // below by operation, not as an unconditional global Confirm rule.
         for rule in self

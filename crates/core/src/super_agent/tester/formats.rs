@@ -6,20 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CheckProtocol {
-    Auto { expected: Option<OutputMatch> },
-    Cargo,
-    Vitest,
-    Jest,
-    Pytest,
-    GoVerbose,
-    GoJson,
-    Junit { patterns: Vec<String> },
-    Tap13,
-    Named { expected: OutputMatch },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OutputMatch {
     Line(String),
     Expression(String),
@@ -30,6 +16,7 @@ pub struct Counts {
     pub passed: u64,
     pub failed: u64,
     pub skipped: u64,
+    pub suite_failed: bool,
 }
 
 impl Counts {
@@ -60,6 +47,7 @@ pub(super) fn normalize(text: &str) -> String {
     static ANSI: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap());
     ANSI.replace_all(text, "")
+        .replace('\x0f', "")
         .replace("\r\n", "\n")
         .replace('\r', "\n")
 }
@@ -85,7 +73,7 @@ fn cargo(line: &str, totals: &mut Counts) -> Result<()> {
             counter(field, totals)?;
         }
         if verdict == "FAILED" {
-            ensure!(totals.failed > 0, "Contradictory Cargo summary");
+            totals.suite_failed = true;
         }
     }
     Ok(())
@@ -134,7 +122,7 @@ fn jest(line: &str, totals: &mut Counts) -> Result<()> {
     }
     Ok(())
 }
-fn pytest(line: &str, totals: &mut Counts) -> Result<()> {
+fn pytest(line: &str, totals: &mut Counts) -> Result<bool> {
     static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(\d+ [a-z]+(?:, \d+ [a-z]+)*) in [0-9.]+s(?: \([0-9:]+\))?$").unwrap()
     });
@@ -142,8 +130,9 @@ fn pytest(line: &str, totals: &mut Counts) -> Result<()> {
         for field in row[1].split(", ") {
             counter(field, totals)?;
         }
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 fn go_verbose(line: &str, totals: &mut Counts) -> Result<()> {
     if let Some(line) = line.strip_prefix("--- ") {
@@ -168,6 +157,8 @@ fn go_json(line: &str, totals: &mut Counts) -> Result<bool> {
     let test = record["Test"].as_str().is_some_and(|s| !s.is_empty());
     if test {
         totals.add(1, action)?;
+    } else if action == "fail" && record["Package"].is_string() {
+        totals.suite_failed = true;
     }
     Ok(test || record["Package"].is_string())
 }
@@ -190,6 +181,8 @@ struct Tap {
     levels: Vec<TapPlan>,
     started: bool,
     diagnostic: bool,
+    declared: bool,
+    error: Option<String>,
 }
 impl Tap {
     fn line(&mut self, text: &str, totals: &mut Counts) -> Result<()> {
@@ -205,17 +198,22 @@ impl Tap {
             }
             return Ok(());
         }
-        if line == "---" {
+        if self.started && line == "---" {
             self.diagnostic = true;
             return Ok(());
         }
         if line.starts_with("Bail out!") {
-            bail!("Incomplete TAP run");
+            totals.suite_failed = true;
+            return Ok(());
         }
         if indent == 0 && line.starts_with("TAP version ") {
-            if self.started {
+            if self.declared {
                 self.finish()?;
+            } else {
+                *totals = Counts::default();
+                self.error = None;
             }
+            self.declared = true;
             self.levels.clear();
             self.started = true;
             return Ok(());
@@ -248,6 +246,7 @@ impl Tap {
         }
         let level = self.levels.last_mut().unwrap();
         if let Some(value) = plan {
+            self.declared = true;
             ensure!(level.plan.is_none(), "Duplicate TAP plan");
             level.plan = Some(
                 value
@@ -276,7 +275,7 @@ impl Tap {
                     },
                 )?;
             } else if &row[1] == "not ok" && totals.failed == 0 {
-                bail!("Failed TAP suite without a failed case");
+                totals.suite_failed = true;
             }
         }
         Ok(())
@@ -308,6 +307,16 @@ pub(super) fn junit(xml: &[u8], totals: &mut Counts) -> Result<()> {
                         "Invalid JUnit root"
                     );
                     root_seen = true;
+                }
+                if name == b"testsuite" || name == b"testsuites" {
+                    for attr in tag.attributes() {
+                        let attr = attr?;
+                        if matches!(attr.key.as_ref(), b"failures" | b"errors")
+                            && std::str::from_utf8(&attr.value)?.parse::<u64>()? > 0
+                        {
+                            totals.suite_failed = true;
+                        }
+                    }
                 }
                 if name == b"testcase" {
                     ensure!(
@@ -353,28 +362,19 @@ pub(super) fn junit(xml: &[u8], totals: &mut Counts) -> Result<()> {
 /// One parser per pipe. Retain counters and a named-check witness even when
 /// ordinary Bash output presentation elides the middle of a long suite.
 pub(super) struct Parser {
-    format: CheckProtocol,
-    totals: Counts,
+    expected: Option<OutputMatch>,
+    totals: Option<Counts>,
+    // libtest can print arbitrary captured stdout before its final footer.
+    cargo_frame: bool,
+    previous_suites: Option<Counts>,
     tap: Tap,
+    tap_counts: Counts,
     expression: Option<Regex>,
     pub witness: Option<String>,
-    pub known_suite: Option<Counts>,
 }
-impl CheckProtocol {
-    pub(super) fn expectation(&self) -> Option<&OutputMatch> {
-        match self {
-            Self::Named { expected }
-            | Self::Auto {
-                expected: Some(expected),
-            } => Some(expected),
-            _ => None,
-        }
-    }
-}
-
 impl Parser {
-    pub fn new(format: &CheckProtocol) -> Result<Self> {
-        let expression = match format.expectation() {
+    pub fn new(expected: &Option<OutputMatch>) -> Result<Self> {
+        let expression = match expected {
             Some(OutputMatch::Expression(s)) => {
                 let re = Regex::new(s)?;
                 ensure!(!re.is_match(""), "Empty named check");
@@ -390,102 +390,125 @@ impl Parser {
             _ => None,
         };
         Ok(Self {
-            format: format.clone(),
-            totals: Counts::default(),
+            expected: expected.clone(),
+            totals: None,
+            cargo_frame: false,
+            previous_suites: None,
+            tap_counts: Counts::default(),
             tap: Tap::default(),
             expression,
             witness: None,
-            known_suite: None,
         })
     }
     pub fn line(&mut self, text: &str, stderr: bool) -> Result<()> {
         let line = text.trim();
-        match &self.format {
-            CheckProtocol::Cargo => cargo(line, &mut self.totals),
-            CheckProtocol::Vitest => vitest(line, &mut self.totals),
-            CheckProtocol::Jest => jest(line, &mut self.totals),
-            CheckProtocol::Pytest => pytest(line, &mut self.totals),
-            CheckProtocol::GoVerbose => go_verbose(line, &mut self.totals),
-            CheckProtocol::GoJson if !stderr => go_json(line, &mut self.totals).map(|_| ()),
-            CheckProtocol::Tap13 if !stderr => self.tap.line(text, &mut self.totals),
-            CheckProtocol::Named { .. } | CheckProtocol::Auto { .. } => {
-                // A suite cannot turn a recognized zero/skip-only summary into
-                // a named PASS merely by also printing a success marker.
-                if line.starts_with("test result: ok. ")
-                    || line.starts_with("test result: FAILED. ")
-                {
-                    cargo(line, self.known_suite.get_or_insert_default())?;
-                } else if line.starts_with("Tests:") && line.ends_with(" total") {
-                    jest(line, self.known_suite.get_or_insert_default())?;
-                } else if line
-                    .strip_prefix("Tests ")
-                    .is_some_and(|row| row.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-                    && line.ends_with(')')
-                {
-                    vitest(line, self.known_suite.get_or_insert_default())?;
-                } else if ["--- PASS: ", "--- FAIL: ", "--- SKIP: "]
-                    .iter()
-                    .any(|prefix| line.starts_with(prefix))
-                {
-                    go_verbose(line, self.known_suite.get_or_insert_default())?;
-                } else if line.strip_prefix("1..").is_some_and(|plan| {
-                    plan.split_whitespace()
-                        .next()
-                        .is_some_and(|count| count.parse::<u64>().is_ok())
-                }) || line == "TAP version 13"
-                    || self.tap.started
-                {
-                    self.tap
-                        .line(text, self.known_suite.get_or_insert_default())?;
-                } else if line.contains(" in ") {
-                    let mut c = Counts::default();
-                    pytest(line, &mut c)?;
-                    if c != Counts::default()
-                        || line.contains("no tests ran in ")
-                        || line.contains("deselected in ")
-                    {
-                        self.known_suite.get_or_insert_default().combine(c)?;
-                    }
-                } else if line.starts_with('{') && line.contains("\"Action\"") {
-                    let mut counts = Counts::default();
-                    if go_json(line, &mut counts).unwrap_or(false) {
-                        self.known_suite.get_or_insert_default().combine(counts)?;
-                    }
-                } else if line.ends_with("[no test files]")
-                    || line.ends_with("[no tests to run]")
-                    || line.starts_with("No tests found")
-                    || line.starts_with("No test files found")
-                    || line == "testing: warning: no tests to run"
-                {
-                    self.known_suite.get_or_insert_default();
-                }
-                let matched = match self.format.expectation() {
-                    None => false,
-                    Some(OutputMatch::Line(s)) => text == s,
-                    Some(OutputMatch::Expression(_)) => {
-                        self.expression.as_ref().unwrap().is_match(text)
-                    }
-                };
-                if matched && self.witness.is_none() {
-                    self.witness = Some(text.into());
-                }
-                Ok(())
-            }
-            _ => Ok(()),
+        let matched = match &self.expected {
+            Some(OutputMatch::Line(s)) => text == s,
+            Some(OutputMatch::Expression(_)) => self.expression.as_ref().unwrap().is_match(text),
+            None => false,
+        };
+        if matched && self.witness.is_none() {
+            self.witness = Some(text.into());
         }
+        if self.tap.diagnostic {
+            return self.tap.line(text, &mut self.tap_counts);
+        }
+        if line
+            .strip_prefix("running ")
+            .and_then(|s| s.split_once(' '))
+            .is_some_and(|(n, unit)| n.parse::<u64>().is_ok() && matches!(unit, "test" | "tests"))
+        {
+            self.previous_suites = self.finish()?;
+            self.totals = None;
+            self.tap = Tap::default();
+            self.tap_counts = Counts::default();
+            self.cargo_frame = true;
+        } else if line.starts_with("test result: ok. ") || line.starts_with("test result: FAILED. ")
+        {
+            let mut counts = Counts::default();
+            cargo(line, &mut counts)?;
+            if self.cargo_frame {
+                self.totals = Some(counts);
+                self.tap = Tap::default();
+                self.tap_counts = Counts::default();
+            } else {
+                self.totals.get_or_insert_default().combine(counts)?;
+            }
+        } else if self.cargo_frame && self.totals.is_none() {
+            // Output from individual tests is not a runner summary.
+        } else if line.starts_with("Tests:") && line.ends_with(" total") {
+            jest(line, self.totals.get_or_insert_default())?;
+        } else if line
+            .strip_prefix("Tests ")
+            .is_some_and(|s| s.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            && line.ends_with(')')
+        {
+            vitest(line, self.totals.get_or_insert_default())?;
+        } else if (line.starts_with("Test Suites:") || line.starts_with("Test Files "))
+            && line
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|p| {
+                    p[0].parse::<u64>().is_ok_and(|n| n > 0)
+                        && p[1].trim_end_matches(',') == "failed"
+                })
+            || line.starts_with("FAIL\t")
+        {
+            self.totals.get_or_insert_default().suite_failed = true;
+        } else if ["--- PASS: ", "--- FAIL: ", "--- SKIP: "]
+            .iter()
+            .any(|s| line.starts_with(s))
+        {
+            go_verbose(line, self.totals.get_or_insert_default())?;
+        } else if line.starts_with('{') && line.contains("\"Action\"") {
+            let mut c = Counts::default();
+            if go_json(line, &mut c).unwrap_or(false) {
+                self.totals.get_or_insert_default().combine(c)?;
+            }
+        } else if line.contains(" in ") {
+            let mut c = Counts::default();
+            if pytest(line, &mut c)?
+                || line
+                    .trim_matches('=')
+                    .trim()
+                    .starts_with("no tests ran in ")
+            {
+                self.totals.get_or_insert_default().combine(c)?;
+            }
+        } else if line.ends_with("[no test files]")
+            || line.ends_with("[no tests to run]")
+            || line.starts_with("No tests found")
+            || line.starts_with("No test files found")
+            || line == "testing: warning: no tests to run"
+        {
+            self.totals.get_or_insert_default();
+        } else if !stderr {
+            if let Err(error) = self.tap.line(text, &mut self.tap_counts) {
+                self.tap.error.get_or_insert_with(|| error.to_string());
+            }
+        }
+        Ok(())
     }
-    pub fn finish(&self) -> Result<Counts> {
-        self.tap.finish()?;
-        Ok(if matches!(self.format, CheckProtocol::Auto { .. }) {
-            self.known_suite.unwrap_or_default()
-        } else {
-            self.totals
-        })
+    pub fn finish(&self) -> Result<Option<Counts>> {
+        let mut totals = self.previous_suites;
+        if let Some(c) = self.totals {
+            totals.get_or_insert_default().combine(c)?;
+        }
+        if self.tap.declared || self.tap_counts.suite_failed {
+            if let Some(error) = &self.tap.error {
+                bail!("{error}");
+            }
+            self.tap.finish()?;
+            totals.get_or_insert_default().combine(self.tap_counts)?;
+        }
+        Ok(totals)
     }
 }
 
 impl Counts {
     pub fn combine(&mut self, other: Counts) -> Result<()> {
+        self.suite_failed |= other.suite_failed;
         self.add(other.passed, "pass")?;
         self.add(other.failed, "fail")?;
         self.add(other.skipped, "skip")

@@ -18,7 +18,7 @@ mod runner;
 pub(crate) mod schema;
 mod snapshot;
 pub(crate) mod submission;
-pub use formats::{CheckProtocol, Counts, OutputMatch};
+pub use formats::{Counts, OutputMatch};
 pub use promotion::{prepare_test_checkout, promote_test_range, TestPatch};
 pub(super) use runner::verify_report;
 pub use runner::{reserve_test_plan, run_pinned, Check, InputTarget, RunOutcome, RunReceipt};
@@ -63,7 +63,9 @@ impl TestPathPolicy {
             }
             if matches!(
                 lower.as_str(),
-                "build.rs"
+                "cmakelists.txt"
+                    | "makefile"
+                    | "build.rs"
                     | "setup.py"
                     | "conftest.py"
                     | "package.json"
@@ -137,6 +139,7 @@ fn digest(bytes: &[u8]) -> String {
 }
 fn path_text(path: &Path) -> Result<&str> {
     path.to_str()
+        .map(crate::worktree::git_path_text)
         .context("Git path cannot be represented without loss")
 }
 fn oid(id: &str) -> bool {
@@ -232,6 +235,9 @@ fn check_index(path: &Path) -> Result<()> {
     Ok(())
 }
 fn clean(path: &Path) -> Result<()> {
+    check_clean(path, true)
+}
+fn check_clean(path: &Path, include_ignored: bool) -> Result<()> {
     check_index(path)?;
     ensure!(
         git_bytes(
@@ -240,7 +246,11 @@ fn clean(path: &Path) -> Result<()> {
                 "status",
                 "--porcelain=v1",
                 "-z",
-                "--ignored",
+                if include_ignored {
+                    "--ignored=traditional"
+                } else {
+                    "--ignored=no"
+                },
                 "--untracked-files=all",
                 "--ignore-submodules=none"
             ]

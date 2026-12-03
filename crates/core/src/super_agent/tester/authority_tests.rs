@@ -178,6 +178,13 @@ fn test_plan_schema_and_corrections() -> Result<()> {
     let target = t.f.record()?.non_git_targets[0].path.clone();
     let mut plan = json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"smoke","target":target,"command":"go test -v","assertion":"passes"}]}});
     t.validate(&plan)?;
+    let mut absolute = plan.clone();
+    let path = t.f.record()?.non_git_targets[0]
+        .path
+        .join("tests/existing.txt");
+    absolute["payload"]["checks"][0]["command"] = json!(format!("pytest '{}'", path.display()));
+    assert!(format!("{:#}", t.submit(absolute).unwrap_err())
+        .contains("relative to the repository root"));
     assert!(t.submit(plan.clone()).is_ok());
     plan["payload"]["checks"][0]["criterion"] = json!("unknown");
     assert!(format!("{:#}", t.submit(plan.clone()).unwrap_err())
@@ -252,9 +259,7 @@ async fn snapshot_patch_runs_only_its_versioned_sources() -> Result<()> {
     let mut c = check(
         &task,
         &script("cat tests/extra.txt", "Get-Content tests/extra.txt"),
-        CheckProtocol::Auto {
-            expected: Some(OutputMatch::Line("matched".into())),
-        },
+        Some(OutputMatch::Line("matched".into())),
     );
     c.snapshot_files = files;
     let mut e = engine(&t.f, crate::permissions::rules::PermissionAction::Allow)?;
@@ -284,11 +289,11 @@ async fn automatic_suite_evidence_takes_precedence_over_named_checks() -> Result
     let f = Fixture::new(0, true)?;
     let task = f.record()?;
     let mut executor = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
-    let format = CheckProtocol::Auto {
-        expected: Some(OutputMatch::Line("marker".into())),
-    };
+    let format = Some(OutputMatch::Line("marker".into()));
     for (command,expected,count,named) in [
         (script("printf 'marker\\n'","'marker'"),RunOutcome::Passed,0,true),
+        (script("cp TEST-stale.xml report.xml; echo 'Tests: 0 total'","Copy-Item TEST-stale.xml report.xml; 'Tests: 0 total'"),RunOutcome::InvalidEvidence,0,false),
+        (script("printf '%s\\n' '{\"Action\":\"pass\",\"Test\":\"TestA\",\"Package\":\"p\"}' '{\"Action\":\"fail\",\"Package\":\"p\"}'","'{\"Action\":\"pass\",\"Test\":\"TestA\",\"Package\":\"p\"}'; '{\"Action\":\"fail\",\"Package\":\"p\"}'"),RunOutcome::Failed,1,false),
         (script("printf 'other\\n'","'other'"),RunOutcome::InvalidEvidence,0,false),
         (script("printf '3 skipped in 0.01s\\nmarker\\n'","'3 skipped in 0.01s'; 'marker'"),RunOutcome::InvalidEvidence,0,false),
         (script("printf '<testsuite><testcase name=\"smoke\"/></testsuite>' > report.xml; printf 'marker\\n'",
@@ -299,6 +304,72 @@ async fn automatic_suite_evidence_takes_precedence_over_named_checks() -> Result
         let c=check(&task,&command,format.clone());
         let receipt=run(&f,&mut executor,&c,Duration::from_secs(15)).await?;
         assert_eq!((receipt.outcome,receipt.executed,receipt.named_check.is_some()),(expected,count,named),"{receipt:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_receipt_explains_a_dependent_check_not_run() -> Result<()> {
+    let t = Turn::new(TesterTurn::Author)?;
+    let task = t.f.record()?;
+    let target = &task.non_git_targets[0].path;
+    let row = |id, cmd| json!({"criterion":"AC","test_id":id,"target":target,"command":cmd,"assertion":"succeeds"});
+    let command = "echo 'password=fixture-credential'; exit 7";
+    let plan = t.submit(json!({"kind":"test_plan","payload":{"checks":[row("pre",command),row("dependent","exit 0")]}}))?;
+    let patch = submission::submit_bound(
+        &t.runtime,
+        &task,
+        &t.binding,
+        json!({"kind":"test_patch","payload":{"plan_id":plan["report_id"],"repositories":[]}}),
+        "patch",
+    )?;
+    let mut binding = t.binding.clone();
+    binding.scope = Scope::new(
+        &task,
+        TesterTurn::RunSubmission {
+            plan_id: plan["report_id"].as_str().unwrap().into(),
+            patch_id: patch["report_id"].as_str().unwrap().into(),
+        },
+    )?;
+    t.runtime
+        .db
+        .save_task_state(&format!("tester.turn.{}", binding.job), &binding)?;
+    let checks = submission::plan_checks(&t.f.store, &task, &binding)?;
+    reserve_test_plan(&t.f.store, &task.task_id, &checks)?;
+    let mut executor = engine(&t.f, crate::permissions::rules::PermissionAction::Allow)?;
+    let receipt = run_pinned(
+        &t.f.store,
+        &mut executor,
+        &task.task_id,
+        binding.job,
+        &checks[0],
+        Duration::from_secs(15),
+    )
+    .await?;
+    let response = submission::run_output(&t.f.store, &task, &receipt)?;
+    assert_eq!(response["exit_code"], 7);
+    assert_eq!(response["counts"]["passed"], 0);
+    let excerpt = response["excerpt"].as_str().unwrap();
+    assert!(
+        excerpt.contains("[REDACTED]")
+            && !excerpt.contains("fixture-credential")
+            && excerpt.chars().count() <= 800,
+        "{excerpt}"
+    );
+    assert!(Path::new(response["log_path"].as_str().unwrap()).is_file());
+    let defect = json!({"criterion":"AC","test_id":"pre","location":"fixture","reproduction":"run pre","expected":"exit 0","observed":"exit 7","evidence_ref":receipt.id});
+    let mut request = json!({"kind":"test","payload":{"verdict":"FAIL","receipts":[receipt.id],"defects":[defect],"not_run":[{"test_id":"dependent","reason":"prerequisite failed"}]}});
+    submission::submit_bound(&t.runtime, &task, &binding, request.clone(), "fail")?;
+    for (id, reason, verdict) in [
+        ("dependent", "", "FAIL"),
+        ("unknown", "blocked", "FAIL"),
+        ("dependent", "blocked", "PASS"),
+    ] {
+        request["payload"]["not_run"] = json!([{"test_id":id,"reason":reason}]);
+        request["payload"]["verdict"] = json!(verdict);
+        assert!(
+            submission::submit_bound(&t.runtime, &task, &binding, request.clone(), "bad").is_err()
+        );
     }
     Ok(())
 }

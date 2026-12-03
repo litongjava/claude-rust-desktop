@@ -86,17 +86,13 @@ impl ToolLoopExecutor {
         self.super_agent_plan_gate(tool, input)
     }
 
-    pub(super) fn refresh_tester_permissions(&self) -> Result<()> {
-        if self.super_agent_member == Some(crate::super_agent::MemberRole::Tester) {
-            let runtime = self
-                .super_agent
-                .as_ref()
-                .context("Missing Tester session")?;
+    pub(super) fn refresh_member_permissions(&self) -> Result<()> {
+        if let (Some(_), Some(runtime)) = (self.super_agent_member, self.super_agent.as_ref()) {
             let manager = self
                 .permission_manager
                 .as_ref()
-                .context("Missing Tester permission policy")?;
-            crate::native_engine::toolscript_job::refresh_tester_rules(
+                .context("Missing member permission policy")?;
+            crate::native_engine::toolscript_job::refresh_member_rules(
                 runtime,
                 std::path::Path::new(&self.workspace_cwd),
                 manager,
@@ -111,8 +107,8 @@ impl ToolLoopExecutor {
         input: &Value,
         pre_tool_hook: bool,
     ) -> Option<String> {
-        if let Err(error) = self.refresh_tester_permissions() {
-            return Some(format!("Cannot read current Tester permissions: {error:#}"));
+        if let Err(error) = self.refresh_member_permissions() {
+            return Some(format!("Cannot read current member permissions: {error:#}"));
         }
         if let Some(reason) = self.super_agent_hard_denial(tool, input) {
             return Some(reason);

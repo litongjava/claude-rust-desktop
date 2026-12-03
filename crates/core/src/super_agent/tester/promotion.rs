@@ -186,7 +186,7 @@ pub(super) fn promote(
                     && branch_at(&repo.worktree_path, &repo.task_branch)? == author.base,
                 "Stale promotion base"
             );
-            clean(&repo.worktree_path)?;
+            check_clean(&repo.worktree_path, false)?;
             let source = checkout(store, &author)?;
             let range = match validate_test_range(
                 &source,
@@ -253,7 +253,7 @@ pub(super) fn promote(
             );
             let applying = format!("{observed}.applying");
             if store.db().task_state::<bool>(&applying)?.is_none() {
-                clean(p)?;
+                check_clean(p, false)?;
                 store.db().reserve_task_state(&applying, true)?;
             }
             reconcile_files(p, range, || checkpoint("file", &repo.repository_id))?;
@@ -272,7 +272,7 @@ pub(super) fn promote(
             )?;
             checkpoint("ref", &repo.repository_id)?;
         }
-        clean(p)?;
+        check_clean(p, false)?;
         ensure!(branch_at(p, branch)? == range.tip, "Promoted head changed");
         ensure!(
             store
@@ -293,7 +293,7 @@ pub(super) fn promote(
             return Err(anyhow::anyhow!("Task changed during promotion").into());
         }
         for (repo, intent) in current.repositories.iter().zip(&intents) {
-            clean(&repo.worktree_path)?;
+            check_clean(&repo.worktree_path,false)?;
             if branch_at(&repo.worktree_path, &repo.task_branch)? != intent.range.tip {
                 return Err(anyhow::anyhow!("Task head changed before publication").into());
             }
@@ -350,7 +350,6 @@ fn reconcile_files(
             "--porcelain=v1",
             "--no-renames",
             "-z",
-            "--ignored",
             "--untracked-files=all",
             "--ignore-submodules=none",
         ],
@@ -385,28 +384,30 @@ fn reconcile_files(
                     use std::os::unix::fs::PermissionsExt;
                     ensure!(m.permissions().mode() & 0o111 == 0, "Test mode changed");
                 }
-                Some(fs::read(&file)?)
+                Some(git(path, &["hash-object", "--", pair[1]])?)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let blob = |sha: &str| -> Result<Option<Vec<u8>>> {
-            if sha.bytes().all(|b| b == b'0') {
-                Ok(None)
-            } else {
-                Ok(Some(git_bytes(path, &["cat-file", "blob", sha])?))
-            }
-        };
-        let next = blob(new)?;
-        if current == next {
+        let blob = |sha: &str| (!sha.bytes().all(|b| b == b'0')).then(|| sha.to_owned());
+        if current == blob(new) {
             continue;
         }
         ensure!(
-            current == blob(old)?,
+            current == blob(old),
             "Test file changed independently: {}",
             pair[1]
         );
-        if let Some(bytes) = next {
+        if let Some(sha) = blob(new) {
+            let bytes = git_bytes(
+                path,
+                &[
+                    "cat-file",
+                    "--filters",
+                    &format!("--path={}", pair[1]),
+                    &sha,
+                ],
+            )?;
             // Keep the temporary file on the same filesystem, outside the worktree,
             // so a killed writer cannot leave an untracked overlay in the checkout.
             let gitdir = git(path, &["rev-parse", "--absolute-git-dir"])?;

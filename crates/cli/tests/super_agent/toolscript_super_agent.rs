@@ -553,3 +553,82 @@ async fn tester_private_worker_obeys_the_same_write_boundary() -> anyhow::Result
     assert!(r.store().reports(&task.task_id)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn all_members_observe_router_session_and_sdk_denies() -> anyhow::Result<()> {
+    use deepseek_code_core::{
+        services::permission_updates::{SettingsScope, Updates},
+        super_agent::MemberRole,
+    };
+    let mut missing = Vec::new();
+    for role in [MemberRole::Coder, MemberRole::Reviewer, MemberRole::Tester] {
+        let f = Fixture::new();
+        let r = &f.runtime;
+        let router = SessionStore::new(r.db.clone()).create(&f.workspace, "fixture", "fixture")?;
+        let policy = deepseek_code_core::runtime::default_permissions();
+        let updates = Updates::new(policy, router.clone())
+            .with_member_session(r.db.open_session(&router)?)
+            .with_settings(SettingsScope {
+                workspace: f.workspace.clone(),
+                data_dir: r.data_dir.clone(),
+                project_trusted: true,
+            });
+        super_agent::role::set(&r.db, &router, Role::Router)?;
+        let spec = TaskSpec {
+            title: "verify".into(),
+            workspace: f.workspace.clone(),
+            targets: vec![f.workspace.display().to_string()],
+            goal: "verify".into(),
+            requirements: vec![],
+            acceptance_criteria: vec![],
+            constraints: vec![],
+            out_of_scope: vec![],
+            target_branch: None,
+            repository_target_branches: Default::default(),
+        };
+        let task = r.store().create_task(&router, spec, "task")?;
+        fixture_sql::register_child(&r.db, &router, &r.session_id);
+        r.store().bind_member(
+            &task.task_id,
+            role,
+            &r.session_id,
+            r.db.open_session(&r.session_id)?.incarnation(),
+        )?;
+        r.db.seed_preference(
+            &router,
+            deepseek_code_core::db::session_store::settings::PERMISSIONS,
+            &json!({"Read(**/stored.txt)":"Deny"}),
+        )?;
+        r.db.seed_preference(
+            &router,
+            deepseek_code_core::db::session_store::settings::ROUTER_LAUNCH_RULES,
+            &json!({"Read(**/cli.txt)":"Deny"}),
+        )?;
+        updates.apply(&json!([{"type":"addRules","destination":"session","behavior":"deny","rules":[{"toolName":"Read","ruleContent":"**/sdk.txt"}]}]))?;
+        for name in ["cli.txt", "stored.txt", "sdk.txt"] {
+            std::fs::write(f.workspace.join(name), "fixture")?;
+        }
+        let (state, result, _) = f
+            .worker(
+                "member-rules",
+                r#"
+          const denied=[];
+          for (const name of ["cli.txt","stored.txt","sdk.txt"]) {
+            try { await tools.call("Read",{file_path:name}); }
+            catch(e) { if(e.message.includes("deny")) denied.push(name); }
+          }
+          return denied;
+        "#,
+            )
+            .await;
+        assert_eq!(state["status"], "completed", "{state}");
+        if result["value"] != json!(["cli.txt", "stored.txt", "sdk.txt"]) {
+            missing.push((role, result["value"].clone()));
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "denies observed before returning: {missing:?}"
+    );
+    Ok(())
+}

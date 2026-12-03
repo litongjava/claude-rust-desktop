@@ -3020,10 +3020,10 @@ impl ToolLoopExecutor {
             return finished(input.clone(), violation);
         }
         self.sync_parent_permission_mode();
-        if let Err(error) = self.refresh_tester_permissions() {
+        if let Err(error) = self.refresh_member_permissions() {
             return finished(
                 input.clone(),
-                format!("Cannot read current Tester permissions: {error:#}"),
+                format!("Cannot read current member permissions: {error:#}"),
             );
         }
         self.mcp_outputs.remove(id);
