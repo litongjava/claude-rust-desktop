@@ -399,7 +399,9 @@ async fn watch_member(
             && job.parent_session_id == task.router_session_id,
         "Job identity conflicts with task/member"
     );
-    if let Some(reason) = waiting_reason(host, task, member, &job)? {
+    if let Some(reason) =
+        waiting_reason(&TaskStore::from_context(&host.context), task, member, &job)?
+    {
         report
             .waiting
             .push(format!("{} {}: {reason}", task.task_id, role.as_str()));
@@ -825,8 +827,8 @@ fn request_stop(root: &Path, expected: &Job) -> Result<()> {
     Ok(())
 }
 
-fn waiting_reason(
-    host: &Orchestrator,
+pub(super) fn waiting_reason(
+    store: &TaskStore,
     task: &TaskRecord,
     member: &SessionRef,
     job: &Job,
@@ -835,21 +837,28 @@ fn waiting_reason(
         return Ok(Some("agent waits for approval".into()));
     }
     for dependency in &task.depends_on {
-        if TaskStore::from_context(&host.context)
+        if store
             .get_task(dependency)?
             .is_none_or(|t| t.status != Status::Completed)
         {
             return Ok(Some(format!("waiting for dependency {dependency}")));
         }
     }
-    if jobs::directory(&host.context.paths.data_dir, &job.id)?
+    if jobs::directory(store.data_dir(), &job.id)?
         .join("pending-question.json")
         .try_exists()?
     {
         return Ok(Some("waiting for user/permission/plan answer".into()));
     }
-    let pending=!host.context.db.select_session(&job.session_id)?.pending_approvals()?.is_empty()
-        || TaskStore::from_context(&host.context).approvals(&task.task_id)?.iter().any(|approval|approval.status==ApprovalStatus::Pending);
+    let pending = !store
+        .db()
+        .select_session(&job.session_id)?
+        .pending_approvals()?
+        .is_empty()
+        || store
+            .approvals(&task.task_id)?
+            .iter()
+            .any(|approval| approval.status == ApprovalStatus::Pending);
     Ok(pending.then(|| "waiting for approval".into()))
 }
 

@@ -521,8 +521,21 @@ pub(in crate::super_agent) async fn completion_fixture(
         fs::create_dir_all(&dir)?;
         background_sessions::save(&dir.join("state.json"), &job)?;
         JobOwners::publish(root, &job)?;
+        db.save_child_owner(
+            &db.worker_pair("router", id)?,
+            &ChildOwnership {
+                parent_session_id: "router".into(),
+                agent_type: "general".into(),
+                description: role.as_str().into(),
+                mode: "background".into(),
+                status: "completed".into(),
+                job_id: Some(job.id.clone()),
+                created_at: String::new(),
+                updated_at: String::new(),
+                last_error: None,
+            },
+        )?;
         db.task_write("register current job",|tx| {
-            tx.execute("UPDATE deepseek_code_child_owners SET record=?2 WHERE child_incarnation=?1",[member.incarnation(),&json!({"job_id":job.id}).to_string()])?;
             if role!=MemberRole::Coder {
                 let op:LaunchOperation=serde_json::from_value(json!({"operation_id":"fixture","task_id":task.task_id,"role":role.as_str(),"kind":"resume","spec_version":1,"review_round":0,"purpose":"final-delivery","workspace":root,"session_id":id,"job_id":job.id,"prompt":"","model":"","state":"completed","created_at":"","updated_at":""}))?;
                 completion::admit_turn(tx,&task,&op)?;

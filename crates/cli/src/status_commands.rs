@@ -369,6 +369,11 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
     if let Some(tools) = tools {
         output.push_str(&render_tools(&tools, scope));
     }
+    for task in crate::super_agent_tick::tasks(&session.paths, &session.selected_session()?)? {
+        output.push_str("\n");
+        output.push_str(&crate::super_agent_tick::lines(&task));
+        output.push('\n');
+    }
     Ok(output)
 }
 

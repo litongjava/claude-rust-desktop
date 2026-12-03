@@ -34,6 +34,10 @@ macro_rules! text_enum {
     };
 }
 
+text_enum!(TestVerdict { Pass => "PASS", Fail => "FAIL" });
+text_enum!(TestStage { Submission => "SUBMISSION", FinalDelivery => "FINAL_DELIVERY" });
+text_enum!(ReportedTestResult { Pass => "PASS", Fail => "FAIL", NotRun => "NOT_RUN" });
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Phase {

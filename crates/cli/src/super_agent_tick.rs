@@ -10,7 +10,7 @@ use anyhow::Result;
 use deepseek_code_core::super_agent::config::SuperAgentConfig;
 use deepseek_code_core::super_agent::orchestrator::Orchestrator;
 
-pub async fn tick(session: &Session) -> Result<()> {
+pub async fn tick(session: &Session, previous: &mut Vec<TaskStatus>) -> Result<()> {
     let router = session.selected_session()?;
     let role = deepseek_code_core::super_agent::role::load(&router, router.id())?;
     if !role.is_router() {
@@ -30,6 +30,22 @@ pub async fn tick(session: &Session) -> Result<()> {
         None,
     );
     let report = orchestrator.tick_watched_session(&router).await?;
+    let mut current =
+        deepseek_code_core::super_agent::status::for_router(&orchestrator.context, &router)?;
+    for task in &mut current {
+        if task.tester.wait_reason.is_none() {
+            task.tester.wait_reason = report
+                .waiting
+                .iter()
+                .filter_map(|line| line.split_once(' '))
+                .find(|(id, _)| *id == task.task_id)
+                .map(|(_, reason)| reason.to_owned());
+        }
+        if !previous.contains(task) {
+            command_eprintln!("{}", lines(task));
+        }
+    }
+    *previous = current;
     if report.is_empty() {
         return Ok(());
     }
@@ -38,7 +54,7 @@ pub async fn tick(session: &Session) -> Result<()> {
     }
     for approval in &report.approvals {
         command_eprintln!(
-            "Super Agent: plan approval {approval} is waiting for you. Reply here or open /crp."
+            "Super Agent: plan approval {approval} is waiting for you. Tell the Router whether to approve the plan."
         );
     }
     for warning in &report.warnings {
@@ -48,4 +64,131 @@ pub async fn tick(session: &Session) -> Result<()> {
         command_eprintln!("Super Agent: task blocked: {blocked}");
     }
     Ok(())
+}
+
+use deepseek_code_core::{
+    db::session_store::SessionDb,
+    runtime::RuntimePaths,
+    super_agent::{model::TestedVersion, status::TaskStatus},
+};
+
+pub(crate) fn tasks(paths: &RuntimePaths, owner: &SessionDb) -> Result<Vec<TaskStatus>> {
+    if !deepseek_code_core::super_agent::role::load(owner, owner.id())?.is_router() {
+        return Ok(Vec::new());
+    }
+    deepseek_code_core::super_agent::status::for_router(&crate::services::context(paths)?, owner)
+}
+
+pub(crate) fn lines(task: &TaskStatus) -> String {
+    use std::fmt::Write;
+    let tester = &task.tester;
+    let mut text = format!(
+        "{} · {} · {} {}\nCoder {} · Reviewer {}\nTester {} · {} · spec {} round {}",
+        task.task_id,
+        task.title,
+        task.phase,
+        task.status,
+        task.coder,
+        task.reviewer,
+        tester.stage,
+        tester.state,
+        task.spec,
+        task.round
+    );
+    if let Some(reason) = &tester.wait_reason {
+        let _ = write!(text, "\nWaiting: {reason}");
+    }
+    if let Some(report) = &tester.report {
+        let label = if tester.report_current {
+            "Result"
+        } else {
+            "Previous result"
+        };
+        let _ = write!(
+            text,
+            "\n{label}: {} · {} · spec {} round {}",
+            report.verdict, report.stage, report.spec_version, report.round
+        );
+        for pin in &report.tested_versions {
+            match pin {
+                TestedVersion::Git {
+                    repository_id,
+                    tested_commit_sha,
+                } => {
+                    let _ = write!(text, "\n{repository_id} {tested_commit_sha}");
+                }
+                TestedVersion::Snapshot {
+                    target_id,
+                    artifact_id,
+                    ..
+                } => {
+                    let _ = write!(text, "\n{} {artifact_id}", target_id.display());
+                }
+            }
+        }
+        for criterion in &report.acceptance_results {
+            for check in &criterion.tests {
+                let _ = write!(
+                    text,
+                    "\n{} / {} · {}",
+                    criterion.criterion, check.test_id, check.result
+                );
+                if let Some(n) = check.count {
+                    let _ = write!(text, " · {n} {}", if n == 1 { "test" } else { "tests" });
+                }
+                if let Some(reason) = &check.reason {
+                    let _ = write!(text, " · {reason}");
+                }
+                if let Some(quote) = &check.quote {
+                    let _ = write!(text, "\n  {quote}");
+                }
+                if let Some(log) = &check.log_path {
+                    let _ = write!(text, "\n  {}", log.display());
+                }
+            }
+        }
+    }
+    crate::background_commands::safe_output(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deepseek_code_core::super_agent::{
+        model::AgentStatus, status::TesterStatus, Phase, Status,
+    };
+
+    #[test]
+    fn tester_status_lines() {
+        let task = TaskStatus {
+            task_id: "task-001".into(),
+            title: "Example".into(),
+            phase: Phase::Reviewing,
+            status: Status::Blocked,
+            spec: 2,
+            round: 1,
+            coder: AgentStatus::Idle,
+            reviewer: AgentStatus::Idle,
+            tester: TesterStatus {
+                session_id: None,
+                agent_status: AgentStatus::Idle,
+                stage: "SUBMISSION",
+                state: "DISABLED",
+                wait_reason: Some("Enable Tester".into()),
+                report_id: None,
+                report: None,
+                report_current: false,
+            },
+        };
+        let text = lines(&task);
+        for expected in [
+            "Coder IDLE",
+            "Reviewer IDLE",
+            "Tester SUBMISSION · DISABLED",
+            "spec 2 round 1",
+            "Waiting: Enable Tester",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
 }

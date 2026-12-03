@@ -1563,6 +1563,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         let mut active_session = session.id.clone();
         let mut observe_announced = false;
         let mut observe_state = observe::State::Idle;
+        let mut last_super_tasks = Vec::new();
         let mut last_observation_status: Option<String> = None;
         let mut observing_title: Option<terminal::title::RunningTitle> = None;
         let mut last_occupancy_error = String::new();
@@ -1724,7 +1725,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             // sessions pay only one setting read. A read-only history view never
             // advances tasks or starts hooks.
             if automatic_work {
-                if let Err(error) = super_agent_tick::tick(&session).await {
+                if let Err(error) = super_agent_tick::tick(&session, &mut last_super_tasks).await {
                     command_eprintln!("Super Agent: {error:#}");
                 }
             }

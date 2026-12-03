@@ -222,7 +222,13 @@ pub async fn handle(
                     let parked = if filter == "list" && command == "/tasks" {
                         deepseek_code_core::services::session_parking::list(&crate::services::context(paths)?, &session.id).await?
                     } else { Vec::new() };
-                    if jobs.is_empty() && shells.is_empty() && parked.is_empty() {
+                    let mut super_tasks = Vec::new();
+                    if command == "/tasks" {
+                        super_tasks = crate::super_agent_tick::tasks(paths, &session.selected_session()?)?;
+                        super_tasks.retain(|t| filter == "list" || t.status.as_str().eq_ignore_ascii_case(filter));
+                        for task in &super_tasks { command_eprintln!("{}", crate::super_agent_tick::lines(task)); }
+                    }
+                    if super_tasks.is_empty() && jobs.is_empty() && shells.is_empty() && parked.is_empty() {
                         command_eprintln!("No background processes started by this session.");
                     }
                     for job in jobs {
@@ -275,6 +281,12 @@ pub async fn handle(
                         .next()
                         .ok_or_else(|| anyhow::anyhow!("Usage: /tasks show ID"))?;
                     ensure!(parts.next().is_none(), "Usage: /tasks show ID");
+                    if command == "/tasks" && id.starts_with("task-") {
+                        if let Some(task) = crate::super_agent_tick::tasks(paths, &session.selected_session()?)?.iter().find(|t| t.task_id == id) {
+                            command_eprintln!("{}", crate::super_agent_tick::lines(task));
+                            return Ok(Outcome::Handled);
+                        }
+                    }
                     if command == "/tasks" && managed_shell_records(paths, &session.id)?.iter().any(|task| task["id"] == id) {
                         let output = shell_control(paths, &session.id, id, false).await?;
                         command_eprintln!("Shell {id} · {}", output["status"].as_str().unwrap_or("unknown"));
@@ -388,6 +400,7 @@ pub(crate) enum Task {
     Shell(serde_json::Value),
     Monitor(serde_json::Value),
     Job(background_sessions::Job),
+    Super(deepseek_code_core::super_agent::status::TaskStatus),
 }
 
 /// Both explicit output commands accept exactly one task ID.
@@ -401,8 +414,12 @@ pub(crate) fn task_output_id(prompt: &str) -> Option<&str> {
 
 pub(crate) async fn live_tasks(session: &Session, prompt: &str) -> Result<String> {
     let paths = &session.paths;
+    let super_tasks = crate::super_agent_tick::tasks(paths, &session.selected_session()?)?;
     let shells = managed_shell_records(paths, &session.id)?;
     if let Some(id) = task_output_id(prompt) {
+        if let Some(task) = super_tasks.iter().find(|t| t.task_id == id) {
+            return Ok(crate::super_agent_tick::lines(task));
+        }
         if shells.iter().any(|task| task["id"] == id) {
             let output = shell_control(paths, &session.id, id, false).await?;
             return Ok(safe_output(&format!("Shell {id} · {}\n{}\n{}", output["status"].as_str().unwrap_or("unknown"), output["stdout"].as_str().unwrap_or_default(), output["stderr"].as_str().unwrap_or_default())));
@@ -416,7 +433,10 @@ pub(crate) async fn live_tasks(session: &Session, prompt: &str) -> Result<String
         let (output, errors) = background_sessions::output(&paths.data_dir, id)?;
         return Ok(safe_output(&format!("Task {id} · {}\n{output}\n{errors}", job.status)));
     }
-    let mut lines = Vec::new();
+    let mut lines: Vec<_> = super_tasks
+        .iter()
+        .map(crate::super_agent_tick::lines)
+        .collect();
     for shell in shells {
         lines.push(format!("- {} · {}\n  /tasks show {}", shell["subject"].as_str().unwrap_or("Background command"), shell["status"].as_str().unwrap_or("unknown"), shell["id"].as_str().unwrap_or_default()));
     }
@@ -456,6 +476,11 @@ fn session_tasks(
             .into_iter()
             .map(Task::Job),
     );
+    tasks.extend(
+        crate::super_agent_tick::tasks(paths, owner)?
+            .into_iter()
+            .map(Task::Super),
+    );
     tasks.sort_by_key(|task| (!task.active(), std::cmp::Reverse(task.started_ms())));
     Ok(tasks)
 }
@@ -471,9 +496,23 @@ fn task_rows(tasks: &[Task], width: usize) -> (String, Vec<crate::terminal::pick
     let shells = count(|task| matches!(task, Task::Shell(_) | Task::Monitor(_)));
     let jobs = count(|task| matches!(task, Task::Job(_)));
     let mut parts = Vec::new();
+    let routed = tasks
+        .iter()
+        .filter(|task| matches!(task, Task::Super(_)) && task.active())
+        .count();
+    if routed > 0 {
+        parts.push(format!(
+            "{routed} Super Agent {}",
+            if routed == 1 { "task" } else { "tasks" }
+        ));
+    }
     if shells > 0 { parts.push(format!("{} active {}", shells, if shells == 1 { "shell" } else { "shells" })); }
     if jobs > 0 { parts.push(format!("{} active {}", jobs, if jobs == 1 { "task" } else { "tasks" })); }
-    let subtitle = if parts.is_empty() { "No active tasks".to_owned() } else { parts.join(", ") };
+    let subtitle = if parts.is_empty() {
+        "No active tasks".to_owned()
+    } else {
+        parts.join(", ")
+    };
     // The picker reserves three cells for its cursor. Keep the status visible
     // even when one title is much wider than every other one.
     let status_width = tasks
@@ -522,6 +561,7 @@ impl Task {
                 record["id"].as_str().unwrap_or_default()
             }
             Task::Job(job) => &job.id,
+            Task::Super(task) => &task.task_id,
         }
     }
 
@@ -530,20 +570,27 @@ impl Task {
             Task::Job(job) => {
                 matches!(job.status.as_str(), "starting" | "running" | "unresponsive")
             }
+            Task::Super(task) => !task.status.is_terminal(),
             _ => self.status() == "running",
         }
+    }
+
+    fn stoppable(&self) -> bool {
+        self.active() && !matches!(self, Task::Super(_))
     }
 
     fn started_ms(&self) -> u64 {
         match self {
             Task::Shell(shell) | Task::Monitor(shell) => shell["metadata"]["started_ms"].as_u64().unwrap_or(0),
             Task::Job(job) => job.started_ms,
+            Task::Super(_) => u64::MAX,
         }
     }
     fn status(&self) -> &str {
         match self {
             Task::Shell(shell) | Task::Monitor(shell) => shell["status"].as_str().unwrap_or("unknown"),
             Task::Job(job) => &job.status,
+            Task::Super(task) => task.tester.state,
         }
     }
     fn title(&self) -> String {
@@ -551,6 +598,10 @@ impl Task {
             Task::Shell(shell) => safe_output(shell["metadata"]["command"].as_str().or_else(|| shell["subject"].as_str()).unwrap_or("Background shell")),
             Task::Monitor(monitor) => safe_output(monitor["subject"].as_str().unwrap_or("Monitor")),
             Task::Job(job) => safe_output(&job.title),
+            Task::Super(task) => safe_output(&format!(
+                "{} · Tester {} · {}",
+                task.task_id, task.tester.stage, task.title
+            )),
         }
     }
 }
@@ -864,7 +915,7 @@ pub(crate) fn background_counts(paths: &RuntimePaths, session: &str) -> Result<(
         match task {
             Task::Shell(_) => counts.0 += 1,
             Task::Monitor(_) => counts.1 += 1,
-            Task::Job(_) => {}
+            Task::Job(_) | Task::Super(_) => {}
         }
     }
     Ok(counts)

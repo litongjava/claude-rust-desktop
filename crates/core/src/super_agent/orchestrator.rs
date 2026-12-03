@@ -37,6 +37,8 @@ pub struct TickReport {
     pub approvals: Vec<String>,
     /// Credential-free warnings, such as a model fallback.
     pub warnings: Vec<String>,
+    /// Member waits observed by the watcher, including recovery backoff.
+    pub waiting: Vec<String>,
     /// Tasks the host had to block, with a short reason.
     pub blocked: Vec<String>,
 }
@@ -47,6 +49,7 @@ impl TickReport {
             && self.launched.is_empty()
             && self.approvals.is_empty()
             && self.warnings.is_empty()
+            && self.waiting.is_empty()
             && self.blocked.is_empty()
     }
 }
@@ -185,6 +188,8 @@ impl Orchestrator {
         report.processed += processed;
         report.launched.extend(reconciled.resumed);
         report.launched.extend(watched.resumed);
+        report.waiting.extend(reconciled.waiting);
+        report.waiting.extend(watched.waiting);
         report.blocked.extend(reconciled.blocked);
         report.blocked.extend(watched.blocked);
         Ok(report)

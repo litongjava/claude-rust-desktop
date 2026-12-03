@@ -17,6 +17,7 @@ pub mod prompt;
 pub mod review;
 pub mod role;
 pub mod state;
+pub mod status;
 pub mod store;
 pub mod tester;
 pub mod watcher;

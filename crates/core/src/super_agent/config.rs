@@ -180,6 +180,35 @@ impl SuperAgentConfig {
         Ok(config)
     }
 
+    /// Update one member setting without discarding other settings or the legacy effective policy.
+    pub fn set_member(context: &ServiceContext, field: &str, value: &str) -> Result<()> {
+        use crate::services::shell_settings::{document, save_document};
+        let (role, key) = field
+            .split_once('.')
+            .context("Use coder.model, reviewer.model, tester.model or tester.enabled")?;
+        let value = match (role, key) {
+            ("coder" | "reviewer" | "tester", "model") if value == "inherit" => {
+                serde_json::Value::Null
+            }
+            ("coder" | "reviewer" | "tester", "model") => value.into(),
+            ("tester", "enabled") => value
+                .parse::<bool>()
+                .context("Use true or false for tester.enabled")?
+                .into(),
+            _ => bail!("Use coder.model, reviewer.model, tester.model or tester.enabled"),
+        };
+        let path = context.paths.layout().config_file("settings.json");
+        let _lock = crate::services::permission_updates::lock_settings(&path)?;
+        let root = &context.paths.data_dir;
+        let mut settings = document(root)?;
+        if settings[SETTINGS_KEY].is_null() {
+            settings[SETTINGS_KEY] = serde_json::to_value(Self::load(context)?)?;
+        }
+        settings[SETTINGS_KEY]["agents"][role][key] = value;
+        parse(&settings[SETTINGS_KEY])?;
+        save_document(root, &settings)
+    }
+
     pub fn validate(&self) -> Result<()> {
         for (label, model) in [
             ("router", &self.router.model),

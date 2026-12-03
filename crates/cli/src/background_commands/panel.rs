@@ -78,7 +78,7 @@ impl Request {
                 let _parent = owner.hold_incarnation()?;
                 let tasks = session_tasks(paths, owner)?;
                 anyhow::ensure!(authorize(), "Task panel closed");
-                if let Some(task) = tasks.iter().find(|t| t.id() == id && t.active()) {
+                if let Some(task) = tasks.iter().find(|t| t.id() == id && t.stoppable()) {
                     let claim = || {
                         let accepted = authorize();
                         claimed.set(accepted);
@@ -91,6 +91,7 @@ impl Request {
                             job.clone(),
                             &claim,
                         )?,
+                        Task::Super(_) => unreachable!("router tasks are read only"),
                         Task::Shell(_) | Task::Monitor(_) => {
                             background_shell::stop_managed_if(
                                 &paths.data_dir,
@@ -120,7 +121,7 @@ impl Request {
                             result => result?,
                         };
                         if Instant::now() >= deadline
-                            || !tasks.iter().any(|t| t.id() == id && t.active())
+                            || !tasks.iter().any(|t| t.id() == id && t.stoppable())
                         {
                             return Ok(Response::Stopped(tasks));
                         }
@@ -140,15 +141,25 @@ impl Request {
                 let _participants =
                     background_sessions::hold_owned_attachment(&paths.data_dir, &job, owner)?;
                 anyhow::ensure!(authorize(), "Task panel closed");
-                Ok(Response::Transcript(
-                    crate::repl::TranscriptSource::from_owner(
-                        child.clone(),
-                        paths.data_dir.clone(),
-                        workspace,
-                        model,
-                    )
-                    .details()?,
-                ))
+                let mut lines = crate::repl::TranscriptSource::from_owner(
+                    child.clone(),
+                    paths.data_dir.clone(),
+                    workspace,
+                    model,
+                )
+                .details()?;
+                if let Some(task) = crate::super_agent_tick::tasks(paths, owner)?
+                    .into_iter()
+                    .find(|t| t.tester.session_id.as_deref() == Some(&job.session_id))
+                {
+                    lines.push(super::task_detail_line("Current task status"));
+                    lines.extend(
+                        crate::super_agent_tick::lines(&task)
+                            .lines()
+                            .map(super::task_detail_line),
+                    );
+                }
+                Ok(Response::Transcript(lines))
             }
         }
     }
@@ -179,7 +190,16 @@ fn read_detail(
             };
             Ok(Response::Detail(task, output))
         }
-        Task::Job(_) => Ok(Response::Detail(task.clone(), Value::Null)),
+        Task::Job(job) => {
+            let status = tasks.iter().find_map(|t| match t {
+                Task::Super(t) if t.tester.session_id.as_deref() == Some(&job.session_id) => {
+                    Some(crate::super_agent_tick::lines(t))
+                }
+                _ => None,
+            });
+            Ok(Response::Detail(task.clone(), serde_json::json!(status)))
+        }
+        Task::Super(_) => Ok(Response::Detail(task.clone(), Value::Null)),
     }
 }
 
@@ -387,7 +407,11 @@ impl Panel {
             Response::List(tasks) | Response::Stopped(tasks) => {
                 let active = tasks.partition_point(Task::active);
                 let was_open = self.opened();
-                if tasks.is_empty() || (!was_open && active == 0) {
+                if tasks.is_empty()
+                    || (!was_open
+                        && active == 0
+                        && !tasks.iter().any(|t| matches!(t, Task::Super(_))))
+                {
                     return false;
                 }
                 let selected = self
@@ -397,6 +421,9 @@ impl Panel {
                     .or_else(|| self.selected_task())
                     .and_then(|old| tasks.iter().position(|task| task.id() == old.id()));
                 self.back_to_list();
+                if !was_open && active == 0 {
+                    self.earlier_open = true;
+                }
                 self.active = active;
                 self.tasks = tasks;
                 self.picker.selected = match selected {
@@ -599,7 +626,7 @@ impl Panel {
                 KeyCode::Enter | KeyCode::Char(' ') => Step::Close,
                 KeyCode::Left => Step::Request(Request::View(View::List)),
                 KeyCode::Char('x') => match &self.detail {
-                    Some((task, _)) if task.active() => Step::Request(Request::Stop {
+                    Some((task, _)) if task.stoppable() => Step::Request(Request::Stop {
                         id: task.id().to_owned(),
                         from_detail: true,
                     }),
@@ -634,7 +661,7 @@ impl Panel {
         if key.code == KeyCode::Char('x') {
             return self
                 .selected_task()
-                .filter(|t| t.active())
+                .filter(|t| t.stoppable())
                 .map_or(Step::Stay, |t| {
                     Step::Request(Request::Stop {
                         id: t.id().to_owned(),
@@ -796,6 +823,13 @@ fn detail_rows(task: &Task, output: &Value, width: usize) -> (&'static str, Vec<
                 "Shell details"
             }
         }
+        Task::Super(task) => {
+            rows = crate::super_agent_tick::lines(task)
+                .lines()
+                .flat_map(|line| wrap_detail(line, width.max(2)))
+                .collect();
+            "Super Agent task"
+        }
         Task::Job(job) => {
             rows.push(format!("Runtime:  {}", job_runtime(job)));
             rows.extend(wrap_detail(
@@ -803,11 +837,14 @@ fn detail_rows(task: &Task, output: &Value, width: usize) -> (&'static str, Vec<
                 width.max(2),
             ));
             rows.push(format!("Session:  {}", job.session_id));
+            if let Some(status) = output.as_str() {
+                rows.extend(status.lines().flat_map(|l| wrap_detail(l, width.max(2))));
+            }
             hint = "← to go back · t to view transcript · Esc/Enter/Space to close".into();
             "Task details"
         }
     };
-    if task.active() {
+    if task.stoppable() {
         hint.push_str(" · x to stop");
     }
     if rows.iter().any(|row| row.width() > width) {

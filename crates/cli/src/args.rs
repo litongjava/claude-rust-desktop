@@ -414,7 +414,7 @@ pub enum PermissionModeArg {
 pub enum RoleArg {
     /// A regular Agent session (default).
     Agent,
-    /// A Super Agent Router that schedules Coder-Reviewer tasks.
+    /// A Super Agent Router that schedules Coder, Tester and Reviewer sessions.
     Router,
 }
 
@@ -1124,7 +1124,9 @@ mod tests {
                 .role,
             Some(super::RoleArg::Agent)
         ));
-        assert!(super::Cli::try_parse_from(["dcl", "--role", "supervisor"]).is_err());
+        for role in ["supervisor", "tester", "coder", "reviewer"] {
+            assert!(super::Cli::try_parse_from(["dcl", "--role", role]).is_err());
+        }
     }
 
     #[test]
