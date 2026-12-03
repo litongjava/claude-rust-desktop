@@ -51,6 +51,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/favorite", "Save the latest assistant response as Markdown with an AI-generated title"),
     ("/copy-session-id", "Copy the current session ID to the clipboard"),
     ("/export", "Export transcript: FILE or clipboard"),
+    ("/agent", "Open the agent command center; Enter resumes the selected session"),
     ("/agents", "Browse tasks across projects; definitions lists agent types; model shows or sets a type's default model"),
     ("/loop", "Repeat a prompt or command on an interval (e.g. /loop 5m /foo); omit the interval to let the model self-pace"),
     ("/scroll-speed", "Adjust mouse wheel scroll speed in the transcript pager: 1-10"),
@@ -117,6 +118,7 @@ pub fn canonical(command: &str) -> &str {
         "/new" | "/reset" => "/clear",
         "/settings" => "/config",
         "/checkpoint" => "/rewind",
+        "/agent" => "/agents",
         other => other,
     }
 }

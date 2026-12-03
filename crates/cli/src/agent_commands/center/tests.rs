@@ -44,8 +44,8 @@ fn center_groups_projects_filters_liveness_and_opens_only_owned_children() {
     );
     let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
     view.event(&key(KeyCode::Tab));
-    view.event(&key(KeyCode::Enter));
-    assert!(!view.transcript);
+    assert!(!view.event(&key(KeyCode::Enter)));
+    assert!(view.resume.is_none());
     view.event(&key(KeyCode::Tab));
     let rows = visible(&view.tasks, view.filter, true);
     assert_eq!(rows.len(), 1);
@@ -54,10 +54,13 @@ fn center_groups_projects_filters_liveness_and_opens_only_owned_children() {
     let info = details(&context, rows[0]);
     assert!(info.contains(&"Inspect a fixture".into()));
     assert!(info.contains(&"Model: model-child".into()));
-    view.event(&key(KeyCode::Enter));
+    view.event(&key(KeyCode::Char(' ')));
     assert!(view.transcript);
     assert!(!view.event(&key(KeyCode::Esc)));
     assert!(!view.transcript);
+    assert!(view.resume.is_none());
+    assert!(view.event(&key(KeyCode::Enter)));
+    assert_eq!(view.resume.as_deref(), Some(child.as_str()));
     view.event(&key(KeyCode::BackTab));
     assert_eq!(view.filter, 1);
     view.event(&key(KeyCode::Char('g')));
@@ -84,4 +87,54 @@ fn center_groups_projects_filters_liveness_and_opens_only_owned_children() {
     assert!(load(&context, Some(&other)).unwrap().is_empty());
     drop(lease);
     assert!(text(&context, None).unwrap().contains("Inactive 2"));
+}
+
+#[test]
+fn folded_projects_hide_only_their_tasks_and_never_resume_a_hidden_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let context =
+        crate::services::context(&RuntimePaths::new(temp.path().join("data")).unwrap()).unwrap();
+    let store = SessionStore::new(context.db.clone());
+    let a = temp.path().join("a").join("app");
+    let b = temp.path().join("b").join("app");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    store.create(&a, "m", "test").unwrap();
+    store.create(&a, "m", "test").unwrap();
+    let other = store.create(&b, "m", "test").unwrap();
+    let mut view = View::new(context, None).unwrap();
+    let key = |code| Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    assert!(!view.event(&key(KeyCode::Left)));
+    let rows = list_rows(&view.tasks, 0, true, &view.folded);
+    assert_eq!(rows.len(), 3);
+    assert!(matches!(
+        rows[view.selected],
+        Row::Project {
+            folded: true,
+            count: 2,
+            ..
+        }
+    ));
+    assert_eq!(rows[2].task().unwrap().address.session, other);
+    view.event(&key(KeyCode::End));
+    view.event(&key(KeyCode::Left));
+    assert_eq!(view.folded.len(), 2);
+    view.event(&Event::Key(KeyEvent::new(
+        KeyCode::Right,
+        KeyModifiers::ALT,
+    )));
+    assert!(!view.transcript);
+    view.event(&key(KeyCode::Tab));
+    assert!(!view.event(&key(KeyCode::Enter)));
+    view.event(&key(KeyCode::BackTab));
+    view.event(&key(KeyCode::Char('g')));
+    assert_eq!(list_rows(&view.tasks, 0, false, &view.folded).len(), 3);
+    view.event(&key(KeyCode::Char('g')));
+    view.event(&key(KeyCode::End));
+    assert!(!view.event(&key(KeyCode::Enter)));
+    assert!(view.resume.is_none());
+    assert_eq!(view.folded.len(), 1);
+    view.event(&key(KeyCode::Down));
+    assert!(view.event(&key(KeyCode::Enter)));
+    assert_eq!(view.resume.as_deref(), Some(other.as_str()));
 }

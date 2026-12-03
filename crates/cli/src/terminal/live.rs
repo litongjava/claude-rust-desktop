@@ -29,6 +29,7 @@ pub enum Action {
     McpMenu(crate::mcp_menu::McpMenuRequest),
     Cancel,
     Detach,
+    Resume(String),
     Draft(String),
     /// Up in an empty input while messages wait: take them back to edit.
     EditQueued,
@@ -605,6 +606,7 @@ const THINKING_PREVIEW_ROWS: usize = 2;
 
 /// Commands `submit` accepts while the model works.
 const LIVE_COMMANDS: &[&str] = &[
+    "/agent",
     "/agents",
     "/btw",
     "/copy-session-id",
@@ -1158,8 +1160,8 @@ impl State {
             let _ = actions.send(Action::SideQuestion(question.trim().into()));
             return Some("Side question submitted; main task continues.".into());
         }
-        if matches!(text.trim(), "/agents" | "/subagents") {
-            self.agent_center_command = Some(if text.trim() == "/agents" { "/agents" } else { "/subagents" });
+        if matches!(text.trim(), "/agent" | "/agents" | "/subagents") {
+            self.agent_center_command = Some(if text.trim() == "/subagents" { "/subagents" } else { "/agents" });
             return None;
         }
         if text.trim() == "/mcp" {
@@ -3034,6 +3036,11 @@ fn run(
         if let Some(event) = input_reader.next(Duration::from_millis(25))? {
             if let Some(view) = &mut subagents {
                 if view.event(&event) {
+                    if let super::subagents::Panel::Center(center) = view {
+                        if let Some(target) = center.resume.take() {
+                            let _ = actions.send(Action::Resume(target));
+                        }
+                    }
                     subagents = None;
                     screen.lines.clear();
                     screen.pending = screen.scrollback.repaint(screen.top.unwrap_or(0), screen.size.1, screen.size.0);
@@ -5371,6 +5378,7 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "/agent",
                 "/agents",
                 "/background",
                 "/btw",
