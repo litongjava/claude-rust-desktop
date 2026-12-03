@@ -97,9 +97,9 @@ async fn held_panel(stop: bool) {
         tty.submit("/tasks", false).await;
         tty.wait_output(b"Earlier in this session", true).await;
         if stop {
-            tty.send(b"\x1b[A\r");
-        } else {
             tty.send(b"\r");
+        } else {
+            tty.send(b"\x1b[B\r");
             tty.wait_output(b"Earlier panel child", true).await;
             tty.send(b"\x1b[B\r");
         }

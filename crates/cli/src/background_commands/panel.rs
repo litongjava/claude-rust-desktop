@@ -384,7 +384,8 @@ impl Panel {
             Response::Stopped(tasks) if !tasks.iter().any(Task::active) => return false,
             Response::List(tasks) | Response::Stopped(tasks) => {
                 let active = tasks.partition_point(Task::active);
-                if tasks.is_empty() || (!self.opened() && active == 0) {
+                let was_open = self.opened();
+                if tasks.is_empty() || (!was_open && active == 0) {
                     return false;
                 }
                 let selected = self
@@ -402,6 +403,7 @@ impl Panel {
                         self.earlier_open = true;
                         i + 1
                     }
+                    None if !was_open => 0,
                     None => active,
                 };
             }
@@ -925,6 +927,36 @@ mod tests {
     }
 
     #[test]
+    fn background_panel_opens_on_first_task_and_x_targets_it() {
+        for ids in [&["first"][..], &["first", "second", "third"]] {
+            let tasks = ids
+                .iter()
+                .map(|id| Task::Shell(json!({"id":id,"status":"running"})))
+                .collect();
+            let mut panel = Panel::default();
+            assert!(panel.apply(Response::List(tasks)));
+            assert_eq!(panel.picker.selected, 0);
+            assert!(matches!(
+                panel.key(KeyCode::Char('x').into(), 60),
+                Step::Request(Request::Stop { id, from_detail: false }) if id == "first"
+            ));
+        }
+    }
+
+    #[test]
+    fn background_panel_refresh_keeps_history_heading_selected() {
+        let mut panel = Panel::default();
+        panel.apply(Response::List(vec![shell("a", "running")]));
+        panel.key(KeyCode::Down.into(), 60);
+        assert_eq!(panel.picker.selected, 1);
+        panel.apply(Response::List(vec![
+            shell("b", "running"),
+            shell("a", "running"),
+        ]));
+        assert_eq!(panel.picker.selected, 2);
+    }
+
+    #[test]
     fn background_panel_rows_keep_titles_single_line_and_status_visible() {
         let mut panel = Panel::default();
         panel.apply(Response::List(vec![
@@ -942,16 +974,12 @@ mod tests {
             })
             .collect();
         assert_eq!(rows[2], "  2 active shells");
-        assert_eq!(rows[selected - 3], "    ● 检查日志 abcdefghi…   running");
-        assert_eq!(rows[selected - 2], "    ● watch log             running");
-        assert_eq!(rows[selected - 1], "");
-        assert_eq!(rows[selected], "  ❯   Earlier in this session (1)");
-        assert!(matches!(
-            panel.key(KeyCode::Char('x').into(), 36),
-            Step::Stay
-        ));
+        assert_eq!(rows[selected], "  ❯ ● 检查日志 abcdefghi…   running");
+        assert_eq!(rows[selected + 1], "    ● watch log             running");
+        assert_eq!(rows[selected + 2], "");
+        assert_eq!(rows[selected + 3], "      Earlier in this session (1)");
         assert_eq!(
-            rows[selected + 1..],
+            rows[selected + 4..],
             [
                 "",
                 "  ↑/↓ to select · Enter to view",
@@ -959,6 +987,10 @@ mod tests {
             ]
         );
         panel.picker.selected = 2;
+        assert!(matches!(
+            panel.key(KeyCode::Char('x').into(), 36),
+            Step::Stay
+        ));
         panel.key(KeyCode::Enter.into(), 36);
         let (lines, _) = panel.render(36, 20);
         assert!(lines
@@ -990,10 +1022,10 @@ mod tests {
                 "  Background",
                 "  2 active shells",
                 "",
-                "    ● MemAvailable below 1.5 GB while 3 build slots run    running",
+                "  ❯ ● MemAvailable below 1.5 GB while 3 build slots run    running",
                 "    ● /home/dev/code/deepseek-code-dev/runs/dsb-skill-2…   running",
                 "",
-                "  ❯   Earlier in this session (0)",
+                "      Earlier in this session (0)",
                 "",
                 "  ↑/↓ to select · Enter to view · x to stop · Esc to close",
             ]
@@ -1144,7 +1176,7 @@ mod tests {
             task("a", "running"),
             task("b", "running"),
         ]));
-        panel.key(KeyCode::Up.into(), 60);
+        panel.key(KeyCode::Down.into(), 60);
         panel.apply(Response::List(vec![
             task("b", "running"),
             task("a", "running"),
@@ -1167,6 +1199,8 @@ mod tests {
         ]));
         assert_eq!(panel.selected_task().unwrap().id(), "b");
         assert!(panel.earlier_open);
+        panel.apply(Response::List(vec![task("a", "running")]));
+        assert_eq!(panel.picker.selected, panel.active);
     }
 
     #[test]
@@ -1179,6 +1213,7 @@ mod tests {
                 shell(&script, "running"),
                 shell("done", "completed"),
             ]));
+            panel.key(KeyCode::Down.into(), cols);
             let (list, selected) = panel.render(cols, 40);
             let history = list[selected..]
                 .iter()
