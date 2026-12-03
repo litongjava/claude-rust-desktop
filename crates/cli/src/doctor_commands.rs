@@ -32,18 +32,46 @@ impl StatsDoctor {
         }
     }
 
+    /// The text report for `-p`, scripts and terminals without a panel.
     pub(crate) async fn rows(self, session: &Session) -> Result<Vec<String>> {
         match self {
-            Self::Skill => skill_rows(&session.paths, session, true).await,
-            Self::Experience => experience::rows(session),
+            Self::Skill => skill_report(&session.paths, session).await,
+            Self::Experience => experience::rows(session, plugins_panel::StatsStyle::Print),
         }
     }
 }
 
-async fn skill_rows(paths: &RuntimePaths, session: &Session, notice: bool) -> Result<Vec<String>> {
+/// The experience report in the given layout.
+pub(crate) fn experience_rows(
+    session: &Session,
+    style: plugins_panel::StatsStyle,
+) -> Result<Vec<String>> {
+    experience::rows(session, style)
+}
+
+/// The reference CLI's `/skill-doctor` text: the skill table, then plugins
+/// that have not been used recently.
+pub(crate) async fn skill_report(paths: &RuntimePaths, session: &Session) -> Result<Vec<String>> {
+    let now = chrono::Utc::now();
+    let mut rows = skill_rows(paths, session).await?;
+    let plugins = plugins_panel::load(paths, session, plugins_panel::Scope::Plugins).await?;
+    let stale = plugins_panel::stale_plugin_rows(&plugins, now);
+    if !stale.is_empty() {
+        rows.push(String::new());
+        rows.extend(stale);
+    }
+    Ok(rows)
+}
+
+async fn skill_rows(paths: &RuntimePaths, session: &Session) -> Result<Vec<String>> {
     let scope = plugins_panel::Scope::Skills;
     let model = plugins_panel::load(paths, session, scope).await?;
-    Ok(plugins_panel::stats_rows(scope, &model, chrono::Utc::now(), notice))
+    Ok(plugins_panel::stats_rows(
+        scope,
+        &model,
+        chrono::Utc::now(),
+        plugins_panel::StatsStyle::Print,
+    ))
 }
 
 /// The existing plain-text subcommands, distinct from the Stats panels.
@@ -85,7 +113,7 @@ pub(crate) fn errors_text(checks: &[DoctorCheck], failed_mcp: &[(String, String)
 /// initialization is reported as a failed server instead.
 pub(crate) async fn run(name: &str, paths: &RuntimePaths, session: &Session) -> Result<String> {
     match name {
-        "skills" => Ok(skill_rows(paths, session, false).await?.join("\n")),
+        "skills" => Ok(skill_rows(paths, session).await?.join("\n")),
         "errors" => {
             let mut failed_mcp = Vec::new();
             use deepseek_code_core::services::session_worker::{McpOp, McpResult};

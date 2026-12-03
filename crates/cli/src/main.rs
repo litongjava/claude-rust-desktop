@@ -2146,14 +2146,20 @@ async fn run(cli: &mut Cli) -> Result<()> {
             use doctor_commands::StatsDoctor;
             let doctor = StatsDoctor::parse(&line);
             if doctor == Some(StatsDoctor::Experience) {
-                match StatsDoctor::Experience.rows(&session).await {
-                    Ok(rows) if terminal::picker::available() => {
-                        if let Err(error) = plugins_panel::show_stats_page("Experience  [Stats]", &rows) {
-                            command_eprintln!("Error: {error:#}");
+                if terminal::picker::available() {
+                    match doctor_commands::experience_rows(&session, plugins_panel::StatsStyle::Panel { notice: false }) {
+                        Ok(rows) => {
+                            if let Err(error) = plugins_panel::show_stats_page("Experience  [Stats]", &rows) {
+                                command_eprintln!("Error: {error:#}");
+                            }
                         }
+                        Err(error) => command_eprintln!("Error: {error:#}"),
                     }
-                    Ok(rows) => command_eprintln!("{}", rows.join("\n")),
-                    Err(error) => command_eprintln!("Error: {error:#}"),
+                } else {
+                    match StatsDoctor::Experience.rows(&session).await {
+                        Ok(rows) => command_eprintln!("{}", rows.join("\n")),
+                        Err(error) => command_eprintln!("Error: {error:#}"),
+                    }
                 }
                 continue;
             }
@@ -2174,8 +2180,15 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                 } else {
                     // Scripts and tests get the same Stats text without a terminal.
-                    match plugins_panel::load(&paths, &session, scope).await {
-                        Ok(model) => command_eprintln!("{}", plugins_panel::stats_rows(scope, &model, chrono::Utc::now(), true).join("\n")),
+                    let report = if doctor == Some(StatsDoctor::Skill) {
+                        doctor_commands::skill_report(&paths, &session).await
+                    } else {
+                        plugins_panel::load(&paths, &session, scope).await.map(|model| {
+                            plugins_panel::stats_rows(scope, &model, chrono::Utc::now(), plugins_panel::StatsStyle::Print)
+                        })
+                    };
+                    match report {
+                        Ok(rows) => command_eprintln!("{}", rows.join("\n")),
                         Err(error) => command_eprintln!("Error: {error:#}"),
                     }
                 }
