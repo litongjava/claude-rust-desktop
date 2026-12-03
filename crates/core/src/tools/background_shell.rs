@@ -733,6 +733,9 @@ pub(crate) fn start(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
+        let observed_start = observer
+            .as_ref()
+            .map(|_| (chrono::Utc::now(), std::time::Instant::now()));
         let run =
             super::bash_process::run_logged(&mut command, timeout, &shell, Some(logs), stdin_pipe);
         let observed_run = async {
@@ -758,8 +761,12 @@ pub(crate) fn start(
         } else {
             "failed"
         };
-        if let Some(observer) = observer {
-            observer.finished(&output);
+        if let (Some(observer), Some((started, clock))) = (observer, observed_start) {
+            let mut receipt = output.clone();
+            receipt["started_at"] = json!(started);
+            receipt["ended_at"] = json!(chrono::Utc::now());
+            receipt["duration_ms"] = json!(clock.elapsed().as_millis() as u64);
+            observer.finished(&receipt);
         }
         completion.finish(status, output);
     });

@@ -30,7 +30,7 @@ fn source(path: &Path) -> Result<String> {
     identity(path)?;
     fs::create_dir(path.join("tests"))?;
     fs::write(path.join("product file.rs"), "original product data\n")?;
-    fs::write(path.join("tests/existing.txt"), "fixture\n")?;
+    fs::write(path.join("tests/existing.py"), "fixture\n")?;
     fs::write(path.join("expected.txt"), "fixture\n")?;
     fs::write(path.join("different.txt"), "different\n")?;
     fs::write(
@@ -50,10 +50,12 @@ fn test_only_admission_matrix() -> Result<()> {
     let check = |tip: &str| validate_test_range(p, "agent/task", &base, tip, &policy);
     check(&base)?;
     fs::write(p.join("tests/new case.py"), "assert 1\n")?;
+    fs::create_dir_all(p.join("tests/fixtures"))?;
+    fs::write(p.join("tests/fixtures/image"), [0, 255, 42])?;
     let one = commit(p)?;
     fs::write(p.join("tests/new case.py"), "assert 2\n")?;
     let two = commit(p)?;
-    assert_eq!(check(&two)?.changes.len(), 2);
+    assert_eq!(check(&two)?.changes.len(), 3);
     fs::write(p.join("tests/new case.py"), "overlay")?;
     assert!(check(&two).is_err());
     git(p, &["reset", "--hard", &base])?;
@@ -103,7 +105,7 @@ fn test_only_admission_matrix() -> Result<()> {
                 git(p, &["commit", "-qm", "gitlink"])?;
             }
             "alias" => {
-                let alias = p.join("tests/EXISTING.txt");
+                let alias = p.join("tests/EXISTING.py");
                 if alias.exists() {
                     // This filesystem cannot represent both fixture entries.
                     continue;
@@ -111,12 +113,12 @@ fn test_only_admission_matrix() -> Result<()> {
                 fs::write(alias, "aliases a tracked fixture")?;
             }
             "file-directory" => {
-                fs::remove_file(p.join("tests/existing.txt"))?;
-                fs::create_dir(p.join("tests/existing.txt"))?;
-                fs::write(p.join("tests/existing.txt/inner.txt"), "nested fixture")?;
+                fs::remove_file(p.join("tests/existing.py"))?;
+                fs::create_dir(p.join("tests/existing.py"))?;
+                fs::write(p.join("tests/existing.py/inner.txt"), "nested fixture")?;
             }
             "mode" => {
-                git(p, &["update-index", "--chmod=+x", "tests/existing.txt"])?;
+                git(p, &["update-index", "--chmod=+x", "tests/existing.py"])?;
                 git(p, &["commit", "-qm", "changed mode"])?;
             }
             "symlink" => {
@@ -193,7 +195,7 @@ impl Fixture {
         if snapshot {
             let path = root.path().join("snapshot");
             fs::create_dir_all(path.join("tests"))?;
-            fs::write(path.join("tests/existing.txt"), "fixture\n")?;
+            fs::write(path.join("tests/existing.py"), "fixture\n")?;
             fs::write(path.join("expected.txt"), "fixture\n")?;
             fs::write(path.join("different.txt"), "different\n")?;
             fs::write(
@@ -279,7 +281,7 @@ fn test_commit_promotion_recovers_each_boundary() -> Result<()> {
             )?;
             identity(&checkout)?;
             fs::write(checkout.join("tests/accepted.rs"), "#[test] fn works() {}")?;
-            fs::write(checkout.join("tests/existing.txt"), "new fixture")?;
+            fs::write(checkout.join("tests/existing.py"), "new fixture")?;
             patches.push(TestPatch {
                 repository_id: repo.repository_id.clone(),
                 tip: commit(&checkout)?,
@@ -343,7 +345,7 @@ fn test_commit_promotion_recovers_each_boundary() -> Result<()> {
                 "preserve me"
             );
             assert_eq!(
-                fs::read_to_string(r.repo_root.join("tests/existing.txt"))?,
+                fs::read_to_string(r.repo_root.join("tests/existing.py"))?,
                 "fixture\n"
             );
             assert!(!r.repo_root.join("tests/accepted.rs").exists());
@@ -356,7 +358,7 @@ fn test_commit_promotion_recovers_each_boundary() -> Result<()> {
 }
 
 fn report(task: &TaskRecord, r: &RunReceipt) -> Value {
-    let pass = r.outcome == RunOutcome::Passed;
+    let pass = r.outcome == RunOutcome::ExitedZero;
     let defects = if pass {
         json!([])
     } else {
@@ -366,7 +368,7 @@ fn report(task: &TaskRecord, r: &RunReceipt) -> Value {
     json!({"verdict":if pass {TestVerdict::Pass}else{TestVerdict::Fail},"spec_version":task.spec_version,
         "round":task.review_round,"stage":r.check.stage,"plan_id":r.check.plan_id,"tested_versions":r.versions,
         "acceptance_results":[{"criterion":"AC","tests":[{"test_id":r.check.test_id,"command_ref":r.command_ref,
-        "result":if pass {"PASS"}else{"FAIL"},"evidence_ref":r.id}]}],"defects":defects})
+        "log_path":r.log_path,"count":u64::from(pass),"quote":pass.then_some("verified"),"result":if pass {"PASS"}else{"FAIL"},"evidence_ref":r.id}]}],"defects":defects})
 }
 use crate::native_engine::{
     engine_core::ReasoningMode, provider_manager::ResolvedProvider, tool_loop::ToolLoopExecutor,
@@ -404,7 +406,7 @@ fn engine(
     .with_permission_host(false))
 }
 
-fn check(task: &TaskRecord, command: &str, expected: Option<OutputMatch>) -> Check {
+fn check(task: &TaskRecord, command: &str) -> Check {
     let target = if let Some(n) = task.non_git_targets.first() {
         InputTarget::Snapshot(n.path.clone())
     } else {
@@ -418,12 +420,8 @@ fn check(task: &TaskRecord, command: &str, expected: Option<OutputMatch>) -> Che
         target,
         command: command.into(),
         shell: Some(if cfg!(windows) { "powershell" } else { "bash" }.into()),
-        expected,
         snapshot_files: Default::default(),
     }
-}
-fn named() -> Option<OutputMatch> {
-    Some(OutputMatch::Line("verified".into()))
 }
 fn script(unix: &str, windows: &str) -> String {
     if cfg!(windows) { windows } else { unix }.into()
@@ -445,8 +443,8 @@ async fn pinned_run_evidence_matrix() -> Result<()> {
         let task = f.record()?;
         let mut e = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
         let timeout = Duration::from_secs(15);
-        let c=check(&task,&script("cmp expected.txt tests/existing.txt && printf 'verified\\n'",
-            "if ((Get-Content -Raw expected.txt) -ceq (Get-Content -Raw tests/existing.txt)) { 'verified' } else { exit 1 }"),named());
+        let c=check(&task,&script("cmp expected.txt tests/existing.py && printf 'verified\\n'",
+            "if ((Get-Content -Raw expected.txt) -ceq (Get-Content -Raw tests/existing.py)) { 'verified' } else { exit 1 }"));
         if snapshot {
             fs::write(
                 task.non_git_targets[0].path.join("expected.txt"),
@@ -455,14 +453,8 @@ async fn pinned_run_evidence_matrix() -> Result<()> {
         }
         let pass = run(&f, &mut e, &c, timeout).await?;
         assert_eq!(
-            (
-                pass.outcome,
-                pass.exit_code,
-                pass.executed,
-                pass.named_check.as_deref()
-            ),
-            (RunOutcome::Passed, Some(0), 0, Some("verified")),
-            "{pass:?}"
+            (pass.outcome, pass.exit_code),
+            (RunOutcome::ExitedZero, Some(0))
         );
         assert_eq!(pass.versions.len(), repos + usize::from(snapshot));
         let save = |id, body| {
@@ -512,7 +504,7 @@ async fn pinned_run_evidence_matrix() -> Result<()> {
             .join(format!("test-{}.log", pass.id));
         fs::write(log, "forged")?;
         assert!(save("tampered", body).is_err());
-        let failed = run(&f, &mut e, &check(&task, "exit 17", named()), timeout).await?;
+        let failed = run(&f, &mut e, &check(&task, "exit 17"), timeout).await?;
         assert_eq!(
             (failed.outcome, failed.exit_code),
             (RunOutcome::Failed, Some(17))
@@ -527,47 +519,12 @@ async fn pinned_run_evidence_matrix() -> Result<()> {
                     "echo verified; echo altered > expected.txt",
                     "'verified'; Set-Content expected.txt altered",
                 ),
-                named(),
             ),
             timeout,
         )
         .await?;
         assert_eq!(invalid.outcome, RunOutcome::InvalidEvidence, "{invalid:?}");
         assert!(save("overlay", report(&task, &invalid)).is_err());
-        let zero = run(&f, &mut e, &check(&task, "echo 1..0", None), timeout).await?;
-        assert_eq!(zero.outcome, RunOutcome::InvalidEvidence);
-        // Stale XML cannot attest a run; newly generated reports are parsed on
-        // the host and the report hashes are bound to the log.
-        let xml = "<testsuite><testcase name='real'/></testsuite>";
-        let junit = None;
-        // Use each supported report root in a different pin scenario.
-        let cmd = if snapshot {
-            script(
-                &format!("printf '%s' \"{xml}\" > \"$TEST_OUTPUT_DIR/TEST-check.xml\""),
-                &format!("Set-Content -Encoding utf8 (Join-Path $env:TEST_OUTPUT_DIR TEST-check.xml) \"{xml}\""),
-            )
-        } else {
-            script(
-                &format!("printf '%s' \"{xml}\" > TEST-check.xml"),
-                &format!("Set-Content -Encoding utf8 TEST-check.xml \"{xml}\""),
-            )
-        };
-        let result = run(&f, &mut e, &check(&task, &cmd, junit.clone()), timeout).await?;
-        assert_eq!(
-            (result.outcome, result.executed),
-            (RunOutcome::Passed, 1),
-            "{result:?}"
-        );
-        let stale = run(&f, &mut e, &check(&task, "echo no-report", junit), timeout).await?;
-        assert_eq!(stale.outcome, RunOutcome::InvalidEvidence);
-        let skipped = run(
-            &f,
-            &mut e,
-            &check(&task, "echo '1..0'; echo verified", named()),
-            timeout,
-        )
-        .await?;
-        assert_eq!(skipped.outcome, RunOutcome::InvalidEvidence);
         if repos > 0 {
             fs::write(task.repositories[0].worktree_path.join("overlay"), "dirty")?;
             assert!(run(&f, &mut e, &c, timeout).await.is_err());
@@ -633,29 +590,22 @@ async fn real_cargo_and_script_with_member_sandbox() -> Result<()> {
         } else {
             "unsandboxed"
         };
-        for (command, protocol) in [(script, named()), (cargo.as_str(), None)] {
-            let is_named = protocol.is_some();
-            let r = run(
-                &f,
-                &mut e,
-                &check(&task, command, protocol),
-                Duration::from_secs(90),
-            )
-            .await?;
+        for command in [script, cargo.as_str()] {
+            let receipt = run(&f, &mut e, &check(&task, command), Duration::from_secs(90)).await?;
             assert_eq!(
-                (r.outcome, r.exit_code, r.executed, r.named_check.as_deref()),
-                (
-                    RunOutcome::Passed,
-                    Some(0),
-                    u64::from(!is_named),
-                    is_named.then_some("verified")
-                ),
-                "{r:?}"
+                (receipt.outcome, receipt.exit_code),
+                (RunOutcome::ExitedZero, Some(0)),
+                "{receipt:?}"
             );
-            assert_eq!(r.isolation, expected);
-            eprintln!(
-                "pinned command {:?} isolation={} exit={:?} cases={} named_check={:?}",
-                r.check.expected, r.isolation, r.exit_code, r.executed, r.named_check
+            assert_eq!(receipt.isolation, expected);
+            let log = fs::read_to_string(receipt.log_path)?;
+            assert!(
+                log.contains(if command == script {
+                    "verified"
+                } else {
+                    "test answer ... ok"
+                }),
+                "{log}"
             );
         }
         assert!(
@@ -668,24 +618,24 @@ async fn real_cargo_and_script_with_member_sandbox() -> Result<()> {
     } else {
         "awk 'BEGIN {for(i=0;i<7000;i++) printf \"%0100d\\n\", i; print \"checked-42\"; for(i=0;i<7000;i++) printf \"%0100d\\n\", i}'"
     };
-    let expression = Some(OutputMatch::Expression("^checked-[0-9]+$".into()));
-    let large = run(
-        &f,
-        &mut e,
-        &check(&task, noisy, expression),
-        Duration::from_secs(90),
-    )
-    .await?;
-    assert_eq!(
-        (large.outcome, large.executed, large.named_check.as_deref()),
-        (RunOutcome::Passed, 0, Some("checked-42")),
-        "{large:?}"
-    );
+    let large = run(&f, &mut e, &check(&task, noisy), Duration::from_secs(90)).await?;
+    let log = fs::read_to_string(&large.log_path)?;
+    assert_eq!(log.lines().count(), 14001);
+    let mut body = report(&task, &large);
+    body["acceptance_results"][0]["tests"][0]["quote"] = json!("checked-42");
+    f.store.add_report(
+        "full-log",
+        &f.task,
+        ReportKind::Test,
+        task.spec_version,
+        task.review_round,
+        body,
+    )?;
     let mut denied = engine(&f, crate::permissions::rules::PermissionAction::Deny)?;
     assert!(run(
         &f,
         &mut denied,
-        &check(&task, script, named()),
+        &check(&task, script),
         Duration::from_secs(10)
     )
     .await
@@ -701,7 +651,6 @@ async fn interrupted_member_tests_have_failure_receipts() -> Result<()> {
     let c = check(
         &task,
         &script("sleep 20", "Start-Sleep -Seconds 20"),
-        named(),
     );
     let r = run(&f, &mut e, &c, Duration::from_millis(100)).await?;
     assert_eq!(r.outcome, RunOutcome::TimedOut);
@@ -764,6 +713,9 @@ fn build_configuration_is_never_an_admissible_fixture() {
         "package.json",
         "conftest.py",
         "vitest.config.ts",
+        "requirements.txt",
+        "tsconfig.test.json",
+        "data.csv",
     ] {
         let path = format!("tests/{name}");
         let policy = TestPathPolicy {
@@ -771,7 +723,16 @@ fn build_configuration_is_never_an_admissible_fixture() {
         };
         assert!(!policy.permits(&path), "{path}");
     }
-    assert!(TestPathPolicy::default().permits("tests/data.txt"));
+    for path in [
+        "tests/suite.t",
+        "src/__tests__/suite.mjs",
+        "tests/fixtures/no-extension",
+        "tests/testdata/image.png",
+        "tests/__fixtures__/package.json",
+        "tests/__snapshots__/page.snap",
+    ] {
+        assert!(TestPathPolicy::default().permits(path), "{path}");
+    }
 }
 
 #[test]
@@ -814,6 +775,10 @@ fn launch_ignores_build_output_and_rejects_foreign_checkout_commands() -> Result
             .to_string()
             .contains("relative to the repository root"));
     }
+    let escaped = repo.repo_root.to_string_lossy().replace(' ', "\\ ");
+    assert!(runner::relative_command(&f.store, &task, &format!("pytest {escaped}/tests")).is_err());
+    let split = repo.repo_root.to_string_lossy().replace("repo", "re'po'");
+    assert!(runner::relative_command(&f.store, &task, &format!("pytest {split}/tests")).is_err());
     let classpath = format!(r#"CLASSPATH="{}:dependencies" run-check"#, author.display());
     assert!(runner::relative_command(&f.store, &task, &classpath).is_err());
     runner::relative_command(&f.store, &task, "pytest tests")?;
@@ -824,10 +789,10 @@ fn launch_ignores_build_output_and_rejects_foreign_checkout_commands() -> Result
 
 #[test]
 fn promotion_compares_and_writes_git_checkout_form() -> Result<()> {
-    let f = Fixture::with_attributes(1, false, Some("tests/*.txt text eol=crlf\n"))?;
+    let f = Fixture::with_attributes(1, false, Some("tests/*.py text eol=crlf\n"))?;
     let task = f.record()?;
     let r = &task.repositories[0];
-    let file = r.worktree_path.join("tests/existing.txt");
+    let file = r.worktree_path.join("tests/existing.py");
     assert_eq!(fs::read(&file)?, b"fixture\r\n");
     check_clean(&r.worktree_path, false).context("initial CRLF checkout")?;
     let author = prepare_test_checkout(
@@ -838,7 +803,7 @@ fn promotion_compares_and_writes_git_checkout_form() -> Result<()> {
         &Default::default(),
     )?;
     identity(&author)?;
-    fs::write(author.join("tests/existing.txt"), "replacement\n")?;
+    fs::write(author.join("tests/existing.py"), "replacement\n")?;
     promote_test_range(
         &f.store,
         &f.task,
@@ -881,5 +846,143 @@ fn snapshot_run_accepts_a_symlinked_temporary_directory() -> Result<()> {
         result.status.success() && output.contains("1 passed"),
         "{output}"
     );
+    Ok(())
+}
+
+#[test]
+fn private_checkout_accepts_core_symlinks_false() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("private");
+    let base = source(&dir)?;
+    git(&dir, &["config", "core.symlinks", "false"])?;
+    validate_test_range(&dir, "main", &base, &base, &Default::default())?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn promotion_uses_user_git_filters() -> Result<()> {
+    const CHILD: &str = "DCL_TEST_FILTER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let temp = tempfile::tempdir()?;
+        let config = temp.path().join("gitconfig");
+        fs::write(
+            &config,
+            "[filter \"case-test\"]\nclean = tr A-Z a-z\nsmudge = tr a-z A-Z\nrequired = true\n",
+        )?;
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "super_agent::tester::tests::promotion_uses_user_git_filters",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CONFIG_GLOBAL", config)
+            .output()?;
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return Ok(());
+    }
+    let f = Fixture::with_attributes(1, false, Some("tests/*.py filter=case-test\n"))?;
+    let task = f.record()?;
+    let r = &task.repositories[0];
+    let path = r.worktree_path.join("tests/existing.py");
+    assert_eq!(fs::read(&path)?, b"FIXTURE\n");
+    check_clean(&r.worktree_path, false)?;
+    let author = prepare_test_checkout(
+        &f.store,
+        &f.task,
+        &r.repository_id,
+        uuid::Uuid::new_v4(),
+        &Default::default(),
+    )?;
+    identity(&author)?;
+    fs::write(author.join("tests/existing.py"), "CHANGED\n")?;
+    promote_test_range(
+        &f.store,
+        &f.task,
+        &[TestPatch {
+            repository_id: r.repository_id.clone(),
+            tip: commit(&author)?,
+        }],
+    )?;
+    assert_eq!(fs::read(path)?, b"CHANGED\n");
+    check_clean(&r.worktree_path, false)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sh_only_hosts_can_run_a_check_and_refuse_a_pipeline() -> Result<()> {
+    const CHILD: &str = "DCL_TEST_SH_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "super_agent::tester::tests::sh_only_hosts_can_run_a_check_and_refuse_a_pipeline",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("DEEPSEEK_CODE_BASH_PATH", "/bin/sh")
+            .output()?;
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return Ok(());
+    }
+    let f = Fixture::new(0, true)?;
+    let task = f.record()?;
+    let mut e = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
+    let ok = run(
+        &f,
+        &mut e,
+        &check(&task, "false || printf 'still|works'"),
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(ok.exit_code, Some(0));
+    let error = run(
+        &f,
+        &mut e,
+        &check(&task, "false | cat"),
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("needs Bash with pipefail"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn powershell_native_pipeline_cannot_mask_a_failed_stage() -> Result<()> {
+    let f = Fixture::new(0, true)?;
+    let task = f.record()?;
+    let mut e = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
+    for shell in ["powershell", "pwsh"] {
+        if crate::tools::find_shell(shell).is_none() {
+            continue;
+        }
+        for (cmd, status) in [
+            ("cmd /c 'echo checked & exit /b 7' | Write-Output", Some(7)),
+            ("cmd /c 'echo checked & exit /b 7' | findstr checked", None),
+        ] {
+            let mut c = check(&task, cmd);
+            c.plan_id = format!("{shell}-{}", c.plan_id);
+            c.shell = Some(shell.into());
+            let r = run(&f, &mut e, &c, Duration::from_secs(15)).await?;
+            assert_eq!(r.outcome, RunOutcome::Failed);
+            if let Some(code) = status {
+                assert_eq!(r.exit_code, Some(code));
+            }
+        }
+    }
     Ok(())
 }

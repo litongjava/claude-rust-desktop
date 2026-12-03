@@ -1,4 +1,4 @@
-use super::evidence::{InputFiles, JunitFiles, Observer};
+use super::evidence::{InputFiles, Observer};
 use super::promotion::member;
 use super::*;
 use crate::native_engine::tool_loop::ToolLoopExecutor;
@@ -34,11 +34,10 @@ pub struct Check {
     /// Path to host artifact digest for each additional snapshot test source.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub snapshot_files: std::collections::BTreeMap<String, String>,
-    pub expected: Option<OutputMatch>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RunOutcome {
-    Passed,
+    ExitedZero,
     Failed,
     TimedOut,
     Cancelled,
@@ -65,11 +64,8 @@ pub struct RunReceipt {
     pub isolation: String,
     pub shell_job_id: String,
     pub executable: String,
-    pub counts: Counts,
-    pub executed: u64,
-    /// Verified match in the stored log for a planned named check.
-    pub named_check: Option<String>,
-    pub reason: Option<String>,
+    pub duration_ms: u64,
+    pub log_path: PathBuf,
     pub log_sha256: String,
 }
 
@@ -170,7 +166,24 @@ pub(super) fn relative_command(store: &TaskStore, task: &TaskRecord, command: &s
             s.to_owned()
         }
     };
-    let command = normalize(command);
+    let mut unquoted = String::new();
+    let mut chars = command.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' | '"' => (),
+            '\\' if !cfg!(windows)
+                || chars
+                    .peek()
+                    .is_some_and(|c| c.is_whitespace() || matches!(c, '\'' | '"')) =>
+            {
+                if let Some(escaped) = chars.next() {
+                    unquoted.push(escaped);
+                }
+            }
+            _ => unquoted.push(c),
+        }
+    }
+    let command = normalize(&unquoted);
     for path in paths {
         let path = normalize(path.to_str().context("Unrepresentable checkout path")?);
         ensure!(
@@ -198,7 +211,6 @@ fn check_plan(store: &TaskStore, task: &TaskRecord, check: &Check) -> Result<()>
         "Incomplete test plan entry"
     );
     relative_command(store, task, &check.command)?;
-    super::formats::Parser::new(&check.expected)?;
     Ok(())
 }
 #[derive(Serialize, Deserialize)]
@@ -390,14 +402,12 @@ pub async fn run_pinned(
     let selected = selected.context("Unknown working directory target")?;
     let cwd = mounts.swap_remove(selected);
     let scratch = temp.path().join("out");
-    let (observer, mut done) = Observer::new(scratch.clone(), &check.expected)?;
-    let junit = JunitFiles::prepare(&cwd, &scratch)?;
+    let (observer, mut done) = Observer::new(scratch)?;
     let observer = Arc::new(observer);
     let mut args = json!({"command":check.command, "run_in_background":true,"timeout":u64::try_from(timeout.as_millis())?});
     if let Some(shell) = &check.shell {
         args["shell"] = json!(shell);
     }
-    let started_at = chrono::Utc::now().to_rfc3339();
     let started = executor
         .start_pinned_shell(store.data_dir(), &session_id, &cwd, args, observer.clone())
         .await?;
@@ -429,23 +439,25 @@ pub async fn run_pinned(
                 done.await?
             }
         };
-        let ended_at = chrono::Utc::now().to_rfc3339();
         let inputs_valid = inputs.iter().all(|i| i.verify().is_ok());
-        let (streams, parsed) = observer.evidence();
-        let mut log = review::redacted_body(
-            &json!({"stdout":output["stdout"],"stderr":output["stderr"],"error":output["error"],"streams":streams}),
-        );
-        let (outcome, reason, counts, named_check) = run_result(
-            &output,
-            hook_allowed,
-            inputs_valid,
-            parsed,
-            &junit,
-            &check.expected,
-            &mut log,
-        );
+        let outcome = if !inputs_valid {
+            RunOutcome::InvalidEvidence
+        } else if !hook_allowed || output["cancelled"] == true {
+            RunOutcome::Cancelled
+        } else if output["timed_out"] == true {
+            RunOutcome::TimedOut
+        } else if output["exit_code"].as_i64() == Some(0) && !output["signal"].is_i64() {
+            RunOutcome::ExitedZero
+        } else {
+            RunOutcome::Failed
+        };
         let id = uuid::Uuid::new_v4();
-        let log = serde_json::to_vec(&log)?;
+        let log_path =
+            store.write_artifact_with(&task.task_id, &format!("test-{id}.log"), |file| {
+                observer.write_log(file)
+            })?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut fs::File::open(&log_path)?, &mut hash)?;
         let receipt = RunReceipt {
             id,
             task_id: task.task_id.clone(),
@@ -457,19 +469,25 @@ pub async fn run_pinned(
             command_ref: digest(&serde_json::to_vec(&check)?),
             check,
             versions: pinned,
-            started_at,
-            ended_at,
+            started_at: output["started_at"]
+                .as_str()
+                .context("Missing shell start time")?
+                .into(),
+            ended_at: output["ended_at"]
+                .as_str()
+                .context("Missing shell end time")?
+                .into(),
             exit_code: output["exit_code"].as_i64(),
             signal: output["signal"].as_i64(),
             outcome,
             isolation,
             shell_job_id,
             executable,
-            counts,
-            executed: counts.executed(),
-            named_check,
-            reason,
-            log_sha256: digest(&log),
+            duration_ms: output["duration_ms"]
+                .as_u64()
+                .context("Missing shell duration")?,
+            log_path,
+            log_sha256: format!("{:x}", hash.finalize()),
         };
         let current = store.get_task(&task.task_id)?.context("Task disappeared")?;
         ensure!(
@@ -477,7 +495,6 @@ pub async fn run_pinned(
             "Candidate changed during run"
         );
         let encoded = serde_json::to_vec(&receipt)?;
-        store.write_artifact(&task.task_id, &format!("test-{id}.log"), &log)?;
         store.write_artifact(&task.task_id, &format!("test-{id}.json"), &encoded)?;
         store.run_tx("record host test run", |tx| {
             let current = load_record_conn(tx, &task.task_id)?.context("Task disappeared")?;
@@ -496,70 +513,6 @@ pub async fn run_pinned(
     drop(keep_running);
     result
 }
-/// Prefer the console's case counts when XML describes the same run. A suite
-/// failure from either source is authoritative, even if the shell exited zero.
-fn run_result(
-    output: &serde_json::Value,
-    allowed: bool,
-    inputs_valid: bool,
-    parsed: (Option<Counts>, Option<String>),
-    junit: &JunitFiles,
-    expected: &Option<OutputMatch>,
-    log: &mut serde_json::Value,
-) -> (RunOutcome, Option<String>, Counts, Option<String>) {
-    use RunOutcome::*;
-    let (cli, parse_error) = parsed;
-    let mut counts = cli.unwrap_or_default();
-    let mut named_check = None;
-    let evidence = (|| -> Result<()> {
-        ensure!(inputs_valid, "Pinned inputs changed");
-        let mut xml = Counts::default();
-        let reports = junit.read(&mut xml);
-        if cli.is_none() {
-            counts = xml;
-        }
-        counts.suite_failed |= xml.suite_failed || xml.failed > 0;
-        log["reports"] = reports?;
-        if let Some(error) = parse_error {
-            bail!("{error}");
-        }
-        if cli.is_none() && log["reports"].as_array().is_some_and(Vec::is_empty) {
-            let mut parser = super::formats::Parser::new(expected)?;
-            for stream in log["streams"].as_array().context("Missing log streams")? {
-                if let Some(line) = stream["matched_line"].as_str() {
-                    parser.line(line)?;
-                }
-            }
-            named_check = parser.witness;
-        }
-        Ok(())
-    })();
-    let outcome = if !inputs_valid {
-        InvalidEvidence
-    } else if !allowed || output["cancelled"] == true {
-        Cancelled
-    } else if output["timed_out"] == true {
-        TimedOut
-    } else if output["exit_code"].as_i64() != Some(0)
-        || output["signal"].is_i64()
-        || counts.suite_failed
-        || counts.failed > 0
-    {
-        Failed
-    } else if evidence.is_ok() && (counts.passed > 0 || named_check.is_some()) {
-        Passed
-    } else {
-        InvalidEvidence
-    };
-    let reason = evidence.err().map(|e| e.to_string()).or_else(|| {
-        (outcome == InvalidEvidence).then(|| {
-            "Run a non-skipped case or supply a matching named check for an unrecognised runner"
-                .into()
-        })
-    });
-    (outcome, reason, counts, named_check)
-}
-
 fn verify_binding(c: &rusqlite::Connection, task: &TaskRecord, r: &RunReceipt) -> Result<()> {
     ensure!(
         task.task_id == r.task_id
@@ -623,17 +576,12 @@ pub(crate) fn verify_report(
             let r: RunReceipt = serde_json::from_slice(&raw)?;
             verify_binding(c, task, &r)?;
             snapshot::verify(root, &task.task_id, &r.check.snapshot_files)?;
-            let result = match r.outcome {
-                RunOutcome::Passed
-                    if r.exit_code == Some(0) && (r.executed > 0 || r.named_check.is_some()) =>
-                {
-                    ReportedTestResult::Pass
-                }
-                RunOutcome::Failed | RunOutcome::Cancelled | RunOutcome::TimedOut => {
-                    ReportedTestResult::Fail
-                }
-                _ => bail!("Run has no passing or failing evidence"),
-            };
+            let path = artifacts.join(format!("test-{id}.log"));
+            ensure!(
+                test.log_path.as_ref() == Some(&path) && r.log_path == path,
+                "Use the log path of this receipt"
+            );
+            verify_log(&r, test, &path)?;
             ensure!(
                 plan.checks.contains(&r.check)
                     && r.id == id
@@ -641,13 +589,8 @@ pub(crate) fn verify_report(
                     && r.check.plan_id == report.plan_id
                     && r.check.criterion == row.criterion
                     && r.check.test_id == test.test_id
-                    && r.command_ref == test.command_ref
-                    && result == test.result,
+                    && r.command_ref == test.command_ref,
                 "Test result or plan differs from receipt"
-            );
-            ensure!(
-                digest(&fs::read(artifacts.join(format!("test-{id}.log")))?) == r.log_sha256,
-                "Test log changed"
             );
         }
     }
@@ -663,5 +606,51 @@ pub(crate) fn verify_report(
             "Defect evidence differs from its failed test"
         );
     }
+    Ok(())
+}
+
+fn verify_log(
+    r: &RunReceipt,
+    test: &crate::super_agent::model::ReportedTest,
+    path: &Path,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    ensure!(
+        r.outcome != RunOutcome::InvalidEvidence,
+        "Run again on unchanged pinned inputs"
+    );
+    let count = test.count.context("State how many tests ran")?;
+    let quote = test.quote.as_deref().unwrap_or("").trim();
+    if test.result == ReportedTestResult::Pass {
+        ensure!(
+            r.exit_code == Some(0) && r.outcome == RunOutcome::ExitedZero,
+            "A passing check requires a successful exit"
+        );
+        ensure!(
+            count > 0,
+            "State a positive number of tests run for a passing check"
+        );
+        ensure!(
+            !quote.is_empty(),
+            "Quote a nonempty output line showing that tests ran"
+        );
+    }
+    let mut reader = BufReader::new(fs::File::open(path)?);
+    let mut hash = Sha256::new();
+    let mut line = String::new();
+    let mut matched = false;
+    while reader.read_line(&mut line)? != 0 {
+        hash.update(line.as_bytes());
+        matched |= line.trim() == quote;
+        line.clear();
+    }
+    ensure!(
+        format!("{:x}", hash.finalize()) == r.log_sha256,
+        "Test log changed"
+    );
+    ensure!(
+        quote.is_empty() || matched,
+        "Quote one exact output line from this receipt's log"
+    );
     Ok(())
 }

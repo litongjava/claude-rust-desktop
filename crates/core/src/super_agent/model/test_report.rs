@@ -47,6 +47,9 @@ pub struct ReportedTest {
     pub command_ref: String,
     pub result: TestResult,
     pub evidence_ref: String,
+    pub quote: Option<String>,
+    pub count: Option<u64>,
+    pub log_path: Option<PathBuf>,
     pub reason: Option<String>,
 }
 

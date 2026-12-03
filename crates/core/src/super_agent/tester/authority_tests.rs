@@ -181,7 +181,7 @@ fn test_plan_schema_and_corrections() -> Result<()> {
     let mut absolute = plan.clone();
     let path = t.f.record()?.non_git_targets[0]
         .path
-        .join("tests/existing.txt");
+        .join("tests/existing.py");
     absolute["payload"]["checks"][0]["command"] = json!(format!("pytest '{}'", path.display()));
     assert!(format!("{:#}", t.submit(absolute).unwrap_err())
         .contains("relative to the repository root"));
@@ -215,14 +215,13 @@ fn test_report_schema_and_corrections() -> Result<()> {
         plan_id: "plan".into(),
         patch_id: "patch".into(),
     })?;
-    let mut report =
-        json!({"kind":"test","payload":{"verdict":"PASS","receipts":[uuid::Uuid::new_v4()]}});
+    let mut report = json!({"kind":"test","payload":{"verdict":"PASS","receipts":[{"receipt_id":uuid::Uuid::new_v4(),"result":"PASS","count":1,"quote":"checked"}]}});
     t.validate(&report)?;
     assert!(format!("{:#}", t.submit(report.clone()).unwrap_err())
         .contains("receipt ID returned by CrpRunTest"));
     report["payload"]["verdict"] = json!("OK");
     assert!(t.validate(&report).is_err());
-    assert!(format!("{:#}", t.submit(report).unwrap_err()).contains("PASS or FAIL"));
+    assert!(format!("{:#}", t.submit(report).unwrap_err()).contains("verdict"));
     Ok(())
 }
 
@@ -232,22 +231,22 @@ async fn snapshot_patch_runs_only_its_versioned_sources() -> Result<()> {
     let task = t.f.record()?;
     let target = &task.non_git_targets[0].path;
     let plan=t.submit(json!({"kind":"test_plan","payload":{"checks":[{
-        "criterion":"AC","test_id":"contents","target":target,"command":script("cat tests/extra.txt","Get-Content tests/extra.txt"),"assertion":"reads new test source","expected_line":"matched"
+        "criterion":"AC","test_id":"contents","target":target,"command":script("cat tests/extra.py","Get-Content tests/extra.py"),"assertion":"reads new test source"
     }]}}))?;
     let patch = |name: &str| json!({"kind":"test_patch","payload":{"plan_id":plan["report_id"],"repositories":[],"snapshot_files":[{"target":target,"path":name,"content":"matched\n"}]}});
-    for bad in ["expected.txt", "tests/existing.txt", "../tests/escape.txt"] {
+    for bad in ["expected.txt", "tests/existing.py", "../tests/escape.txt"] {
         let error =
             submission::submit_bound(&t.runtime, &task, &t.binding, patch(bad), "bad-patch")
                 .unwrap_err();
         assert!(format!("{error:#}").contains("path"), "{bad}: {error:#}");
     }
-    let accepted = submission::submit_bound(
-        &t.runtime,
-        &task,
-        &t.binding,
-        patch("tests/extra.txt"),
-        "new-patch",
-    )?;
+    let mut request = patch("tests/extra.py");
+    request["payload"]["snapshot_files"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"target":target,"path":"tests/fixtures/blob","base64":true,"content":"AP8="}));
+    t.validate(&request)?;
+    let accepted = submission::submit_bound(&t.runtime, &task, &t.binding, request, "new-patch")?;
     let body =
         t.f.store
             .reports(&task.task_id)?
@@ -258,15 +257,19 @@ async fn snapshot_patch_runs_only_its_versioned_sources() -> Result<()> {
     let files = serde_json::from_value(body["snapshot_files"][target.to_str().unwrap()].clone())?;
     let mut c = check(
         &task,
-        &script("cat tests/extra.txt", "Get-Content tests/extra.txt"),
-        Some(OutputMatch::Line("matched".into())),
+        &script("cat tests/extra.py", "Get-Content tests/extra.py"),
     );
     c.snapshot_files = files;
+    let artifact = runner::artifacts(t.f.store.data_dir(), &task).join(format!(
+        "test-source-{}",
+        c.snapshot_files["tests/fixtures/blob"]
+    ));
+    assert_eq!(fs::read(artifact)?, [0, 255]);
     let mut e = engine(&t.f, crate::permissions::rules::PermissionAction::Allow)?;
     let r = run(&t.f, &mut e, &c, Duration::from_secs(15)).await?;
-    assert_eq!(r.outcome, RunOutcome::Passed, "{r:?}");
-    assert_eq!(r.named_check.as_deref(), Some("matched"));
-    assert!(!target.join("tests/extra.txt").exists());
+    assert_eq!(r.outcome, RunOutcome::ExitedZero, "{r:?}");
+    assert_eq!(fs::read_to_string(&r.log_path)?.trim(), "matched");
+    assert!(!target.join("tests/extra.py").exists());
     let path =
         t.f.store
             .data_dir()
@@ -275,7 +278,7 @@ async fn snapshot_patch_runs_only_its_versioned_sources() -> Result<()> {
             .join("artifacts")
             .join(format!(
                 "test-source-{}",
-                c.snapshot_files["tests/extra.txt"]
+                c.snapshot_files["tests/extra.py"]
             ));
     fs::write(path, "changed")?;
     assert!(run(&t.f, &mut e, &c, Duration::from_secs(15))
@@ -285,26 +288,52 @@ async fn snapshot_patch_runs_only_its_versioned_sources() -> Result<()> {
 }
 
 #[tokio::test]
-async fn automatic_suite_evidence_takes_precedence_over_named_checks() -> Result<()> {
+async fn exit_quote_count_table() -> Result<()> {
     let f = Fixture::new(0, true)?;
     let task = f.record()?;
     let mut executor = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
-    let format = Some(OutputMatch::Line("marker".into()));
-    for (command,expected,count,named) in [
-        (script("printf 'marker\\n'","'marker'"),RunOutcome::Passed,0,true),
-        (script("cp TEST-stale.xml report.xml; echo 'Tests: 0 total'","Copy-Item TEST-stale.xml report.xml; 'Tests: 0 total'"),RunOutcome::InvalidEvidence,0,false),
-        (script("printf '%s\\n' '{\"Action\":\"pass\",\"Test\":\"TestA\",\"Package\":\"p\"}' '{\"Action\":\"fail\",\"Package\":\"p\"}'","'{\"Action\":\"pass\",\"Test\":\"TestA\",\"Package\":\"p\"}'; '{\"Action\":\"fail\",\"Package\":\"p\"}'"),RunOutcome::Failed,1,false),
-        (script("printf 'Tests: unknown total\\n--- FAIL: TestCase (0.01s)\\n'","'Tests: unknown total'; '--- FAIL: TestCase (0.01s)'"),RunOutcome::Failed,1,false),
-        (script("printf 'other\\n'","'other'"),RunOutcome::InvalidEvidence,0,false),
-        (script("printf '3 skipped in 0.01s\\nmarker\\n'","'3 skipped in 0.01s'; 'marker'"),RunOutcome::InvalidEvidence,0,false),
-        (script("printf '<testsuite><testcase name=\"smoke\"/></testsuite>' > report.xml; printf 'marker\\n'",
-                "Set-Content -Encoding utf8 report.xml '<testsuite><testcase name=\"smoke\"/></testsuite>'; 'marker'"),RunOutcome::Passed,1,false),
-        (script("printf '<testsuite tests=\"0\"/>' > report.xml; printf 'marker\\n'",
-                "Set-Content -Encoding utf8 report.xml '<testsuite tests=\"0\"/>'; 'marker'"),RunOutcome::InvalidEvidence,0,false),
-    ] {
-        let c=check(&task,&command,format.clone());
-        let receipt=run(&f,&mut executor,&c,Duration::from_secs(15)).await?;
-        assert_eq!((receipt.outcome,receipt.executed,receipt.named_check.is_some()),(expected,count,named),"{receipt:?}");
+    let command = script("printf '  exercised A  \\r\\n'", "'  exercised A  '");
+    let failure = script("echo 'exercised A'; exit 4", "'exercised A'; exit 4");
+    let pipeline = script(
+        "(echo 'exercised A'; exit 7) | cat",
+        "cmd /c 'echo exercised A & exit /b 7' | Write-Output",
+    );
+    for (i, (cmd, exit, quote, count, valid)) in [
+        (&command, 0, Some(" exercised A "), 1, true),
+        (&command, 0, None, 1, false),
+        (&command, 0, Some("  "), 1, false),
+        (&command, 0, Some("exercised"), 1, false),
+        (&command, 0, Some("exercised A"), 0, false),
+        (&failure, 4, Some("exercised A"), 1, false),
+        (&pipeline, 7, Some("exercised A"), 1, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = run(
+            &f,
+            &mut executor,
+            &check(&task, cmd),
+            Duration::from_secs(20),
+        )
+        .await?;
+        assert_eq!(r.exit_code, Some(exit), "{r:?}");
+        let mut body = report(&task, &r);
+        body["verdict"] = json!("PASS");
+        body["defects"] = json!([]);
+        let test = &mut body["acceptance_results"][0]["tests"][0];
+        test["result"] = json!("PASS");
+        test["count"] = json!(count);
+        test["quote"] = json!(quote);
+        let saved = f.store.add_report(
+            &format!("table-{i}"),
+            &f.task,
+            ReportKind::Test,
+            task.spec_version,
+            task.review_round,
+            body,
+        );
+        assert_eq!(saved.is_ok(), valid, "case {i}: {saved:?}");
     }
     Ok(())
 }
@@ -347,9 +376,9 @@ async fn failed_receipt_explains_a_dependent_check_not_run() -> Result<()> {
         Duration::from_secs(15),
     )
     .await?;
-    let response = submission::run_output(&t.f.store, &task, &receipt)?;
+    let response = submission::run_output(&receipt)?;
     assert_eq!(response["exit_code"], 7);
-    assert_eq!(response["counts"]["passed"], 0);
+    assert!(response.get("counts").is_none());
     let excerpt = response["excerpt"].as_str().unwrap();
     assert!(
         excerpt.contains("[REDACTED]")
@@ -359,7 +388,7 @@ async fn failed_receipt_explains_a_dependent_check_not_run() -> Result<()> {
     );
     assert!(Path::new(response["log_path"].as_str().unwrap()).is_file());
     let defect = json!({"criterion":"AC","test_id":"pre","location":"fixture","reproduction":"run pre","expected":"exit 0","observed":"exit 7","evidence_ref":receipt.id});
-    let mut request = json!({"kind":"test","payload":{"verdict":"FAIL","receipts":[receipt.id],"defects":[defect],"not_run":[{"test_id":"dependent","reason":"prerequisite failed"}]}});
+    let mut request = json!({"kind":"test","payload":{"verdict":"FAIL","receipts":[{"receipt_id":receipt.id,"result":"FAIL","count":0}],"defects":[defect],"not_run":[{"test_id":"dependent","reason":"prerequisite failed"}]}});
     submission::submit_bound(&t.runtime, &task, &binding, request.clone(), "fail")?;
     for (id, reason, verdict) in [
         ("dependent", "", "FAIL"),

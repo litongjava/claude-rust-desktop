@@ -12,13 +12,11 @@ use std::{
 pub(crate) mod assignment;
 pub use assignment::TesterTurn;
 mod evidence;
-mod formats;
 mod promotion;
 mod runner;
 pub(crate) mod schema;
 mod snapshot;
 pub(crate) mod submission;
-pub use formats::{Counts, OutputMatch};
 pub use promotion::{prepare_test_checkout, promote_test_range, TestPatch};
 pub(super) use runner::verify_report;
 pub use runner::{reserve_test_plan, run_pinned, Check, InputTarget, RunOutcome, RunReceipt};
@@ -31,15 +29,28 @@ pub struct TestPathPolicy {
     pub additional_paths: BTreeSet<String>,
 }
 
+fn fixture_directory(name: &str) -> bool {
+    matches!(
+        name,
+        "fixtures" | "testdata" | "__fixtures__" | "__snapshots__"
+    )
+}
+
+fn fixture_path(path: &str) -> bool {
+    path.rsplit_once('/')
+        .is_some_and(|(dir, _)| dir.split('/').any(fixture_directory))
+}
+
 impl TestPathPolicy {
     fn permits(&self, path: &str) -> bool {
         let mut components = path.split('/').peekable();
         let mut in_tests = false;
+        let mut fixture = false;
         while let Some(name) = components.next() {
             let lower = name.to_ascii_lowercase();
             let stem = lower.split('.').next().unwrap_or("");
             if name.is_empty()
-                || name.starts_with('.')
+                || (name.starts_with('.') && (!fixture || lower == ".git"))
                 || name.ends_with(['.', ' '])
                 || !name
                     .bytes()
@@ -52,32 +63,31 @@ impl TestPathPolicy {
                 return false;
             }
             if components.peek().is_some() {
-                if matches!(
-                    lower.as_str(),
-                    "hooks" | "ci" | "node_modules" | "target" | "dist" | "build" | "vendor"
-                ) {
+                if !fixture
+                    && matches!(
+                        lower.as_str(),
+                        "hooks" | "ci" | "node_modules" | "target" | "dist" | "build" | "vendor"
+                    )
+                {
                     return false;
                 }
+                fixture |= fixture_directory(name);
                 in_tests |= matches!(name, "tests" | "__tests__");
                 continue;
             }
+            if fixture && (in_tests || self.additional_paths.contains(path)) {
+                return true;
+            }
             if matches!(
                 lower.as_str(),
-                "cmakelists.txt"
-                    | "makefile"
-                    | "build.rs"
+                "build.rs"
                     | "setup.py"
                     | "conftest.py"
-                    | "package.json"
-                    | "package-lock.json"
-                    | "tsconfig.json"
-                    | "jsconfig.json"
-                    | "composer.json"
-                    | "deno.json"
-                    | "cargo.toml"
-                    | "cargo.lock"
+                    | "gulpfile.js"
+                    | "gruntfile.js"
+                    | "noxfile.py"
+                    | "rakefile.rb"
             ) || lower.contains(".config.")
-                || lower.ends_with(".lock")
             {
                 return false;
             }
@@ -98,10 +108,31 @@ impl TestPathPolicy {
                     | "cpp"
                     | "cs"
                     | "rb"
-                    | "json"
-                    | "txt"
-                    | "snap"
-                    | "csv"
+                    | "mjs"
+                    | "cjs"
+                    | "mts"
+                    | "cts"
+                    | "scala"
+                    | "swift"
+                    | "dart"
+                    | "cc"
+                    | "cxx"
+                    | "h"
+                    | "hpp"
+                    | "sh"
+                    | "bash"
+                    | "ps1"
+                    | "pl"
+                    | "t"
+                    | "php"
+                    | "lua"
+                    | "ex"
+                    | "exs"
+                    | "fs"
+                    | "fsx"
+                    | "hs"
+                    | "jl"
+                    | "zig"
             ) {
                 return false;
             }
@@ -152,17 +183,16 @@ fn oid(id: &str) -> bool {
 fn git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut cmd = session::git_command(cwd, &[]);
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
+        if key.to_string_lossy().starts_with("GIT_")
+            && !key.to_string_lossy().starts_with("GIT_CONFIG_")
+            && key != "GIT_ATTR_NOSYSTEM"
+        {
             cmd.env_remove(key);
         }
     }
-    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let output = cmd
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", null)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("GIT_ATTR_NOSYSTEM", "1")
         .args([
             "--no-optional-locks",
             "-c",
@@ -171,8 +201,6 @@ fn git_bytes(cwd: &Path, args: &[&str]) -> Result<Vec<u8>> {
             "core.untrackedCache=false",
             "-c",
             "core.hooksPath=/dev/null",
-            "-c",
-            "core.fileMode=true",
             "-c",
             "submodule.recurse=false",
             "-c",
@@ -317,6 +345,7 @@ fn private_checkout(path: &Path) -> Result<()> {
                     | "core.filemode"
                     | "core.bare"
                     | "core.logallrefupdates"
+                    | "core.symlinks"
                     | "core.ignorecase"
                     | "core.precomposeunicode"
                     | "extensions.objectformat"
@@ -404,7 +433,7 @@ fn inspect_delta(
             }
             _ => anyhow::bail!("Unsupported change or file mode at {first}"),
         };
-        for (mode, blob) in [(from, old_blob), (to, new_blob)] {
+        for (mode, blob, name) in [(from, old_blob, first), (to, new_blob, dest)] {
             if *mode == "000000" {
                 continue;
             }
@@ -416,6 +445,9 @@ fn inspect_delta(
                 git(path, &["cat-file", "-s", blob])?.parse::<u64>()? <= MAX_TEST_FILE_BYTES as u64,
                 "Test file too large"
             );
+            if fixture_path(name) {
+                continue;
+            }
             let bytes = git_bytes(path, &["cat-file", "blob", blob])?;
             ensure!(
                 !bytes.contains(&0) && std::str::from_utf8(&bytes).is_ok(),
@@ -613,7 +645,5 @@ fn import(dest: &Path, source: &Path, tip: &str) -> Result<()> {
     )?;
     Ok(())
 }
-#[cfg(test)]
-mod parser_tests;
 #[cfg(test)]
 pub(super) mod tests;

@@ -1755,11 +1755,20 @@ impl<D: TaskDatabase> TaskStore<D> {
         name: &str,
         bytes: &[u8],
     ) -> Result<PathBuf, StoreError> {
-        validate_task_id(task_id)?;
-        validate_artifact_name(name)?;
         if bytes.len() > MAX_ARTIFACT_BYTES {
             return Err(StoreError::Invalid("Artifact exceeds 64 MiB".into()));
         }
+        self.write_artifact_with(task_id, name, |file| std::io::Write::write_all(file, bytes))
+    }
+
+    pub(super) fn write_artifact_with(
+        &self,
+        task_id: &str,
+        name: &str,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<PathBuf, StoreError> {
+        validate_task_id(task_id)?;
+        validate_artifact_name(name)?;
         let directory = self
             .data_dir
             .join("tasks/super-agent")
@@ -1768,7 +1777,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         std::fs::create_dir_all(&directory)?;
         let path = directory.join(name);
         let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-        std::io::Write::write_all(&mut temporary, bytes)?;
+        write(temporary.as_file_mut())?;
         std::io::Write::flush(&mut temporary)?;
         temporary.as_file().sync_all()?;
         temporary

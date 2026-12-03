@@ -1456,6 +1456,16 @@ async fn tester_launch_and_adoption_keep_member_identity() -> Result<()> {
         return tester_worker(Path::new(&dir)).await;
     }
     let mut f = Fixture::new();
+    std::fs::create_dir(f.project.join("tests"))?;
+    std::fs::write(
+        f.project.join("tests/smoke.sh"),
+        r#"set -eu
+test "$(cat file.txt)" = initial
+echo 'PASS pinned file contents'
+"#,
+    )?;
+    git(&f.project, &["add", "tests/smoke.sh"]);
+    git(&f.project, &["commit", "-qm", "add content assertion"]);
     let mut spec = f.task().spec;
     spec.acceptance_criteria.push(AcceptanceCriterion {
         id: "AC".into(),
@@ -1559,6 +1569,14 @@ async fn tester_launch_and_adoption_keep_member_identity() -> Result<()> {
         .find(|r| r.kind == crate::super_agent::ReportKind::Test)
         .with_context(|| format!("verification job: {:?}", f.jobs_for(&session)))?;
     assert_eq!(report.body["verdict"], "PASS");
+    let check = &report.body["acceptance_results"][0]["tests"][0];
+    assert_eq!(check["quote"], "PASS pinned file contents");
+    assert_eq!(check["count"], 1);
+    assert!(
+        std::fs::read_to_string(check["log_path"].as_str().unwrap())?
+            .lines()
+            .any(|line| line == check["quote"].as_str().unwrap())
+    );
     assert_eq!(f.task().phase, Phase::Implementing);
     assert!(f
         .context
@@ -1676,7 +1694,7 @@ async fn tester_worker(dir: &Path) -> Result<()> {
         PermissionMode::BypassPermissions,
     )?;
     if author {
-        let request = json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"smoke","target":repo.repository_id,"command":"git ls-files --error-unmatch file.txt","expected_line":"file.txt","assertion":"file.txt is tracked"}]}});
+        let request = json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"smoke","target":repo.repository_id,"command":"sh tests/smoke.sh","assertion":"file.txt contains initial"}]}});
         child_policy.set_launch_rules(
             &b.session,
             [("CrpSubmit".to_string(), PermissionAction::Deny)].into(),
@@ -1732,8 +1750,16 @@ async fn tester_worker(dir: &Path) -> Result<()> {
             .await;
         ensure!(!err, "{msg}");
         let receipt: serde_json::Value = serde_json::from_str(&msg)?;
-        ensure!(receipt["named_check"] == "file.txt", "{receipt}");
-        let (_,msg,err)=engine.execute_tool_call("CrpSubmit",&json!({"kind":"test","payload":{"verdict":"PASS","receipts":[receipt["receipt_id"]]}}),"report").await;
+        ensure!(
+            receipt["exit_code"] == 0
+                && receipt["excerpt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .lines()
+                    .any(|s| s == "PASS pinned file contents"),
+            "{receipt}"
+        );
+        let (_,msg,err)=engine.execute_tool_call("CrpSubmit",&json!({"kind":"test","payload":{"verdict":"PASS","receipts":[{"receipt_id":receipt["receipt_id"],"result":"PASS","count":1,"quote":"PASS pinned file contents"}]}}),"report").await;
         ensure!(!err, "{msg}");
     }
     Ok(())

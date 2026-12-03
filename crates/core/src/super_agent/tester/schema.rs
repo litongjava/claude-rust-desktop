@@ -29,19 +29,31 @@ pub(crate) fn definitions(turn: &TesterTurn) -> Vec<ToolDefinition> {
                 "evidence_ref",
             ],
         );
+        let verdict = json!({"type":"string","enum":["PASS","FAIL"]});
+        let receipt = object(
+            json!({
+                "receipt_id":string, "result":verdict,
+                "count":{"type":"integer","minimum":0}, "quote":{"type":"string"}
+            }),
+            &["receipt_id", "result", "count"],
+        );
+        let not_run = object(
+            json!({"test_id":string, "reason":string}),
+            &["test_id", "reason"],
+        );
         (
-            "Submit receipts and a defect for each failure. For FAIL, list dependent checks in not_run with test_id and reason.",
+            "For each PASS give a positive count and quote one exact log line showing tests ran. Include a defect for each failure. For FAIL, list dependent checks in not_run with test_id and reason.",
             envelope(
                 "test",
                 object(
-                    json!({"verdict":{"type":"string","enum":["PASS","FAIL"]},"receipts":array(string.clone()),"defects":array(defect),"not_run":array(object(json!({"test_id":string,"reason":string}),&["test_id","reason"]))}),
+                    json!({"verdict":verdict, "receipts":array(receipt), "defects":array(defect), "not_run":array(not_run)}),
                     &["verdict", "receipts"],
                 ),
             ),
         )
     } else {
         let row = object(
-            json!({"criterion":string,"test_id":string,"target":string,"command":string,"assertion":string,"setup":string,"expected_line":string,"expected_pattern":string}),
+            json!({"criterion":string,"test_id":string,"target":string,"command":string,"assertion":string,"setup":string}),
             &["criterion", "test_id", "target", "command", "assertion"],
         );
         let patch = object(
@@ -50,10 +62,10 @@ pub(crate) fn definitions(turn: &TesterTurn) -> Vec<ToolDefinition> {
         );
         let plan = object(json!({"checks":array(row)}), &["checks"]);
         let patch = object(
-            json!({"plan_id":string,"repositories":array(patch),"snapshot_files":array(object(json!({"target":string,"path":string,"content":{"type":"string"}}),&["target","path","content"]))}),
+            json!({"plan_id":string,"repositories":array(patch),"snapshot_files":array(object(json!({"target":string,"path":string,"content":{"type":"string"},"base64":{"type":"boolean","description":"Set for base64-encoded binary fixtures."}}),&["target","path","content"]))}),
             &["plan_id", "repositories"],
         );
-        ("Submit test_plan first. Give every criterion a command and assertion. For a custom runner add expected_line or expected_pattern. Then submit test_patch with every private branch tip.",object(json!({"kind":{"type":"string","enum":["test_plan","test_patch"]},"payload":{"oneOf":[plan,patch]}}),&["kind","payload"]))
+        ("Submit test_plan first. Give every criterion a command and assertion. Then submit test_patch with every private branch tip.",object(json!({"kind":{"type":"string","enum":["test_plan","test_patch"]},"payload":{"oneOf":[plan,patch]}}),&["kind","payload"]))
     };
     let mut defs = vec![ToolDefinition {
         summary: None,

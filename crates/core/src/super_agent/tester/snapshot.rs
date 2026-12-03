@@ -11,6 +11,8 @@ pub(super) struct Source {
     target: PathBuf,
     path: String,
     content: String,
+    #[serde(default)]
+    base64: bool,
 }
 pub(super) fn capture(
     store: &TaskStore,
@@ -51,13 +53,26 @@ pub(super) fn capture(
         let mut files = Files::new();
         for source in sources {
             ensure!(
-                source.content.len() <= MAX_TEST_FILE_BYTES && !source.content.contains('\0'),
-                "Provide a text test source of at most 4 MiB"
-            );
-            ensure!(
                 TestPathPolicy::default().permits(&source.path),
                 "Use an allowed relative test file path"
             );
+            let content = if source.base64 {
+                use base64::Engine;
+                ensure!(
+                    fixture_path(&source.path),
+                    "Use binary content only in a fixture directory"
+                );
+                base64::engine::general_purpose::STANDARD
+                    .decode(source.content)
+                    .context("Supply valid base64 fixture content")?
+            } else {
+                ensure!(
+                    !source.content.contains('\0') || fixture_path(&source.path),
+                    "Provide a text test source"
+                );
+                source.content.into_bytes()
+            };
+            ensure!(content.len() <= MAX_TEST_FILE_BYTES, "Test file too large");
             for end in source
                 .path
                 .match_indices('/')
@@ -72,12 +87,8 @@ pub(super) fn capture(
                     ensure!(directory && was_directory && prior==prefix,"Use a new test path without replacing or redirecting a pinned input: {prefix}");
                 }
             }
-            let hash = digest(source.content.as_bytes());
-            store.write_artifact(
-                &task.task_id,
-                &format!("test-source-{hash}"),
-                source.content.as_bytes(),
-            )?;
+            let hash = digest(&content);
+            store.write_artifact(&task.task_id, &format!("test-source-{hash}"), &content)?;
             files.insert(source.path, hash);
         }
         result.insert(id, files);
