@@ -52,13 +52,6 @@ struct Recovery {
     checkpoint_id: Option<String>,
 }
 
-pub(crate) struct WatchLock(fs::File);
-impl Drop for WatchLock {
-    fn drop(&mut self) {
-        let _ = crate::fs::unlock_file(&self.0);
-    }
-}
-
 /// Hosts call this once per tick/notification. Different processes contend on
 /// the same OS lock; the durable ledger survives a host crash at every step.
 pub async fn watch_once(host: &Orchestrator, router: &str) -> Result<WatchReport> {
@@ -77,7 +70,10 @@ pub async fn watch_once(host: &Orchestrator, router: &str) -> Result<WatchReport
     watch_locked(host, router, false).await
 }
 
-pub(crate) fn lock_router(host: &Orchestrator, router: &str) -> Result<Option<WatchLock>> {
+pub(crate) fn lock_router(
+    host: &Orchestrator,
+    router: &str,
+) -> Result<Option<super::HeldFileLock>> {
     ensure!(
         super::role::load(&host.context.db, router)?.is_router(),
         "Watcher requires a Router session"
@@ -101,7 +97,7 @@ pub(crate) fn lock_router(host: &Orchestrator, router: &str) -> Result<Option<Wa
         .write(true)
         .open(directory.join(format!("{router}.lock")))?;
     match crate::fs::try_lock_file(&file) {
-        Ok(()) => Ok(Some(WatchLock(file))),
+        Ok(()) => Ok(Some(super::HeldFileLock(file))),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
@@ -142,7 +138,7 @@ pub(crate) async fn watch_locked(
                 .push(format!("{} waits for dependencies", task.task_id));
             continue;
         }
-        for role in [MemberRole::Coder, MemberRole::Reviewer] {
+        for role in [MemberRole::Coder, MemberRole::Reviewer, MemberRole::Tester] {
             let task = store
                 .get_task(&task.task_id)?
                 .context("Watcher task disappeared")?;
@@ -150,6 +146,10 @@ pub(crate) async fn watch_locked(
                 break;
             }
             if let Err(error) = watch_member(host, &task, role, &mut report, reconcile_only).await {
+                if crate::foreground::refused(&error) {
+                    report.deferred_tasks.insert(task.task_id.clone());
+                    break;
+                }
                 block(
                     host,
                     &task,
@@ -231,10 +231,10 @@ fn notify_blocked(host: &Orchestrator, task: &TaskRecord) -> Result<()> {
         if e.event_type != EventType::TaskBlocked || e.payload["source"] != "watcher" {
             continue;
         }
-        let sender = if e.payload["role"] == "reviewer" {
-            task.reviewer.session_id.as_deref()
-        } else {
-            task.coder.session_id.as_deref()
+        let sender = match e.payload["role"].as_str() {
+            Some("tester") => task.tester.session_id.as_deref(),
+            Some("reviewer") => task.reviewer.session_id.as_deref(),
+            _ => task.coder.session_id.as_deref(),
         };
         if let Some(sender) = sender {
             session_messages::send_once(
@@ -268,12 +268,36 @@ fn relevant_phase(task: &TaskRecord, role: MemberRole) -> bool {
         ) | (
             MemberRole::Reviewer,
             Phase::Reviewing | Phase::FinalReview | Phase::Finalizing
-        )
+        ) | (MemberRole::Tester, Phase::Reviewing | Phase::FinalReview)
     )
 }
 
-fn stage_reported(store: &TaskStore, task: &TaskRecord, role: MemberRole) -> Result<bool> {
+fn stage_reported(
+    store: &TaskStore,
+    task: &TaskRecord,
+    role: MemberRole,
+    job: &Job,
+) -> Result<bool> {
     let reports = store.reports(&task.task_id)?;
+    if role == MemberRole::Tester {
+        let binding: super::tester::assignment::Assignment = store
+            .db()
+            .task_state(&format!("tester.turn.{}", job.id))?
+            .context("Missing Tester job assignment")?;
+        let author = binding.scope.turn == super::tester::TesterTurn::Author;
+        let kind = if author {
+            ReportKind::TestPatch
+        } else {
+            ReportKind::Test
+        };
+        return Ok(reports.iter().any(|r| {
+            r.kind == kind
+                && !r.invalidated
+                && r.body["assignment"] == json!(binding)
+                && r.spec_version == task.spec_version
+                && r.round == task.review_round
+        }) && (author || job.status == "completed" || job.finished_ms.is_none()));
+    }
     let has = |kind| {
         reports.iter().any(|r| {
             r.kind == kind
@@ -308,6 +332,10 @@ async fn watch_member(
     report: &mut WatchReport,
     reconcile_only: bool,
 ) -> Result<()> {
+    if reconcile_only && role == MemberRole::Tester && host.adopt_tester_reservation(task).await? {
+        report.deferred_tasks.insert(task.task_id.clone());
+        return Ok(());
+    }
     let member = task.member(role);
     let Some(session) = member.session_id.as_deref() else {
         return Ok(());
@@ -383,14 +411,21 @@ async fn watch_member(
         .as_ref()
         .is_some_and(|r| r.old_job == job.id && r.stop_requested);
     if job.status == "cancelled" && !owned_cancel {
+        if role == MemberRole::Tester {
+            return block(host,task,role,"Tester job cancelled. Inspect its log and resume the task to continue verification",report);
+        }
         report.deferred_tasks.insert(task.task_id.clone());
         return Ok(());
     }
     let phase = job_phase(host, task, role, &job, &ledger)?;
-    if phase != Some(task.phase) || stage_reported(&store, task, role)? {
+    if phase != Some(task.phase) || stage_reported(&store, task, role, &job)? {
         if !processes_gone(&job) {
             report.deferred_tasks.insert(task.task_id.clone());
         }
+        return Ok(());
+    }
+    if role == MemberRole::Tester && job.status == "completed" {
+        // The scheduler explains a normal exit without the required submission.
         return Ok(());
     }
     if task.phase == Phase::DeliveryPending && matches!(job.status.as_str(), "completed" | "failed")
@@ -424,7 +459,8 @@ async fn watch_member(
             .saturating_mul(1000);
     // A live tool protects its owner until its declared deadline. Missing or
     // unreadable deadlines cannot be converted into proof it is safe to stop.
-    let tool_running = pending.iter().any(|tool| tool.protects_live_instance(now));
+    let tool_running = (role != MemberRole::Tester || !processes_gone(&job))
+        && pending.iter().any(|tool| tool.protects_live_instance(now));
     let unfinished = ledger
         .active
         .as_ref()
@@ -588,7 +624,25 @@ async fn watch_member(
     };
     let lease = member_session.acquire_execution()?;
     if recovery.prompt.is_none() {
-        let observation = reconcile_git(task, &pending)?;
+        let observation = if role == MemberRole::Tester {
+            let observed = super::tester::submission::recovery_work(&store, task, &job.id)?;
+            for tool in &pending {
+                ensure!(
+                    matches!(tool.name.as_str(), "Read" | "Grep" | "Glob" | "ToolLoad")
+                        || (tool.name == "CrpRunTest"
+                            && observed["finished_checks"]
+                                .as_array()
+                                .is_some_and(|checks| checks
+                                    .iter()
+                                    .any(|r| r["test_id"] == tool.input["test_id"]))),
+                    "Inspect unfinished Tester tool {} before resuming: its outcome is unknown",
+                    tool.name
+                );
+            }
+            observed
+        } else {
+            reconcile_git(task, &pending)?
+        };
         let checkpoints =
             crate::services::checkpoints::list(&host.context.paths.data_dir, session)?;
         recovery.checkpoint_id = checkpoints.last().map(|c| c.id.clone());
@@ -634,6 +688,20 @@ fn job_phase(
             return Ok(None);
         }
         return Ok(match (role, op.purpose.as_str()) {
+            (MemberRole::Tester, _) => {
+                let binding: super::tester::assignment::Assignment = host
+                    .context
+                    .db
+                    .task_state(&format!("tester.turn.{}", job.id))?
+                    .context("Missing Tester stage")?;
+                ensure!(
+                    binding.session == job.session_id
+                        && binding.job.to_string() == job.id
+                        && binding.scope.task == task.task_id,
+                    "Foreign Tester assignment"
+                );
+                Some(binding.scope.phase)
+            }
             (MemberRole::Coder, "") => Some(Phase::Planning),
             (MemberRole::Coder, "implementation" | "changes") => Some(Phase::Implementing),
             (MemberRole::Coder, "integration") => Some(Phase::Integrating),
@@ -662,7 +730,13 @@ async fn finish_resume(
         .context("Recovery prompt not durably prepared")?;
     match host
         .launcher()
-        .resume_interrupted(task, role, prompt, &recovery.operation_id)
+        .resume_interrupted(
+            task,
+            role,
+            prompt,
+            &recovery.operation_id,
+            &recovery.old_job,
+        )
         .await
     {
         Ok(outcome) if !outcome.in_progress => {
@@ -686,6 +760,7 @@ async fn finish_resume(
             host.context.db.save_task_state(key, &ledger)?;
         }
         Ok(_) => {}
+        Err(error) if crate::foreground::refused(&error) => {}
         Err(error) => {
             report.waiting.push(format!(
                 "{} {} recovery launch: {error:#}",
@@ -790,7 +865,11 @@ impl PendingTool {
         if matches!(self.name.as_str(), "AskUserQuestion" | "ExitPlanMode") {
             return true;
         }
-        let timeout = self.input.get("timeout").and_then(Value::as_u64);
+        let timeout = if self.name == "CrpRunTest" {
+            Some(super::tester::submission::RUN_TIMEOUT.as_millis() as u64)
+        } else {
+            self.input.get("timeout").and_then(Value::as_u64)
+        };
         match (self.started_ms, timeout) {
             (Some(start), Some(timeout)) if timeout > 0 => now < start.saturating_add(timeout),
             _ => true,
@@ -905,6 +984,56 @@ mod tests {
         tool.started_ms = Some(0);
         tool.name = "AskUserQuestion".into();
         assert!(tool.protects_live_instance(u64::MAX));
+    }
+    #[tokio::test]
+    async fn tester_stage_wait_and_recovery_matrix() {
+        let (_fixture, store, mut task) = super::super::tester::tests::completion_fixture(1)
+            .await
+            .unwrap();
+        for phase in [
+            Phase::Reviewing,
+            Phase::FinalReview,
+            Phase::Integrating,
+            Phase::Finalizing,
+        ] {
+            task.phase = phase;
+            assert_eq!(
+                relevant_phase(&task, MemberRole::Tester),
+                matches!(phase, Phase::Reviewing | Phase::FinalReview)
+            );
+        }
+        let report = store
+            .reports(&task.task_id)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.kind == ReportKind::Test)
+            .unwrap();
+        let binding: super::super::tester::assignment::Assignment =
+            serde_json::from_value(report.body["assignment"].clone()).unwrap();
+        let job = binding.job.to_string();
+        store
+            .db()
+            .reserve_task_state(&format!("tester.turn.{job}"), binding)
+            .unwrap();
+        let JobSnapshot::Present(mut observed) = jobs::inspect(store.data_dir(), &job).unwrap()
+        else {
+            panic!("missing signing job")
+        };
+        assert!(stage_reported(&store, &task, MemberRole::Tester, &observed).unwrap());
+        observed.status = "failed".into();
+        assert!(!stage_reported(&store, &task, MemberRole::Tester, &observed).unwrap());
+        observed.status = "completed".into();
+        task.review_round += 1;
+        assert!(!stage_reported(&store, &task, MemberRole::Tester, &observed).unwrap());
+        let tool = PendingTool {
+            id: "in-flight".into(),
+            name: "CrpRunTest".into(),
+            input: json!({"test_id":"check"}),
+            started_ms: Some(1),
+        };
+        assert!(tool.protects_live_instance(60_000));
+        assert!(!tool.protects_live_instance(u64::MAX));
+        assert!(super::super::tester::submission::recovery_work(&store, &task, "foreign").is_err());
     }
     #[test]
     fn retry_backoff_is_exponential_capped_and_overflow_safe() {

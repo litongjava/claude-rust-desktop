@@ -72,6 +72,7 @@ struct Model {
     hold_recovery: AtomicBool,
     plan_ready: AtomicBool,
     reviewer_ready: AtomicBool,
+    tester_ready: AtomicBool,
     commit_ready: AtomicBool,
     recoveries: AtomicUsize,
     recovery_prompt: Mutex<String>,
@@ -98,6 +99,42 @@ async fn model_reply(model: Arc<Model>, body: Value) -> String {
     let reviewer = messages.iter().any(|m| {
         m["role"] == "system" && m["content"].as_str().unwrap_or("").contains("/ Reviewer")
     });
+    let tester = messages
+        .iter()
+        .any(|m| m["role"] == "system" && m["content"].as_str().unwrap_or("").contains("/ Tester"));
+    if tester {
+        if prompt.contains("[SUPER_AGENT_RECOVERY]") {
+            if results.is_empty() {
+                model.recoveries.fetch_add(1, Ordering::SeqCst);
+                let observation = prompt
+                    .split_once("Host observation: ")
+                    .unwrap()
+                    .1
+                    .split_once(". Unfinished tool calls")
+                    .unwrap()
+                    .0;
+                let observations: Value = serde_json::from_str(observation).unwrap();
+                return tool(
+                    "CrpSubmit",
+                    json!({"kind":"test_patch","payload":{"plan_id":observations["plan_id"],"repositories":observations["repositories"]}}),
+                );
+            }
+            return stream(json!({"content":"Recovered authoring complete."}), "stop");
+        }
+        let results: Vec<_> = results
+            .into_iter()
+            .map(|r| r["content"].as_str().unwrap().to_owned())
+            .collect();
+        if results.len() == 2 {
+            model.tester_ready.store(true, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
+        return super::super_agent_review_loop::tester_flow::response(
+            &prompt,
+            results.len(),
+            &results,
+        );
+    }
     if prompt.contains("[SUPER_AGENT_RECOVERY]") {
         if results.is_empty() {
             model.recoveries.fetch_add(1, Ordering::SeqCst);
@@ -199,6 +236,9 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(hold_plan: bool, hold_recovery: bool) -> Self {
+        Self::with_tester(hold_plan, hold_recovery, false).await
+    }
+    async fn with_tester(hold_plan: bool, hold_recovery: bool, tester: bool) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("data");
         let repo = temp.path().join("repo");
@@ -215,6 +255,7 @@ impl Fixture {
             hold_recovery: AtomicBool::new(hold_recovery),
             plan_ready: AtomicBool::new(false),
             reviewer_ready: AtomicBool::new(false),
+            tester_ready: AtomicBool::new(false),
             commit_ready: AtomicBool::new(false),
             recoveries: AtomicUsize::new(0),
             recovery_prompt: Mutex::new(String::new()),
@@ -248,7 +289,7 @@ impl Fixture {
         crate::router_policy(&context.db.open_session(&router).unwrap());
         let provider=ResolvedProvider {provider:serde_json::from_value(json!({"id":"fixture","name":"Fixture","base_url":format!("http://{addr}"),"api_key":"fixture-key","api_format":"openai","models":[],"enabled":true})).unwrap(),model:serde_json::from_value(json!({"id":"fixture","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false})).unwrap()};
         let mut config = SuperAgentConfig::default();
-        config.agents.tester.enabled = false;
+        config.agents.tester.enabled = tester;
         config.approvals.plan = if hold_plan {
             PlanApprovalPolicy::Manual
         } else {
@@ -264,7 +305,12 @@ impl Fixture {
                     targets: vec![repo.to_string_lossy().into_owned()],
                     goal: "Commit once and report".into(),
                     requirements: vec![],
-                    acceptance_criteria: vec![],
+                    acceptance_criteria: vec![
+                        deepseek_code_core::super_agent::AcceptanceCriterion {
+                            id: "AC-001".into(),
+                            description: "Verify the content of file.txt".into(),
+                        },
+                    ],
                     constraints: vec![],
                     out_of_scope: vec![],
                     target_branch: None,
@@ -342,6 +388,9 @@ impl Fixture {
             task.coder.session_id
         }
         .unwrap();
+        self.session_job(session)
+    }
+    fn session_job(&self, session: String) -> Job {
         let owner = deepseek_code_core::native_engine::child_session::owner_record(
             &self.host.context,
             &session,
@@ -365,6 +414,9 @@ impl Fixture {
             self.job();
             if self.task().reviewer.session_id.is_some() {
                 self.member_job(true);
+            }
+            if let Some(session) = self.task().tester.session_id {
+                self.session_job(session);
             }
             if flag.load(Ordering::SeqCst) {
                 return;
@@ -881,4 +933,62 @@ async fn watcher_blocks_unknown_side_effect_after_observing_real_commit() {
     assert_eq!(f.job().id, old.id);
     assert_eq!(git(&repo.worktree_path, &["rev-parse", "HEAD"]), head);
     assert_eq!(f.model.recoveries.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn watcher_recovers_killed_tester_once_without_repeating_test_commit() {
+    let f = Fixture::with_tester(false, false, true).await;
+    f.kill_child().await;
+    assert_eq!(
+        watch_once(&f.host, &f.router).await.unwrap().resumed.len(),
+        1
+    );
+    f.wait_stopped(&f.job().id).await;
+    let tick = f.host.tick_watched(&f.router).await.unwrap();
+    assert!(tick.blocked.is_empty(), "{tick:?}");
+    f.wait_flag(&f.model.tester_ready).await;
+    let session = f.task().tester.session_id.unwrap();
+    let old = f.session_job(session.clone());
+    let workspace = jobs::launch_of(&f.data, &old.id).unwrap().unwrap().cwd;
+    let map: Value =
+        serde_json::from_slice(&std::fs::read(workspace.join("checkouts.json")).unwrap()).unwrap();
+    let path = Path::new(
+        map.as_object()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .as_str()
+            .unwrap(),
+    );
+    let tip = git(path, &["rev-parse", "HEAD"]);
+    let count = git(path, &["rev-list", "--count", "HEAD"]);
+    assert_eq!(git(path, &["log", "-1", "--format=%s"]), "acceptance");
+    for attempt in 0..200 {
+        let saved: bool = f.host.context.db.shard_sql(&session, |c|c.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_tool_calls WHERE name='Bash' AND output IS NOT NULL AND is_error=0)",[],|r|r.get(0))).unwrap().unwrap();
+        if saved {
+            break;
+        }
+        assert!(attempt < 199);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = old.child_pid.unwrap();
+    signal(pid, &process_start(pid).unwrap(), "KILL");
+    f.wait_stopped(&old.id).await;
+    let (one, two) = (f.reopened(), f.reopened());
+    let (a, b) = tokio::join!(watch_once(&one, &f.router), watch_once(&two, &f.router));
+    let (a, b) = (a.unwrap(), b.unwrap());
+    assert_eq!(a.resumed.len() + b.resumed.len(), 1, "{a:?} {b:?}");
+    let new = f.session_job(session.clone());
+    f.wait_stopped(&new.id).await;
+    assert_ne!(old.id, new.id);
+    assert_eq!(new.session_id, session);
+    assert_eq!(
+        jobs::launch_of(&f.data, &new.id).unwrap().unwrap().cwd,
+        workspace
+    );
+    assert_eq!(git(path, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(git(path, &["rev-list", "--count", "HEAD"]), count);
+    assert_eq!(f.count(EventType::TestPatchSubmitted), 1);
+    assert_eq!(f.count(EventType::SessionResumed), 2);
 }

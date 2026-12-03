@@ -421,6 +421,7 @@ impl Launcher {
         member: MemberRole,
         instruction: &str,
         operation_id: &str,
+        old_job: &str,
     ) -> Result<LaunchOutcome> {
         let session = member_session(task, member).context("Recovery member missing")?;
         let workspace = self
@@ -433,7 +434,33 @@ impl Launcher {
         let role = match member {
             MemberRole::Coder => AgentModelRole::Coder,
             MemberRole::Reviewer => AgentModelRole::Reviewer,
-            MemberRole::Tester => anyhow::bail!("Tester recovery is unavailable"),
+            MemberRole::Tester => {
+                use super::tester::assignment::Assignment;
+                let old: Assignment = self
+                    .context
+                    .db
+                    .task_state(&format!("tester.turn.{old_job}"))?
+                    .context("Restore the interrupted Tester assignment")?;
+                old.scope.check(task)?;
+                ensure!(
+                    old.job.to_string() == old_job
+                        && old.session == session
+                        && old.incarnation == self.context.db.open_session(session)?.incarnation(),
+                    "Recover the original Tester incarnation"
+                );
+                ensure!(
+                    self.context
+                        .db
+                        .reserve_task_state(operation_id, old.scope.clone())?
+                        == old.scope
+                        && self.context.db.reserve_task_state(
+                            &format!("tester.predecessor.{operation_id}"),
+                            old.clone()
+                        )? == old,
+                    "Tester recovery reservation changed"
+                );
+                AgentModelRole::Tester
+            }
         };
         let (model, warning) = self.resolve_model(role);
         self.run(LaunchDraft {
@@ -582,6 +609,7 @@ impl Launcher {
             .open(root.join("tester-launch.lock"))?;
         crate::fs::try_lock_file(&guard)
             .context("Another host is preparing the Tester turn; retry this launch")?;
+        let _guard = super::HeldFileLock(guard);
         let task = self
             .store()
             .get_task(&task.task_id)?
@@ -1398,6 +1426,40 @@ impl Launcher {
                     ),
                 },
             });
+        }
+        if let Some(pair) = &plan.tester_signoffs {
+            let events = self.store().events(&task.task_id)?;
+            for (role, id) in [
+                (MemberRole::Reviewer, &pair.review),
+                (MemberRole::Tester, &pair.test),
+            ] {
+                let session = task.member(role).session_id.as_deref().unwrap_or_default();
+                let job = events
+                    .iter()
+                    .find(|e| {
+                        e.causation_id.as_ref() == Some(id)
+                            && e.session_id.as_deref() == Some(session)
+                    })
+                    .and_then(|e| e.run_id.as_deref());
+                let covered = result.observations.iter().any(|obs| {
+                    obs.receipt.role == role.as_str()
+                        && obs.receipt.session_id == session
+                        && job == Some(&obs.receipt.job_id)
+                        && obs.receipt.spec_version == task.spec_version
+                        && obs.receipt.review_round == task.review_round
+                });
+                if !covered {
+                    result.observations.push(unknown_receipt(
+                        "required final signing job".into(),
+                        role.as_str(),
+                        session,
+                        format!(
+                            "Restore the launch receipt for final {} report {id}",
+                            role.as_str()
+                        ),
+                    ));
+                }
+            }
         }
         // The required receipt must belong to the delivery plan actually used
         // for completion, so a narrowed or replaced plan cannot reuse a review
@@ -2226,7 +2288,14 @@ fn operation_receipt_session(
             "the operation is stored under {key} but identifies itself as {identity}"
         ));
     }
-    let expected_operation_id = if operation.delivery.is_some() || operation.role == "tester" || (task.tester.session_id.is_some() && operation.role == "reviewer" && matches!(operation.purpose.as_str(), "final-delivery" | "final-completion")) {
+    let expected_operation_id = if operation.delivery.is_some()
+        || operation.role == "tester"
+        || (task.tester.session_id.is_some()
+            && operation.role == "reviewer"
+            && matches!(
+                operation.purpose.as_str(),
+                "final-delivery" | "final-completion"
+            )) {
         identity
     } else {
         format!("{}:{}:{}", task.task_id, operation.role, operation.kind)

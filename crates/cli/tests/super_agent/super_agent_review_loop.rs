@@ -329,6 +329,7 @@ impl DeliveryMode {
 #[derive(Default)]
 struct MockState {
     tester_spec: Option<TaskSpec>,
+    repeat_defect: bool,
     requests: Mutex<Vec<Value>>,
     released: Mutex<HashSet<String>>,
     /// Per-turn step counter keyed by the role and the turn's instruction text.
@@ -636,7 +637,8 @@ async fn coder_response(
                     "fix-bash",
                     "Bash",
                     json!({"shell":"sh","command":format!(
-                        "printf '{CORRECTED_CONTENT}\\n' > file.txt && git add file.txt && git commit -q -m 'apply reviewed correction'"
+                        "printf '{}\\n' > file.txt && git add file.txt && git commit -q -m 'apply reviewed correction'",
+                        if state.repeat_defect { "value=3" } else { CORRECTED_CONTENT }
                     ),"timeout":30000}),
                 ),
                 "tool_calls",
@@ -979,7 +981,11 @@ async fn mock_handler(
 ) -> ([(&'static str, &'static str); 1], String) {
     let system = system_text(&body);
     let prompt = current_instruction(&body);
-    let role = if system.contains("/ Reviewer") {
+    let role = if system.contains("Super Agent Router")
+        && prompt.contains("Create the specified acceptance task")
+    {
+        "router"
+    } else if system.contains("/ Reviewer") {
         "reviewer"
     } else if system.contains("/ Tester") {
         "tester"
@@ -1058,10 +1064,28 @@ async fn mock_handler(
     {
         wait_for_release(&state, "delivery-hold").await;
     }
+    if state.tester_spec.is_some() {
+        eprintln!(
+            "mock {role} step {step} {} result {}",
+            prompt.lines().next().unwrap_or(""),
+            last_result
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .take(350)
+                .collect::<String>()
+        );
+    }
     let response = match role {
         "tester" => tester_flow::response(&prompt, step, &tool_results),
-        "other" if state.tester_spec.is_some() && step == 0 => stream(
-            tool_call("create-test-task", "CrpCreate", json!({"spec":state.tester_spec})), "tool_calls"),
+        "router" if state.tester_spec.is_some() && last_result.is_none() => stream(
+            tool_call(
+                "create-test-task",
+                "CrpCreate",
+                json!({"spec":state.tester_spec}),
+            ),
+            "tool_calls",
+        ),
         "coder" => {
             coder_response(
                 &prompt,
@@ -1142,7 +1166,13 @@ impl Fixture {
 
     fn config_with_delivery(enabled: bool) -> SuperAgentConfig {
         SuperAgentConfig {
-            agents: deepseek_code_core::super_agent::config::AgentsConfig { tester: deepseek_code_core::super_agent::config::TesterSelection { enabled:false, ..Default::default() }, ..Default::default() },
+            agents: deepseek_code_core::super_agent::config::AgentsConfig {
+                tester: deepseek_code_core::super_agent::config::TesterSelection {
+                    enabled: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             approvals: ApprovalsConfig {
                 plan: PlanApprovalPolicy::Auto,
             },
@@ -1693,9 +1723,15 @@ async fn run_review_loop(
 }
 
 #[path = "tester_flow.rs"]
-mod tester_flow;
+pub(super) mod tester_flow;
 
-async fn start_mock(fixture: &Fixture, state: &Arc<MockState>) -> (deepseek_code_core::native_engine::provider_manager::ResolvedProvider, tokio::task::JoinHandle<()>) {
+async fn start_mock(
+    fixture: &Fixture,
+    state: &Arc<MockState>,
+) -> (
+    deepseek_code_core::native_engine::provider_manager::ResolvedProvider,
+    tokio::task::JoinHandle<()>,
+) {
     let handler_state = state.clone();
     let app = axum::Router::new().route(
         "/v1/chat/completions",
@@ -1743,7 +1779,7 @@ async fn start_mock(fixture: &Fixture, state: &Arc<MockState>) -> (deepseek_code
         }))
         .unwrap(),
     };
-    (provider,server)
+    (provider, server)
 }
 
 async fn run_review_loop_with(
@@ -1782,7 +1818,7 @@ async fn run_review_loop_with(
         ),
         ..Default::default()
     });
-    let (provider,server) = start_mock(&fixture,&state).await;
+    let (provider, server) = start_mock(&fixture, &state).await;
     let store = TaskStore::new(context.db.clone(), fixture.data.clone());
     let created = store
         .create_task(&router, fixture.spec(), "create")

@@ -21,6 +21,33 @@ pub mod store;
 pub mod tester;
 pub mod watcher;
 
+// Explicit unlock also releases the open file description inherited across fork.
+pub(crate) struct HeldFileLock(std::fs::File);
+impl Drop for HeldFileLock {
+    fn drop(&mut self) {
+        let _ = crate::fs::unlock_file(&self.0);
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn dropping_member_lock_releases_it_with_a_retained_descriptor() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("member.lock");
+    let file = std::fs::File::create(&path)?;
+    crate::fs::try_lock_file(&file)?;
+    let _retained = file.try_clone()?;
+    let guard = HeldFileLock(file);
+    let contender = std::fs::File::open(path)?;
+    assert!(matches!(
+        crate::fs::try_lock_file(&contender),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(guard);
+    crate::fs::try_lock_file(&contender)?;
+    Ok(())
+}
+
 /// Absolute, slash-separated fixture root for logical task specs. Windows has
 /// no POSIX `/workspace` root, so tests use a drive-qualified path there.
 #[cfg(all(test, windows))]

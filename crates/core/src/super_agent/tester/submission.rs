@@ -3,7 +3,9 @@ use super::{
     assignment::{self, Assignment, Scope},
     *,
 };
+use crate::db::session_store::TaskState;
 use crate::native_engine::tool_loop::ToolLoopExecutor;
+use crate::super_agent::store::TaskDatabase;
 use crate::super_agent::{
     crp::ToolRuntime,
     isolation,
@@ -207,7 +209,7 @@ pub(super) fn plan_checks(
     let report = plan_report(store, task, id)?;
     let plan: TestPlan = decode(report.body["plan"].clone(), "test_plan.checks")?;
     let files = patch_files(store, task, &b.scope)?;
-    let mut checks = checks(&plan, task, &b.scope, &b.job.to_string())?;
+    let mut checks = checks(&plan, task, &b.scope, &b.origin(store)?.to_string())?;
     for check in &mut checks {
         if let InputTarget::Snapshot(path) = &check.target {
             check.snapshot_files = files.get(path).cloned().unwrap_or_default();
@@ -273,7 +275,6 @@ pub(crate) fn prepare_workspace(
     job: &str,
     workspace: &Path,
 ) -> Result<()> {
-    use crate::db::session_store::TaskState;
     let b: Assignment = store
         .db()
         .task_state(&format!("tester.turn.{job}"))?
@@ -287,7 +288,7 @@ pub(crate) fn prepare_workspace(
                 store,
                 task_id,
                 &repo.repository_id,
-                b.job,
+                b.origin(store)?,
                 &TestPathPolicy::default(),
             )?
         } else {
@@ -357,7 +358,7 @@ pub(super) fn submit_bound(
                     &store,
                     &task.task_id,
                     &repo.repository_id,
-                    b.job,
+                    b.origin(&store)?,
                     &TestPathPolicy::default(),
                 )?;
                 locations.insert(&repo.repository_id, path);
@@ -370,8 +371,12 @@ pub(super) fn submit_bound(
                 "test_patch: supply plan_id and repositories with repository_id, base and tip",
             )?;
             let plan = plan_report(&store, task, &patch.plan_id)?;
+            let author: Assignment = serde_json::from_value(plan.body["assignment"].clone())?;
             ensure!(
-                plan.body["assignment"] == serde_json::to_value(b)?,
+                author.scope == b.scope
+                    && author.session == b.session
+                    && author.incarnation == b.incarnation
+                    && author.origin(&store)? == b.origin(&store)?,
                 "Use the plan_id submitted during this authoring turn"
             );
             let mut ranges = BTreeMap::new();
@@ -391,7 +396,7 @@ pub(super) fn submit_bound(
                     &store,
                     &task.task_id,
                     &row.repository_id,
-                    b.job,
+                    b.origin(&store)?,
                     &policy,
                 )?;
                 let range =
@@ -449,8 +454,11 @@ pub(super) fn submit_bound(
                 )
                 .context("Use a receipt ID returned by CrpRunTest for this turn")?;
                 let r: RunReceipt = serde_json::from_slice(&bytes)?;
+                let same_turn = store.db().task_read(|c| {
+                    assignment::origin_job(c, &task.task_id, &r.job_id.to_string())
+                })? == b.origin(&store)?.to_string();
                 ensure!(
-                    r.job_id == b.job
+                    same_turn
                         && r.id == id
                         && r.session_id == b.session
                         && r.incarnation == b.incarnation,
@@ -465,7 +473,7 @@ pub(super) fn submit_bound(
                 .collect::<Vec<_>>();
             (
                 ReportKind::Test,
-                json!({"verdict":result.verdict,"spec_version":task.spec_version,"round":task.review_round,"stage":b.scope.turn.stage(),"plan_id":b.job,"test_plan_report_id":b.scope.turn.plan(),"test_patch_report_id":b.scope.turn.patch(),"assignment":b,"tested_versions":b.scope.pins,"acceptance_results":rows,"defects":result.defects}),
+                json!({"verdict":result.verdict,"spec_version":task.spec_version,"round":task.review_round,"stage":b.scope.turn.stage(),"plan_id":b.origin(&store)?,"test_plan_report_id":b.scope.turn.plan(),"test_patch_report_id":b.scope.turn.patch(),"assignment":b,"tested_versions":b.scope.pins,"acceptance_results":rows,"defects":result.defects}),
             )
         }
         _ => bail!("Use test_plan or test_patch during authoring and test during verification"),
@@ -478,6 +486,67 @@ pub(super) fn submit_bound(
         .context("Correct the submission to cover every planned test with its matching receipt and defect evidence")?;
     Ok(json!({"report_id":report.report_id,"kind":kind,"checkouts":locations}))
 }
+
+/// Collect durable work for a stopped predecessor; the recovery prompt names only host facts.
+pub(crate) fn recovery_work(store: &TaskStore, task: &TaskRecord, job: &str) -> Result<Value> {
+    let b: Assignment = store
+        .db()
+        .task_state(&format!("tester.turn.{job}"))?
+        .context("Missing interrupted Tester assignment")?;
+    b.scope.check(task)?;
+    let origin = b.origin(store)?;
+    let mut repositories = Vec::new();
+    if b.scope.turn == TesterTurn::Author {
+        for repo in &task.repositories {
+            let path = prepare_test_checkout(
+                store,
+                &task.task_id,
+                &repo.repository_id,
+                origin,
+                &TestPathPolicy::default(),
+            )?;
+            let tip = git(&path, &["rev-parse", "HEAD"])?;
+            let base = repo
+                .submitted_commit
+                .as_deref()
+                .context("Missing authoring pin")?;
+            validate_test_range(
+                &path,
+                &repo.task_branch,
+                base,
+                &tip,
+                &TestPathPolicy::default(),
+            )
+            .context("Inspect the interrupted Tester checkout before resuming")?;
+            repositories.push(json!({"repository_id":repo.repository_id,"base":base,"tip":tip}));
+        }
+    }
+    let plan = store.reports(&task.task_id)?.into_iter().rev().find(|r| {
+        !r.invalidated
+            && r.kind == ReportKind::TestPlan
+            && r.body["assignment"]["scope"] == json!(b.scope)
+    });
+    let receipts = store.db().task_read(|c| {
+        let mut sql = c.prepare("SELECT operation_id,payload_hash FROM deepseek_code_sa_operations WHERE task_id=?1 AND kind='tester.run' ORDER BY rowid")?;
+        let mut receipts = Vec::new();
+        for row in sql.query_map([&task.task_id], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))? {
+            let (op,hash) = row?;
+            let id: uuid::Uuid = op.strip_prefix("tester.run.").context("Invalid receipt operation")?.parse()?;
+            let raw = fs::read(runner::artifacts(store.data_dir(),task).join(format!("test-{id}.json")))?;
+            ensure!(digest(&raw) == hash, "Restore the damaged Tester receipt {id}");
+            let r: RunReceipt = serde_json::from_slice(&raw)?;
+            if r.check.plan_id == origin.to_string() && r.versions == b.scope.pins {
+                receipts.push(run_output(&r)?);
+            }
+        }
+        Ok(receipts)
+    })?;
+    Ok(
+        json!({"plan_id":plan.map(|p|p.report_id), "repositories":repositories,"finished_checks":receipts}),
+    )
+}
+
+pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 
 pub(crate) fn run<'a>(
     runtime: &'a ToolRuntime,
@@ -501,15 +570,7 @@ async fn run_selected(
         .find(|c| c.test_id == selector.test_id)
         .context("Use a test_id from the approved plan")?;
     reserve_test_plan(&store, &task.task_id, &checks)?;
-    let receipt = run_pinned(
-        &store,
-        executor,
-        &task.task_id,
-        b.job,
-        check,
-        Duration::from_secs(24 * 3600),
-    )
-    .await?;
+    let receipt = run_pinned(&store, executor, &task.task_id, b.job, check, RUN_TIMEOUT).await?;
     assignment::authorize_tool(runtime, "CrpRunTest", &serde_json::Value::Null)?;
     run_output(&receipt)
 }

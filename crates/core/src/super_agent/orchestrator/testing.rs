@@ -1,8 +1,8 @@
 //! Tester stages run at the existing implementation and final review boundaries.
 use super::*;
 use crate::db::session_store::WorkerDirectory;
-use crate::super_agent::store::TaskDatabase;
 use crate::services::background_sessions::{self, Job, JobSnapshot};
+use crate::super_agent::store::TaskDatabase;
 use crate::super_agent::{
     model::{TestReport, TestStage, TestVerdict},
     tester::{assignment::Assignment, promote_test_range, TestPatch, TesterTurn},
@@ -35,6 +35,49 @@ impl Orchestrator {
         Ok(Some(job))
     }
 
+    pub(in crate::super_agent) async fn adopt_tester_reservation(
+        &self,
+        task: &TaskRecord,
+    ) -> Result<bool> {
+        use crate::super_agent::launcher::LaunchKind;
+        if !self.config.agents.tester.enabled
+            || task.status != Status::Running
+            || !matches!(task.phase, Phase::Reviewing | Phase::FinalReview)
+        {
+            return Ok(false);
+        }
+        let launcher = self.launcher();
+        for kind in [LaunchKind::Initial, LaunchKind::Resume] {
+            if let Some(op) = launcher
+                .find_operation(&task.task_id, MemberRole::Tester, kind)?
+                .filter(|op| {
+                    op.handle.is_none()
+                        && op.spec_version == task.spec_version
+                        && op.review_round == task.review_round
+                        && op.purpose.starts_with("tester-")
+                })
+            {
+                let scope: crate::super_agent::tester::assignment::Scope = self
+                    .context
+                    .db
+                    .task_state(&op.purpose)?
+                    .context("Restore the reserved Tester stage")?;
+                scope.check(task)?;
+                ensure!(
+                    scope.purpose()? == op.purpose,
+                    "Restore the original Tester reservation"
+                );
+                crate::foreground::check()?;
+                match kind {
+                    LaunchKind::Initial => launcher.launch_tester(task).await?,
+                    LaunchKind::Resume => launcher.resume_tester(task, scope.turn).await?,
+                };
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) async fn test_before_review(
         &self,
         store: &TaskStore,
@@ -57,6 +100,9 @@ impl Orchestrator {
             .member_job(task, MemberRole::Coder)?
             .is_some_and(|j| j.finished_ms.is_none())
         {
+            return Ok(false);
+        }
+        if self.adopt_tester_reservation(task).await? {
             return Ok(false);
         }
         let job = self.member_job(task, MemberRole::Tester)?;
@@ -106,8 +152,11 @@ impl Orchestrator {
                 return Ok(true);
             }
             let capped = task.review_round >= self.policy().max_rounds;
-            let reason = if capped { "Repair limit reached. Inspect the failing checks and revise the task specification before continuing" }
-                else { "Repair the failed acceptance checks and submit a new implementation" };
+            let reason = if capped {
+                "Repair limit reached. Inspect the failing checks and revise the task specification before continuing"
+            } else {
+                "Repair the failed acceptance checks and submit a new implementation"
+            };
             store.apply_event(&task.task_id, NewEvent {
                 event_type: EventType::ReviewCompleted, session_id: None, run_id: None,
                 operation_id: format!("tester-repair-{}", result.report_id), causation_id: Some(result.report_id.clone()),

@@ -44,7 +44,7 @@ pub(crate) struct Scope {
     spec: String,
     version: u32,
     round: u32,
-    phase: Phase,
+    pub(crate) phase: Phase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generation: Option<u64>,
     pub pins: Vec<TestedVersion>,
@@ -53,7 +53,10 @@ pub(crate) struct Scope {
 impl Scope {
     pub(crate) fn new(task: &TaskRecord, turn: TesterTurn) -> Result<Self> {
         ensure!(
-            matches!(task.status, Status::Running | Status::Queued),
+            matches!(
+                task.status,
+                Status::Running | Status::Queued | Status::Recovering
+            ),
             "Resume the task before starting Tester work"
         );
         ensure!(
@@ -92,6 +95,28 @@ pub(crate) struct Assignment {
     pub incarnation: String,
     pub job: uuid::Uuid,
 }
+/// A recovered process can finish the exact turn its predecessor reserved.
+pub(crate) fn origin_job(c: &rusqlite::Connection, task: &str, job: &str) -> Result<String> {
+    match crate::super_agent::store::operation_row(c, &format!("tester.recovered.{job}"))? {
+        Some((kind, owner, origin)) => {
+            ensure!(
+                kind == "tester.recovered" && owner == task,
+                "Tester recovery belongs to another task"
+            );
+            Ok(origin)
+        }
+        None => Ok(job.into()),
+    }
+}
+
+impl Assignment {
+    pub(super) fn origin(&self, store: &TaskStore) -> Result<uuid::Uuid> {
+        use crate::super_agent::store::TaskDatabase;
+        store
+            .db()
+            .task_read(|c| Ok(origin_job(c, &self.scope.task, &self.job.to_string())?.parse()?))
+    }
+}
 pub(crate) fn bind_job(store: &TaskStore, task: &TaskRecord, op: &LaunchOperation) -> Result<()> {
     let scope: Scope = store
         .db()
@@ -107,6 +132,27 @@ pub(crate) fn bind_job(store: &TaskStore, task: &TaskRecord, op: &LaunchOperatio
         incarnation: session.incarnation().into(),
         job: op.job_id.parse()?,
     };
+    if let Some(old) = store
+        .db()
+        .task_state::<Assignment>(&format!("tester.predecessor.{}", op.purpose))?
+    {
+        ensure!(
+            old.scope == binding.scope
+                && old.session == binding.session
+                && old.incarnation == binding.incarnation,
+            "Recover the original Tester session and assignment"
+        );
+        let origin = old.origin(store)?.to_string();
+        store.run_tx("bind recovered Tester job", |tx| {
+            crate::super_agent::store::claim_operation(
+                tx,
+                &format!("tester.recovered.{}", op.job_id),
+                "tester.recovered",
+                &task.task_id,
+                &origin,
+            )
+        })?;
+    }
     let actual = store
         .db()
         .reserve_task_state(&format!("tester.turn.{}", op.job_id), binding.clone())?;
@@ -127,7 +173,7 @@ pub(crate) fn check_reservation(
         .context("Missing reserved Tester assignment")?;
     binding.scope.check(task)?;
     ensure!(
-        binding.scope.purpose()? == op.purpose
+        store.db().task_state::<Scope>(&op.purpose)?.as_ref() == Some(&binding.scope)
             && binding.scope.task == op.task_id
             && binding.session == op.session_id
             && binding.job.to_string() == op.job_id,

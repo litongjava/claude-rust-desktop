@@ -577,7 +577,9 @@ pub(crate) fn verify_report(
             let r: RunReceipt = serde_json::from_slice(&raw)?;
             if let Some(job) = signing_job {
                 ensure!(
-                    r.job_id.to_string() == job && report.plan_id == job,
+                    super::assignment::origin_job(c, &task.task_id, &r.job_id.to_string())?
+                        == report.plan_id
+                        && super::assignment::origin_job(c, &task.task_id, job)? == report.plan_id,
                     "Use a receipt from the final signing job's plan"
                 );
             }

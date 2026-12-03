@@ -1,7 +1,7 @@
 //! Local provider responses for a complete independent acceptance-test cycle.
 use super::*;
 
-pub(super) fn response(prompt: &str, step: usize, results: &[String]) -> String {
+pub(crate) fn response(prompt: &str, step: usize, results: &[String]) -> String {
     let submit_result = |id: &str, kind: &str, payload| submit(id, kind, payload);
     let last = results.last().map(String::as_str).unwrap_or_default();
     if prompt.contains("Submit test_plan") {
@@ -120,6 +120,8 @@ async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
     let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl"));
     cmd.cwd(&f.project);
     cmd.args([
+        "--role",
+        "router",
         "--resume",
         &router,
         "--data-dir",
@@ -137,10 +139,14 @@ async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
     let task = loop {
         terminal.pump(true);
         if !prompted && String::from_utf8_lossy(&terminal.transcript).contains("❯") {
-            terminal.send(b"Create the specified acceptance task.\r");
+            terminal.send(b"\x1b[200~Create the specified acceptance task.\x1b[201~");
+            terminal.wait_output(b"Create the specified acceptance task.",true).await;
+            terminal.send(b"\r");
             prompted = true;
         } else if prompted && !store.list_tasks(&router, None).unwrap().is_empty() {
-            terminal.send(b"/role\r");
+            terminal.send(b"\x1b[200~/role\x1b[201~");
+            tokio::time::sleep(Duration::from_millis(65)).await;
+            terminal.send(b"\r");
         }
         if let Some(task) = store.list_tasks(&router, None).unwrap().pop() {
             let stage = format!(
