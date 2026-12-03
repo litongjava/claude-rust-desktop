@@ -232,30 +232,32 @@ impl<'a> Row<'a> {
         }
     }
 
-    fn line(&self, selected: bool, width: usize, interactive: bool) -> String {
-        let cursor = if selected { "›" } else { " " };
+    fn line(&self, selected: Option<bool>, width: usize, grouped: bool) -> String {
+        let cursor = if selected == Some(true) { "›" } else { " " };
         match self {
             Self::Project {
                 name,
                 count,
                 folded,
                 ..
-            } if interactive => {
+            } if selected.is_some() => {
                 format!(
                     "{cursor} {} {name} ({count})",
                     if *folded { "▸" } else { "▾" }
                 )
             }
             Self::Project { name, count, .. } => format!("{name} ({count})"),
-            Self::Task(row) => format!(
-                "{} {} {} {:4}  {:8}  {}",
-                cursor,
-                row.status.marker(),
-                pad(&row.title, width.saturating_sub(30).max(1)),
-                row.kind,
-                row.status.label(),
-                age(&row.updated)
-            ),
+            Self::Task(row) => {
+                let indent = if grouped { "  " } else { "" };
+                format!(
+                    "{cursor} {indent}{} {} {:4}  {:8}  {}",
+                    row.status.marker(),
+                    pad(&row.title, width.saturating_sub(30 + indent.len()).max(1)),
+                    row.kind,
+                    row.status.label(),
+                    age(&row.updated)
+                )
+            }
         }
     }
 }
@@ -306,7 +308,7 @@ pub(crate) fn text(context: &ServiceContext, parent: Option<&str>) -> Result<Str
     if rows.is_empty() {
         lines.push("No tasks.".into());
     }
-    lines.extend(rows.iter().map(|row| row.line(false, 84, false)));
+    lines.extend(rows.iter().map(|row| row.line(None, 84, true)));
     Ok(lines.join("\n"))
 }
 fn column_header(width: usize) -> String {
@@ -678,7 +680,7 @@ impl View {
             for i in 0..body {
                 let index = start + i;
                 let line = match rows.get(index) {
-                    Some(r) => r.line(index == self.selected, left, true),
+                    Some(r) => r.line(Some(index == self.selected), left, self.grouped),
                     None if index == 0 => "No tasks.".into(),
                     _ => String::new(),
                 };
