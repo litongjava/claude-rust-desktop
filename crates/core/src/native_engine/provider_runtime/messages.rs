@@ -284,9 +284,11 @@ pub(in crate::native_engine) fn conversation_input(
                         let issued_here = native["provider"].as_str() == Some(provider_id)
                             && native["model"].as_str() == Some(model_id);
                         if api == "openai-responses" {
-                            if native["reasoning_only"] == true
+                            // Compact windows have already passed the session boundary issuer check.
+                            if (!issued_here && native["compaction"] != true)
+                                || native["reasoning_only"] == true
                                 || (native["reasoning_only"] == false
-                                    && (!issued_here || !matches_responses_row(items, &message)))
+                                    && !matches_responses_row(items, &message))
                             {
                                 input.extend(items.iter().filter_map(|item| {
                                     replay_reasoning_item(item, issued_here, reasoning_replay)

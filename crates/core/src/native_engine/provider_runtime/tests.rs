@@ -80,6 +80,7 @@ fn foreign_plaintext_reasoning_keeps_only_the_plaintext_part() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"other-account","model":"fixture-model",
         "items":[
@@ -104,7 +105,7 @@ fn foreign_plaintext_reasoning_keeps_only_the_plaintext_part() {
         input[1],
         json!({"type":"reasoning","summary":[{"type":"summary_text","text":"kept"}]})
     );
-    assert_eq!(input[2]["content"][0]["text"], "answer");
+    assert_eq!(input[2]["content"][0]["text"], "normalized answer");
 }
 
 #[test]
@@ -168,6 +169,7 @@ fn legacy_reasoning_without_an_issuer_keeps_plaintext_only() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses",
         "items":[
@@ -189,7 +191,7 @@ fn legacy_reasoning_without_an_issuer_keeps_plaintext_only() {
         body["input"],
         json!([
             {"type":"reasoning","summary":[{"type":"summary_text","text":"old"}]},
-            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}
         ])
     );
 }
@@ -199,6 +201,7 @@ fn a_different_model_on_the_same_provider_keeps_plaintext_only() {
     let p = provider("openai", "openai-responses", "http://localhost/v1");
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"test","model":"older-model",
         "items":[
@@ -220,7 +223,7 @@ fn a_different_model_on_the_same_provider_keeps_plaintext_only() {
         body["input"],
         json!([
             {"type":"reasoning","summary":[{"type":"summary_text","text":"kept"}]},
-            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}
         ])
     );
 }
@@ -329,6 +332,7 @@ fn responses_replays_foreign_plaintext_summary_reasoning_on_model_switch() {
     p.model.id = "gpt-6.2-astra".into();
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
         "items":[
@@ -350,7 +354,7 @@ fn responses_replays_foreign_plaintext_summary_reasoning_on_model_switch() {
         body["input"],
         json!([
             {"type":"reasoning","summary":[{"type":"summary_text","text":"prior deepseek plan"}]},
-            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}
         ])
     );
 }
@@ -361,6 +365,7 @@ fn responses_drops_foreign_reasoning_when_the_target_requires_encrypted_state() 
     p.model.reasoning_replay = Some(crate::config::ReasoningReplay::Encrypted);
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
         "items":[
@@ -380,7 +385,7 @@ fn responses_drops_foreign_reasoning_when_the_target_requires_encrypted_state() 
     .unwrap();
     assert_eq!(
         body["input"],
-        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}])
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}])
     );
 }
 
@@ -390,6 +395,7 @@ fn responses_drops_encrypted_only_foreign_reasoning() {
     p.model.id = "gpt-6.2-astra".into();
     let mut assistant = user();
     assistant.role = "assistant".into();
+    assistant.content = OpenAIContent::Text("normalized answer".into());
     assistant.provider_content = Some(json!({
         "api":"openai-responses","provider":"test","model":"deepseek-v4.1-flash",
         "items":[
@@ -409,7 +415,7 @@ fn responses_drops_encrypted_only_foreign_reasoning() {
     .unwrap();
     assert_eq!(
         body["input"],
-        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}])
+        json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"normalized answer"}]}])
     );
 }
 
