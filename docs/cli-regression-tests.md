@@ -1413,6 +1413,12 @@ env -u DEEPSEEK_CODE_BACKGROUND_CONTROL -u DEEPSEEK_CODE_BACKGROUND_JOB \
 - 现有回归：`cargo test --locked -p deepseek-code-core --lib native_engine::tool_loop::delegation`、`cargo test --locked -p deepseek-code-core --test agent_memory delegation::`、`cargo test --locked -p deepseek-code-cli`。
 - 当前无法自动化的部分：`/role` 交互渲染、等待用户输入时的手工恢复、参考文档第 13 节的完整配置项（本轮只读取 `router`、`agents`、`approvals.plan`、`review.maxRounds`、`scheduler` 中已被使用的字段）、Windows 下的工作树与进程行为、真实多仓库与审核/集成流程。
 
+### Super Agent 独立 Tester：状态、设置和验收
+
+- `cargo test --locked -j 2 -p deepseek-code-core --lib tester_status_and_send_projection` 核对当前与失效报告、只读查询和 Router 向 Tester 发送消息。
+- `cargo test --locked -j 2 -p deepseek-code-cli --bin dcl -- tester_status_lines tester_settings_share_the_member_model_configuration role_is_optional_validated_and_defaults_to_no_override` 核对状态、设置和公开角色。
+- Linux 真 PTY：`cargo test --locked -j 2 -p deepseek-code-cli --test super_agent tester_flow:: -- --nocapture`。在同一 Router 中分别于 Tester 即将调度及已经运行时按 Ctrl+C，核对成员作业 ID 保持不变，直至下一次明确输入；恢复后完成原任务。重新打开 Router 后，产品文件提交和旧测试回执均须被拒绝。交付后在 100 列和 60 列终端打开 `/tasks`，检查同一提交、报告引文和日志路径。
+
 ### Super Agent 第 4 阶段：审核请求、Reviewer 查询与报告配对
 
 本轮覆盖提交版本固定、Reviewer 独立工作区、只读会话查询、报告配对和退回重审。集成、Watcher、`/crp` 页面、Desktop 入口和完整端到端仍未实现，不能按完整流程验收。

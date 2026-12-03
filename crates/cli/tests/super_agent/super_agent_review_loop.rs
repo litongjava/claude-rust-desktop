@@ -330,6 +330,8 @@ impl DeliveryMode {
 struct MockState {
     tester_spec: Option<TaskSpec>,
     repeat_defect: bool,
+    interrupt_tester: bool,
+    reject_submission: bool,
     requests: Mutex<Vec<Value>>,
     released: Mutex<HashSet<String>>,
     /// Per-turn step counter keyed by the role and the turn's instruction text.
@@ -734,6 +736,17 @@ async fn reviewer_response(
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    let accepted = |evidence: &[&str]| {
+        let mut rows = vec![json!({"criterion":"AC-001","passed":true,"evidence":evidence})];
+        if state
+            .tester_spec
+            .as_ref()
+            .is_some_and(|s| s.acceptance_criteria.len() == 2)
+        {
+            rows.push(json!({"criterion":"AC-002","passed":true,"evidence":["file.txt contains one line in the inspected checkout"]}));
+        }
+        rows
+    };
     if finalizing {
         // The post-delivery completion review of the already delivered content.
         // A different prompt and purpose; the delivered OIDs are the reviewed
@@ -764,11 +777,7 @@ async fn reviewer_response(
                     "round": round,
                     "stage": "FINAL_DELIVERY",
                     "reviewed_versions": [{"repository_id": repository, "commit": integrated}],
-                    "acceptance_results": [{
-                        "criterion": "AC-001",
-                        "passed": true,
-                        "evidence": [CORRECTED_CONTENT]
-                    }],
+                    "acceptance_results": accepted(&[CORRECTED_CONTENT]),
                     "issues": [],
                     "verification": ["pwd; cat file.txt; git rev-parse HEAD"],
                     "limitations": []
@@ -829,11 +838,7 @@ async fn reviewer_response(
                     "round": round,
                     "stage": "FINAL_DELIVERY",
                     "reviewed_versions": [{"repository_id": repository, "commit": integrated}],
-                    "acceptance_results": [{
-                        "criterion": "AC-001",
-                        "passed": true,
-                        "evidence": [CORRECTED_CONTENT, "other.txt"]
-                    }],
+                    "acceptance_results": accepted(&[CORRECTED_CONTENT, "other.txt"]),
                     "issues": [],
                     "verification": ["pwd; cat file.txt; cat other.txt; git rev-parse HEAD"],
                     "limitations": []
@@ -959,11 +964,7 @@ async fn reviewer_response(
                         "round": round,
                         "stage": "IMPLEMENTATION",
                         "reviewed_versions": [{"repository_id": repository, "commit": commit}],
-                        "acceptance_results": [{
-                            "criterion": "AC-001",
-                            "passed": true,
-                            "evidence": [CORRECTED_CONTENT]
-                        }],
+                        "acceptance_results": accepted(&[CORRECTED_CONTENT]),
                         "issues": [],
                         "verification": ["cat file.txt"],
                         "limitations": []
@@ -1050,6 +1051,7 @@ async fn mock_handler(
     state.record(json!({
         "role": role,
         "step": step,
+        "model": body["model"],
         "stage": stage,
         "prompt": prompt,
         "last_tool_result": last_result,
@@ -1076,8 +1078,32 @@ async fn mock_handler(
                 .collect::<String>()
         );
     }
+    if state.interrupt_tester {
+        let barrier = if role == "coder" && prompt.contains("was approved") && step == 2 {
+            Some("before-tester")
+        } else if role == "tester" && prompt.contains("Submit test_plan") && step == 3 {
+            Some("running-tester")
+        } else if prompt.starts_with("Hold foreground ") {
+            Some(prompt.trim_start_matches("Hold foreground "))
+        } else {
+            None
+        };
+        if let Some(key) = barrier {
+            state.release(&format!("entered-{key}"));
+            wait_for_release(&state, key).await;
+        }
+    }
+    if state.reject_submission
+        && role == "tester"
+        && prompt.contains("Submit test_plan")
+        && step == 1
+        && !state.released("reopened")
+    {
+        state.release("ready-to-reopen");
+        wait_for_release(&state, "reopened").await;
+    }
     let response = match role {
-        "tester" => tester_flow::response(&prompt, step, &tool_results),
+        "tester" => tester_flow::member_response(&state, &prompt, step, &tool_results),
         "router" if state.tester_spec.is_some() && last_result.is_none() => stream(
             tool_call(
                 "create-test-task",
