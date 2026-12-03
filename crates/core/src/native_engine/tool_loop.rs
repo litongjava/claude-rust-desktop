@@ -3396,46 +3396,44 @@ impl ToolLoopExecutor {
         self
     }
 
-    /// Identity used to authorize Super Agent tools. Passing a runtime also
-    /// makes the CRP tools reachable; the role decides which schemas appear.
-    fn bind_super_agent(
-        mut self,
-        role: crate::super_agent::Role,
-        binding: Option<(String, crate::super_agent::MemberRole)>,
+    /// Bind the role from the already admitted history. Both the native
+    /// executor and private worker keep using that same session incarnation.
+    pub fn with_durable_super_agent(
+        self,
         runtime: crate::super_agent::crp::ToolRuntime,
     ) -> Result<Self> {
-        let member = binding.as_ref().map(|(_, role)| *role);
-        if let Some((task, _)) = binding {
+        let role = match &self.executor_history {
+            Some(history) => crate::super_agent::role::load(history, &runtime.session_id)?,
+            None => crate::super_agent::role::load(&runtime.db, &runtime.session_id)?,
+        };
+        self.bind_super_agent(role, runtime)
+    }
+
+    pub(super) fn bind_super_agent(
+        mut self,
+        role: crate::super_agent::Role,
+        mut runtime: crate::super_agent::crp::ToolRuntime,
+    ) -> Result<Self> {
+        if let Some(ExecutorHistory::Session(session)) = &self.executor_history {
+            anyhow::ensure!(session.id() == runtime.session_id, "Role session changed");
+            runtime.db = Arc::new(session.scoped_stores());
+        }
+        if let Some((task, member)) =
+            crate::super_agent::role::membership(&runtime.db, &runtime.session_id)?
+        {
             self.member_router = Some(
                 runtime
                     .db
                     .member_router(&task)
                     .context("Cannot identify current Router permission policy")?,
             );
+            self.super_agent_member = Some(member);
             self.permission_manager
                 .get_or_insert_with(crate::runtime::default_permissions);
         }
         self.super_agent_role = role;
-        self.super_agent_member = member;
         self.super_agent = Some(runtime);
         Ok(self)
-    }
-
-    /// Bind the same durable authority for direct turns and private workers.
-    /// Missing roles mean an ordinary Agent; unreadable or invalid authority
-    /// must fail startup instead of silently dropping Router/Coder gates.
-    pub fn with_durable_super_agent(
-        self,
-        runtime: crate::super_agent::crp::ToolRuntime,
-    ) -> anyhow::Result<Self> {
-        let mut runtime = runtime;
-        if let Some(ExecutorHistory::Session(session)) = &self.executor_history {
-            anyhow::ensure!(session.id() == runtime.session_id, "Role session changed");
-            runtime.db = Arc::new(session.scoped_stores());
-        }
-        let role = crate::super_agent::role::load(&runtime.db, &runtime.session_id)?;
-        let member = crate::super_agent::role::membership(&runtime.db, &runtime.session_id)?;
-        self.bind_super_agent(role, member, runtime)
     }
 
     pub(super) fn assistant_message_id(&self) -> Option<&str> {

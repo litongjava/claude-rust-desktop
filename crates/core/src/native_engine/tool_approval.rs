@@ -31,6 +31,14 @@ impl ToolLoopExecutor {
             .context("Cannot read current Router permission policy")
     }
 
+    pub(super) fn recheck_member_approval(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.refresh_member_policy()?,
+            "Router permission policy changed during review; request approval again"
+        );
+        Ok(())
+    }
+
     pub(super) fn permission_hard_denial(&self, tool: &str, input: &Value) -> Option<String> {
         self.permission_hard_denial_for(tool, input, false)
     }
@@ -622,10 +630,7 @@ impl ToolLoopExecutor {
                     Some(updated) => updated,
                     None => input.clone(),
                 };
-                anyhow::ensure!(
-                    !self.refresh_member_policy()?,
-                    "Router permission policy changed during review; request approval again"
-                );
+                self.recheck_member_approval()?;
                 if matches!(tool, "EnterPlanMode" | "ExitPlanMode") {
                     anyhow::ensure!(actual == *input, "Plan transitions require their original reviewed input and dedicated plan choice");
                 }

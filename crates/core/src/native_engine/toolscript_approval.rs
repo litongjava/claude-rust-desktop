@@ -292,10 +292,7 @@ impl ToolLoopExecutor {
                     );
                     return Err(error);
                 }
-                anyhow::ensure!(
-                    !self.refresh_member_policy()?,
-                    "Router permission policy changed during review; request approval again"
-                );
+                self.recheck_member_approval()?;
                 let session = self.conv_id.as_deref().unwrap_or_default();
                 manager.set_edit_session_allowed(session, reply.edits_session);
                 manager.set_bash_session_allowed(session, reply.bash_session);

@@ -110,6 +110,16 @@ pub struct PermissionManager {
     always_allow_checker: Mutex<Option<Arc<dyn Fn(&str, &str) -> bool + Send + Sync>>>,
 }
 
+/// Copy a single session's policy layer while holding its map lock.
+fn session_value<T: Clone + Default>(values: &Mutex<HashMap<String, T>>, session: &str) -> T {
+    values
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(session)
+        .cloned()
+        .unwrap_or_default()
+}
+
 impl PermissionManager {
     /// In-memory equality guard for resuming an owned executor; never persisted or logged.
     pub(crate) fn delegation_policy_snapshot(&self, session: &str) -> serde_json::Value {
@@ -137,12 +147,7 @@ impl PermissionManager {
     }
 
     pub fn launch_rules(&self, conversation: &str) -> HashMap<String, PermissionAction> {
-        self.launch_rules
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(conversation)
-            .cloned()
-            .unwrap_or_default()
+        session_value(&self.launch_rules, conversation)
     }
 
     /// Rules supplied by the launching host; SDK session patches cannot remove them.
@@ -310,12 +315,7 @@ impl PermissionManager {
         }
     }
     pub fn session_directories(&self, conversation: &str) -> Vec<PathBuf> {
-        self.session_directories
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(conversation)
-            .cloned()
-            .unwrap_or_default()
+        session_value(&self.session_directories, conversation)
     }
 
     pub fn set_session_directories(&self, conversation: &str, directories: Vec<PathBuf>) {
@@ -365,22 +365,8 @@ impl PermissionManager {
             .policy_revision
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let rules = self
-            .session_rules
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(parent)
-            .cloned()
-            .unwrap_or_default();
+        let rules = session_value(&self.session_rules, parent);
         Self {
-            bypass_available: std::sync::atomic::AtomicBool::new(false),
-            full_access_available: std::sync::atomic::AtomicBool::new(false),
-            policy_revision: Mutex::new(0),
-            publication: Default::default(),
-            member_policy: Default::default(),
-            bash_sessions: Mutex::new(Default::default()),
-            edit_sessions: Mutex::new(Default::default()),
-            auto_stats: Mutex::new(HashMap::new()),
             ruleset: Mutex::new(
                 self.ruleset
                     .lock()
@@ -393,8 +379,6 @@ impl PermissionManager {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone(),
             ),
-            audit_logger: self.audit_logger.clone(),
-            confirmations: Mutex::new(HashMap::new()),
             mode: Mutex::new(ModeSnapshot {
                 mode: self.get_mode(),
                 revision: 0,
@@ -402,30 +386,15 @@ impl PermissionManager {
             session_rules: Mutex::new(HashMap::from([(child.to_owned(), rules)])),
             runtime_rules: Mutex::new(HashMap::from([(
                 child.to_owned(),
-                self.runtime_rules
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(parent)
-                    .cloned()
-                    .unwrap_or_default(),
+                session_value(&self.runtime_rules, parent),
             )])),
             launch_rules: Mutex::new(HashMap::from([(
                 child.to_owned(),
-                self.launch_rules
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(parent)
-                    .cloned()
-                    .unwrap_or_default(),
+                session_value(&self.launch_rules, parent),
             )])),
             session_directories: Mutex::new(HashMap::from([(
                 child.to_owned(),
-                self.session_directories
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(parent)
-                    .cloned()
-                    .unwrap_or_default(),
+                session_value(&self.session_directories, parent),
             )])),
             always_allow_checker: Mutex::new(
                 self.always_allow_checker
@@ -433,6 +402,7 @@ impl PermissionManager {
                     .unwrap_or_else(|e| e.into_inner())
                     .clone(),
             ),
+            ..Self::new(self.audit_logger.clone())
         }
     }
 

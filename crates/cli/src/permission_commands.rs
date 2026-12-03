@@ -188,7 +188,7 @@ pub async fn handle(argument: &str, session: &mut Session) -> Result<()> {
         }
         _ => anyhow::bail!("Usage: /permissions [list|ask|accept-edits|plan|bypass|dont-ask|auto|auto-config show|auto-config set JSON|auto-config off|allow RULE|deny RULE|ask RULE|remove RULE]. Examples: allow Bash(git status *), deny Read(.env), ask Edit(src/**). Enter rules without outer shell quotes."),
     }
-    if !session.permissions.has_router_policy(&session.id) {
+    if words.len() < 2 && !session.permissions.has_router_policy(&session.id) {
         session
             .permissions
             .set_session_rules(&session.id, rules.clone());

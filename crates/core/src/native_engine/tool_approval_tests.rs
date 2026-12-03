@@ -1034,7 +1034,7 @@ fn super_agent_executor(
         model: serde_json::from_value(json!({"id":"fixture","name":"fixture","enabled":true,"supports_vision":false,"supports_web_search":false})).unwrap(),
     };
     let (tx, _events) = mpsc::channel(16);
-    ToolLoopExecutor::new(
+    let executor = ToolLoopExecutor::new(
         provider,
         vec![],
         Some("base".into()),
@@ -1047,17 +1047,10 @@ fn super_agent_executor(
         crate::data_layout::DataLayout::from_root(&runtime.data_dir).config_file("config.json"),
     )
     .with_conv_id(runtime.session_id.clone())
-    .bind_super_agent(
-        role,
-        {
-            let binding =
-                crate::super_agent::role::membership(&runtime.db, &runtime.session_id).unwrap();
-            assert_eq!(binding.as_ref().map(|(_, role)| *role), member);
-            binding
-        },
-        runtime,
-    )
-    .unwrap()
+    .bind_super_agent(role, runtime)
+    .unwrap();
+    assert_eq!(executor.super_agent_member, member);
+    executor
 }
 
 pub(crate) fn super_agent_runtime_fixture(

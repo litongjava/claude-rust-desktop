@@ -428,7 +428,7 @@ impl ToolLoopExecutor {
         self.answer_waiters.lock().await.remove(&request_id);
         let answer = answer.context("Plan approval cancelled; planning mode retained")??;
         use crate::services::plan_approval::{self, Choice};
-        anyhow::ensure!(!self.refresh_member_policy()?, "Router permission policy changed during plan approval");
+        self.recheck_member_approval()?;
         let choice = plan_approval::parse_response(&answer, &approval_request, bypass, manager.bypass_available())?;
         anyhow::ensure!(
             plans::read(&root, &session)?.as_deref() == Some(plan.as_str()),

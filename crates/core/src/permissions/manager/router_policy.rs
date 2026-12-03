@@ -10,7 +10,7 @@ type Rules = HashMap<String, PermissionAction>;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct RouterPolicy {
-    mode: PermissionMode,
+    pub mode: PermissionMode,
     flags: Rules,
     launch: Rules,
     saved: Rules,
@@ -39,7 +39,7 @@ impl RouterPolicy {
         router.read(|r| r.setting(ROUTER_POLICY))
     }
 
-    fn restore(&self, manager: &PermissionManager, session: &str) -> Result<()> {
+    fn restore(&self, manager: &PermissionManager, session: &str, grants: bool) -> Result<()> {
         for pattern in self
             .saved
             .keys()
@@ -53,12 +53,21 @@ impl RouterPolicy {
         *manager.ruleset.lock().unwrap() = self.ruleset.clone();
         *manager.tool_permissions.lock().unwrap() = self.tools.clone();
         manager.set_mode(self.mode);
+        if grants {
+            manager.set_edit_session_allowed(session, self.edits);
+            manager.set_bash_session_allowed(session, self.bash);
+        }
         Ok(())
     }
+}
 
-    fn apply_grants(&self, manager: &PermissionManager, session: &str) {
-        manager.set_edit_session_allowed(session, self.edits);
-        manager.set_bash_session_allowed(session, self.bash);
+// CLI denies survive later launches. Existing, more specific launch choices
+// keep precedence over inherited allows.
+fn inherit_flags(target: &mut Rules, inherited: &Rules) {
+    for (name, action) in inherited {
+        if action == &PermissionAction::Deny || !target.contains_key(name) {
+            target.insert(name.clone(), action.clone());
+        }
     }
 }
 
@@ -123,20 +132,8 @@ impl PermissionManager {
             mode: self.get_mode(),
             flags: owner.flags.clone(),
             launch: self.launch_rules(id),
-            saved: self
-                .session_rules
-                .lock()
-                .unwrap()
-                .get(id)
-                .cloned()
-                .unwrap_or_default(),
-            runtime: self
-                .runtime_rules
-                .lock()
-                .unwrap()
-                .get(id)
-                .cloned()
-                .unwrap_or_default(),
+            saved: session_value(&self.session_rules, id),
+            runtime: session_value(&self.runtime_rules, id),
             ruleset: self.ruleset.lock().unwrap().clone(),
             tools: self.tool_permissions.lock().unwrap().clone(),
             bash: self.bash_session_allowed(id),
@@ -148,78 +145,60 @@ impl PermissionManager {
 
     /// Opening a frontend only restores state. An owning turn or explicit
     /// policy edit subsequently takes the execution lease to publish.
-    pub fn configure_router(&self, router: SessionDb, flags: Rules) -> Result<()> {
+    pub fn configure_router(
+        &self,
+        router: SessionDb,
+        mut flags: Rules,
+    ) -> Result<(Rules, Option<PermissionMode>)> {
         let mut owners = self
             .publication
             .get_or_init(Default::default)
             .lock()
             .unwrap();
-        if owners
+        if let Some(owner) = owners
             .get(router.id())
-            .is_some_and(|owner| owner.router.address() == router.address())
+            .filter(|owner| owner.router.address() == router.address())
         {
-            return Ok(());
+            return Ok((owner.flags.clone(), owner.previous.as_ref().map(|p| p.mode)));
         }
         let previous = RouterPolicy::read(&router)?;
-        let mut flags = flags;
+        let mode = previous.as_ref().map(|p| p.mode);
         if let Some(policy) = &previous {
             // A former Router may have received SDK restrictions as an Agent
             // before being switched back. Preserve those session rules too.
             let id = router.id();
             let current = self.runtime_rules.lock().unwrap().get(id).cloned();
             let plan = self.get_mode() == PermissionMode::PlanMode;
-            policy.restore(self, id)?;
+            policy.restore(self, id, false)?;
             if let Some(current) = current {
-                self.update_runtime_rules(id, true, |layers| {
-                    for (layer, extra) in layers.iter_mut().zip(current) {
-                        layer.extend(extra);
-                    }
-                    Ok(())
-                })?;
+                let mut layers = policy.runtime.clone();
+                layers.resize_with(layers.len().max(current.len()), Rules::new);
+                for (layer, extra) in layers.iter_mut().zip(current) {
+                    layer.extend(extra);
+                }
+                self.set_runtime_rules(id, layers);
             }
             if plan {
                 self.set_mode(PermissionMode::PlanMode);
             }
-            for (name, action) in &policy.flags {
-                if action == &PermissionAction::Deny || !flags.contains_key(name) {
-                    flags.insert(name.clone(), action.clone());
-                }
-            }
+            inherit_flags(&mut flags, &policy.flags);
         }
-        let publication = Publication {
-            router,
-            flags,
-            previous,
-            lease: Weak::new(),
-        };
-        owners.insert(publication.router.id().into(), publication);
-        Ok(())
+        owners.insert(
+            router.id().into(),
+            Publication {
+                router,
+                flags: flags.clone(),
+                previous,
+                lease: Weak::new(),
+            },
+        );
+        Ok((flags, mode))
     }
 
     pub fn has_router_policy(&self, id: &str) -> bool {
         self.publication
             .get()
             .is_some_and(|p| p.lock().unwrap().contains_key(id))
-    }
-
-    pub fn router_launch_flags(&self, id: &str) -> Option<Rules> {
-        self.publication
-            .get()?
-            .lock()
-            .unwrap()
-            .get(id)
-            .map(|p| p.flags.clone())
-    }
-
-    pub fn published_router_mode(&self, id: &str) -> Option<PermissionMode> {
-        self.publication
-            .get()?
-            .lock()
-            .unwrap()
-            .get(id)?
-            .previous
-            .as_ref()
-            .map(|p| p.mode)
     }
 
     pub fn own_router_policy(&self, router: &SessionDb, lease: &Arc<ExecutionLease>) -> Result<()> {
@@ -262,19 +241,10 @@ impl PermissionManager {
                 .as_ref()
                 .context("Published Router permission policy is missing")?;
             let id = owner.router.id();
-            policy.restore(self, id)?;
-            policy.apply_grants(self, id);
-            for (name, action) in &policy.flags {
-                if action == &PermissionAction::Deny || !owner.flags.contains_key(name) {
-                    owner.flags.insert(name.clone(), action.clone());
-                }
-            }
+            policy.restore(self, id, true)?;
+            inherit_flags(&mut owner.flags, &policy.flags);
             let mut launch = policy.launch.clone();
-            for (name, action) in &owner.flags {
-                if action == &PermissionAction::Deny || !launch.contains_key(name) {
-                    launch.insert(name.clone(), action.clone());
-                }
-            }
+            inherit_flags(&mut launch, &owner.flags);
             self.set_launch_rules(id, launch)?;
             owner.previous = latest;
         }
@@ -321,8 +291,7 @@ impl PermissionManager {
         if let Err(error) = self.publish_router(owner) {
             // A failed write leaves the old SQLite row authoritative.
             if let Some(previous) = &owner.previous {
-                previous.restore(self, session)?;
-                previous.apply_grants(self, session);
+                previous.restore(self, session, true)?;
             }
             return Err(error.context("Publishing Router permission policy"));
         }
@@ -341,8 +310,7 @@ impl PermissionManager {
             return Ok(false);
         }
         let manager = crate::runtime::default_permissions();
-        policy.restore(&manager, member)?;
-        policy.apply_grants(&manager, member);
+        policy.restore(&manager, member, true)?;
         // Preserve explicit local Plan entry. Other launch modes are inherited
         // and must follow even an SDK-only mode transition on the Router.
         if self.get_mode() != PermissionMode::PlanMode

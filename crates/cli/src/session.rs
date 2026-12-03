@@ -1024,12 +1024,13 @@ impl Session {
         if host_binding.is_none() && (internal_worker || workflow_snapshot) {
             selection.apply_worker_model_snapshot(workflow_snapshot)?;
         }
+        let selected = store.db.open_session(&id)?;
         // The role is durable per session; an explicit --role on a resume
         // updates it, otherwise the stored role is kept. A missing directory
         // is read-only, so its session row is never changed.
         if let Some(role) = cli.role {
             if missing_workspace.is_none() {
-                deepseek_code_core::super_agent::role::set(&store.db, &id, role.into())?;
+                deepseek_code_core::super_agent::role::set(&selected, &id, role.into())?;
             }
         }
         let workspace = match missing_workspace.as_ref() {
@@ -1050,18 +1051,22 @@ impl Session {
                 true,
             )?
         };
+        // A fresh session has the role just chosen by its launcher. Only a
+        // resumed session without an explicit role needs a shard read.
         let router = missing_workspace.is_none()
-            && deepseek_code_core::super_agent::role::load(&store.db, &id)?.is_router();
-        if router {
-            permissions.configure_router(store.db.open_session(&id)?, launch_rules.clone())?;
-        }
-        loaded.apply(
-            &permissions,
-            &id,
-            permissions
-                .router_launch_flags(&id)
-                .unwrap_or_else(|| launch_rules.clone()),
-        )?;
+            && match cli.role {
+                Some(role) => matches!(role, crate::args::RoleArg::Router),
+                None if resumed_id.is_some() => {
+                    deepseek_code_core::super_agent::role::load(&selected, &id)?.is_router()
+                }
+                None => false,
+            };
+        let (flags, router_mode) = if router {
+            permissions.configure_router(selected.clone(), launch_rules.clone())?
+        } else {
+            (launch_rules.clone(), None)
+        };
+        loaded.apply(&permissions, &id, flags)?;
         if missing_workspace.is_none() {
             if let Some(crate::args::Commands::Agent { agent_type, .. }) = &cli.command {
                 let definition = deepseek_code_core::services::agents::resolve(
@@ -1121,11 +1126,12 @@ impl Session {
         } else if explicit_mode {
             selected_mode
         } else {
-            permissions
-                .published_router_mode(&id)
-                .or(deepseek_code_core::services::session_permission_mode::load(
-                    &store.db, &id,
-                )?)
+            match router_mode {
+                Some(mode) => Some(mode),
+                None => {
+                    deepseek_code_core::services::session_permission_mode::load(&selected, &id)?
+                }
+            }
                 .filter(|mode| *mode != PermissionMode::BypassPermissions)
                 .unwrap_or(selected_mode)
         };
@@ -1162,7 +1168,7 @@ impl Session {
                 permissions.set_mode(selected_mode);
             } else {
                 deepseek_code_core::services::session_permission_mode::set(
-                    &store.db,
+                    &selected,
                     &id,
                     &permissions,
                     selected_mode,
@@ -1170,8 +1176,7 @@ impl Session {
             }
         }
         if router && resumed_id.is_none() {
-            let shard = store.db.open_session(&id)?;
-            permissions.own_router_policy(&shard, &Arc::new(shard.acquire_execution()?))?;
+            permissions.own_router_policy(&selected, &Arc::new(selected.acquire_execution()?))?;
         }
         let binding_requester = uuid::Uuid::new_v4().to_string();
         let mut launch_binding_rejected = false;
@@ -1263,7 +1268,6 @@ impl Session {
                 }
             }
         };
-        let selected = store.db.open_session(&id)?;
         let store = SessionStore::new(Arc::new(selected.scoped_stores()));
         binding.track_session(selected);
         let mut manager =
@@ -1682,9 +1686,10 @@ impl Session {
             }
             let target = self.prepare_resumed_binding(&shard, state)?;
             if deepseek_code_core::super_agent::role::load(&shard, id)?.is_router() {
-                self.permissions
+                let (_, restored) = self
+                    .permissions
                     .configure_router(shard.clone(), self.launch_tool_rules.clone())?;
-                if let Some(restored) = self.permissions.published_router_mode(id) {
+                if let Some(restored) = restored {
                     self.permissions.set_mode(
                         if restored == PermissionMode::BypassPermissions && !self.bypass_available {
                             PermissionMode::AskPermissions

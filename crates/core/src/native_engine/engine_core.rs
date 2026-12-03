@@ -2166,7 +2166,7 @@ impl QueryEngine {
         .with_search_config_path(search_config_path)
         .with_conv_id(conv_id.clone())
         .with_executor_history(history.clone())?
-        .with_durable_super_agent(crate::super_agent::crp::ToolRuntime {
+        .bind_super_agent(super_agent_role, crate::super_agent::crp::ToolRuntime {
             db: self.db_manager.clone(),
             data_dir,
             session_id: conv_id.clone(),

@@ -2958,7 +2958,11 @@ async fn run_review_loop_with(
                 "this scenario must not seed a Coder-specific deny rule"
             );
             assert_eq!(
-                router_policy.published_router_mode(&router),
+                deepseek_code_core::permissions::manager::RouterPolicy::read(
+                    &context.db.open_session(&router).unwrap()
+                )
+                .unwrap()
+                .map(|policy| policy.mode),
                 Some(deepseek_code_core::permissions::PermissionMode::DontAsk),
                 "the execution owner must publish the mode that denied delivery"
             );
