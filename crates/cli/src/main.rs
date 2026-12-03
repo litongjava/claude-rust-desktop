@@ -323,7 +323,7 @@ async fn async_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
     // killing the process before its owned work is cleaned up. A failed
     // registration stops startup: running with a partial handler set could
     // silently ignore a termination signal.
-    if let Err(error) = signals::install() {
+    if let Err(error) = worker_frontend::Shutdown::install() {
         eprintln!("Error: {error}");
         return std::process::ExitCode::FAILURE;
     }
@@ -1778,11 +1778,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
             } else {
                 idle_prompt.as_str()
             };
-            let (line, scheduled) = 'read: loop { tokio::select! {
-                line = input.as_mut().expect("interactive reader").read_prompt(prompt) => break 'read match line {
-                    Ok(Some(terminal::input::PromptEvent::Line(line))) => (line, false),
-                    Ok(Some(terminal::input::PromptEvent::Scheduled(line))) => (line, true),
-                    Ok(Some(terminal::input::PromptEvent::StepEffort(up))) => {
+            let interrupted = worker_frontend::Shutdown::editor_interrupt();
+            let (line, scheduled, explicit) = 'read: loop { tokio::select! {
+                line = input.as_mut().expect("interactive reader").frontend_prompt(prompt) => break 'read match line {
+                    Ok(Some((terminal::input::PromptEvent::Line(line), explicit))) => (line, false, explicit),
+                    Ok(Some((terminal::input::PromptEvent::Scheduled(line), _))) => (line, true, false),
+                    Ok(Some((terminal::input::PromptEvent::StepEffort(up), _))) => {
                         if read_only_missing {
                             input.as_ref().unwrap().notice(session.missing_workspace_notice("changing reasoning effort"));
                             continue 'read;
@@ -1798,7 +1799,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             input.as_ref().unwrap().set_status_bar(bar);
                         continue 'read;
                     },
-                    Ok(Some(terminal::input::PromptEvent::CyclePermission)) => {
+                    Ok(Some((terminal::input::PromptEvent::CyclePermission, _))) => {
                         if read_only_missing {
                             input.as_ref().unwrap().notice(session.missing_workspace_notice("changing permission modes"));
                             continue 'read;
@@ -2121,6 +2122,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 if scheduled { TurnOrigin::Scheduled } else { TurnOrigin::User(text) }
             }
             let submission = prompt_submission(scheduled, read_only_missing, &mut composer, line);
+            let new_prompt = match &submission {
+                terminal::prompt::Input::Prompt(text) => !text.trim().is_empty(),
+                terminal::prompt::Input::Command(text) => !text.trim().is_empty() && !text.trim_start().starts_with('/'),
+                _ => false,
+            };
+            if explicit && !read_only_missing && new_prompt {
+                worker_frontend::Shutdown::explicit_prompt(interrupted);
+            }
             let line = match submission {
                 terminal::prompt::Input::Pending => continue,
                 terminal::prompt::Input::Cancelled => { command_eprintln!("Prompt discarded."); continue; },

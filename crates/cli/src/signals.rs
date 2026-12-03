@@ -69,7 +69,7 @@ pub(crate) async fn capture_turn_interrupt<F: Future>(turn: F) -> (F::Output, Op
         .await
 }
 
-type SignalObserver = dyn Fn(tokio::time::Instant, bool) + Send + Sync;
+pub(crate) type SignalObserver = dyn Fn(tokio::time::Instant, bool) + Send + Sync;
 
 /// Broadcast state shared by the signal listener and its waiters. Kept free of
 /// OS signals so the notification semantics can be tested on any platform.
@@ -100,19 +100,19 @@ impl SignalState {
     /// Publishes one signal. `terminating` also remembers that the process
     /// should exit after cleanup, including when no waiter exists yet.
     fn notify(&self, terminating: bool) {
-        let mut observers = self.observers.lock().unwrap_or_else(|e| e.into_inner());
         let now = tokio::time::Instant::now();
         if terminating {
             self.termination_started.get_or_init(|| now);
         }
-        observers.retain(|weak| {
-            if let Some(observer) = weak.upgrade() {
-                observer(now, terminating);
-                true
-            } else {
-                false
-            }
-        });
+        crate::worker_frontend::Shutdown::process_signal(now, terminating);
+        let observers = {
+            let mut observers = self.observers.lock().unwrap_or_else(|e| e.into_inner());
+            observers.retain(|weak| weak.strong_count() != 0);
+            observers.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+        };
+        for observer in observers {
+            observer(now, terminating);
+        }
         self.sender
             .send_modify(|count| *count = count.wrapping_add(1));
     }
@@ -271,12 +271,37 @@ fn try_listener() -> Result<&'static Arc<SignalState>, &'static str> {
         .map_err(String::as_str)
 }
 
-#[cfg(unix)]
+// Keep signal delivery independent of app/runtime teardown and blocking display
+// work. Startup does not admit a prompt until each OS receiver is registered.
 fn spawn_listener(state: Arc<SignalState>) -> std::io::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
-    let (interrupt, terminate, hangup) = register_signals(|kind| signal(kind))?;
-    spawn_registered(state, interrupt, terminate, hangup);
-    Ok(())
+    let (ready, registration) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new().name("dcl-signals".into()).spawn(move || {
+        let run = || -> std::io::Result<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
+            let _entered = runtime.enter();
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::signal;
+                let (interrupt, terminate, hangup) = register_signals(signal)?;
+                spawn_registered(state, interrupt, terminate, hangup);
+            }
+            #[cfg(windows)]
+            {
+                let mut interrupt = tokio::signal::windows::ctrl_c()?;
+                tokio::spawn(async move {
+                    while interrupt.recv().await.is_some() {
+                        state.notify(false);
+                    }
+                });
+            }
+            let _ = ready.send(Ok(()));
+            runtime.block_on(std::future::pending())
+        };
+        if let Err(error) = run() {
+            let _ = ready.send(Err(error));
+        }
+    })?;
+    registration.recv().map_err(std::io::Error::other)?
 }
 
 /// Registers all three signals in one place and stops at the first failure, so
@@ -311,25 +336,6 @@ fn spawn_registered(
     });
 }
 
-/// Windows keeps its Ctrl-C behaviour, but publishes every Ctrl-C through the
-/// same channel in a loop, so a later turn can be interrupted again.
-#[cfg(not(unix))]
-fn spawn_listener(state: Arc<SignalState>) -> std::io::Result<()> {
-    spawn_ctrl_c_listener(state);
-    Ok(())
-}
-
-fn spawn_ctrl_c_listener(state: Arc<SignalState>) {
-    tokio::spawn(async move {
-        loop {
-            if tokio::signal::ctrl_c().await.is_err() {
-                return;
-            }
-            state.notify(false);
-        }
-    });
-}
-
 /// Registers the handlers. Call this once, early, while the runtime is up, and
 /// stop startup if it fails.
 pub fn install() -> Result<(), &'static str> {
@@ -340,7 +346,7 @@ pub fn install() -> Result<(), &'static str> {
 /// write. A later view inherits only process termination, never a prior Ctrl-C.
 pub(crate) fn observe_signals(
     observer: impl Fn(tokio::time::Instant, bool) + Send + Sync + 'static,
-) -> anyhow::Result<impl Drop> {
+) -> anyhow::Result<Arc<SignalObserver>> {
     let state = try_listener().map_err(anyhow::Error::msg)?;
     let observer: Arc<SignalObserver> = Arc::new(observer);
     let mut observers = state.observers.lock().unwrap_or_else(|e| e.into_inner());

@@ -55,6 +55,7 @@ pub(super) fn off_thread<T: Send + 'static>(
 #[derive(Clone, Default)]
 struct Request {
     deadline: Option<Deadline>,
+    epoch: u64,
     cancel: Vec<&'static str>,
     terminate: bool,
     stdout: Option<StdoutWriteFailed>,
@@ -94,23 +95,78 @@ pub(crate) struct Shutdown {
     process: Option<std::sync::mpsc::Sender<crate::MainEvent>>,
 }
 
+static PROCESS: std::sync::OnceLock<Shutdown> = std::sync::OnceLock::new();
+
 impl Shutdown {
-    pub(super) fn listen() -> Result<(Self, impl Drop)> {
-        let this = Self {
+    fn new() -> Self {
+        Self {
             request: watch::channel(Request::default()).0,
             process: crate::MAIN_EVENTS.try_with(Clone::clone).ok(),
-        };
+        }
+    }
+
+    pub(crate) fn install() -> Result<()> {
+        PROCESS.get_or_init(Self::new);
+        crate::signals::install().map_err(anyhow::Error::msg)
+    }
+
+    pub(crate) fn process_signal(at: Instant, terminate: bool) {
+        if let Some(owner) = PROCESS.get() {
+            owner.signal(at, terminate);
+        }
+    }
+
+    fn signal(&self, at: Instant, terminate: bool) {
+        self.request(at, |state| {
+            if terminate {
+                state.terminate = true;
+            } else {
+                state.add_cancel("Ctrl+C");
+            }
+        });
+    }
+
+    pub(super) fn foreground() -> Result<(Self, Option<Arc<crate::signals::SignalObserver>>)> {
+        if let Some(owner) = PROCESS.get() {
+            return Ok((owner.clone(), None));
+        }
+        // Embedded test frontends don't go through cli_main.
+        let (owner, guard) = Self::listen()?;
+        Ok((owner, Some(guard)))
+    }
+
+    pub(super) fn listen() -> Result<(Self, Arc<crate::signals::SignalObserver>)> {
+        let this = Self::new();
         let signals = this.clone();
-        let guard = crate::signals::observe_signals(move |at, terminate| {
-            signals.request(at, |state| {
-                if terminate {
-                    state.terminate = true;
-                } else {
-                    state.add_cancel("Ctrl+C");
-                }
-            });
-        })?;
+        let guard =
+            crate::signals::observe_signals(move |at, terminate| signals.signal(at, terminate))?;
         Ok((this, guard))
+    }
+
+    // The editor records the scope it returned to. A signal received after
+    // that point belongs to the new submission and cannot be acknowledged here.
+    pub(crate) fn editor_interrupt() -> Option<u64> {
+        let state = PROCESS.get()?.request.borrow();
+        (state.cancelling() && !state.terminate && state.stdout.is_none()).then_some(state.epoch)
+    }
+
+    pub(crate) fn explicit_prompt(interrupted: Option<u64>) {
+        if let (Some(owner), Some(epoch)) = (PROCESS.get(), interrupted) {
+            owner.rearm(epoch);
+        }
+    }
+
+    fn rearm(&self, epoch: u64) {
+        self.request.send_if_modified(|state| {
+            if state.epoch != epoch || state.terminate || state.stdout.is_some() {
+                return false;
+            }
+            *state = Request {
+                epoch: epoch.wrapping_add(1),
+                ..Request::default()
+            };
+            true
+        });
     }
 
     fn request(&self, at: Instant, update: impl FnOnce(&mut Request)) {
@@ -120,6 +176,7 @@ impl Shutdown {
                 .get_or_insert_with(|| Deadline::from_request(at));
             let was_exiting = state.terminate || state.stdout.is_some();
             update(state);
+            state.epoch = state.epoch.wrapping_add(1);
             if !was_exiting && (state.terminate || state.stdout.is_some()) {
                 if let Some(process) = &self.process {
                     let _ = process.send(crate::MainEvent::ExitBy(deadline.0.into_std()));
@@ -489,13 +546,8 @@ impl Attachment {
 /// A standalone SDK or /tasks stop is a new request. An already pending
 /// process termination is inherited when registering its scope.
 pub(crate) async fn cancel_job(session: &Session, id: &str) -> Result<()> {
-    let (shutdown, _signals) = Shutdown::listen()?;
-    shutdown.cancel("task stop");
-    let deadline = shutdown
-        .request
-        .borrow()
-        .deadline
-        .expect("task stop requested");
+    let deadline =
+        Deadline::from_request(crate::signals::termination_started().unwrap_or_else(Instant::now));
     let selected = session.selected_session()?;
     let root = session.paths.data_dir.clone();
     let id = id.to_owned();
@@ -524,4 +576,62 @@ pub(crate) fn cancel_panel_job(
         attachment.cancel(Deadline::from_request(Instant::now()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_prompt_acknowledges_only_the_interrupt_seen_by_the_editor() {
+        let owner = Shutdown::new();
+        let view = owner.clone();
+        owner.cancel("Ctrl+C");
+        let first = owner.request.borrow().epoch;
+        assert!(view.enqueue(|| ()).is_none());
+        view.cancel("Ctrl+C");
+        owner.rearm(first);
+        assert!(owner.started());
+        let latest = owner.request.borrow().epoch;
+        owner.rearm(latest);
+        assert!(view.enqueue(|| ()).is_some());
+        owner.signal(Instant::now(), true);
+        let terminal = owner.request.borrow().epoch;
+        owner.rearm(terminal);
+        assert!(view.enqueue(|| ()).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn second_signal_after_application_runtime_teardown() {
+        const CHILD: &str = "DCL_TEST_FOREGROUND_SIGNAL_TEARDOWN";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "worker_frontend::shutdown::owner_tests::second_signal_after_application_runtime_teardown"])
+                .env(CHILD, "1")
+                .status().unwrap();
+            assert!(result.success());
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async { Shutdown::install().unwrap() });
+        drop(runtime);
+        let owner = PROCESS.get().unwrap();
+        for signal in [libc::SIGINT, libc::SIGTERM] {
+            assert_eq!(unsafe { libc::raise(signal) }, 0);
+            let limit = std::time::Instant::now() + Duration::from_secs(2);
+            while if signal == libc::SIGTERM {
+                !owner.request.borrow().terminate
+            } else {
+                !owner.started()
+            } {
+                assert!(std::time::Instant::now() < limit);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(owner.request.borrow().cancel, ["Ctrl+C"]);
+    }
 }

@@ -608,6 +608,13 @@ impl TerminalInput {
         }
     }
 
+    /// Queued drafts retain their ordinary user provenance for submission,
+    /// but only a fresh editor submission can acknowledge an interrupted turn.
+    pub(crate) async fn frontend_prompt(&mut self, prompt: &str) -> io::Result<Option<(PromptEvent, bool)>> {
+        let explicit = self.queued.is_empty();
+        Ok(self.read_prompt(prompt).await?.map(|event| (event, explicit)))
+    }
+
     pub async fn read_prompt(&mut self, prompt: &str) -> io::Result<Option<PromptEvent>> {
         if let Some(queued) = self.queued.pop_front() {
             return Ok(Some(queued));

@@ -368,7 +368,7 @@ async fn single_turn(
     origin: crate::session::TurnOrigin<'_>,
     kind: Option<WorkerInput>,
 ) -> Result<Option<String>> {
-    let (shutdown, _signal_guard) = Shutdown::listen()?;
+    let (shutdown, _signal_guard) = Shutdown::foreground()?;
     let root = &session.paths.data_dir;
     let id = uuid::Uuid::new_v4().to_string();
     let mut published_attachment = None;
@@ -493,7 +493,7 @@ fn activate_goal_proposal(session: &Session, job: &str) -> Result<Option<String>
 
 /// Attach to durable events only: never submit or recreate a worker request.
 pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<TerminalInput>) -> Result<()> {
-    let (shutdown, _signal_guard) = Shutdown::listen()?;
+    let (shutdown, _signal_guard) = Shutdown::foreground()?;
     let job = jobs::get(&session.paths.data_dir, id)?;
     let attachment = Attachment::admit(session, &job, &shutdown).await?;
     shutdown.arm(&attachment);
