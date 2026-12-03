@@ -337,7 +337,7 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
                     tools.mcp.len()
                 ),
             ));
-            tools_section.push(("Built-in tools", tools.native_tools.to_string()));
+            tools_section.push(("Built-in tools", format_builtin_tools(tools)));
         }
         None => tools_section.push((
             "Tools",
@@ -445,6 +445,22 @@ fn state_label(state: &str) -> String {
 }
 
 /// Per-server lines; states are manager observations, not protocol probes.
+fn format_builtin_tools(tools: &RuntimeStatus) -> String {
+    if tools.native_tools_on_demand > 0 {
+        format!(
+            "{} loaded, {} on-demand ({} total) \u{b7} /tools",
+            tools.native_tools, tools.native_tools_on_demand, tools.native_tools_total
+        )
+    } else if tools.native_tools_total > 0 && tools.native_tools != tools.native_tools_total {
+        format!(
+            "{} of {} loaded \u{b7} /tools",
+            tools.native_tools, tools.native_tools_total
+        )
+    } else {
+        format!("{} loaded \u{b7} /tools", tools.native_tools)
+    }
+}
+
 fn render_tools(tools: &RuntimeStatus, scope: &str) -> String {
     let mut output = String::new();
     if !tools.mcp.is_empty() {
