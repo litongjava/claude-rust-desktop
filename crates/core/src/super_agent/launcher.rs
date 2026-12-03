@@ -25,6 +25,7 @@ use crate::super_agent::delivery::{
     is_delivery_purpose, is_delivery_purpose_namespace, DeliveryOperationIdentity,
     DELIVERY_IDENTITY_VERSION, LEGACY_DELIVERY_PURPOSE,
 };
+use crate::super_agent::isolation::link_directory;
 use crate::super_agent::role::MemberRole;
 use crate::super_agent::store::TaskStore;
 use crate::super_agent::{Phase, TaskRecord};
@@ -2485,28 +2486,6 @@ fn same_path(left: &Path, right: &Path) -> bool {
 
 fn launch_key(task_id: &str, role: &str) -> String {
     format!("super-agent.launch.{task_id}.{role}")
-}
-
-#[cfg(unix)]
-fn link_directory(target: &Path, link: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(target, link)?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn link_directory(target: &Path, link: &Path) -> Result<()> {
-    let output = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .context("Creating a review workspace junction")?;
-    ensure!(
-        output.status.success(),
-        "Creating a review workspace junction failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
 }
 
 /// Appended after the general agent system prompt on every launch, including a

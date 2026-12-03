@@ -37,15 +37,15 @@ pub(super) fn capture(
         // Track directories as well as leaves to reject case and file/directory aliases.
         let mut paths = BTreeMap::new();
         for entry in manifest.entries {
-            let key = entry
-                .path
+            let path = entry.path.replace(std::path::MAIN_SEPARATOR, "/");
+            let key = path
                 .split('/')
                 .map(|s| s.trim_end_matches(['.', ' ']).to_lowercase())
                 .collect::<Vec<_>>()
                 .join("/");
             ensure!(
                 paths
-                    .insert(key, (entry.path, entry.kind == SnapshotKind::Directory))
+                    .insert(key, (path, entry.kind == SnapshotKind::Directory))
                     .is_none(),
                 "Ambiguous pinned snapshot paths"
             );

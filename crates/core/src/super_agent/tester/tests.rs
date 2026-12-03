@@ -128,16 +128,20 @@ fn test_only_admission_matrix() -> Result<()> {
                 continue;
             }
             "odd" => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::ffi::OsStrExt;
-                    fs::write(
-                        p.join("tests")
-                            .join(std::ffi::OsStr::from_bytes(b"bad\xff.rs")),
-                        b"x",
-                    )?;
-                }
-                #[cfg(not(unix))]
+                // Git trees can carry raw bytes even when the host cannot check them out.
+                use std::{io::Write, process::Stdio};
+                let mut import = session::git_command(p, &["fast-import", "--quiet"])
+                    .stdin(Stdio::piped())
+                    .spawn()?;
+                let mut input = import.stdin.take().unwrap();
+                writeln!(input, "commit refs/heads/odd\ncommitter Fixture <fixture@example.invalid> 1 +0000\ndata 3\nodd\nfrom {base}")?;
+                input.write_all(b"M 100644 inline tests/bad\xff.rs\ndata 1\nx\n\ndone\n")?;
+                drop(input);
+                assert!(import.wait()?.success());
+                let tip = git(p, &["rev-parse", "refs/heads/odd"])?;
+                assert!(validate_objects(p, &base, &tip, &policy)
+                    .unwrap_err()
+                    .is::<std::str::Utf8Error>());
                 continue;
             }
             "manifest" => fs::write(p.join("tests/package.json"), "{}")?,
