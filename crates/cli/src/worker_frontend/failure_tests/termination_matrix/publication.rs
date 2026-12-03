@@ -1,4 +1,4 @@
-//! SIGTERM after the persistent worker received Submit, before it can publish.
+//! Admission while a real worker is blocked behind the publication lock.
 use super::*;
 use axum::{
     extract::State,
@@ -41,7 +41,55 @@ fn worker_waits_for_publication(pid: u32, lock: &fs::File) -> bool {
         })
 }
 
-async fn submit_with_publication_held(stop: bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scenario {
+    Normal,
+    Terminate,
+    SubmitTimeout,
+    NoFileDescriptors,
+}
+
+fn pending_intent(dir: &Path) -> PathBuf {
+    let intents: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|s| s.strip_prefix("cancel-"))
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        })
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(intents.len(), 1, "expected a single write-ahead intent");
+    intents.into_iter().next().unwrap()
+}
+
+fn set_fd_limit(pid: libc::pid_t, limit: Option<&libc::rlimit>) -> libc::rlimit {
+    let mut previous = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // Only adjust our owned frontend child. Keep its hard limit so we can
+    // restore the soft limit even while all new opens fail with EMFILE.
+    assert_eq!(
+        unsafe {
+            libc::prlimit(
+                pid,
+                libc::RLIMIT_NOFILE,
+                limit.map_or(std::ptr::null(), |l| l),
+                &mut previous,
+            )
+        },
+        0,
+        "prlimit: {}",
+        std::io::Error::last_os_error()
+    );
+    previous
+}
+
+async fn submit_with_publication_held(scenario: Scenario) {
+    let stop = scenario != Scenario::Normal;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let data = root.join("data");
@@ -87,28 +135,48 @@ async fn submit_with_publication_held(stop: bool) {
     let generation = session_worker::directory(&worker);
     assert!(no_jobs(&data));
 
+    let intent = pending_intent(&generation);
+    let inode = intent.metadata().unwrap().ino();
     if stop {
+        let pid = tty.pid() as libc::pid_t;
+        if scenario == Scenario::SubmitTimeout {
+            until("frontend reported the Submit IPC timeout", || {
+                tty.pump(true);
+                let diagnostic = "Session worker IPC timed out";
+                String::from_utf8_lossy(&tty.transcript).contains(diagnostic)
+                    || fs::read_to_string(&stdout).unwrap().contains(diagnostic)
+            });
+        }
+        let original = (scenario == Scenario::NoFileDescriptors).then(|| {
+            let limit = set_fd_limit(pid, None);
+            set_fd_limit(
+                pid,
+                Some(&libc::rlimit {
+                    rlim_cur: 0,
+                    ..limit
+                }),
+            );
+            assert_eq!(set_fd_limit(pid, None).rlim_cur, 0);
+            limit
+        });
         let start = Instant::now();
-        assert_eq!(unsafe { libc::kill(tty.pid() as i32, libc::SIGTERM) }, 0);
-        let status = tty.wait_exit_for(GRACE + MARGIN).await;
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        if let Some(limit) = original {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(set_fd_limit(pid, Some(&limit)).rlim_cur, 0);
+        }
+        let status = tty
+            .wait_exit_for((GRACE + MARGIN).saturating_sub(start.elapsed()))
+            .await;
         let elapsed = start.elapsed();
         assert_eq!(status.code(), Some(1));
         assert!(elapsed < GRACE + MARGIN, "{elapsed:?}");
-        let intents = fs::read_dir(&generation)
-            .unwrap()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .and_then(|s| s.strip_prefix("cancel-"))
-                    .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
-            })
-            .count();
         assert_eq!(
-            intents, 1,
-            "missing durable submit cancellation at frontend exit"
+            intent.metadata().unwrap().ino(),
+            inode,
+            "shutdown replaced the write-ahead intent"
         );
-        println!("phase=publication SIGTERM exit={elapsed:?} durable_intents={intents}");
+        println!("phase=publication scenario={scenario:?} SIGTERM exit observed at {elapsed:?}");
     }
     drop(lock);
     // This same worker processes IPC frames serially. Its response establishes
@@ -118,6 +186,7 @@ async fn submit_with_publication_held(stop: bool) {
         .unwrap();
     if stop {
         assert!(no_jobs(&data));
+        assert!(intent.is_file());
         assert!(!generation.join("active.json").try_exists().unwrap());
     } else {
         until("completed job", || {
@@ -128,6 +197,7 @@ async fn submit_with_publication_held(stop: bool) {
         });
         let jobs = jobs::list(&data, Some(&session)).unwrap();
         assert_eq!(jobs.len(), 1);
+        assert!(!intent.try_exists().unwrap());
         let output = data
             .join("tasks/background")
             .join(&jobs[0].id)
@@ -155,10 +225,20 @@ async fn submit_with_publication_held(stop: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sigterm_while_submit_waits_for_publication() {
-    submit_with_publication_held(true).await;
+    submit_with_publication_held(Scenario::Terminate).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn normal_submit_after_publication_lock_releases() {
-    submit_with_publication_held(false).await;
+    submit_with_publication_held(Scenario::Normal).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn submit_timeout_then_sigterm_while_publication_is_locked() {
+    submit_with_publication_held(Scenario::SubmitTimeout).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sigterm_with_exhausted_frontend_descriptors_while_publication_is_locked() {
+    submit_with_publication_held(Scenario::NoFileDescriptors).await;
 }

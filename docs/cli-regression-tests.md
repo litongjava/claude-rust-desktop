@@ -509,7 +509,7 @@ Linux 前台 worker 的五秒期限从本次观察首次收到中断、终止或
 
 同一命令还运行 Linux 生命周期矩阵。启动格在 supervisor 就绪前停住它，经 40×100 原始 PTY 输入 Ctrl+C 或发 SIGTERM，前端退出后才放行 supervisor，探活并检查未提交任务。观察格把事件文件换成 FIFO，在读取阻塞时按真实 Ctrl+C，也覆盖随后到达的 SIGTERM。通知格填满 stderr 管道，验证 monitor 事件已持久认领后再发信号。最终排空格在同一批次阻塞通知、确认任务已取消，再允许文本写入 /dev/full；检查返回的 stdout 错误类型、ENOSPC 和持久日志中的全部原因。每种情况都在 SQLite 写锁空闲及持有至观察进程退出两种条件下运行，从第一次输入计时，取消标记限 950 ms，退出限 5.6 秒。另用完整 REPL 运行一个真实 worker，保持 stderr 管道填满，在 SIGTERM 后验证取消标记、进程退出时间、日志中的终止原因，并在 worker 确认取消后持锁至退出，验证同一 worker 仍能响应 Ping。若在取消前就锁住实际会话分片，另查 supervisor 对两秒内无法持久化完成状态的 worker 的升级取消记录。普通权限提问中的 Ctrl+C 必须只取消当前回合，回到编辑器后可提交下一条提示。
 
-发布阶段的两格使用真实 REPL 和 worker。独占 `state/locks/publication.lock`，确认 worker 已收到提交且正在等待同一把锁。发送 SIGTERM 的一格将锁持有到前端退出，检查该代 worker 的持久取消记录，释放锁并等待同一 worker 响应 Ping，再确认任务数和模型请求数均为零。对照格直接放行，同一条提示应完成且只产生一次流式回合请求。
+发布阶段的四格使用真实 REPL 和 worker。独占 `state/locks/publication.lock`，确认 worker 正在等待同一把锁，且该代 worker 已有这条提示的持久记录。分别在此时、前台报告 `Session worker IPC timed out` 后、前台文件描述符软限制降为零时发送 SIGTERM。第三格在 500 ms 后恢复限制。三格都将锁持有到前台退出，核对原记录，释放锁并等待同一 worker 响应 Ping，再确认没有已发布任务、活动标记或模型请求。对照格直接放行，前台接入后记录清除，提示完成且仅产生一次流式回合请求。串行运行本节矩阵时加 `--test-threads=1`。
 
 #### Q1. Linux PTY 断开
 
