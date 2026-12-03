@@ -10,8 +10,8 @@ pub(super) fn definitions() -> Vec<super::ToolDefinition> {
         ("TaskGet", "Read a durable session task by ID, including its available output and owner/dependency fields. For a managed background shell, subagent or workflow, set block:true to wait for it to finish; timeout is milliseconds (default 30000 when waiting, maximum 600000) and timeout:0 returns immediately. Without block:true the call returns the current snapshot immediately. To read a long log incrementally, pass max_output_bytes and then the returned next_cursor: each page returns at most that many bytes of stdout and stderr, output_mode becomes \"page\", has_more reports whether more output is available now, and output_truncated reports that this page hit the bound. A cursor is opaque and never grants permission; it is rejected when the output was replaced, truncated or rewritten, and for records whose output is replaced rather than appended. Without cursor or max_output_bytes the full snapshot is returned as before. retrieval_status reports whether this read completed (success/not_ready/timeout); it does not replace the task's own status, exit_code or error, and a timeout never stops the underlying process. Use TaskStop to cancel one.", json!({"id":{"type":"string","description":"Task ID."},"task_id":{"type":"string","description":"Alias for id."},"taskId":{"type":"string","description":"Alias for id."},"block":{"type":"boolean","default":false,"description":"Wait for a running managed background task to reach a terminal status."},"timeout":{"type":"integer","minimum":0,"maximum":600000,"description":"Wait limit in milliseconds when block is true; default 30000."},"cursor":{"type":"string","description":"Opaque value from a previous TaskGet page; returns only output after that position. Not a permission grant."},"max_output_bytes":{"type":"integer","minimum":4,"maximum":1048576,"default":16384,"description":"Bound on returned stdout/stderr bytes. Supplying it or cursor enables bounded page mode."}}),vec![]),
         ("TaskList", "List durable session tasks.", json!({}),vec![]),
         ("TaskUpdate", "Update a durable session task. Dependencies must exist and cannot form cycles. setBlockedBy atomically replaces the task's direct dependencies ([] clears them) and cannot be combined with addBlockedBy, addBlocks or deleting the task.", json!({"id":{"type":"string"},"taskId":{"type":"string"},"name":{"type":"string"},"priority":{"type":"string"},"subject":{"type":"string"},"description":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","running","completed","failed","cancelled","deleted"]},"output":{"type":"string"},"owner":{"type":"string"},"activeForm":{"type":"string"},"metadata":{"type":"object"},"addBlockedBy":{"type":"array","items":{"type":"string"}},"addBlocks":{"type":"array","items":{"type":"string"}},"setBlockedBy":{"type":"array","items":{"type":"string"}}}),vec![]),
-        ("TodoWrite", "Replace the session's durable todo list.", json!({"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"activeForm":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["content","status"]}}}),vec!["todos"]),
-        ("TodoRead", "Read the session's durable todo list.",json!({}),vec![]),
+        ("TodoWrite", "Replace the session's durable todo list. Completing every item automatically clears the list. Use it proactively for multi-step tasks and keep it synchronized as work progresses: mark a step in_progress before starting it (at most one in_progress at a time), mark it completed immediately after verifying it, and update the list before ending a turn instead of only reporting progress in text.", json!({"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"activeForm":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["content","status"]}}}),vec!["todos"]),
+        ("TodoRead", "Read the session's durable todo list. Use this when resuming work or before updating progress if you need to check the current items and statuses.",json!({}),vec![]),
         // `TaskOutput` is not advertised. Its dispatch alias remains below for
         // old transcripts and is not discoverable through ToolLoad.
         ("TaskStop", "Stop a task by ID. A managed shell, Monitor, Agent, Workflow or ToolScript job gets a cancellation request and stops through its owner; a shell's process tree is terminated with it. Any other task record is marked cancelled without touching a process. Cancellation is requested rather than confirmed, so use TaskGet to see the final status.",json!({"task_id":{"description":"ID of the task to stop, as returned when it started.","type":"string"},"shell_id":{"description":"Old alias for `task_id`; use `task_id`.","type":"string"}}),vec![]),
@@ -49,6 +49,60 @@ pub fn is_task(name: &str) -> bool {
 
 fn readonly(name: &str) -> bool {
     matches!(name, "TaskGet" | "TaskList" | "TodoRead" | "TaskOutput")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoItem {
+    pub content: String,
+    pub status: String,
+}
+
+fn active_todos(items: &[Value]) -> &[Value] {
+    if items.iter().all(|item| item["status"] == "completed") {
+        &[]
+    } else {
+        items
+    }
+}
+
+/// Read the session's saved todo list without creating task storage.
+pub fn read_session_todos(root: &Path, session: &str) -> Vec<TodoItem> {
+    let Ok(session) = uuid::Uuid::parse_str(session) else {
+        return Vec::new();
+    };
+    let path = root
+        .join("data/session-tasks")
+        .join(format!("{session}.sqlite3"));
+    let Ok(db) =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    else {
+        return Vec::new();
+    };
+    let _ = db.busy_timeout(std::time::Duration::from_millis(25));
+    let Ok(Some(body)) = db
+        .query_row(
+            "SELECT body FROM deepseek_code_todo WHERE singleton=1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+    else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&body) else {
+        return Vec::new();
+    };
+    active_todos(&items)
+        .iter()
+        .filter_map(|item| {
+            let content = item["content"].as_str()?.trim().to_owned();
+            let status = item["status"].as_str()?.trim().to_owned();
+            if content.is_empty() || status.is_empty() {
+                return None;
+            }
+            Some(TodoItem { content, status })
+        })
+        .collect()
 }
 
 /// Read only the owning session's title; never open logs or create task storage.
@@ -491,6 +545,19 @@ fn terminal_status(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
+/// A task's last edit and its first completion serve different readers.
+fn stamp_update(task: &mut Value, was_terminal: bool, finished_at: Option<&str>) {
+    let now = json!(chrono::Utc::now().to_rfc3339());
+    if !was_terminal
+        && (task["metadata"]["managed_shell"] == true || task["metadata"]["monitor"] == true)
+        && task["status"].as_str().is_some_and(terminal_status)
+        && task["finishedAt"].is_null()
+    {
+        task["finishedAt"] = finished_at.map_or_else(|| now.clone(), |time| json!(time));
+    }
+    task["updatedAt"] = now;
+}
+
 /// Read one stored session task without dispatching background controls.
 /// Callers that own a managed shell use this to avoid re-entering `control`.
 pub(crate) fn read_for_session(id: &str, root: &Path, session: &str) -> Result<Value> {
@@ -567,14 +634,14 @@ pub(crate) fn execute_for_shell_owner(
 /// any other way — is never overwritten by an older observation. Returns the
 /// current record and whether this call changed it.
 pub(crate) fn update_if_unchanged(
-    id: &str,
-    expected_status: &str,
-    expected_updated_at: Option<&str>,
+    observed: &Value,
     status: &str,
     output: &str,
+    finished_at: Option<&str>,
     root: &Path,
     session: &str,
 ) -> Result<(Value, bool)> {
+    let id = observed["id"].as_str().context("Task ID missing")?;
     let session = uuid::Uuid::parse_str(session).context("Invalid task session ID")?;
     let path = root
         .join("data/session-tasks")
@@ -593,8 +660,8 @@ pub(crate) fn update_if_unchanged(
         .optional()?;
     let mut current: Value =
         serde_json::from_str(&body.with_context(|| format!("Task not found: {id}"))?)?;
-    let unchanged = current["status"].as_str() == Some(expected_status)
-        && current["updatedAt"].as_str() == expected_updated_at;
+    let unchanged =
+        current["status"] == observed["status"] && current["updatedAt"] == observed["updatedAt"];
     let terminal = matches!(
         current["status"].as_str(),
         Some("completed" | "failed" | "cancelled" | "deleted")
@@ -605,7 +672,7 @@ pub(crate) fn update_if_unchanged(
     }
     current["status"] = json!(status);
     current["output"] = json!(output);
-    current["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+    stamp_update(&mut current, false, finished_at);
     tx.execute(
         "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
         params![id, current.to_string()],
@@ -776,6 +843,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
         "TaskUpdate" => {
             let id = input["taskId"].as_str().context("taskId is required")?;
             let mut task = get(id)?;
+            let was_terminal = task["status"].as_str().is_some_and(terminal_status);
             // Replacing dependencies and appending or deleting are mutually
             // exclusive: combining them would make the result depend on the
             // order they happened to be applied in.
@@ -1013,7 +1081,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                         }
                     }
                 }
-                task["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+                stamp_update(&mut task, was_terminal, None);
                 tx.execute(
                     "UPDATE deepseek_code_tasks SET body=?2 WHERE id=?1",
                     params![id, task.to_string()],
@@ -1035,8 +1103,16 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                     bail!("Invalid todo content or status");
                 }
             }
+            let todos = active_todos(todos);
             tx.execute("INSERT INTO deepseek_code_todo(singleton,body) VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET body=excluded.body",[json!(todos).to_string()])?;
-            json!({"todos":todos})
+            if !todos.is_empty() {
+                json!({
+                    "todos": todos,
+                    "note": "Todo list updated. Keep it synchronized via TodoWrite as you start each step (in_progress) and immediately after verifying each step (completed)."
+                })
+            } else {
+                json!({"todos": todos})
+            }
         }
         "TodoRead" => {
             let body: Option<String> = tx
@@ -1044,7 +1120,8 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
                     row.get(0)
                 })
                 .optional()?;
-            json!({"todos":serde_json::from_str::<Value>(body.as_deref().unwrap_or("[]"))?})
+            let todos: Vec<Value> = serde_json::from_str(body.as_deref().unwrap_or("[]"))?;
+            json!({"todos": active_todos(&todos)})
         }
         _ => bail!("Unknown task tool: {name}"),
     };
@@ -2616,5 +2693,59 @@ mod tests {
         assert_eq!(page["output_mode"], "page", "{page}");
         assert_eq!(page["stdout"], "efghijklmnop", "{page}");
         assert_eq!(page["stderr"], "late-war", "{page}");
+    }
+
+    #[test]
+    fn legacy_completed_todos_read_as_empty_without_rewriting_storage() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let dir = root.path().join("data/session-tasks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = rusqlite::Connection::open(dir.join(format!("{session}.sqlite3"))).unwrap();
+        db.execute_batch("CREATE TABLE deepseek_code_todo(singleton INTEGER PRIMARY KEY, body TEXT)").unwrap();
+        let body = json!([{"content":"old step","status":"completed"}]).to_string();
+        db.execute("INSERT INTO deepseek_code_todo VALUES(1, ?1)", [&body]).unwrap();
+        assert_eq!(execute_for_session("TodoRead", json!({}), root.path(), &session).unwrap(), json!({"todos": []}));
+        assert!(read_session_todos(root.path(), &session).is_empty());
+        assert_eq!(db.query_row("SELECT body FROM deepseek_code_todo WHERE singleton=1", [], |r| r.get::<_, String>(0)).unwrap(), body);
+    }
+
+    #[test]
+    fn todo_write_guidance_and_read_session_todos_are_read_only() {
+        let defs = definitions();
+        let todo_write_def = defs.iter().find(|d| d.name == "TodoWrite").unwrap();
+        assert!(todo_write_def.description.contains("in_progress"));
+        assert!(todo_write_def.description.contains("completed"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("data");
+        let session = uuid::Uuid::new_v4().to_string();
+        assert!(read_session_todos(&root, &session).is_empty());
+        assert!(!root.join("data/session-tasks").exists());
+
+        let pending_out = execute_for_session(
+            "TodoWrite",
+            json!({"todos":[{"content":"Step 1","status":"in_progress"},{"content":"Step 2","status":"completed"}]}),
+            &root,
+            &session,
+        )
+        .unwrap();
+        assert!(pending_out["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("TodoWrite")));
+        let saved = read_session_todos(&root, &session);
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].status, "in_progress");
+        assert_eq!(saved[1].content, "Step 2");
+
+        let done_out = execute_for_session(
+            "TodoWrite",
+            json!({"todos":[{"content":"Step 1","status":"completed"},{"content":"Step 2","status":"completed"}]}),
+            &root,
+            &session,
+        )
+        .unwrap();
+        assert_eq!(done_out, json!({"todos": []}));
+        assert!(read_session_todos(&root, &session).is_empty());
     }
 }

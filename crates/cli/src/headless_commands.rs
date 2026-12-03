@@ -15,6 +15,7 @@ enum Builtin<'a> {
     Cost,
     History,
     Model,
+    StatsDoctor(crate::doctor_commands::StatsDoctor),
     Unavailable(&'a str),
 }
 
@@ -35,6 +36,12 @@ pub(crate) fn parse<'a>(session: &Session, line: &'a str) -> Result<Option<Comma
     let Some(skill_name) = name.strip_prefix('/') else {
         return Ok(None);
     };
+    if let Some(doctor) = crate::doctor_commands::StatsDoctor::parse(line) {
+        return Ok(Some(Command {
+            builtin: Builtin::StatsDoctor(doctor),
+            argument: "",
+        }));
+    }
     let builtin = match name {
         "/compact" => Builtin::Compact,
         "/help" => Builtin::Help,
@@ -76,6 +83,7 @@ pub(crate) async fn run(cli: &Cli, session: &Session, cmd: Command<'_>) -> Resul
     let message = match cmd.builtin {
         Builtin::Compact => manual_compact(session, cmd.argument, stream).await?,
         Builtin::Help => command_catalog::help(),
+        Builtin::StatsDoctor(doctor) => doctor.rows(session).await?.join("\n"),
         Builtin::Status if cmd.argument.is_empty() => {
             crate::status_commands::text(session, "").await?
         }
@@ -139,8 +147,7 @@ async fn manual_compact(session: &Session, focus: &str, stream: bool) -> Result<
         );
     }
     if stream {
-        emit_json(&json!({"type":"context_reset","reason":"manual_compact",
-            "session_id":session.id,"boundary_id":report.message_id}))?;
+        crate::compaction::emit_reset(&session.id, &report.message_id, "manual_compact")?;
         for notice in report.warnings.iter().chain(std::iter::once(&message)) {
             emit_json(&json!({"type":"compaction_notice","message":notice}))?;
         }

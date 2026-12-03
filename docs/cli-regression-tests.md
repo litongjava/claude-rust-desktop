@@ -147,6 +147,32 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 ## 场景
 
+### 收藏回复与 Agent 任务中心
+
+用隔离数据目录和本地模拟提供商启动真实终端。还没有回复时输入 `/favorite`，确认不创建文件；让模型返回含代码块的 Markdown，再让标题请求返回与会话标题不同的短语。输入 `/favorite`，对照 `saved to …` 提示逐字核对 `knowledge/favorites/<标题>.md` 的路径和回复正文。再次返回同一标题时，检查两个文件都在且第一个没有被覆盖；重启后收藏仍在原处。
+
+同一数据目录准备两个项目、一个主会话及其直接启动的子代理。分别打开 `/agents` 和 `dcl agents`，核对 `Tasks / Type / Status / Updated`、项目分组、筛选计数及所选任务的详情。切换 Tab、Shift+Tab、上下键及 `g`，用 Esc 退出。打开 `/subagents`，重复检查列、计数与详情：只有该会话的直属子代理，不包含主会话、其他会话的子代理或同项目的无关任务。再从没有子代理的会话确认空列表。
+
+在项目分组视图里，主会话和子代理应比工程名缩进两格；按 `g` 平铺后，任务行不再缩进，`Type`、`Status` 和 `Updated` 列不移动。从任务行按 `←` 收起当前工程，再点击另一个工程名。两个工程都收起后，任务总数不能改变；`Tab` 切换筛选再返回、`g` 切到平铺再返回，都应保留折叠状态。在工程名上按 Enter 只展开或收起，不能恢复被隐藏的会话；按 `→` 展开后才可选中具体任务。`dcl agents` 重定向到文件时仍应列出所有任务。
+
+任务中心在命令菜单中只有 `/agents` 一个入口，没有单数别名。在 `/agents` 选中另一个项目的空闲子代理。空格必须只预览，Esc 返回同一行；再按 Enter 必须恢复其历史，不自动发起模型请求。发送唯一的后续消息，检查请求带入子代理历史，且消息只写入目标会话。用 `/subagents` 和独立 `dcl agents` 重复恢复；在另一个终端占用目标，再按 Enter 应只读，退出观察后原任务仍能完成。
+
+### `/effort` 跨启动记忆
+
+用独立数据目录和本地模拟提供商启动 `dcl`。输入 `/effort high` 后退出，不带参数重开新会话：`/effort` 和状态栏都应显示 `high`，主请求也应携带该档位。另起 `dcl --effort low` 只覆盖本次；下一次普通启动仍为 `high`。用快捷键或 `/model` 调整强度后，新会话应沿用确认的档位。执行 `/effort default` 后再新开会话，应回到模型默认；恢复之前设为 `high` 的会话应仍是 `high`。
+
+### Profile 画像：写入、冻结和关闭
+
+在隔离的 `--data-dir ROOT` 中准备 `memory/profile/MEMORY.md`，正文使用测试标记，末尾链接到含不同标记的 `extra.md`。使用本地模拟提供商与 `--record-requests`，核对记录的请求正文，而不是从模型回复推断：首次请求在 Session memory 说明之后有 Profile memory 说明，首条用户消息在日期提醒正前方有画像正文，不包含 `extra.md` 正文。模型用 Read、Edit 修改画像后，同一会话的工具续请求及重启后 `--resume` 仍带旧快照，新会话带新正文。`/config memory profile off` 后下一次请求不再带画像提醒，但文件不被删除。用多字节字符验证 2000 个字符及 200 行的等号边界，两类超限都不能覆盖原文。
+
+### 100 条记忆和经验的整理边界
+
+在两个不同作用域各放 100 条有效条目，普通可写回合不应产生整理请求。仅给其中一个作用域添加第 101 条：用 `--record-requests` 和本地提供商验证新子代理收到的是该目录的候选而不是条目正文，不能调用工具；主会话仍只返回用户任务的答案。让子代理选中一条，核对原目录剩 100 条、归档的文件与原文逐字节相同，另一目录不变。分别让子代理返回重复或越界编号、在它回复前更新被选文件：宿主不得归档错误版本，也不得删除原文。关闭作用域或进入计划模式后不应触发整理。Profile 不参加计数。
+
+### `/config` 助手名称与实际系统提示词
+
+在独立数据目录启动 CLI，使用本地模拟提供商检查请求，而不是根据模型回答的名字判断。首次请求的内置提示词以 `You are deepseek code,` 开头；打开 `/config`，输入完整键 `assistant_name`，应只剩 **Assistant name**。选中后输入 `星河 助手`，下一轮应以 `You are 星河 助手,` 开头。追加提示词时保留该名称和追加文本；完整替换时只使用用户提供的提示词，不额外添加身份段。用 `/config assistant_name` 查看，`/config assistant_name clear` 清除，再打开面板应显示默认名；其他设置保留。
+
 ### I50：父轮次转入后台后的子代理树
 
 - `cargo test --locked -p deepseek-code-cli --bin dcl -- idle_panel_`：同一父会话下的前台、后台子代理各占一行；没有独立后台任务的前台子代理也按子会话身份区分，重复的启动事件不增加行，失去执行租约后移除对应行。
@@ -192,7 +218,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 3. 首轮流式回复完成并交棒回空闲态、以及第二轮提交并在请求门控期按 `Esc` 取消期间，底部输入框边框与 footer 始终停留在同一组屏幕行，且请求期 `Esc` 可正常中断并返回空闲态。
 4. 满屏状态下提交与接管不会把旧输入框/旧 footer 滚进 transcript。
 
-**普通可写回合的 Todos**：运行中先用 `TodoWrite` 写入一项进行中和一项待办，再把两项都标为完成。不按键时，计数标题和 `[~]` / `[ ]` / `[x]` 编号行须紧挨活动进度行上方；`Ctrl+T` 可临时收起运行中的预览。最终回复之后、`✻ … · done …` 正上方应只保留该回合最后的清单，即使全部完成也不隐藏。`--resume` 后位置、计数不变；下一回合写入 `[]` 后，新页脚不再带清单，旧页脚仍保留原记录。
+**普通可写回合的 Todos**：运行中先用 `TodoWrite` 写入一项进行中和一项待办，再把两项都标为完成。不按键时，计数标题和 `[~]` / `[ ]` / `[x]` 编号行须紧挨活动进度行上方；`Ctrl+T` 可临时收起运行中的预览。只要有一项未完成，清单就保留已完成项。最后一项完成后，无需再写 `[]`：活动行和本回合结束页脚上方均不再显示清单，`TodoRead` 返回空数组。`--resume` 后清单仍为空，历史 `Update Todos` 调用保留原记录。恢复旧版保存的全完成清单也应得到相同结果：旧页脚不显示清单，`TodoRead` 返回空数组，不需要重新写入。
 
 ### A4. 斜杠补全菜单输入不闪烁、不残留
 
@@ -224,13 +250,35 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 ### C. 点击展开和合并
 
-1. 编辑文件后，修改行显示 `● #N Updated 路径 (+x -y) (click to expand)` 和最多 4 行 diff。
+在独立数据目录中打开 `/config` 的 Config 页。**Color scheme** 和 **Tool display** 初始均为 `default`。输入名称筛选条目，检查说明和两个可选值，按 Enter 或空格循环切换。也可以执行 `/config color-scheme default|e-ink` 和 `/config tool-display default|compact`。分别设置后检查 `<data>/config/settings.json` 的顶层 `colorScheme`、`toolDisplay`，保留另一项和已有设置。在打开一个 Read 的情况下切换配色，再来回切换布局。核对文件末行仍可见，另一条同名 Read 仍关闭。重启后用 `--resume` 再次检查。
+
+| Color scheme | Tool display | 应看到的结果 |
+|---|---|---|
+| default | default | 对照 `0df5fabd` 检查 Todo 的清单、Edit 的 diff 预览，以及 Read 等工具最多四行的结果预览。发送消息显示 To 和 Delivery，收信使用原来的标题和正文。 |
+| e-ink | default | 预览和消息布局相同。在 dark 和 dark-daltonized 主题下，Todo、Edit 标题和后台输出中的近白文字使用终端前景色。逐一核对六个主题的文字颜色和 diff 底色。 |
+| default | compact | 保留主题前景色，使用下面的单行工具标题、点击展开和消息格式。 |
+| e-ink | compact | 同时启用上述白底配色和单行布局。 |
+
+按每个组合在回合中和空闲时分别打开 `Ctrl+O`，重启后再用 `--resume` 检查同一份记录。compact 模式下核对每个已完成的调用只出现一次。default/default 以 0df5fabd 各视图各自的字节输出为准，运行时的原始回执、空闲记录和恢复记录分别用 `default_transcript_matches_main_in_all_four_views` 对照。对每个组合另读一次 SDK stream-json 的 SendMessage 回执，核对原生的收件人字段和正文。自动用例为 `presentation_matrix`、`presentation_settings_round_trip`、`saved_send_resolves_the_recipient`。以下单行布局场景先选 `Tool display = compact`，第 8 项另选 `Color scheme = e-ink`。Alt+M 仍独立控制工具分组。
+
+1. 编辑文件后，修改行显示 `● #N Updated 路径 (+x -y) (click to expand)`，默认只有一行。
 2. 点击后显示完整 diff，末尾有 `(click to collapse)`；再点击回到折叠状态。
-3. Bash 结果超过 3 行时显示 `+N lines (click to expand)`，展开后可收起。
+3. Bash、Python、PowerShell 的结果默认只留带 `(click to expand)` 的标题。点击显示完整多行命令和输出，收起后恢复一行。
 4. `--resume` 后，修改行的显示和点击效果与上面相同。
 5. 思考内容 `Thought ... (click to expand)` 和较长的用户消息也能展开、收起。
 6. `Ctrl+O` 的详细记录不受影响，也不出现点击提示。
 7. `cargo test --locked -p deepseek-code-cli --bin dcl running_status_tests -- --nocapture --test-threads=1`：本地模拟一段 11 行思考，然后分别启动 1、2、3 个调用，最后一个为 Bash。对比第 2 秒和第 3 秒（出现 Ctrl+B 提示）的渲染行；80×15 的两个调用和 80×24 的三个调用都应各有一个 `⎿  Running…`，紧跟自己的编号标题，不能挂在 `Thought for …` 下。缩到 12 行时只能隐藏整个调用；逆序完成后，相应状态消失，结果只显示一次。
+
+8. 白底终端上检查编号 Todo 的复选框和文字、Edit 标题的路径与计数、Python 输出和展开的后台 Bash 日志。六种主题下均应可读，进行中的 Todo 保持粗体，已完成项仍有删除线，diff 保留自己的底色。用多行脚本分别运行 Python、Bash 和 PowerShell，点击折叠标题应先看到含空行和缩进的完整命令，再看到输出；再点标题或收起提示，标题回到一行。自动检查：`cargo test --locked -p deepseek-code-cli --bin dcl terminal::scrollback::transcript_tests`。
+
+9. 成功发送的消息显示 `● #N SendMessage(收件人,queued)`，收到的通知显示 `● Message from Agent (发件人) · queued`，两者在 `⎿` 后保留全文。没有发件人名称时显示会话 ID。普通工具默认一行；Read 显示 `(click to preview)`，缩窄窗口时长路径按终端列宽缩成 `...)` 并保留提示。点击预览应读到最后一行，再次点击恢复原样。
+
+在同一 Linux PTY 中验证详细记录的以下边界。用本地模型夹具将第二次响应暂停，分别在回合进行中和结束后按 `Ctrl+O`。
+
+- 让 TodoWrite 返回无效状态，再拒绝一次有效调用。点击和详细记录都显示各自的失败或审批决定。成功 Read 的文件中间即使有完整的拒绝提示语，仍能查看其前后两行。
+- 让 Bash 输出两行，在结束前展开一次。重启 `--resume` 后，点击和详细记录显示当前任务状态、命令及输出。查看不消费完成通知；超时转后台前捕获的文本仍可见。
+- 让两个已命名的会话互发多行消息。收件人的空闲详细记录、模型消费前后重启的记录，都只显示一份带原名称、状态和正文的消息。另用 `--print --verbose --output-format stream-json` 对照原有原生和 SDK 回执字段。
+- 两次打开详细记录都只应看到每个工具一次。窄屏换行后命令与 diff 尾部可达，Edit 保留增删配色。子代理的 Agent execution 面板直接显示 Read 正文。展开 405 行的已批准计划，检查最后一行。
 
 ### C2. 紧凑工具组与复制不跳动
 
@@ -268,6 +316,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 3a. **只有 supervisor 被杀**：worker 主进程约 5 秒内自行退出，之后可以恢复。supervisor 在启动 host 之前就把自己的 PID 写进 worker 记录，并通过内部环境变量把同一个 PID 交给 host，因此即使记录在 host 第一个 tick 之前就损坏，host 仍能识别“owner 已退出”并自行退出；它不会因为记录不可读而永久占用会话。host 读到该变量后立即从自己的环境里移除，不传给子进程。
 4. **worker 长时间无响应但进程还在**：`/continue` 不接回，提示用 `/tasks show ID` 查看，并给出任务 ID。
 5. **会话被占用时发送普通消息**：报错包含任务 ID 和 `/continue`，消息没有提交。已完成但仍在收尾的回合不算占用：发布完成早于 host 释放准入，所以紧跟完成之后的提交会等待真正的释放事件再准入；超过宽限仍未释放时按“未提交”返回 busy，不排队、不重叠。真正运行的回合（含空闲子代理唤醒）立即拒绝。
+- **重启后继续**：在空闲可写会话运行 `/restart --continue`，或让本地 mock 调用 `Restart({"auto_continue":true})` 后正常结束本轮。替换进程应恢复相同会话，不按键便按 `/continue` 继续一次。随后执行无参数 `/restart`，应停在输入框；`Restart({})` 也应等待输入。
 6. **没有活动任务**：显示 `Session restored; waiting for input`，`/continue` 正常继续，通知只在继续后才唤醒模型。
 7. 恢复后的历史里，没有结果的工具调用显示 `No result recorded`。
 
@@ -277,7 +326,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 `--print` 和 `--output-format json` 直接执行时，回合以执行租约标为“运行中”，并按秒发布已生成的公开文本和工具行（每个回合只有消息行和工具行，不写逐 token 文件）。恢复时必须按租约和 `execution_turns` 判断真实状态，不能只查 worker 任务；部分回答不能显示成已完成的 `Previous turn`。
 
-1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、`⎿` 结果摘要、编辑 diff 预览、`(click to expand)`/`(click to collapse)`、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
+1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、默认的结果预览或 compact 设置下的单行标题和 Read 的 `(click to preview)`、点击后的结果和编辑 diff、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
 2. **观察期间的新进度**：只有观察开始之后发布的内容才算增量。助手文本按完整行经 Markdown 流提交；没有换行且超过约 200 字符的文本先显示一段并以 `…` 结尾，不能无限缓冲。`output` 为空（仍在执行）的工具只出现在输入框上方的常驻活动提示（如 `Running Bash(...)`），有结果后才一次性提交富文本块；回合结束或中断时仍未完成的工具按历史规则提交 `No result recorded`。
 3. **每段独立游标**：一个回合因恢复或压缩包含多个 assistant 段时，每段各自记住已显示位置；重复轮询不重放任何一段。`--resume`/`/resume` 已由 `show_resumed` 渲染的文本和已完成工具通过 `ResumedView` 移交给观察器，后续工具继续按会话中真实的 `#N` 编号，不重复显示。切换到别的会话（`/resume`）会清空状态，空闲会话不显示上一会话的完成信息。
 4. **占用期间输入 `/continue`**：只提示继续观察（`Progress appears here as it is published`），不提交新回合。
@@ -366,11 +415,15 @@ cargo test --locked -p deepseek-code-cli --bin dcl resume_tests
 
 有两个后台命令时输入 `/tasks`：
 
-1. 显示 `Background`、`2 active shells`，每个任务一行（`● 命令  running`），最新的在前。
+1. 显示 `Background`、`2 active shells`，每个任务一行（`● 命令  running`），最新的在前。标题最多占 50 列，超出部分显示 `…`，宽终端上状态仍紧跟标题。任务与 `Earlier in this session (N)` 之间空一行，底部提示为 `↑/↓ to select · Enter to view · x to stop · Esc to close`。
 2. `↑`/`↓` 选择，`Enter` 看详情，详情里 `←` 回到列表并保持选中项。
 3. 列表和详情里按 `x` 停止：任务立即从列表消失；停止最后一个后列表自动关闭，不再输出其他内容。
 4. 没有任务时输出 `No background tasks.`。`/tasks completed`、`/tasks show ID`、`/tasks attach ID` 文本命令照常可用。
 5. `/tasks show ID` 的全屏详情正文在各主题下都使用 `TerminalDefault`（`ESC[0;39;49m`），恢复终端默认前景色和背景色，不使用 `Body` 的主题前景色。自动回归：`cargo test --locked -p deepseek-code-cli --bin dcl task_detail_lines_use_terminal_default_colors`；真实终端另需捕获正文，确认字符属性为默认前景色、默认背景色。
+
+6. Linux PTY 运行 `cargo test --locked -p deepseek-code-cli --test terminal_pty background_panel:: -- --test-threads=1 --nocapture`。用本地模型启动后台 Bash，在运行中和空闲输入框检查状态栏末尾的 `1 shell · ↓ to manage`。宽度足够时所有字段同处一行，溢出时提示跟在第二行字段之后，极窄时按状态栏规则裁切。多行编辑、补全和历史向下移动优先；只有空草稿已在最新位置时，↓ 才打开与 `/tasks` 相同的面板。新面板默认选中 `Earlier in this session (N)`，详情返回时按任务 ID 恢复选中项。检查列表保留状态列，详情完整显示 `Script:` 并按显示列悬挂缩进，← 返回，Esc/Enter/Space 关闭，x 停止最后一个任务。再用两个独立会话对照：在列表中等待 shell 自然结束，一次直接关闭，一次打开已完成的详情后关闭，两次模型都必须各收到 shell 和 monitor 的完成通知一次。保持 monitor 详情打开直到完成，确认状态、耗时、停止键和返回后的历史数量。真实 SQLite 排他写锁持续超过 busy timeout 时，运行中仍可输入，计数保留最后一次成功快照。单测 `background_panel_` 和 `background_footer_` 覆盖 15–120 列的宽字素、两行状态栏、键提示换行、整页翻动与零计数。Windows ConPTY 需在 Windows 单独验证。
+
+7. 在空闲列表刷新时保持任务库的排他事务，确认方向键移动选中项、Esc 清除面板后再回滚。让托管 shell 的 stdout 和 stderr 都超过 64 KiB，在 1 MiB 以内检查 `/tasks show ID` 和 `/tasks logs ID` 均保留两个流的首尾标记。在 28×40、15×40 的真实终端检查长命令详情的完整标题、相邻两页脚本和底部按键；在紧凑视图也检查首末物理行。对已完成的 shell 和 monitor 用 `TaskUpdate` 改名，重新打开详情后耗时须保持一致。
 
 #### I7. Monitor 自动续期
 
@@ -451,6 +504,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 16. 实际压缩：先成功加载一个按需工具，执行一次真实压缩后重开会话，首个请求不再带该工具（摘要不能授权），模型重新加载后下一请求恢复。
 17. Responses 真实进程重启：用隔离数据目录 `config.json` 配置 Responses 适配供应商（模型 `api` 为 `openai-responses`，内置供应商 ID 为 `openai`），真实 `dcl` 进程加载后退出，`--resume` 新进程的首个 Responses 请求应包含此前加载的工具。不要用 `--base-url` 覆盖，它会清除内置供应商 ID。
 18. 命令改开关：在隔离数据目录执行 `dcl config set tools.<name>.enabled|on_demand true|false`，`dcl config show` 的 `tools` 项与文件内容一致；下一次模型请求的工具集合按新开关变化（两个都关的工具不出现且不能加载，只开启用的工具直接出现在请求里）。同一次写入把 `disabled_tools` 里的内置名折算成开关，非内置名保留。交互终端执行 `/tools`，面板以 `Built-in / Skills / Mcp / Plugin` 四个标签打开：`Built-in` 用 `Space` 改“启用”、`Tab` 改“按需加载”，并按 `Files & workspace`、`Shell & system`、`Web & services`、`Agents & delegation`、`Tasks & plans`、`Automation`、`Context & interaction` 分组；未分类的新工具落入 `Other`，`every_builtin_tool_has_one_group` 会在新增工具未归类时失败；切换后只重绘标题行和被改的那一行，**列表其余内容必须仍然可见**（不能只剩标题和一行）；`Skills` 复用技能行；`Mcp` 复用服务器行（启动失败标记在行上，详情里给首行错误）；`Plugin` 只列插件包。关闭面板后文件与面板一致；非终端下 `/tools` 打印文本清单。`/skills` 打开同款整页面板（`Installed / Errors / Stats`，只含技能）；`/plugins` 打开同款面板但只列插件包；`/skills state`、`dcl config set tools...` 的脚本路径不变。`crates/cli/src/tool_settings.rs` 的单元测试覆盖只改一个开关、双关、迁移保留非内置名和非法输入；`plugins_panel::tests`（`cargo test --locked -p deepseek-code-cli --bin dcl plugins_panel::tests`）覆盖三种标题的标签栏、scope 过滤、插件统计和 MCP 失败标记。
+
+   在隔离的数据目录放一个无法读取的会话库（例如删掉其 `deepseek_code_manifest` 表），另用当前版本建会话。输入 `/tools` 后应立即显示 Built-in，可用上下键、Space、Tab，Esc 回到提示符。切到 Skills、Mcp 和 Plugin 时不报错：提示跳过的会话数，并保留可读会话的使用次数和最近使用时间。`usage_shard_tests::missing_manifest_retains_healthy_skill_usage` 与 `missing_manifest_retains_healthy_mcp_usage`（`cargo test --locked -p deepseek-code-core --lib usage_shard_tests`）覆盖技能和 MCP 两次扫描。
 
 19. 精确名称：`ToolLoad` 接收 `{"names":["WebSearch","ListDir"]}`。数组含 1–64 个非空字符串，名称区分大小写，重复项按首次出现的位置处理。已在请求中或已加载的工具作为 `already_available` 返回，避免重复加载。未知或不可用的名称逐项报告；调用报错且本次不加载任何工具。测试还验证空数组、字符串、额外字段、大小写错误、关键词及 `select:` 输入。
 
@@ -697,9 +752,11 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 - `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::manual_`：用临时会话实际执行 `/compact`。429 后成功只新增一个边界；两条路径持续 429 时命令返回错误，历史保持原样。12 条 Read 结果跨过微压缩阈值时，逐项对比原生请求与摘要请求追加指令前的全部输入。
 - `cargo test --locked -p deepseek-code-cli --bin dcl attached_worker_shows_compaction_notice_and_keeps_recovery_footer`：附着终端只显示一次软限制提示；最终错误保留原生和摘要的 HTTP 状态码及恢复操作，不输出原始响应正文。
 - `cargo test --locked -p deepseek-code-core --test compaction compaction_cache_prefix::`：主回合完成后重开引擎，通过本地 Chat、Anthropic Messages 和非 GPT Responses 接口比较完整请求体。摘要须保留主回合的系统指令、工具定义、首条消息的提醒和后续回答，末尾只追加一条含 keep 的用户指令。即使回复同时含正文与写文件调用，也只能提交正文；历史只增加摘要边界。按请求 ID 核对 SQLite 的输入和缓存读取 token 数，包括截断后的各次恢复请求。
+- 同一目标中的 `tool_loop_prefix` 用例实际执行 Read，捕获第二次主请求。分别在重启并移除 MCP 注册表后，以及 ToolLoad 成功触发轮内自动压缩时，对比三个协议的完整工具数组与调用、结果两侧的 provider ID。主请求使用无交互宿主，恢复压缩后系统提示仍包含原有的禁止提问说明。旧快照缺少系统提示或引用的内容已丢失时，保留工具快照并重建提示；显式 null 仍表示不发送系统提示。Anthropic 摘要沿用主请求的系统和对话缓存断点，两条压缩路径均须保留已标记的工具结果，断点总数最多四个。Responses 逐项比较主请求 input、原生 reasoning/message、工具结果与末尾摘要指令；助手消息和工具调用的 ID、状态、标注及参数字符串格式均应保留，最终回复只出现一次。切换提供商后，发送给目标模型的分段摘要只含规范化历史，不含原生消息 ID、引用标注或密文。服务端缓存命中数需另连真实提供方核验。
 - `cargo test --locked -p deepseek-code-core --test compaction compaction_history::`：检查本地压缩和首轮收件箱投递后的历史完整性、Responses 不透明窗口的分段回退、结构化输出约束、Claude 推理模式下的前缀复用，以及原生网关的路由和鉴权。核对每日缓存分项、跨分支的物理请求数和 Bedrock 缓存读写。
 - `cargo test --locked -p deepseek-code-core --test compaction native_compaction::`：同一 GPT Responses 会话的主请求与原生压缩请求使用相同的 `prompt_cache_key`；分支使用自身会话的键。核对压缩请求可用字段和会话请求指标。真实服务端的命中率需用已启用记录的代理另行测量。
 - `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::`：通过本地 OpenCode Go Chat 接口续接超阈值会话。角色帧和正文帧被合并为一个流元素时，摘要按 SSE 帧顺序解码，正文中的 JSON 字面文本原样写入边界，续接主请求只发送一次。若单个提供方帧内含两个 JSON 值，首个分段请求失败，保留原历史和解析位置，不重发、不写入边界。下一请求仍能装下时带原上下文继续，装不下时不发送主请求。如果本地估算可发送而提供方返回 413，错误中保留压缩失败原因和恢复方法。
+- `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::completion::`：先用 `--json-schema` 完成一轮，再执行 `dcl -p "/compact"`。本地 Chat 接口分别按 DeepSeek 的提示词和 API 的 `response_format` 回答；摘要请求应取得自由文本，续接时仍可指定原 schema。同组的 `compaction_accounting_matrix` 用本地提供方捕获 Chat、Responses 文本摘要和原生压缩的实际请求，分别提供和省略输入用量。覆盖无头、独立子命令、SDK 与终端手动压缩、阈值、超限重试、SDK 与终端 worker 回合中压缩（终端用例在 Linux PTY 运行）。逐项核对边界的原始计数：压缩前优先用提供方用量，其次按压缩请求体估算；压缩后按下一请求估算，扣除新提交的用户消息。SDK 成功时还要核对唯一完成报告和对应边界的 `context_reset`。独立子命令 `dcl sessions compact` 无法得知下一轮由哪个终端继续，边界不保存压缩后的数值，通知也不显示 `context`。`standalone_compaction_uses_its_provider_and_leaves_the_session_settings` 用两个本地网关检查：摘要只发给 `--provider`/`--model` 指定的提供方；成功和 401 失败都不改会话保存的权限模式、提供方与模型；下一轮仍走原提供方。
 
 1. `cargo test --locked -p deepseek-code-core --test compaction compaction_status_regressions::`（3 项）：指令开销的 `unknown_parts` 不为 0 时估算不得标为完整；与压缩边界同一毫秒、但没有记录该边界的旧请求不得成为当前用量；旧分支复制了祖先边界且没有计数键时，次数为“未知（旧历史）”、可证明的自身次数为 0，不显示精确的祖先累计值。
 2. `cargo test --locked -p deepseek-code-core --test compaction compaction_boundary_provenance::`（6 项，均覆盖 OpenAI 与 Anthropic）：先按当前历史读取消息与压缩边界，再由另一入口提交新的压缩，随后用旧消息发出真实 HTTP 请求。断言服务端正文是旧上下文、不含新摘要，且每个请求快照记录的 `contextBoundary` 都不是新边界；没有可信来源的主机消息记录为未知边界。把执行器改回“发送时查询数据库最新边界”后这 4 项全部失败，证明它们确实覆盖该缺陷。
@@ -713,7 +770,7 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 10. 恢复过程中关闭并重新打开数据库与引擎后重试，或中途取消后重试，已完成的分段与子摘要都直接复用；恢复期间历史发生变化时拒绝提交，原有记录与新增记录都保留。
 11. 手动 `/compact` 与自动压缩显示同一套逐段进度。
 12. 真实 ConPTY：相邻开发支持目录的 `compaction-recovery-20261107/compaction_truncation_acceptance.py` 用隔离数据目录和本地模拟接口。每次运行写入独立目录（`--out`，或 `runs/<时间>-<随机>`），目录内保存 `run.json`（二进制路径、SHA256、运行时源码 revision 与是否有未提交改动、相关源码与验收脚本的 SHA256、场景参数、起止时间）和 `results.json`；非空目录直接拒绝，不会覆盖旧证据。运行时 revision 只说明当前检出，不能当作二进制的构建来源。每个场景声明必须产生的检查项；缺少必需项、任一项为假或场景报错都判为失败，重启未就绪与取消被忽略都不能跳过。场景：
-    - `auto`、`manual`（窗口 14,000）：超大历史、两段摘要、首段截断。断言原始分段恰为 2、恢复子段恰为 2、合并在子段之后，核对终端 `fragment 1/2` 与 `fragment 2/2`；自动场景还检查 `Auto-compacting conversation`、压缩后原请求继续且只执行一次并携带摘要，手动场景检查 `/compact` 的进度与 `Compacted in … (ctrl+o to see full summary)`。
+    - `auto`、`manual`（窗口 14,000）：超大历史、两段摘要、首段截断。断言原始分段恰为 2、恢复子段恰为 2、合并在子段之后，核对终端 `fragment 1/2` 与 `fragment 2/2`；自动场景还检查 `Auto-compacting conversation`、压缩后原请求继续且只执行一次并携带摘要，手动场景检查进度，随后依次出现独占全宽的 `Conversation compacted` 分隔行、`⎿  The original transcript remains in /history.`、含消息数和 `took` 的详情、导出路径、空行及完整摘要。
     - `large`、`large-manual`（窗口 100,000）：历史约 86k tokens，整段能放进 90% 安全线但超过 64K 单次上限，因此仍拆成两段；摘要请求使用配置的输出上限，截断请求按同一预算拆分出的子段正常完成。断言所有摘要请求不超过 64K、至少两次截断被恢复且后续请求预算不变、进度可见；自动场景还验证原请求只继续一次并携带摘要。
     - `empty-auto`（窗口 100,000）与 `empty-retry-manual`（窗口 14,000）：首段在同预算下返回空正文，随后在同一预算原样重试成功。断言两次请求预算相同、请求体完全相同、该分段之后的所有请求都重复同一输入（没有拆分）；自动场景还要求原请求只继续一次并携带摘要。
     - `oversized-retry-manual`（窗口 14,000）：首段截断、随后返回 32,001 字符。断言不再提高预算，后续拆分请求使用同一配置预算、两个拆分输入与第一个请求不同，压缩完成并替换历史。
@@ -724,13 +781,18 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
     - `cancel-manual`、`cancel-empty-manual`、`cancel-invalid-manual`（窗口 14,000）：同样的挂起分别发生在手动 `/compact` 的首个分段、空正文的同预算重试、以及最后一个分段的拆分恢复。断言 `Esc` 经现有输入读取器取消这次手动压缩，界面显示 `Compaction interrupted before it was saved`，释放迟到响应后没有新请求或提交，已有有效缓存仍在。
     - 四个取消场景随后都用唯一标记发出一次新的普通请求，必须收到与该标记匹配的最终回复、数据库保存该回复、输入恢复后才视为通过；仅“服务器收到请求”不通过。
     - `export-manual`（窗口 14,000，后置钩子延迟 4 秒）：手动压缩成功后读回 `compactions/<会话 ID>/` 下的 Markdown 文件，按固定格式解析会话 ID、带时区时间、消息数和正文，与配置的窗口、独立的活跃消息数、已提交摘要逐项相等比较；正文多一段、少一段、消息数、会话 ID 或缺时区都不通过。显示耗时必须覆盖实际等待（含后置钩子），允许调度误差。`status-manual` 还在压缩后立即 `/status` 检查 `estimated after compact`、解析出的窗口数值等于配置值、`Compactions: 1`，再用受控用量发出一次新请求检查切回 `last request`，最后重启确认次数与实测用量都保留。
-    - `post-commit-manual`（窗口 14,000，后置钩子延迟 8 秒）：等边界和摘要文件都出现后再按 `Esc`。断言界面显示 `Compacted in …`、`Stopped the remaining post-compaction steps` 和提交后真实等待的耗时（与实际区间一致），不出现 `before it was saved`；边界只增加一条、文件只有一个、次数只加一，路径仍可见。随后的唯一标记请求复用提交前取消场景的完整判定：匹配回复可见、写入数据库、输入恢复，缺一不算通过。
+    - `post-commit-manual`（窗口 14,000，后置钩子延迟 8 秒）：等边界和摘要文件都出现后再按 `Esc`。断言界面显示新的 `Conversation compacted` 块、`Stopped the remaining post-compaction steps` 和提交后真实等待的耗时（与实际区间一致），不出现 `before it was saved`；边界只增加一条、文件只有一个、次数只加一，路径仍可见。随后的唯一标记请求复用提交前取消场景的完整判定：匹配回复可见、写入数据库、输入恢复，缺一不算通过。
     - `cancel-ctrl-c-manual`（窗口 14,000）：与 `cancel-manual` 相同的挂起，用 `Ctrl+C` 而不是 `Esc` 取消，其余判定相同。
     - `cancel-merge-manual`（窗口 14,000）：分段正常完成、挂起合并请求时按 `Esc`。断言合并阶段同样被取消，释放迟到响应后没有新请求或提交，已有分段摘要仍然有效。
     - `export-auto`（窗口 14,000）：自动压缩完成后读回摘要文件，断言自动入口同样显示耗时与路径、文件元数据与正文正确。
     - `export-failed-manual`（窗口 14,000）：把导出目录占位成普通文件，使导出必然失败。断压缩照常提交、`Summary export failed` 可见、没有摘要文件、次数只加一，随后唯一标记的普通请求完成并被保存。
     - 计时口径：脚本用独立 PreCompact 标记观察钩子开始，以本次命令之后的完成提示为终点，使用单调时钟；明确记录这是不含更早规划的阶段区间。输入等待单独记录，首个摘要 HTTP 请求和压缩后的主请求都不能充当操作起点。8 秒前/后置钩子另有独立下限检查，故意漏算该阶段的时长必须失败。延迟 Enter 的受控探针要求启动等待被单独记录且耗时判定通过。
     `safe_budget_respected` 使用与引擎相同口径的完整请求体估算（含系统指令、按消息分组向上取整），只检查摘要路径的请求。所有场景的日志记录每个请求实际收到的注入类型与请求体哈希，不根据预算猜测。`compaction-review2-20261108/harness_negative_probe.py` 与 `harness_negative_probe2.py` 用受控假对象回放“重启未就绪”“忽略 Escape”“缺少必需检查”“存在假检查”“没有必需项”和“场景报错”，要求判定器一律返回非零；它们不替代真实重启或真实复用的场景。`compaction-review3-20261108/negative_probe_post_cancel.py` 让后续请求到达服务器但永不返回，要求汇总器因缺少完整回复、持久化与输入恢复而失败，同时证明请求确实已到达。`compaction-review4-20261108/harness_semantic_probe2.py` 把错误窗口、错误消息数、错误会话 ID、缺时区、额外正文、缺正文、错误耗时和丢失空格的路径逐个注入同一组检查函数，要求全部被拒绝，并用正确样本确认仍然通过。
+
+13. 完成通知回归：在 100 列和 20 列 PTY 上执行 `/compact`；分隔行恰好一行并占满宽度，长路径第一行带缩进及路径正文。恢复、Ctrl+O 与交互 `/history` 都显示同一块，旧边界省略未知值；JSON 历史仍返回原始数据。摘要中的 ANSI、OSC 等控制序列不应出现在终端，导出正文保持原样。
+14. 用本地 Responses 网关分别返回已知用量和无用量的加密窗口，核对输入与保留窗口的计数；不能把占位说明计为摘要。SDK 与附着 worker 各跑一次中途 Read 触发的压缩，检查唯一完成事件、同一边界的重置和下一主请求估算。换模型重压缩和两种持久压力压缩每个已提交边界也各有一次完成通知。
+
+    Linux 上可用 `python3 ../dev-support/deepseek-code/compaction-notice-20261201/fix-r1-acceptance.py target/debug/dcl <新的证据目录>` 重跑 PTY、SDK、worker 和 overflow 场景。脚本使用 tmux 和本地网关，在证据目录保存终端画面、结构化事件和实际 HTTP 请求体。
 
 ### N. 技能目录发现与优先级
 
@@ -746,6 +808,19 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 6. `--data-dir` 与 `DEEPSEEK_CODE_DATA_DIR`：两者选中的非默认数据目录都生效，模型列表和工具使用同一位置，不回退到 `~/.deepseek-code` 或 `~/.claude`。
 7. 内置工作流不得被意外覆盖：在 `<数据目录>/skills/bundled` 放与内置同名的技能，确认仍执行内置定义；直接放在 `<数据目录>/skills/<同名>` 的用户技能按既有规则覆盖内置。插件命名空间技能的行为不变。
 8. 名称兼容：把 frontmatter `name` 写成 `My Skill` 或含 `(`、`&`、`'` 的名称，确认斜杠命令分别为 `/my-skill`、保留标点的旧名称，模型列表和 `Skill` 工具使用同一个名称，不存在大小写不同的第二个别名。再放两个同名的数据目录技能，确认两者都按 `skill_<hash>` 列出，重复运行结果相同。
+
+### N0. 项目 alias
+
+```bash
+cargo test --locked -p deepseek-code-core --lib skills::aliases::
+cargo test --locked -p deepseek-code-cli --bin dcl alias_panel
+cargo test --locked -p deepseek-code-cli --test tools_cli project_aliases
+```
+
+1. 在一个 Git 项目里输入 `/alias`，面板顶部显示项目根目录。`Ctrl+A` 新增，名称填 `pull`，提示词用 `Ctrl+J` 换行，`Enter` 保存。确认文件是数据目录的 `alias/<项目目录名>/pull.md`。
+2. 补全菜单和 `/help` 列出 `/pull`，说明以 `[alias]` 开头。从项目子目录启动也能使用，在另一个项目里看不到。
+3. 再新增 `install`，输入 `/pull && /install`，模型只收到一条按顺序列出两步的消息。`/pull && /missing` 报错且不发送。不以 alias 开头的消息即使含 `&&` 也原样发送。
+4. 面板里 `Enter` 编辑，`Ctrl+D` 删除并要求确认，`Esc` 逐级返回。与内置命令同名时留在表单并显示原因。
 
 ### N1. 运行中会话的 MCP 与技能重载（I54）
 
@@ -796,7 +871,9 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 1. 输入 `/doctor errors`：输出列出该文件的 `skill definition:` 与 `definition skipped`，末尾说明可以用 `/doctor` 让模型协助；期间不产生新的模型请求。
 2. 输入 `/doctor skills`：输出与 `/skills` 的 Stats 选项卡相同（每个技能的上下文开销、7 天 token、使用次数、最近使用），同样不产生模型请求；MCP 状态与开销已移到 `/tools` 的 Mcp 标签。
-3. 输入 `/doctor skills now` 或 `/doctor prompt-audit`：仍交给 `doctor` skill 并调用模型，确认只有精确的 `/doctor skills` 和 `/doctor errors` 走本地路径。
+3. 输入 `/skill-doctor`、`/doctor skill`：两次都进入 `/skills` 的 Stats 标签；左右切换标签、Esc 返回。历史会话不可读时仍显示可读会话的统计，并提示统计不完整。表格按参考 CLI 的 `/skill-doctor` 排版：面板中首行是 `ℹ /skill-doctor moved. …`，表头为 `Skill  Source  Context  7d tokens  Uses  Last used`，数字列右对齐、次数不带 `×`，结论以 `ℹ` 开头；`dcl -p '/doctor skill'` 不打印 moved 提示，表头小写、次数带 `×`，有 14 天未用的已启用插件时末尾列出 `Plugins not used recently` 和 `Manage these in /plugins`。不足 20 token 的开销显示 `< 20`。`plugins_panel::tests::stats_rows_format` 与 `short_listings_and_stale_plugins_follow_the_reference_report` 覆盖两种排版。
+4. 在工作区放一条有效经验和一份缺少 frontmatter 的 `.md` 文件，分别输入 `/experience-doctor`、`/doctor experience`：两次都显示相同的索引开销、近 7 天读取 token 估算、读取次数和最近读取，以及跳过文件的原因；关闭 Experience 后，新会话的索引开销应为 0，不抹去历史读取。终端中打开只读的 `Experience  [Stats]` 页（`Entry  File  Context  7d tokens  Reads  Last read` 表格，Esc 关闭）；用 `-p` 执行这两组别名则直接打印同样的小写表头文本，不调用模型。宽度 100 列的终端里每行不超出屏幕。`doctor_commands::experience::tests` 覆盖表格、超出索引上限的 `-`、Experience 关闭和统计不完整时不给建议。
+5. 输入 `/doctor skills now` 或 `/doctor prompt-audit`：仍交给 `doctor` skill，不应被本地统计命令截获。
 
 ### 第十一轮：SDK 回合内引导（mid-turn steering）
 
@@ -1084,6 +1161,7 @@ SDK 用例通过真实 CLI、本地 OpenAI mock、ToolLoad 与私有 worker 验�
   **明确限制**：全部验证使用本地假 `gh`，未对真实 GitHub 执行任何创建/评论/合并；Windows 与 macOS 上的 `gh` 探测和 CLI 用例未运行（假 `gh` fixture 是 Unix shell 脚本，CLI 用例整体 `#![cfg(unix)]`）；取消/超时只证明自有进程被终止，不证明远端请求是否已被接受，因此写操作一律报 `unknown` 而不是推测结果。
 - `tools/mod.rs` 的 shell 启动、`services/tool_hooks.rs`、`mcp/mod.rs` 的 stdio 启动：`worker_environment`，并按 E4 复核后台与分离命令
 - `tools/monitor.rs`、`tools/monitor_completion.rs`、`tools/mod.rs` 的 Monitor 生命周期、终态写入重试、schema 与分发：I7（含本地脚本和真实终端中的模型通知）
+- Linux PTY 监督记录与任务查询：`cargo test --locked -p deepseek-code-cli --test terminal_pty background_panel::supervisor:: -- --test-threads=1`。混合 shell/monitor 会话包含一个监督文件损坏的已完成 PTY 时，打开 `/tasks` 并用 `/tasks show ID` 检查健康 shell 的两个输出流。恢复仅含失主 PTY 的 `dcl -p` 会话，保留损坏文件，确认模型回答后进程及时退出。用监督记录的 `recorded_ms` 固定 65 秒运行时间，分别先打开面板和先让模型调用 TaskGet，核对物理详情屏与持久化完成时间。
 - `tools/background_shell.rs` 的会话停止扫描、`tools/tasks.rs` 的 Monitor 字段保护与 `native_engine/delegation_task_cleanup_tests.rs`：I7 的子代理清理用例和“子代理结束时停止其后台 shell 任务”。
 - `tools/external_agents.rs`：P
 - `crates/cli/src/signals.rs`、`crates/cli/src/main.rs` 的信号处理：Q，以及 B（运行中排队与撤回）、E3（`Esc` 中断当前一轮）
@@ -1187,9 +1265,9 @@ cargo test --locked -p deepseek-code-cli --test terminal_pty taskget_background:
 
 ### 重连等待与逐次诊断
 
-- `cargo test --locked -p deepseek-code-core --test engine_failure reconnect_policy::`：虚拟时钟验证 8 次尝试、2 至 128 秒七次退避、Retry-After 300 秒上限、取消与逐次脱敏。
+- `cargo test --locked -p deepseek-code-core --lib -- performance::retry_events::tests performance::request_failure::tests config::ui_language::tests` 与 `cargo test --locked -p deepseek-code-core --test engine_failure reconnect_policy::`：验证中英文重连通知、脱敏后的目标/代理地址（`targetUrl`/`proxyUrl`）、8 次尝试、2 至 128 秒七次退避、Retry-After 300 秒上限、取消与逐次脱敏。
 - `cargo test --locked -p deepseek-code-cli --test diagnostics -- api_failure_diagnostics:: background_failure_diagnostics::`：本地服务和独立目录，检查 8 次上限、重连提示、独立日志以及 Worker 状态。用例仅在隔离配置中缩短基础等待，生产配置仍为 2000 毫秒。
-- 真实 ConPTY：前两次失败后成功，确认“正在重连”“第2次重连”和等待秒数；Retry-After 等待时 Esc 取消后无新增请求。检查 `logs/request-attempts/<session-id>.jsonl` 中逐次状态及本轮结束状态，不保存请求正文。
+- 真实 PTY（macOS/Linux 或 Windows ConPTY，用 `dc-docs/scripts/drive_dcl.py --mock-provider`）：检查 `/config` 的 `Name / Value / Description` 对齐表格布局、长描述自动换行、底行固定快捷键提示、超出视口的滚动提示，以及 `Language`（`auto`/`en`/`zh`）切换后立即生效并持久化到 `config/config.json`。前两次请求失败后成功时，确认重连通知跟随当前语言并展示失败目标地址或代理地址；Retry-After 等待时 Esc 取消后无新增请求。检查 `logs/request-attempts/<session-id>.jsonl` 中逐次状态及本轮结束状态，不保存请求正文。
 
 ### 第六轮新增复核入口
 
@@ -1945,8 +2023,8 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 
 改动范围：`crates/core/src/config/mod.rs`、`crates/core/src/native_engine/provider_manager.rs`、`crates/core/src/native_engine/reasoning.rs`、`crates/core/src/native_engine/request_trace.rs`、`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/native_engine/history_replay.rs`、`crates/core/src/runtime.rs`、`crates/core/src/db/session_store/compaction.rs`、`crates/core/src/services/compaction.rs`、`crates/core/src/native_engine/provider_runtime/messages.rs`、`crates/core/src/native_engine/provider_runtime/tests.rs`、`crates/core/tests/compaction/responses_cross_turn_reasoning.rs`。
 
-1. `openai-responses` 请求完成（`status == "completed"`）时，将同源 `reasoning` item 记录到快照 `providerReasoning`（`reasoning_only: true`），条件是 `encrypted_content` 非空或明文 `summary` / `content` 含非空文本，经 `message_trajectory.requests_json` 持久化；错误响应与空壳 item 不写入。
-2. 跨用户轮次重建历史（`replay_rows` / `SessionStore::model_history`）以及会话 fork 后，工具调用步、最终回复步和 0 工具调用回合均按各自步骤恢复 `provider_content`，`apply_persisted_boundary` 保留当前会话库已验证的 `reasoning_only` 并继续剥离伪造状态；同源（`provider` 与 `model` 一致）请求原样回放该 item（密文或明文）。切换模型/提供商时按目标 `reasoning_replay` 处理：`plaintext` / `both` 发送剥掉 `encrypted_content` 和 `id` 的明文部分，`encrypted` / `none` 省略，异源且只有密文时始终省略；不产生空 `output_text` assistant 包装。异源保留 ID 会让 Codex 类上游以 `Item with id ... not found` 返回 404。
+1. `openai-responses` 请求完成（`status == "completed"`）时，在会话轨迹的 `providerReasoning` 中保存完整原生输出数组（`reasoning_only: false`），包括消息、工具调用的 ID 和状态、文本标注及原始参数字符串。失败的请求不保存原生输出；重放时仍过滤无可用内容的推理项。
+2. 跨用户轮次重建历史（`replay_rows` / `SessionStore::model_history`）以及会话 fork 后，工具调用步、最终回复步和 0 工具调用回合均按各自步骤恢复 `provider_content`，`apply_persisted_boundary` 保留当前会话库已验证的原生输出，并继续支持旧版 `reasoning_only: true` 记录及剥离伪造状态；同源（`provider` 与 `model` 一致）请求原样回放该 item（密文或明文）。切换模型/提供商时按目标 `reasoning_replay` 处理：`plaintext` / `both` 发送剥掉 `encrypted_content` 和 `id` 的明文部分，`encrypted` / `none` 省略，异源且只有密文时始终省略；不产生空 `output_text` assistant 包装。异源保留 ID 会让 Codex 类上游以 `Item with id ... not found` 返回 404。
 3. 引擎在 `flush_replay_segment`（例如轮内中途 steer / 排队消息、peer 消息或自动压缩触发 `reload_session_history`）前，统一将当轮已完成请求快照（合并宿主已写入快照，不覆盖）同步刷新进 `session.db`，使 CLI/Desktop/Subagent/SDK 均不丢失当轮已完成步的 `encrypted_content` 与前缀缓存。
 4. 目标能力 `reasoning_replay` 未配置时按模型名推断：OpenAI 家族（`gpt-4.1` / `gpt-4o` / `gpt-5` / `gpt-6` / `o1` / `o3` / `o4` / `codex` / `chatgpt`）为 `both`，其余（`deepseek`、`kimi`、`qwen`、`glm`、`llama`、`mistral` 及未知模型）为 `plaintext`；provider 配置中的显式值优先，`none` 可完全关闭回放。
 

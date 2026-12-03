@@ -56,8 +56,9 @@ struct Flow {
 /// A tool result with hidden lines, shown short or in full.
 #[derive(Clone)]
 struct Block {
+    call: Option<String>,
     copy: Option<(String, String)>,
-    background: Option<(std::path::PathBuf, String, String)>,
+    background: Option<(std::path::PathBuf, String, super::tool_view::ShellReceipt)>,
     prompt: Option<String>,
     review: Option<super::file_review::Review>,
     short: Vec<Line>,
@@ -67,6 +68,35 @@ struct Block {
     whole: bool,
     compact_level: u8,
     tool: Option<(String, bool)>,
+}
+
+impl Block {
+    fn full_header(&self) -> &[Line] {
+        if super::presentation::current().compact {
+            super::tool_view::full_header(&self.full)
+        } else {
+            &self.full[..self.full.len().min(1)]
+        }
+    }
+
+    fn rows_at_width(&self, width: usize) -> Vec<String> {
+        if super::tool_view::is_message_block(&self.short) {
+            return rendered_at_width(&self.short, width);
+        }
+        let header = self.full_header();
+        let (short_header, short_body) = self.short.split_at(self.short.len().min(1));
+        let mut rows = if self.header_open {
+            rendered_at_width(header, width)
+        } else {
+            collapsed_at_width(short_header, width)
+        };
+        rows.extend(if self.body_open {
+            rendered_at_width(&self.full[header.len()..], width)
+        } else {
+            collapsed_at_width(short_body, width)
+        });
+        rows
+    }
 }
 
 #[derive(Default, Clone)]
@@ -199,6 +229,14 @@ impl Scrollback {
             .unwrap_or_default()
     }
     pub(super) fn reflow(&mut self, columns: usize) {
+        self.reflow_blocks(columns, super::presentation::current().compact);
+    }
+
+    pub(crate) fn rerender_blocks(&mut self, columns: usize) {
+        self.reflow_blocks(columns, true);
+    }
+
+    fn reflow_blocks(&mut self, columns: usize, repaint_tools: bool) {
         let mut previous: Option<std::sync::Arc<Flow>> = None;
         let mut previous_block = None;
         for mut line in std::mem::take(&mut self.logged) {
@@ -208,10 +246,15 @@ impl Scrollback {
                     .prompt
                     .as_ref()
                     .is_some_and(|text| !crate::background_commands::is_notification(text))
-                    || entry
-                        .short
-                        .first()
-                        .is_some_and(super::tool_view::is_shell_header)
+                    || (repaint_tools
+                        && (entry.header_open
+                            || entry.body_open
+                            || entry.tool.is_some()
+                            || super::tool_view::is_message_block(&entry.short)))
+                    || entry.short.first().is_some_and(|line| {
+                        change_view::disclosure_hint(line).is_some()
+                            || super::tool_view::is_shell_header(line)
+                    })
             }) {
                 if previous_block == Some(id) {
                     continue;
@@ -222,17 +265,7 @@ impl Scrollback {
                 if let Some(text) = &entry.prompt {
                     (entry.short, entry.full) = prompt_lines(text, columns.saturating_sub(1));
                 }
-                let mut rows = if entry.header_open {
-                    rendered_at_width(&entry.full[..1], columns.saturating_sub(1))
-                } else {
-                    collapsed_at_width(&entry.short[..1], columns.saturating_sub(1))
-                };
-                rows.extend(if entry.body_open {
-                    rendered_at_width(&entry.full[1..], columns.saturating_sub(1))
-                } else {
-                    collapsed_at_width(&entry.short[1..], columns.saturating_sub(1))
-                });
-                for text in rows {
+                for text in entry.rows_at_width(columns.saturating_sub(1)) {
                     self.logged.push_back(Logged {
                         rows: screen_rows(&text, columns),
                         text,
@@ -319,6 +352,7 @@ impl Scrollback {
         let plain = change_view::plain(&short);
         let whole = plain.trim_start().starts_with("Thought") || plain.contains("Updated ");
         self.blocks.push(Block {
+            call: None,
             copy: None,
             background: None,
             prompt: None,
@@ -334,9 +368,67 @@ impl Scrollback {
         (self.blocks.len() - 1, lines)
     }
 
+    pub(crate) fn bind_call(&mut self, block: usize, call: &str) {
+        self.blocks[block].call = Some(call.to_owned());
+    }
+
+    /// The segment writer qualifies live call IDs with the assistant message ID.
+    pub(crate) fn bind_stored_call(&mut self, block: usize, message: &str, occurrence: &str) {
+        let call = occurrence
+            .strip_prefix(message)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .unwrap_or(occurrence);
+        self.bind_call(block, call);
+    }
+
+    /// Transfer disclosure across presenters. Numbering and block indices can change
+    /// when pending peer rows appear, so tools are matched by their stored call IDs.
+    pub(crate) fn restore_disclosures(&mut self, old: &Self) {
+        use std::collections::{HashMap, VecDeque};
+        let key = |b: &Block| {
+            if let Some(call) = &b.call {
+                return (0, call.clone());
+            }
+            if let Some(prompt) = &b.prompt {
+                return (1, prompt.clone());
+            }
+            (2, change_view::plain(&b.short[..b.short.len().min(1)]))
+        };
+        let mut states = HashMap::<_, VecDeque<_>>::new();
+        for b in &old.blocks {
+            states.entry(key(b)).or_default().push_back((
+                b.header_open,
+                b.body_open,
+                b.compact_level,
+            ));
+        }
+        for b in &mut self.blocks {
+            if let Some((header, body, level)) =
+                states.get_mut(&key(b)).and_then(VecDeque::pop_front)
+            {
+                b.header_open = header;
+                b.body_open = body;
+                b.compact_level = level;
+                if b.call.is_some() && super::presentation::current().compact && (header || body) {
+                    b.body_open = true;
+                    b.header_open = true;
+                }
+            }
+        }
+        for id in 0..self.blocks.len() {
+            if self.blocks[id].body_open && self.blocks[id].background.is_some() {
+                self.refresh_background(id);
+            }
+        }
+        self.rerender_blocks(crate::terminal::size().0 as usize);
+    }
+
     /// Store semantic identity independently of a shortened or custom title.
     pub(crate) fn bind_tool(&mut self, id: usize, name: &str, failed: bool) {
-        self.blocks[id].tool = Some((name.to_owned(), failed));
+        // Messages stay visible between tool groups in compact mode as well.
+        if !super::tool_view::is_message_block(&self.blocks[id].short) {
+            self.blocks[id].tool = Some((name.to_owned(), failed));
+        }
     }
     pub(crate) fn tool_block(
         &mut self,
@@ -373,7 +465,7 @@ impl Scrollback {
             if let Some((command, body)) = &block.copy {
                 let header = self.logged.iter().position(|line| line.block == Some(id))?;
                 let header_rows = if block.header_open {
-                    rendered(&block.full[..block.full.len().min(1)]).len()
+                    rendered(block.full_header()).len()
                 } else {
                     collapsed(&block.short[..block.short.len().min(1)]).len()
                 };
@@ -445,8 +537,14 @@ impl Scrollback {
         None
     }
 
-    pub(super) fn bind_background(&mut self, root: std::path::PathBuf, session: String, task: String) {
-        if let Some(block) = self.blocks.last_mut() {
+    pub(crate) fn bind_background(
+        &mut self,
+        id: usize,
+        root: std::path::PathBuf,
+        session: String,
+        task: super::tool_view::ShellReceipt,
+    ) {
+        if let Some(block) = self.blocks.get_mut(id) {
             block.background = Some((root, session, task));
             block.whole = true;
         }
@@ -470,16 +568,7 @@ impl Scrollback {
         let entry = self.blocks.get_mut(block)?;
         entry.short = short;
         entry.full = full;
-        let mut lines = if entry.header_open {
-            rendered(&entry.full[..1])
-        } else {
-            collapsed(&entry.short[..1])
-        };
-        lines.extend(if entry.body_open {
-            rendered(&entry.full[1..])
-        } else {
-            collapsed(&entry.short[1..])
-        });
+        let lines = entry.rows_at_width(crate::terminal::size().0.saturating_sub(1) as usize);
         let after = self
             .logged
             .drain(first..)
@@ -522,36 +611,12 @@ impl Scrollback {
     fn refresh_background(&mut self, id: usize) {
         let entry = &mut self.blocks[id];
         let Some((root, session, task)) = &entry.background else { return; };
-        // Use the session-owned task API, never paths supplied by tool output.
-        let result = deepseek_code_core::tools::tasks::execute_for_session(
-            "TaskGet", serde_json::json!({"task_id": task, "block": false}), root, session,
-        );
-        let mut full = entry.full[..1].to_vec();
-        match result {
-            Ok(value) => {
-                let status = value["status"].as_str().unwrap_or("unknown");
-                // A shell task's result is model-facing text (a failure names its
-                // code); an older structured record still carries `exit_code`.
-                let exit_code = value["result"]["exit_code"].as_i64().or_else(|| {
-                    value["result"]
-                        .as_str()
-                        .and_then(|text| text.lines().next())
-                        .and_then(|line| line.strip_prefix("Exit code: "))
-                        .and_then(|code| code.trim().parse().ok())
-                });
-                let exit = exit_code.map(|code| format!(" · exit {code}")).unwrap_or_default();
-                full.push(change_view::muted(&format!("  Background task {task} · {status}{exit} (click to collapse)")));
-                if matches!(status, "completed" | "failed" | "cancelled") {
-                    entry.short.truncate(1);
-                    entry.short.push(change_view::muted(&format!("  Background task {status}{exit} (click to show output)")));
-                }
-                let output = super::tool_view::result_text(&value.to_string());
-                if output.is_empty() { full.push(change_view::muted("  (No output yet)")); }
-                else { full.extend(output.lines().map(|line| change_view::body(&format!("  {line}")))); }
-            }
-            Err(error) => full.push(change_view::muted(&format!("  Output unavailable: {} (click to collapse)", super::tool_view::plain_terminal_text(&error.to_string())))),
-        }
+        let (full, completed) = task.snapshot(entry.full_header(), root, session, true);
         entry.full = full;
+        if let Some(status) = completed.filter(|_| !super::presentation::current().compact) {
+            entry.short.truncate(1);
+            entry.short.push(status);
+        }
     }
     /// Keep prompt text and its disclosure target together across turns.
     pub(crate) fn prompt(&mut self, text: &str) -> (usize, Vec<String>) {
@@ -672,6 +737,51 @@ impl Scrollback {
     pub(crate) fn all(&self) -> Vec<String> {
         self.logged.iter().map(|line| line.text.clone()).collect()
     }
+    pub(super) fn detail_block(&self, id: usize, width: usize, color: bool) -> Vec<String> {
+        let block = &self.blocks[id];
+        if block.prompt.is_some() {
+            // Prompt disclosure sits inside the two rules. Keep literal prompt text.
+            return block.full.iter().filter(|line| !matches!(line.0.as_slice(), [span]
+                if matches!(span.style,change_view::Style::Muted) && span.text=="  (click to collapse)"))
+                .flat_map(|line|super::transcript_pager::styled_rows(std::slice::from_ref(line),width,color)).collect();
+        }
+        let fresh;
+        let lines = if let Some((root, session, task)) = &block.background {
+            fresh = task.details(block.full_header(), root, session, false);
+            &fresh[..]
+        } else {
+            let mut full = &block.full[..];
+            if full.last().is_some_and(|line| {
+                change_view::plain(std::slice::from_ref(line)) == super::tool_view::COLLAPSE_HINT
+            }) {
+                full = &full[..full.len() - 1];
+                // Elapsed time belongs to the inline disclosure. Saved tool rows
+                // do not carry it when reopening the detailed transcript.
+                if full.last().is_some_and(|row| matches!(row.0.as_slice(), [span] if matches!(span.style, change_view::Style::Muted) && span.text.starts_with("  • "))) {
+                    full = &full[..full.len()-1];
+                }
+            }
+            full
+        };
+        super::transcript_pager::styled_rows(lines, width, color)
+    }
+
+    pub(crate) fn detailed_rows(&self, width: usize, color: bool) -> Vec<String> {
+        let mut rows = Vec::new();
+        let mut previous = None;
+        for line in &self.logged {
+            match line.block {
+                Some(id) if previous != Some(id) => {
+                    rows.extend(self.detail_block(id, width, color))
+                }
+                Some(_) => {}
+                None => rows.push(line.text.clone()),
+            }
+            previous = line.block;
+        }
+        rows
+    }
+
     /// A group owns its disclosure state and click target. Plain blocks (for
     /// example reasoning) are never counted as unnamed tools.
     fn compact_layout(&self, width: usize, generation: usize) -> Vec<CompactRow> {
@@ -722,9 +832,9 @@ impl Scrollback {
                     }
                     let block = &self.blocks[id];
                     let rows = if block.compact_level == 2 {
-                        rendered(&block.full)
+                        rendered_at_width(&block.full, width)
                     } else {
-                        collapsed(&block.short)
+                        collapsed_at_width(&block.short, width)
                     };
                     result.extend(rows.into_iter().map(|row| CompactRow::block(row, Some(id))));
                 }
@@ -997,30 +1107,29 @@ impl Scrollback {
         let start = (bottom as usize).saturating_sub(above) as u16;
         if !self.blocks[block].body_open { self.refresh_background(block); }
         let entry = &mut self.blocks[block];
-        if entry.review.is_some() { return None; }
+        if entry.review.is_some() || super::tool_view::is_message_block(&entry.short) {
+            return None;
+        }
         let header_rows = if entry.header_open {
-            rendered(&entry.full[..1]).len()
+            rendered(entry.full_header()).len()
         } else {
             collapsed(&entry.short[..1]).len()
         };
-        if entry.whole {
+        let header_clicked = index - first < header_rows;
+        let disclosure = entry
+            .short
+            .first()
+            .and_then(change_view::disclosure_hint)
+            .is_some();
+        if entry.whole || disclosure {
             entry.header_open = !entry.header_open;
             entry.body_open = entry.header_open;
-        } else if index - first < header_rows {
+        } else if header_clicked {
             entry.header_open = !entry.header_open;
         } else {
             entry.body_open = !entry.body_open;
         }
-        let mut lines = if entry.header_open {
-            rendered(&entry.full[..1])
-        } else {
-            collapsed(&entry.short[..1])
-        };
-        lines.extend(if entry.body_open {
-            rendered(&entry.full[1..])
-        } else {
-            collapsed(&entry.short[1..])
-        });
+        let lines = entry.rows_at_width(crate::terminal::size().0.saturating_sub(1) as usize);
         let after = self
             .logged
             .drain(first..)
@@ -1081,10 +1190,16 @@ fn collapsed(lines: &[Line]) -> Vec<String> {
 }
 
 fn collapsed_at_width(lines: &[Line], width: usize) -> Vec<String> {
+    if super::tool_view::is_message_block(lines) {
+        return rendered_at_width(lines, width);
+    }
     lines
         .iter()
         .flat_map(|line| {
             let color = std::env::var_os("NO_COLOR").is_none();
+            if change_view::disclosure_hint(line).is_some() {
+                return vec![change_view::render(line, width, color)];
+            }
             if super::tool_view::is_mcp_header(line) {
                 let text = change_view::render(line, usize::MAX, color);
                 return super::tool_view::wrap_call(&text, width);
@@ -1150,6 +1265,11 @@ pub(crate) fn screen_rows(text: &str, columns: usize) -> usize {
         })
         .sum()
 }
+
+#[cfg(test)]
+mod presentation_tests;
+#[cfg(test)]
+mod transcript_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1361,6 +1481,7 @@ mod tests {
 
     #[test]
     fn shell_headers_use_available_width_and_keep_full_commands_for_wrapped_disclosure() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         use super::super::tool_view;
         let command = format!(
             "cat {}bootstrap.yml | sed -n '1,160p'",
@@ -1381,7 +1502,7 @@ mod tests {
                 let rows = collapsed_at_width(&short[..1], width);
                 assert_eq!(rows.len(), 1);
                 let line = super::super::markdown::plain_rendered(&rows[0]);
-                assert!(line.ends_with("...)"));
+                assert!(line.ends_with("...) (click to expand)"));
                 assert_eq!(unicode_width::UnicodeWidthStr::width(line.as_str()), width);
                 let rows = rendered_at_width(&full[..1], width);
                 assert!(rows.len() > 1);
@@ -1407,20 +1528,20 @@ mod tests {
             assert_eq!(history.copy_logged(0).as_deref(), Some(command.as_str()));
             assert!(history.toggle_history(0));
             history.reflow(180);
-            assert_eq!(history.all().len(), 2);
-            assert!(super::super::markdown::plain_rendered(&history.all()[0]).ends_with("...)"));
+            assert_eq!(history.all().len(), 1);
+            assert!(super::super::markdown::plain_rendered(&history.all()[0])
+                .ends_with("...) (click to expand)"));
         }
     }
-    #[test]
-    fn background_click_refreshes_owned_logs_and_survives_prompt_handoff() {
+    pub(super) fn completed_shell_task(
+        root: &std::path::Path,
+    ) -> (String, String, std::path::PathBuf) {
         use serde_json::json;
-        let root = tempfile::tempdir().unwrap();
         let session = uuid::Uuid::new_v4().to_string();
         let task = uuid::Uuid::new_v4().to_string();
-        std::fs::create_dir_all(root.path().join("data/session-tasks")).unwrap();
+        std::fs::create_dir_all(root.join("data/session-tasks")).unwrap();
         let db = deepseek_code_core::db::DbManager::new(
-            root.path()
-                .join("data/session-tasks")
+            root.join("data/session-tasks")
                 .join(format!("{session}.sqlite3")),
         )
         .unwrap();
@@ -1435,17 +1556,41 @@ mod tests {
             .unwrap();
         })
         .unwrap();
-        let logs = root.path().join("tasks/shell").join(&session).join(&task);
+        let logs = root.join("tasks/shell").join(&session).join(&task);
         std::fs::create_dir_all(&logs).unwrap();
+        (session, task, logs)
+    }
+
+    #[test]
+    fn background_click_refreshes_owned_logs_and_survives_prompt_handoff() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
+        let root = tempfile::tempdir().unwrap();
+        let (session, task, logs) = completed_shell_task(root.path());
         std::fs::write(logs.join("stdout.log"), "FIRST\n").unwrap();
         std::fs::write(logs.join("stderr.log"), "\x1b[31mERROR\x1b[0m\n").unwrap();
         let mut history = super::Scrollback::default();
-        let short = vec![super::change_view::body("Bash(fixture)"), super::change_view::body("Running in background (click to show output)")];
-        let (id, rows) = history.block(short.clone(), short);
-        for row in rows { history.push(row, Some(id)); }
-        history.bind_background(root.path().to_owned(), session, task);
+        let header = change_view::tool_call("Bash(fixture)", "", false);
+        let short = vec![change_view::disclosure_header(
+            header.clone(),
+            change_view::EXPAND_HINT,
+        )];
+        let (id, rows) = history.block(short, vec![header]);
+        for row in rows {
+            history.push(row, Some(id));
+        }
+        history.bind_background(
+            id,
+            root.path().to_owned(),
+            session,
+            super::super::tool_view::shell_receipt(
+                "Bash",
+                &serde_json::json!({"task_id":task,"status":"running"}).to_string(),
+                false,
+            )
+            .unwrap(),
+        );
         history.push("AFTER".into(), None);
-        assert!(history.toggle_history(1));
+        assert!(history.toggle_history(0));
         assert!(history.all().iter().any(|line| line.contains("FIRST")));
         assert!(history.all().iter().any(|line| line.contains("ERROR")));
         assert_eq!(history.all().last().unwrap(), "AFTER");
@@ -1454,15 +1599,16 @@ mod tests {
         std::fs::write(logs.join("stdout.log"), "FIRST\nLATEST\n").unwrap();
         // The same retained blocks are used by the live turn and idle prompt.
         let mut restored = history.clone();
-        assert!(restored.toggle_history(1));
+        assert!(restored.toggle_history(0));
         assert!(restored.all().iter().any(|line| line.contains("LATEST")));
-        restored.toggle_history(1);
+        restored.toggle_history(0);
         restored.blocks[id].background.as_mut().unwrap().1 = uuid::Uuid::new_v4().to_string();
-        restored.toggle_history(1);
+        restored.toggle_history(0);
         assert!(restored.all().iter().any(|line| line.contains("Output unavailable")));
         assert!(!restored.all().iter().any(|line| line.contains("LATEST")));
         assert!(!logs.join("cancel").exists());
     }
+
     #[test]
     fn identical_prompts_keep_distinct_targets_and_literal_json() {
         let mut history = super::Scrollback::default();
@@ -1808,13 +1954,13 @@ mod tests {
         let mut history = Scrollback::default();
         let mut full = vec![change_view::success("Updated test.rs (+12 -0)")];
         full.extend((0..12).map(|i| change_view::body(&format!("line {i}"))));
-        let (id, rows) = history.block(full[..5].to_vec(), full);
+        let (id, rows) = history.block(change_view::collapsed_change(&full), full);
         for row in rows { history.push(row, Some(id)); }
-        assert_eq!(history.all().len(), 5);
+        assert_eq!(history.all().len(), 1);
         assert!(history.toggle_history(0));
         assert_eq!(history.all().len(), 13);
         assert!(history.toggle_history(3));
-        assert_eq!(history.all().len(), 5);
+        assert_eq!(history.all().len(), 1);
     }
 
     #[test]
@@ -1851,7 +1997,8 @@ mod mcp_wrapping_tests {
     use super::*;
 
     #[test]
-    fn collapsed_numbered_mcp_headers_keep_all_parameters() {
+    fn numbered_mcp_headers_fit_one_line_and_expand_to_all_parameters() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let name = "mcp__codegraph__codegraph_explore";
         let input = serde_json::json!({"query": "中文🦀".repeat(150), "maxFiles": 12, "z": "secondary-tail"});
         let lines = super::super::tool_view::numbered(
@@ -1860,8 +2007,11 @@ mod mcp_wrapping_tests {
         );
         let rows = collapsed(&lines);
         let text = super::super::tool_view::plain_terminal_text(&rows.concat());
-        assert!(rows.len() > 3);
-        assert!(text.contains(&format!("{name}({input})")));
+        assert_eq!(rows.len(), 1);
+        assert!(text.ends_with("...) (click to expand)"));
         assert!(text.contains("#4"));
+        let full = super::super::tool_view::expanded(name, &input, "ok", false, None);
+        let expanded = rendered(&full[..1]).concat();
+        assert!(expanded.contains(&format!("{name}({input})")));
     }
 }

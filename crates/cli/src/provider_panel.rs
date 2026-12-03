@@ -23,12 +23,12 @@ use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
 /// Restore alternate screen, bracketed paste and raw mode on every exit.
-struct PanelScreen {
+pub(crate) struct PanelScreen {
     was_raw: bool,
 }
 
 impl PanelScreen {
-    fn enter() -> io::Result<Self> {
+    pub(crate) fn enter() -> io::Result<Self> {
         crate::terminal::release_handoff();
         let was_raw = terminal::is_raw_mode_enabled()?;
         if !was_raw {
@@ -134,11 +134,35 @@ impl Protocol {
         ALL_PROTOCOLS[next]
     }
 
+    fn wire_protocols(self) -> &'static [&'static str] {
+        match self {
+            Protocol::OpenAI => &["openai-completions", "mistral-conversations"],
+            Protocol::OpenAIResponses => &[
+                "openai-responses",
+                "openai-codex-responses",
+                "azure-openai-responses",
+            ],
+            Protocol::Anthropic => &["anthropic-messages"],
+            Protocol::Gemini => &["google-generative-ai", "google-vertex"],
+        }
+    }
+
+    fn default_wire_protocol(self) -> &'static str {
+        self.wire_protocols()[0]
+    }
+
+    fn step_wire_protocol(self, current: &str, delta: isize) -> &'static str {
+        let options = self.wire_protocols();
+        let index = options.iter().position(|p| *p == current).unwrap_or(0) as isize;
+        let next = (index + delta).rem_euclid(options.len() as isize) as usize;
+        options[next]
+    }
+
     fn from_provider(provider: &ProviderConfig) -> Self {
         if provider.models.iter().any(|m| {
             matches!(
                 m.api.as_deref(),
-                Some("openai-responses" | "openai-codex-responses")
+                Some("openai-responses" | "openai-codex-responses" | "azure-openai-responses")
             )
         }) || provider.provider_type == "responses"
         {
@@ -155,14 +179,27 @@ impl Protocol {
         }
         if provider.provider_type == "gemini"
             || provider.settings.get("builtinId").and_then(Value::as_str) == Some("google")
-            || provider
-                .models
-                .iter()
-                .any(|m| m.api.as_deref() == Some("google-generative-ai"))
+            || provider.models.iter().any(|m| {
+                matches!(
+                    m.api.as_deref(),
+                    Some("google-generative-ai" | "google-vertex")
+                )
+            })
         {
             return Protocol::Gemini;
         }
         Protocol::OpenAI
+    }
+
+    fn wire_protocol_from_provider(self, provider: &ProviderConfig) -> String {
+        let valid = self.wire_protocols();
+        provider
+            .models
+            .iter()
+            .filter_map(|m| m.api.as_deref())
+            .find(|api| valid.contains(api))
+            .unwrap_or_else(|| self.default_wire_protocol())
+            .to_owned()
     }
 }
 
@@ -236,6 +273,16 @@ const CONNECTION_PRESETS: &[ConnectionPreset] = &[
         default_url: "https://openrouter.ai/api/v1",
         key_env: "OPENROUTER_API_KEY",
         key_prompt: "Get an API key at https://openrouter.ai/keys",
+    },
+    ConnectionPreset {
+        id: "openference",
+        name: "Openference",
+        protocols_display: "OpenAI / Anthropic",
+        host: "api.openference.com",
+        default_protocol: Protocol::OpenAI,
+        default_url: "https://api.openference.com/v1",
+        key_env: "OPENFERENCE_API_KEY",
+        key_prompt: "Get an API key at https://openference.com/docs",
     },
     ConnectionPreset {
         id: "taotoken",
@@ -335,6 +382,7 @@ struct ConnectionDraft {
     existing_id: Option<String>,
     name: String,
     protocol: Protocol,
+    wire_protocol: String,
     address: String,
     /// Raw user input for key (literal API key or env var name). Empty while
     /// editing means keep the existing stored key.
@@ -352,6 +400,7 @@ impl ConnectionDraft {
             existing_id: None,
             name: String::new(),
             protocol: Protocol::OpenAI,
+            wire_protocol: Protocol::OpenAI.default_wire_protocol().to_owned(),
             address: String::new(),
             key_input: String::new(),
             existing_key: None,
@@ -371,6 +420,7 @@ impl ConnectionDraft {
             existing_id: None,
             name: preset.id.to_owned(),
             protocol: preset.default_protocol,
+            wire_protocol: preset.default_protocol.default_wire_protocol().to_owned(),
             address: preset.default_url.to_owned(),
             key_input,
             existing_key: None,
@@ -394,16 +444,31 @@ impl ConnectionDraft {
         } else {
             provider.base_url.clone()
         };
+        let protocol = Protocol::from_provider(provider);
+        let wire_protocol = protocol.wire_protocol_from_provider(provider);
         Self {
             existing_id: Some(provider.id.clone()),
             name: provider.name.clone(),
-            protocol: Protocol::from_provider(provider),
+            protocol,
+            wire_protocol,
             address,
             key_input,
             existing_key: provider.api_key.clone(),
             existing_key_env: key_env,
             key_hint: None,
             manual_model: false,
+        }
+    }
+
+    fn effective_wire_protocol(&self) -> &str {
+        if self
+            .protocol
+            .wire_protocols()
+            .contains(&self.wire_protocol.as_str())
+        {
+            &self.wire_protocol
+        } else {
+            self.protocol.default_wire_protocol()
         }
     }
 
@@ -463,6 +528,7 @@ impl ConnectionDraft {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormField {
     Name,
+    Api,
     Protocol,
     Address,
     Key,
@@ -471,7 +537,8 @@ enum FormField {
 impl FormField {
     fn next(self) -> Self {
         match self {
-            FormField::Name => FormField::Protocol,
+            FormField::Name => FormField::Api,
+            FormField::Api => FormField::Protocol,
             FormField::Protocol => FormField::Address,
             FormField::Address => FormField::Key,
             FormField::Key => FormField::Name,
@@ -481,7 +548,8 @@ impl FormField {
     fn prev(self) -> Self {
         match self {
             FormField::Name => FormField::Key,
-            FormField::Protocol => FormField::Name,
+            FormField::Api => FormField::Name,
+            FormField::Protocol => FormField::Api,
             FormField::Address => FormField::Protocol,
             FormField::Key => FormField::Address,
         }
@@ -1030,7 +1098,7 @@ fn header_lines(tab: Tab, width: usize) -> Vec<DisplayLine> {
     vec![(rule, TextStyle::Border), (bar, TextStyle::Plain)]
 }
 
-fn search_box_lines(query: &str, width: usize) -> (Vec<DisplayLine>, usize, usize) {
+pub(crate) fn search_box_lines(query: &str, width: usize) -> (Vec<DisplayLine>, usize, usize) {
     let inner = width.saturating_sub(2).max(4);
     let top = format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(inner));
     let body = clipped(&format!("\u{2502} {query}"), width);
@@ -1371,11 +1439,38 @@ fn render_connection_form(form: &ConnectionFormState, width: usize) -> (Vec<Disp
         },
     ));
 
-    let proto_sel = form.field == FormField::Protocol;
-    let proto_val = if proto_sel {
+    let api_sel = form.field == FormField::Api;
+    let api_val = if api_sel {
         format!("\u{2039} {} \u{203a}", form.draft.protocol.label())
     } else {
         form.draft.protocol.label().to_owned()
+    };
+    let api_line = format!(
+        "{} {:<width$}{}",
+        if api_sel { ">" } else { " " },
+        "api",
+        api_val,
+        width = label_col
+    );
+    if api_sel {
+        cursor_row = lines.len();
+        cursor_col = 2 + label_col;
+    }
+    lines.push((
+        clipped(&api_line, width),
+        if api_sel {
+            TextStyle::Selected
+        } else {
+            TextStyle::Plain
+        },
+    ));
+
+    let proto_sel = form.field == FormField::Protocol;
+    let wire_proto = form.draft.effective_wire_protocol();
+    let proto_val = if proto_sel {
+        format!("\u{2039} {} \u{203a}", wire_proto)
+    } else {
+        wire_proto.to_owned()
     };
     let proto_line = format!(
         "{} {:<width$}{}",
@@ -1832,7 +1927,7 @@ fn render_status_screen(
 fn build_model_config(
     id: &str,
     name: Option<&str>,
-    protocol: Protocol,
+    wire_protocol: &str,
     context_window: Option<u32>,
     max_tokens: Option<u32>,
     supports_vision: Option<bool>,
@@ -1844,11 +1939,7 @@ fn build_model_config(
         .unwrap_or(id)
         .to_owned();
     model.enabled = true;
-    model.api = match protocol {
-        Protocol::OpenAIResponses => Some("openai-responses".into()),
-        Protocol::Gemini => Some("google-generative-ai".into()),
-        Protocol::OpenAI | Protocol::Anthropic => None,
-    };
+    model.api = Some(wire_protocol.to_owned());
     if let Some(ctx) = context_window {
         model.context_window = Some(ctx);
     }
@@ -1861,7 +1952,16 @@ fn build_model_config(
     model
 }
 
-fn apply_protocol_to_provider(provider: &mut ProviderConfig, protocol: Protocol) {
+fn apply_protocol_to_provider(
+    provider: &mut ProviderConfig,
+    protocol: Protocol,
+    wire_protocol: &str,
+) {
+    let effective = if protocol.wire_protocols().contains(&wire_protocol) {
+        wire_protocol
+    } else {
+        protocol.default_wire_protocol()
+    };
     provider.provider_type = match protocol {
         Protocol::OpenAI | Protocol::OpenAIResponses => "openai".into(),
         Protocol::Anthropic => "anthropic".into(),
@@ -1880,14 +1980,15 @@ fn apply_protocol_to_provider(provider: &mut ProviderConfig, protocol: Protocol)
         Protocol::Gemini => {
             provider.settings.insert("builtinId".into(), json!("google"));
         }
+        Protocol::OpenAI if effective == "mistral-conversations" => {
+            provider
+                .settings
+                .insert("builtinId".into(), json!("mistral"));
+        }
         Protocol::OpenAI | Protocol::Anthropic => {}
     }
     for model in &mut provider.models {
-        model.api = match protocol {
-            Protocol::OpenAIResponses => Some("openai-responses".into()),
-            Protocol::Gemini => Some("google-generative-ai".into()),
-            Protocol::OpenAI | Protocol::Anthropic => None,
-        };
+        model.api = Some(effective.to_owned());
     }
 }
 
@@ -1911,7 +2012,11 @@ fn save_connection_edit(paths: &RuntimePaths, draft: &ConnectionDraft) -> Result
     if let Some(env_name) = key_env {
         provider.settings.insert("apiKeyEnv".into(), json!(env_name));
     }
-    apply_protocol_to_provider(&mut provider, draft.protocol);
+    apply_protocol_to_provider(
+        &mut provider,
+        draft.protocol,
+        draft.effective_wire_protocol(),
+    );
     manager.update_config(|c| {
         if let Some(slot) = c.providers.iter_mut().find(|p| p.id == target_id) {
             *slot = provider;
@@ -1938,10 +2043,11 @@ fn save_provider_and_models(
     let context_window = confirm.parsed_context()?;
     let max_tokens = confirm.parsed_max_output()?;
 
+    let wire_protocol = confirm.draft.effective_wire_protocol();
     let mut new_models = vec![build_model_config(
         primary_id,
         None,
-        confirm.draft.protocol,
+        wire_protocol,
         context_window,
         max_tokens,
         confirm.sees_images,
@@ -1951,7 +2057,7 @@ fn save_provider_and_models(
             new_models.push(build_model_config(
                 &extra.id,
                 extra.name.as_deref(),
-                confirm.draft.protocol,
+                wire_protocol,
                 extra.context_window,
                 extra.max_tokens,
                 extra.supports_vision,
@@ -1987,7 +2093,11 @@ fn save_provider_and_models(
             provider.models.push(model);
         }
     }
-    apply_protocol_to_provider(&mut provider, confirm.draft.protocol);
+    apply_protocol_to_provider(
+        &mut provider,
+        confirm.draft.protocol,
+        confirm.draft.effective_wire_protocol(),
+    );
     manager.update_config(|c| {
         if let Some(slot) = c.providers.iter_mut().find(|p| p.id == id) {
             *slot = provider;
@@ -2104,7 +2214,7 @@ fn handle_paste(state: &mut PanelState, text: &str) {
             FormField::Name => form.draft.name.push_str(text),
             FormField::Address => form.draft.address.push_str(text),
             FormField::Key => form.draft.key_input.push_str(text),
-            FormField::Protocol => {}
+            FormField::Api | FormField::Protocol => {}
         },
         View::ProviderModels(view) => {
             view.filter.push_str(text);
@@ -2349,19 +2459,31 @@ async fn handle_connection_form_key(
             form.field = form.field.prev();
             return Ok(Action::Continue);
         }
-        KeyCode::Left if form.field == FormField::Protocol => {
+        KeyCode::Left if form.field == FormField::Api => {
             let next = form.draft.protocol.step(-1);
             step_protocol(&mut form.draft, next);
             return Ok(Action::Continue);
         }
-        KeyCode::Right if form.field == FormField::Protocol => {
+        KeyCode::Right if form.field == FormField::Api => {
             let next = form.draft.protocol.step(1);
             step_protocol(&mut form.draft, next);
             return Ok(Action::Continue);
         }
-        KeyCode::Char(' ') if form.field == FormField::Protocol && !control => {
+        KeyCode::Char(' ') if form.field == FormField::Api && !control => {
             let next = form.draft.protocol.step(1);
             step_protocol(&mut form.draft, next);
+            return Ok(Action::Continue);
+        }
+        KeyCode::Left if form.field == FormField::Protocol => {
+            step_wire_protocol(&mut form.draft, -1);
+            return Ok(Action::Continue);
+        }
+        KeyCode::Right if form.field == FormField::Protocol => {
+            step_wire_protocol(&mut form.draft, 1);
+            return Ok(Action::Continue);
+        }
+        KeyCode::Char(' ') if form.field == FormField::Protocol && !control => {
+            step_wire_protocol(&mut form.draft, 1);
             return Ok(Action::Continue);
         }
         KeyCode::Backspace => {
@@ -2375,7 +2497,7 @@ async fn handle_connection_form_key(
                 FormField::Key => {
                     form.draft.key_input.pop();
                 }
-                FormField::Protocol => {}
+                FormField::Api | FormField::Protocol => {}
             }
             return Ok(Action::Continue);
         }
@@ -2384,7 +2506,7 @@ async fn handle_connection_form_key(
                 FormField::Name => form.draft.name.clear(),
                 FormField::Address => form.draft.address.clear(),
                 FormField::Key => form.draft.key_input.clear(),
-                FormField::Protocol => {}
+                FormField::Api | FormField::Protocol => {}
             }
             return Ok(Action::Continue);
         }
@@ -2393,7 +2515,7 @@ async fn handle_connection_form_key(
                 FormField::Name => form.draft.name.push(ch),
                 FormField::Address => form.draft.address.push(ch),
                 FormField::Key => form.draft.key_input.push(ch),
-                FormField::Protocol => {}
+                FormField::Api | FormField::Protocol => {}
             }
             return Ok(Action::Continue);
         }
@@ -2472,6 +2594,7 @@ async fn handle_connection_form_key(
 
 fn step_protocol(draft: &mut ConnectionDraft, next: Protocol) {
     draft.protocol = next;
+    draft.wire_protocol = next.default_wire_protocol().to_owned();
     if is_default_protocol_url(&draft.address) {
         draft.address = next.default_url().to_owned();
     } else if interactive_config::is_opencode_url(&draft.address) {
@@ -2482,6 +2605,11 @@ fn step_protocol(draft: &mut ConnectionDraft, next: Protocol) {
         };
         draft.address = format!("https://opencode.ai{suffix}");
     }
+}
+
+fn step_wire_protocol(draft: &mut ConnectionDraft, delta: isize) {
+    let current = draft.effective_wire_protocol();
+    draft.wire_protocol = draft.protocol.step_wire_protocol(current, delta).to_owned();
 }
 
 async fn handle_provider_models_key(
@@ -3031,7 +3159,7 @@ mod tests {
         p.name = name.into();
         p.base_url = url.into();
         p.api_key = Some("sk-test".into());
-        apply_protocol_to_provider(&mut p, protocol);
+        apply_protocol_to_provider(&mut p, protocol, protocol.default_wire_protocol());
         p
     }
 
@@ -3057,7 +3185,8 @@ mod tests {
             .map(|(line, _)| line.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("protocol  OpenAI"));
+        assert!(text.contains("api       OpenAI"));
+        assert!(text.contains("protocol  openai-completions"));
         assert!(!text.contains("OpenAI Responses"));
     }
 
@@ -3257,19 +3386,70 @@ mod tests {
     fn protocol_cycling_updates_default_address_and_renders_chevrons() {
         let mut form = ConnectionFormState {
             draft: ConnectionDraft::blank(false),
-            field: FormField::Protocol,
+            field: FormField::Api,
             editing: false,
             error: None,
         };
         form.draft.name = "opencode".into();
         step_protocol(&mut form.draft, Protocol::OpenAIResponses);
         assert_eq!(form.draft.protocol, Protocol::OpenAIResponses);
+        assert_eq!(form.draft.effective_wire_protocol(), "openai-responses");
         assert_eq!(form.draft.address, "https://api.openai.com/v1");
         let (lines, _, _) = render_connection_form(&form, 100);
         let text: String = lines.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("\n");
         assert!(text.contains("name      opencode"));
-        assert!(text.contains("> protocol  \u{2039} OpenAI Responses \u{203a}"));
+        assert!(text.contains("> api       \u{2039} OpenAI Responses \u{203a}"));
+        assert!(text.contains("  protocol  openai-responses"));
         assert!(text.contains("address   https://api.openai.com/v1"));
+
+        form.field = FormField::Protocol;
+        step_wire_protocol(&mut form.draft, 1);
+        assert_eq!(
+            form.draft.effective_wire_protocol(),
+            "openai-codex-responses"
+        );
+        let (lines, _, _) = render_connection_form(&form, 100);
+        let text: String = lines.iter().map(|(l, _)| l.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("  api       OpenAI Responses"));
+        assert!(text.contains("> protocol  \u{2039} openai-codex-responses \u{203a}"));
+    }
+
+    #[test]
+    fn codex_responses_protocol_round_trips_through_save_and_edit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(tmp.path().to_path_buf()).unwrap();
+        let mut draft = ConnectionDraft::blank(true);
+        draft.name = "codex-proxy".into();
+        step_protocol(&mut draft, Protocol::OpenAIResponses);
+        step_wire_protocol(&mut draft, 1);
+        draft.address = "http://127.0.0.1:8080/v1".into();
+        draft.key_input = "sk-proxy-key".into();
+        assert_eq!(draft.effective_wire_protocol(), "openai-codex-responses");
+
+        let mut confirm = ModelConfirmState::manual(draft, None, false, None);
+        confirm.model_id = "gpt-6.2-astra".into();
+        let (provider_id, model_id) = save_provider_and_models(&paths, &confirm).unwrap();
+        assert_eq!(provider_id, "codex-proxy");
+        assert_eq!(model_id, "gpt-6.2-astra");
+
+        let saved = paths.read_config().unwrap();
+        let provider = saved
+            .providers
+            .iter()
+            .find(|p| p.id == "codex-proxy")
+            .unwrap();
+        assert_eq!(provider.provider_type, "openai");
+        assert_eq!(
+            provider.models[0].api.as_deref(),
+            Some("openai-codex-responses")
+        );
+
+        let reloaded = ConnectionDraft::from_provider(provider);
+        assert_eq!(reloaded.protocol, Protocol::OpenAIResponses);
+        assert_eq!(
+            reloaded.effective_wire_protocol(),
+            "openai-codex-responses"
+        );
     }
 
     #[test]

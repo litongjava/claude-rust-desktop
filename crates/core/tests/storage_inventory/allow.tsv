@@ -76,7 +76,7 @@ crates/core/src/services/session_goals.rs	with_conn	5	42c803895bcbd7f09e1d72128b
 crates/core/src/services/session_import.rs	with_conn	2	9d1d401517c9554bbfebada705c25a32659f0936d25f048a0ae46ce69b25d6e4	DbManager backup/import adapter
 crates/core/src/services/session_messages.rs	Connection::open	2	a529641487af3ff9c39fee1733d900e51bceb8fbe925dd95bdfd9f7de09996f8	DbManager mailbox and family adapters and lock fixtures
 crates/core/src/services/session_messages.rs	peripheral_settings	1	4b1ece4f0055ccad4f8093703a3668c36c026f2fc3feceb3286e58c39f69e5d3	DbManager mailbox and family adapters and lock fixtures
-crates/core/src/services/session_messages.rs	with_conn	8	97e541982da72a00b6f79cbd85ecc609ef7cec940c2d3e02568a73b445efb750	DbManager mailbox and family adapters and lock fixtures
+crates/core/src/services/session_messages.rs	with_conn	8	c6ce85d7ae5f3d743e312192de0b6bed7f8513a523ac7496c8f92731912da981	DbManager mailbox and family adapters and lock fixtures
 crates/core/src/services/session_parking.rs	peripheral_settings	1	df4385ddb55df9691f1051b21adf5beefdbcc6e897f9738d243c038b724039aa	Colocated session_parking repository fixture
 crates/core/src/services/session_permission_mode.rs	with_conn	1	5fccce3241cc33e69ef29a1490594d753a17c94c7751afdedb3f559a50461c8f	Repository retry budget fixture
 crates/core/src/services/session_workspace.rs	with_conn	2	fa6bf7ddfdcbef622fe1c9ab2792af3e9cfdbea800de28b6d15541eb8fccc73a	Workspace binding repository fixture
@@ -98,7 +98,7 @@ crates/core/src/tools/monitor_completion.rs	Connection::open	1	0be7acd37e776769f
 crates/core/src/tools/plan_import.rs	Connection::open	14	6b4b29b931044aa29edd9c06f3635eaa32560b1f48e0859d4608619c2003fa53	Explicit standalone task database import and rollback fixtures
 crates/core/src/tools/scheduled.rs	Connection::open	2	e3615be898f929a49a84e1e4b0d9bd6dd60847c24710aebf957f48f963bbfe1f	Standalone schedule database
 crates/core/src/tools/shell_notifications.rs	Connection::open	3	40e2e3f9fc96b4572dcca588ea3a73c25db89540cd28b08e2b67c5227fbe2588	Per-session task notification claim store and its colocated test
-crates/core/src/tools/tasks.rs	Connection::open	8	1002dc0d39e631cae47ea57c1fad53bc67429d47addcde81a2cbb4679d7cf40d	Standalone task records and temporary WAL contention fixtures
+crates/core/src/tools/tasks.rs	Connection::open	10	2ac272c65184cd1b8a6c97a4951d71bf499d9ceb969fc837cbe7597f0734ee83	Standalone task records, read-only todo snapshots, legacy todo and WAL contention fixtures
 crates/core/src/worktree/session.rs	Connection::open	1	5a83b8af97489da936018e98dda7bbb38394d93706dee7bc436b7aa06cd56ab1	Colocated session repository fixture
 crates/core/tests/agent_memory/agent_import.rs	Connection::open	1	8ec869ecc1192224c2e178deb28514185f00a0327a66e3de14222dd8941a1bd4	agent_import integration or repository fixture
 crates/core/tests/agent_memory/scheduled_prompts.rs	Connection::open	1	924c148587f1992956162241fa3906edd5f2e07266c8f50b8073c0fb1d696195	scheduled_prompts integration or repository fixture
@@ -122,3 +122,4 @@ crates/core/tests/support/session_sql.rs	Connection::open	1	7439f4f54f862e02509d
 src-tauri/tests/conversation_images_bridge.rs	Connection::open	1	530fc5389ffed006d5e3c1f2419ac8e971175d0bf8b0f070beea343acd92e70c	conversation_images_bridge integration or repository fixture
 crates/core/src/db/peripheral_schemas.rs	Connection::open	1	5a83b8af97489da936018e98dda7bbb38394d93706dee7bc436b7aa06cd56ab1	Schema unit test opens an in-memory database only
 crates/core/src/db/peripheral_schemas.rs	peripheral_settings	2	fe77bdf80bc7bc68e57032b9581e7d9a69cb86bd0f97848e4a01a90e6ec60131	Unified peripheral DDL and its legacy table-name list for the prefix rename
+crates/cli/tests/terminal_pty/background_panel.rs	Connection::open	1	4e6e9a49eae844f4e1a13d1a0d533b4e7e90bdf5934e70101fa10cebc30f58c2	The /tasks panel test reads and locks its own session task database

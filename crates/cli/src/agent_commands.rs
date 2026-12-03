@@ -1,4 +1,5 @@
-//! Shared implementation of `dcl agents model` and `/agents model`.
+//! Shared implementations for `dcl agents` and `/agents`.
+pub(crate) mod center;
 use anyhow::{ensure, Result};
 use deepseek_code_core::{runtime::RuntimePaths, services::agents};
 use std::collections::BTreeSet;

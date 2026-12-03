@@ -1,6 +1,6 @@
 //! Interactive session settings persisted alongside the shared conversation.
 use deepseek_code_core::db::session_store::{settings, SessionAccess, Stores};
-use crate::session::Session;
+use crate::{args::OutputFormat, compaction::compaction_notice, session::Session};
 use deepseek_code_core::services::compaction::{
     AutoCompactionGate, CompactionTracker, GenerationFailure,
 };
@@ -34,13 +34,17 @@ impl Settings {
         }
     }
 
-    fn compact_reminder_percent(&self) -> u8 {
-        self.compact_reminder_percent.unwrap_or(settings::DEFAULT_COMPACT_REMINDER_PERCENT)
+    /// The reminder threshold for this window, or the small-window default
+    /// when the model has no configured window.
+    fn compact_reminder_percent(&self, window: Option<u64>) -> u8 {
+        self.compact_reminder_percent.unwrap_or_else(|| {
+            window.map_or(settings::DEFAULT_COMPACT_REMINDER_PERCENT, settings::default_compact_reminder_percent)
+        })
     }
 }
 
-/// Compacts at 80% of the window by default, leaving a fifth for the next
-/// response and for summarization, e.g. 160k of a 200k window.
+/// Compacts at 80% of the window by default (45% for windows of 1M tokens or
+/// more), e.g. 160k of a 200k window or 450k of a 1M window.
 fn default_autocompact_tokens(window: u64) -> Option<u64> {
     settings::default_autocompact_tokens(window)
 }
@@ -92,12 +96,17 @@ pub fn set_effort(session: &Session, effort: Option<&str>) -> Result<()> {
     save(&session.store.db, &session.id, &settings)
 }
 
+fn remember_effort(session: &Session, level: &str) -> Result<()> {
+    set_effort(session, Some(level))?;
+    crate::config::save_default_effort(&session.paths, (level != "default").then_some(level))
+}
+
 /// Adjust the persisted effort for subsequent model requests.
 pub async fn step_effort(session: &Session, up: bool) -> Result<String> {
     let current = effective_effort(session, session.selected_provider().await?.model.effort.as_deref())?;
     let index = EFFORTS.iter().position(|level| Some(*level) == current.as_deref()).unwrap_or(0);
     let index = if up { (index + 1).min(EFFORTS.len() - 1) } else { index.saturating_sub(1) };
-    set_effort(session, Some(EFFORTS[index]))?;
+    remember_effort(session, EFFORTS[index])?;
     Ok(format!("Reasoning effort: {} (next turn)", EFFORTS[index]))
 }
 
@@ -118,7 +127,7 @@ pub fn copy_settings(db: &Stores, from: &str, to: &str) -> Result<()> {
 }
 
 /// The levels /effort and the model picker offer, in order.
-pub(crate) const EFFORTS: [&str; 6] = ["default", "low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORTS: [&str; 7] = ["default", "off", "low", "medium", "high", "xhigh", "max"];
 
 /// The session's effort setting, None for the model default.
 pub(crate) fn session_effort(session: &Session) -> Result<Option<String>> {
@@ -210,6 +219,10 @@ pub(crate) async fn status_bar(session: &Session) -> crate::terminal::status_bar
         .flatten()
         .unwrap_or_default();
     crate::terminal::status_bar::StatusBarData {
+        active_mode: deepseek_code_core::modes::active_mode_id_for_workspace(
+            &session.paths.data_dir,
+            Some(&session.workspace),
+        ),
         model: session.binding_state().model.clone(),
         effort,
         user_host: crate::terminal::status_bar::current_user_host(),
@@ -366,7 +379,7 @@ pub(crate) fn compact_reminder_label(session: &Session) -> Result<String> {
 
 fn parse_effort(argument: &str) -> Result<Option<String>> {
     ensure!(
-        ["default", "off", "low", "medium", "high", "xhigh", "max"].contains(&argument),
+        EFFORTS.contains(&argument),
         "Usage: /effort default|off|low|medium|high|xhigh|max (model support varies)"
     );
     Ok((argument != "default").then(|| argument.to_owned()))
@@ -477,15 +490,14 @@ pub async fn handle(
                 command_eprintln!("{}", step_effort(session, argument == "+").await?);
                 return Ok(true);
             }
-            let mut settings = load(&session.store.db, &session.id)?;
-            if !argument.is_empty() {
-                settings.effort = parse_effort(argument)?;
-                save(&session.store.db, &session.id, &settings)?;
+            if argument.is_empty() {
+                let fallback = session.selected_provider().await?.model.effort;
+                let effort = effective_effort(session, fallback.as_deref())?;
+                command_eprintln!("Session effort: {}", effort.as_deref().unwrap_or("default"));
+            } else {
+                remember_effort(session, argument)?;
+                command_eprintln!("Session effort: {argument} (also saved for new sessions)");
             }
-            command_eprintln!(
-                "Session effort: {} (default follows --effort or the model default)",
-                settings.effort.as_deref().unwrap_or("default")
-            );
         }
         "/autocompact" => {
             let mut settings = load(&session.store.db, &session.id)?;
@@ -505,8 +517,14 @@ pub async fn handle(
             let status = match (settings.autocompact_percent, settings.autocompact_off) {
                 (Some(percent), _) => format!("{percent}% of configured context window (checked before each turn and during long turns)"),
                 (None, true) => "off".into(),
-                (None, false) => match session.context_window().await.and_then(|window| default_autocompact_tokens(window as u64)) {
-                    Some(tokens) => format!("on at {tokens} tokens (default: 80% of the context window)"),
+                (None, false) => match session.context_window().await.map(u64::from) {
+                    Some(window) => match default_autocompact_tokens(window) {
+                        Some(tokens) => format!(
+                            "on at {tokens} tokens (default: {}% of the context window)",
+                            settings::default_autocompact_percent(window)
+                        ),
+                        None => "on by default once the model has a configured context window".into(),
+                    },
                     None => "on by default once the model has a configured context window".into(),
                 },
             };
@@ -521,7 +539,8 @@ pub async fn handle(
                 settings.compact_reminder_percent = Some(parse_compact_reminder_threshold(argument)?);
                 save(&session.store.db, &session.id, &settings)?;
             }
-            let percent = settings.compact_reminder_percent();
+            let window = session.context_window().await.map(u64::from);
+            let percent = settings.compact_reminder_percent(window);
             let default = if settings.compact_reminder_percent.is_some() { "" } else { " (default)" };
             command_eprintln!("Compact reminder: {percent}% of the configured context window{default}");
         }
@@ -630,10 +649,9 @@ pub(crate) fn is_live_inspection(line: &str) -> bool {
         line,
         "/agents"
             | "/subagents"
-            | "/list-agents"
-            | "/list-agents list"
-            | "/list-agents inbox"
-            | "/list-agents sent"
+            | "/subagents list"
+            | "/subagents inbox"
+            | "/subagents sent"
             | "/copy-session-id"
             | "/status"
             | "/status --check"
@@ -641,9 +659,7 @@ pub(crate) fn is_live_inspection(line: &str) -> bool {
             | "/effort -"
             | "/tasks"
             | "/tasks list"
-    ) || line
-        .strip_prefix("/tasks show ")
-        .is_some_and(|id| id.split_whitespace().count() == 1)
+    ) || crate::background_commands::task_output_id(line).is_some()
 }
 
 /// The answer for `is_live_inspection`, or None for every other command.
@@ -656,17 +672,16 @@ pub async fn live_inspection(session: &Session, prompt: &str) -> Option<String> 
             .unwrap_or_else(|error| format!("{error:#}")));
     }
     if prompt.trim() == "/agents" {
-        return Some(session.selected_session().and_then(|owner| crate::extended_commands::active_agents_for(&session.paths, &owner))
+        return Some(crate::services::context(&session.paths).and_then(|context| crate::agent_commands::center::text(&context, None))
             .unwrap_or_else(|error| format!("Agents: {error:#}")));
     }
-    if prompt.trim() == "/subagents" {
-        return Some(crate::services::context(&session.paths).and_then(|context| crate::terminal::subagents::entries(&context, &session.id)).map(|entries| entries.into_iter().map(|entry| format!("- {}{}  {}", entry.label, if entry.current { " (current)" } else { "" }, entry.id)).collect::<Vec<_>>().join("\n")).unwrap_or_else(|error| format!("Subagents: {error:#}")));
+    if matches!(prompt.trim(), "/subagents" | "/subagents list") {
+        return Some(crate::services::context(&session.paths)
+            .and_then(|context| crate::agent_commands::center::text(&context, Some(&session.id)))
+            .unwrap_or_else(|error| format!("Subagents: {error:#}")));
     }
-    if prompt.trim().starts_with("/list-agents") {
-        let result = match prompt.split_whitespace().nth(1) {
-            Some("inbox" | "sent") => crate::services::context(&session.paths).and_then(|context| deepseek_code_core::tools::agent_messages::execute_live(&context, &session.id, serde_json::json!({"operation":if prompt.trim().ends_with("sent") { "sent" } else { "receive" },"unread_only":false}))),
-            _ => crate::extended_commands::peer_sessions(&session.store, &session.paths.data_dir, &session.workspace, &session.id).map(|peers| serde_json::json!(peers)),
-        };
+    if matches!(prompt.trim(), "/subagents inbox" | "/subagents sent") {
+        let result = crate::services::context(&session.paths).and_then(|context| deepseek_code_core::tools::agent_messages::execute_live(&context, &session.id, serde_json::json!({"operation":if prompt.trim().ends_with("sent") { "sent" } else { "receive" },"unread_only":false})));
         return Some(
             result
                 .and_then(|value| Ok(serde_json::to_string_pretty(&value)?))
@@ -981,6 +996,7 @@ pub async fn reactive_compact(
     admitted: Option<&str>,
     turn: &mut deepseek_code_core::db::turn_repo::TurnTimer,
     gate: &AutoCompactionGate,
+    format: OutputFormat,
 ) -> Result<Option<String>> {
     if let Some(error) = gate.provider_rejection() {
         return Err(error);
@@ -1001,9 +1017,18 @@ pub async fn reactive_compact(
     if !rows.iter().skip(start + 2).any(|row| row.id == input) {
         return Ok(None);
     }
-    crate::compaction::notice("Context limit reached; compacting the conversation and retrying…");
-    if let Err(error) =
-        compact_automatic(gate, session, "", CompactionTracker::before_input(&input)).await
+    compaction_notice(
+        format,
+        "Context limit reached; compacting the conversation and retrying…",
+    )?;
+    if let Err(error) = compact_automatic(
+        gate,
+        session,
+        "",
+        CompactionTracker::before_input(&input),
+        format,
+    )
+    .await
     {
         if let Some(stop) = gate.provider_rejection() {
             return Err(stop);
@@ -1022,23 +1047,28 @@ pub async fn prepare_turn(
     context_window: Option<u32>,
     lease: Option<std::sync::Arc<deepseek_code_core::services::session_messages::ExecutionLease>>,
     gate: &AutoCompactionGate,
-) -> Result<()> {
+    format: OutputFormat,
+) -> Result<bool> {
     if !gate.may_start() {
-        return Ok(());
+        return Ok(false);
     }
     // A request the model queued is honored before this prompt even when the
     // history is below the automatic threshold. It is consumed exactly once.
-    let shard=session.selected_session()?;
-    if let Some(lease)=lease {
-        let claim=shard.delivery_under_lease(lease)?.claim_compaction()?;
-        if let Some(claim)=claim {
-            crate::compaction::notice("Compacting the conversation as the model requested…");
+    let shard = session.selected_session()?;
+    if let Some(lease) = lease {
+        let claim = shard.delivery_under_lease(lease)?.claim_compaction()?;
+        if let Some(claim) = claim {
+            compaction_notice(
+                format,
+                "Compacting the conversation as the model requested…",
+            )?;
             return defer_generation_failure(
                 compact_automatic(
                     gate,
                     session,
                     &claim.keep,
                     CompactionTracker::for_claim(&claim),
+                    format,
                 )
                 .await,
             );
@@ -1048,30 +1078,36 @@ pub async fn prepare_turn(
     let window = match context_window.filter(|v| *v > 0) {
         Some(window) => window,
         // The default needs a window; an explicit percent asks for one.
-        None if settings.autocompact_percent.is_none() => return Ok(()),
+        None if settings.autocompact_percent.is_none() => return Ok(false),
         None => anyhow::bail!("Autocompact is enabled but this model has no configured context window; use /autocompact off or configure the model"),
     };
     let Some(threshold) = settings.autocompact_tokens(window as u64) else {
-        return Ok(());
+        return Ok(false);
     };
     let (messages, estimated) = active_history(session)?;
     if messages < 2 || (estimated as u64) < threshold {
-        return Ok(());
+        return Ok(false);
     }
-    crate::compaction::notice(&format!(
-        "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
-    ));
+    compaction_notice(
+        format,
+        &format!(
+            "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
+        ),
+    )?;
     defer_generation_failure(
-        compact_automatic(gate, session, "", CompactionTracker::default()).await,
+        compact_automatic(gate, session, "", CompactionTracker::default(), format).await,
     )
 }
 
 // Only a failed generation can be deferred. Cancellation, stale snapshots,
 // permissions and storage errors keep their existing disposition.
-fn defer_generation_failure(result: Result<()>) -> Result<()> {
+// Returns `Ok(true)` when compaction generation failed and was deferred so the
+// caller can fall back to microcompact; `Ok(false)` otherwise.
+fn defer_generation_failure(result: Result<()>) -> Result<bool> {
     match result {
-        Err(error) if error.is::<GenerationFailure>() => Ok(()),
-        other => other,
+        Ok(()) => Ok(false),
+        Err(error) if error.is::<GenerationFailure>() => Ok(true),
+        Err(other) => Err(other),
     }
 }
 
@@ -1081,8 +1117,9 @@ async fn compact_automatic(
     session: &Session,
     instructions: &str,
     tracker: CompactionTracker,
+    format: OutputFormat,
 ) -> Result<()> {
-    use deepseek_code_core::services::compaction::compact_with_hooks_tracked;
+    use deepseek_code_core::services::compaction::compact_on_host;
     anyhow::ensure!(gate.may_start(), "Automatic compaction is in cooldown");
     let context = crate::services::context(&session.paths)?;
     let state = session.binding_state();
@@ -1091,8 +1128,8 @@ async fn compact_automatic(
         tokio::select! {
             biased;
             _ = session.sdk_cancelled() => None,
-            result = crate::hook_progress::during(&session.id, session.sdk_permissions.is_none(), compact_with_hooks_tracked(
-                &session.engine, &context, &session.workspace, &session.id,
+            result = crate::hook_progress::during(&session.id, session.sdk_permissions.is_none(), compact_on_host(
+                &session.engine, session, &context, &session.workspace, &session.id,
                 &state.provider_id, &state.model, instructions, "auto", Some(&tracker),
             )) => Some(result),
             _ = crate::signals::interrupted() => None,
@@ -1106,18 +1143,22 @@ async fn compact_automatic(
         }
         Some(Ok(report)) => (report, false),
         None => (crate::repl::committed_after_cancel(
-            &tracker, "Interrupted: automatic compaction cancelled before it was saved; original transcript retained",
+            session, &tracker, "Interrupted: automatic compaction cancelled before it was saved; original transcript retained",
         )?.report, true),
     };
     gate.committed();
-    for warning in &report.warnings {
-        crate::compaction::notice(&format!("Hook: {warning}"));
+    if format == OutputFormat::StreamJson {
+        crate::compaction::emit_reset(&session.id, &report.message_id, "auto_compact")?;
     }
-    crate::compaction::notice(&crate::compaction::completion_report(&report));
+    for warning in &report.warnings {
+        compaction_notice(format, &format!("Hook: {warning}"))?;
+    }
+    compaction_notice(format, &crate::compaction::completion_report(&report))?;
     if cancelled {
-        crate::compaction::notice(
+        compaction_notice(
+            format,
             "Stopped the remaining post-compaction steps; summary already saved.",
-        );
+        )?;
         anyhow::bail!("Interrupted: automatic compaction cancelled after commit");
     }
     Ok(())
@@ -1130,6 +1171,11 @@ mod tests {
     #[test]
     fn only_status_answers_while_a_turn_runs() {
         assert!(is_live_inspection("/copy-session-id"));
+        for command in ["/subagents", "/subagents list", "/subagents inbox", "/subagents sent"] {
+            assert!(is_live_inspection(command), "{command}");
+        }
+        assert!(!is_live_inspection("/list-agents"));
+        assert!(!is_live_inspection("/subagents message child hello"));
         assert!(!is_live_inspection("/copy-session-id extra"));
         assert!(is_live_inspection("/agents"));
         assert!(!is_live_inspection("/agents definitions"));
@@ -1139,6 +1185,8 @@ mod tests {
         assert!(is_live_inspection("/tasks"));
         assert!(is_live_inspection("/tasks list"));
         assert!(is_live_inspection("/tasks show example"));
+        assert!(is_live_inspection("/tasks logs example"));
+        assert!(!is_live_inspection("/tasks logs example extra"));
         assert!(!is_live_inspection("/tasks cancel example"));
         assert!(!is_live_inspection("/tasks show example extra"));
         for queued in [
@@ -1150,6 +1198,16 @@ mod tests {
         ] {
             assert!(!is_live_inspection(queued), "{queued}");
         }
+    }
+
+    #[test]
+    fn compact_reminder_default_follows_the_window_unless_set() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.compact_reminder_percent(None), 60);
+        assert_eq!(settings.compact_reminder_percent(Some(999_999)), 60);
+        assert_eq!(settings.compact_reminder_percent(Some(1_000_000)), 40);
+        settings.compact_reminder_percent = Some(70);
+        assert_eq!(settings.compact_reminder_percent(Some(1_000_000)), 70);
     }
 
     #[test]
@@ -1169,9 +1227,12 @@ mod tests {
     fn autocompact_defaults_to_eighty_percent_until_turned_off() {
         let mut settings = Settings::default();
         assert_eq!(settings.autocompact_tokens(200_000), Some(160_000));
-        assert_eq!(settings.autocompact_tokens(1_000_000), Some(800_000));
+        assert_eq!(settings.autocompact_tokens(999_999), Some(799_999));
+        // Windows of 1M tokens or more compact at 45% by default.
+        assert_eq!(settings.autocompact_tokens(1_000_000), Some(450_000));
         settings.autocompact_percent = Some(50);
         assert_eq!(settings.autocompact_tokens(200_000), Some(100_000));
+        assert_eq!(settings.autocompact_tokens(1_000_000), Some(500_000));
         settings.autocompact_percent = None;
         settings.autocompact_off = true;
         assert_eq!(settings.autocompact_tokens(200_000), None);

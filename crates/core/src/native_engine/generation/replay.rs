@@ -25,21 +25,26 @@ pub(super) struct Replay<'a> {
     pub focus: &'a str,
     pub has_main_turn: bool,
     pub source_tokens: u64,
+    pub previous_window: Option<Value>,
     pub media: Vec<MediaRow>,
 }
 
 pub(in crate::native_engine) async fn summarize_replay(
     provider: ResolvedProvider,
     system: &str,
-    rows: Vec<Value>,
+    mut rows: Vec<Value>,
     focus: &str,
     has_main_turn: bool,
     wire: WireRequest,
     window: Option<WireRequest>,
+    previous_window: Option<Value>,
     checkpoint: &mut Checkpoint<'_>,
-) -> Result<String> {
+) -> Result<crate::services::compaction::GeneratedSummary> {
     // A cold import or oversized history must still be recoverable from before
     // local compression. Count the typed rows with the normal turn estimator.
+    for row in &mut rows {
+        normalize_fragment_row(row);
+    }
     let source_tokens = TokenCounter::estimate(&rows) as u64;
     let focus = focus.trim();
     let mut text = if focus.is_empty() {
@@ -75,6 +80,7 @@ pub(in crate::native_engine) async fn summarize_replay(
         focus,
         has_main_turn,
         source_tokens,
+        previous_window,
         media,
     };
     summarize_history(
@@ -104,13 +110,14 @@ fn image_request(
             role: "user".into(),
             content: multimodal::anthropic_content(&content)?,
         };
-        let body = AnthropicClient::new().request_body(
+        let body = AnthropicClient::request_body(
             provider,
             vec![message],
             Some(system),
             vec![],
             output,
             false,
+            None,
         )?;
         WireRequest {
             api: "anthropic-messages".into(),
@@ -119,13 +126,14 @@ fn image_request(
         }
     } else {
         let message = serde_json::from_value(json!({"role":"user", "content":content}))?;
-        OpenAIClient::new().request_body(
+        OpenAIClient::request_body(
             provider,
             vec![message],
             Some(system),
             vec![],
             output,
             Some(session),
+            None,
         )?
     };
     let usage = ContextUsage::from_body(&wire.api, &wire.body, None, output);
@@ -215,4 +223,89 @@ pub(super) fn recovery_sections<'a>(
         sections.push((&input[offset..], summarizer.fallback.clone()));
     }
     Ok(sections)
+}
+
+/// Serialize the readable transcript without embedding a second, provider-native copy.
+fn normalize_fragment_row(row: &mut Value) {
+    let Some(native) = row
+        .as_object_mut()
+        .and_then(|row| row.remove("provider_content"))
+    else {
+        return;
+    };
+    // A fragment is plain transcript text, even if its destination is Responses.
+    // Preserve readable reasoning from older records that lack a normalized copy.
+    if native["api"] == "openai-responses" && row["reasoning_content"].is_null() {
+        let text: Vec<_> = native["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|item| {
+                ["summary", "content"].into_iter().flat_map(move |field| {
+                    crate::native_engine::reasoning::plaintext_parts(item, field)
+                })
+            })
+            .collect();
+        if !text.is_empty() {
+            row["reasoning_content"] = json!(text.join("\n"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_fragment_row;
+    use serde_json::json;
+
+    #[test]
+    fn strips_opaque_encrypted_reasoning_and_keeps_readable_fields() {
+        let mut row = json!({
+            "role": "assistant",
+            "content": "checked files",
+            "provider_content": {
+                "api": "openai-responses",
+                "items": [
+                    {
+                        "type": "reasoning",
+                        "content": [],
+                        "encrypted_content": "gAAAAABr_opaque_ciphertext"
+                    }
+                ]
+            }
+        });
+        normalize_fragment_row(&mut row);
+        assert!(row.get("provider_content").is_none());
+        assert_eq!(row["content"], "checked files");
+
+        let mut with_summary = json!({
+            "role": "assistant",
+            "content": "done",
+            "provider_content": {
+                "api": "openai-responses",
+                "items": [
+                    {
+                        "type": "reasoning",
+                        "summary": [{"type": "summary_text", "text": "verified plan"}],
+                        "encrypted_content": "gAAAAABr_opaque_ciphertext"
+                    }
+                ]
+            }
+        });
+        normalize_fragment_row(&mut with_summary);
+        assert!(with_summary.get("provider_content").is_none());
+        assert_eq!(with_summary["reasoning_content"], "verified plan");
+    }
+    #[test]
+    fn fragment_contains_only_normalized_content_after_a_responses_turn() {
+        let mut row =
+            json!({"role":"assistant","content":"Read the note","tool_calls":[{"id":"call_1"}]});
+        let expected = row.clone();
+        row["provider_content"] = json!({"api":"openai-responses","items":[
+            {"id":"msg_issuer","type":"message","content":[{"type":"output_text","text":"Read the note",
+                "annotations":[{"url":"https://issuer.invalid/private"}]}]},
+            {"id":"fc_issuer","type":"function_call","arguments":"{}"}
+        ]});
+        normalize_fragment_row(&mut row);
+        assert_eq!(row, expected);
+    }
 }

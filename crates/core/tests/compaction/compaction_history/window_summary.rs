@@ -4,6 +4,7 @@ use super::*;
 mod session_sql;
 use deepseek_code_core::db::message_repo;
 use deepseek_code_core::native_engine::token_counter::TokenCounter;
+use deepseek_code_core::native_engine::tool_loop::EngineEvent;
 use session_sql::FixtureSql;
 
 const NOTICE: &str = "<task-notification>\n<task-id>deploy</task-id>\n<status>pending</status>\n<summary>Wait for the signed package</summary>\n</task-notification>";
@@ -59,7 +60,35 @@ fn fill_window(f: &Fixture) -> anyhow::Result<usize> {
 
 async fn apply_pressure(f: &mut Fixture) -> anyhow::Result<()> {
     f.provider.models[0].context_window = Some((fill_window(f)? + 6000) as u32);
-    f.send_normal(None).await;
+    let shard = f.store.db.open_session(&f.id)?;
+    let (messages, boundary) = shard.read(|r| r.model_history(&f.provider.api_format))?;
+    let request = serde_json::from_value(json!({"conversation_id":f.id, "messages":messages,
+        "context_boundary":boundary, "system_prompt":"Custom session instructions",
+        "model":"model", "provider_id":"fixture", "workspace_path":f.root.path()}))?;
+    let mut events = f.engine().send_message_with_history(request, false).await?;
+    let mut completions = Vec::new();
+    while let Some(event) = events.recv().await {
+        match event {
+            EngineEvent::Error(text) => panic!("{text}"),
+            EngineEvent::CompactionNotice(text) if text.contains("messages summarized") => {
+                completions.push(text)
+            }
+            _ => {}
+        }
+    }
+    let report = shard
+        .read(|r| {
+            r.compaction_notice(
+                &r.messages()?
+                    .into_iter()
+                    .rev()
+                    .find(|row| row.is_compact_boundary)
+                    .unwrap()
+                    .id,
+            )
+        })?
+        .unwrap();
+    assert_eq!(completions, [report.notice().join("\n")]);
     Ok(())
 }
 

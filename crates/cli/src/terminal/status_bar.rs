@@ -5,6 +5,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StatusBarData {
+    pub active_mode: String,
     pub model: String,
     pub effort: String,
     pub user_host: Option<String>,
@@ -165,10 +166,10 @@ impl StatusBarData {
     /// Render the status bar into 1 or 2 lines fitted to `width`.
     ///
     /// - Segments are separated by ` | `.
-    /// - `background_label` (e.g. `1 shell · ↓ to manage`) is placed on the
-    ///   second line right after `thread-name`.
-    /// - If the single-line representation exceeds `width`, `thread-name` and
-    ///   subsequent items wrap onto the second line.
+    /// - `background_label` (e.g. `1 shell · ↓ to manage`) is placed at the end.
+    /// - If the single-line representation fits within `width`, render a single
+    ///   line; otherwise `thread-name` and subsequent items wrap onto the second
+    ///   line.
     pub fn render_lines(
         &self,
         mode: &str,
@@ -188,6 +189,11 @@ impl StatusBarData {
         while index < items.len() {
             let item = items[index];
             match item {
+                "mode" => {
+                    if !self.active_mode.is_empty() {
+                        push_group(&mut line1, &mut tail, after_thread, self.active_mode.clone());
+                    }
+                }
                 "permission-mode" => {
                     let label = crate::terminal::style::status_mode(mode);
                     if !label.is_empty() {
@@ -298,10 +304,10 @@ impl StatusBarData {
         if let Some(ref name) = thread_name {
             line2_parts.push(name.clone());
         }
+        line2_parts.extend(tail.iter().cloned());
         if let Some(bg) = background_label.filter(|v| !v.is_empty()) {
             line2_parts.push(bg.to_owned());
         }
-        line2_parts.extend(tail.iter().cloned());
 
         if line2_parts.is_empty() {
             return vec![clip_plain(&line1.join(" | "), width)];
@@ -315,10 +321,9 @@ impl StatusBarData {
             )];
         }
 
-        let force_two_lines = background_label.is_some_and(|v| !v.is_empty());
         let first_joined = line1.join(" | ");
         let second_joined = line2_parts.join(" | ");
-        if !force_two_lines && first_joined.width() + 3 + second_joined.width() <= width {
+        if first_joined.width() + 3 + second_joined.width() <= width {
             return vec![format!("{first_joined} | {second_joined}")];
         }
 
@@ -343,8 +348,8 @@ fn push_group(line1: &mut Vec<String>, tail: &mut Vec<String>, after_thread: boo
     }
 }
 
-/// Fit line 2 (`thread_name | background_label | tail...`) into `width`,
-/// shortening `thread_name` with `…` first so background hints and metrics stay visible.
+/// Fit line 2 (`thread_name | tail... | background_label`) into `width`,
+/// shortening `thread_name` with `…` first so metrics and background hints stay visible.
 fn fit_line2(
     thread_name: Option<&str>,
     background_label: Option<&str>,
@@ -352,13 +357,13 @@ fn fit_line2(
     width: usize,
 ) -> String {
     let mut suffix_parts: Vec<&str> = Vec::new();
-    if let Some(bg) = background_label.filter(|v| !v.is_empty()) {
-        suffix_parts.push(bg);
-    }
     for part in tail {
         if !part.is_empty() {
             suffix_parts.push(part.as_str());
         }
+    }
+    if let Some(bg) = background_label.filter(|v| !v.is_empty()) {
+        suffix_parts.push(bg);
     }
     let suffix = suffix_parts.join(" | ");
     match thread_name.filter(|v| !v.is_empty()) {
@@ -385,6 +390,7 @@ mod tests {
 
     fn sample() -> StatusBarData {
         StatusBarData {
+            active_mode: String::new(),
             model: "deepseek-v4.1-flash".into(),
             effort: "default".into(),
             user_host: Some("dev@debian".into()),
@@ -411,6 +417,26 @@ mod tests {
         assert_eq!(
             lines,
             vec!["bypass | deepseek-v4.1-flash [default] | /Users/ping [main] | CLI session | 70.2K/512K (14%) | $0.12"]
+        );
+    }
+
+    #[test]
+    fn mode_renders_first_and_can_be_disabled_via_statusline_items() {
+        let mut data = sample();
+        data.active_mode = "code".into();
+        let lines = data.render_lines("bypass", None, None, 200);
+        assert!(
+            lines[0].starts_with("code | bypass | "),
+            "mode should be first in status bar: {:?}",
+            lines
+        );
+
+        data.items.retain(|item| item != "mode");
+        let hidden = data.render_lines("bypass", None, None, 200);
+        assert!(
+            hidden[0].starts_with("bypass | "),
+            "removing mode from items should hide it: {:?}",
+            hidden
         );
     }
 
@@ -447,20 +473,32 @@ mod tests {
     }
 
     #[test]
-    fn background_shell_label_moves_to_second_line_after_session_name() {
+    fn background_shell_label_appends_at_end_and_keeps_single_line_when_fitting() {
         let mut data = sample();
-        data.effort = "max".into();
-        data.current_dir = r"D:\code\project\project-harven\deepseek-code-build-speed".into();
-        data.thread_name = Some("# dcl 编译与链接优化".into());
-        let lines = data.render_lines("auto", Some("1 shell · ↓ to manage"), None, 120);
-        assert_eq!(lines.len(), 2);
+        data.current_dir = r"D:\".into();
+        data.git_branch = None;
+        data.thread_name = Some("D盘可删除文件".into());
+        data.context_usage = Some("(26.5k/1m)".into());
+        data.cost = Some("$0.02".into());
+        let single = data.render_lines("bypass", Some("1 shell · ↓ to manage"), None, 120);
         assert_eq!(
-            lines[0],
+            single,
+            vec![r"bypass | deepseek-v4.1-flash [default] | D:\ | D盘可删除文件 | (26.5k/1m) | $0.02 | 1 shell · ↓ to manage"]
+        );
+
+        let mut wide = sample();
+        wide.effort = "max".into();
+        wide.current_dir = r"D:\code\project\project-harven\deepseek-code-build-speed".into();
+        wide.thread_name = Some("# dcl 编译与链接优化".into());
+        let wrapped = wide.render_lines("auto", Some("1 shell · ↓ to manage"), None, 120);
+        assert_eq!(wrapped.len(), 2);
+        assert_eq!(
+            wrapped[0],
             r"auto | deepseek-v4.1-flash [max] | D:\code\project\project-harven\deepseek-code-build-speed [main]"
         );
         assert_eq!(
-            lines[1],
-            "# dcl 编译与链接优化 | 1 shell · ↓ to manage | 70.2K/512K (14%) | $0.12"
+            wrapped[1],
+            "# dcl 编译与链接优化 | 70.2K/512K (14%) | $0.12 | 1 shell · ↓ to manage"
         );
     }
 

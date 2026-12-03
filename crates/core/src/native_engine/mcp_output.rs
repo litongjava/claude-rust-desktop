@@ -398,7 +398,7 @@ pub(crate) fn restore_history(
         }
         if message["role"] == "tool" {
             if let (Some(id), Some(display)) = (
-                message["tool_call_id"].as_str(),
+                crate::db::model_results::result_occurrence(&message, "tool_call_id"),
                 message["content"].as_str(),
             ) {
                 if let Some(content) = McpOutput::load(conn, session, id, display)? {
@@ -414,9 +414,10 @@ pub(crate) fn restore_history(
                 if block["type"] != "tool_result" {
                     continue;
                 }
-                if let (Some(id), Some(display)) =
-                    (block["tool_use_id"].as_str(), block["content"].as_str())
-                {
+                if let (Some(id), Some(display)) = (
+                    crate::db::model_results::result_occurrence(block, "tool_use_id"),
+                    block["content"].as_str(),
+                ) {
                     if let Some(content) = McpOutput::load(conn, session, id, display)? {
                         block["content"] = content.content;
                     }
@@ -587,9 +588,9 @@ mod tests {
         .unwrap();
 
         let mut history = vec![
-            json!({"role":"tool","tool_call_id":"call-1","content":"Read screenshot-1.png"}),
+            json!({"role":"tool","tool_call_id":"reused","_tool_occurrence_id":"call-1","content":"Read screenshot-1.png"}),
             json!({"role":"assistant","content":"I see screenshot 1."}),
-            json!({"role":"tool","tool_call_id":"call-2","content":"Read screenshot-2.webp"}),
+            json!({"role":"tool","tool_call_id":"reused","_tool_occurrence_id":"call-2","content":"Read screenshot-2.webp"}),
         ];
 
         restore_history(&mut history, &conn, "session").unwrap();

@@ -1167,6 +1167,30 @@ fn context_usage_reminder_starts_at_sixty_percent() {
 }
 
 #[test]
+fn context_usage_reminder_starts_at_forty_percent_for_a_1m_window() {
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = context_executor(root.path());
+    let messages = [json!({"role":"user","content":"continue"})];
+    for (used, window, fires) in [
+        (399_999, 1_000_000, false),
+        (400_000, 1_000_000, true),
+        (500_000, 999_999, false),
+        (600_000, 999_999, true),
+    ] {
+        executor.context_usage = Some((used, window));
+        let before = &executor.message_additions(&messages)[0].0;
+        assert_eq!(before.is_empty(), !fires, "{used}/{window}: {before:?}");
+        if fires {
+            let threshold = if window >= 1_000_000 { 40 } else { 60 };
+            assert!(
+                before[0].contains(&format!("reaching the {threshold}% compaction threshold")),
+                "{before:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn context_usage_reminder_uses_the_configured_threshold() {
     let root = tempfile::tempdir().unwrap();
     let mut executor = context_executor(root.path()).with_context_usage(Some((60, 100)));
@@ -1207,7 +1231,7 @@ fn context_usage_reminder_respects_disabled_tool_settings() {
 #[tokio::test]
 async fn compact_context_reports_the_validation_cause() {
     let root = tempfile::tempdir().unwrap();
-    let mut executor = context_executor(root.path()).with_context_usage(Some((20, 100)));
+    let mut executor = context_executor(root.path()).with_context_usage(Some((5, 100)));
     executor.loaded_tools.insert("CompactContext".into());
     let (_, output, failed) = executor
         .execute_tool_call(
@@ -1220,7 +1244,7 @@ async fn compact_context_reports_the_validation_cause() {
     assert!(output.contains("queue compaction failed"), "{output}");
     assert!(
         output.contains(
-            "Compaction not needed: the context is 20% of the window (at least 30% is required)."
+            "Compaction not needed: the context is 5% of the window (at least 10% is required)."
         ),
         "{output}"
     );

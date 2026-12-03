@@ -33,7 +33,7 @@ impl CopyClick {
 }
 
 #[derive(Default)]
-pub(super) struct Selection {
+pub(crate) struct Selection {
     start: Option<(usize, usize)>,
     end: (usize, usize),
     rows: Vec<String>,
@@ -47,6 +47,15 @@ pub(super) struct Selection {
 impl Selection {
     pub fn active(&self) -> bool {
         self.held
+    }
+    /// Whether this active selection started inside the scrollable transcript
+    /// above `page` (or is already in document coordinates). Selections started
+    /// in the bottom input box or status bar (`row >= page`) stay in screen
+    /// coordinates and must never trigger transcript edge-scroll promotion.
+    pub fn can_scroll_with(&self, page: usize) -> bool {
+        self.active()
+            && page > 0
+            && (self.document() || self.start.is_some_and(|(row, _)| row < page))
     }
     pub fn retained(&self) -> bool {
         self.start.is_some()
@@ -67,6 +76,57 @@ impl Selection {
         Ok(())
     }
     /// Returns a click only after release without motion. A drag copies text.
+    fn point_for(&self, mouse: MouseEvent) -> (usize, usize) {
+        (
+            self.viewport.map_or(mouse.row as usize, |view| {
+                view.0
+                    + (mouse.row as usize)
+                        .saturating_sub(self.viewport_offset)
+                        .min(view.1.saturating_sub(1))
+            }),
+            mouse.column as usize,
+        )
+    }
+    /// Updates an active drag selection by reusing the row snapshot captured on mouse-down.
+    pub fn drag(&mut self, mouse: MouseEvent) -> io::Result<bool> {
+        if !self.active() || mouse.kind != MouseEventKind::Drag(MouseButton::Left) {
+            return Ok(false);
+        }
+        let point = self.point_for(mouse);
+        self.dragged |= self.start != Some(point);
+        self.end = point;
+        self.paint(true)?;
+        Ok(true)
+    }
+    /// Finishes an active drag selection without rebuilding the row snapshot.
+    /// Returns `Ok(false)` for a plain click so callers can still dispatch click actions.
+    pub fn finish_drag(&mut self, mouse: MouseEvent) -> io::Result<bool> {
+        self.finish_drag_with(mouse, |text| {
+            crate::extended_commands::copy_text(text).is_ok()
+        })
+    }
+    fn finish_drag_with(
+        &mut self,
+        mouse: MouseEvent,
+        mut copy: impl FnMut(&str) -> bool,
+    ) -> io::Result<bool> {
+        if !self.active() || mouse.kind != MouseEventKind::Up(MouseButton::Left) {
+            return Ok(false);
+        }
+        let point = self.point_for(mouse);
+        if !self.dragged && self.start == Some(point) {
+            return Ok(false);
+        }
+        self.dragged = true;
+        self.end = point;
+        let text = self.text();
+        self.paint(true)?;
+        self.held = false;
+        if !text.is_empty() {
+            copy(&text);
+        }
+        Ok(true)
+    }
     pub fn event(
         &mut self,
         mouse: MouseEvent,
@@ -82,15 +142,7 @@ impl Selection {
         rows: Vec<String>,
         mut copy: impl FnMut(&str) -> bool,
     ) -> io::Result<Option<MouseEvent>> {
-        let point = (
-            self.viewport.map_or(mouse.row as usize, |view| {
-                view.0
-                    + (mouse.row as usize)
-                        .saturating_sub(self.viewport_offset)
-                        .min(view.1.saturating_sub(1))
-            }),
-            mouse.column as usize,
-        );
+        let point = self.point_for(mouse);
         match mouse.kind {
             // Passive mouse movement must not trigger a history redraw over
             // the retained highlight after the button has been released.
@@ -736,5 +788,156 @@ mod tests {
             )
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn drag_reuses_captured_snapshot_and_finishes_without_rebuild() {
+        let mut selection = Selection::default();
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(selection
+            .screen_event(down, vec!["Testing a real text request".into()])
+            .unwrap()
+            .is_none());
+        let drag = MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: 7,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(selection.drag(drag).unwrap());
+        let mut copied = String::new();
+        let up = MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 7,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(selection
+            .finish_drag_with(up, |text| {
+                copied = text.to_owned();
+                true
+            })
+            .unwrap());
+        assert_eq!(copied, "Testing");
+        assert!(!selection.active());
+        assert!(selection.retained());
+    }
+
+    #[test]
+    fn finish_drag_returns_false_for_plain_click() {
+        let mut selection = Selection::default();
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 2,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(selection
+            .screen_event(down, vec!["Testing".into()])
+            .unwrap()
+            .is_none());
+        let up = MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            ..down
+        };
+        assert!(!selection
+            .finish_drag_with(up, |_| panic!("plain click must not copy"))
+            .unwrap());
+        assert!(selection.active());
+    }
+
+    #[test]
+    fn composer_and_status_bar_selections_never_trigger_transcript_edge_scroll() {
+        let mut selection = Selection::default();
+        let page = 28;
+        let rows: Vec<String> = (0..32)
+            .map(|r| match r {
+                29 => "> input text".into(),
+                31 => "code | auto | gpt-6.2-astra".into(),
+                _ => format!("row {r}"),
+            })
+            .collect();
+
+        // Selection started in the input box (row 29 >= page) must not edge-scroll.
+        let down_input = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 2,
+            row: 29,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(selection.screen_event(down_input, rows.clone()).unwrap().is_none());
+        assert!(!selection.can_scroll_with(page));
+        assert!(selection
+            .drag(MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: 7,
+                row: 29,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            })
+            .unwrap());
+        let mut copied = String::new();
+        assert!(selection
+            .finish_drag_with(
+                MouseEvent {
+                    kind: MouseEventKind::Up(MouseButton::Left),
+                    column: 7,
+                    row: 29,
+                    modifiers: crossterm::event::KeyModifiers::NONE,
+                },
+                |text| {
+                    copied = text.to_owned();
+                    true
+                }
+            )
+            .unwrap());
+        assert_eq!(copied, "input");
+
+        // Selection started in the bottom status bar (row 31 >= page) must not edge-scroll.
+        let down_status = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 14,
+            row: 31,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(selection.screen_event(down_status, rows.clone()).unwrap().is_none());
+        assert!(!selection.can_scroll_with(page));
+        assert!(selection
+            .drag(MouseEvent {
+                kind: MouseEventKind::Drag(MouseButton::Left),
+                column: 27,
+                row: 31,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            })
+            .unwrap());
+        assert!(selection
+            .finish_drag_with(
+                MouseEvent {
+                    kind: MouseEventKind::Up(MouseButton::Left),
+                    column: 27,
+                    row: 31,
+                    modifiers: crossterm::event::KeyModifiers::NONE,
+                },
+                |text| {
+                    copied = text.to_owned();
+                    true
+                }
+            )
+            .unwrap());
+        assert_eq!(copied, "gpt-6.2-astra");
+
+        // Selection started in the transcript (row 5 < page) is eligible for edge-scroll.
+        let down_transcript = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 5,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        assert!(selection.screen_event(down_transcript, rows).unwrap().is_none());
+        assert!(selection.can_scroll_with(page));
     }
 }

@@ -41,6 +41,7 @@ pub enum State {
 /// summary, elapsed time and copy bindings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolUpdate {
+    pub id: String,
     /// Assistant message id whose text preceded this call.
     pub segment: String,
     pub number: usize,
@@ -101,6 +102,18 @@ pub struct Observer {
 /// a direct print/json run. This only probes the lease; it never acquires it.
 pub fn execution_lease_active(session: &Session) -> Result<bool> {
     session.selected_session()?.repository().execution_active(&session.paths.data_dir)
+}
+
+/// Formatted local start time (e.g. `12:54 PM`) of a turn owned elsewhere.
+pub fn running_since(session: &Session) -> Option<String> {
+    let turn = session.selected_session().ok()?.repository().running_turn().ok()??;
+    chrono::DateTime::parse_from_rfc3339(&turn.started_at)
+        .ok()
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%-I:%M %p")
+                .to_string()
+        })
 }
 
 /// The truthful resume notice for a turn owned elsewhere.
@@ -226,10 +239,13 @@ impl Observer {
                 }
                 self.render(&selected, &turn.turn_id, workspace, &mut updates)?;
             }
+            let activity =
+                deepseek_code_core::services::compaction::active_compaction_notice(root, session_id)
+                    .or_else(|| self.activity.clone());
             return Ok(PollResult {
                 state: State::Running,
                 updates,
-                activity: self.activity.clone(),
+                activity,
             });
         }
         if !self.announced {
@@ -356,8 +372,9 @@ impl Observer {
         for (segment, cursor) in self.segments.iter_mut() {
             cursor.flush_all(segment, updates);
             for (id, (tool, number)) in std::mem::take(&mut cursor.running) {
-                cursor.tools.insert(id, true);
+                cursor.tools.insert(id.clone(), true);
                 updates.push(Update::Tool(ToolUpdate {
+                    id,
                     segment: segment.clone(),
                     number,
                     name: tool.name,
@@ -402,6 +419,7 @@ impl Cursor {
                     .observed_tool_duration(&tool.id)?
                     .map(Duration::from_millis);
                 updates.push(Update::Tool(ToolUpdate {
+                    id: tool.id.clone(),
                     segment: segment.to_owned(),
                     number,
                     name: tool.name.clone(),

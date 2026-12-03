@@ -1,12 +1,16 @@
 //! Host-bound project memories. Legacy SQLite remains an explicit archive, never
 //! an implicit source for prompt context. No model argument can select a scope.
 pub(crate) mod prompt;
-use super::ServiceContext;
+use super::{
+    memory_maintenance::{Candidate, Scope, LIMIT},
+    ServiceContext,
+};
 use crate::db::session_store::{settings, GlobalSetting, Projects, SessionDb};
-use crate::memory::files::{ExpectedVersion, FileMemoryStore, MemoryScope};
+use crate::memory::files::{profile, ExpectedVersion, FileMemoryStore, MemoryScope};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+pub(crate) use profile::{profile_path, read_profile};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -79,6 +83,13 @@ pub fn initialize_startup_indexes(context: &ServiceContext, shard: &SessionDb) -
     }
     initialize_global_index(context)?;
     let config = config(context)?;
+    if config.profile_enabled {
+        let path = profile_path(&root);
+        if let Err(error) = crate::memory::files::ensure_empty_index(&root, path.parent().unwrap())
+        {
+            tracing::warn!(%error, "Could not initialize profile memory");
+        }
+    }
     if config.project_enabled {
         let project = FileMemory::from_session(context, shard.clone(), None)?;
         crate::memory::files::ensure_empty_index(&root, &project.directory)?;
@@ -112,49 +123,6 @@ fn private_roots(roots: &[PathBuf]) -> bool {
         || (roots.len() == 1
             && dirs::home_dir()
                 .is_some_and(|home| home.canonicalize().ok() == roots[0].canonicalize().ok()))
-}
-
-fn resolves_into_memory(path: &Path, protected: &impl Fn(&Path) -> bool) -> Result<bool> {
-    use std::io::ErrorKind;
-
-    let mut path = path.to_owned();
-    for _ in 0..=40 {
-        let mut destination = None;
-        for ancestor in path.ancestors() {
-            let suffix = path.strip_prefix(ancestor)?;
-            match ancestor.canonicalize() {
-                Ok(real) if protected(&real.join(suffix)) => return Ok(true),
-                // A leaf can point out of memory through a managed parent.
-                Ok(_) if ancestor == path => continue,
-                Ok(_) => break,
-                Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
-                Err(_) if destination.is_some() => continue,
-                Err(_) => {}
-            }
-            let link = match ancestor.read_link() {
-                Ok(link) => link,
-                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::InvalidInput) => {
-                    continue
-                }
-                Err(e) => return Err(e.into()),
-            };
-            let mut next = ancestor
-                .parent()
-                .context("Invalid symbolic link path")?
-                .join(link);
-            if !suffix.as_os_str().is_empty() {
-                next.push(suffix);
-            }
-            destination = Some(next);
-        }
-        // The nearest existing ancestor was outside memory. A dangling link
-        // can still name a managed destination relative to its own directory.
-        match destination {
-            Some(next) => path = next,
-            None => return Ok(false),
-        }
-    }
-    anyhow::bail!("Too many symbolic links in tool path")
 }
 
 impl FileMemory {
@@ -359,6 +327,115 @@ impl FileMemory {
         )
     }
 
+    fn maintenance_directories(&self) -> Result<Vec<(&'static str, PathBuf)>> {
+        self.validate_scope()?;
+        let session = self
+            .session
+            .as_ref()
+            .context("Memory maintenance requires a bound session")?;
+        let cfg = config(&self.context)?;
+        let team = if cfg.team_enabled {
+            team_directory(&self.context.paths.data_dir, session.id()).unwrap_or_else(|error| {
+                tracing::warn!(%error, "Skipping unavailable team memory binding");
+                None
+            })
+        } else {
+            None
+        };
+        let mut dirs = self.directories(team.as_deref(), None, &session.memory_directory())?;
+        dirs.retain(|(kind, _)| match *kind {
+            "global" => cfg.global_enabled,
+            "team" => cfg.team_enabled,
+            "project" => cfg.project_enabled,
+            "session" => cfg.session_enabled,
+            _ => false,
+        });
+        Ok(dirs)
+    }
+
+    pub(crate) fn overflow_scopes(&self) -> Result<Vec<Scope>> {
+        let session = self
+            .session
+            .as_ref()
+            .context("Memory maintenance requires a bound session")?;
+        let _guard = session.hold_incarnation()?;
+        let root = self.context.paths.data_dir.canonicalize()?;
+        let mut scopes = Vec::new();
+        for (kind, directory) in self.maintenance_directories()? {
+            let entries = match FileMemoryStore::archive_entries(&root, &directory, LIMIT) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    tracing::warn!(kind, %error, "Skipping unavailable memory archive scope");
+                    continue;
+                }
+            };
+            if entries.len() > LIMIT {
+                scopes.push(Scope {
+                    kind: kind.into(),
+                    directory,
+                    candidates: entries
+                        .into_iter()
+                        .map(|e| Candidate {
+                            filename: e.filename,
+                            name: e.document.name,
+                            description: e.document.description,
+                            version: e.hash,
+                        })
+                        .collect(),
+                });
+            }
+        }
+        Ok(scopes)
+    }
+
+    pub(crate) fn archive_selected(
+        &self,
+        scope: &Scope,
+        selected: &[usize],
+        permit: &dyn Fn(&Path) -> bool,
+    ) -> Result<usize> {
+        let session = self
+            .session
+            .as_ref()
+            .context("Memory maintenance requires a bound session")?;
+        let _guard = session.hold_incarnation()?;
+        let (kind, directory) = self
+            .maintenance_directories()?
+            .into_iter()
+            .find(|(kind, dir)| *kind == scope.kind && dir == &scope.directory)
+            .context("Memory archive scope is no longer enabled or bound")?;
+        let batch = uuid::Uuid::new_v4();
+        let archive = directory.join("archive");
+        let destination = archive.join(batch.to_string());
+        ensure!(
+            permit(&directory.join("MEMORY.md")) && permit(&archive) && permit(&destination),
+            "Memory archive path denied"
+        );
+        let selected = selected
+            .iter()
+            .map(|&i| {
+                let e = scope
+                    .candidates
+                    .get(i)
+                    .context("Invalid archive candidate index")?;
+                ensure!(
+                    crate::memory::files::valid_filename(&e.filename)
+                        && permit(&directory.join(&e.filename))
+                        && permit(&destination.join(&e.filename)),
+                    "Memory archive candidate denied"
+                );
+                Ok((e.filename.as_str(), e.version.as_str()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let root = self.context.paths.data_dir.canonicalize()?;
+        let store = if kind == "project" {
+            FileMemoryStore::open(&root, &self.scope)?
+        } else {
+            FileMemoryStore::open_resident(&root, &directory, false)?
+        };
+        Ok(store.archive_overflow(&selected, LIMIT, batch)?)
+    }
+
     pub fn active(&self) -> bool {
         // Prompt preferences do not disable managed file operations.
         self.context
@@ -486,6 +563,9 @@ impl FileMemory {
             .parent()
             .unwrap();
         let directories = self.session_directories()?;
+        let root = self.context.paths.data_dir.canonicalize()?;
+        let profile = profile_path(&root);
+        let profile_dir = profile.parent().unwrap();
         let sessions = self.context.paths.data_dir.join("data/sessions");
         let protected = |path: &Path| {
             path.starts_with(base)
@@ -512,8 +592,60 @@ impl FileMemory {
                     c => normalized.push(c.as_os_str()),
                 }
             }
-            // Resolve before folding "..": a link changes which directory it climbs out of.
-            if !protected(&normalized) && !resolves_into_memory(&absolute, &protected)? {
+            // Resolve the nearest existing ancestor as well: a new filename
+            // under an outside symlink alias must not bypass managed I/O.
+            let resolved = resolve_memory_target(&absolute, 0)?;
+            // A leaf link can resolve outside memory even when its parent is a managed alias.
+            let real_parent = absolute
+                .parent()
+                .and_then(|parent| parent.canonicalize().ok());
+            let profile_tail = profile_relative(&root, &absolute);
+            if profile_tail.is_some()
+                || profile_relative(&root, &normalized).is_some()
+                || profile_relative(&root, &resolved).is_some()
+                || real_parent
+                    .as_deref()
+                    .is_some_and(|parent| profile_relative(&root, parent).is_some())
+            {
+                ensure!(
+                    config(&self.context)?.profile_enabled,
+                    "Profile memory is disabled"
+                );
+                ensure!(
+                    paths.len() == 1 && matches!(tool, "Read" | "Write" | "Edit" | "MultiEdit"),
+                    "Use Read/Write/Edit/MultiEdit for profile memory"
+                );
+                ensure!(
+                    !absolute
+                        .components()
+                        .any(|c| matches!(c, Component::ParentDir)),
+                    "Memory path traversal is forbidden"
+                );
+                ensure!(
+                    absolute
+                        .parent()
+                        .is_some_and(|dir| dir.ends_with("memory/profile")),
+                    "Use the host-selected profile directory"
+                );
+                let name = profile_tail
+                    .and_then(Path::to_str)
+                    .context("Use a file directly in the profile directory")?;
+                ensure!(
+                    name == "MEMORY.md" || crate::memory::files::valid_filename(name),
+                    "Invalid profile filename"
+                );
+                return Ok(Some(
+                    profile_dir
+                        .join(name)
+                        .to_str()
+                        .context("Invalid profile path")?
+                        .to_owned(),
+                ));
+            }
+            if !protected(&normalized)
+                && !protected(&resolved)
+                && !real_parent.as_deref().is_some_and(protected)
+            {
                 continue;
             }
             ensure!(
@@ -628,10 +760,16 @@ impl FileMemory {
             filename == "MEMORY.md" || crate::memory::files::valid_filename(filename),
             "Invalid memory filename"
         );
-        let directories = self.session_directories()?;
+        let data = self.context.paths.data_dir.canonicalize()?;
+        let mut directories = self.session_directories()?;
+        let profile = profile_path(&data);
+        directories.insert(0, ("profile", profile.parent().unwrap().to_owned()));
         let (scope, directory) = directories
             .iter()
-            .find(|(_, dir)| {
+            .find(|(scope, dir)| {
+                if *scope == "profile" {
+                    return target.parent() == Some(dir.as_path());
+                }
                 target.parent().is_some_and(|parent| {
                     parent
                         .canonicalize()
@@ -642,22 +780,36 @@ impl FileMemory {
                 })
             })
             .context("Memory scope changed")?;
-        let data = self.context.paths.data_dir.canonicalize()?;
         let root = &data;
+        let is_profile = *scope == "profile";
+        if is_profile {
+            ensure!(
+                config(&self.context)?.profile_enabled,
+                "Profile memory is disabled"
+            );
+            ensure!(
+                matches!(tool, "Read" | "Write" | "Edit" | "MultiEdit"),
+                "Unsupported profile tool"
+            );
+        }
         let is_index = filename == "MEMORY.md";
         let current = Self::from_session(&self.context, session.clone(), None)?;
         ensure!(
             self.scope == current.scope,
             "Memory scope changed during the turn"
         );
-        let store = if tool == "Read" {
+        let store = if tool == "Read" || is_profile {
             None
         } else if *scope == "project" {
             Some(self.store(false)?)
         } else {
             Some(FileMemoryStore::open_resident(root, directory, false)?)
         };
-        let before = FileMemoryStore::read_resident_file(root, directory, filename)?;
+        let before = if is_profile {
+            profile::read(root, filename)?
+        } else {
+            FileMemoryStore::read_resident_file(root, directory, filename)?
+        };
         let receipt_key = format!(
             "read.{}.{}",
             crate::memory::files::content_hash(directory.as_os_str().as_encoded_bytes()),
@@ -688,7 +840,6 @@ impl FileMemory {
             }
             return Ok(json!({"success":true,"content":shown,"file_path":target,"version":hash}));
         }
-        let store = store.context("Missing writable memory store")?;
         let expected = match &before {
             None => ExpectedVersion::Absent,
             Some(bytes) => {
@@ -705,7 +856,9 @@ impl FileMemory {
             }
         };
         if tool == "ApplyPatch" {
-            store.delete(filename, expected)?;
+            store
+                .context("Missing writable memory store")?
+                .delete(filename, expected)?;
             return Ok(json!({"success":true,"deleted":filename}));
         }
         let text = if tool == "Write" {
@@ -713,6 +866,27 @@ impl FileMemory {
                 .as_str()
                 .context("content required")?
                 .to_owned()
+        } else if is_profile {
+            let mut text = String::from_utf8(before.context("Memory file not found")?)?;
+            let edits = if tool == "MultiEdit" {
+                input["edits"]
+                    .as_array()
+                    .filter(|edits| !edits.is_empty())
+                    .context("edits required")?
+                    .as_slice()
+            } else {
+                std::slice::from_ref(input)
+            };
+            for edit in edits {
+                text = crate::tools::text_edit::replace(
+                    &text,
+                    edit["old_string"].as_str().context("old_string required")?,
+                    edit["new_string"].as_str().context("new_string required")?,
+                    edit["replace_all"] == true,
+                )?
+                .0;
+            }
+            text
         } else {
             let original = String::from_utf8(before.context("Memory file not found")?)?;
             let old = input["old_string"]
@@ -733,10 +907,15 @@ impl FileMemory {
                 original.replacen(old, new, 1)
             }
         };
-        let version = if is_index {
-            store.write_resident_index(text.as_bytes(), expected)?
+        let version = if is_profile {
+            profile::write(root, filename, &text, expected)?
         } else {
-            store.put(filename, text.as_bytes(), expected)?.hash
+            let store = store.as_ref().context("Missing writable memory store")?;
+            if is_index {
+                store.write_resident_index(text.as_bytes(), expected)?
+            } else {
+                store.put(filename, text.as_bytes(), expected)?.hash
+            }
         };
         session.write(|w| {
             w.set_setting(
@@ -744,15 +923,57 @@ impl FileMemory {
                 &version,
             )
         })?;
-        if is_index {
+        if is_index || is_profile {
             return Ok(json!({"success":true,"saved":filename,"version":version}));
         }
-        let snapshot = store.snapshot()?;
+        let snapshot = store.context("Missing writable memory store")?.snapshot()?;
         let index = snapshot.index_context(&self.directory.join("MEMORY.md").to_string_lossy());
         Ok(
             json!({"success":true,"saved":filename,"version":version,"index_over_budget":index.truncated,"omitted":index.omitted}),
         )
     }
+}
+
+/// Resolve for classification only. A dangling alias may designate a new protected file.
+fn resolve_memory_target(path: &Path, links: usize) -> Result<PathBuf> {
+    ensure!(links <= 40, "Too many symbolic links in file path");
+    for ancestor in path.ancestors() {
+        let tail = path.strip_prefix(ancestor)?;
+        if let Ok(real) = ancestor.canonicalize() {
+            return Ok(real.join(tail));
+        }
+        if let Ok(link) = std::fs::read_link(ancestor) {
+            let mut destination = ancestor
+                .parent()
+                .context("Invalid symbolic link")?
+                .join(link);
+            // An empty component adds a trailing separator and makes a file link look like a directory.
+            if !tail.as_os_str().is_empty() {
+                destination.push(tail);
+            }
+            return resolve_memory_target(&destination, links + 1);
+        }
+    }
+    Ok(path.to_owned())
+}
+
+/// Accept host-root aliases, but do not resolve any component below the host root.
+fn profile_relative<'a>(root: &Path, path: &'a Path) -> Option<&'a Path> {
+    let dir = path.ancestors().find(|dir| {
+        let matches = |p: &Path, name: &str| {
+            p.file_name().is_some_and(|n| {
+                n == name
+                    || (cfg!(any(windows, target_os = "macos")) && n.eq_ignore_ascii_case(name))
+            })
+        };
+        matches(dir, "profile")
+            && dir.parent().is_some_and(|p| matches(p, "memory"))
+            && dir.ancestors().nth(2).is_some_and(|prefix| {
+                dunce::simplified(prefix) == dunce::simplified(root)
+                    || prefix.canonicalize().ok().as_deref() == Some(root)
+            })
+    })?;
+    path.strip_prefix(dir).ok()
 }
 
 fn xml(text: &str) -> String {
@@ -1124,6 +1345,158 @@ mod tests {
         memory.tool("Read", &json!({}), "test.md", true).unwrap();
     }
     #[test]
+    fn profile_memory_tools_preserve_limits_receipts_and_direct_markdown() -> Result<()> {
+        let (_tmp, memory) = fixture();
+        let root = &memory.context.paths.data_dir;
+        let path = root.join("memory/profile/MEMORY.md");
+        assert_eq!(profile_path(root), path);
+        let dir = path.parent().unwrap();
+        let session = memory.session.as_ref().unwrap();
+        let call = |tool, name: &str, mut input: Value, plan| -> Result<Value> {
+            input["file_path"] = json!(dir.join(name));
+            let target = memory.target(tool, &input, "")?.expect("managed profile");
+            memory.tool(tool, &input, &target, plan)
+        };
+        let mut cfg = config(&memory.context)?;
+        cfg.profile_enabled = false;
+        save_config(&memory.context, &cfg)?;
+        initialize_startup_indexes(&memory.context, session)?;
+        assert_eq!(read_profile(root)?, "");
+        assert!(!dir.exists());
+        assert!(call("Write", "MEMORY.md", json!({"content":"off"}), false).is_err());
+        cfg.profile_enabled = true;
+        save_config(&memory.context, &cfg)?;
+        initialize_startup_indexes(&memory.context, session)?;
+        assert_eq!(std::fs::read(&path)?, b"");
+        let write = |text: &str| call("Write", "MEMORY.md", json!({"content":text}), false);
+        assert!(write("unread").is_err());
+        call("Read", "MEMORY.md", json!({}), true)?;
+        let reference = "\n[Detail](detail.md)";
+        let full = format!(
+            "{}{reference}",
+            "🙂".repeat(2000 - reference.chars().count())
+        );
+        write(&full)?;
+        assert!(write(&format!("!{full}")).is_err());
+        assert_eq!(read_profile(root)?, full);
+        call(
+            "Write",
+            "detail.md",
+            json!({"content":"detail only"}),
+            false,
+        )?;
+        assert_eq!(
+            call("Read", "detail.md", json!({}), true)?["content"],
+            "1\tdetail only"
+        );
+        assert_eq!(read_profile(root)?, full);
+        let lines = "x\n".repeat(200);
+        write(&lines)?;
+        assert!(write(&format!("{lines}x")).is_err());
+        assert_eq!(read_profile(root)?, lines);
+        write("one\r\ntwo")?;
+        let edits = json!({"edits":[{"old_string":"one\ntwo","new_string":"three\nfour"},{"old_string":"four","new_string":"five"}]});
+        assert!(call("MultiEdit", "MEMORY.md", edits.clone(), true).is_err());
+        call("MultiEdit", "MEMORY.md", edits, false)?;
+        for second in [
+            json!({"old_string":"absent","new_string":"x"}),
+            json!({"old_string":"five","new_string":"z".repeat(2000)}),
+        ] {
+            assert!(call(
+                "MultiEdit",
+                "MEMORY.md",
+                json!({"edits":[{"old_string":"three","new_string":"ok"},second]}),
+                false
+            )
+            .is_err());
+        }
+        assert_eq!(read_profile(root)?, "three\r\nfive");
+        initialize_startup_indexes(&memory.context, session)?;
+        assert_eq!(read_profile(root)?, "three\r\nfive");
+        std::fs::write(&path, "outside\nchange")?;
+        let edit = json!({"old_string":"change","new_string":"edit"});
+        call("Read", "MEMORY.md", json!({"limit":1}), false)?;
+        assert!(call("Edit", "MEMORY.md", edit.clone(), false).is_err());
+        call("Read", "MEMORY.md", json!({}), false)?;
+        call("Edit", "MEMORY.md", edit, false)?;
+        assert_eq!(read_profile(root)?, "outside\nedit");
+        assert!(memory.target("ApplyPatch", &json!({"patch":format!("*** Begin Patch\n*** Delete File: {}\n*** End Patch", dir.join("detail.md").display())}), "").is_err());
+        assert!(call(
+            "Write",
+            "../profile/other.md",
+            json!({"content":"x"}),
+            false
+        )
+        .is_err());
+        let target = memory
+            .target("Read", &json!({"file_path":path}), "")?
+            .unwrap();
+        cfg.profile_enabled = false;
+        save_config(&memory.context, &cfg)?;
+        assert!(call("Read", "detail.md", json!({}), false).is_err());
+        assert!(memory.tool("Read", &json!({}), &target, false).is_err());
+        assert_eq!(read_profile(root)?, "outside\nedit");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_memory_rejects_links_and_oversized_external_files() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let (tmp, memory) = fixture();
+        let root = &memory.context.paths.data_dir;
+        let path = profile_path(root);
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir)?;
+        let outside = tmp.path().join("outside.md");
+        std::fs::write(&outside, "private")?;
+        symlink(&outside, &path)?;
+        assert!(read_profile(root).is_err());
+        let target = memory
+            .target("Write", &json!({"file_path":path}), "")?
+            .unwrap();
+        assert!(memory
+            .tool("Write", &json!({"content":"no"}), &target, false)
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&outside)?, "private");
+        std::fs::remove_file(&path)?;
+        for external in ["a".repeat(2001), "x\n".repeat(201), "🙂".repeat(2001)] {
+            std::fs::write(&path, external)?;
+            assert!(read_profile(root).is_err());
+        }
+        let dangling = tmp.path().join("missing.md");
+        symlink(dir.join("not-created.md"), &dangling)?;
+        assert!(memory
+            .target("Write", &json!({"file_path":dangling}), "")
+            .is_err());
+        let alias = tmp.path().join("alias");
+        symlink(dir, &alias)?;
+        assert!(memory
+            .target("Write", &json!({"file_path":alias.join("new.md")}), "")
+            .is_err());
+        symlink(&outside, dir.join("outbound.md"))?;
+        assert!(memory
+            .target("Write", &json!({"file_path":alias.join("outbound.md")}), "")
+            .is_err());
+        let moved = tmp.path().join("moved");
+        std::fs::rename(dir, &moved)?;
+        symlink(&moved, dir)?;
+        #[cfg(target_os = "macos")]
+        assert!(memory
+            .target(
+                "Write",
+                &json!({"file_path":root.join("MEMORY/PROFILE/new.md")}),
+                ""
+            )
+            .is_err());
+        assert!(read_profile(root).is_err());
+        assert!(memory
+            .tool("Write", &json!({"content":"no"}), &target, false)
+            .is_err());
+        Ok(())
+    }
+
+    #[test]
     fn global_memory_first_use_with_plain_path() {
         let (root, memory) = fixture();
         let dir = dunce::simplified(root.path()).join("data/data/memory/global");
@@ -1170,6 +1543,116 @@ mod tests {
         assert!(std::fs::read_to_string(dir.join("test.md"))
             .unwrap()
             .contains("Updated fact"));
+    }
+
+    #[test]
+    fn archive_overflow_is_scoped_and_checks_live_count_and_version() -> Result<()> {
+        use std::fs;
+        let (_root, memory) = fixture();
+        let session = memory.session.as_ref().unwrap();
+        let data = &memory.context.paths.data_dir;
+        let mut cfg = config(&memory.context)?;
+        cfg.team_enabled = true;
+        save_config(&memory.context, &cfg)?;
+        let binding = super::super::teams::team_path(data, "alpha");
+        fs::create_dir_all(binding.parent().unwrap())?;
+        fs::write(
+            &binding,
+            serde_json::to_vec(
+                &json!({"name":"alpha","createdAt":1,"leadAgentId":"team-lead@alpha","leadSessionId":session.id(),"members":[]}),
+            )?,
+        )?;
+        let dirs = memory.maintenance_directories()?;
+        assert_eq!(
+            dirs.iter().map(|d| d.0).collect::<Vec<_>>(),
+            ["global", "team", "project", "session"]
+        );
+        let bytes =
+            |i| note("Exact original.\r\n中文").replace("中文 preferences", &format!("Item {i}"));
+        for (_, dir) in &dirs {
+            fs::create_dir_all(dir)?;
+            for i in 0..100 {
+                fs::write(dir.join(format!("{i}.md")), bytes(i))?;
+            }
+            fs::write(dir.join("invalid.md"), "not an entry")?;
+        }
+        assert!(memory.overflow_scopes()?.is_empty());
+        for (_, dir) in &dirs {
+            fs::write(dir.join("100.md"), bytes(100))?;
+        }
+        let scopes = memory.overflow_scopes()?;
+        assert_eq!(scopes.len(), 4);
+        for scope in &scopes {
+            assert_eq!(scope.candidates.len(), 101);
+            let e = &scope.candidates[0];
+            assert_eq!((&*e.filename, &*e.name), ("0.md", "Item 0"));
+            assert_eq!(
+                e.version,
+                crate::memory::files::content_hash(bytes(0).as_bytes())
+            );
+        }
+        let scope = &scopes[2];
+        let file = scope.directory.join("0.md");
+        for denied in [file.clone(), scope.directory.join("MEMORY.md")] {
+            assert!(memory
+                .archive_selected(scope, &[0, 1], &|p| p != denied)
+                .is_err());
+        }
+        let target = &scope.candidates[1].filename;
+        assert!(memory
+            .archive_selected(scope, &[0, 1], &|p| {
+                !(p.starts_with(scope.directory.join("archive")) && p.ends_with(target))
+            })
+            .is_err());
+        assert_eq!(fs::read(&file)?, bytes(0).as_bytes());
+        assert!(!scope.directory.join("archive").exists());
+        let apply =
+            |scope: &Scope, selected: &[usize]| memory.archive_selected(scope, selected, &|_| true);
+        let newer = bytes(0) + "later";
+        fs::write(&file, &newer)?;
+        assert_eq!(apply(scope, &[0])?, 0);
+        assert_eq!(fs::read(&file)?, newer.as_bytes());
+        fs::write(&file, bytes(0))?;
+        assert_eq!(apply(scope, &[0, 1])?, 1);
+        assert_eq!(apply(scope, &[1])?, 0);
+        fs::write(&file, &newer)?;
+        let newer_scope = memory
+            .overflow_scopes()?
+            .into_iter()
+            .find(|s| s.kind == "project")
+            .unwrap();
+        assert_eq!(apply(&newer_scope, &[0])?, 1);
+        let mut copies = fs::read_dir(scope.directory.join("archive"))?
+            .map(|d| fs::read_to_string(d?.path().join("0.md")))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        copies.sort();
+        assert_eq!(copies, [bytes(0), newer]);
+        #[cfg(unix)]
+        {
+            let global = &scopes[0].directory;
+            let saved = global.with_file_name("global-saved");
+            fs::rename(global, &saved)?;
+            std::os::unix::fs::symlink(&saved, global)?;
+            let remaining = memory.overflow_scopes()?;
+            assert_eq!(
+                remaining
+                    .iter()
+                    .map(|s| s.kind.as_str())
+                    .collect::<Vec<_>>(),
+                ["team", "session"]
+            );
+            fs::remove_file(global)?;
+            fs::rename(saved, global)?;
+        }
+        assert_eq!(apply(&scopes[0], &[0])?, 1);
+        assert_eq!(apply(&scopes[1], &[0])?, 1);
+        cfg.global_enabled = false;
+        save_config(&memory.context, &cfg)?;
+        fs::remove_file(binding)?;
+        assert!(apply(&scopes[0], &[0]).is_err());
+        assert!(apply(&scopes[1], &[0]).is_err());
+        assert_eq!(apply(&scopes[3], &[0])?, 1);
+        Ok(())
     }
 
     #[test]

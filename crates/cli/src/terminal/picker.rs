@@ -209,12 +209,38 @@ pub(crate) fn render_display_line((text, style): &DisplayLine, color: bool) -> S
     }
 }
 
-fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<T>) -> io::Result<T> {
-    crate::terminal::release_handoff();
-    let raw = terminal::is_raw_mode_enabled()?;
-    if !raw {
-        terminal::enable_raw_mode()?;
+/// Restore the caller's terminal mode even when a picker fails or is cancelled.
+pub(crate) struct PickerMode(bool);
+
+impl PickerMode {
+    pub(crate) fn enter() -> io::Result<Self> {
+        crate::terminal::release_handoff();
+        let restore = !terminal::is_raw_mode_enabled()?;
+        if restore {
+            terminal::enable_raw_mode()?;
+        }
+        Ok(Self(restore))
     }
+
+    fn restore(mut self) -> io::Result<()> {
+        if self.0 {
+            terminal::disable_raw_mode()?;
+            self.0 = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PickerMode {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+}
+
+fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<T>) -> io::Result<T> {
+    let mode = PickerMode::enter()?;
     let mut reader = super::paste_input::Reader::new()?;
     let result = run(&mut || reader.next(std::time::Duration::from_millis(100)));
     // A picker returns on key-down. Give the terminal time to deliver the
@@ -228,9 +254,7 @@ fn with_raw<T>(run: impl FnOnce(&mut dyn FnMut() -> io::Result<Option<Event>>) -
         }
     }
     drop(reader);
-    if !raw {
-        terminal::disable_raw_mode()?;
-    }
+    mode.restore()?;
     result
 }
 
@@ -257,12 +281,35 @@ impl Picker<'_> {
     /// the same frame only repaints the lines that changed. The caller must
     /// call `Screen::reflow` after another view has drawn over the frame.
     pub fn run_keys_filling_with(&self, keys: &[Key], screen: &mut Screen) -> io::Result<Picked> {
-        with_raw(|next| self.drive_keys_with(keys, true, screen, next, true))
+        self.run_keys_filling_with_aliases(keys, screen, &[])
+    }
+
+    /// Search `aliases` by entry index without displaying them in the frame.
+    pub fn run_keys_filling_with_aliases(&self, keys: &[Key], screen: &mut Screen, aliases: &[&str]) -> io::Result<Picked> {
+        with_raw(|next| self.drive_keys_with(keys, true, screen, next, true, aliases))
     }
 
     /// Like `run_keys`, drawing onto the caller's `screen`.
     pub fn run_keys_with(&self, keys: &[Key], screen: &mut Screen) -> io::Result<Picked> {
-        with_raw(|next| self.drive_keys_with(keys, false, screen, next, false))
+        with_raw(|next| self.drive_keys_with(keys, false, screen, next, false, &[]))
+    }
+
+    /// Like `run_keys_with`, keeping the caller's search query and frame across
+    /// caller-owned key presses (such as `←`/`→` effort adjustments).
+    pub fn run_keys_with_query(
+        &self,
+        keys: &[Key],
+        screen: &mut Screen,
+        query: &mut String,
+    ) -> io::Result<Picked> {
+        let picked = with_raw(|next| {
+            self.drive_keys_with_query(keys, false, screen, next, true, query, None, &[])
+        })?;
+        Ok(match picked {
+            SearchPicked::Entry(index) => Picked::Entry(index),
+            SearchPicked::Key(key, index) => Picked::Key(key, index),
+            SearchPicked::EmptyAction(_) | SearchPicked::Cancel => Picked::Cancel,
+        })
     }
 
     /// Like `run_keys`, with an initial search query and an optional action
@@ -275,7 +322,7 @@ impl Picker<'_> {
     ) -> io::Result<SearchPicked> {
         with_raw(|next| {
             let mut screen = Screen::default();
-            self.drive_keys_with_search(keys, false, &mut screen, next, false, initial_query, fallback)
+            self.drive_keys_with_search(keys, false, &mut screen, next, false, initial_query, fallback, &[])
         })
     }
 
@@ -288,7 +335,7 @@ impl Picker<'_> {
 
     fn drive_keys(&self, keys: &[Key], fill: bool, next_event: &mut dyn FnMut() -> io::Result<Option<Event>>) -> io::Result<Picked> {
         let mut screen = Screen::default();
-        self.drive_keys_with(keys, fill, &mut screen, next_event, false)
+        self.drive_keys_with(keys, fill, &mut screen, next_event, false, &[])
     }
 
     /// `keep_frame_on_key` leaves the drawn frame in place when a caller-owned
@@ -302,9 +349,10 @@ impl Picker<'_> {
         screen: &mut Screen,
         next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
         keep_frame_on_key: bool,
+        aliases: &[&str],
     ) -> io::Result<Picked> {
         Ok(
-            match self.drive_keys_with_search(keys, fill, screen, next_event, keep_frame_on_key, "", None)? {
+            match self.drive_keys_with_search(keys, fill, screen, next_event, keep_frame_on_key, "", None, aliases)? {
                 SearchPicked::Entry(index) => Picked::Entry(index),
                 SearchPicked::Key(key, index) => Picked::Key(key, index),
                 SearchPicked::EmptyAction(_) | SearchPicked::Cancel => Picked::Cancel,
@@ -321,17 +369,41 @@ impl Picker<'_> {
         keep_frame_on_key: bool,
         initial_query: &str,
         fallback: Option<SearchFallback<'_>>,
+        aliases: &[&str],
     ) -> io::Result<SearchPicked> {
         let mut query = initial_query.to_owned();
+        self.drive_keys_with_query(
+            keys,
+            fill,
+            screen,
+            next_event,
+            keep_frame_on_key,
+            &mut query,
+            fallback,
+            aliases,
+        )
+    }
+
+    fn drive_keys_with_query(
+        &self,
+        keys: &[Key],
+        fill: bool,
+        screen: &mut Screen,
+        next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
+        keep_frame_on_key: bool,
+        query: &mut String,
+        fallback: Option<SearchFallback<'_>>,
+        aliases: &[&str],
+    ) -> io::Result<SearchPicked> {
         let mut selected = self.selected;
         loop {
-            let shown = self.matching(&query);
+            let shown = self.matching_with_aliases(query, aliases);
             selected = selected.min(shown.len().saturating_sub(1));
             let (cols, rows) = crate::terminal::size();
             let (lines, cursor_row, cursor_col) = self.lines_with_cursor(
                 &shown,
                 selected,
-                &query,
+                query,
                 cols as usize,
                 rows as usize,
                 fill,
@@ -419,11 +491,18 @@ impl Picker<'_> {
     }
 
     fn matching(&self, query: &str) -> Vec<usize> {
+        self.matching_with_aliases(query, &[])
+    }
+
+    fn matching_with_aliases(&self, query: &str, aliases: &[&str]) -> Vec<usize> {
         let query = query.to_lowercase();
         (0..self.entries.len())
             .filter(|index| {
                 let entry = &self.entries[*index];
-                query.is_empty() || entry.title.to_lowercase().contains(&query) || entry.detail.to_lowercase().contains(&query)
+                query.is_empty()
+                    || entry.title.to_lowercase().contains(&query)
+                    || entry.detail.to_lowercase().contains(&query)
+                    || aliases.get(*index).is_some_and(|alias| alias.to_lowercase().contains(&query))
             })
             .collect()
     }
@@ -506,7 +585,7 @@ impl Picker<'_> {
             };
             search_cursor = Some((content_row, cursor_col));
             lines.push((format!("  ╰{rule}╯"), border_style));
-            if spaced {
+            if spaced || self.heading == "Select model" {
                 lines.push((String::new(), TextStyle::Plain));
             }
         }
@@ -543,12 +622,465 @@ impl Picker<'_> {
                 lines.push((clipped(&format!("   {}", entry.detail), width), TextStyle::Muted));
             }
         }
+        if self.heading == "Select model" && !self.hint.is_empty() {
+            lines.push((String::new(), TextStyle::Plain));
+        }
         for row in wrap_hint(self.hint, width) {
             lines.push((row, TextStyle::Muted));
         }
         let (cursor_row, cursor_col) = search_cursor.unwrap_or((list_cursor, 3));
         (lines, cursor_row, cursor_col)
     }
+}
+
+/// One tabular setting row with aligned `name`, `value`, and `description` columns.
+pub struct TableRow {
+    pub name: String,
+    pub value: String,
+    pub description: String,
+    pub alias: String,
+}
+
+/// A full-height tabular picker with aligned Name / Value / Description columns,
+/// wrapped descriptions, an overflow scroll hint, and a bottom-pinned key hint.
+pub struct TablePicker<'a> {
+    pub heading: &'a str,
+    pub subtitle: Option<&'a str>,
+    pub rows: &'a [TableRow],
+    pub search: bool,
+    pub hint: &'a str,
+    pub selected: usize,
+}
+
+impl TablePicker<'_> {
+    pub fn run_keys_with(&self, keys: &[Key], screen: &mut Screen) -> io::Result<Picked> {
+        with_raw(|next| self.drive_keys_with(keys, screen, next))
+    }
+
+    fn drive_keys_with(
+        &self,
+        keys: &[Key],
+        screen: &mut Screen,
+        next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
+    ) -> io::Result<Picked> {
+        let mut selected = self.selected;
+        let mut query = String::new();
+        loop {
+            let shown = self.matching(&query);
+            selected = selected.min(shown.len().saturating_sub(1));
+            let (cols, rows) = crate::terminal::size();
+            let (lines, cursor_row, cursor_col) = self.lines_with_cursor(
+                &shown,
+                selected,
+                &query,
+                cols as usize,
+                rows as usize,
+            );
+            screen.draw(&lines, cursor_row, cursor_col)?;
+            let key = match next_event()? {
+                Some(Event::Key(key)) => key,
+                Some(Event::Paste(text)) if self.search => {
+                    let clean: String = text
+                        .chars()
+                        .filter(|ch| !matches!(ch, '\r' | '\n'))
+                        .collect();
+                    if !clean.is_empty() {
+                        query.push_str(&clean);
+                        selected = 0;
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if query.is_empty() && super::shortcuts::requested(&Event::Key(key)) {
+                screen.shortcut_popup(super::shortcuts::Context::Picker, next_event)?;
+                continue;
+            }
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            let control = key.modifiers.contains(KeyModifiers::CONTROL);
+            let extra = match key.code {
+                KeyCode::Char(' ') if query.is_empty() && !control => Some(Key::Space),
+                KeyCode::Char(ch) if control => Some(Key::Ctrl(ch)),
+                KeyCode::Char(ch) if query.is_empty() => Some(Key::Char(ch)),
+                KeyCode::Tab => Some(Key::Tab),
+                KeyCode::Left => Some(Key::Left),
+                KeyCode::Right => Some(Key::Right),
+                _ => None,
+            };
+            if let Some(extra) = extra.filter(|extra| keys.contains(extra)) {
+                return Ok(Picked::Key(extra, shown.get(selected).copied()));
+            }
+            match key.code {
+                KeyCode::Esc => break,
+                KeyCode::Char('c') if control => break,
+                KeyCode::Enter => {
+                    if let Some(index) = shown.get(selected) {
+                        screen.suspend()?;
+                        return Ok(Picked::Entry(*index));
+                    }
+                }
+                KeyCode::Up => selected = selected.saturating_sub(1),
+                KeyCode::Down => selected = (selected + 1).min(shown.len().saturating_sub(1)),
+                KeyCode::PageUp => selected = selected.saturating_sub(10),
+                KeyCode::PageDown => {
+                    selected = (selected + 10).min(shown.len().saturating_sub(1));
+                }
+                KeyCode::Home => selected = 0,
+                KeyCode::End => selected = shown.len().saturating_sub(1),
+                KeyCode::Char('u') if self.search && control => {
+                    query.clear();
+                    selected = 0;
+                }
+                KeyCode::Backspace if self.search => {
+                    query.pop();
+                    selected = 0;
+                }
+                KeyCode::Char(ch) if self.search && !control => {
+                    query.push(ch);
+                    selected = 0;
+                }
+                _ => {}
+            }
+        }
+        screen.suspend()?;
+        Ok(Picked::Cancel)
+    }
+
+    fn matching(&self, query: &str) -> Vec<usize> {
+        let query = query.to_lowercase();
+        (0..self.rows.len())
+            .filter(|index| {
+                let row = &self.rows[*index];
+                query.is_empty()
+                    || row.name.to_lowercase().contains(&query)
+                    || row.value.to_lowercase().contains(&query)
+                    || row.description.to_lowercase().contains(&query)
+                    || row.alias.to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    pub(crate) fn render_lines(
+        &self,
+        selected: usize,
+        query: &str,
+        width: usize,
+        height: usize,
+    ) -> (Vec<DisplayLine>, usize, usize) {
+        let shown = self.matching(query);
+        let selected = selected.min(shown.len().saturating_sub(1));
+        self.lines_with_cursor(&shown, selected, query, width, height)
+    }
+
+    fn lines_with_cursor(
+        &self,
+        shown: &[usize],
+        selected: usize,
+        query: &str,
+        width: usize,
+        height: usize,
+    ) -> (Vec<DisplayLine>, usize, usize) {
+        let width = width.saturating_sub(1).max(20);
+        let mut lines = vec![(clipped(&format!(" {}", self.heading), width), TextStyle::Accent)];
+        if let Some(subtitle) = self.subtitle {
+            for paragraph in subtitle.split('\n') {
+                for row in wrap_words(paragraph, width.saturating_sub(1)) {
+                    lines.push((clipped(&format!(" {row}"), width), TextStyle::Muted));
+                }
+            }
+        }
+        let mut search_cursor: Option<(usize, usize)> = None;
+        if self.search {
+            let active = !query.is_empty();
+            let border_style = if active { TextStyle::Selected } else { TextStyle::Border };
+            let inner_width = width.saturating_sub(4).max(16);
+            let rule = "─".repeat(inner_width);
+            lines.push((format!("  ╭{rule}╮"), border_style));
+            let content_row = lines.len();
+            let content_max = inner_width.saturating_sub(2);
+            let raw_text = if active {
+                format!("\u{2315} {query}\u{258f}")
+            } else {
+                "\u{2315} Search\u{2026}".to_owned()
+            };
+            let display_text = clipped(&raw_text, content_max);
+            let text_width = unicode_width::UnicodeWidthStr::width(display_text.as_str());
+            let pad = content_max.saturating_sub(text_width);
+            let input_line = format!("  │ {display_text}{} │", " ".repeat(pad));
+            lines.push((
+                input_line,
+                if active { TextStyle::Plain } else { TextStyle::Muted },
+            ));
+            let cursor_col = if active {
+                let prefix_width = unicode_width::UnicodeWidthStr::width(
+                    clipped(&format!("\u{2315} {query}"), content_max).as_str(),
+                );
+                (4 + prefix_width).min(4 + content_max)
+            } else {
+                6.min(4 + content_max)
+            };
+            search_cursor = Some((content_row, cursor_col));
+            lines.push((format!("  ╰{rule}╯"), border_style));
+        }
+
+        // Compute stable column widths across all rows so filtering does not shift columns.
+        let marker_w = 3usize;
+        let max_name = self
+            .rows
+            .iter()
+            .map(|r| unicode_width::UnicodeWidthStr::width(r.name.as_str()))
+            .max()
+            .unwrap_or(4)
+            .max(unicode_width::UnicodeWidthStr::width("Name"));
+        let name_col = max_name + 2;
+        let max_val = self
+            .rows
+            .iter()
+            .map(|r| unicode_width::UnicodeWidthStr::width(r.value.as_str()))
+            .max()
+            .unwrap_or(5)
+            .max(unicode_width::UnicodeWidthStr::width("Value"));
+        let val_cap = width.saturating_sub(marker_w + name_col + 16).clamp(8, 28);
+        let val_col = max_val.min(val_cap) + 2;
+        let desc_col = marker_w + name_col + val_col;
+        let desc_w = width.saturating_sub(desc_col);
+
+        let header = if desc_w >= 4 {
+            format!(
+                "   {}{}Description",
+                pad_right("Name", name_col),
+                pad_right("Value", val_col)
+            )
+        } else {
+            format!("   {}Value", pad_right("Name", name_col))
+        };
+        lines.push((clipped(&header, width), TextStyle::Muted));
+
+        let hint_rows: Vec<DisplayLine> = if self.hint.is_empty() {
+            Vec::new()
+        } else {
+            wrap_hint(self.hint, width)
+                .into_iter()
+                .map(|row| (row, TextStyle::Muted))
+                .collect()
+        };
+
+        let body_height = height.saturating_sub(lines.len() + hint_rows.len()).max(1);
+        let mut list_cursor = lines.len();
+
+        let format_row = |row: &TableRow, current: bool| -> Vec<DisplayLine> {
+            let marker = if current { " \u{276f} " } else { "   " };
+            let primary_style = if current { TextStyle::Selected } else { TextStyle::Plain };
+            let desc_style = if current { TextStyle::Selected } else { TextStyle::Muted };
+            let name_part = pad_right(&row.name, name_col);
+            let value_w = unicode_width::UnicodeWidthStr::width(row.value.as_str());
+            if row.description.is_empty() {
+                return vec![(
+                    clipped(&format!("{marker}{name_part}{}", row.value), width),
+                    primary_style,
+                )];
+            }
+            if desc_w >= 12 {
+                let wrapped = wrap_display_width(&row.description, desc_w);
+                let mut out = Vec::with_capacity(wrapped.len() + 1);
+                if marker_w + name_col + value_w + 2 <= desc_col {
+                    let val_part = pad_right(&row.value, val_col);
+                    out.push((
+                        clipped(&format!("{marker}{name_part}{val_part}{}", wrapped[0]), width),
+                        primary_style,
+                    ));
+                    let indent = " ".repeat(desc_col);
+                    for cont in &wrapped[1..] {
+                        out.push((clipped(&format!("{indent}{cont}"), width), desc_style));
+                    }
+                } else {
+                    out.push((
+                        clipped(&format!("{marker}{name_part}{}", row.value), width),
+                        primary_style,
+                    ));
+                    let indent = " ".repeat(desc_col);
+                    for cont in &wrapped {
+                        out.push((clipped(&format!("{indent}{cont}"), width), desc_style));
+                    }
+                }
+                out
+            } else {
+                let mut out = vec![(
+                    clipped(&format!("{marker}{name_part}{}", row.value), width),
+                    primary_style,
+                )];
+                let wrap_w = width.saturating_sub(3).max(8);
+                for cont in wrap_display_width(&row.description, wrap_w) {
+                    out.push((clipped(&format!("   {cont}"), width), desc_style));
+                }
+                out
+            }
+        };
+
+        let mut body_lines: Vec<DisplayLine> = Vec::new();
+        if shown.is_empty() {
+            body_lines.push((clipped("   No matches", width), TextStyle::Muted));
+        } else {
+            let rendered: Vec<Vec<DisplayLine>> = shown
+                .iter()
+                .enumerate()
+                .map(|(pos, index)| format_row(&self.rows[*index], pos == selected))
+                .collect();
+            let total_item_lines: usize = rendered.iter().map(Vec::len).sum();
+            let overflow = total_item_lines > body_height;
+            let list_budget = if overflow {
+                body_height.saturating_sub(1).max(1)
+            } else {
+                body_height
+            };
+
+            let (start, end) = if !overflow {
+                (0, shown.len())
+            } else {
+                // Find the smallest `start <= selected` so `rendered[start..=selected]` fits in `list_budget`.
+                let mut start = selected;
+                let mut used = rendered[selected].len();
+                while start > 0 && used + rendered[start - 1].len() <= list_budget {
+                    start -= 1;
+                    used += rendered[start].len();
+                }
+                // Expand downward as long as subsequent items fit.
+                let mut end = selected + 1;
+                while end < shown.len() && used + rendered[end].len() <= list_budget {
+                    used += rendered[end].len();
+                    end += 1;
+                }
+                (start, end)
+            };
+
+            for (pos, item_lines) in rendered.iter().enumerate().take(end).skip(start) {
+                if pos == selected {
+                    list_cursor = lines.len() + body_lines.len();
+                }
+                for line in item_lines {
+                    if body_lines.len() >= list_budget {
+                        break;
+                    }
+                    body_lines.push(line.clone());
+                }
+            }
+
+            if overflow {
+                while body_lines.len() < list_budget {
+                    body_lines.push((String::new(), TextStyle::Plain));
+                }
+                let above = start;
+                let below = shown.len().saturating_sub(end);
+                let first_num = start + 1;
+                let last_num = end;
+                let total = shown.len();
+                let indicator = overflow_indicator(first_num, last_num, total, above, below);
+                body_lines.push((clipped(&indicator, width), TextStyle::Muted));
+            }
+        }
+
+        // Pad middle area so the footer hint stays pinned to the bottom of the screen.
+        while body_lines.len() < body_height {
+            body_lines.push((String::new(), TextStyle::Plain));
+        }
+
+        lines.extend(body_lines);
+        lines.extend(hint_rows);
+        let (cursor_row, cursor_col) = search_cursor.unwrap_or((list_cursor, 3));
+        (lines, cursor_row, cursor_col)
+    }
+}
+
+fn overflow_indicator(
+    first: usize,
+    last: usize,
+    total: usize,
+    above: usize,
+    below: usize,
+) -> String {
+    if deepseek_code_core::config::ui_language::is_chinese() {
+        match (above > 0, below > 0) {
+            (true, true) => format!(
+                "   显示 {first}-{last}/{total} \u{b7} \u{2191} 上方还有 {above} 项 \u{b7} \u{2193} 下方还有 {below} 项（\u{2191}/\u{2193} 滚动）"
+            ),
+            (false, true) => format!(
+                "   显示 {first}-{last}/{total} \u{b7} \u{2193} 下方还有 {below} 项（\u{2191}/\u{2193} 滚动）"
+            ),
+            (true, false) => format!(
+                "   显示 {first}-{last}/{total} \u{b7} \u{2191} 上方还有 {above} 项（\u{2191}/\u{2193} 滚动）"
+            ),
+            (false, false) => format!("   显示 {first}-{last}/{total}"),
+        }
+    } else {
+        match (above > 0, below > 0) {
+            (true, true) => format!(
+                "   Showing {first}-{last} of {total} \u{b7} \u{2191} {above} more above \u{b7} \u{2193} {below} more below (\u{2191}/\u{2193} to scroll)"
+            ),
+            (false, true) => format!(
+                "   Showing {first}-{last} of {total} \u{b7} \u{2193} {below} more below (\u{2191}/\u{2193} to scroll)"
+            ),
+            (true, false) => format!(
+                "   Showing {first}-{last} of {total} \u{b7} \u{2191} {above} more above (\u{2191}/\u{2193} to scroll)"
+            ),
+            (false, false) => format!("   Showing {first}-{last} of {total}"),
+        }
+    }
+}
+
+fn pad_right(text: &str, target_width: usize) -> String {
+    let w = unicode_width::UnicodeWidthStr::width(text);
+    if w >= target_width {
+        text.to_owned()
+    } else {
+        format!("{text}{}", " ".repeat(target_width - w))
+    }
+}
+
+/// Wrap text into lines whose display width does not exceed `max_width`.
+/// Prefers breaking at spaces and falls back to character boundaries for long tokens/CJK.
+fn wrap_display_width(text: &str, max_width: usize) -> Vec<String> {
+    let max_width = max_width.max(1);
+    let mut rows: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_w = 0usize;
+
+    for word in text.split_whitespace() {
+        let word_w = unicode_width::UnicodeWidthStr::width(word);
+        if word_w <= max_width {
+            if current.is_empty() {
+                current.push_str(word);
+                current_w = word_w;
+            } else if current_w + 1 + word_w <= max_width {
+                current.push(' ');
+                current.push_str(word);
+                current_w += 1 + word_w;
+            } else {
+                rows.push(std::mem::take(&mut current));
+                current.push_str(word);
+                current_w = word_w;
+            }
+        } else {
+            if !current.is_empty() {
+                rows.push(std::mem::take(&mut current));
+                current_w = 0;
+            }
+            for ch in word.chars() {
+                let ch_w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if current_w + ch_w > max_width && !current.is_empty() {
+                    rows.push(std::mem::take(&mut current));
+                    current_w = 0;
+                }
+                current.push(ch);
+                current_w += ch_w;
+            }
+        }
+    }
+    if !current.is_empty() || rows.is_empty() {
+        rows.push(current);
+    }
+    rows
 }
 
 /// One line of text input, as the reference CLI's "Rename session:".
@@ -770,35 +1302,47 @@ fn details_window(rows: &[String], room: usize, offset: usize) -> Vec<String> {
 }
 
 /// A paragraph over as many rows as it needs, broken between words.
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let width = width.max(1);
     let mut rows = vec![String::new()];
-    for word in text.split(' ') {
+    for word in text.split_whitespace() {
         let row = rows.last_mut().unwrap();
-        if !row.is_empty() && unicode_width::UnicodeWidthStr::width(row.as_str()) + 1 + unicode_width::UnicodeWidthStr::width(word) > width {
-            rows.push(word.to_owned());
-        } else {
-            if !row.is_empty() {
-                row.push(' ');
-            }
+        if !row.is_empty() && row.width() + 1 + word.width() <= width {
+            row.push(' ');
             row.push_str(word);
+        } else {
+            if row.is_empty() {
+                rows.pop();
+            }
+            rows.extend(crate::terminal::input::editor::wrap_detail(word, width));
         }
     }
     rows
 }
 
-/// A key hint over as many rows as it needs, broken between its `·` parts.
-fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
-    let mut rows = vec![String::new()];
-    for part in hint.split(" \u{b7} ") {
-        let row = rows.last_mut().unwrap();
-        let joined = if row.is_empty() { format!(" {part}") } else { format!("{row} \u{b7} {part}") };
-        if row.is_empty() || unicode_width::UnicodeWidthStr::width(joined.as_str()) <= width {
-            *row = joined;
-        } else {
-            rows.push(format!(" {part}"));
+/// Keep an action together when possible, then wrap its words on small screens.
+pub(crate) fn wrap_actions(hint: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    let mut rows: Vec<String> = Vec::new();
+    for action in hint.split(" · ") {
+        if let Some(last) = rows.last_mut() {
+            if last.width() + 3 + action.width() <= width {
+                last.push_str(" · ");
+                last.push_str(action);
+                continue;
+            }
         }
+        rows.extend(wrap_words(action, width));
     }
-    rows.into_iter().map(|row| clipped(&row, width)).collect()
+    rows
+}
+
+pub(crate) fn wrap_hint(hint: &str, width: usize) -> Vec<String> {
+    wrap_actions(hint, width.saturating_sub(1))
+        .into_iter()
+        .map(|row| format!(" {row}"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -856,6 +1400,21 @@ mod tests {
         assert_eq!(picker.matching("0a1b2c3d"), [0], "the session ID is searchable");
         assert_eq!(picker.matching("4e5f6a7b"), [1]);
         assert!(picker.matching("not-a-session").is_empty());
+    }
+
+    #[test]
+    fn search_alias_selects_the_entry_without_changing_its_label() {
+        let entries = [
+            Entry { title: "Theme".into(), detail: String::new() },
+            Entry { title: "Assistant name    deepseek code".into(), detail: String::new() },
+        ];
+        let picker = Picker { heading: "Config", subtitle: None, entries: &entries, search: true, hint: "", selected: 0 };
+        let aliases = ["theme", "assistant_name"];
+        assert!(picker.matching("assistant_name").is_empty());
+        let shown = picker.matching_with_aliases("ASSISTANT_NAME", &aliases);
+        assert_eq!(shown, [1]);
+        let (lines, _) = picker.lines(&shown, 0, "ASSISTANT_NAME", 80, 24, true);
+        assert!(lines.iter().any(|(text, _)| text.trim() == "❯ Assistant name    deepseek code"));
     }
 
     #[test]
@@ -929,6 +1488,7 @@ mod tests {
                 false,
                 "needle",
                 Some(fallback),
+                &[],
             )
             .unwrap();
         assert_eq!(picked, SearchPicked::EmptyAction("needle".into()));
@@ -1069,5 +1629,142 @@ mod tests {
         // A row exactly `width - 1` columns wide stays one row.
         let exact = "x".repeat(29);
         assert_eq!(wrap_rows(&[exact], 29).len(), 1);
+    }
+
+    #[test]
+    fn search_picker_preserves_query_across_left_right_keys() {
+        let entries = vec![
+            Entry { title: "deepseek:deepseek-chat(default)".into(), detail: String::new() },
+            Entry { title: "java-llm-proxy:gpt-6.2-astra(default) \u{2714}".into(), detail: String::new() },
+        ];
+        let picker = Picker {
+            heading: "Select model",
+            subtitle: None,
+            entries: &entries,
+            search: true,
+            hint: "Enter to switch \u{b7} Esc to cancel \u{b7} \u{2190}/\u{2192} to adjust effort",
+            selected: 0,
+        };
+        let mut events = vec![
+            Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char('a'))),
+            Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char('s'))),
+            Event::Key(crossterm::event::KeyEvent::from(KeyCode::Right)),
+        ]
+        .into_iter();
+        let mut query = String::new();
+        let mut screen = Screen::default();
+        let picked = picker
+            .drive_keys_with_query(
+                &[Key::Left, Key::Right],
+                false,
+                &mut screen,
+                &mut || Ok(events.next()),
+                true,
+                &mut query,
+                None,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(query, "as");
+        assert_eq!(picked, SearchPicked::Key(Key::Right, Some(1)));
+
+        // Verify the rendered frame includes the Search box, provider:model(effort), and new footer hint.
+        let (lines, _) = picker.render_lines(0, "", 120, 24, false);
+        let plain: String = lines.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(plain.contains("Select model"), "{plain}");
+        assert!(plain.contains("Search\u{2026}"), "{plain}");
+        assert!(plain.contains("java-llm-proxy:gpt-6.2-astra(default) \u{2714}"), "{plain}");
+        assert!(plain.contains("Enter to switch \u{b7} Esc to cancel \u{b7} \u{2190}/\u{2192} to adjust effort"), "{plain}");
+    }
+
+    #[test]
+    fn table_picker_aligns_columns_wraps_description_and_pins_footer_with_overflow_hint() {
+        let rows: Vec<TableRow> = vec![
+            TableRow {
+                name: "Model".into(),
+                value: "deepseek-v4.1".into(),
+                description: String::new(),
+                alias: "model".into(),
+            },
+            TableRow {
+                name: "Language".into(),
+                value: "auto".into(),
+                description: "auto follows system locale \u{b7} en English \u{b7} zh 中文".into(),
+                alias: "language".into(),
+            },
+            TableRow {
+                name: "Color scheme".into(),
+                value: "default".into(),
+                description: "default uses theme colors \u{b7} e-ink uses the terminal foreground for pale text".into(),
+                alias: "color-scheme".into(),
+            },
+            TableRow {
+                name: "Tool display".into(),
+                value: "default".into(),
+                description: "default shows result previews \u{b7} compact shows clickable tool headers".into(),
+                alias: "tool-display".into(),
+            },
+            TableRow {
+                name: "Theme".into(),
+                value: "dark".into(),
+                description: String::new(),
+                alias: "theme".into(),
+            },
+            TableRow {
+                name: "Focus mode".into(),
+                value: "false".into(),
+                description: String::new(),
+                alias: "focus".into(),
+            },
+        ];
+        let hint = "Type to filter \u{b7} Enter/Space to change \u{b7} \u{2190}/\u{2192} to switch tabs \u{b7} Esc to close";
+        let picker = TablePicker {
+            heading: "Settings   Status   [Config]   Usage    Stats",
+            subtitle: None,
+            rows: &rows,
+            search: true,
+            hint,
+            selected: 0,
+        };
+
+        // 1) Wide screen where all rows fit: footer is still pinned at bottom, no overflow hint.
+        let (lines, _, _) = picker.render_lines(0, "", 120, 20);
+        assert_eq!(lines.len(), 20);
+        assert_eq!(lines.last().unwrap().0.trim(), hint);
+        let header_line = &lines[4].0;
+        let desc_col = header_line.find("Description").expect("Description header");
+        let color_line = lines
+            .iter()
+            .find(|(t, _)| t.contains("Color scheme"))
+            .expect("Color scheme row");
+        assert_eq!(
+            color_line.0.find("default uses theme colors"),
+            Some(desc_col),
+            "description must align with Description header: {color_line:?}"
+        );
+        assert!(!lines.iter().any(|(t, _)| t.contains("more below") || t.contains("下方还有")));
+
+        // 2) Narrower width forces long descriptions to wrap, aligned at desc_col.
+        let (narrow, _, _) = picker.render_lines(2, "", 80, 20);
+        let narrow_desc_col = narrow[4].0.find("Description").expect("Description header");
+        let cs_idx = narrow
+            .iter()
+            .position(|(t, _)| t.contains("Color scheme"))
+            .expect("Color scheme row");
+        let cont = &narrow[cs_idx + 1].0;
+        assert!(
+            cont.starts_with(&" ".repeat(narrow_desc_col)),
+            "wrapped description must indent to desc_col ({narrow_desc_col}): {cont:?}"
+        );
+
+        // 3) Short terminal height triggers overflow indicator right above the bottom footer.
+        let (short, _, _) = picker.render_lines(0, "", 120, 10);
+        assert_eq!(short.len(), 10);
+        assert_eq!(short.last().unwrap().0.trim(), hint);
+        let overflow_line = &short[short.len() - 2].0;
+        assert!(
+            overflow_line.contains("more below") || overflow_line.contains("下方还有"),
+            "expected overflow hint above footer, got: {overflow_line:?}"
+        );
     }
 }

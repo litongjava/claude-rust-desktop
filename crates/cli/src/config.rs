@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use deepseek_code_core::{
-    config::{ConfigManager, ModelConfig, ProviderConfig},
+    config::{assistant_name, ConfigManager, ModelConfig, ProviderConfig},
     native_engine::provider_manager::{ApiFormat, Provider},
     runtime::{provider_from_config, RuntimePaths},
 };
@@ -104,6 +104,16 @@ pub fn save_default_model(paths: &RuntimePaths, provider: &str, model: &str) -> 
     let mut prefs = preferences(paths)?;
     prefs["model"] = json!(format!("{provider}::{model}"));
     save_preferences(paths, &prefs)
+}
+
+pub(crate) fn default_effort(paths: &RuntimePaths) -> Result<Option<deepseek_code_core::db::session_store::settings::Effort>> {
+    Ok(serde_json::from_value(preferences(paths)?["effort"].clone())?)
+}
+
+pub(crate) fn save_default_effort(paths: &RuntimePaths, effort: Option<&str>) -> Result<()> {
+    let mut prefs = preferences(paths)?;
+    prefs["effort"] = json!(effort);
+    save_preferences(paths, &prefs).context("Saving effort for new CLI sessions")
 }
 
 /// The provider and model saved by `save_default_model`, if a preference file
@@ -458,6 +468,7 @@ pub(crate) fn memory_switches(paths: &RuntimePaths) -> Result<Value> {
         "project_enabled": config.project_enabled,
         "team_enabled": config.team_enabled,
         "session_enabled": config.session_enabled,
+        "profile_enabled": config.profile_enabled,
     }))
 }
 
@@ -470,7 +481,8 @@ pub(crate) fn set_memory_switch(paths: &RuntimePaths, scope: &str, enabled: bool
         "project" => config.project_enabled = enabled,
         "team" => config.team_enabled = enabled,
         "session" => config.session_enabled = enabled,
-        _ => bail!("Expected global, project, team, or session"),
+        "profile" => config.profile_enabled = enabled,
+        _ => bail!("Expected global, project, team, session, or profile"),
     }
     memory_files::save_config(&context, &config)
 }
@@ -496,10 +508,16 @@ pub fn run(paths: &RuntimePaths, action: &ConfigCommands) -> Result<()> {
                     Some(&paths.data_dir),
                     &std::env::current_dir()?,
                 ));
+            value[assistant_name::KEY] = json!(assistant_name::load(&paths.data_dir)?);
             redact(&mut value);
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
         ConfigCommands::Set { key, value } => {
+            if key == assistant_name::KEY {
+                assistant_name::set(&paths.data_dir, value)?;
+                eprintln!("Updated {key}");
+                return Ok(());
+            }
             if let Some(field) = key.strip_prefix("shell.") {
                 deepseek_code_core::services::shell_settings::set(&paths.data_dir, field, value)?;
                 eprintln!("Updated {key}; applies to the next command or new terminal");

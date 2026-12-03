@@ -18,6 +18,7 @@ pub mod git;
 #[cfg(feature = "desktop")]
 pub mod github;
 pub mod config;
+pub mod modes;
 pub use deepseek_code_foundation::data_layout;
 pub use deepseek_code_foundation::fs;
 pub mod terminal;

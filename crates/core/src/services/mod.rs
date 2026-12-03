@@ -70,6 +70,7 @@ use std::sync::Arc;
 
 pub mod workspace_files;
 pub mod memory_files;
+pub(crate) mod memory_maintenance;
 pub mod subagents;
 
 pub trait Credentials: Send + Sync {

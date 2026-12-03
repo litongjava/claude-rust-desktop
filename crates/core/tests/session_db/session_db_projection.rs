@@ -253,6 +253,7 @@ fn interrupted_compaction_resumes_checkpoint_and_commits_one_boundary() -> Resul
     let id = owner.finish_compaction(
         &claim,
         &GeneratedSummary {
+            input: Default::default(),
             text: "done".into(),
             native: Some(native.clone()),
         },
@@ -827,7 +828,7 @@ fn typed_session_settings_resume_in_their_own_shard() -> Result<()> {
         effort: Some(Effort::High),
         autocompact_percent: Some(80.try_into()?),
         autocompact_off: false,
-        compact_reminder_percent: None,
+        compact_reminder_percent: Some(65.try_into()?),
         goal: Some(CliGoal {
             text: "test".into(),
             completed: false,

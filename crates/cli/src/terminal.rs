@@ -78,10 +78,17 @@ fn cursor_position_when(raw: bool) -> std::io::Result<(u16, u16)> {
 /// terminal, so callers get the documented 80×24 defaults instead of a zero
 /// wrapping width.
 pub(crate) fn size() -> (u16, u16) {
-    match crossterm::terminal::size() {
-        Ok((cols, rows)) if cols > 0 && rows > 0 => (cols, rows),
-        _ => (80, 24),
+    measured_size().unwrap_or((80, 24))
+}
+
+pub(crate) fn measured_size() -> Option<(u16, u16)> {
+    #[cfg(test)]
+    if std::env::var_os("DCL_TEST_GOLDEN_TRANSCRIPT").is_some() {
+        return Some((100, 40));
     }
+    crossterm::terminal::size()
+        .ok()
+        .filter(|&(cols, rows)| cols > 0 && rows > 0)
 }
 
 /// Lines a mouse wheel notch scrolls in the transcript pager (/scroll-speed).
@@ -258,8 +265,9 @@ mod display_path;
 mod file_review;
 pub(crate) mod scrollback;
 mod corner_badge;
-mod mouse_selection;
+pub(crate) mod mouse_selection;
 mod pinned_prompt;
+pub(crate) mod presentation;
 pub mod style;
 pub mod status_bar;
 pub mod statusline_picker;
@@ -445,6 +453,15 @@ mod answer_input;
 /// Writes local UI output and retains the same rows for mouse selection.
 /// This cache is never appended to model conversation messages.
 pub(crate) fn print_recorded(text: &str) -> std::io::Result<()> {
+    print_local(text, true)
+}
+
+/// Each supplied row has already been laid out at the terminal width.
+pub(crate) fn print_recorded_rows(text: &str) -> std::io::Result<()> {
+    print_local(text, false)
+}
+
+fn print_local(text: &str, wrap: bool) -> std::io::Result<()> {
     use std::io::Write;
     release_handoff();
     let mut history = scrollback::Scrollback::take();
@@ -455,7 +472,7 @@ pub(crate) fn print_recorded(text: &str) -> std::io::Result<()> {
     let newline = if raw { "\r\n" } else { "\n" };
     let width = (size().0.saturating_sub(1) as usize).max(1);
     for row in text.lines() {
-        if row.is_empty() {
+        if !wrap || row.is_empty() {
             writeln_recorded(&mut out, &mut history, row, newline)?;
         } else {
             for wrapped in history.push_flow(row, "", "", width) {

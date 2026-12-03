@@ -69,6 +69,7 @@ pub struct MemoryConfig {
     pub project_enabled: bool,
     pub team_enabled: bool,
     pub session_enabled: bool,
+    pub profile_enabled: bool,
     pub search_top_k: usize,
     pub compression_threshold_tokens: usize,
     pub min_importance_threshold: f64,
@@ -93,6 +94,7 @@ impl Default for MemoryConfig {
             project_enabled: true,
             team_enabled: false,
             session_enabled: true,
+            profile_enabled: true,
             search_top_k: 5,
             compression_threshold_tokens: 2_500_000,
             min_importance_threshold: 0.3,
@@ -823,6 +825,7 @@ mod tests {
             r#"{"enabled":true,"backend_url":"http://127.0.0.1:8765","auto_ingest":true,"auto_search":true,"search_top_k":3}"#,
         ).unwrap();
         assert!(config.enabled);
+        assert!(config.profile_enabled);
         assert_eq!(config.search_top_k, 3);
     }
 

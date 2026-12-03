@@ -201,10 +201,14 @@ impl AnthropicClient {
         self
     }
 
-    fn apply_options(&self, body: &mut Value, provider: &ResolvedProvider) -> Result<()> {
+    fn apply_options(
+        body: &mut Value,
+        provider: &ResolvedProvider,
+        response_schema: Option<&Value>,
+    ) -> Result<()> {
         super::tool_call_ids::normalize_anthropic(body);
         crate::services::anthropic_auth::apply_fast(body, provider.model.fast, &provider.model.id, &provider.provider.base_url)?;
-        if let Some(schema) = &self.response_schema {
+        if let Some(schema) = response_schema {
             if crate::structured_output::provider_enforces_schema(&provider.provider.base_url) {
                 body["output_config"]["format"] = json!({"type":"json_schema","schema":schema});
             } else {
@@ -262,7 +266,7 @@ impl AnthropicClient {
         if self.plain_text && body.get("thinking").is_none() {
             body["thinking"] = json!({"type":"disabled"});
         }
-        self.apply_options(&mut body, provider)?;
+        Self::apply_options(&mut body, provider, self.response_schema.as_ref())?;
         crate::performance::apply_prompt_cache(&mut body);
         let harness_headers = self.request_options.headers(provider)?;
         let identity = super::request_identity::RequestIdentity::from_options(None, provider, &self.request_options);
@@ -346,7 +350,7 @@ impl AnthropicClient {
         }
 
         if let Some(effort) = provider.model.effort.as_deref() { apply_effort(&mut body, effort, &provider.model.id, max_tokens)?; }
-        self.apply_options(&mut body, provider)?;
+        Self::apply_options(&mut body, provider, self.response_schema.as_ref())?;
         crate::performance::apply_prompt_cache(&mut body);
         let harness_headers = self.request_options.headers(provider)?;
         let identity = super::request_identity::RequestIdentity::from_options(None, provider, &self.request_options);
@@ -426,26 +430,27 @@ impl AnthropicClient {
         crate::performance::AttemptCounter,
     )> {
         let provider = &provider.current()?;
-        let body = self.request_body(
+        let body = Self::request_body(
             provider,
             messages,
             system_prompt,
             tools,
             max_tokens,
             enable_thinking,
+            self.response_schema.as_ref(),
         )?;
         self.stream_body(provider, body, max_tokens, context_capture)
             .await
     }
 
     pub(super) fn request_body(
-        &self,
         provider: &ResolvedProvider,
         messages: Vec<AnthropicMessage>,
         system_prompt: Option<&str>,
         tools: Vec<ToolDefinition>,
         max_tokens: u32,
         enable_thinking: bool,
+        response_schema: Option<&Value>,
     ) -> Result<Value> {
         let base_url = provider.provider.base_url.trim_end_matches('/');
         let mut body = json!({
@@ -477,7 +482,7 @@ impl AnthropicClient {
             body["thinking"] = json!({"type":"enabled", "budget_tokens": 10000u32.min(max_tokens.saturating_sub(1))});
         }
 
-        self.apply_options(&mut body, provider)?;
+        Self::apply_options(&mut body, provider, response_schema)?;
         crate::performance::apply_conversation_cache(&mut body);
         Ok(body)
     }

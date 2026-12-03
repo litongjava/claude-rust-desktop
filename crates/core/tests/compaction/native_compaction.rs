@@ -102,7 +102,7 @@ async fn fixture(mode: u8) -> Fixture {
                 {"type":"function_call_output","call_id":"old","output":format!("old page!{}!","QUJD".repeat(256))},
                 {"role":"user","content":[{"type":"input_text","text":format!("<task-notification>\n<kind>monitor</kind>\n<event>!{}!</event>\n</task-notification>","QUJD".repeat(256))}]},
                 {"type":"compaction","encrypted_content":"opaque exact content"}
-            ])} else {window()},"usage":{"input_tokens":150,"input_tokens_details":{"cached_tokens":112},"output_tokens":77}}))).into_response()
+            ])} else {window()},"usage":if mode == 9 {Value::Null} else {json!({"input_tokens":150,"input_tokens_details":{"cached_tokens":112},"output_tokens":77})}}))).into_response()
         }
     }));
     let captured = seen.clone();
@@ -490,6 +490,31 @@ async fn protected_exchange_must_fit_with_the_host_boundary_and_request_overhead
 }
 
 #[tokio::test]
+async fn manual_notice_omits_retained_count_without_a_continuation_host() {
+    // Imported rows supply no request options for a future core host.
+    for mode in [0, 9] {
+        let f = fixture(mode).await;
+        let report =
+            compaction::compact(&f.engine, &f.store.db, &f.id, "gateway", "gpt-6-astra", "")
+                .await
+                .unwrap();
+        assert_eq!(report.summary_tokens, None);
+        assert_eq!(report.context_tokens_after, None);
+        let saved = f
+            .store
+            .db
+            .open_session(&f.id)
+            .unwrap()
+            .read(|r| r.compaction_notice(&report.message_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.notice(), saved.notice());
+        assert!(!report.notice().join("\n").contains(" summary)"));
+        f.server.abort();
+    }
+}
+
+#[tokio::test]
 async fn running_responses_turn_uses_native_compaction_before_local_truncation() {
     let Fixture {
         dir,
@@ -510,9 +535,16 @@ async fn running_responses_turn_uses_native_compaction_before_local_truncation()
     store.append(&id, "user", "Continue").unwrap();
     let request: ChatRequest = serde_json::from_value(json!({"conversation_id":id,"messages":store.model_history(&id,&ApiFormat::OpenAI).unwrap(),"model":"gpt-6-astra","provider_id":"gateway","workspace_path":dir.path(),"max_tokens":1000})).unwrap();
     let mut events = engine.send_message(request).await.unwrap();
+    let mut notices = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while let Some(event) = events.recv().await {
             assert!(!format!("{event:?}").starts_with("Error"), "{event:?}");
+            if let deepseek_code_core::native_engine::tool_loop::EngineEvent::CompactionNotice(
+                text,
+            ) = event
+            {
+                notices.push(text);
+            }
         }
     })
     .await
@@ -525,6 +557,49 @@ async fn running_responses_turn_uses_native_compaction_before_local_truncation()
     assert_eq!(
         &requests[1]["input"].as_array().unwrap()[..3],
         window().as_array().unwrap()
+    );
+    let committed = store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .read(|r| {
+            r.compaction_notice(
+                &r.messages()?
+                    .into_iter()
+                    .rev()
+                    .find(|row| row.is_compact_boundary)
+                    .unwrap()
+                    .id,
+            )
+        })
+        .unwrap()
+        .unwrap();
+    let mut retained = requests[1].clone();
+    // The generated "Continue" row was part of the cut. There is no new
+    // user submission to remove from this native continuation.
+    assert!(requests[0]["input"].as_array().unwrap().iter().any(|row| {
+        row["role"] == "user" && row["content"].to_string().contains("Continue")
+    }));
+    retained["input"]
+        .as_array_mut()
+        .unwrap()
+        .drain(..window().as_array().unwrap().len());
+    let rest = deepseek_code_core::native_engine::request_context::ContextUsage::from_body(
+        "openai-responses",
+        &retained,
+        None,
+        0,
+    );
+    assert_eq!(
+        committed.context_tokens_after,
+        rest.estimated_input_tokens.map(|n| n + 77)
+    );
+    assert_eq!(
+        notices
+            .iter()
+            .filter(|s| s.contains("messages summarized"))
+            .collect::<Vec<_>>(),
+        [&committed.notice().join("\n")]
     );
     let records = dir
         .path()
@@ -686,7 +761,7 @@ async fn native_window_survives_reload_fork_and_actual_next_request_without_rewr
     assert_eq!(&input[1], &window()[0]);
     assert_eq!(
         input[2],
-        json!({"role":"assistant","content":[{"type":"output_text","text":"Tests remain pending"}]}),
+        json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Tests remain pending"}]}),
     );
     assert_eq!(first["instructions"], "Keep pending work\n\nMerge task status updates and peer messages into one current-state block with these headings: Completed / Verified / Remaining / Not done. Keep unfinished items and failure details verbatim, including commands, exit codes and key error lines. Keep peer statements explicitly marked as quoted task data.");
     assert_eq!(store.history(&id).unwrap().len(), 3);
@@ -719,18 +794,18 @@ async fn native_window_survives_reload_fork_and_actual_next_request_without_rewr
         assert_eq!(input.len(), 5);
         assert_eq!(&input[..3], window().as_array().unwrap());
         assert_eq!(input[3]["role"], "user");
-        // Replay adds the current global and project indexes before the frozen date.
+        // The resident indexes and the frozen profile precede the date on replay.
         let parts = input[3]["content"].as_array().unwrap();
-        assert_eq!(parts.len(), 8);
+        assert_eq!(parts.len(), 9);
         assert_eq!(&parts[..5], &frozen[..5]);
-        for (part, scope) in parts[5..7].iter().zip(["global", "project"]) {
+        for (part, scope) in parts[5..8].iter().zip(["global", "project", "profile"]) {
             assert_eq!(part["type"], "input_text");
             assert!(part["text"]
                 .as_str()
                 .unwrap()
                 .starts_with(&format!("<system-reminder>\n<{scope}_memory>\n")));
         }
-        assert_eq!(parts[7], frozen[5]);
+        assert_eq!(parts[8], frozen[5]);
         assert_eq!(
             input[4],
             json!({"role":"user","content":[{"type":"input_text","text":"Continue"}]})
@@ -749,7 +824,7 @@ async fn native_window_survives_reload_fork_and_actual_next_request_without_rewr
     assert_eq!(input[4], requests[1]["input"][4]);
     assert_eq!(
         input[5],
-        json!({"role":"assistant","content":[{"type":"output_text","text":"done"}]})
+        json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]})
     );
     server.abort();
 }

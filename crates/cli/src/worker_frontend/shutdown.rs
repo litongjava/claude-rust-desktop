@@ -198,7 +198,10 @@ impl Shutdown {
             reader.abandon_answer();
         }
         let reason = first.reason();
-        let output = view.as_ref().map(|view| view.drain(reason.clone()));
+        let (report_settlement, settlement) = std::sync::mpsc::channel();
+        let output = view
+            .as_ref()
+            .map(|view| view.drain(reason.clone(), first.cancelling().then_some(settlement)));
         let release = off_thread({
             let attachment = attachment.clone();
             let detach = !first.cancelling();
@@ -243,12 +246,18 @@ impl Shutdown {
             }
         }
         let cancellation = async {
-            match &attachment {
+            let settled = match &attachment {
                 Some(attachment) if self.request.borrow().cancelling() => {
                     Some(self.finish_cancel(attachment.clone(), deadline).await)
                 }
                 _ => None,
-            }
+            };
+            let interrupted = matches!(
+                &settled,
+                Some(Ok(Some(job))) if matches!(job.status.as_str(), "failed" | "cancelled")
+            );
+            let _ = report_settlement.send(interrupted);
+            settled
         };
         let remaining_output = async {
             match actions {

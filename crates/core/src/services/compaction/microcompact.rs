@@ -390,7 +390,7 @@ fn clear_archived_result(
     id_field: &str,
     session: &crate::db::session_store::SessionRead<'_>,
 ) -> anyhow::Result<()> {
-    let Some(id) = result[id_field].as_str() else {
+    let Some(id) = crate::db::model_results::result_occurrence(result, id_field) else {
         return Ok(());
     };
     if !is_large_tool_content(&result["content"]) {

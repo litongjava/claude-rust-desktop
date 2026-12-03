@@ -30,7 +30,7 @@ enum Protocol {
     OpenAIResponses,
 }
 
-fn openai_sse(delta: Value, finish: &str, prompt_tokens: u64) -> String {
+pub(super) fn openai_sse(delta: Value, finish: &str, prompt_tokens: u64) -> String {
     let first = json!({"choices":[{"index":0,"delta":delta,"finish_reason":null}]});
     let second = json!({
         "choices":[{"index":0,"delta":{},"finish_reason":finish}],
@@ -39,7 +39,12 @@ fn openai_sse(delta: Value, finish: &str, prompt_tokens: u64) -> String {
     format!("data: {first}\n\ndata: {second}\n\ndata: [DONE]\n\n")
 }
 
-fn anthropic_tool_sse(call_id: &str, name: &str, input: &Value, input_tokens: u64) -> String {
+pub(super) fn anthropic_tool_sse(
+    call_id: &str,
+    name: &str,
+    input: &Value,
+    input_tokens: u64,
+) -> String {
     let events = [
         json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":input_tokens}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":call_id,"name":name,"input":{}}}),
@@ -51,7 +56,7 @@ fn anthropic_tool_sse(call_id: &str, name: &str, input: &Value, input_tokens: u6
     events.iter().map(|e| format!("data: {e}\n\n")).collect()
 }
 
-fn anthropic_text_sse(text: &str, input_tokens: u64) -> String {
+pub(super) fn anthropic_text_sse(text: &str, input_tokens: u64) -> String {
     let events = [
         json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":input_tokens}}}),
         json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
@@ -63,7 +68,7 @@ fn anthropic_text_sse(text: &str, input_tokens: u64) -> String {
     events.iter().map(|e| format!("data: {e}\n\n")).collect()
 }
 
-fn responses_sse(output: Value, delta_text: Option<&str>, input_tokens: u64) -> String {
+pub(super) fn responses_sse(output: Value, delta_text: Option<&str>, input_tokens: u64) -> String {
     let mut frames = String::new();
     if let Some(text) = delta_text {
         let delta = json!({"type":"response.output_text.delta","delta":text});
@@ -207,7 +212,7 @@ async fn run_with_failure(
                                 {"role":"user","content":[{"type":"input_text","text":"Inspect evidence.txt and summarize findings"}]},
                                 {"type":"compaction","id":"cmp-1","encrypted_content":"opaque-mid-turn-summary"}
                             ],
-                            "usage": {"input_tokens": 9000, "output_tokens": 120}
+                            "usage": {"input_tokens": 31000, "output_tokens": 120}
                         })),
                     )
                         .into_response();
@@ -605,14 +610,54 @@ async fn openai_mid_turn_tool_loop_triggers_auto_compact_and_continues() {
         EngineEvent::ContextReset {
             boundary_id,
             assistant_id,
-            reason: ContextResetReason::AutoCompact { notice },
+            reason: ContextResetReason::AutoCompact,
             ..
-        } => Some((boundary_id.clone(), assistant_id.clone(), notice.clone())),
+        } => Some((boundary_id.clone(), assistant_id.clone())),
         _ => None,
     });
-    let (boundary_id, next_assistant, notice) = reset.expect("expected AutoCompact ContextReset");
+    let (boundary_id, next_assistant) = reset.expect("expected AutoCompact ContextReset");
     assert!(next_assistant.is_some());
-    assert!(notice.contains("Compacted in"), "{notice}");
+    let completions: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::CompactionNotice(message) if message.contains("messages summarized") => {
+                Some(message)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completions.len(), 1);
+    let notice = completions[0];
+    let next_request = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::RequestSnapshot(snapshot)
+                if snapshot["contextBoundary"] == boundary_id =>
+            {
+                snapshot["contextUsage"]["estimated_input_tokens"].as_u64()
+            }
+            _ => None,
+        })
+        .expect("continuation request estimate");
+    let metadata = store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .read(|r| r.message_metadata(&boundary_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        metadata["compactionNotice"]["context_tokens_after"],
+        next_request
+    );
+    assert!(
+        notice.starts_with("The original transcript remains in /history."),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("context ") && notice.contains("→ ~"),
+        "{notice}"
+    );
     assert!(notice.contains("Summary saved to:"), "{notice}");
 
     // Exported summary file exists in cache/compactions/<session>/.
@@ -723,12 +768,8 @@ async fn native_responses_mid_turn_auto_compact_uses_responses_compact_and_conti
         .any(|item| item.to_string().contains("Continue executing the current task immediately")));
     assert!(!calls[2].2.to_string().contains("BULKY_EVIDENCE_MARKER_0123456789"));
 
-    assert!(events.iter().any(|e| matches!(
-        e,
-        EngineEvent::ContextReset {
-            reason: ContextResetReason::AutoCompact { .. },
-            ..
-        }
+    assert!(events.iter().any(|event| matches!(event,
+        EngineEvent::ContextReset { reason: ContextResetReason::AutoCompact, .. }
     )));
 }
 

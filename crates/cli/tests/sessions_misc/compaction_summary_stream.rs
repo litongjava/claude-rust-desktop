@@ -200,10 +200,13 @@ async fn scenario(case: Scenario) {
     server.abort();
     let stdout = String::from_utf8(stdout).unwrap();
     let stderr = String::from_utf8(stderr).unwrap();
-    let result = stdout
+    let events: Vec<Value> = stdout
         .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = events
+        .iter()
         .rev()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .find(|event| event["type"] == "result")
         .unwrap();
     let requests = requests.lock().unwrap();
@@ -212,9 +215,15 @@ async fn scenario(case: Scenario) {
         .shard_sql(&session, |db| get_messages_by_conversation(db, &session))
         .unwrap()
         .unwrap();
+    let threshold = format!("threshold {}", window * 80 / 100);
     assert!(
-        stderr.contains(&format!("threshold {}", window * 80 / 100)),
-        "{stderr}"
+        events.iter().any(|event| {
+            event["type"] == "compaction_notice"
+                && event["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(&threshold))
+        }),
+        "missing threshold notice: {stderr}"
     );
     assert!(requests.iter().all(|request| request.budget == 32_000));
     assert_eq!(
@@ -320,26 +329,37 @@ fn write_responses_fixture(paths: &RuntimePaths, base: &str) {
     .unwrap();
 }
 
-async fn resumed_query(
-    paths: &RuntimePaths,
-    workspace: &std::path::Path,
-    id: &str,
-    prompt: &str,
-) -> std::process::Output {
+fn resumed_command(paths: &RuntimePaths, workspace: &std::path::Path, id: &str) -> Command {
+    let mut cli = workspace_command(paths, workspace);
+    cli.args(["--resume", id]);
+    cli
+}
+
+fn workspace_command(paths: &RuntimePaths, workspace: &std::path::Path) -> Command {
     let mut cli = Command::new(env!("CARGO_BIN_EXE_dcl"));
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("DEEPSEEK_CODE") {
             cli.env_remove(key);
         }
     }
+    cli.env("DEEPSEEK_CODE_DATA_DIR", &paths.data_dir)
+        .arg("--path")
+        .arg(workspace)
+        .kill_on_drop(true);
+    cli
+}
+
+async fn resumed_query(
+    paths: &RuntimePaths,
+    workspace: &std::path::Path,
+    id: &str,
+    prompt: &str,
+) -> std::process::Output {
     tokio::time::timeout(
         Duration::from_secs(30),
-        cli.env("DEEPSEEK_CODE_DATA_DIR", &paths.data_dir)
-            .arg("--path")
-            .arg(workspace)
-            .args(["--resume", id, "query", "-p", prompt])
+        resumed_command(paths, workspace, id)
+            .args(["query", "-p", prompt])
             .stdin(Stdio::null())
-            .kill_on_drop(true)
             .output(),
     )
     .await
@@ -352,18 +372,8 @@ fn sdk_process(
     workspace: &std::path::Path,
     id: &str,
 ) -> tokio::process::Child {
-    let mut cli = Command::new(env!("CARGO_BIN_EXE_dcl"));
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("DEEPSEEK_CODE") {
-            cli.env_remove(key);
-        }
-    }
-    cli.env("DEEPSEEK_CODE_DATA_DIR", &paths.data_dir)
-        .arg("--path")
-        .arg(workspace)
+    resumed_command(paths, workspace, id)
         .args([
-            "--resume",
-            id,
             "--print",
             "--input-format",
             "stream-json",
@@ -373,7 +383,6 @@ fn sdk_process(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .unwrap()
 }
@@ -383,10 +392,18 @@ async fn sdk_compact(
     workspace: &std::path::Path,
     id: &str,
 ) -> std::process::Output {
+    sdk_prompt(paths, workspace, id, "/compact Keep the fixture").await
+}
+
+async fn sdk_prompt(
+    paths: &RuntimePaths,
+    workspace: &std::path::Path,
+    id: &str,
+    prompt: &str,
+) -> std::process::Output {
     use tokio::io::AsyncWriteExt;
     let mut child = sdk_process(paths, workspace, id);
-    let frame =
-        json!({"type":"user","message":{"role":"user","content":"/compact Keep the fixture"}});
+    let frame = json!({"type":"user","message":{"role":"user","content":prompt}});
     child
         .stdin
         .take()
@@ -524,7 +541,7 @@ async fn manual_native_compaction(sdk: bool, outcome: ProviderOutcome) {
                     .unwrap();
             assert_eq!(boundaries.len(), 1);
             assert_eq!(boundaries[0]["boundary_id"], saved.id);
-            assert!(result["result"].as_str().unwrap().contains("Compacted in"));
+            assert!(result["result"].as_str().unwrap().contains("The original transcript remains in /history."));
         }
     }
     if persistent {
@@ -696,5 +713,7 @@ async fn manual_fallback_replays_the_same_twelve_read_results_as_native() {
     server.abort();
 }
 
+#[path = "compaction_summary_stream/completion.rs"]
+mod completion;
 #[path = "compaction_summary_stream/entry_matrix.rs"]
 mod entry_matrix;

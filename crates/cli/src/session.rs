@@ -9,7 +9,7 @@ use crate::{
     config::Selection,
 };
 use anyhow::{bail, Context, Result};
-use deepseek_code_core::services::session_worker::{McpOp, McpResult};
+use deepseek_code_core::services::session_worker::{McpOp, McpResult, RequestLaunch};
 use deepseek_code_core::{
     cache::FileCache,
     db::message_repo,
@@ -105,7 +105,7 @@ pub(crate) fn allowed_in_missing_workspace_readonly(command: &str, argument: &st
         "/resume" | "/history" | "/export" | "/copy" | "/copy-session-id" | "/context"
         | "/cost" | "/usage" | "/status" | "/sessions" | "/help" | "/vim"
         | "/scroll-speed" => true,
-        "/exit" | "/quit" => argument.is_empty(),
+        "/exit" | "/quit" | "/agents" | "/subagents" => argument.is_empty(),
         "/theme" | "/color" | "/output-style" => argument.is_empty(),
         "/tasks" => {
             let mut parts = argument.split_whitespace();
@@ -165,18 +165,36 @@ pub(crate) enum McpHost<'a> {
     Resident(&'a WorkerMcp),
 }
 
+impl TryFrom<&Cli> for RequestLaunch {
+    type Error = anyhow::Error;
+
+    fn try_from(cli: &Cli) -> Result<Self> {
+        Ok(Self {
+            system: cli.system_prompt_text()?,
+            schema: cli.response_schema()?,
+            effort: cli.effort.clone(),
+            max_tokens: cli.max_tokens,
+        })
+    }
+}
+
 pub struct Session {
+    request_launch: std::sync::Mutex<RequestLaunch>,
     pub(crate) binding_requester: String,
     launch_binding_rejected: bool,
     pub(crate) binding: deepseek_code_core::native_engine::session_binding::ActiveBinding,
     /// Restored sessions wait for explicit input before allowing idle model work.
     waiting_for_continue: std::sync::atomic::AtomicBool,
+    /// Claimed notices may arrive just after a resumed screen displayed their committed rows.
+    pub(crate) replayed_peer_notices: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Model requests spent in the current user-submitted run, for `--max-turns`.
     run_model_requests: std::sync::atomic::AtomicU64,
     /// `-p --output-format json` holds each result until no managed work can
     /// wake another turn, so stdout stays one JSON document.
     defer_json_result: std::sync::atomic::AtomicBool,
     pending_json_result: std::sync::Mutex<Option<Value>>,
+    background_counts:
+        std::sync::Mutex<Option<(String, crate::background_commands::BackgroundCounts)>>,
     /// Runtime-only options of the latest worker turn, retained for internal wakes.
     pub(crate) idle_launch: Option<(String, Arc<Cli>)>,
     pub(crate) pending_suggestion: std::sync::Mutex<Option<crate::prompt_suggestion::Pending>>,
@@ -435,6 +453,37 @@ fn merge_attempt_results(previous: Option<Value>, next: Option<Value>) -> Value 
 }
 
 impl Session {
+    pub(crate) fn background_counts(&self) -> crate::background_commands::BackgroundCounts {
+        let mut cached = self
+            .background_counts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some((session, counts)) = cached.as_ref() {
+            if session == &self.id {
+                return counts.clone();
+            }
+        }
+        let counts = crate::background_commands::BackgroundCounts::start(
+            self.paths.clone(),
+            self.id.clone(),
+        );
+        *cached = Some((self.id.clone(), counts.clone()));
+        counts
+    }
+
+    /// At handoff, include a shell that started after the last footer poll.
+    pub(crate) async fn closing_shell_count(&self) -> usize {
+        let (paths, id) = (self.paths.clone(), self.id.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::background_commands::background_counts(&paths, &id)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| self.background_counts().current())
+        .0
+    }
+
     /// Remote Control channel for tool approvals and interrupts during turns.
     pub(crate) fn set_remote_relay(
         &self,
@@ -648,8 +697,12 @@ impl Session {
     /// Only the frontend that admitted these launch arguments may apply their
     /// per-request overrides. Worker turn arguments already belong to a validated admission.
     pub(crate) fn admitted_launch_options<'a>(&self, cli: &'a Cli) -> Option<&'a Cli> {
-        (self.owns_startup_transport() ||
-            self.coordination_mode == crate::local_coordination::RegistrationMode::HostOwned).then_some(cli)
+        self.admits_launch_options().then_some(cli)
+    }
+
+    fn admits_launch_options(&self) -> bool {
+        self.owns_startup_transport()
+            || self.coordination_mode == crate::local_coordination::RegistrationMode::HostOwned
     }
 
     pub(crate) async fn use_worker_binding(&mut self, binding: &deepseek_code_core::native_engine::session_binding::SessionBinding) -> Result<()> {
@@ -874,7 +927,7 @@ impl Session {
             "--fork-session requires --resume or --continue"
         );
         let launch_rules = crate::launch_permissions::rules(cli)?;
-        cli.system_prompt_text()?;
+        let request_launch = RequestLaunch::try_from(cli)?;
         deepseek_code_core::config::OrchestrationConfig::init_global()?;
         let db = paths.open_database()?;
         let store = SessionStore::new(db.clone());
@@ -921,6 +974,13 @@ impl Session {
                 )
                 .context("Creating CLI session")?
         };
+        if resumed_id.is_none() && cli.effort.is_none() {
+            use deepseek_code_core::db::session_store::settings::{Preferences, PREFERENCES};
+            if let Some(effort) = crate::config::default_effort(paths)? {
+                let prefs = Preferences { effort: Some(effort), ..Default::default() };
+                store.db.open_session(&id)?.repository().set_preference(PREFERENCES, Some(&prefs))?;
+            }
+        }
         let id = if cli.fork_session {
             store.fork(&id)?
         } else {
@@ -1234,11 +1294,14 @@ impl Session {
         let startup_provider=took_launch_selection.then(|| crate::config::StartupProvider::new(&binding.snapshot().provider_id,cli));
         Ok(Self {
             binding_requester,
+            request_launch: std::sync::Mutex::new(request_launch),
             launch_binding_rejected,
             waiting_for_continue: std::sync::atomic::AtomicBool::new(resumed_id.is_some()),
+            replayed_peer_notices: Default::default(),
             run_model_requests: Default::default(),
             defer_json_result: Default::default(),
             pending_json_result: Default::default(),
+            background_counts: Default::default(),
             binding,
             idle_launch: None,
             pending_suggestion: Default::default(),
@@ -2167,12 +2230,114 @@ impl Session {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(crate) fn configure_turn_host(&self, terminal_input: bool) -> Result<()> {
+        let approval_available = terminal_input
+            || (self.sdk_permissions.is_some() && !self.sdk_overrides.disable_tool_approval)
+            || std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
+                .is_some();
+        self.engine.set_auto_manual_interactive(approval_available);
+        self.engine
+            .set_permission_host_available(approval_available);
+        self.engine.set_local_goal_frontend(
+            deepseek_code_core::services::background_sessions::worker_directory(
+                &self.paths.data_dir,
+                &self.id,
+            )?
+            .is_some(),
+        );
+        self.permissions
+            .set_session_rules(&self.id, crate::permission_commands::load(self)?);
+        Ok(())
+    }
+
+    pub(crate) fn admitted_request_launch(&self) -> RequestLaunch {
+        let mut launch = self
+            .request_launch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !self.admits_launch_options() {
+            launch.effort = None;
+            launch.max_tokens = None;
+        }
+        launch
+    }
+
+    /// Build the request in the owning frontend. The caller supplies its rows.
+    pub(crate) async fn request_template(&self, launch: RequestLaunch) -> Result<ChatRequest> {
+        let mut system = match &self.sdk_overrides.system_prompt {
+            Some(prompt) => prompt.clone(),
+            None => launch.system,
+        };
+        let response_schema = match &self.sdk_overrides.response_schema {
+            Some(schema) => Some(schema.clone()),
+            None => launch.schema,
+        };
+        let hook_context = deepseek_code_core::services::session_hooks::context(
+            &self.hook_service_context(),
+            &self.id,
+        )?;
+        if !hook_context.is_empty() {
+            system.push_str("\nSessionStart hook context:\n");
+            system.push_str(&hook_context);
+            system.push('\n');
+        }
+        system.push_str(&crate::display_commands::style_prompt(self)?);
+        system.push_str(&crate::ide_commands::selection_prompt(self).await?);
+        if let Some(goal) = crate::session_commands::goal_prompt(self)? {
+            system.push_str(&goal);
+        }
+        if let Some(extra) = self.session_system_prompt()? {
+            system.push_str(&extra);
+        }
+        Ok(ChatRequest {
+            conversation_id: self.id.clone(),
+            context_boundary: None,
+            assistant_message_id: None,
+            messages: Vec::new(),
+            model: self.binding_state().model.clone(),
+            provider_id: if self.auto_route {
+                None
+            } else {
+                Some(self.binding_state().provider_id.clone())
+            },
+            effort: crate::session_commands::effective_effort(self, launch.effort.as_deref())?,
+            system_prompt: Some(system),
+            standalone_frontend: true,
+            max_tokens: launch.max_tokens,
+            max_turns: None,
+            response_schema,
+            workspace_path: Some(self.workspace.to_string_lossy().into_owned()),
+            temperature: None,
+            top_p: None,
+            reasoning_mode: None,
+        })
+    }
+
+    pub(crate) async fn prepare_request_host(&self, terminal_input: bool) -> Result<bool> {
+        self.configure_turn_host(terminal_input)?;
+        let local_terminal = self.local_terminal_owns_turn(terminal_input)?;
+        let context_usage = if local_terminal {
+            match (
+                self.context_window().await.filter(|window| *window > 0),
+                crate::session_commands::active_history(self),
+            ) {
+                (Some(window), Ok((_, used))) => Some((used as u64, window as u64)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.engine.set_context_usage(context_usage);
+        Ok(local_terminal)
+    }
+
     /// Whether a local terminal owns this turn: it either passed its input
     /// reader, or the turn runs in the session worker of a live terminal, whose
     /// control directory proves ownership. The worker case has no `input`.
-    fn local_terminal_owns_turn(&self, input: &Option<TerminalInput>) -> Result<bool> {
+    fn local_terminal_owns_turn(&self, terminal_input: bool) -> Result<bool> {
         Ok(self.sdk_permissions.is_none()
-            && (input.is_some()
+            && (terminal_input
                 || deepseek_code_core::services::background_sessions::worker_directory(
                     &self.paths.data_dir,
                     &self.id,
@@ -2236,9 +2401,15 @@ impl Session {
         cli: &Cli,
         prompt: &str,
         input: &mut Option<TerminalInput>,
-        mut origin: TurnOrigin<'_>,
+        origin: TurnOrigin<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
+        // Verify session credentials before opening a turn timer or persisting
+        // the user prompt into session.db so a rejected launch leaves no orphan
+        // user row behind.
+        if !self.auto_route {
+            self.selected_provider().await?.ensure_current()?;
+        }
         // A new user prompt owns a new `--max-turns` budget; queued notification
         // turns run from `dispatch_input` and keep counting against this run.
         self.begin_run_requests();
@@ -2250,6 +2421,15 @@ impl Session {
         let frontend =
             std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
                 .is_none();
+        // An alias stands for text the user wrote, so the expansion is the user's input.
+        let aliased = if frontend && self.sdk_content.is_none() && origin == TurnOrigin::User(prompt) {
+            let aliases = deepseek_code_core::skills::aliases::load(&self.paths.data_dir, &self.workspace)?;
+            deepseek_code_core::skills::aliases::expand(&aliases.entries, prompt)?
+        } else {
+            None
+        };
+        let prompt = aliased.as_deref().unwrap_or(prompt);
+        let mut origin = if aliased.is_some() { TurnOrigin::User(prompt) } else { origin };
         let mentioned = (frontend && self.sdk_content.is_none())
             .then(|| crate::mentions::expand(&self.workspace, prompt))
             .flatten();
@@ -2548,6 +2728,12 @@ impl Session {
         completion: &mut TurnCompletion<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
+        // Verify session credentials before opening a turn timer or persisting
+        // the user prompt into session.db so a rejected launch leaves no orphan
+        // user row behind.
+        if !self.auto_route {
+            self.selected_provider().await?.ensure_current()?;
+        }
         // Own the session before the turn becomes visible, and keep that
         // ownership until the turn is persisted. The engine only borrows a clone
         // while it runs, so a terminal that resumes during compaction, hooks or
@@ -2606,7 +2792,7 @@ impl Session {
                         crate::compaction::notice(&format!("Could not save request attempt log: {log_error}"));
                     }
                     // Recovery errors must reach the same finalization as requests.
-                    match crate::session_commands::reactive_compact(self, completion.admitted_message.as_deref(), &mut turn, &compaction_gate).await {
+                    match crate::session_commands::reactive_compact(self, completion.admitted_message.as_deref(), &mut turn, &compaction_gate, cli.output_format).await {
                         Ok(None) => {
                             recovery_requests.clear();
                             Err(error)
@@ -2801,57 +2987,50 @@ impl Session {
             let init = self.sdk_init_message().await?;
             crate::sdk_messages::emit_init_once(|| init)?;
         }
-        if completion.admitted_message.is_none() {
+        *self.request_launch.lock().unwrap_or_else(|e| e.into_inner()) =
+            RequestLaunch::try_from(cli)?;
+        self.configure_turn_host(input.is_some())?;
+        let compaction_failed = if completion.admitted_message.is_none() {
             crate::session_commands::prepare_turn(
                 self,
                 self.context_window().await,
                 execution_lease.clone(),
                 compaction_gate,
+                cli.output_format,
             )
-            .await?;
-        }
-        self.permissions
-            .set_session_rules(&self.id, crate::permission_commands::load(self)?);
+            .await?
+        } else {
+            false
+        };
         // Read the history and its compaction boundary in one store view, so the
         // request reports the context it actually sends.
         let (mut history, context_boundary) = self.store.model_history_with_boundary(
             &self.id,
             &self.selected_provider().await?.provider.api_format,
         )?;
-        if deepseek_code_core::services::compaction::microcompact(
-            &self.selected_session()?,
-            context_boundary.as_deref(),
-            &mut history,
-            self.context_window().await,
-        )? {
-            crate::compaction::notice("Cleared older tool results to save context.");
+        // Keep normal turns prefix-stable for Prompt Cache: only replay an
+        // already-persisted microcompact cursor here; advancing microcompact is
+        // reserved as a fallback when full/summary compaction fails.
+        if compaction_failed {
+            if deepseek_code_core::services::compaction::microcompact(
+                &self.selected_session()?,
+                context_boundary.as_deref(),
+                &mut history,
+                self.context_window().await,
+            )? {
+                crate::compaction::notice(
+                    "Auto-compact failed; cleared older tool results as fallback to save context.",
+                );
+            }
+        } else {
+            deepseek_code_core::services::compaction::replay_saved_microcompact(
+                &self.selected_session()?,
+                context_boundary.as_deref(),
+                &mut history,
+            )?;
         }
-        let mut system = match &self.sdk_overrides.system_prompt {
-            Some(prompt) => prompt.clone(),
-            None => cli.system_prompt_text()?,
-        };
-        let response_schema = match &self.sdk_overrides.response_schema {
-            Some(schema) => Some(schema.clone()),
-            None => cli.response_schema()?,
-        };
-        let structured_output = response_schema.is_some();
-        let hook_context = deepseek_code_core::services::session_hooks::context(
-            &self.hook_service_context(),
-            &self.id,
-        )?;
-        if !hook_context.is_empty() {
-            system.push_str("\nSessionStart hook context:\n");
-            system.push_str(&hook_context);
-            system.push('\n');
-        }
-        system.push_str(&crate::display_commands::style_prompt(self)?);
-        system.push_str(&crate::ide_commands::selection_prompt(self).await?);
-        if let Some(goal) = crate::session_commands::goal_prompt(self)? {
-            system.push_str(&goal);
-        }
-        if let Some(extra) = self.session_system_prompt()? {
-            system.push_str(&extra);
-        }
+        let mut chat_request = self.request_template(self.admitted_request_launch()).await?;
+        let structured_output = chat_request.response_schema.is_some();
         let cwd = &self.workspace;
         let mut checkpoint = if hook_wake || completion.queued.is_some() {
             None
@@ -2895,72 +3074,19 @@ impl Session {
             && !cli.print
             && !cli.print_short
             && !crate::display_commands::load(self)?.focus;
-        self.engine.set_auto_manual_interactive(
-            input.is_some()
-                || (self.sdk_permissions.is_some() && !self.sdk_overrides.disable_tool_approval)
-                || std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
-                    .is_some(),
-        );
-        self.engine.set_permission_host_available(
-            input.is_some()
-                || (self.sdk_permissions.is_some() && !self.sdk_overrides.disable_tool_approval)
-                || std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
-                    .is_some(),
-        );
-        // A host flag and a live, session-owned frontend lease are both required.
-        // SDK/Desktop engines never enable this local terminal tool.
-        self.engine.set_local_goal_frontend(
-            deepseek_code_core::services::background_sessions::worker_directory(
-                &self.paths.data_dir,
-                &self.id,
-            )?
-            .is_some(),
-        );
-        // The model may only ask for a compaction when a local terminal owns the
-        // next prompt; SDK and print runs keep the tool unavailable.
-        let local_terminal = self.local_terminal_owns_turn(input)?;
-        let context_usage = if local_terminal {
-            match (
-                self.context_window().await.filter(|window| *window > 0),
-                crate::session_commands::active_history(self),
-            ) {
-                (Some(window), Ok((_, used))) => Some((used as u64, window as u64)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        self.engine.set_context_usage(context_usage);
-        let chat_request = ChatRequest {
-            conversation_id: self.id.clone(),
-            context_boundary,
-            assistant_message_id: Some(assistant_id.clone()),
-            messages: history,
-            model: self.binding_state().model.clone(),
-            provider_id: if self.auto_route {
-                None
-            } else {
-                Some(self.binding_state().provider_id.clone())
-            },
-            effort: crate::session_commands::effective_effort(self, self.admitted_launch_options(cli).and_then(|args| args.effort.as_deref()))?,
-            system_prompt: Some(system),
-            standalone_frontend: true,
-            max_tokens: self.admitted_launch_options(cli).and_then(|args| args.max_tokens),
-            max_turns: cli.max_turns.map(|limit| {
-                let spent = turn_goal.as_ref().map_or_else(
-                    || self.run_requests(),
-                    |g| g.model_requests.saturating_sub(g.run_start_requests),
-                );
-                limit
-                    .saturating_sub(spent.min(u64::from(u32::MAX)) as u32)
-                    .max(1)
-            }),
-            response_schema,
-            workspace_path: Some(cwd.to_string_lossy().into_owned()),
-            temperature: None,
-            top_p: None,
-            reasoning_mode: None,
-        };
+        let local_terminal = self.prepare_request_host(input.is_some()).await?;
+        chat_request.context_boundary = context_boundary;
+        chat_request.assistant_message_id = Some(assistant_id.clone());
+        chat_request.messages = history;
+        chat_request.max_turns = cli.max_turns.map(|limit| {
+            let spent = turn_goal.as_ref().map_or_else(
+                || self.run_requests(),
+                |g| g.model_requests.saturating_sub(g.run_start_requests),
+            );
+            limit
+                .saturating_sub(spent.min(u64::from(u32::MAX)) as u32)
+                .max(1)
+        });
         if !hook_wake
             && (self.sdk_overrides.prompt_suggestions
                 || input.is_some()
@@ -3005,7 +3131,7 @@ impl Session {
             progress.set_status_bar(bar);
         }
         progress.restore_numbers(self)?;
-        progress.set_session_context(&self.paths.data_dir, self.selected_session()?);
+        progress.set_session_context(self, self.selected_session()?);
         if progress.is_live() {
             progress.set_transcript(crate::repl::transcript(self).unwrap_or_default());
             progress.set_todos(crate::background_commands::todo_items(
@@ -3120,6 +3246,10 @@ impl Session {
                         crate::terminal::live::Action::GoalDecision { .. } => {
                             progress.notice("Goal proposals require the attached session frontend.");
                         },
+                        crate::terminal::live::Action::Resume(target) => {
+                            if let Some(reader) = input.as_mut() { reader.queue_prompt(format!("/resume {target}")); }
+                            progress.notice("The selected session will open after this turn.");
+                        },
                         crate::terminal::live::Action::Detach => {
                             progress.notice("This turn is not owned by a background worker.");
                         },
@@ -3176,6 +3306,7 @@ impl Session {
                                 }));
                             }
                         },
+                        crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
                         crate::terminal::live::Action::McpMenu(req) => {
                             let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                             if mcp_task.is_none() {
@@ -3288,6 +3419,10 @@ impl Session {
                             },
                             crate::terminal::live::Action::Cancel => bail!("Interrupted"),
                             crate::terminal::live::Action::GoalDecision { .. } => progress.notice("Goal proposals require the attached session frontend."),
+                            crate::terminal::live::Action::Resume(target) => {
+                                if let Some(reader) = input.as_mut() { reader.queue_prompt(format!("/resume {target}")); }
+                                progress.notice("The selected session will open after this turn.");
+                            },
                             crate::terminal::live::Action::Detach => progress.notice("This turn is not owned by a background worker."),
                             crate::terminal::live::Action::Queue(prompt) => {
                                 // Tracked with steered input so a later update keeps it on screen.
@@ -3332,6 +3467,7 @@ impl Session {
                                 if side_request.is_some() { progress.notice("A side question is already running; wait for its answer before sending another."); }
                                 else { side_request=Some(Box::pin(async move { crate::background_commands::side_question(self,&question).await })); }
                             },
+                            crate::terminal::live::Action::Tasks(call) => call.answer(self).await,
                             crate::terminal::live::Action::McpMenu(req) => {
                                 let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                                 if mcp_task.is_none() {
@@ -3417,7 +3553,7 @@ impl Session {
                         progress.set_activity("Composing");
                     },
                     EngineEvent::CompactionNotice(message) => {
-                        progress.notice(&message);
+                        if cli.output_format != OutputFormat::StreamJson { progress.notice(&message); }
                     },
                     EngineEvent::ResourceAlert(alert) => {
                         progress.notice(&format!("● System resource warning: {}", alert.summary()));
@@ -3439,9 +3575,7 @@ impl Session {
                                 observed_plan_boundary = Some(boundary_id);
                                 progress.notice("Planning context cleared. The approved plan starts a fresh context in this session; prior messages remain archived.");
                             }
-                            deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact { notice } => {
-                                progress.notice(&notice);
-                            }
+                            deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact => {}
                         }
                         if progress.is_live() {
                             progress.set_status_bar(crate::session_commands::status_bar(self).await);
@@ -4134,14 +4268,14 @@ impl Session {
             }
         }
         if progress.is_live() {
-            progress.set_running_shells(crate::background_commands::running_shells(
-                &self.paths,
-                &self.id,
-            ));
+            progress.set_running_shells(self.closing_shell_count().await);
             progress.set_running_agents(
                 crate::background_commands::running_agents(&self.paths, &self.store.db, &self.id)
                     .len(),
             );
+        }
+        if error.is_some() {
+            progress.finish_interrupted_calls();
         }
         let save_completion = progress.is_live();
         for action in progress.finish(error.as_deref()) {
@@ -4153,6 +4287,7 @@ impl Session {
                         reader.queue_prompt(format!("/btw {question}"))
                     }
                     crate::terminal::live::Action::Draft(draft) => reader.restore_draft(draft),
+                    crate::terminal::live::Action::Resume(target) => reader.queue_prompt(format!("/resume {target}")),
                     crate::terminal::live::Action::CyclePermission => {
                         self.cycle_permission_mode().await?;
                     }
@@ -4160,6 +4295,7 @@ impl Session {
                     crate::terminal::live::Action::Cancel
                     | crate::terminal::live::Action::Detach
                     | crate::terminal::live::Action::GoalDecision { .. }
+                    | crate::terminal::live::Action::Tasks(_)
                     | crate::terminal::live::Action::McpMenu(_)
                     | crate::terminal::live::Action::EditQueued
                     | crate::terminal::live::Action::BackgroundShell
@@ -4330,9 +4466,10 @@ async fn wait_answer(
                         }
                     },
                     Some(crate::terminal::live::Action::Cancel)|None=>bail!("Interrupted"),
+                    Some(crate::terminal::live::Action::Resume(_))=>progress.notice("Answer the pending question before switching sessions."),
                     Some(crate::terminal::live::Action::Detach)=>progress.notice("Answer the pending question before detaching."),
                     Some(crate::terminal::live::Action::GoalDecision { .. })=>progress.notice("Answer the pending question first."),
-                    Some(crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
+                    Some(crate::terminal::live::Action::Tasks(_)|crate::terminal::live::Action::McpMenu(_)|crate::terminal::live::Action::EditQueued|crate::terminal::live::Action::BackgroundShell|crate::terminal::live::Action::SendNow)=>{},
                     Some(crate::terminal::live::Action::Submit(prompt) | crate::terminal::live::Action::Queue(prompt))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(prompt);},
                     Some(crate::terminal::live::Action::SideQuestion(question))=>if let Some(reader)=input.as_mut(){reader.queue_prompt(format!("/btw {question}"));},
                     Some(crate::terminal::live::Action::Draft(draft))=>if let Some(reader)=input.as_ref(){reader.restore_draft(draft);},
@@ -4838,9 +4975,9 @@ pub(crate) fn event_json_with(event: &EngineEvent, summaries: bool) -> Option<Va
                 deepseek_code_core::native_engine::tool_loop::ContextResetReason::PlanApproval => {
                     "plan_approval"
                 }
-                deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact {
-                    ..
-                } => "auto_compact",
+                deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact => {
+                    "auto_compact"
+                }
             };
             json!({"type":"context_reset","session_id":session_id,"boundary_id":boundary_id,"reason":kind})
         }
@@ -6591,6 +6728,8 @@ mod missing_workspace_tests {
             ("/help", ""),
             ("/vim", ""),
             ("/scroll-speed", "5"),
+            ("/agents", ""),
+            ("/subagents", ""),
             ("/exit", ""),
             ("/quit", ""),
             ("/theme", ""),
@@ -6629,7 +6768,9 @@ mod missing_workspace_tests {
             ("/memory", ""),
             ("/lsp", ""),
             ("/mcp", ""),
-            ("/agents", ""),
+            ("/agent", ""),
+            ("/agents", "model general other"),
+            ("/subagents", "message other hey"),
             ("/skills", ""),
             ("/plugins", ""),
             ("/tools", ""),
@@ -6954,9 +7095,7 @@ mod compaction_cancellation_tests {
             session_id: "s1".into(),
             boundary_id: "b2".into(),
             assistant_id: Some("a3".into()),
-            reason: ContextResetReason::AutoCompact {
-                notice: "Compacted in 1s".into(),
-            },
+            reason: ContextResetReason::AutoCompact,
         })
         .unwrap();
         assert_eq!(auto["type"], "context_reset");

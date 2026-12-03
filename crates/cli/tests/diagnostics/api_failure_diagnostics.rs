@@ -754,8 +754,14 @@ async fn attempts_are_consistent_between_cli_output_server_and_session() {
         assert_eq!(event["attempts"], index + 1);
         assert_eq!(event["failure"]["stage"], "send");
     }
-    assert!(text.contains("正在重连"));
-    assert!(text.contains("第7次重连"));
+    assert!(
+        text.contains("正在重连") || text.contains("Reconnecting"),
+        "missing reconnect notice: {text}"
+    );
+    assert!(
+        text.contains("第7次重连") || text.contains("Reconnect #7"),
+        "missing 7th reconnect notice: {text}"
+    );
     assert!(!log.contains(API_KEY));
     let snapshots = persisted_snapshots(&project.data(), SESSION_MARKER);
     let failure = snapshots

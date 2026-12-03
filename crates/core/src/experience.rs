@@ -2,15 +2,20 @@
 //! the first user message and read in full only when the model needs them.
 
 use crate::db::session_store::GlobalSetting;
+use crate::memory::files::SafeDir;
 use crate::services::ServiceContext;
 use serde_yaml::{Mapping, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+mod archive;
+pub(crate) use archive::{archive_selected, overflow_scopes};
 
 /// Directory, relative to the workspace root or a first-level child directory.
 pub const DIRECTORY: &str = ".agents/experience";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_FRONTMATTER_BYTES: usize = 8 * 1024;
-pub const MAX_ENTRIES: usize = 120;
+pub const MAX_ENTRIES: usize = crate::services::memory_maintenance::LIMIT;
 pub const MAX_INDEX_BYTES: usize = 8 * 1024;
 /// The workspace root plus one entry per first-level child directory.
 pub const MAX_SCAN_DIRS: usize = 100;
@@ -38,13 +43,17 @@ pub struct Scan {
 /// created.
 pub fn scan(workspace: &Path) -> Scan {
     let mut scan = Scan::default();
+    let Some(pinned) = workspace
+        .canonicalize()
+        .ok()
+        .and_then(|path| SafeDir::root(&path).ok())
+    else {
+        return scan;
+    };
     for root in scan_roots(workspace) {
-        let Ok(metadata) = std::fs::symlink_metadata(&root) else {
+        let Some(dir) = open_scope(&pinned, workspace, &root) else {
             continue;
         };
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            continue;
-        }
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
         };
@@ -66,14 +75,7 @@ pub fn scan(workspace: &Path) -> Scan {
             if !crate::memory::files::valid_filename(filename) {
                 continue;
             }
-            let Ok(metadata) = entry.metadata() else {
-                continue;
-            };
-            if metadata.len() > MAX_FILE_BYTES as u64 {
-                scan.skipped.push((path, "file exceeds 64 KiB".into()));
-                continue;
-            }
-            match entry_from_file(&path, workspace) {
+            match entry_from_file(&dir, filename, &path, workspace) {
                 Ok(entry) => scan.entries.push(entry),
                 Err(reason) => {
                     tracing::debug!(module = "Experience", path = %path.display(), %reason, "Skipped experience entry");
@@ -94,7 +96,7 @@ pub fn scan(workspace: &Path) -> Scan {
     scan
 }
 
-fn scan_roots(workspace: &Path) -> Vec<PathBuf> {
+fn scope_roots(workspace: &Path) -> Vec<PathBuf> {
     let mut roots = vec![workspace.join(DIRECTORY)];
     let mut children: Vec<PathBuf> = std::fs::read_dir(workspace)
         .into_iter()
@@ -111,6 +113,11 @@ fn scan_roots(workspace: &Path) -> Vec<PathBuf> {
         .collect();
     children.sort();
     roots.extend(children);
+    roots
+}
+
+fn scan_roots(workspace: &Path) -> Vec<PathBuf> {
+    let mut roots = scope_roots(workspace);
     if roots.len() > MAX_SCAN_DIRS {
         tracing::debug!(
             module = "Experience",
@@ -123,16 +130,56 @@ fn scan_roots(workspace: &Path) -> Vec<PathBuf> {
     roots
 }
 
-fn entry_from_file(path: &Path, workspace: &Path) -> Result<Entry, String> {
+/// Walk the directory entries relative to the host-selected workspace, never
+/// trusting a canonicalization of a project-controlled `.agents` component.
+fn open_scope(root: &Arc<SafeDir>, workspace: &Path, directory: &Path) -> Option<Arc<SafeDir>> {
+    let mut dir = Arc::clone(root);
+    for component in directory.strip_prefix(workspace).ok()?.components() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        dir = dir.child_existing(name.to_str()?).ok()?;
+    }
+    Some(dir)
+}
+
+fn file_header(dir: &SafeDir, filename: &str) -> Result<(String, String), String> {
     use std::io::Read;
 
-    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let file = dir.open_read(filename).map_err(|error| error.to_string())?;
+    if file.metadata().map_err(|error| error.to_string())?.len() > MAX_FILE_BYTES as u64 {
+        return Err("file exceeds 64 KiB".into());
+    }
     // The closing delimiter needs a few bytes beyond the frontmatter limit.
     let mut probe = Vec::new();
     file.take((MAX_FRONTMATTER_BYTES + 8) as u64)
         .read_to_end(&mut probe)
         .map_err(|error| error.to_string())?;
-    let text = match std::str::from_utf8(&probe) {
+    header(&probe)
+}
+
+fn entry_from_file(
+    dir: &SafeDir,
+    filename: &str,
+    path: &Path,
+    workspace: &Path,
+) -> Result<Entry, String> {
+    let (name, description) = file_header(dir, filename)?;
+    let relative = path
+        .strip_prefix(workspace)
+        .map_err(|_| "entry outside workspace".to_owned())?
+        .to_string_lossy()
+        .replace('\\', "/");
+    Ok(Entry {
+        name,
+        description,
+        relative_path: relative,
+    })
+}
+
+fn header(probe: &[u8]) -> Result<(String, String), String> {
+    let probe = &probe[..probe.len().min(MAX_FRONTMATTER_BYTES + 8)];
+    let text = match std::str::from_utf8(probe) {
         Ok(text) => text,
         // A multi-byte character cut by the probe boundary is not a bad file.
         Err(error) if error.error_len().is_none() => {
@@ -152,17 +199,7 @@ fn entry_from_file(path: &Path, workspace: &Path) -> Result<Entry, String> {
     if yaml.len() > MAX_FRONTMATTER_BYTES {
         return Err("frontmatter exceeds 8 KiB".into());
     }
-    let (name, description) = parse_frontmatter(yaml)?;
-    let relative = path
-        .strip_prefix(workspace)
-        .map_err(|_| "entry outside workspace".to_owned())?
-        .to_string_lossy()
-        .replace('\\', "/");
-    Ok(Entry {
-        name,
-        description,
-        relative_path: relative,
-    })
+    parse_frontmatter(yaml)
 }
 
 fn parse_frontmatter(yaml: &str) -> Result<(String, String), String> {
@@ -256,11 +293,13 @@ pub fn index_lines(entries: &[Entry]) -> Vec<String> {
 
 /// `experience.enabled`, on unless the user turned it off.
 pub fn enabled(context: &ServiceContext) -> bool {
-    context
-        .global_setting::<bool>(GlobalSetting::MachinePreference(SETTING))
-        .ok()
-        .flatten()
-        .unwrap_or(true)
+    try_enabled(context).unwrap_or(true)
+}
+
+pub(crate) fn try_enabled(context: &ServiceContext) -> anyhow::Result<bool> {
+    Ok(context
+        .global_setting::<bool>(GlobalSetting::MachinePreference(SETTING))?
+        .unwrap_or(true))
 }
 
 pub fn set_enabled(context: &ServiceContext, enabled: bool) -> anyhow::Result<()> {

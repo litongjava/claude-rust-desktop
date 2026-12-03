@@ -95,11 +95,11 @@ impl super::ToolLoopExecutor {
             }
         }
         let mut prepare = |conn: Option<&rusqlite::Connection>| {
-            visit_history_outputs(messages, |name, id, content, openai, _| {
+            visit_history_outputs(messages, |name, wire_id, occurrence, content, openai, _| {
                 let stored = match conn {
-                    Some(conn) => {
-                        crate::db::model_results::provider_content(conn, session, id, name, openai)?
-                    }
+                    Some(conn) => crate::db::model_results::provider_content(
+                        conn, session, occurrence, name, openai,
+                    )?,
                     None => StoredContent::Missing,
                 };
                 let view = match stored {
@@ -112,7 +112,7 @@ impl super::ToolLoopExecutor {
                                 raw,
                                 root,
                                 session,
-                                Some(id),
+                                Some(occurrence),
                                 &cwd,
                             ) else {
                                 return Ok(false);
@@ -126,7 +126,7 @@ impl super::ToolLoopExecutor {
                         }
                     }
                 };
-                overrides.record(id, &view);
+                overrides.record(wire_id, &view);
                 *content = view;
                 Ok(true)
             })
@@ -139,16 +139,20 @@ impl super::ToolLoopExecutor {
     }
 
     pub(super) fn render_history(&self, messages: &mut [Value]) -> anyhow::Result<()> {
-        visit_history_outputs(messages, |name, id, content, openai, collapsed| {
-            if !collapsed {
-                if let Some(text) = content.as_str() {
-                    *content = Value::String(self.ordinary_preview(name, text, Some(id)));
-                } else if !openai {
-                    self.retain_content(name, content);
+        visit_history_outputs(
+            messages,
+            |name, _, occurrence, content, openai, collapsed| {
+                if !collapsed {
+                    if let Some(text) = content.as_str() {
+                        *content =
+                            Value::String(self.ordinary_preview(name, text, Some(occurrence)));
+                    } else if !openai {
+                        self.retain_content(name, content);
+                    }
                 }
-            }
-            Ok(false)
-        })
+                Ok(false)
+            },
+        )
     }
 
     pub(super) fn retain_content(&self, name: &str, content: &mut Value) {
@@ -315,9 +319,29 @@ pub(crate) fn prepare_native_window(window: &mut Value, root: Option<&Path>, ses
 
 fn visit_history_outputs(
     messages: &mut [Value],
-    mut result: impl FnMut(&str, &str, &mut Value, bool, bool) -> anyhow::Result<bool>,
+    mut result: impl FnMut(&str, &str, &str, &mut Value, bool, bool) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
     let mut names = std::collections::HashMap::<String, String>::new();
+    let mut visit = |row: &mut Value, id: &str, name: &str, openai: bool| -> anyhow::Result<()> {
+        let fields = row.as_object_mut().unwrap();
+        let collapsed = fields.remove("_collapsed") == Some(Value::Bool(true));
+        let occurrence = fields
+            .get(crate::db::model_results::OCCURRENCE_ID)
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let content = fields.entry("content").or_insert(Value::Null);
+        if result(
+            name,
+            id,
+            occurrence.as_deref().unwrap_or(id),
+            content,
+            openai,
+            collapsed,
+        )? {
+            fields.insert("_collapsed".into(), Value::Bool(true));
+        }
+        Ok(())
+    };
     for message in messages {
         if let Some(calls) = message["tool_calls"].as_array() {
             for call in calls {
@@ -333,11 +357,7 @@ fn visit_history_outputs(
                 .as_str()
                 .and_then(|id| names.get_key_value(id))
             {
-                let collapsed = message.as_object_mut().unwrap().remove("_collapsed")
-                    == Some(Value::Bool(true));
-                if result(name, id, &mut message["content"], true, collapsed)? {
-                    message["_collapsed"] = Value::Bool(true);
-                }
+                visit(message, id, name, true)?;
             }
         } else if let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) {
             for block in blocks {
@@ -350,11 +370,7 @@ fn visit_history_outputs(
                         .as_str()
                         .and_then(|id| names.get_key_value(id))
                     {
-                        let collapsed = block.as_object_mut().unwrap().remove("_collapsed")
-                            == Some(Value::Bool(true));
-                        if result(name, id, &mut block["content"], false, collapsed)? {
-                            block["_collapsed"] = Value::Bool(true);
-                        }
+                        visit(block, id, name, false)?;
                     }
                 }
             }
@@ -387,7 +403,7 @@ fn render_with_spans(
     }
     if !matches!(
         name,
-        "Bash" | "Python" | "Read" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
+        "Bash" | "Python" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
     ) {
         return output.into();
     }
@@ -418,6 +434,37 @@ fn render_with_spans(
             return output.into();
         }
         return format!("{prefix}{}{suffix}", Value::Object(fields));
+    }
+    if name == "ListDir" {
+        let Some(entries) = fields.get("entries").and_then(Value::as_array) else {
+            return output.into();
+        };
+        let mut items: Vec<(bool, &str, u64)> = entries
+            .iter()
+            .filter_map(|entry| {
+                let name = entry.get("name").and_then(Value::as_str)?;
+                let is_dir = entry.get("is_dir").and_then(Value::as_bool).unwrap_or(false);
+                let size = entry.get("size").and_then(Value::as_u64).unwrap_or(0);
+                Some((is_dir, name, size))
+            })
+            .collect();
+        items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        let body = if items.is_empty() {
+            "(empty directory)".to_owned()
+        } else {
+            items
+                .into_iter()
+                .map(|(is_dir, name, size)| {
+                    if is_dir {
+                        format!("{name}/")
+                    } else {
+                        format!("{name} ({size} B)")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        return format!("{prefix}{body}{suffix}");
     }
     let mut parts = Vec::new();
     let mut bodies = Vec::new();

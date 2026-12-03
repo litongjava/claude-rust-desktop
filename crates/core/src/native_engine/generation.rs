@@ -17,10 +17,6 @@ pub(super) const FALLBACK_OUTPUT: u32 = 32_768;
 const FRAGMENT_SUMMARY_TARGET: u32 = 2048;
 /// Desired concise length of the final summary.
 const FINAL_SUMMARY_TARGET: u32 = 4096;
-/// A fragment or merge request never carries more estimated input than this, even when
-/// the model window could hold the whole transcript. Splitting first keeps a
-/// single request affordable and its length target reachable.
-const MAX_INPUT_TOKENS: u64 = 64_000;
 /// Each recovery branch may split the failing input at most this deep.
 const MAX_SPLIT_DEPTH: usize = 2;
 /// Recovery generations kept aside for merging, whatever the fragment count.
@@ -579,6 +575,8 @@ struct Summarizer<'a, 'b> {
     // Only the complete-history request uses this body. Split and merge nodes
     // must consume their own reduced input.
     whole_request: Option<WholeRequest>,
+    previous_window: Option<Arc<serde_json::Value>>,
+    full_input: crate::services::compaction::CompactionInput,
     fallback: Option<Arc<RecoveryContext>>,
 }
 
@@ -588,12 +586,12 @@ impl<'a, 'b> Summarizer<'a, 'b> {
         input_budget_for(self.window, output)
     }
 
-    /// Largest input one initial fragment or merge may carry. The generation
-    /// budget is already the selected model cap, so no raise is reserved.
+    /// Largest input one initial fragment or merge may carry. Uses the model's
+    /// full safe context budget so transcripts that fit the window summarize in
+    /// one request instead of splitting into uncached chunks.
     fn planning_limit(&self, output: u32) -> u64 {
         self.input_budget(output)
             .saturating_sub(self.fallback.as_ref().map_or(0, |f| f.tokens))
-            .min(MAX_INPUT_TOKENS)
     }
 
     /// The full request text for this stage. The length target is fixed, so a
@@ -699,7 +697,13 @@ impl<'a, 'b> Summarizer<'a, 'b> {
         Ok(groups)
     }
 
-    async fn attempt(&mut self, text: &str, output: u32, label: &str) -> Result<String> {
+    async fn attempt(
+        &mut self,
+        text: &str,
+        output: u32,
+        label: &str,
+        full_cut: bool,
+    ) -> Result<String> {
         let key = self.request_key(text, output);
         if let Some(saved) = self.cached(text, output) {
             self.reuse(label, output);
@@ -713,7 +717,7 @@ impl<'a, 'b> Summarizer<'a, 'b> {
             )
         });
         self.last_budget = output;
-        let options = self
+        let mut options = self
             .checkpoint
             .as_ref()
             .map(|c| c.options.clone())
@@ -721,7 +725,10 @@ impl<'a, 'b> Summarizer<'a, 'b> {
                 super::request_options::RequestOptions::for_session(session.as_deref())
             })
             .compaction(label);
-        let summary = match (self.whole_request(text), &self.fallback) {
+        let capture = full_cut
+            .then(|| super::request_options::CompactionWire::new(self.previous_window.clone()));
+        options.compaction_wire = capture.clone();
+        let (summary, measured) = match (self.whole_request(text), &self.fallback) {
             (Some(request), _) => {
                 generate_followup(&self.provider, request.wire.clone(), output, options).await?
             }
@@ -751,6 +758,9 @@ impl<'a, 'b> Summarizer<'a, 'b> {
             }
         };
         ensure!(is_summary_text(&summary), "Compaction returned a JSON value instead of a continuation summary; original history retained");
+        if let Some(capture) = capture {
+            self.full_input = capture.input(measured);
+        }
         // Only a complete, validated summary reaches the cache.
         if let Some(cache) = self.checkpoint.as_deref_mut() {
             cache.save(key, summary.clone())?;
@@ -833,7 +843,8 @@ impl<'a, 'b> Summarizer<'a, 'b> {
         if !self.text_fits(&text, output) {
             return Err(self.exhausted(label, output, Exhausted::Input { invalid: None }, quota));
         }
-        match self.attempt(&text, output, label).await {
+        let full_cut = depth == 0 && stage == Stage::Final;
+        match self.attempt(&text, output, label, full_cut).await {
             Ok(summary) => Ok(summary),
             Err(error) => {
                 let context_limit = self.whole_request(&text).is_some()
@@ -900,7 +911,8 @@ impl<'a, 'b> Summarizer<'a, 'b> {
             let text = self.text(stage, body);
             // Same input, same budget: the retry must not turn a raised request
             // back into the original one.
-            match self.attempt(&text, invalid.budget, &retry_label).await {
+            let full_cut = depth == 0 && stage == Stage::Final;
+            match self.attempt(&text, invalid.budget, &retry_label, full_cut).await {
                 Ok(summary) => {
                     self.save_original(stage, body, split_output, &summary)?;
                     return Ok(summary);
@@ -1111,7 +1123,9 @@ pub(crate) async fn summarize(
     input: &str,
     checkpoint: Option<&mut Checkpoint<'_>>,
 ) -> Result<String> {
-    summarize_history(provider, system, input, checkpoint, None, None).await
+    summarize_history(provider, system, input, checkpoint, None, None)
+        .await
+        .map(|summary| summary.text)
 }
 
 async fn summarize_history(
@@ -1121,7 +1135,7 @@ async fn summarize_history(
     mut checkpoint: Option<&mut Checkpoint<'_>>,
     request: Option<replay::Replay<'_>>,
     window_fallback: Option<WireRequest>,
-) -> Result<String> {
+) -> Result<crate::services::compaction::GeneratedSummary> {
     let window = provider.model.context_window.unwrap_or_else(|| {
         super::token_counter::TokenCounter::get_model_context_limit(&provider.model.id) as u32
     });
@@ -1141,6 +1155,7 @@ async fn summarize_history(
     );
     let targets = Targets::new(fragment_output, final_output);
     let mut media = Vec::new();
+    let mut previous_window = None;
     let whole_request = if let Some(replay) = request {
         let retains_images = replay.retains_images();
         let replay::Replay {
@@ -1148,15 +1163,13 @@ async fn summarize_history(
             focus,
             has_main_turn,
             source_tokens,
+            previous_window: native,
             media: rows,
         } = replay;
+        previous_window = native.map(Arc::new);
         media = rows;
         let limit = input_budget_for(u64::from(window), final_output);
-        let limit = if has_main_turn {
-            limit
-        } else {
-            limit.min(MAX_INPUT_TOKENS)
-        };
+        let _ = has_main_turn;
         let prompt = targets.prompt(Stage::Final);
         let focus = focus.trim();
         let instruction = if focus.is_empty() {
@@ -1223,6 +1236,8 @@ async fn summarize_history(
         reused: 0,
         checkpoint: checkpoint.as_deref_mut(),
         whole_request,
+        previous_window,
+        full_input: Default::default(),
     };
     let final_limit = summarizer.planning_limit(final_output);
     // A history that fits one final summary is summarized in one request.
@@ -1249,7 +1264,11 @@ async fn summarize_history(
                     recoveries = quota.used,
                     "Compaction completed in a single summary"
                 );
-                return Ok(summary);
+                return Ok(crate::services::compaction::GeneratedSummary {
+                    text: summary,
+                    native: None,
+                    input: summarizer.full_input,
+                });
             }
             Err(error) if error.is::<NeedsFragments>() => {}
             Err(error) => {
@@ -1407,7 +1426,7 @@ async fn summarize_history(
         merge_pool,
         "Compaction completed"
     );
-    Ok(summary)
+    Ok(summary.into())
 }
 
 async fn generate_followup(
@@ -1415,7 +1434,7 @@ async fn generate_followup(
     wire: WireRequest,
     output: u32,
     mut options: super::request_options::RequestOptions,
-) -> Result<String> {
+) -> Result<(String, Option<u64>)> {
     use futures::StreamExt;
     let direct_anthropic = wire.direct_anthropic();
     let mut metrics =
@@ -1447,6 +1466,7 @@ async fn generate_followup(
         }
     }
     ensure!(pending.trim().is_empty(), "Incomplete summary SSE frame");
+    let input_tokens = trace.measurement().1.input_including_cache();
     let snapshot = trace.finish("completed", None);
     let reason = snapshot["finishReason"].as_str().unwrap_or_default();
     if let Some(metrics) = metrics {
@@ -1474,14 +1494,15 @@ async fn generate_followup(
         .filter(|b| b["type"] == "text")
         .filter_map(|b| b["text"].as_str())
         .collect();
-    validate_result(
+    let text = validate_result(
         text,
         output,
         reason.to_owned(),
         snapshot["outputTokens"]
             .as_u64()
             .and_then(|n| n.try_into().ok()),
-    )
+    )?;
+    Ok((text, input_tokens))
 }
 
 async fn generate_request(
@@ -1493,7 +1514,7 @@ async fn generate_request(
     label: Option<&str>,
     source: BudgetSource,
     options: super::request_options::RequestOptions,
-) -> Result<String> {
+) -> Result<(String, Option<u64>)> {
     ensure!(
         provider.model.supports_text,
         "Selected model does not accept text"
@@ -1540,7 +1561,7 @@ async fn generate_request(
         } else {
             None
         };
-        let (text, finish, completion) = if provider.provider.builtin_id.is_some()
+        let (text, finish, completion, measured) = if provider.provider.builtin_id.is_some()
             || matches!(
                 provider.provider.api_format,
                 super::provider_manager::ApiFormat::OpenAI
@@ -1609,6 +1630,7 @@ async fn generate_request(
                 text,
                 finish,
                 usage.output.and_then(|n| u32::try_from(n).ok()),
+                usage.input_including_cache(),
             )
         } else {
             let response = AnthropicClient::new()
@@ -1667,9 +1689,10 @@ async fn generate_request(
                 text,
                 finish,
                 usage.output.and_then(|n| u32::try_from(n).ok()),
+                usage.input_including_cache(),
             )
         };
-        validate_result(text, max_tokens, finish, completion)
+        Ok((validate_result(text, max_tokens, finish, completion)?, measured))
     };
     generation_deadline(operation, short_deadline).await
 }
@@ -1752,6 +1775,7 @@ pub(crate) async fn generate_with_options(
         options,
     )
     .await
+    .map(|(text, _)| text)
 }
 
 /// A requested auxiliary output budget, reduced only when the context window
@@ -1800,6 +1824,7 @@ pub(crate) async fn generate_with_budget(
         options,
     )
     .await
+    .map(|(text, _)| text)
 }
 
 /// Whether a generation error is the structured "stopped at its output limit"
@@ -1876,6 +1901,8 @@ mod tests {
             reused: 0,
             checkpoint: None,
             whole_request: None,
+            previous_window: None,
+            full_input: Default::default(),
             fallback: None,
         }
     }
@@ -2029,25 +2056,26 @@ mod tests {
     }
 
     #[test]
-    fn planning_limits_stay_inside_the_single_request_ceiling() {
+    fn planning_limits_use_the_model_context_budget_for_single_request_compaction() {
         let big = summarizer(1_000_000, Some(16_384));
-        assert_eq!(big.planning_limit(16_384), MAX_INPUT_TOKENS);
-        assert_eq!(
-            big.input_budget(16_384).min(MAX_INPUT_TOKENS),
-            MAX_INPUT_TOKENS
-        );
-        // A smaller window is bounded by its own safe line, not by 64K, and the
+        assert_eq!(big.planning_limit(16_384), big.input_budget(16_384));
+        // A smaller window is bounded by its own safe line, and the
         // full configured budget is reserved from the first request.
         let small = summarizer(16_000, Some(4096));
         assert_eq!(small.planning_limit(4096), 9_280);
         let configured = summarizer(16_000, Some(8192));
         assert_eq!(configured.planning_limit(8192), 5_184);
-        // A missing or zero cap uses the fixed documented fallback, bounded by
-        // the single-request ceiling and the window.
+        // A missing or zero cap uses the fixed documented fallback, bounded by the window.
         let absent = summarizer(1_000_000, None);
-        assert_eq!(absent.planning_limit(FALLBACK_OUTPUT), MAX_INPUT_TOKENS);
+        assert_eq!(
+            absent.planning_limit(FALLBACK_OUTPUT),
+            absent.input_budget(FALLBACK_OUTPUT)
+        );
         let zero = summarizer(1_000_000, Some(0));
-        assert_eq!(zero.planning_limit(FALLBACK_OUTPUT), MAX_INPUT_TOKENS);
+        assert_eq!(
+            zero.planning_limit(FALLBACK_OUTPUT),
+            zero.input_budget(FALLBACK_OUTPUT)
+        );
         // The same fallback in a 16k window is rejected by context validation,
         // not turned into an unsafe request.
         let small_absent = summarizer(16_000, None);

@@ -9,6 +9,7 @@ use crossterm::{
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
+
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -34,19 +35,39 @@ struct Row {
 }
 
 /// Wraps each line at `width` cells; continuation rows keep the line's style.
-fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
+fn default_rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
     let mut rows = Vec::new();
+    let columns = width.saturating_add(1);
+    let width = width.max(1);
     for line in lines {
+        if line.is_compaction_rule() {
+            // Other pager rows reserve one cell for wrapping. A rule owns its row.
+            let rule = change_view::compaction_rule(columns);
+            rows.push(Row {
+                styled: change_view::render(&rule, columns, color),
+                plain: change_view::plain(std::slice::from_ref(&rule)),
+            });
+            continue;
+        }
         let plain = change_view::plain(std::slice::from_ref(line));
         let plain = plain.trim_end_matches('\n');
         if plain.width() <= width {
-            rows.push(Row { styled: change_view::render(line, width, color), plain: plain.to_owned() });
+            rows.push(Row {
+                styled: change_view::render(line, width, color),
+                plain: plain.to_owned(),
+            });
             continue;
         }
-        let style = line.0.first().map(|span| span.style).unwrap_or(change_view::Style::Body);
+        let style = line
+            .0
+            .first()
+            .map(|span| span.style)
+            .unwrap_or(change_view::Style::Body);
         // Continuation rows keep the line's indent: two cells after a `●` or
         // `❯` marker, otherwise its leading spaces.
-        let indent = if plain.starts_with('\u{25cf}') || plain.starts_with(crate::terminal::prompt_glyph()) {
+        let indent = if plain.starts_with('\u{25cf}')
+            || plain.starts_with(crate::terminal::prompt_glyph())
+        {
             2
         } else {
             plain.chars().take_while(|ch| *ch == ' ').count()
@@ -57,16 +78,73 @@ fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
         for grapheme in plain.graphemes(true) {
             let size = grapheme.width();
             if used + size > width {
-                rows.push(Row { styled: change_view::render(&change_view::styled(&current, style), width, color), plain: std::mem::take(&mut current) });
+                rows.push(Row {
+                    styled: change_view::render(
+                        &change_view::styled(&current, style),
+                        width,
+                        color,
+                    ),
+                    plain: std::mem::take(&mut current),
+                });
                 current = " ".repeat(indent);
                 used = indent;
             }
             current.push_str(grapheme);
             used += size;
         }
-        rows.push(Row { styled: change_view::render(&change_view::styled(&current, style), width, color), plain: current });
+        rows.push(Row {
+            styled: change_view::render(&change_view::styled(&current, style), width, color),
+            plain: current,
+        });
     }
     rows
+}
+
+fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
+    if !super::presentation::current().compact {
+        return default_rows(lines, width, color);
+    }
+    let mut rows = Vec::new();
+    for line in lines {
+        let plain = change_view::plain(std::slice::from_ref(line));
+        let plain = plain.trim_end_matches('\n');
+        if plain.width() <= width {
+            rows.push(Row { styled: change_view::render(line, width, color), plain: plain.to_owned() });
+            continue;
+        }
+        // Continuation rows keep the line's indent: two cells after a `●` or
+        // `❯` marker, otherwise its leading spaces.
+        let indent = if plain.starts_with('\u{25cf}') || plain.starts_with(crate::terminal::prompt_glyph()) {
+            2
+        } else {
+            plain.chars().take_while(|ch| *ch == ' ').count()
+        }
+        .min(width / 2);
+        let styled = change_view::render(line, usize::MAX, color);
+        for styled in super::markdown::wrap_styled(&styled, "", &" ".repeat(indent), width) {
+            let plain = super::markdown::plain_rendered(&styled);
+            rows.push(Row { styled, plain });
+        }
+    }
+    rows
+}
+
+pub(crate) fn styled_rows(lines: &[Line], width: usize, color: bool) -> Vec<String> {
+    rows(lines, width, color)
+        .into_iter()
+        .map(|row| row.styled)
+        .collect()
+}
+
+pub(super) fn printed_rows(lines: &[Line], width: usize, color: bool) -> Vec<String> {
+    if super::presentation::current().compact {
+        styled_rows(lines, width, color)
+    } else {
+        lines
+            .iter()
+            .map(|line| super::change_view::render(line, width, color))
+            .collect()
+    }
 }
 
 fn append_rows(rows: &mut Vec<Row>, text: &str, width: usize) {
@@ -225,12 +303,7 @@ impl HistoryView {
             self.pin_tail_while_following();
             return;
         }
-        self.all = transcript_rows(
-            lines,
-            logged,
-            width.max(1),
-            std::env::var_os("NO_COLOR").is_none(),
-        );
+        self.all = transcript_rows(lines, logged, width, std::env::var_os("NO_COLOR").is_none());
         self.cached_width = if lines.is_empty() { width } else { 0 };
         self.cached_logged = logged.to_vec();
         self.base_len = self.all.len();
@@ -301,7 +374,7 @@ impl HistoryView {
         cursor_col: usize,
         size: (u16, u16),
     ) -> io::Result<bool> {
-        self.draw_with_overlay(composer, &[], cursor_row, cursor_col, size)
+        self.draw_with_overlay(composer, &[], 0, cursor_row, cursor_col, size)
     }
 
     /// Draws the history viewport, composer, and optional bottom-aligned menu
@@ -310,12 +383,21 @@ impl HistoryView {
         &mut self,
         composer: &[String],
         overlay: &[String],
+        overlay_anchor: usize,
         cursor_row: usize,
         cursor_col: usize,
         size: (u16, u16),
     ) -> io::Result<bool> {
         let mut frame = Vec::new();
-        self.draw_with_overlay_to(&mut frame, composer, overlay, cursor_row, cursor_col, size)?;
+        self.draw_with_overlay_to(
+            &mut frame,
+            composer,
+            overlay,
+            overlay_anchor,
+            cursor_row,
+            cursor_col,
+            size,
+        )?;
         if frame == self.previous {
             return Ok(false);
         }
@@ -337,7 +419,7 @@ impl HistoryView {
         cursor_col: usize,
         size: (u16, u16),
     ) -> io::Result<()> {
-        self.draw_with_overlay_to(out, composer, &[], cursor_row, cursor_col, size)
+        self.draw_with_overlay_to(out, composer, &[], 0, cursor_row, cursor_col, size)
     }
 
     fn draw_with_overlay_to(
@@ -345,6 +427,7 @@ impl HistoryView {
         out: &mut impl Write,
         composer: &[String],
         overlay: &[String],
+        overlay_anchor: usize,
         cursor_row: usize,
         cursor_col: usize,
         size: (u16, u16),
@@ -360,11 +443,12 @@ impl HistoryView {
             .unwrap_or(0)
             .min(self.all.len().saturating_sub(page - header));
         self.top = Some(top);
-        let shown = overlay.len().min(page);
-        let overlay_top = page.saturating_sub(shown);
+        let overlay_bottom = (page + overlay_anchor.saturating_sub(dropped)).min(height);
+        let shown = overlay.len().min(overlay_bottom);
+        let overlay_top = overlay_bottom.saturating_sub(shown);
         for row in 0..height {
             queue!(out, MoveTo(0, row as u16))?;
-            if row >= overlay_top && row < page {
+            if shown > 0 && row >= overlay_top && row < overlay_bottom {
                 out.write_all(overlay[row - overlay_top].as_bytes())?;
             } else if row < header {
                 out.write_all(self.pinned.as_bytes())?;
@@ -453,8 +537,8 @@ fn pager(
     footer: &str,
 ) -> io::Result<Outcome> {
     let color = std::env::var_os("NO_COLOR").is_none();
-    let mut size = crate::terminal::size();
-    let mut all = transcript_rows(lines, logged, (size.0 as usize).saturating_sub(1).max(10), color);
+    let mut size = crate::terminal::measured_size().unwrap_or((100, 24));
+    let mut all = transcript_rows(lines, logged, (size.0 as usize).saturating_sub(1), color);
     // Opens at the end, where the latest turn is.
     let mut top = if from_start { 0 } else { usize::MAX };
     let mut help = false;
@@ -500,7 +584,7 @@ fn pager(
                 copy_feedback = None;
                 selection.discard();
                 size = (cols, rows_count);
-                all = transcript_rows(lines, logged, (cols as usize).saturating_sub(1).max(10), color);
+                all = transcript_rows(lines, logged, (cols as usize).saturating_sub(1), color);
                 continue;
             }
             Event::Mouse(mouse) => {
@@ -636,8 +720,9 @@ fn draw(
     // screen first would show it blank between frames.
     let mut frame = String::from("\x1b[?2026h\x1b[H");
     for row in rows.iter().skip(top).take(page) {
+        frame.push_str("\x1b[K");
         frame.push_str(&row.styled);
-        frame.push_str("\x1b[K\r\n");
+        frame.push_str("\r\n");
     }
     for _ in rows.len().saturating_sub(top).min(page)..page {
         frame.push_str("\x1b[K\r\n");
@@ -766,6 +851,17 @@ mod tests {
     }
 
     #[test]
+    fn compaction_rule_resizes_to_one_complete_terminal_row() {
+        let lines = [change_view::compaction_rule(100)];
+        for columns in [1, 9, 20, 24, 100] {
+            let resized = transcript_rows(&lines, &[], columns - 1, true);
+            assert_eq!(resized.len(), 1);
+            assert_eq!(resized[0].plain.width(), columns);
+            assert_eq!(resized[0].plain, crate::compaction::rule_line(columns));
+        }
+    }
+
+    #[test]
     fn logged_transcript_rows_keep_styles_and_are_searchable() {
         let all = transcript_rows(
             &[change_view::body("previous turn")],
@@ -878,7 +974,7 @@ mod tests {
         let overlay = vec!["  ❯ /clear".into(), "    /compact".into()];
         let mut output = Vec::new();
         history
-            .draw_with_overlay_to(&mut output, &composer, &overlay, 1, 4, (40, 10))
+            .draw_with_overlay_to(&mut output, &composer, &overlay, 0, 1, 4, (40, 10))
             .unwrap();
         let output = String::from_utf8(output).unwrap();
         // Rows 0..4 show history 0..4, rows 4..6 show the overlay directly without
@@ -961,4 +1057,12 @@ mod tests {
         assert!(screen.contains("line 90"), "search moved to the match");
         assert!(screen.contains("Showing detailed transcript"));
     }
+}
+
+#[cfg(test)]
+pub(super) fn golden_rows(lines: &[Line], logged: &[String]) -> Vec<String> {
+    transcript_rows(lines, logged, 99, true)
+        .into_iter()
+        .map(|row| row.styled)
+        .collect()
 }

@@ -56,6 +56,9 @@ pub const ROOT_ALLOWLIST: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "skills",
+    "alias",
+    "knowledge", // Only knowledge/favorites is a root anchor.
+    "memory", // Only memory/profile is a root anchor; older scopes live under data/memory.
     "mcp-servers.json",
     "mcp-servers.lock",
     // Transient while a migration is running.
@@ -202,6 +205,10 @@ impl DataLayout {
         self.data_path("agent-memory")
     }
 
+    pub fn profile_memory(&self) -> PathBuf {
+        self.root.join("memory/profile/MEMORY.md")
+    }
+
     pub fn memory_files(&self) -> PathBuf {
         self.data_path("memory")
     }
@@ -216,6 +223,10 @@ impl DataLayout {
 
     pub fn costs(&self) -> PathBuf {
         self.data_path("costs")
+    }
+
+    pub fn favorites(&self) -> PathBuf {
+        self.root.join("knowledge/favorites")
     }
 
     pub fn knowledge(&self) -> PathBuf {
@@ -248,6 +259,11 @@ impl DataLayout {
 
     pub fn skills(&self) -> PathBuf {
         self.root.join("skills")
+    }
+
+    /// `alias/<project directory name>/<alias>.md`.
+    pub fn aliases(&self) -> PathBuf {
+        self.root.join("alias")
     }
 
     pub fn lsp(&self) -> PathBuf {
@@ -695,6 +711,13 @@ impl DataLayout {
     /// about, without disturbing the journal's ordering for existing entries.
     fn extend_planned(&self, moves: &mut Vec<MoveRecord>) -> Result<()> {
         let planned = self.plan_moves()?;
+        for parent in ["memory", "knowledge"] {
+            if moves.iter().any(|m| m.from == parent && m.status == MoveStatus::Pending)
+                && self.anchor_siblings(parent)?.is_some()
+            {
+                moves.retain(|m| m.from != parent || m.status == MoveStatus::Done);
+            }
+        }
         for move_ in planned {
             if !moves
                 .iter()
@@ -704,6 +727,35 @@ impl DataLayout {
             }
         }
         Ok(())
+    }
+
+    // When the user has already populated the new anchor, migrate its v1 siblings
+    // individually instead of renaming the whole root (including the anchor).
+    fn anchor_siblings(&self, parent: &str) -> Result<Option<Vec<MoveRecord>>> {
+        let anchor = match parent {
+            "memory" => "profile",
+            "knowledge" => "favorites",
+            _ => return Ok(None),
+        };
+        let dir = self.root.join(parent);
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || !dir.join(anchor).try_exists()?
+        {
+            return Ok(None);
+        }
+        let mut moves = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            if name != anchor {
+                let name = name.to_str().context("Non-UTF-8 legacy filename")?;
+                moves.push(MoveRecord::pending(
+                    format!("{parent}/{name}"),
+                    format!("data/{parent}/{name}"),
+                ));
+            }
+        }
+        moves.sort_by(|a, b| a.from.cmp(&b.from));
+        Ok(Some(moves))
     }
 
     fn plan_moves(&self) -> Result<Vec<MoveRecord>> {
@@ -716,6 +768,10 @@ impl DataLayout {
                     continue;
                 }
             } else if !self.root.join(entry.from).try_exists()? {
+                continue;
+            }
+            if let Some(siblings) = self.anchor_siblings(entry.from)? {
+                moves.extend(siblings);
                 continue;
             }
             moves.push(MoveRecord::pending(entry.from, entry.to));
@@ -756,6 +812,8 @@ impl DataLayout {
         for entry in STATIC_MOVES {
             let is_legacy = if entry.from == "tasks" {
                 has_legacy_tasks(&self.root)
+            } else if let Some(siblings) = self.anchor_siblings(entry.from)? {
+                !siblings.is_empty()
             } else {
                 self.root.join(entry.from).try_exists()?
             };
@@ -1029,7 +1087,7 @@ fn readme() -> String {
          | `diagnostics/` | Request records, logs, debug traces | Yes | As needed |\n\
          | `resources/` | Managed language-server installs | Yes, reinstall | No |\n\n\
          Root anchors: `global.db` (+ SQLite sidecars), `layout.json`, `AGENTS.md`, \
-         `CLAUDE.md`, `skills/`, `mcp-servers.json`, `mcp-servers.lock`.\n\n\
+         `CLAUDE.md`, `skills/`, `alias/`, `memory/profile/`, `knowledge/favorites/`, `mcp-servers.json`, `mcp-servers.lock`.\n\n\
          New entries belong in one of the seven categories and must be registered in \
          `crates/core/src/data_layout.rs`.\n\n\
          To back up, stop every CLI and Desktop instance and copy this whole directory. \
@@ -1703,6 +1761,50 @@ mod tests {
         assert!(dir.path().join("tasks/background/fixture").is_file());
         assert!(dir.path().join("global.db").is_file());
         assert!(dir.path().join("AGENTS.md").is_file());
+    }
+
+    #[test]
+    fn profile_memory_stays_at_root_during_legacy_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        touch(&layout.profile_memory());
+        touch(&dir.path().join("memory/profile/details.md"));
+        touch(&dir.path().join("memory/global/MEMORY.md"));
+        assert_eq!(
+            layout.migrate_if_needed().unwrap().status,
+            LayoutStatus::Migrated
+        );
+        assert!(layout.profile_memory().is_file());
+        assert!(dir.path().join("memory/profile/details.md").is_file());
+        assert!(layout.memory_files().join("global/MEMORY.md").is_file());
+        assert!(!layout.memory_files().join("profile").exists());
+        assert!(layout.migrate_if_needed().unwrap().warnings.is_empty());
+    }
+
+    #[test]
+    fn favorite_survives_legacy_knowledge_move_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let favorite = dir.path().join("knowledge/favorites/topic.md");
+        touch(&favorite);
+        touch(&dir.path().join("knowledge/legacy/item.md"));
+        let journal = LayoutFile {
+            version: LAYOUT_VERSION,
+            state: LayoutStateName::Migrating,
+            started_at: Some(now()),
+            migrated_at: None,
+            from_version: Some(1),
+            moves: vec![MoveRecord::pending("knowledge", "data/knowledge")],
+            warnings: Vec::new(),
+        };
+        write_layout(dir.path(), &journal).unwrap();
+        assert_eq!(layout.migrate_if_needed().unwrap().status, LayoutStatus::Migrated);
+        assert!(layout.migrate_if_needed().unwrap().warnings.is_empty());
+        assert_eq!(layout.favorites().join("topic.md"), favorite);
+        assert!(favorite.is_file());
+        assert!(layout.knowledge().join("legacy/item.md").is_file());
+        assert!(!layout.knowledge().join("favorites").exists());
+        assert!(layout.diagnostics().unwrap().legacy_entries.is_empty());
     }
 
     #[test]

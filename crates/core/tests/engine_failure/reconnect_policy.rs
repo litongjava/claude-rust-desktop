@@ -67,11 +67,16 @@ async fn eight_attempts_have_seven_exponential_waits_and_safe_distinct_errors() 
     }
     assert_eq!(records[7]["outcome"], "failed");
     assert!(records[7]["waitMs"].is_null());
-    assert!(records[0]["message"].as_str().unwrap().contains("正在重连"));
-    assert!(records[6]["message"]
-        .as_str()
-        .unwrap()
-        .contains("第7次重连"));
+    let msg0 = records[0]["message"].as_str().unwrap();
+    assert!(
+        msg0.contains("正在重连") || msg0.contains("Reconnecting"),
+        "unexpected reconnect notice: {msg0}"
+    );
+    let msg6 = records[6]["message"].as_str().unwrap();
+    assert!(
+        msg6.contains("第7次重连") || msg6.contains("Reconnect #7"),
+        "unexpected reconnect notice: {msg6}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

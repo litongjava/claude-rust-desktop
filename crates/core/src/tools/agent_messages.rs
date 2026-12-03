@@ -551,6 +551,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sent["to"], alpha);
+        assert!(sent.get("recipient_name").is_none());
         assert!(live::inbox(&context, &alpha, false)
             .unwrap()
             .iter()

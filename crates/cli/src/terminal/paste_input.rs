@@ -456,7 +456,7 @@ mod windows {
     }
 }
 #[cfg(windows)]
-use windows::RawReader;
+pub use windows::RawReader;
 
 #[cfg(test)]
 mod tests {

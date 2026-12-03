@@ -152,8 +152,19 @@ impl WorkerDisplay {
         Ok(())
     }
 
-    pub(super) fn drain(&self, reason: String) -> oneshot::Receiver<Option<Vec<Action>>> {
+    pub(super) fn drain(
+        &self,
+        reason: String,
+        settlement: Option<mpsc::Receiver<bool>>,
+    ) -> oneshot::Receiver<Option<Vec<Action>>> {
         self.finalize(move |view| {
+            // A compact tool row can gain a durable result while the worker cancels.
+            // Only the output thread waits for the deadline-bounded settlement.
+            if view.has_pending_compact_calls()
+                && settlement.is_some_and(|status| status.recv() == Ok(true))
+            {
+                view.finish_interrupted_calls();
+            }
             if !view.is_live() {
                 view.notice(&reason);
             }

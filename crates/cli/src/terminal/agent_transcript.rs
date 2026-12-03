@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(crate) struct Transcript {
     pub history: Scrollback,
+    pub viewer: Option<deepseek_code_core::db::session_store::SessionDb>,
     number: usize,
     calls: HashMap<String, (usize, String, Value, Option<String>)>,
     completed: HashSet<String>,
@@ -57,6 +58,8 @@ impl Transcript {
 
     fn finished(&mut self, number: usize, name: &str, input: &Value, output: &str, failed: bool, title: Option<&str>) {
         self.separate();
+        let display = tool_view::display_receipt(name, output, self.viewer.as_ref());
+        let output = display.as_ref();
         let short = tool_view::numbered(
             tool_view::titled(tool_view::finished(name, input, output, failed, None, None), name, title, failed),
             Some(number),
@@ -67,6 +70,16 @@ impl Transcript {
         );
         let compact = tool_view::compact_label(name, input);
         let (id, rows) = self.history.tool_block(&compact, failed, short, full);
+        if let (Some(owner), Some(task)) =
+            (&self.viewer, tool_view::shell_receipt(name, output, failed))
+        {
+            self.history.bind_background(
+                id,
+                owner.scoped_stores().data_dir().to_owned(),
+                owner.id().into(),
+                task,
+            );
+        }
         self.history.bind_copy(
             id,
             tool_view::copy_command(name, input),
@@ -201,6 +214,7 @@ mod tests {
 
     #[test]
     fn worker_events_share_tool_blocks_merge_text_and_ignore_sdk_duplicates() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let events = [
             json!({"type":"text","delta":"Hello "}),
             json!({"type":"text","delta":"world"}),
@@ -215,10 +229,22 @@ mod tests {
         transcript.events(&events, "child");
         let body = markdown::plain_rendered(&transcript.history.all().join("\n"));
         assert_eq!(body.matches("Hello world").count(), 1);
-        assert_eq!(body.matches("READ_RESULT").count(), 1);
-        assert!(body.contains("#1 Read(fixture.md)"), "{body}");
+        assert!(!body.contains("READ_RESULT"));
+        assert!(
+            body.contains("#1 Read(fixture.md) (click to preview)"),
+            "{body}"
+        );
         assert!(body.contains("#2 Read(pending.md) · running"), "{body}");
         assert!(!body.contains("OTHER_SESSION"));
         assert!(body.contains("world\n\n"));
+        let index = transcript
+            .history
+            .all()
+            .iter()
+            .position(|row| row.contains("Read(fixture.md)"))
+            .unwrap();
+        assert!(transcript.history.toggle_history(index));
+        let expanded = markdown::plain_rendered(&transcript.history.all().join("\n"));
+        assert_eq!(expanded.matches("READ_RESULT").count(), 1);
     }
 }

@@ -1002,12 +1002,30 @@ impl Stores {
     fn publish(&self, op: &Intent, meta: &Metadata, dir: &Path) -> Result<()> {
         let projection = self.install(op, meta, dir)?;
         let live = op.live(self);
+        // Read only receipts included by the fork boundary. Publishing their labels
+        // with the directory row also covers recovery after the sealed shard is installed.
+        let copied_sends = meta
+            .source
+            .as_ref()
+            .map(|_| copy::sent_receipts(&live))
+            .transpose()?
+            .unwrap_or_default();
         let mut project_conflict = false;
         let result = self.global().write("publish session", &op.id, true, |tx| {
             self.publish_row(tx, op, meta, &projection)
                 .inspect_err(|e| {
                     project_conflict = e.downcast_ref::<rusqlite::Error>().is_none()
                 })?;
+            if let Some(source) = &meta.source {
+                let mut inherit = tx.prepare_cached(
+                    "INSERT INTO deepseek_code_transcript_recipients(sender,message_id,label)
+                     SELECT ?1,message_id,label FROM deepseek_code_transcript_recipients
+                     WHERE sender=?2 AND message_id=?3",
+                )?;
+                for id in &copied_sends {
+                    inherit.execute(params![op.id, source.id, id])?;
+                }
+            }
             let admission = self.admit_session_workspace(tx, &op.id)?;
             self.step(Phase::BeforePublishCommit)?;
             Ok(admission)

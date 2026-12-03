@@ -293,34 +293,71 @@ pub(crate) fn observation_banner(session: &Session, occupancy: &Occupancy) -> St
     }
 }
 
-/// The pinned status above the composer. It names the owner and the features
-/// that still work, and carries the currently executing tool when one is known.
+/// The pinned status above the composer. Line 1 names the read-only owner;
+/// Line 2 shows the concise running indicator, start time, and live activity.
 pub(crate) fn observation_status(
     occupancy: Option<&Occupancy>,
     observing: bool,
     activity: Option<&str>,
 ) -> Option<String> {
+    observation_status_with_since(occupancy, observing, activity, None)
+}
+
+pub(crate) fn observation_status_with_since(
+    occupancy: Option<&Occupancy>,
+    observing: bool,
+    activity: Option<&str>,
+    since: Option<&str>,
+) -> Option<String> {
     if !observing {
         return None;
     }
-    let base = match occupancy {
-        Some(Occupancy::Job(job)) => format!(
-            "\u{25cf} Read-only · occupied by Task {} (partial features: observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)",
-            job.id
-        ),
-        Some(Occupancy::Lease) | None => "\u{25cf} Read-only · occupied by another worker (partial features: observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)".into(),
-    };
-    Some(match activity.filter(|activity| !activity.trim().is_empty()) {
-        Some(activity) => {
-            // The pinned line is single-line terminal text, never a second layout.
-            let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
-                .chars()
-                .filter(|ch| !ch.is_control())
-                .collect();
-            format!("{base} · {activity}")
+    let (header, mut detail) = match occupancy {
+        Some(Occupancy::Job(job)) => {
+            let job_since = since.map(str::to_owned).or_else(|| {
+                chrono::DateTime::<chrono::Utc>::from_timestamp_millis(job.started_ms as i64)
+                    .map(|time| {
+                        time.with_timezone(&chrono::Local)
+                            .format("%-I:%M %p")
+                            .to_string()
+                    })
+            });
+            let since_part = job_since
+                .map(|t| format!(" since {t}"))
+                .unwrap_or_default();
+            (
+                format!(
+                    "\u{25cf} Read-only · occupied by Task {} (observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)",
+                    job.id
+                ),
+                format!(
+                    "\u{23f3} Task {} running{since_part} · /continue · /tasks attach {} · /exit to leave",
+                    job.id, job.id
+                ),
+            )
         }
-        None => base,
-    })
+        Some(Occupancy::Lease) | None => {
+            let since_part = since
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| format!(" since {t}"))
+                .unwrap_or_default();
+            (
+                "\u{25cf} Read-only · occupied by another worker (observe, /status, /tasks, /resume, /clear, /exit; prompts disabled)".into(),
+                format!(
+                    "\u{23f3} Running in another process{since_part} · /continue · /exit or Ctrl+C to leave"
+                ),
+            )
+        }
+    };
+    if let Some(activity) = activity.filter(|activity| !activity.trim().is_empty()) {
+        let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .collect();
+        detail.push_str(" · ");
+        detail.push_str(&activity);
+    }
+    Some(format!("{header}\n{detail}"))
 }
 
 async fn single_turn(
@@ -514,6 +551,7 @@ async fn open_display(
     let root = session.paths.data_dir.clone();
     let workspace = workspace.to_owned();
     let selected = session.selected_session()?;
+    let counts = session.background_counts();
     let prompt_turn = prompt.is_some();
     let cancel = shutdown.clone();
     let display = WorkerDisplay::start(shutdown, move || {
@@ -522,7 +560,7 @@ async fn open_display(
             Some(label), prompt, Some(Box::new(move |cause| cancel.cancel(cause))))?.with_workspace(&workspace);
         view.set_status_bar(status);
         view.restore_session_numbers(&selected)?;
-        view.set_session_context(&root, execution);
+        view.set_execution_context(&root, execution, Some(counts));
         Ok(view)
     }).await?;
     if prompt_turn && display.live.is_some() {
@@ -594,6 +632,11 @@ async fn finish_observation(
     let binding = session.binding.clone();
     let owner = session.id.clone();
     let job = job.clone();
+    let closing_shells = if display.live.is_some() {
+        Some(session.closing_shell_count().await)
+    } else {
+        None
+    };
     // Even a normal completion can be interrupted while inspecting the store
     // or draining the terminal. The observer remains available to take over.
     let (actions, outcome) = display.finish_with(move |view| {
@@ -611,8 +654,8 @@ async fn finish_observation(
                 failure_message(&job.id, state.as_ref().map(|j| j.status.as_str()).unwrap_or("failed"), &format!("{error:#}"))
             });
         }
-        if view.is_live() {
-            view.set_running_shells(crate::background_commands::running_shells(&paths, &owner));
+        if let Some(shells) = closing_shells {
+            view.set_running_shells(shells);
             view.set_running_agents(crate::background_commands::running_agents(&paths, &store, &owner).len());
         } else if let Some(message) = error_text.as_deref() {
             view.notice(message);
@@ -637,6 +680,7 @@ fn restore(input: &mut Option<TerminalInput>, action: Action) {
     if let Some(input) = input {
         match action {
             Action::CyclePermission => input.queue_permission_cycle(),
+            Action::Resume(target) => input.queue_prompt(format!("/resume {target}")),
             Action::Draft(draft) => input.restore_draft(draft),
             Action::Submit(prompt) | Action::Queue(prompt) => input.queue_prompt(prompt),
             Action::SideQuestion(question) => input.queue_prompt(format!("/btw {question}")),
@@ -907,6 +951,9 @@ async fn observe(
                 }
                 if drained && !matches!(job.status.as_str(), "starting"|"running") {
                     if job.session_id == owner && matches!(job.status.as_str(),"completed"|"failed"|"cancelled") {jobs::acknowledge_foreground(root,id,owner)?;}
+                    if matches!(job.status.as_str(), "failed" | "cancelled") {
+                        display.update(TurnDisplay::finish_interrupted_calls);
+                    }
                     ensure!(job.status == "completed", "Worker {}: {}{}", id, job.status, job.error.map(|error|format!(" - {error}")).unwrap_or_default());
                     if side.is_none() && !has_proposal { return Ok(false); }
                     display.update(move |view| view.set_activity(if has_proposal { "Task complete · goal proposal awaiting your choice" } else { "Main task complete - finishing side question" }));
@@ -916,7 +963,11 @@ async fn observe(
                     let store = deepseek_code_core::runtime::SessionStore::new(session.store.db.clone());
                     let owner = session.id.clone();
                     let binding = session.binding.clone();
-                    match display.dispatch(move || crate::background_commands::collect_completed_for(&paths, &store, &owner, &binding))?.await.context("Worker view stopped")? {
+                    let replayed = session.replayed_peer_notices.clone();
+                    let notices = display.dispatch(move || {
+                        crate::background_commands::collect_completed_for(&paths, &store, &owner, &binding, &replayed)
+                    })?.await.context("Worker view stopped")?;
+                    match notices {
                         Ok(notices) => {
                             notification_error = None;
                             for notice in notices { display.notice(&notice); }
@@ -1033,6 +1084,13 @@ async fn observe(
                             Err(error) => display.notice(&format!("Permission mode unchanged: {error:#}")),
                         }
                     },
+                    Some(Action::Resume(target)) => {
+                        if target != session.id {
+                            jobs::detach(root, id, owner)?;
+                            restore(input, Action::Resume(target));
+                            return Ok(true);
+                        }
+                    },
                     Some(Action::Detach) => {
                         jobs::detach(root, id, owner)?;
                         display.notice(&format!("Task {id} continues in the background without restarting its request. Use /tasks attach {id} to return."));
@@ -1050,6 +1108,7 @@ async fn observe(
                         if side.is_none() { side=Some(Box::pin(async move { crate::background_commands::side_question(session, &question).await })); }
                         else { display.notice("A side question is already running."); }
                     },
+                    Some(Action::Tasks(call)) => call.answer(session).await,
                     Some(Action::McpMenu(req)) => {
                         let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                         if mcp_task.is_none() {
@@ -2872,6 +2931,6 @@ mod status_tests {
         };
         let task = observation_status(Some(&Occupancy::Job(job)), true, None).unwrap();
         assert!(task.contains("occupied by Task job-1"), "{task}");
-        assert!(!task.contains("Running"), "{task}");
+        assert!(task.contains("\u{23f3} Task job-1 running"), "{task}");
     }
 }

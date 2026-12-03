@@ -39,11 +39,23 @@ async fn run(path: &Path, args: &[&str]) -> Value {
 }
 
 #[tokio::test]
+async fn config_show_reflects_assistant_name_after_set_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let show = ["config", "show"];
+    assert_eq!(run(dir.path(), &show).await["assistant_name"], "deepseek code");
+    for (value, expected) in [("代码  助手", "代码  助手"), ("", "deepseek code")] {
+        let result = output(dir.path(), &["config", "set", "assistant_name", value]).await;
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert_eq!(run(dir.path(), &show).await["assistant_name"], expected);
+    }
+}
+
+#[tokio::test]
 async fn config_memory_switches_persist_independently() {
     let dir = tempfile::tempdir().unwrap();
-    let mut expected = json!({"global_enabled":true,"project_enabled":true,"team_enabled":false,"session_enabled":true});
+    let mut expected = json!({"global_enabled":true,"project_enabled":true,"team_enabled":false,"session_enabled":true,"profile_enabled":true});
     assert_eq!(run(dir.path(), &["config", "memory"]).await, expected);
-    for scope in ["global", "project", "team", "session"] {
+    for scope in ["global", "project", "team", "session", "profile"] {
         let key = format!("{scope}_enabled");
         let enabled = scope == "team";
         let state = if enabled { "on" } else { "off" };

@@ -2,6 +2,7 @@ use super::*;
 use crate::services::{compaction, compaction_requests};
 use rusqlite::params;
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Only digests of provider configuration and fragment inputs reach SQLite.
 pub struct CheckpointKey {
@@ -280,6 +281,7 @@ impl SessionRead<'_> {
 /// The physical transcript cut and its optimistic write fence are selected in
 /// the same snapshot. A tool-delivered input belongs to the whole assistant row.
 pub(crate) struct CompactionWindow {
+    pub summarized_messages: usize,
     pub prefix_len: usize,
     before: Option<String>,
     pub(crate) fingerprint: String,
@@ -339,12 +341,23 @@ impl SessionRead<'_> {
         let id: String = self
             .0
             .query_row("SELECT id FROM deepseek_code_manifest", [], |r| r.get(0))?;
+        let (fingerprint, summarized_messages) =
+            compaction::fingerprint_before(self.0, &id, before.as_deref())?;
         Ok(CompactionWindow {
             before,
             prefix_len,
-            fingerprint: compaction::fingerprint(self.0, &id)?.0,
+            summarized_messages,
+            fingerprint,
         })
     }
+    pub fn compaction_notice(&self, id: &str) -> Result<Option<compaction::CompactionResult>> {
+        self.message_metadata(id)?
+            .and_then(|mut meta| meta.get_mut("compactionNotice").map(Value::take))
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(Into::into)
+    }
+
     pub(crate) fn mid_turn_compaction_fence(
         &self,
     ) -> Result<(Option<String>, Option<String>, usize)> {
@@ -693,6 +706,27 @@ impl SessionRepository<'_> {
         })
     }
 
+    pub(crate) fn save_compaction_notice(
+        &self,
+        report: &compaction::CompactionResult,
+    ) -> Result<()> {
+        let value = serde_json::to_string(report)?;
+        self.write("save compaction notice", |conn, _| {
+            let changed = match &self.0 {
+                owned::Backend::Admitted(_) => conn.execute(
+                    "UPDATE deepseek_code_message_metadata SET value=json_set(value,'$.compactionNotice',json(?2)) WHERE message_id=?1",
+                    params![report.message_id, value],
+                )?,
+                owned::Backend::Shared(_, _) => conn.execute(
+                    "UPDATE deepseek_code_peripheral_settings SET value=json_set(value,'$.compactionNotice',json(?2)) WHERE key=?1",
+                    params![format!("message-origin:{}", report.message_id), value],
+                )?,
+            };
+            ensure!(changed == 1, "Missing compaction boundary metadata");
+            Ok(())
+        })
+    }
+
     pub(crate) fn commit_compaction(
         &self,
         prepared: &compaction::PreparedCompaction,
@@ -745,14 +779,11 @@ impl SessionRepository<'_> {
                             &serde_json::to_string(context)?,
                         )?;
                     }
-                    Ok(compaction::CompactionResult {
+                    Ok(compaction::CompactionResult::for_boundary(
                         message_id,
-                        summarized_messages: prepared.count,
-                        warnings: Vec::new(),
-                        summary_path: None,
-                        export_error: None,
-                        duration_ms: 0,
-                    })
+                        prepared.count,
+                        generated,
+                    ))
                 })
             }
         }
@@ -767,10 +798,7 @@ impl SessionWrite<'_> {
         git: Option<&str>,
         before: Option<&str>,
     ) -> Result<String> {
-        let content = format!(
-            "[Conversation summary — earlier transcript retained in session history]\n{}",
-            summary.text.trim()
-        );
+        let content = format!("{}{}", compaction::SUMMARY_PREFIX, summary.text.trim());
         let order = if let Some(id) = before {
             let order =
                 self.0
@@ -879,9 +907,9 @@ impl SessionRepository<'_> {
 
     /// Reads all valid persisted `providerReasoning` envelopes from
     /// `deepseek_code_message_trajectory_requests` for this conversation so
-    /// boundary sanitization can keep DB-backed reasoning while stripping
+    /// boundary sanitization can keep DB-backed Responses output while stripping
     /// host-forged `provider_content`.
-    pub(crate) fn persisted_provider_reasonings(&self) -> Result<Vec<Value>> {
+    pub(crate) fn persisted_provider_outputs(&self) -> Result<HashSet<Value>> {
         self.read(|c, id| {
             let mut stmt = match c.prepare(
                 "SELECT t.provider_reasoning_json
@@ -894,23 +922,22 @@ impl SessionRepository<'_> {
                 Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
                     if msg.contains("no such table") =>
                 {
-                    return Ok(Vec::new());
+                    return Ok(HashSet::new());
                 }
                 Err(err) => return Err(err.into()),
             };
             let rows = stmt.query_map([id], |r| r.get::<_, String>(0))?;
-            let mut reasonings = Vec::new();
+            let mut outputs = HashSet::new();
             for raw in rows {
                 let raw = raw?;
                 let Ok(value) = serde_json::from_str::<Value>(&raw) else {
                     continue;
                 };
-                if let Some(reasoning) = crate::runtime::valid_trajectory_provider_reasoning(&value)
-                {
-                    reasonings.push(reasoning);
+                if crate::runtime::valid_trajectory_provider_output(&value) {
+                    outputs.insert(value);
                 }
             }
-            Ok(reasonings)
+            Ok(outputs)
         })
     }
 }

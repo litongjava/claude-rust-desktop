@@ -73,6 +73,7 @@ async fn authored_project_index_survives_listing_topic_crud_and_compaction() -> 
     shard.repository().commit_compaction(
         &prepared,
         &GeneratedSummary {
+            input: Default::default(),
             text: "summary".into(),
             native: None,
         },
@@ -349,7 +350,7 @@ async fn memory_resident_scopes_across_boundaries_and_resume() -> Result<()> {
                     "BOUNDARY-session!"
                 },
             )?;
-            let summary = GeneratedSummary {text:"summary".into(),native:kind.contains("native").then(||json!({"api":"openai-responses","compaction":true,"items":[{"type":"compaction","encrypted_content":"opaque-test"}]}))};
+            let summary = GeneratedSummary {input: Default::default(), text:"summary".into(),native:kind.contains("native").then(||json!({"api":"openai-responses","compaction":true,"items":[{"type":"compaction","encrypted_content":"opaque-test"}]}))};
             match kind {
                 "plan" => {
                     shard.approve_plan("approved")?;
