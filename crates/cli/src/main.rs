@@ -2300,6 +2300,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                 },
                 "status" | ".status" => { if let Err(error) = status_commands::run(&session, "").await { command_eprintln!("Status: {error:#}"); } },
+                "/history" | "history" | ".history" if std::io::stdout().is_terminal() && std::io::stderr().is_terminal() => repl::show_history(&session)?,
                 "/history" | "history" | ".history" => command_println!("{}", serde_json::to_string_pretty(&session.store.history(&session.id)?)?),
                 "/tools" | "tools" | ".tools" => {
                     let result = if terminal::picker::available() {

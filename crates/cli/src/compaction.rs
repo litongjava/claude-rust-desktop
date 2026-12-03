@@ -4,7 +4,7 @@ use deepseek_code_core::{
     cache::FileCache,
     native_engine::provider_manager::ProviderManager,
     runtime::{self, RuntimePaths, SessionStore},
-    services::compaction::{completion_notice, CompactionResult},
+    services::compaction::{CompactionResult, TRANSCRIPT_NOTICE},
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -55,15 +55,7 @@ pub(crate) fn notice(message: &str) {
 /// print entries: the count, the context estimate, the summary path on its own
 /// line, and an export failure.
 pub(crate) fn completion_details(report: &CompactionResult) -> Vec<String> {
-    completion_notice(
-        report.summarized_messages,
-        report.context_tokens_before,
-        report.context_tokens_after,
-        report.summary_tokens,
-        report.duration_ms,
-        report.summary_path.as_deref(),
-        report.export_error.as_deref(),
-    )
+    report.notice()
 }
 
 /// One-line-per-detail report for entries without their own layout.
@@ -73,57 +65,83 @@ pub(crate) fn completion_report(report: &CompactionResult) -> String {
 
 /// ` Conversation compacted ` centred in `─` across `width` display columns.
 pub(crate) fn rule_line(width: usize) -> String {
-    const LABEL: &str = " Conversation compacted ";
-    let label = UnicodeWidthStr::width(LABEL);
-    let width = width.max(label);
-    let left = (width - label) / 2;
-    let right = width - label - left;
-    format!("{}{LABEL}{}", "─".repeat(left), "─".repeat(right))
+    let label = [" Conversation compacted ", " Compacted "]
+        .into_iter()
+        .find(|label| label.width() <= width)
+        .unwrap_or("");
+    let remaining = width - label.width();
+    let left = remaining / 2;
+    format!(
+        "{}{label}{}",
+        "─".repeat(left),
+        "─".repeat(remaining - left)
+    )
 }
 
-/// Terminal columns for local output. `print_recorded` wraps at one column
-/// less than the terminal width, so callers use `rule_width`.
 pub(crate) fn terminal_width() -> usize {
-    use std::io::IsTerminal;
-    if std::io::stderr().is_terminal() {
-        let (columns, _) = crate::terminal::size();
-        if columns > 0 {
-            return columns as usize;
+    compaction_columns(crate::terminal::measured_size())
+}
+
+fn compaction_columns(size: Option<(u16, u16)>) -> usize {
+    size.map_or(100, |(cols, _)| usize::from(cols))
+}
+
+fn display_text(text: &str) -> String {
+    crate::terminal::tool_view::plain_terminal_text(text)
+        .replace('\r', "")
+        .replace('\t', "    ")
+        .chars()
+        .filter(|ch| !ch.is_control() || *ch == '\n')
+        .collect()
+}
+
+/// Shared physical rows for this command and every readable boundary replay.
+pub(crate) fn boundary_rows(
+    report: Option<&CompactionResult>,
+    summary: &str,
+    columns: usize,
+) -> Vec<crate::terminal::change_view::Line> {
+    use crate::terminal::{change_view, markdown::wrap_styled};
+    let width = columns.saturating_sub(1).max(1);
+    let mut rows = vec![change_view::compaction_rule(columns)];
+    let default_row =
+        |text: String| change_view::styled(&text, change_view::Style::TerminalDefault);
+    let details = report.map_or_else(|| vec![TRANSCRIPT_NOTICE.into()], completion_details);
+    for (index, detail) in details.iter().enumerate() {
+        let indent = if width >= 7 { "     " } else { "" };
+        let first = if index == 0 && !indent.is_empty() {
+            "  ⎿  "
+        } else {
+            indent
+        };
+        for line in display_text(detail).lines() {
+            rows.extend(
+                wrap_styled(line, first, indent, width)
+                    .into_iter()
+                    .map(default_row),
+            );
         }
     }
-    100
-}
-
-/// The rule width that fits the printable area used by `print_recorded`. The
-/// 100-column fallback has no wrapping recorder, so it is used in full.
-pub(crate) fn rule_width() -> usize {
-    use std::io::IsTerminal;
-    if std::io::stderr().is_terminal() {
-        terminal_width().saturating_sub(1).max(1)
-    } else {
-        terminal_width()
+    let clean = display_text(summary);
+    if !clean.is_empty() {
+        rows.push(default_row(String::new()));
+        for line in clean.lines() {
+            rows.extend(
+                wrap_styled(line, "", "", width)
+                    .into_iter()
+                    .map(default_row),
+            );
+        }
     }
+    rows
 }
 
-/// `/compact` output: the rule, the first notice line under `⎿`, the remaining
-/// notice lines, then the full summary after one blank line.
 pub(crate) fn compact_output(report: &CompactionResult, width: usize) -> String {
-    let notice = completion_details(report);
-    let mut lines = vec![rule_line(width)];
-    if let Some((first, rest)) = notice.split_first() {
-        lines.push(format!("  \u{23bf}  {first}"));
-        lines.extend(rest.iter().map(|line| format!("     {line}")));
-    }
-    if let Some(summary) = report
-        .summary
-        .as_deref()
-        .map(str::trim_end)
-        .filter(|s| !s.is_empty())
-    {
-        lines.push(String::new());
-        lines.push(summary.to_owned());
-    }
-    lines.join("\n")
+    crate::terminal::change_view::plain(&boundary_rows(
+        Some(report),
+        report.summary.as_deref().unwrap_or_default(),
+        width,
+    ))
 }
 
 #[cfg(test)]
@@ -183,11 +201,11 @@ mod tests {
 
     #[test]
     fn compact_output_orders_rule_notice_path_blank_line_and_summary() {
-        let output = super::compact_output(&report(Some("/tmp/a b/2026.md"), None), 40);
+        let output = super::compact_output(&report(Some("/tmp/a b/2026.md"), None), 100);
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
             [
-                super::rule_line(40).as_str(),
+                super::rule_line(100).as_str(),
                 "  \u{23bf}  The original transcript remains in /history.",
                 "     2 messages summarized;  context 298.4k → ~15.9k (2.1k summary) · took 1m 5s",
                 "     Summary saved to:",
@@ -197,6 +215,47 @@ mod tests {
                 "Details",
             ]
         );
+    }
+
+    #[test]
+    fn boundary_rows_fit_narrow_and_full_width_and_wrap_paths_with_a_prefix() {
+        use unicode_width::UnicodeWidthStr;
+        assert_eq!(super::compaction_columns(None), 100);
+        for width in [1, 9, 20, 23, 24, 40, 100] {
+            assert_eq!(super::rule_line(width).width(), width);
+        }
+        let path = format!("/{}", "p".repeat(112));
+        let output = super::compact_output(&report(Some(&path), None), 40);
+        let mut path_rows = output
+            .lines()
+            .skip_while(|line| !line.contains("Summary saved to:"))
+            .skip(1)
+            .take_while(|line| !line.is_empty());
+        assert!(path_rows.clone().next().unwrap().starts_with("     /"));
+        assert_eq!(
+            path_rows
+                .by_ref()
+                .map(|row| row.strip_prefix("     ").unwrap())
+                .collect::<String>(),
+            path
+        );
+    }
+
+    #[test]
+    fn summary_controls_are_filtered_only_for_display_and_legacy_facts_are_omitted() {
+        let source = "first\x1b[31m red\x1b[0m\nsecond\x1b]0;hidden\x07\x1b[2J!\r";
+        let report = report(None, None);
+        for saved in [None, Some(&report)] {
+            let rows = super::boundary_rows(saved, source, 100);
+            let plain = crate::terminal::change_view::plain(&rows);
+            assert!(plain.ends_with("first red\nsecond!"), "{plain:?}");
+            assert!(!plain.contains("hidden"));
+            assert_eq!(plain.contains("messages summarized"), saved.is_some());
+            assert!(rows.iter().flat_map(|r| &r.0).all(|s| matches!(
+                s.style,
+                crate::terminal::change_view::Style::TerminalDefault
+            )));
+        }
     }
 
     #[test]

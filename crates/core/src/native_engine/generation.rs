@@ -545,6 +545,7 @@ struct RecoveryContext {
 }
 
 struct WholeRequest {
+    measured_input: Option<u64>,
     planner_text: String,
     has_media: bool,
     wire: WireRequest,
@@ -723,7 +724,13 @@ impl<'a, 'b> Summarizer<'a, 'b> {
             .compaction(label);
         let summary = match (self.whole_request(text), &self.fallback) {
             (Some(request), _) => {
-                generate_followup(&self.provider, request.wire.clone(), output, options).await?
+                let (summary, input) =
+                    generate_followup(&self.provider, request.wire.clone(), output, options)
+                        .await?;
+                if let Some(whole) = self.whole_request.as_mut() {
+                    whole.measured_input = input;
+                }
+                summary
             }
             (None, Some(fallback)) => {
                 let mut wire = fallback.wire.clone();
@@ -734,7 +741,9 @@ impl<'a, 'b> Summarizer<'a, 'b> {
                 )
                 .text_subtotal();
                 ensure!(estimate <= self.input_budget(output), "Typed compaction fragment exceeds the context budget; original history retained");
-                generate_followup(&self.provider, wire, output, options).await?
+                generate_followup(&self.provider, wire, output, options)
+                    .await?
+                    .0
             }
             (None, None) => {
                 generate_request(
@@ -1111,7 +1120,9 @@ pub(crate) async fn summarize(
     input: &str,
     checkpoint: Option<&mut Checkpoint<'_>>,
 ) -> Result<String> {
-    summarize_history(provider, system, input, checkpoint, None, None).await
+    summarize_history(provider, system, input, checkpoint, None, None)
+        .await
+        .map(|summary| summary.text)
 }
 
 async fn summarize_history(
@@ -1121,7 +1132,7 @@ async fn summarize_history(
     mut checkpoint: Option<&mut Checkpoint<'_>>,
     request: Option<replay::Replay<'_>>,
     window_fallback: Option<WireRequest>,
-) -> Result<String> {
+) -> Result<crate::services::compaction::GeneratedSummary> {
     let window = provider.model.context_window.unwrap_or_else(|| {
         super::token_counter::TokenCounter::get_model_context_limit(&provider.model.id) as u32
     });
@@ -1173,6 +1184,7 @@ async fn summarize_history(
         )
         .text_subtotal();
         (retains_images && source_tokens <= limit && estimate <= limit).then(|| WholeRequest {
+            measured_input: None,
             has_media: !media.is_empty(),
             checkpoint_key: Checkpoint::request_key(
                 &wire.api,
@@ -1249,7 +1261,13 @@ async fn summarize_history(
                     recoveries = quota.used,
                     "Compaction completed in a single summary"
                 );
-                return Ok(summary);
+                return Ok(crate::services::compaction::GeneratedSummary {
+                    text: summary,
+                    native: None,
+                    context_tokens_before: summarizer
+                        .whole_request
+                        .and_then(|whole| whole.measured_input),
+                });
             }
             Err(error) if error.is::<NeedsFragments>() => {}
             Err(error) => {
@@ -1407,7 +1425,7 @@ async fn summarize_history(
         merge_pool,
         "Compaction completed"
     );
-    Ok(summary)
+    Ok(summary.into())
 }
 
 async fn generate_followup(
@@ -1415,8 +1433,11 @@ async fn generate_followup(
     wire: WireRequest,
     output: u32,
     mut options: super::request_options::RequestOptions,
-) -> Result<String> {
+) -> Result<(String, Option<u64>)> {
     use futures::StreamExt;
+    let estimated =
+        super::request_context::ContextUsage::from_body(&wire.api, &wire.body, None, output)
+            .estimated_input_tokens;
     let direct_anthropic = wire.direct_anthropic();
     let mut metrics =
         super::compaction_metrics::CompactionMetrics::start(&mut options, provider, &wire.api)?;
@@ -1447,6 +1468,7 @@ async fn generate_followup(
         }
     }
     ensure!(pending.trim().is_empty(), "Incomplete summary SSE frame");
+    let input_tokens = trace.measurement().1.input_including_cache().or(estimated);
     let snapshot = trace.finish("completed", None);
     let reason = snapshot["finishReason"].as_str().unwrap_or_default();
     if let Some(metrics) = metrics {
@@ -1474,14 +1496,15 @@ async fn generate_followup(
         .filter(|b| b["type"] == "text")
         .filter_map(|b| b["text"].as_str())
         .collect();
-    validate_result(
+    let text = validate_result(
         text,
         output,
         reason.to_owned(),
         snapshot["outputTokens"]
             .as_u64()
             .and_then(|n| n.try_into().ok()),
-    )
+    )?;
+    Ok((text, input_tokens))
 }
 
 async fn generate_request(

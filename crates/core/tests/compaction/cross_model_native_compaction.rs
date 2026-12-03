@@ -273,6 +273,25 @@ async fn gpt_native_compaction_then_switch_to_deepseek_responses_recompacts_and_
             _ => None,
         })
         .expect("expected re-compaction CompactionNotice");
+    let completions = events.iter().filter(|e| matches!(e, EngineEvent::CompactionNotice(text) if text.contains("messages summarized"))).count();
+    assert_eq!(completions, 1);
+    let saved = store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .read(|r| {
+            r.compaction_notice(
+                &r.messages()?
+                    .into_iter()
+                    .rev()
+                    .find(|row| row.is_compact_boundary)
+                    .unwrap()
+                    .id,
+            )
+        })
+        .unwrap()
+        .unwrap();
+    assert!(notice.ends_with(&saved.notice().join("\n")));
     assert!(notice.contains("Summary saved to:"), "{notice}");
 
     let recorded = calls.lock().unwrap().clone();
@@ -307,6 +326,14 @@ async fn gpt_native_compaction_then_switch_to_deepseek_responses_recompacts_and_
         .find(|c| c.endpoint == "responses" && !c.is_compaction)
         .expect("expected DeepSeek Responses turn request");
     assert_eq!(turn_call.body["model"], "deepseek-v4.1-flash");
+    assert_eq!(saved.context_tokens_before, Some(60));
+    let retained = deepseek_code_core::native_engine::request_context::ContextUsage::from_body(
+        "openai-responses",
+        &turn_call.body,
+        None,
+        0,
+    );
+    assert_eq!(saved.context_tokens_after, retained.estimated_input_tokens);
     let turn_input = turn_call.body["input"].to_string();
     assert!(
         turn_input.contains("RECOMPACTED_FOR_DEEPSEEK_RESPONSES"),

@@ -53,6 +53,19 @@ pub fn transcript_of(
     conversation(session, id, true, None, false, None, None)
 }
 
+/// Print the readable /history transcript through the same presenter as Ctrl+O.
+pub(crate) fn show_history(session: &Session) -> Result<()> {
+    let lines = transcript(session)?;
+    let mut recorded = crate::terminal::scrollback::Scrollback::default();
+    record_lines(
+        &mut recorded,
+        &lines,
+        crate::compaction::terminal_width().saturating_sub(1),
+    );
+    crate::terminal::print_recorded_rows(&recorded.all().join("\n"))?;
+    Ok(())
+}
+
 /// After a resume, as in the reference CLI: the screen starts over with the
 /// banner and the conversation so far, one short line per tool call.
 pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
@@ -230,6 +243,7 @@ fn conversation(
     mut resumed: Option<&mut ResumedView>,
 ) -> Result<Vec<crate::terminal::change_view::Line>> {
     use crate::terminal::{change_view, tool_view};
+    let columns = crate::compaction::terminal_width();
     let width = crate::terminal::size().0.saturating_sub(1) as usize;
     session.store.db.open_session(id)?.read(|history| {
         let rows = history.messages()?;
@@ -243,17 +257,18 @@ fn conversation(
             }
             let message_start = lines.len();
             if message.is_compact_boundary {
-                lines.push(change_view::body(&crate::compaction::rule_line(
-                    width.max(1),
-                )));
-                lines.extend(
-                    message
-                        .content
-                        .lines()
-                        .map(|line| change_view::muted(&format!("  {line}"))),
-                );
+                let report = history.compaction_notice(&message.id)?;
+                let summary = message
+                    .content
+                    .strip_prefix(deepseek_code_core::services::compaction::SUMMARY_PREFIX)
+                    .unwrap_or(&message.content);
+                lines.extend(crate::compaction::boundary_rows(
+                    report.as_ref(),
+                    summary,
+                    columns,
+                ));
                 if let Some(recorded) = recorded.as_deref_mut() {
-                    record_lines(recorded, &lines[message_start..], width);
+                    record_lines(recorded, &lines[message_start..], columns.saturating_sub(1));
                 }
                 continue;
             }
@@ -885,7 +900,7 @@ pub async fn compact(
                 biased;
                 // Cancelling also releases pending SDK callbacks. Check the recorded
                 // boundary before those callbacks can resume the provider operation.
-                _ = session.sdk_cancelled() => break committed_after_cancel(&tracker, "Compaction interrupted before it was saved; original transcript retained")?,
+                _ = session.sdk_cancelled() => break committed_after_cancel(session, &tracker, "Compaction interrupted before it was saved; original transcript retained")?,
                 report = &mut future => break Compacted { report: report?, cancelled_after_commit: false },
                 // The input owner forwards Esc/Ctrl+C here while the prompt loop
                 // is paused. The branch re-checks the recorded outcome instead
@@ -893,8 +908,8 @@ pub async fn compact(
                 // that arrives after the boundary transaction keeps the real
                 // committed result, stops the remaining post steps, and is
                 // never reported as an unsaved compaction.
-                _ = wait_for_cancel(cancel.as_mut()) => break committed_after_cancel(&tracker, "Compaction interrupted before it was saved; original transcript retained")?,
-                _ = crate::signals::interrupted() => break committed_after_cancel(&tracker, "Compaction interrupted; check /history for a completed summary. Original transcript retained")?,
+                _ = wait_for_cancel(cancel.as_mut()) => break committed_after_cancel(session, &tracker, "Compaction interrupted before it was saved; original transcript retained")?,
+                _ = crate::signals::interrupted() => break committed_after_cancel(session, &tracker, "Compaction interrupted; check /history for a completed summary. Original transcript retained")?,
             }
         }
         // The block ends here, so a cancel after the commit drops the future
@@ -912,6 +927,7 @@ pub async fn compact(
 /// duration is measured when this returns, so the wait after the commit is
 /// included. Nothing is regenerated, exported or counted again.
 pub(crate) fn committed_after_cancel(
+    session: &Session,
     tracker: &deepseek_code_core::services::compaction::CompactionTracker,
     unsaved: &str,
 ) -> Result<Compacted> {
@@ -920,6 +936,7 @@ pub(crate) fn committed_after_cancel(
             let mut report: deepseek_code_core::services::compaction::CompactionResult =
                 outcome.into();
             report.duration_ms = tracker.elapsed_ms();
+            report.save_notice(&session.selected_session()?.repository());
             Ok(Compacted {
                 report,
                 cancelled_after_commit: true,
@@ -1007,10 +1024,10 @@ pub async fn handle(
             };
             let compacted = compact(paths, session, argument, watch).await?;
             let report = &compacted.report;
-            command_eprintln!(
-                "{}",
-                crate::compaction::compact_output(report, crate::compaction::rule_width())
-            );
+            crate::terminal::print_recorded_rows(&crate::compaction::compact_output(
+                report,
+                crate::compaction::terminal_width(),
+            ))?;
             if compacted.cancelled_after_commit {
                 command_eprintln!(
                     "     Stopped the remaining post-compaction steps by request; the summary above was already saved."
@@ -1314,6 +1331,10 @@ fn record_lines(
             usize::MAX,
             std::env::var_os("NO_COLOR").is_none(),
         );
+        if line.is_compaction_rule() {
+            recorded.push(text, None);
+            continue;
+        }
         for row in crate::terminal::markdown::wrap_styled(&text, "", "", width) {
             recorded.push(row, None);
         }

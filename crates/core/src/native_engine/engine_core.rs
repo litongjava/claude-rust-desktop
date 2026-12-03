@@ -111,6 +111,8 @@ pub struct ChatRequest {
 #[derive(Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SessionRequestOptions {
     system_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_schema: Option<Value>,
     standalone_frontend: bool,
     workspace_path: Option<String>,
     reasoning_mode: Option<ReasoningMode>,
@@ -645,6 +647,34 @@ impl QueryEngine {
         options: super::request_options::RequestOptions,
         native: bool,
     ) -> Result<crate::services::compaction::GeneratedSummary> {
+        let (mut turn, has_main_turn) = self
+            .prepare_compaction_turn(&shard, &provider, model_selector, history, boundary)
+            .await?;
+        let durable = turn.executor.compaction_history(..);
+        if !native {
+            turn.executor.apply_reasoning_prompt();
+        }
+        turn.executor
+            .generate_compaction_snapshot(
+                &shard,
+                durable,
+                native,
+                system,
+                instructions,
+                has_main_turn,
+                options,
+            )
+            .await
+    }
+
+    async fn prepare_compaction_turn(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        provider: &super::provider_manager::ResolvedProvider,
+        model_selector: &str,
+        history: Vec<Value>,
+        boundary: Option<String>,
+    ) -> Result<(PreparedTurn, bool)> {
         let session = shard.id();
         let saved_options =
             shard.read(|r| r.setting(crate::db::session_store::settings::MODEL_REQUEST_OPTIONS))?;
@@ -665,7 +695,7 @@ impl QueryEngine {
             standalone_frontend: host.standalone_frontend,
             system_prompt: host.system_prompt,
             workspace_path: host.workspace_path,
-            response_schema: None,
+            response_schema: host.response_schema,
             assistant_message_id: None,
             max_turns: None,
             temperature: None,
@@ -683,21 +713,30 @@ impl QueryEngine {
             anyhow::bail!("Cannot prepare a summary request");
         };
         turn.executor.restore_request_context().await?;
-        let durable = turn.executor.compaction_history(..);
-        if !native {
-            turn.executor.apply_reasoning_prompt();
+        Ok((turn, has_main_turn))
+    }
+
+    pub(crate) async fn retained_compaction_tokens(
+        &self,
+        id: &str,
+        provider_id: &str,
+        model: &str,
+        boundary_id: &str,
+    ) -> Option<u64> {
+        let provider = self.resolved_provider(provider_id, model).await.ok()?;
+        let shard = self.db_manager.open_session(id).ok()?;
+        let (history, boundary) = shard
+            .read(|r| r.model_history(&provider.provider.api_format))
+            .ok()?;
+        if boundary.as_deref() != Some(boundary_id) {
+            return None;
         }
-        turn.executor
-            .generate_compaction_snapshot(
-                &shard,
-                durable,
-                native,
-                system,
-                instructions,
-                has_main_turn,
-                options,
-            )
+        let (mut turn, _) = self
+            .prepare_compaction_turn(&shard, &provider, model, history, boundary)
             .await
+            .ok()?;
+        turn.executor.apply_reasoning_prompt();
+        turn.executor.retained_input_tokens()
     }
 
     async fn recompact_foreign_native_boundary(
@@ -729,6 +768,7 @@ impl QueryEngine {
             return Ok(None);
         }
 
+        let started = std::time::Instant::now();
         let (expected_last, expected_boundary, cut_before) =
             selected.read(|r| r.cross_model_compaction_cut())?;
         let (readable_history, readable_boundary) = selected.read(|r| {
@@ -775,20 +815,14 @@ impl QueryEngine {
         if let Some(record) = &mut record {
             record.finish(&generated, &new_boundary);
         }
-        let mut summary_path = None;
-        let mut export_error = None;
-        match crate::services::compaction::export_summary(
-            self.db_manager.data_dir(),
-            &request.conversation_id,
+        let mut report = crate::services::compaction::CompactionResult::for_boundary(
+            new_boundary,
             readable_history.len(),
-            &generated.text,
-        ) {
-            Ok(path) => summary_path = Some(path.display().to_string()),
-            Err(error) => {
-                tracing::warn!("Cross-model compaction summary export failed: {error:#}");
-                export_error = Some(format!("{error:#}"));
-            }
-        }
+            &generated,
+        );
+        report.export(self.db_manager.data_dir(), &request.conversation_id);
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        report.save_notice(&selected.repository());
 
         let had_unpersisted_tail = expected_last.is_some() && expected_last == expected_boundary;
         let (mut refreshed_history, refreshed_boundary) =
@@ -826,13 +860,27 @@ impl QueryEngine {
         let mut lines = vec![format!(
             "Switched away from another model's Responses compaction window; re-compacted conversation history ({target_label})."
         )];
-        if let Some(path) = summary_path {
-            lines.push("Summary saved to:".into());
-            lines.push(path);
+        // The replay contains the retained suffix, including any host-supplied inputs.
+        let mut replay = request.clone();
+        replay.provider_id = Some(target_provider.provider.id.clone());
+        replay.model = target_provider.model.id.clone();
+        if let Ok(std::ops::ControlFlow::Continue(mut turn)) = self
+            .prepare_turn(
+                selected.clone(),
+                replay,
+                TurnPurpose::Summary,
+                Default::default(),
+            )
+            .await
+        {
+            if turn.executor.restore_request_context().await.is_ok() {
+                turn.executor.apply_reasoning_prompt();
+                report.context_tokens_after = turn.executor.retained_input_tokens();
+            }
         }
-        if let Some(error) = export_error {
-            lines.push(format!("Summary export failed: {error}"));
-        }
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        report.save_notice(&selected.repository());
+        lines.extend(report.notice());
         Ok(Some(lines.join("\n")))
     }
     pub fn new(
@@ -2131,6 +2179,7 @@ impl QueryEngine {
             .await?;
         let conv_id = request.conversation_id.clone();
         let options = SessionRequestOptions {
+            response_schema: request.response_schema.clone(),
             system_prompt: request.system_prompt.clone(),
             standalone_frontend: request.standalone_frontend,
             workspace_path: request.workspace_path.clone(),

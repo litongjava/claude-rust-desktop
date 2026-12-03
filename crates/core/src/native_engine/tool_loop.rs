@@ -142,7 +142,7 @@ mod provider_transcript;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContextResetReason {
     PlanApproval,
-    AutoCompact { notice: String },
+    AutoCompact,
 }
 
 #[derive(Debug, Clone)]
@@ -7491,6 +7491,12 @@ impl ToolLoopExecutor {
                 // end-of-stream still reports a count instead of "unknown".
                 let http_attempts: crate::performance::AttemptCounter;
                 let mut context_capture = request_trace.capture_context(self.event_tx.clone());
+                context_capture.native_window = request_messages
+                    .iter()
+                    .filter_map(|m| m.provider_content.as_ref())
+                    .find(|v| v["compaction"] == true && v["usage"]["output_tokens"].is_u64())
+                    .cloned()
+                    .map(Arc::new);
                 context_capture.suggestion = self.suggestion.clone();
 
                 // The replacement is one authorized POST through a client without

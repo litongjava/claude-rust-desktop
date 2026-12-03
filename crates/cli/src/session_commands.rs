@@ -1109,7 +1109,7 @@ async fn compact_automatic(
         }
         Some(Ok(report)) => (report, false),
         None => (crate::repl::committed_after_cancel(
-            &tracker, "Interrupted: automatic compaction cancelled before it was saved; original transcript retained",
+            session, &tracker, "Interrupted: automatic compaction cancelled before it was saved; original transcript retained",
         )?.report, true),
     };
     gate.committed();

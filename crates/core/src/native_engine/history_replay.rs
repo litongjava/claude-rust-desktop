@@ -352,6 +352,32 @@ impl ToolLoopExecutor {
         }
     }
 
+    fn window_input_tokens<M: serde::Serialize>(&self, rows: &[M]) -> Option<u64> {
+        let wire = self.build_mid_turn_summary_wire(rows).ok()?;
+        let native = self
+            .messages
+            .iter()
+            .filter_map(|row| row.get("provider_content"))
+            .find(|native| native["compaction"] == true);
+        super::super::request_context::ContextUsage::with_native_window(
+            &wire.api,
+            &wire.body,
+            self.provider.model.context_window,
+            self.max_tokens,
+            native,
+        )
+        .estimated_input_tokens
+    }
+
+    pub(in crate::native_engine) fn retained_input_tokens(&self) -> Option<u64> {
+        match self.provider.provider.api_format {
+            ApiFormat::Anthropic => {
+                self.window_input_tokens(&self.build_anthropic_messages().ok()?)
+            }
+            ApiFormat::OpenAI => self.window_input_tokens(&self.build_openai_messages().ok()?),
+        }
+    }
+
     fn opaque_responses_window(
         &self,
         history: &[Value],
@@ -550,6 +576,7 @@ impl ToolLoopExecutor {
             });
         }
 
+        let before = self.window_input_tokens(window);
         let started = std::time::Instant::now();
         let _ = self
             .event_tx
@@ -678,19 +705,18 @@ impl ToolLoopExecutor {
             record.finish(&generated, &boundary_id);
         }
 
-        let mut summary_path = None;
-        let mut export_error = None;
+        let mut report = crate::services::compaction::CompactionResult::for_boundary(
+            boundary_id.clone(),
+            summarized_count,
+            &generated,
+        );
+        report.context_tokens_before = before;
         if let Some(root) = data_root {
-            match crate::services::compaction::export_summary(
-                root,
-                &conv_id,
-                summarized_count,
-                &generated.text,
-            ) {
-                Ok(path) => summary_path = Some(path.display().to_string()),
-                Err(error) => export_error = Some(format!("{error:#}")),
-            }
+            report.export(root, &conv_id);
         }
+        // A disconnected host can cancel the post hook before continuation is rebuilt.
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        report.save_notice(&shard.repository());
         if let Some(hooks) = &self.hooks {
             match hooks
                 .run(
@@ -710,34 +736,7 @@ impl ToolLoopExecutor {
                 .send(EngineEvent::CompactionNotice(format!("Hook: {warning}")))
                 .await;
         }
-        let summary_tokens = generated
-            .native
-            .as_ref()
-            .and_then(|native| native["usage"]["output_tokens"].as_u64())
-            .unwrap_or_else(|| crate::services::compaction::summary_text_tokens(&generated.text));
-        let mut kept = vec![crate::services::compaction::summary_message(
-            &generated.text,
-        )];
-        if let Some(native) = &generated.native {
-            kept[0]["provider_content"] = native.clone();
-        }
-        // Unsaved inputs stay beside the boundary and are part of the context
-        // the model continues with.
-        kept.extend(values(&additions)?);
-        let after = (TokenCounter::estimate(&kept) as u64)
-            .saturating_add(self.last_request_overhead_tokens);
-        let lines = crate::services::compaction::completion_notice(
-            summarized_count,
-            Some(estimated),
-            Some(after),
-            Some(summary_tokens),
-            started.elapsed().as_millis() as u64,
-            summary_path.as_deref(),
-            export_error.as_deref(),
-        );
-        let notice = lines.join("\n");
-
-        self.publish_context_reset(boundary_id, ContextResetReason::AutoCompact { notice })
+        self.publish_context_reset(boundary_id, ContextResetReason::AutoCompact)
             .await?;
         self.tool_order = 0;
         self.replay_tools.clear();
@@ -766,6 +765,13 @@ impl ToolLoopExecutor {
         }
         window.extend(additions);
 
+        self.publish_compaction_completion(
+            &shard,
+            report,
+            self.window_input_tokens(window),
+            started,
+        )
+        .await;
         let post_compact_rows = values(window)?;
         let post_compact = (TokenCounter::estimate(&post_compact_rows) as u64)
             .saturating_add(self.last_request_overhead_tokens);
@@ -881,7 +887,6 @@ impl ToolLoopExecutor {
                 &mut checkpoint,
             )
             .await
-            .map(Into::into)
         };
         match native_result {
             Some(result) => native::with_summary_fallback(result, summary).await,
@@ -929,6 +934,70 @@ impl ToolLoopExecutor {
             _ = self.event_tx.closed() => anyhow::bail!("Interrupted during automatic compaction"),
             result = generation => result.inspect_err(|error| gate.record_failure(format!("{error:#}"))),
         }
+    }
+
+    async fn publish_compaction_completion(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        mut report: crate::services::compaction::CompactionResult,
+        after: Option<u64>,
+        started: std::time::Instant,
+    ) {
+        report.context_tokens_after = after;
+        report.duration_ms = started.elapsed().as_millis() as u64;
+        report.save_notice(&shard.repository());
+        let _ = self
+            .event_tx
+            .send(EngineEvent::CompactionNotice(report.notice().join("\n")))
+            .await;
+    }
+
+    async fn restore_pressure_boundary<M: serde::Serialize + serde::de::DeserializeOwned>(
+        &mut self,
+        shard: &crate::db::session_store::SessionDb,
+        window: &mut Vec<M>,
+        durable_len: usize,
+        encode: WireRowEncoder<M>,
+        capacity: usize,
+        report: crate::services::compaction::CompactionResult,
+        started: std::time::Instant,
+    ) -> Result<bool> {
+        let rebuilt = (|| -> Result<()> {
+            let tail = window.split_off(durable_len);
+            self.reload_history(shard)?;
+            *window = self
+                .render_canonical_history(&self.messages, encode)?
+                .wire_rows;
+            window.extend(tail);
+            Self::fit_pressure_window(window, capacity)
+        })();
+        let after = rebuilt
+            .as_ref()
+            .ok()
+            .and_then(|_| self.window_input_tokens(window));
+        self.publish_compaction_completion(shard, report, after, started)
+            .await;
+        rebuilt.map(|()| true)
+    }
+
+    fn fit_pressure_window<M: serde::Serialize + serde::de::DeserializeOwned>(
+        window: &mut Vec<M>,
+        capacity: usize,
+    ) -> Result<()> {
+        let mut rows = window
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        if TokenCounter::estimate(&rows) > capacity {
+            crate::services::compaction::clear_tool_results(&mut rows);
+            anyhow::ensure!(TokenCounter::estimate(&rows) <= capacity,
+                "Context overflow: the admitted inputs and required context exceed the model window");
+            *window = rows
+                .into_iter()
+                .map(serde_json::from_value)
+                .collect::<serde_json::Result<_>>()?;
+        }
+        Ok(())
     }
 
     // A live window can refresh its durable prefix. A summary already owns
@@ -1004,6 +1073,7 @@ impl ToolLoopExecutor {
         {
             return Ok(false);
         }
+        let started = std::time::Instant::now();
         let mut snapshot = CompactionHistory::default();
         let mut physical_cut = None;
         let mut microcompact_changed = false;
@@ -1109,24 +1179,26 @@ impl ToolLoopExecutor {
                             .await?;
                         return Ok(false);
                     };
-                    shard.commit_local_window(&cut, &text, &state)?;
+                    let before = self.window_input_tokens(&rows);
+                    let boundary = shard.commit_local_window(&cut, &text, &state)?;
+                    let mut report = crate::services::compaction::CompactionResult::for_boundary(
+                        boundary,
+                        cut.summarized_messages,
+                        &text.into(),
+                    );
+                    report.context_tokens_before = before;
                     gate.committed();
-                    let tail = window.split_off(*durable_len);
-                    self.reload_history(&shard)?;
-                    *window = self
-                        .render_canonical_history(&self.messages, encode)?
-                        .wire_rows;
-                    window.extend(tail);
-                    let mut rebuilt = values(window)?;
-                    if TokenCounter::estimate(&rebuilt) > capacity {
-                        crate::services::compaction::clear_tool_results(&mut rebuilt);
-                        anyhow::ensure!(TokenCounter::estimate(&rebuilt) <= capacity,"Context overflow: the admitted inputs and required context exceed the model window");
-                        *window = rebuilt
-                            .into_iter()
-                            .map(serde_json::from_value)
-                            .collect::<serde_json::Result<_>>()?;
-                    }
-                    return Ok(true);
+                    return self
+                        .restore_pressure_boundary(
+                            &shard,
+                            window,
+                            *durable_len,
+                            encode,
+                            capacity,
+                            report,
+                            started,
+                        )
+                        .await;
                 }
             }
         }
@@ -1221,7 +1293,6 @@ impl ToolLoopExecutor {
                 return Ok(true);
             }
             let cut = physical_cut.context("Missing native compaction snapshot")?;
-            let mut committed = false;
             if cut.prefix_len > 0 {
                 // The Responses renderer can insert one standalone index after
                 // an opaque boundary when no later receipt supersedes it.
@@ -1256,25 +1327,25 @@ impl ToolLoopExecutor {
                 if let Some(record) = &mut record {
                     record.finish(&generated, &boundary);
                 }
-                let additions = window.split_off(persisted_len);
-                self.reload_history(&shard)?;
-                *window = self
-                    .render_canonical_history(&self.messages, encode)?
-                    .wire_rows;
-                window.extend(additions);
-                committed = true;
+                let report = crate::services::compaction::CompactionResult::for_boundary(
+                    boundary,
+                    cut.summarized_messages,
+                    &generated,
+                );
+                return self
+                    .restore_pressure_boundary(
+                        &shard,
+                        window,
+                        persisted_len,
+                        encode,
+                        capacity,
+                        report,
+                        started,
+                    )
+                    .await;
             }
-            let mut result = values(window)?;
-            if TokenCounter::estimate(&result) > capacity {
-                crate::services::compaction::clear_tool_results(&mut result);
-                anyhow::ensure!(TokenCounter::estimate(&result) <= capacity,
-                    "Context overflow: the admitted inputs and required context exceed the model window");
-                *window = result
-                    .into_iter()
-                    .map(serde_json::from_value)
-                    .collect::<serde_json::Result<_>>()?;
-            }
-            return Ok(committed || microcompact_changed);
+            Self::fit_pressure_window(window, capacity)?;
+            return Ok(microcompact_changed);
         }
 
         // Compress only the history preceding the current typed exchange. Its

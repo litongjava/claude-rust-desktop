@@ -3,7 +3,7 @@
 use crate::db::DbManager;
 use crate::{
     db::{conversation_repo, message_repo},
-    native_engine::{token_counter::TokenCounter, NativeEngine},
+    native_engine::NativeEngine,
 };
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
@@ -187,7 +187,10 @@ fn committing_compaction_ends_the_previous_failure_streak() {
     }
 }
 
+#[derive(Default)]
 pub struct GeneratedSummary {
+    /// Input of a single request covering the full cut, when it was measured.
+    pub context_tokens_before: Option<u64>,
     pub text: String,
     pub native: Option<Value>,
 }
@@ -203,7 +206,10 @@ impl GeneratedSummary {
 }
 impl From<String> for GeneratedSummary {
     fn from(text: String) -> Self {
-        Self { text, native: None }
+        Self {
+            text,
+            ..Default::default()
+        }
     }
 }
 impl From<&str> for GeneratedSummary {
@@ -415,6 +421,21 @@ impl CompactionTracker {
         self.started.elapsed().as_millis() as u64
     }
 
+    fn record_result(&self, result: &CompactionResult) {
+        self.record(CommittedCompaction {
+            message_id: result.message_id.clone(),
+            summarized_messages: result.summarized_messages,
+            summary_path: result.summary_path.clone(),
+            export_error: result.export_error.clone(),
+            context_tokens_before: result.context_tokens_before,
+            context_tokens_after: result.context_tokens_after,
+            summary_tokens: result.summary_tokens,
+            summary: result.summary.clone(),
+            warnings: result.warnings.clone(),
+            elapsed_ms: result.duration_ms,
+        });
+    }
+
     fn record(&self, outcome: CommittedCompaction) {
         // Store the outcome before the flag, so `is_committed` never observes a
         // save whose result a cancelling caller cannot read.
@@ -438,11 +459,11 @@ pub struct PreparedCompaction {
     pub(crate) count: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct CompactionResult {
     pub message_id: String,
     pub summarized_messages: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// Absolute path of the exported Markdown summary, after a committed save.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -457,8 +478,7 @@ pub struct CompactionResult {
     /// anything kept beside it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens_after: Option<u64>,
-    /// Estimated tokens of the generated summary text (the opaque native window
-    /// size for a Responses compaction).
+    /// Estimated tokens of the generated summary text. Opaque windows have no text summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_tokens: Option<u64>,
     /// The generated summary text, for the caller's full-summary display.
@@ -486,50 +506,62 @@ impl From<CommittedCompaction> for CompactionResult {
     }
 }
 
-/// Estimated tokens of the transcript sent to the summarizer.
-fn transcript_tokens(transcript: &str) -> Option<u64> {
-    let rows: Vec<Value> = serde_json::from_str(transcript).ok()?;
-    Some(TokenCounter::estimate(&rows) as u64)
-}
+pub const SUMMARY_PREFIX: &str =
+    "[Conversation summary — earlier transcript retained in session history]\n";
+pub const TRANSCRIPT_NOTICE: &str = "The original transcript remains in /history.";
 
-/// The boundary message a text compaction keeps in the model context.
-pub(crate) fn summary_message(summary: &str) -> Value {
-    json!({
-        "role": "user",
-        "content": format!(
-            "[Conversation summary — earlier transcript retained in session history]\n{}",
-            summary.trim()
-        ),
-    })
-}
-
-/// Estimated tokens of the summary text alone.
-pub(crate) fn summary_text_tokens(summary: &str) -> u64 {
-    TokenCounter::estimate(&[json!({"role": "user", "content": summary})]) as u64
-}
-
-/// (before, after, summary) estimates for a committed compaction. `after` is
-/// the boundary message (including an opaque native window) that replaces the
-/// summarized transcript.
-pub(crate) fn context_token_counts(
-    prepared: &PreparedCompaction,
-    generated: &GeneratedSummary,
-) -> (Option<u64>, Option<u64>, Option<u64>) {
-    let before = transcript_tokens(&prepared.transcript);
-    let native_tokens = generated
-        .native
-        .as_ref()
-        .and_then(|native| native["usage"]["output_tokens"].as_u64());
-    let summary_tokens = native_tokens.unwrap_or_else(|| summary_text_tokens(&generated.text));
-    let mut kept = summary_message(&generated.text);
-    if let Some(native) = &generated.native {
-        kept["provider_content"] = native.clone();
+impl CompactionResult {
+    pub(crate) fn for_boundary(
+        message_id: String,
+        count: usize,
+        generated: &GeneratedSummary,
+    ) -> Self {
+        Self {
+            message_id,
+            summarized_messages: count,
+            warnings: Vec::new(),
+            summary_path: None,
+            export_error: None,
+            context_tokens_before: generated.context_tokens_before,
+            context_tokens_after: None,
+            summary_tokens: generated.native.is_none().then(|| {
+                crate::native_engine::token_counter::TokenCounter::estimate_text(&generated.text)
+            }),
+            summary: Some(generated.text.clone()),
+            duration_ms: 0,
+        }
     }
-    let after = TokenCounter::estimate(&[kept]) as u64;
-    (before, Some(after), Some(summary_tokens))
+
+    pub fn notice(&self) -> Vec<String> {
+        completion_notice(
+            self.summarized_messages,
+            self.context_tokens_before,
+            self.context_tokens_after,
+            self.summary_tokens,
+            self.duration_ms,
+            self.summary_path.as_deref(),
+            self.export_error.as_deref(),
+        )
+    }
+
+    pub(crate) fn export(&mut self, root: &std::path::Path, session: &str) {
+        if let Some(text) = self.summary.as_deref() {
+            match export_summary(root, session, self.summarized_messages, text) {
+                Ok(path) => self.summary_path = Some(path.display().to_string()),
+                Err(error) => self.export_error = Some(format!("{error:#}")),
+            }
+        }
+    }
+
+    /// Presentation is secondary to the already committed boundary. A missing
+    /// or replaced boundary must never turn a successful save into a retry.
+    pub fn save_notice(&self, repo: &crate::db::session_store::SessionRepository<'_>) {
+        if let Err(error) = repo.save_compaction_notice(self) {
+            tracing::warn!(boundary = %self.message_id, %error, "Could not save compaction notice");
+        }
+    }
 }
 
-/// `12s` under a minute, `<1s` below a second, `1m 23s` or `1h 2m 3s` above.
 pub fn format_duration(ms: u64) -> String {
     if ms < 1_000 {
         return "<1s".into();
@@ -581,10 +613,7 @@ pub fn completion_notice(
         details.push_str(" · ");
     }
     details.push_str(&format!("took {}", format_duration(duration_ms)));
-    let mut lines = vec![
-        "The original transcript remains in /history.".to_owned(),
-        details,
-    ];
+    let mut lines = vec![TRANSCRIPT_NOTICE.to_owned(), details];
     if let Some(path) = summary_path {
         lines.push("Summary saved to:".into());
         lines.push(path.to_owned());
@@ -699,7 +728,12 @@ pub fn commit(
     prepared: PreparedCompaction,
     summary: &str,
 ) -> Result<CompactionResult> {
-    commit_with_context(db, prepared, &summary.into(), None)
+    let started = std::time::Instant::now();
+    let id = prepared.conversation_id.clone();
+    let mut result = commit_with_context(db, prepared, &summary.into(), None)?;
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&db.select_session(&id)?);
+    Ok(result)
 }
 
 fn commit_with_context(
@@ -753,10 +787,7 @@ pub(crate) fn commit_locked(
         |r| r.get(0),
     )?;
     let now = chrono::Utc::now().to_rfc3339();
-    let content = format!(
-        "[Conversation summary — earlier transcript retained in session history]\n{}",
-        summary.trim()
-    );
+    let content = format!("{SUMMARY_PREFIX}{}", summary.trim());
     use crate::db::session_store::boundary;
     let message_id = boundary::create(
         tx,
@@ -796,19 +827,11 @@ pub(crate) fn commit_locked(
             [super::session_hooks::key(id), serde_json::to_string(context)?],
         )?;
     }
-    let (before, after, summary_tokens) = context_token_counts(prepared, generated);
-    Ok(CompactionResult {
+    Ok(CompactionResult::for_boundary(
         message_id,
-        summarized_messages: prepared.count,
-        warnings: Vec::new(),
-        summary_path: None,
-        export_error: None,
-        context_tokens_before: before,
-        context_tokens_after: after,
-        summary_tokens,
-        summary: Some(generated.text.clone()),
-        duration_ms: 0,
-    })
+        prepared.count,
+        generated,
+    ))
 }
 
 /// Write the committed summary to its own Markdown file. A name collision from
@@ -895,7 +918,14 @@ pub async fn compact(
     if let Some(record) = &mut record {
         record.finish(&summary, &result.message_id);
     }
+    let repository = db.select_session(id)?;
     result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
+    result.context_tokens_after = engine
+        .retained_compaction_tokens(id, provider_id, model, &result.message_id)
+        .await;
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
     Ok(result)
 }
 
@@ -1051,6 +1081,7 @@ pub async fn compact_with_hooks_tracked(
     tracker: Option<&CompactionTracker>,
 ) -> Result<CompactionResult> {
     compact_hooks(
+        Some((engine, provider_id)),
         context,
         workspace,
         id,
@@ -1076,6 +1107,7 @@ pub async fn compact_with_hooks_tracked(
 }
 
 async fn compact_hooks<F, Fut>(
+    selection: Option<(&NativeEngine, &str)>,
     context: &super::ServiceContext,
     workspace: &std::path::Path,
     id: &str,
@@ -1101,7 +1133,8 @@ where
     );
     use crate::db::session_store::SessionAccess;
     let before = tracker.and_then(|t| t.before_input.as_deref());
-    let prepared = context.db.select_session(id)?.prepare_compaction(before)?;
+    let repository = context.db.select_session(id)?;
+    let prepared = repository.prepare_compaction(before)?;
     if let Some(expected) = tracker.and_then(|t| t.expected_request.as_ref()) {
         ensure!(
             prepared.pending_request.as_ref() == Some(expected),
@@ -1142,19 +1175,6 @@ where
     let summary = summarize(focus, prepared.before.clone(), options)
         .await
         .map_err(GenerationFailure)?;
-    // The displayed estimate is the whole request context: history plus the
-    // instructions and tool definitions measured on this configuration.
-    let usage = || {
-        crate::services::context_usage::estimated_tokens(
-            &crate::runtime::SessionStore::new(context.db.clone()),
-            id,
-            model,
-            None,
-        )
-        .ok()
-        .flatten()
-    };
-    let before_usage = usage();
     let (fresh_context, start_warnings) =
         match super::session_hooks::collect(context, workspace, id, "compact", model).await {
             Ok(result) => result,
@@ -1165,41 +1185,26 @@ where
         };
     warnings.extend(start_warnings);
     let mut result = commit_with_context(&context.db, prepared, &summary, Some(&fresh_context))?;
-    if before_usage.is_some() {
-        result.context_tokens_before = before_usage;
-    }
-    if let Some(after_usage) = usage() {
-        result.context_tokens_after = Some(after_usage);
-    }
     if let Some(record) = &mut record {
         record.finish(&summary, &result.message_id);
     }
     // Export only after the boundary is saved. A failed export never rolls the
     // compaction back or triggers another generation.
-    match export_summary(
-        &context.paths.data_dir,
-        id,
-        result.summarized_messages,
-        &summary.text,
-    ) {
-        Ok(path) => result.summary_path = Some(path.display().to_string()),
-        Err(error) => result.export_error = Some(format!("{error:#}")),
-    }
+    result.export(&context.paths.data_dir, id);
+    result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
+    result.warnings = warnings.clone();
     if let Some(tracker) = tracker {
-        // Record before the post hooks: a caller cancelling during them reports
-        // this committed result, not an unsaved compaction.
-        tracker.record(CommittedCompaction {
-            message_id: result.message_id.clone(),
-            summarized_messages: result.summarized_messages,
-            summary_path: result.summary_path.clone(),
-            export_error: result.export_error.clone(),
-            context_tokens_before: result.context_tokens_before,
-            context_tokens_after: result.context_tokens_after,
-            summary_tokens: result.summary_tokens,
-            summary: result.summary.clone(),
-            warnings: warnings.clone(),
-            elapsed_ms: started.elapsed().as_millis() as u64,
-        });
+        tracker.record_result(&result);
+    }
+    if let Some((engine, provider)) = selection {
+        result.context_tokens_after = engine
+            .retained_compaction_tokens(id, provider, model, &result.message_id)
+            .await;
+        result.save_notice(&repository);
+        if let Some(tracker) = tracker {
+            tracker.record_result(&result);
+        }
     }
     if let Some(runner) = &runner {
         match runner
@@ -1217,6 +1222,7 @@ where
     result.warnings = warnings;
     // The caller waits for these post steps, so the report includes them.
     result.duration_ms = started.elapsed().as_millis() as u64;
+    result.save_notice(&repository);
     Ok(result)
 }
 
@@ -1469,6 +1475,7 @@ mod hook_tests {
         let (dir, service, _store, id) = fixture();
         configure(&service, "ok", "ok", "delay");
         let result = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1493,6 +1500,7 @@ mod hook_tests {
         configure(&service, "ok", "ok", "slow");
         let tracker = CompactionTracker::default();
         let future = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1543,6 +1551,7 @@ mod hook_tests {
             let (dir, service, store, id) = fixture();
             configure(&service, "ok", "ok", "fail");
             let result = compact_hooks(
+                None,
                 &service,
                 dir.path(),
                 &id,
@@ -1601,6 +1610,7 @@ mod hook_tests {
             .unwrap()
             .unwrap();
         compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1638,6 +1648,7 @@ mod hook_tests {
                 service.db.fixture_shard(&id, |conn|conn.execute_batch("CREATE TRIGGER fail_context BEFORE UPDATE ON deepseek_code_peripheral_settings BEGIN SELECT RAISE(ABORT, 'simulated context failure'); END;")).unwrap().unwrap();
             }
             let result = compact_hooks(
+                None,
                 &service,
                 dir.path(),
                 &id,
@@ -1686,6 +1697,7 @@ mod hook_tests {
                 if stage == "post" { "slow" } else { "ok" },
             );
             let future = compact_hooks(
+                None,
                 &service,
                 dir.path(),
                 &id,
@@ -1738,6 +1750,7 @@ mod hook_tests {
         .unwrap();
         let tracker = CompactionTracker::default();
         let result = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,
@@ -1764,6 +1777,7 @@ mod hook_tests {
         let (dir, service, store, id) = fixture();
         let tracker = CompactionTracker::default();
         let result = compact_hooks(
+            None,
             &service,
             dir.path(),
             &id,

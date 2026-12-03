@@ -124,7 +124,7 @@ async fn scenario(api: &str, truncate: bool) {
     let shard = store.db.open_session(&id).unwrap();
     let input_before = shard.repository().usage_totals(&[]).unwrap().1;
     let before = store.history(&id).unwrap();
-    compaction::compact(
+    let report = compaction::compact(
         &engine(),
         &store.db,
         &id,
@@ -134,6 +134,11 @@ async fn scenario(api: &str, truncate: bool) {
     )
     .await
     .unwrap();
+    if !truncate {
+        assert_eq!(report.context_tokens_before, Some(100), "{api}");
+        assert!(report.context_tokens_after.is_some(), "{api}");
+        assert_eq!(report.summary_tokens, Some(6)); // 17 bytes of visible text
+    }
     server.abort();
     let _ = server.await;
     let calls = calls.lock().unwrap();

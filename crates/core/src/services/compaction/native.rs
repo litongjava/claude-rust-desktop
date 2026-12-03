@@ -184,6 +184,11 @@ pub(crate) async fn generate_messages_with_options(
     root: Option<&std::path::Path>,
 ) -> Result<GeneratedSummary> {
     let provider = &provider.current()?;
+    let previous_window = messages
+        .iter()
+        .filter_map(|m| m.provider_content.as_ref())
+        .find(|v| v["compaction"] == true)
+        .cloned();
     let body = provider_runtime::compaction_request(provider, messages, instructions, session)?;
     let (url, headers) = provider_runtime::compact_endpoint(provider)?;
     let client = reqwest::Client::builder()
@@ -279,9 +284,20 @@ pub(crate) async fn generate_messages_with_options(
     if let Some(metrics) = metrics {
         metrics.finish("compact", "completed")?;
     }
+    let context_tokens_before = result["usage"]["input_tokens"].as_u64().or_else(|| {
+        crate::native_engine::request_context::ContextUsage::with_native_window(
+            "openai-responses",
+            &body,
+            None,
+            0,
+            previous_window.as_ref(),
+        )
+        .estimated_input_tokens
+    });
     Ok(GeneratedSummary {
         text: "Native Responses compaction completed. The encrypted context is saved and will be restored for this provider/model. Earlier messages remain in session history.".into(),
-        native:Some(native),
+        context_tokens_before,
+        native: Some(native),
     })
 }
 
@@ -306,6 +322,7 @@ mod tests {
             }
             let before = store.history(&id).unwrap();
             let summary = GeneratedSummary {
+                context_tokens_before: None,
                 text: "Native context".into(),
                 native: Some(json!({"items":[{"type":"compaction","encrypted_content":"opaque"}]})),
             };

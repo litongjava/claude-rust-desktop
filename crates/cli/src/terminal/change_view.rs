@@ -24,6 +24,7 @@ pub struct Span {
     pub text: String,
     pub style: Style,
     syntax: Option<Syntax>,
+    compaction_rule: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Line(pub Vec<Span>);
@@ -32,6 +33,7 @@ fn span(text: impl Into<String>, style: Style) -> Span {
         text: text.into(),
         style,
         syntax: None,
+        compaction_rule: false,
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -285,6 +287,19 @@ fn render_with_theme(line: &Line, width: usize, color: bool, theme: u8) -> Strin
 pub fn heading(text: &str) -> Line {
     Line(vec![span(text, Style::Current)])
 }
+/// A dedicated full-width row that can be re-centered on resize.
+pub(crate) fn compaction_rule(width: usize) -> Line {
+    let mut rule = span(crate::compaction::rule_line(width), Style::TerminalDefault);
+    rule.compaction_rule = true;
+    Line(vec![rule])
+}
+
+impl Line {
+    pub(crate) fn is_compaction_rule(&self) -> bool {
+        self.0.first().is_some_and(|span| span.compaction_rule)
+    }
+}
+
 /// One line in a single style.
 pub fn styled(text: &str, style: Style) -> Line {
     Line(vec![span(text, style)])
@@ -533,6 +548,24 @@ mod tests {
     // Palette assertions are independent of concurrently running /config tests.
     fn render(line: &Line, width: usize, color: bool) -> String {
         render_with_theme(line, width, color, 0)
+    }
+
+    #[test]
+    fn compaction_replay_uses_the_default_foreground_in_every_theme() {
+        let rows = crate::compaction::boundary_rows(None, "multi-line\nsummary", 40);
+        for theme in 0..6 {
+            for line in &rows {
+                let text = render_with_theme(line, 40, true, theme);
+                assert!(
+                    !text.contains("38;") && !text.contains("48;"),
+                    "{theme}: {text:?}"
+                );
+                assert!(line
+                    .0
+                    .iter()
+                    .all(|span| matches!(span.style, Style::TerminalDefault)));
+            }
+        }
     }
 
     #[test]

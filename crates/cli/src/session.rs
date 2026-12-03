@@ -3432,7 +3432,7 @@ impl Session {
                         progress.set_activity("Composing");
                     },
                     EngineEvent::CompactionNotice(message) => {
-                        progress.notice(&message);
+                        if cli.output_format != OutputFormat::StreamJson { progress.notice(&message); }
                     },
                     EngineEvent::ResourceAlert(alert) => {
                         progress.notice(&format!("● System resource warning: {}", alert.summary()));
@@ -3454,9 +3454,7 @@ impl Session {
                                 observed_plan_boundary = Some(boundary_id);
                                 progress.notice("Planning context cleared. The approved plan starts a fresh context in this session; prior messages remain archived.");
                             }
-                            deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact { notice } => {
-                                progress.notice(&notice);
-                            }
+                            deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact => {}
                         }
                         if progress.is_live() {
                             progress.set_status_bar(crate::session_commands::status_bar(self).await);
@@ -4853,9 +4851,9 @@ pub(crate) fn event_json_with(event: &EngineEvent, summaries: bool) -> Option<Va
                 deepseek_code_core::native_engine::tool_loop::ContextResetReason::PlanApproval => {
                     "plan_approval"
                 }
-                deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact {
-                    ..
-                } => "auto_compact",
+                deepseek_code_core::native_engine::tool_loop::ContextResetReason::AutoCompact => {
+                    "auto_compact"
+                }
             };
             json!({"type":"context_reset","session_id":session_id,"boundary_id":boundary_id,"reason":kind})
         }
@@ -6969,9 +6967,7 @@ mod compaction_cancellation_tests {
             session_id: "s1".into(),
             boundary_id: "b2".into(),
             assistant_id: Some("a3".into()),
-            reason: ContextResetReason::AutoCompact {
-                notice: "Compacted in 1s".into(),
-            },
+            reason: ContextResetReason::AutoCompact,
         })
         .unwrap();
         assert_eq!(auto["type"], "context_reset");

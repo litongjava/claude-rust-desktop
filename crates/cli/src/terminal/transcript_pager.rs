@@ -36,7 +36,18 @@ struct Row {
 /// Wraps each line at `width` cells; continuation rows keep the line's style.
 fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
     let mut rows = Vec::new();
+    let columns = width.saturating_add(1);
+    let width = width.max(1);
     for line in lines {
+        if line.is_compaction_rule() {
+            // Other pager rows reserve one cell for wrapping. A rule owns its row.
+            let rule = change_view::compaction_rule(columns);
+            rows.push(Row {
+                styled: change_view::render(&rule, columns, color),
+                plain: change_view::plain(std::slice::from_ref(&rule)),
+            });
+            continue;
+        }
         let plain = change_view::plain(std::slice::from_ref(line));
         let plain = plain.trim_end_matches('\n');
         if plain.width() <= width {
@@ -225,12 +236,7 @@ impl HistoryView {
             self.pin_tail_while_following();
             return;
         }
-        self.all = transcript_rows(
-            lines,
-            logged,
-            width.max(1),
-            std::env::var_os("NO_COLOR").is_none(),
-        );
+        self.all = transcript_rows(lines, logged, width, std::env::var_os("NO_COLOR").is_none());
         self.cached_width = if lines.is_empty() { width } else { 0 };
         self.cached_logged = logged.to_vec();
         self.base_len = self.all.len();
@@ -453,8 +459,8 @@ fn pager(
     footer: &str,
 ) -> io::Result<Outcome> {
     let color = std::env::var_os("NO_COLOR").is_none();
-    let mut size = crate::terminal::size();
-    let mut all = transcript_rows(lines, logged, (size.0 as usize).saturating_sub(1).max(10), color);
+    let mut size = crate::terminal::measured_size().unwrap_or((100, 24));
+    let mut all = transcript_rows(lines, logged, (size.0 as usize).saturating_sub(1), color);
     // Opens at the end, where the latest turn is.
     let mut top = if from_start { 0 } else { usize::MAX };
     let mut help = false;
@@ -500,7 +506,7 @@ fn pager(
                 copy_feedback = None;
                 selection.discard();
                 size = (cols, rows_count);
-                all = transcript_rows(lines, logged, (cols as usize).saturating_sub(1).max(10), color);
+                all = transcript_rows(lines, logged, (cols as usize).saturating_sub(1), color);
                 continue;
             }
             Event::Mouse(mouse) => {
@@ -636,8 +642,9 @@ fn draw(
     // screen first would show it blank between frames.
     let mut frame = String::from("\x1b[?2026h\x1b[H");
     for row in rows.iter().skip(top).take(page) {
+        frame.push_str("\x1b[K");
         frame.push_str(&row.styled);
-        frame.push_str("\x1b[K\r\n");
+        frame.push_str("\r\n");
     }
     for _ in rows.len().saturating_sub(top).min(page)..page {
         frame.push_str("\x1b[K\r\n");
@@ -763,6 +770,17 @@ mod tests {
         assert_eq!(snapshot[5], "prompt");
         assert_eq!(view.top, top);
         assert_eq!(view.row_index(2, 5), Some(23));
+    }
+
+    #[test]
+    fn compaction_rule_resizes_to_one_complete_terminal_row() {
+        let lines = [change_view::compaction_rule(100)];
+        for columns in [1, 9, 20, 24, 100] {
+            let resized = transcript_rows(&lines, &[], columns - 1, true);
+            assert_eq!(resized.len(), 1);
+            assert_eq!(resized[0].plain.width(), columns);
+            assert_eq!(resized[0].plain, crate::compaction::rule_line(columns));
+        }
     }
 
     #[test]

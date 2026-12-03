@@ -605,15 +605,54 @@ async fn openai_mid_turn_tool_loop_triggers_auto_compact_and_continues() {
         EngineEvent::ContextReset {
             boundary_id,
             assistant_id,
-            reason: ContextResetReason::AutoCompact { notice },
+            reason: ContextResetReason::AutoCompact,
             ..
-        } => Some((boundary_id.clone(), assistant_id.clone(), notice.clone())),
+        } => Some((boundary_id.clone(), assistant_id.clone())),
         _ => None,
     });
-    let (boundary_id, next_assistant, notice) = reset.expect("expected AutoCompact ContextReset");
+    let (boundary_id, next_assistant) = reset.expect("expected AutoCompact ContextReset");
     assert!(next_assistant.is_some());
-    assert!(notice.starts_with("The original transcript remains in /history."), "{notice}");
-    assert!(notice.contains("context ") && notice.contains("→ ~"), "{notice}");
+    let completions: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::CompactionNotice(message) if message.contains("messages summarized") => {
+                Some(message)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completions.len(), 1);
+    let notice = completions[0];
+    let next_request = events
+        .iter()
+        .find_map(|event| match event {
+            EngineEvent::RequestSnapshot(snapshot)
+                if snapshot["contextBoundary"] == boundary_id =>
+            {
+                snapshot["contextUsage"]["estimated_input_tokens"].as_u64()
+            }
+            _ => None,
+        })
+        .expect("continuation request estimate");
+    let metadata = store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .read(|r| r.message_metadata(&boundary_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        metadata["compactionNotice"]["context_tokens_after"],
+        next_request
+    );
+    assert!(
+        notice.starts_with("The original transcript remains in /history."),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("context ") && notice.contains("→ ~"),
+        "{notice}"
+    );
     assert!(notice.contains("Summary saved to:"), "{notice}");
 
     // Exported summary file exists in cache/compactions/<session>/.

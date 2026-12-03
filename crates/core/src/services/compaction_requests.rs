@@ -146,8 +146,17 @@ mod tests {
 
     fn finish_request(store: &SessionStore, id: &str) -> Result<Option<String>> {
         let worker = store.db.open_session(id)?.delivery_owner()?;
-        let Some(claim) = worker.claim_compaction()? else { return Ok(None); };
-        worker.finish_compaction(&claim, &super::super::compaction::GeneratedSummary {text:"Summary".into(),native:None})?;
+        let Some(claim) = worker.claim_compaction()? else {
+            return Ok(None);
+        };
+        worker.finish_compaction(
+            &claim,
+            &super::super::compaction::GeneratedSummary {
+                context_tokens_before: None,
+                text: "Summary".into(),
+                native: None,
+            },
+        )?;
         Ok(Some(claim.keep))
     }
 

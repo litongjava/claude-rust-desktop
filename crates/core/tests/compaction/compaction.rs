@@ -30,8 +30,8 @@ fn summary_preserves_transcript_and_projects_after_reopen_and_fork() {
     )
     .unwrap();
     assert_eq!(result.summarized_messages, 2);
-    assert!(result.context_tokens_before.is_some_and(|tokens| tokens > 0));
-    assert!(result.context_tokens_after.is_some_and(|tokens| tokens > 0));
+    assert_eq!(result.context_tokens_before, None);
+    assert_eq!(result.context_tokens_after, None);
     assert!(result.summary_tokens.is_some_and(|tokens| tokens > 0));
     assert!(result
         .summary

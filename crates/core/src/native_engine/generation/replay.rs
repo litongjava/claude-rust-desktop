@@ -37,7 +37,7 @@ pub(in crate::native_engine) async fn summarize_replay(
     wire: WireRequest,
     window: Option<WireRequest>,
     checkpoint: &mut Checkpoint<'_>,
-) -> Result<String> {
+) -> Result<crate::services::compaction::GeneratedSummary> {
     // A cold import or oversized history must still be recoverable from before
     // local compression. Count the typed rows with the normal turn estimator.
     let source_tokens = TokenCounter::estimate(&rows) as u64;

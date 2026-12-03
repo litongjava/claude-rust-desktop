@@ -461,6 +461,7 @@ async fn memory_resident_request_matrix() {
                     .commit_compaction(
                         &prepared,
                         &compaction::GeneratedSummary {
+                            context_tokens_before: None,
                             text: "summary".into(),
                             native,
                         },

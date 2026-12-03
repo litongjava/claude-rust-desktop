@@ -1,39 +1,24 @@
 ---
 name: compaction-rule-printable-width
-description: Interactive rule lines must use terminal columns minus one because print_recorded wraps there
+description: Give the compaction header one full terminal row
 metadata:
   type: project
 ---
 
 ## Symptom
 
-A compaction header built at the raw terminal width (`"─".repeat(terminal::size().0)`) wrapped
-into a second one-character row in the interactive transcript.
+At 100 columns the compaction header occupied only 99 cells. The fixed label wrapped onto a second row at 20 columns, and long export paths could leave their first row blank.
 
 ## Cause
 
-`crate::terminal::print_recorded` wraps local UI output with `width = size().0 - 1`. The markdown
-wrapper breaks an otherwise unbreakable run when the next cell would exceed that printable width,
-so a line of exactly `columns` cells becomes `columns - 1` plus one cell.
+`print_recorded` reserves the last column when wrapping ordinary text. Passing an entire rule or a path with five leading spaces through that wrapper lets it split at the wrong place.
 
 ## Fix
 
-Build interactive header rules at the printable width (`rule_width()` = columns - 1) while keeping
-`rule_line(width)` as the pure, unit-tested centering function. The 100-column fallback is used in
-full when there is no terminal, because `command_eprintln!` falls back to plain `eprintln!` there.
+The compaction header owns one physical row. Measure the terminal columns, use 100 when the size probe fails and choose a shorter label on narrow terminals. Print the finished block with `print_recorded_rows`. Supply the export path indentation as the wrapping prefix so the first row contains path text.
 
-## Why
-
-The recorder owns row accounting for mouse selection and redraws; emitting a full-width rule
-through it creates a phantom row and corrupts the viewport.
-
-## How to apply
-
-When printing a horizontal rule via `command_eprintln!`/`print_recorded`, derive the width from the
-same printable area the recorder uses (terminal columns minus one), not from the raw terminal size.
+The readable history views share `boundary_rows` with the live command. The transcript pager draws its rule at the current width on resize. Clear a row before painting a full-width rule so erase-to-end cannot clear its last cell.
 
 ## Verification
 
-`rule_line_centres_the_label_in_the_requested_width` checks exact 40- and 100-column output;
-`compact_output_orders_rule_notice_path_blank_line_and_summary` checks the complete `/compact`
-block.
+`boundary_rows_fit_narrow_and_full_width_and_wrap_paths_with_a_prefix` checks narrow and wide rules and the complete wrapped path. `compaction_rule_resizes_to_one_complete_terminal_row` checks Ctrl+O after a resize.

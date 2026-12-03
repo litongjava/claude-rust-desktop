@@ -29,6 +29,11 @@ impl TokenCounter {
         ).history.estimated_tokens.saturating_add(opaque_tokens).min(usize::MAX as u64) as usize
     }
 
+    /// Text alone, using the same UTF-8 byte ratio as request accounting.
+    pub fn estimate_text(text: &str) -> u64 {
+        (text.len() as u64).div_ceil(3)
+    }
+
     /// Estimate tokens for a single message
     pub fn estimate_message(msg: &Value) -> usize {
         Self::estimate(std::slice::from_ref(msg))
