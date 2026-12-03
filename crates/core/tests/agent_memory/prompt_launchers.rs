@@ -128,6 +128,8 @@ fn reviewed_test_lookup(file: &str, function: &str) -> bool {
             "shared_delivery_is_once_and_requires_live_owner"
                 | "process_exit_kills_background_tree"
         ) | ("workspace.rs", "spawn_git_fixture" | "git_fixture_command")
+            // Re-executes this exact libtest to isolate process-wide terminal settings.
+            | ("golden.rs", "default_transcript_matches_main_in_all_four_views")
             | (
                 "background_shell.rs",
                 "cross_process_writer_feeds_an_owner_in_another_process"
