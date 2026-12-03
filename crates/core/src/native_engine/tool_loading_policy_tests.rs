@@ -570,7 +570,7 @@ fn defaults_carry_exactly_the_core_tools() {
     assert_eq!(actual, expected, "defaults must be exactly the core tools");
     assert_eq!(names.len(), actual.len(), "no tool may be sent twice");
     // Everything else waits to be discovered.
-    for name in ["ListDir", "Monitor", "NotebookEdit", "Agent"] {
+    for name in ["ListDir", "Monitor", "NotebookEdit"] {
         assert!(
             !has(&names, name),
             "{name} must not be sent by default: {names:?}"
@@ -986,9 +986,10 @@ fn the_agent_tool_description_lists_the_agent_types() {
 #[test]
 fn tool_load_lists_agent_types_while_agent_is_deferred() {
     let root = tempfile::tempdir().unwrap();
+    write_switches(root.path(), &[("Agent", false, true)]);
     let executor = executor(root.path());
-    // Agent stays on demand until ToolLoad loads it, so this request has no
-    // Agent definition; ToolLoad carries the list instead.
+    // When Agent is configured on demand, this request has no Agent definition;
+    // ToolLoad carries the list instead.
     let tools = executor.tool_definitions().unwrap();
     assert!(!tools.iter().any(|tool| tool.name == "Agent"));
     let tool_load = tools
