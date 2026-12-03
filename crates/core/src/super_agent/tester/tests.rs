@@ -996,3 +996,91 @@ async fn powershell_native_pipeline_cannot_mask_a_failed_stage() -> Result<()> {
     }
     Ok(())
 }
+
+pub(in crate::super_agent) async fn cleanup_promoted_checkout_matrix() -> Result<()> {
+    let f = Fixture::new(1, false)?;
+    let task = f.record()?;
+    let repo = &task.repositories[0];
+    let checkout = prepare_test_checkout(
+        &f.store,
+        &f.task,
+        &repo.repository_id,
+        uuid::Uuid::new_v4(),
+        &TestPathPolicy::default(),
+    )?;
+    identity(&checkout)?;
+    fs::write(checkout.join("tests/accept.py"), "assert True")?;
+    let tip = commit(&checkout)?;
+    promote_test_range(
+        &f.store,
+        &f.task,
+        &[TestPatch {
+            repository_id: repo.repository_id.clone(),
+            tip: tip.clone(),
+        }],
+    )?;
+    let dir = f.store.data_dir().join("tasks/super-agent").join(&f.task);
+    let c = check(
+        &f.record()?,
+        &script(
+            "test -f expected.txt && echo verified",
+            "if (Test-Path expected.txt) { 'verified' } else { exit 1 }",
+        ),
+    );
+    let mut e = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
+    let receipt = run(&f, &mut e, &c, Duration::from_secs(15)).await?;
+    let log = &receipt.log_path;
+    let original = fs::read(log)?;
+    assert_eq!(receipt.exit_code, Some(0));
+    let manifest = cleanup::Assets::collect(&f.store, &task, &dir)?;
+    fs::write(log, "different evidence")?;
+    let error = manifest
+        .remove(&f.store, &task, &dir, &mut |_| Ok(()))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("archived Tester evidence"),
+        "{error}"
+    );
+    assert!(checkout.is_dir());
+    fs::write(log, &original)?;
+    let observer = f.store.db().create_code_session(
+        &checkout,
+        "model",
+        "provider",
+        &uuid::Uuid::new_v4().to_string(),
+    )?;
+    let lease = observer.acquire_execution()?;
+    assert!(manifest
+        .remove(&f.store, &task, &dir, &mut |_| Ok(()))
+        .is_err());
+    assert!(checkout.is_dir());
+    drop(lease);
+    let edited = checkout.join("my-untracked-work");
+    fs::write(&edited, "preserve")?;
+    assert!(manifest
+        .remove(&f.store, &task, &dir, &mut |_| Ok(()))
+        .is_err());
+    assert_eq!(fs::read(&edited)?, b"preserve");
+    fs::remove_file(edited)?;
+    let reference = format!("refs/deepseek-code/tester/{}/{tip}", f.task);
+    assert_eq!(git(&repo.repo_root, &["rev-parse", &reference])?, tip);
+    let stopped = manifest
+        .remove(&f.store, &task, &dir, &mut |stage| {
+            ensure!(
+                stage != "after-tester-remove",
+                "injected cleanup interruption"
+            );
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(stopped
+        .to_string()
+        .contains("injected cleanup interruption"));
+    assert!(!checkout.exists());
+    let reopened = f.reopen()?;
+    manifest.remove(&reopened, &task, &dir, &mut |_| Ok(()))?;
+    assert!(git(&repo.repo_root, &["for-each-ref", &reference])?.is_empty());
+    assert_eq!(fs::read(log)?, original);
+    assert_eq!(f.record()?.tester.session_id, task.tester.session_id);
+    Ok(())
+}

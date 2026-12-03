@@ -45,6 +45,8 @@ struct Archive {
 struct Operation {
     identity: Identity,
     operation_id: String,
+    #[serde(default)]
+    tester_assets: super::tester::cleanup::Assets,
     reports: Archive,
     diff: Archive,
     // Intent is synced to SQLite before each Git command. A crash after a Git
@@ -57,13 +59,6 @@ struct Operation {
 
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-struct CleanupLock(fs::File);
-impl Drop for CleanupLock {
-    fn drop(&mut self) {
-        let _ = crate::fs::unlock_file(&self.0);
-    }
 }
 
 pub fn cleanup_completed(launcher: &Launcher, task_id: &str, policy: &StatePolicy) -> Result<()> {
@@ -114,7 +109,7 @@ fn run_cleanup(
         .open(directory.join("cleanup.lock"))?;
     crate::fs::try_lock_file(&lock)
         .map_err(|e| anyhow::anyhow!("Cleanup is already owned: {e}"))?;
-    let _lock = CleanupLock(lock);
+    let _lock = super::HeldFileLock(lock);
     // Another host may have finished while we acquired the file lock.
     let task = store
         .get_task(task_id)?
@@ -160,9 +155,11 @@ fn run_cleanup(
         );
     }
     let _publication = background_sessions::job_publication_fence(&context.paths.data_dir, true)?;
-    let _workspace = context
-        .db
-        .hold_worktree_removal(&task.repositories[0].worktree_path)?;
+    let _workspace = super::HeldFileLock(
+        context
+            .db
+            .hold_worktree_removal(&task.repositories[0].worktree_path)?,
+    );
     let _execution_leases = descendants_stopped(launcher, &task)?;
     let verification = delivery::verify_delivery_for_cleanup(&task, &plan)?;
     ensure!(
@@ -172,6 +169,7 @@ fn run_cleanup(
     );
     let repo = &task.repositories[0];
     validate_paths(&task, repo, &plan)?;
+    let tester_assets = super::tester::cleanup::Assets::collect(&store, &task, &directory)?;
     let identity = Identity {
         version: 1,
         task_id: task_id.into(),
@@ -193,7 +191,9 @@ fn run_cleanup(
     let key = format!("super-agent.{operation_id}");
     let mut operation = if let Some(saved) = context.db.task_state::<Operation>(&key)? {
         ensure!(
-            saved.identity == identity && saved.operation_id == operation_id,
+            saved.identity == identity
+                && saved.operation_id == operation_id
+                && saved.tester_assets == tester_assets,
             "Cleanup operation identity changed; refusing to adopt assets"
         );
         saved
@@ -201,7 +201,7 @@ fn run_cleanup(
         validate_worktree(repo)?;
         validate_branch(repo)?;
         let index = serde_json::to_vec_pretty(&serde_json::json!({
-            "identity": identity, "task": task, "plan": plan,
+            "identity": identity, "task": task, "plan": plan, "tester_assets":tester_assets,
             "reports": store.reports(task_id)?, "events": events,
             "base_oid": repo.base_commit, "delivered_oid": repo.integrated_commit,
         }))?;
@@ -231,6 +231,7 @@ fn run_cleanup(
         let saved = Operation {
             identity,
             operation_id,
+            tester_assets,
             reports,
             diff,
             worktree_intent: false,
@@ -255,6 +256,9 @@ fn run_cleanup(
         );
     }
     hook("archived")?;
+    operation
+        .tester_assets
+        .remove(&store, &task, &directory, hook)?;
     let entries = delivery::worktree_entries(&repo.repo_root)?;
     let registered = entries.iter().any(|entry| entry.path == repo.worktree_path);
     let exists = repo.worktree_path.try_exists()?;
@@ -598,6 +602,7 @@ fn descendants_stopped(
             .map(|id| (&task.task_id, id)),
     );
     unresolved.extend(task.reviewer.previous_session_ids.clone());
+    unresolved.extend(task.tester.previous_session_ids.clone());
     // Child tasks can have their own Coder/Reviewer and durable launch receipts.
     // A terminal task flag alone is not proof those processes have stopped.
     let store = TaskStore::from_context(context);
@@ -650,6 +655,7 @@ fn descendants_stopped(
                         .map(|id| (&child.task_id, id)),
                 );
                 unresolved.extend(child.reviewer.previous_session_ids.clone());
+                unresolved.extend(child.tester.previous_session_ids.clone());
                 task_ids.insert(child.task_id.clone());
                 changed = true;
             }

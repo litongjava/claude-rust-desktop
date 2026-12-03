@@ -33,7 +33,7 @@ jobs:
             cli-tests: '["worker_sessions conpty_worker::", "terminal_pty local_coordination_registry::sessions_live_empty_does_not_create_state"]'
           - os: ubuntu-22.04
             core-filters: '["super_agent::tester", "tools::pty", "tools::background_shell", "tools::shell_input", "tools::tasks", "permissions::manager::session_rule_tests"]'
-            cli-tests: '["terminal_pty pty_worker:: task_input:: task_input_worker:: task_input_owner_death:: taskget_backends:: taskget_background::"]'
+            cli-tests: '["super_agent watcher_recovers_killed_tester_once_without_repeating_test_commit cli_trio_repairs_and_delivers_the_exact_tested_commit cli_repeated_test_failure_blocks_at_the_repair_limit", "terminal_pty pty_worker:: task_input:: task_input_worker:: task_input_owner_death:: taskget_backends:: taskget_background::"]'
           - os: macos-15
             core-filters: '["super_agent::tester", "tools::pty_bash", "tools::shell_input"]'
             cli-tests: '["worker_sessions conpty_worker::"]'
@@ -76,6 +76,10 @@ jobs:
           logs.mkdir()
           commands = [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-foundation', '-p', 'deepseek-code-toolscript', '-p', 'deepseek-code-computer-use', '--lib', '--', '--nocapture'], 'shared-crates-unit')]
           commands += [(['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-core', '--lib', name, '--', '--nocapture'], 'core-' + name.replace(':', '_')) for name in json.loads(os.environ['CORE_FILTERS'])]
+          tester_cases = ['tester_scheduling_and_completion_entry_matrix', 'tester_signoffs_bind_every_dispatch_and_observation', 'tester_stage_wait_and_recovery_matrix']
+          if os.name != 'nt':
+              tester_cases += ['tester_cleanup_entry_matrix', 'dropping_member_lock_releases_it_with_a_retained_descriptor']
+          commands.append((['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-core', '--lib', '--', *tester_cases, '--nocapture'], 'core-tester-lifecycle'))
           if sys.platform == 'linux':
               commands.append((['cargo', 'test', '--locked', '-j', '2', '-p', 'deepseek-code-cli', '--bin', 'dcl', '--', 'worker_frontend::failure_tests::termination_matrix::', '--nocapture'], 'cli-worker-shutdown-matrix'))
           # Each CLI entry is "<test target> [<module filter>...]"; the target is

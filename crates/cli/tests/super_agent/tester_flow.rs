@@ -2,7 +2,6 @@
 use super::*;
 
 pub(crate) fn response(prompt: &str, step: usize, results: &[String]) -> String {
-    let submit_result = |id: &str, kind: &str, payload| submit(id, kind, payload);
     let last = results.last().map(String::as_str).unwrap_or_default();
     if prompt.contains("Submit test_plan") {
         let pins: Value = serde_json::from_str(
@@ -21,7 +20,7 @@ pub(crate) fn response(prompt: &str, step: usize, results: &[String]) -> String 
             .find(|v| v["checkouts"][repo].is_string())
             .unwrap_or_default();
         match step {
-            0 => submit_result(
+            0 => submit(
                 "test-plan",
                 "test_plan",
                 json!({"checks":[{
@@ -33,7 +32,7 @@ pub(crate) fn response(prompt: &str, step: usize, results: &[String]) -> String 
                     .as_str()
                     .unwrap()
                     .replace('\'', "'\\''");
-                let command = format!("set -e; cd '{path}'; if ! test -f tests/check.sh; then mkdir -p tests; printf '%s\\n' 'set -eu' 'grep -qx value=2 file.txt' 'echo 1 content check passed' > tests/check.sh; git add tests/check.sh; git -c user.name=Test -c user.email=test@example.invalid commit -qm acceptance; fi; git rev-parse HEAD");
+                let command = format!("set -e; cd '{path}'; if ! test -f tests/check.sh; then mkdir -p tests; printf '%s\\n' 'set -eu' 'if ! grep -qx value=2 file.txt; then cat file.txt; exit 1; fi' 'echo 1 content check passed' > tests/check.sh; git add tests/check.sh; git -c user.name=Test -c user.email=test@example.invalid commit -qm acceptance; fi; git rev-parse HEAD");
                 stream(
                     tool_call(
                         "author-check",
@@ -43,7 +42,7 @@ pub(crate) fn response(prompt: &str, step: usize, results: &[String]) -> String 
                     "tool_calls",
                 )
             }
-            2 => submit_result(
+            2 => submit(
                 "test-patch",
                 "test_patch",
                 json!({"plan_id":plan["report_id"],
@@ -66,9 +65,9 @@ pub(crate) fn response(prompt: &str, step: usize, results: &[String]) -> String 
                 } else {
                     json!([{"criterion":"AC-001","test_id":"content",
                     "location":"file.txt","reproduction":"sh tests/check.sh","expected":"value=2",
-                    "observed":"value=1","evidence_ref":run["receipt_id"]}])
+                    "observed":run["excerpt"].as_str().unwrap_or_default().trim(),"evidence_ref":run["receipt_id"]}])
                 };
-                submit_result(
+                submit(
                     "test-result",
                     "test",
                     json!({"verdict":verdict,"receipts":[{
@@ -84,6 +83,17 @@ pub(crate) fn response(prompt: &str, step: usize, results: &[String]) -> String 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
+    cli_test_cycle(false).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn cli_repeated_test_failure_blocks_at_the_repair_limit() {
+    cli_test_cycle(true).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn cli_test_cycle(repeat_defect: bool) {
     use crate::linux_terminal::Terminal;
     use deepseek_code_core::super_agent::ReportKind;
     let f = Fixture::new();
@@ -95,6 +105,7 @@ async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
     let state = Arc::new(MockState {
         router_session: router.clone(),
         tester_spec: Some(f.spec()),
+        repeat_defect,
         ..Default::default()
     });
     for key in [
@@ -114,7 +125,7 @@ async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
     .unwrap();
     deepseek_code_core::data_layout::write_config_file(
         f.data.join("config/settings.json"),
-        json!({"superAgent":{"approvals":{"plan":"auto"},"delivery":{"enabled":true}}}).to_string(),
+        json!({"superAgent":{"approvals":{"plan":"auto"},"delivery":{"enabled":true},"review":{"maxRounds":1}}}).to_string(),
     )
     .unwrap();
     let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl"));
@@ -133,14 +144,17 @@ async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
     cmd.env("DEEPSEEK_CODE_CHILD_API_KEY", "fixture-key");
     let mut terminal = Terminal::spawn(cmd);
     let store = TaskStore::from_context(&context);
-    let deadline = std::time::Instant::now() + Duration::from_secs(100);
+    let initial_target = git(&f.repo, &["rev-parse", "develop"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(240);
     let mut prompted = false;
     let mut last_stage = String::new();
     let task = loop {
         terminal.pump(true);
         if !prompted && String::from_utf8_lossy(&terminal.transcript).contains("❯") {
             terminal.send(b"\x1b[200~Create the specified acceptance task.\x1b[201~");
-            terminal.wait_output(b"Create the specified acceptance task.",true).await;
+            terminal
+                .wait_output(b"Create the specified acceptance task.", true)
+                .await;
             terminal.send(b"\r");
             prompted = true;
         } else if prompted && !store.list_tasks(&router, None).unwrap().is_empty() {
@@ -157,8 +171,40 @@ async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
                 eprintln!("{stage}");
                 last_stage = stage.clone();
             }
-            if task.status == Status::Completed {
+            if task.status == Status::Completed
+                && task.cleanup_status == deepseek_code_core::super_agent::CleanupStatus::Completed
+            {
                 break task;
+            }
+            if repeat_defect && task.status == Status::Blocked {
+                let events = store.events(&task.task_id).unwrap();
+                let decision = events
+                    .iter()
+                    .rev()
+                    .find(|e| e.event_type == EventType::ReviewCompleted)
+                    .unwrap();
+                assert!(
+                    decision.payload["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Repair limit reached"),
+                    "{decision:?}"
+                );
+                assert_eq!(task.review_round, 2);
+                assert!(task.reviewer.session_id.is_none());
+                assert_eq!(
+                    store
+                        .reports(&task.task_id)
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r.kind == ReportKind::Test && r.body["verdict"] == "FAIL")
+                        .count(),
+                    2
+                );
+                assert_eq!(initial_target, git(&f.repo, &["rev-parse", "develop"]));
+                state.assert_clean();
+                server.abort();
+                return;
             }
             if task.status == Status::Blocked || std::time::Instant::now() > deadline {
                 let requests = state.requests.lock().unwrap();
@@ -167,22 +213,38 @@ async fn cli_trio_repairs_and_delivers_the_exact_tested_commit() {
                 }
                 panic!(
                     "Task failed to advance: {stage}, {:?}",
-                    store.events(&task.task_id).unwrap().last()
+                    (
+                        store.events(&task.task_id).unwrap().last(),
+                        context
+                            .db
+                            .task_state::<String>(&format!(
+                                "super-agent.cleanup-pending.{}",
+                                task.task_id
+                            ))
+                            .unwrap()
+                    )
                 );
             }
         }
         assert!(
             std::time::Instant::now() < deadline,
             "Router prompt={prompted}, PTY {}",
-            String::from_utf8_lossy(&terminal.transcript)
-                .chars()
-                .rev()
-                .take(1500)
-                .collect::<String>()
+            String::from_utf8_lossy(
+                &terminal.transcript[terminal.transcript.len().saturating_sub(2000)..]
+            )
         );
         tokio::time::sleep(Duration::from_millis(300)).await;
     };
     state.assert_clean();
+    let directory = f.data.join("tasks/super-agent").join(&task.task_id);
+    assert!(!directory.join("tester-author").exists());
+    assert!(!directory.join("tester-verify").exists());
+    for member in [&task.tester, &task.coder, &task.reviewer] {
+        context
+            .db
+            .open_session(member.session_id.as_ref().unwrap())
+            .unwrap();
+    }
     let reports = store.reports(&task.task_id).unwrap();
     let tests: Vec<_> = reports
         .iter()

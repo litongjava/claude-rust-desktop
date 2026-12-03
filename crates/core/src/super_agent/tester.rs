@@ -11,6 +11,7 @@ use std::{
 
 pub(crate) mod assignment;
 pub use assignment::TesterTurn;
+pub(crate) mod cleanup;
 mod evidence;
 mod promotion;
 mod runner;

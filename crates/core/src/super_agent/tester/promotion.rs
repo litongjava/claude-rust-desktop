@@ -434,3 +434,47 @@ fn reconcile_files(
     }
     Ok(())
 }
+
+/// Only a promotion journal, including its observed tip, can release an author's checkout.
+pub(super) fn promoted_checkouts(
+    store: &TaskStore,
+    task: &TaskRecord,
+    repo: &RepoTarget,
+) -> Result<Vec<(PathBuf, ValidatedRange)>> {
+    let mut paths = Vec::new();
+    for (_, raw) in store
+        .db()
+        .task_state_rows(&format!("tester.author.{}.", task.task_id))?
+    {
+        let author: Author = serde_json::from_str(&raw)?;
+        ensure!(
+            author.task == task.task_id && author.repo == repo.repository_id,
+            "Foreign Tester author reservation"
+        );
+        let key = format!(
+            "tester.promotion.{}.{}.{}",
+            task.task_id, author.spec, author.round
+        );
+        let journal: Vec<Intent> = store
+            .db()
+            .task_state(&key)?
+            .context("Preserve the unpromoted Tester checkout")?;
+        let intent = journal
+            .into_iter()
+            .find(|i| i.author == author)
+            .context("Missing Tester promotion intent")?;
+        ensure!(
+            store
+                .db()
+                .task_state::<String>(&format!(
+                    "{key}.observed.{}",
+                    digest(author.repo.as_bytes())
+                ))?
+                .as_ref()
+                == Some(&intent.range.tip),
+            "Reconcile the Tester promotion before cleanup"
+        );
+        paths.push((checkout(store, &author)?, intent.range));
+    }
+    Ok(paths)
+}
