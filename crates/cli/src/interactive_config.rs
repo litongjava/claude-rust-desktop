@@ -2007,6 +2007,16 @@ pub(crate) async fn configure_assistant_name(
 }
 
 /// `/config fetch-proxy`: set or clear the WebFetch proxy, or ask for it.
+pub(crate) fn set_language(paths: &RuntimePaths, value: &str) -> Result<String> {
+    let normalized = deepseek_code_core::config::ui_language::normalize_setting(value)?;
+    let mut manager = ConfigManager::new(paths.data_dir.clone());
+    manager.update_config(|c| c.language = normalized.clone())?;
+    deepseek_code_core::config::ui_language::set_language(normalized.as_deref());
+    Ok(deepseek_code_core::config::ui_language::display_value(
+        normalized.as_deref(),
+    ))
+}
+
 pub(crate) async fn fetch_proxy(
     argument: &str,
     paths: &RuntimePaths,
@@ -4438,11 +4448,12 @@ async fn settings_menu(
             let saved = paths.read_config()?;
             let presentation = crate::terminal::presentation::Presentation::load(paths)?;
             command_eprintln!(
-                "Color scheme: {} (default|e-ink) · Tool display: {} (default|compact)",
+                "Language: {} (auto|en|zh) · Color scheme: {} (default|e-ink) · Tool display: {} (default|compact)",
+                deepseek_code_core::config::ui_language::display_value(saved.language.as_deref()),
                 presentation.color_scheme(),
                 presentation.tool_display()
             );
-            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | permissions | theme | color | color-scheme | tool-display | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
+            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | language | permissions | theme | color | color-scheme | tool-display | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
             command_eprintln!("Assistant name: {}\n{} [NAME|clear]", assistant_name::load(&paths.data_dir)?, assistant_name::KEY);
             command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session|profile [on|off]]", memory_status(paths, &session.id, None)?);
             ask(input, "Setting").await?
@@ -4458,6 +4469,7 @@ async fn settings_menu(
             [
                 "provider",
                 "model",
+                "language",
                 "permissions",
                 "theme",
                 "color-scheme",
@@ -4497,6 +4509,9 @@ async fn settings_menu(
                 input,
             ))
             .await?;
+        } else if setting == "language" {
+            let saved_value = set_language(paths, &value)?;
+            command_eprintln!("Language: {saved_value}");
         } else if matches!(setting, "color-scheme" | "tool-display") {
             crate::terminal::presentation::set(paths, setting, &value)?;
         } else if setting == "memory" {

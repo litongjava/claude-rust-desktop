@@ -1237,9 +1237,9 @@ cargo test --locked -p deepseek-code-cli --test terminal_pty taskget_background:
 
 ### 重连等待与逐次诊断
 
-- `cargo test --locked -p deepseek-code-core --test engine_failure reconnect_policy::`：虚拟时钟验证 8 次尝试、2 至 128 秒七次退避、Retry-After 300 秒上限、取消与逐次脱敏。
+- `cargo test --locked -p deepseek-code-core --lib -- performance::retry_events::tests performance::request_failure::tests config::ui_language::tests` 与 `cargo test --locked -p deepseek-code-core --test engine_failure reconnect_policy::`：验证中英文重连通知、脱敏后的目标/代理地址（`targetUrl`/`proxyUrl`）、8 次尝试、2 至 128 秒七次退避、Retry-After 300 秒上限、取消与逐次脱敏。
 - `cargo test --locked -p deepseek-code-cli --test diagnostics -- api_failure_diagnostics:: background_failure_diagnostics::`：本地服务和独立目录，检查 8 次上限、重连提示、独立日志以及 Worker 状态。用例仅在隔离配置中缩短基础等待，生产配置仍为 2000 毫秒。
-- 真实 ConPTY：前两次失败后成功，确认“正在重连”“第2次重连”和等待秒数；Retry-After 等待时 Esc 取消后无新增请求。检查 `logs/request-attempts/<session-id>.jsonl` 中逐次状态及本轮结束状态，不保存请求正文。
+- 真实 PTY（macOS/Linux 或 Windows ConPTY，用 `dc-docs/scripts/drive_dcl.py --mock-provider`）：检查 `/config` 的 `Name / Value / Description` 对齐表格布局、长描述自动换行、底行固定快捷键提示、超出视口的滚动提示，以及 `Language`（`auto`/`en`/`zh`）切换后立即生效并持久化到 `config/config.json`。前两次请求失败后成功时，确认重连通知跟随当前语言并展示失败目标地址或代理地址；Retry-After 等待时 Esc 取消后无新增请求。检查 `logs/request-attempts/<session-id>.jsonl` 中逐次状态及本轮结束状态，不保存请求正文。
 
 ### 第六轮新增复核入口
 
