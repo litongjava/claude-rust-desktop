@@ -963,11 +963,56 @@ pub async fn begin_foreground_job(
         .await
         .and_then(|()| fs::remove_file(intent).context("Could not clear foreground submit intent"));
     if let Err(error) = grant {
-        jobs::cancel(&worker.root, id)?;
-        finish_job(worker, id, Some(error.to_string())).await?;
+        let pending = |retry_cancel| PendingForegroundCompletion {
+            reason: error.to_string(),
+            retry_cancel,
+        };
+        jobs::cancel(&worker.root, id).with_context(|| pending(true))?;
+        finish_job(worker, id, Some(error.to_string()))
+            .await
+            .with_context(|| pending(false))?;
         return Err(error);
     }
     Ok(())
+}
+
+/// The worker still owns this published job. Report the IPC rejection, then
+/// finish it before reopening admission. If storage remains unavailable the
+/// host exits and its supervisor finalizes the job on confirmed process exit.
+#[derive(Debug, thiserror::Error)]
+#[error("Foreground job still needs completion: {reason}")]
+pub struct PendingForegroundCompletion {
+    reason: String,
+    retry_cancel: bool,
+}
+
+impl PendingForegroundCompletion {
+    pub async fn finish(&self, worker: &Worker, id: &str) -> Result<()> {
+        let mut reason = self.reason.clone();
+        if self.retry_cancel {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            loop {
+                match jobs::cancel(&worker.root, id) {
+                    Ok(_) => break,
+                    Err(error) if tokio::time::Instant::now() >= deadline => {
+                        reason = format!("{reason}. Could not persist cancel marker: {error:#}");
+                        break;
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+                }
+            }
+        }
+        // An error completion is terminal even without a cancel marker.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            match finish_job(worker, id, Some(reason.clone())).await {
+                Err(_) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                result => return result,
+            }
+        }
+    }
 }
 
 async fn confirm_foreground_attachment(
@@ -1112,12 +1157,12 @@ pub(crate) fn recorded_job_target(root: &Path, job: &Job) -> Result<String> {
 /// turn finishing cannot delete the marker of a turn another frontend started.
 fn release_active(worker: &Worker, id: &str) -> Result<()> {
     let active = directory(worker).join("active.json");
-    if fs::read(&active)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
-        .as_deref()
-        == Some(id)
-    {
+    let bytes = match fs::read(&active) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if serde_json::from_slice::<String>(&bytes)? == id {
         fs::remove_file(active)?;
     }
     Ok(())
@@ -1468,6 +1513,7 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
         #[cfg(target_os = "linux")]
         reap_adopted_children(child.0.id())?;
         let exited = child.0.try_wait()?;
+        let mut retry_state_write = false;
         worker.active_job = fs::read(dir.join("active.json"))
             .ok()
             .map(|bytes| serde_json::from_slice(&bytes))
@@ -1531,14 +1577,29 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
                     }
                 }
                 job.heartbeat_ms = jobs::now();
-                jobs::save(&job_dir.join("state.json"), &job)?;
+                if let Err(error) = jobs::save(&job_dir.join("state.json"), &job) {
+                    if submit_cancel_path(worker, id)?.try_exists()? {
+                        // A published, ungranted job can share the worker's transient
+                        // storage failure. Retain ownership and retry the state write.
+                        retry_state_write = true;
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
+            if exited.is_some()
+                && !retry_state_write
+                && submit_cancel_path(worker, id)?.try_exists()?
+            {
+                release_active(worker, id)?;
+                worker.active_job = None;
             }
         } else {
             cancelling = None;
         }
         worker.heartbeat_ms = jobs::now();
         jobs::save(&dir.join("worker.json"), worker)?;
-        if exited.is_some() {
+        if exited.is_some() && !retry_state_write {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));

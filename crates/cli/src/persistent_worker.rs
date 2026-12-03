@@ -377,8 +377,15 @@ pub async fn run_from_env() -> Result<bool> {
                                 begin_selected_job(&worker, selected.as_ref(), &id, &prompt, None).map(|_| ())
                             };
                             if let Err(error) = begun {
+                                if let Some(pending) = error.downcast_ref::<service::PendingForegroundCompletion>() {
+                                    let _ = service::reply(stream, &Reply::error(format!("{error:#}"))).await;
+                                    pending.finish(&worker, &id).await?;
+                                } else {
+                                    let _ = service::reply(stream, &Reply::error(error)).await;
+                                }
                                 *current_turn.lock().unwrap_or_else(|e|e.into_inner())=None;
-                                active.store(false,Ordering::Release);let _=service::reply(stream,&Reply::error(error)).await;continue;
+                                active.store(false,Ordering::Release);
+                                continue;
                             }
                             // The new job installs its own authoritative binding. A frontend
                             // Bind arriving while it runs can fence future idle work again.
