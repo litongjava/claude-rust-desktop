@@ -1721,6 +1721,7 @@ dependencies = [
  "open",
  "pdf-extract",
  "portable-pty",
+ "quick-xml 0.39.4",
  "r2d2",
  "r2d2_sqlite",
  "regex",

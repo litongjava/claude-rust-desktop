@@ -33,6 +33,10 @@ fn source(path: &Path) -> Result<String> {
     fs::write(path.join("tests/existing.txt"), "fixture\n")?;
     fs::write(path.join("expected.txt"), "fixture\n")?;
     fs::write(path.join("different.txt"), "different\n")?;
+    fs::write(
+        path.join("TEST-stale.xml"),
+        "<testsuite><testcase name='old'/></testsuite>",
+    )?;
     commit(path)
 }
 #[test]
@@ -185,6 +189,10 @@ impl Fixture {
             fs::write(path.join("tests/existing.txt"), "fixture\n")?;
             fs::write(path.join("expected.txt"), "fixture\n")?;
             fs::write(path.join("different.txt"), "different\n")?;
+            fs::write(
+                path.join("TEST-stale.xml"),
+                "<testsuite><testcase name='old'/></testsuite>",
+            )?;
             paths.push(path);
         }
         let spec = TaskSpec {
@@ -204,7 +212,7 @@ impl Fixture {
         };
         let task = store.create_task(router.id(), spec, "create")?.task_id;
         for role in [MemberRole::Coder, MemberRole::Tester] {
-            let child = db.create(role.as_str(), Default::default())?;
+            let child = db.create(&uuid::Uuid::new_v4().to_string(), Default::default())?;
             db.task_write("fixture child", |tx| {
                 tx.execute(
                     "INSERT INTO deepseek_code_child_owners VALUES(?1,?2,'{}')",
@@ -341,7 +349,7 @@ fn test_commit_promotion_recovers_each_boundary() -> Result<()> {
 }
 
 fn report(task: &TaskRecord, r: &RunReceipt) -> Value {
-    let pass = r.exit_code == 0;
+    let pass = r.outcome == RunOutcome::Passed;
     let defects = if pass {
         json!([])
     } else {
@@ -353,46 +361,107 @@ fn report(task: &TaskRecord, r: &RunReceipt) -> Value {
         "acceptance_results":[{"criterion":"AC","tests":[{"test_id":r.check.test_id,"command_ref":r.command_ref,
         "result":if pass {"PASS"}else{"FAIL"},"evidence_ref":r.id}]}],"defects":defects})
 }
+use crate::native_engine::{
+    engine_core::ReasoningMode, provider_manager::ResolvedProvider, tool_loop::ToolLoopExecutor,
+};
+
+fn engine(
+    f: &Fixture,
+    action: crate::permissions::rules::PermissionAction,
+) -> Result<ToolLoopExecutor> {
+    let task = f.record()?;
+    let session = task.tester.session_id.unwrap();
+    let permissions = crate::runtime::default_permissions();
+    permissions.set_session_rules(&session, [("Bash".to_owned(), action)].into());
+    let provider = ResolvedProvider {
+        provider: serde_json::from_value(
+            json!({"id":"fixture","name":"fixture","base_url":"http://127.0.0.1:1","api_key":"","api_format":"openai","models":[],"enabled":true}),
+        )?,
+        model: serde_json::from_value(
+            json!({"id":"fixture","name":"fixture","enabled":true,"supports_vision":false,"supports_web_search":false}),
+        )?,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(32);
+    Ok(ToolLoopExecutor::new(
+        provider,
+        vec![],
+        None,
+        128,
+        tx,
+        task.spec.workspace.display().to_string(),
+        ReasoningMode::Standard,
+    )
+    .with_search_config_path(f.store.data_dir().join("config/config.json"))
+    .with_conv_id(session)
+    .with_permission_manager(permissions)
+    .with_permission_host(false))
+}
+
+fn check(task: &TaskRecord, command: &str, protocol: CheckProtocol) -> Check {
+    let target = if let Some(n) = task.non_git_targets.first() {
+        InputTarget::Snapshot(n.path.clone())
+    } else {
+        InputTarget::Repository(task.repositories[0].repository_id.clone())
+    };
+    Check {
+        plan_id: digest(command.as_bytes()),
+        criterion: "AC".into(),
+        test_id: "contents".into(),
+        stage: TestStage::Submission,
+        target,
+        command: command.into(),
+        shell: Some(if cfg!(windows) { "powershell" } else { "bash" }.into()),
+        protocol,
+    }
+}
+fn named() -> CheckProtocol {
+    CheckProtocol::Named {
+        expected: OutputMatch::Line("verified".into()),
+    }
+}
+fn script(unix: &str, windows: &str) -> String {
+    if cfg!(windows) { windows } else { unix }.into()
+}
+
+async fn run(
+    f: &Fixture,
+    e: &mut ToolLoopExecutor,
+    c: &Check,
+    timeout: Duration,
+) -> Result<RunReceipt> {
+    reserve_test_plan(&f.store, &f.task, std::slice::from_ref(c))?;
+    run_pinned(&f.store, e, &f.task, uuid::Uuid::new_v4(), c, timeout).await
+}
 #[tokio::test]
 async fn pinned_run_evidence_matrix() -> Result<()> {
     for (repos, snapshot) in [(1, false), (0, true), (1, true)] {
         let f = Fixture::new(repos, snapshot)?;
         let task = f.record()?;
-        let target = if snapshot {
-            InputTarget::Snapshot(task.non_git_targets[0].path.clone())
-        } else {
-            InputTarget::Repository(task.repositories[0].repository_id.clone())
-        };
-        let mut check = Check {
-            plan_id: "plan".into(),
-            criterion: "AC".into(),
-            test_id: "contents".into(),
-            stage: TestStage::Submission,
-            target,
-            argv: ["/usr/bin/cmp", "expected.txt", "tests/existing.txt"]
-                .map(String::from)
-                .into(),
-            protocol: CheckProtocol::CompareFiles,
-        };
-        let run = |mut c: Check| {
-            let store = &f.store;
-            let task = &f.task;
-            async move {
-                c.plan_id = digest(&serde_json::to_vec(&c.argv)?);
-                reserve_test_plan(store, task, &[c.clone()])?;
-                run_pinned(
-                    store,
-                    task,
-                    uuid::Uuid::new_v4(),
-                    &c,
-                    Duration::from_secs(10),
-                )
-                .await
-            }
-        };
-        let save = |op, body| {
+        let mut e = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
+        let timeout = Duration::from_secs(15);
+        let c=check(&task,&script("cmp expected.txt tests/existing.txt && printf 'verified\\n'",
+            "if ((Get-Content -Raw expected.txt) -ceq (Get-Content -Raw tests/existing.txt)) { 'verified' } else { exit 1 }"),named());
+        if snapshot {
+            fs::write(
+                task.non_git_targets[0].path.join("expected.txt"),
+                "live changes",
+            )?;
+        }
+        let pass = run(&f, &mut e, &c, timeout).await?;
+        assert_eq!(
+            (
+                pass.outcome,
+                pass.exit_code,
+                pass.executed,
+                pass.named_check.as_deref()
+            ),
+            (RunOutcome::Passed, Some(0), 0, Some("verified")),
+            "{pass:?}"
+        );
+        assert_eq!(pass.versions.len(), repos + usize::from(snapshot));
+        let save = |id, body| {
             f.store.add_report(
-                op,
+                id,
                 &f.task,
                 ReportKind::Test,
                 task.spec_version,
@@ -400,51 +469,33 @@ async fn pinned_run_evidence_matrix() -> Result<()> {
                 body,
             )
         };
-        if !cfg!(target_os = "linux") {
-            assert!(run(check).await.is_err());
-            continue;
-        }
-        if snapshot {
-            fs::write(
-                task.non_git_targets[0].path.join("expected.txt"),
-                "mutable live target",
-            )?;
-        }
-        let pass = run(check.clone()).await?;
-        assert_eq!((pass.exit_code, pass.executed), (0, 1));
-        let mut substituted = pass.check.clone();
-        substituted.argv[2] = "different.txt".into();
-        assert!(reserve_test_plan(&f.store, &f.task, &[substituted.clone()]).is_err());
+        let body = report(&task, &pass);
+        save("passed", body.clone())?;
+        let mut wrong = c.clone();
+        wrong.command = "exit 0".into();
+        assert!(run(&f, &mut e, &wrong, timeout).await.is_err());
         assert!(run_pinned(
             &f.store,
+            &mut e,
             &f.task,
             uuid::Uuid::new_v4(),
-            &substituted,
-            Duration::from_secs(10)
+            &wrong,
+            timeout
         )
         .await
         .is_err());
-        assert_eq!(pass.versions.len(), repos + usize::from(snapshot));
-        let body = report(&task, &pass);
-        save("pass", body.clone())?;
-        for (pointer, value) in [
-            ("/plan_id", json!("foreign")),
-            ("/acceptance_results/0/tests/0/test_id", json!("other")),
+        for (key, value) in [
+            ("/plan_id", json!("other")),
+            ("/tested_versions", json!([])),
             ("/acceptance_results/0/tests/0/command_ref", json!("other")),
             (
                 "/acceptance_results/0/tests/0/evidence_ref",
                 json!(uuid::Uuid::new_v4()),
             ),
-            ("/tested_versions", json!([])),
         ] {
             let mut bad = body.clone();
-            *bad.pointer_mut(pointer).unwrap() = value;
-            assert!(save("bad", bad).is_err(), "{pointer}");
-        }
-        if repos > 0 {
-            let mut bad = body.clone();
-            bad["tested_versions"][0]["tested_commit_sha"] = json!("a".repeat(40));
-            assert!(save("wrong-commit", bad).is_err());
+            *bad.pointer_mut(key).unwrap() = value;
+            assert!(save("wrong", bad).is_err());
         }
         let log = f
             .store
@@ -453,55 +504,253 @@ async fn pinned_run_evidence_matrix() -> Result<()> {
             .join(&f.task)
             .join("artifacts")
             .join(format!("test-{}.log", pass.id));
-        fs::write(log, b"altered")?;
-        assert!(save("tampered", body.clone()).is_err());
-        assert!(save("pass", body).is_err());
-        check.argv[2] = "different.txt".into();
-        let fail = run(check.clone()).await?;
-        assert_eq!((fail.exit_code, fail.executed), (1, 1));
-        save("fail", report(&task, &fail))?;
-
-        check.protocol = CheckProtocol::Tap13;
-        let tap = |script: &str| vec!["/bin/sh".into(), "-c".into(), script.into()];
-        for output in [
-            "1..0",
-            "1..1\\nok 1 - skipped # SKIP",
-            "1..2\\nok 1",
-            "1..1\\nnot ok 1",
-            "1..1\\nok 2",
-        ] {
-            check.argv = tap(&format!("printf 'TAP version 13\\n{output}\\n'"));
-            assert!(run(check.clone()).await.is_err(), "{output}");
-        }
-        // A process in the sandbox sees the full sealed input set, no host
-        // task data, and can write only to disposable output.
-        let second_input = if repos > 0 && snapshot {
-            "test -f /inputs/1/expected.txt"
-        } else {
-            ":"
+        fs::write(log, "forged")?;
+        assert!(save("tampered", body).is_err());
+        let failed = run(&f, &mut e, &check(&task, "exit 17", named()), timeout).await?;
+        assert_eq!(
+            (failed.outcome, failed.exit_code),
+            (RunOutcome::Failed, Some(17))
+        );
+        save("failed", report(&task, &failed))?;
+        let invalid = run(
+            &f,
+            &mut e,
+            &check(
+                &task,
+                &script(
+                    "echo verified; echo altered > expected.txt",
+                    "'verified'; Set-Content expected.txt altered",
+                ),
+                named(),
+            ),
+            timeout,
+        )
+        .await?;
+        assert_eq!(invalid.outcome, RunOutcome::InvalidEvidence, "{invalid:?}");
+        assert!(save("overlay", report(&task, &invalid)).is_err());
+        let zero = run(
+            &f,
+            &mut e,
+            &check(&task, "echo 1..0", CheckProtocol::Tap13),
+            timeout,
+        )
+        .await?;
+        assert_eq!(zero.outcome, RunOutcome::InvalidEvidence);
+        // Stale XML cannot attest a run; newly generated reports are parsed on
+        // the host and the report hashes are bound to the log.
+        let xml = "<testsuite><testcase name='real'/></testsuite>";
+        let junit = CheckProtocol::Junit {
+            patterns: vec!["**/TEST-*.xml".into()],
         };
-        check.argv = tap(&format!(
-            "set -eu\n\
-             test ! -e '{}'\n\
-             test ! -e '{}'\n\
-             test -f /inputs/0/expected.txt\n\
-             {second_input}\n\
-             if touch expected.txt 2>/dev/null; then exit 2; fi\n\
-             echo ok >/out/file\n\
-             printf 'TAP version 13\\n1..1\\nok 1 - isolation\\n'",
-            f.store.data_dir().display(),
-            f.root.path().display(),
-        ));
-        let isolated = run(check.clone()).await?;
-        assert_eq!(isolated.executed, 1);
+        // Use each supported report root in a different pin scenario.
+        let cmd = if snapshot {
+            script(
+                &format!("printf '%s' \"{xml}\" > \"$TEST_OUTPUT_DIR/TEST-check.xml\""),
+                &format!("Set-Content -Encoding utf8 (Join-Path $env:TEST_OUTPUT_DIR TEST-check.xml) \"{xml}\""),
+            )
+        } else {
+            script(
+                &format!("printf '%s' \"{xml}\" > TEST-check.xml"),
+                &format!("Set-Content -Encoding utf8 TEST-check.xml \"{xml}\""),
+            )
+        };
+        let result = run(&f, &mut e, &check(&task, &cmd, junit.clone()), timeout).await?;
+        assert_eq!(
+            (result.outcome, result.executed),
+            (RunOutcome::Passed, 1),
+            "{result:?}"
+        );
+        let stale = run(&f, &mut e, &check(&task, "echo no-report", junit), timeout).await?;
+        assert_eq!(stale.outcome, RunOutcome::InvalidEvidence);
+        let skipped = run(
+            &f,
+            &mut e,
+            &check(&task, "echo '1..0'; echo verified", named()),
+            timeout,
+        )
+        .await?;
+        assert_eq!(skipped.outcome, RunOutcome::InvalidEvidence);
         if repos > 0 {
-            fs::write(
-                task.repositories[0].worktree_path.join("overlay"),
-                "unsubmitted",
-            )?;
-            assert!(run(check.clone()).await.is_err());
-            assert!(save("dirty-after-run", report(&task, &isolated)).is_err());
+            fs::write(task.repositories[0].worktree_path.join("overlay"), "dirty")?;
+            assert!(run(&f, &mut e, &c, timeout).await.is_err());
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn real_cargo_and_script_with_member_sandbox() -> Result<()> {
+    let f = Fixture::new(1, false)?;
+    let repo = f.record()?.repositories.remove(0);
+    fs::create_dir(repo.worktree_path.join("src"))?;
+    fs::write(
+        repo.worktree_path.join("Cargo.toml"),
+        "[package]\nname='tiny'\nversion='0.1.0'\nedition='2021'\n",
+    )?;
+    fs::write(
+        repo.worktree_path.join("src/lib.rs"),
+        "#[test] fn answer(){assert_eq!(2+2,4);}",
+    )?;
+    let body = script(
+        "test -f Cargo.toml && printf 'verified\\n'",
+        "if (Test-Path Cargo.toml) { 'verified' } else { exit 2 }",
+    );
+    let name = if cfg!(windows) {
+        "check.ps1"
+    } else {
+        "check.sh"
+    };
+    fs::write(repo.worktree_path.join(name), body)?;
+    let mut repo = repo;
+    repo.submitted_commit = Some(commit(&repo.worktree_path)?);
+    f.store.save_repo(&repo)?;
+    let task = f.record()?;
+    let mut e = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
+    let script = if cfg!(windows) {
+        ".\\check.ps1"
+    } else {
+        "bash check.sh"
+    };
+    let cargo = if cfg!(windows) {
+        format!(
+            "& '{}' test --offline -j 2 --lib; exit $LASTEXITCODE",
+            env!("CARGO").replace('\'', "''")
+        )
+    } else {
+        format!(
+            "'{}' test --offline -j 2 --lib",
+            env!("CARGO").replace('\'', "'\\''")
+        )
+    };
+    let settings = f.store.data_dir().join("config/settings.json");
+    fs::create_dir_all(settings.parent().unwrap())?;
+    for enabled in [false, true] {
+        fs::write(
+            &settings,
+            serde_json::to_vec(&json!({"sandbox":{"enabled":enabled}}))?,
+        )?;
+        let expected = if enabled {
+            crate::tools::sandbox::available_backend(&json!({"network":true}))
+                .unwrap_or("unsandboxed")
+        } else {
+            "unsandboxed"
+        };
+        for (command, protocol) in [(script, named()), (cargo.as_str(), CheckProtocol::Cargo)] {
+            let is_named = matches!(protocol, CheckProtocol::Named { .. });
+            let r = run(
+                &f,
+                &mut e,
+                &check(&task, command, protocol),
+                Duration::from_secs(90),
+            )
+            .await?;
+            assert_eq!(
+                (r.outcome, r.exit_code, r.executed, r.named_check.as_deref()),
+                (
+                    RunOutcome::Passed,
+                    Some(0),
+                    u64::from(!is_named),
+                    is_named.then_some("verified")
+                ),
+                "{r:?}"
+            );
+            assert_eq!(r.isolation, expected);
+            eprintln!(
+                "pinned command {:?} isolation={} exit={:?} cases={} named_check={:?}",
+                r.check.protocol, r.isolation, r.exit_code, r.executed, r.named_check
+            );
+        }
+        assert!(
+            !repo.repo_root.join("target").exists() && !repo.worktree_path.join("target").exists()
+        );
+    }
+    // The witness is buried beyond both ends of Bash's bounded capture.
+    let noisy = if cfg!(windows) {
+        "$row='x'*100; foreach ($i in 1..7000) { $row }; 'checked-42'; foreach ($i in 1..7000) { $row }"
+    } else {
+        "awk 'BEGIN {for(i=0;i<7000;i++) printf \"%0100d\\n\", i; print \"checked-42\"; for(i=0;i<7000;i++) printf \"%0100d\\n\", i}'"
+    };
+    let expression = CheckProtocol::Named {
+        expected: OutputMatch::Expression("^checked-[0-9]+$".into()),
+    };
+    let large = run(
+        &f,
+        &mut e,
+        &check(&task, noisy, expression),
+        Duration::from_secs(90),
+    )
+    .await?;
+    assert_eq!(
+        (large.outcome, large.executed, large.named_check.as_deref()),
+        (RunOutcome::Passed, 0, Some("checked-42")),
+        "{large:?}"
+    );
+    let mut denied = engine(&f, crate::permissions::rules::PermissionAction::Deny)?;
+    assert!(run(
+        &f,
+        &mut denied,
+        &check(&task, script, named()),
+        Duration::from_secs(10)
+    )
+    .await
+    .is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_member_tests_have_failure_receipts() -> Result<()> {
+    let f = Fixture::new(0, true)?;
+    let task = f.record()?;
+    let mut e = engine(&f, crate::permissions::rules::PermissionAction::Allow)?;
+    let c = check(
+        &task,
+        &script("sleep 20", "Start-Sleep -Seconds 20"),
+        named(),
+    );
+    let r = run(&f, &mut e, &c, Duration::from_millis(100)).await?;
+    assert_eq!(r.outcome, RunOutcome::TimedOut);
+    let save = |id, r: &RunReceipt| {
+        f.store.add_report(
+            id,
+            &f.task,
+            ReportKind::Test,
+            task.spec_version,
+            task.review_round,
+            report(&task, r),
+        )
+    };
+    save("timeout", &r)?;
+    let artifact_dir = f
+        .store
+        .data_dir()
+        .join("tasks/super-agent")
+        .join(&f.task)
+        .join("artifacts");
+    let job = uuid::Uuid::new_v4();
+    let run = run_pinned(&f.store, &mut e, &f.task, job, &c, Duration::from_secs(30));
+    let mut run = Box::pin(run);
+    let session = task.tester.session_id.clone().unwrap_or_default();
+    let shell_dir = f.store.data_dir().join("tasks/shell").join(session);
+    tokio::select! { result=&mut run=>anyhow::bail!("Expected running job: {result:?}"),
+    _=async { loop {
+        if fs::read_dir(&shell_dir).is_ok_and(|d|d.filter_map(Result::ok).any(|e|e.path().join("heartbeat").exists() && e.file_name()!=std::ffi::OsStr::new(&r.shell_job_id))){break;}
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }}=>{} }
+    drop(run);
+    let cancelled = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            for entry in fs::read_dir(&artifact_dir)?.filter_map(Result::ok) {
+                if let Ok(receipt) = serde_json::from_slice::<RunReceipt>(&fs::read(entry.path())?)
+                {
+                    if receipt.job_id == job && save("cancelled", &receipt).is_ok() {
+                        return Ok::<_, anyhow::Error>(receipt);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await??;
+    assert_eq!(cancelled.outcome, RunOutcome::Cancelled);
     Ok(())
 }

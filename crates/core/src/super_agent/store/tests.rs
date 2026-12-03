@@ -2114,12 +2114,33 @@ fn v18_task_selection_matrix() -> anyhow::Result<()> {
                     json!({}),
                 ),
             )?;
-            for decision in [
+            let selections = [
                 Decision::Task(&task.task_id),
                 Decision::Event(&pending.event.event_id),
                 Decision::Pending(router),
-            ] {
-                let fence = db.fence_decision(decision)?.unwrap();
+            ];
+            for selection in selections {
+                // Opening the real store starts its periodic projection repair.
+                // It may legitimately hold this member's shared lifecycle lock.
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let fence = loop {
+                    let decision = match selection {
+                        Decision::Task(id) => Decision::Task(id),
+                        Decision::Event(id) => Decision::Event(id),
+                        Decision::Pending(id) => Decision::Pending(id),
+                    };
+                    match db.fence_decision(decision) {
+                        Err(e)
+                            if matches!(
+                                e.downcast_ref::<std::fs::TryLockError>(),
+                                Some(std::fs::TryLockError::WouldBlock)
+                            ) && std::time::Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        result => break result?.unwrap(),
+                    }
+                };
                 assert_eq!(fence.members.len(), 1);
                 assert_eq!(fence.members[child.id()].incarnation, child.incarnation());
             }

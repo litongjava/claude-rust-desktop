@@ -1,5 +1,7 @@
+use super::evidence::{InputFiles, JunitFiles, Observer};
 use super::promotion::member;
 use super::*;
+use crate::native_engine::tool_loop::ToolLoopExecutor;
 use crate::super_agent::{
     isolation,
     model::{ReportedTestResult, TestStage, TestedVersion},
@@ -9,22 +11,17 @@ use crate::super_agent::{
 };
 use anyhow::bail;
 use serde_json::json;
+use std::sync::Arc;
 use std::{fs, time::Duration};
+use tokio::sync::oneshot;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InputTarget {
     Repository(String),
     Snapshot(PathBuf),
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CheckProtocol {
-    /// Numbered, flat TAP version 13 with one complete plan and no skipped cases.
-    Tap13,
-    /// A directly executed comparison of two pinned files. Exit 1 means they differ.
-    CompareFiles,
-}
 /// Host-approved check. A tool adapter may select its ID, but must obtain the
-/// argv, plan and target from its trusted reservation.
+/// command, plan and target from its trusted reservation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
     pub plan_id: String,
@@ -32,9 +29,19 @@ pub struct Check {
     pub test_id: String,
     pub stage: TestStage,
     pub target: InputTarget,
-    pub argv: Vec<String>,
+    pub command: String,
+    pub shell: Option<String>,
     pub protocol: CheckProtocol,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunOutcome {
+    Passed,
+    Failed,
+    TimedOut,
+    Cancelled,
+    InvalidEvidence,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunReceipt {
     pub id: uuid::Uuid,
@@ -49,8 +56,17 @@ pub struct RunReceipt {
     pub versions: Vec<TestedVersion>,
     pub started_at: String,
     pub ended_at: String,
-    pub exit_code: i64,
-    pub executed: u32,
+    pub exit_code: Option<i64>,
+    pub signal: Option<i64>,
+    pub outcome: RunOutcome,
+    pub isolation: String,
+    pub shell_job_id: String,
+    pub executable: String,
+    pub counts: Counts,
+    pub executed: u64,
+    /// Verified match in the stored log for a planned named check.
+    pub named_check: Option<String>,
+    pub reason: Option<String>,
     pub log_sha256: String,
 }
 
@@ -112,19 +128,10 @@ fn check_plan(task: &TaskRecord, check: &Check) -> Result<()> {
             .any(|c| c.id == check.criterion)
             && !check.test_id.trim().is_empty()
             && !check.plan_id.trim().is_empty()
-            && !check.argv.is_empty()
-            && !check.argv[0].is_empty(),
+            && !check.command.trim().is_empty(),
         "Incomplete test plan entry"
     );
-    if check.protocol == CheckProtocol::CompareFiles {
-        ensure!(
-            check.argv.len() == 3
-                && check.argv[0] == "/usr/bin/cmp"
-                && check.argv[1..].iter().all(|p| !p.starts_with('-')
-                    && crate::super_agent::discovery::is_plain_relative_path(p)),
-            "Expected direct comparison of two pinned files"
-        );
-    }
+    super::formats::Parser::new(&check.protocol)?;
     Ok(())
 }
 #[derive(Serialize, Deserialize)]
@@ -223,75 +230,14 @@ fn load_plan(
     Ok(plan)
 }
 
-fn count_cases(check: &Check, code: i64, stdout: &str) -> Result<u32> {
-    if check.protocol == CheckProtocol::CompareFiles {
-        ensure!(matches!(code, 0 | 1), "Comparison failed to execute");
-        return Ok(1);
-    }
-    ensure!(matches!(code, 0 | 1), "Unexpected TAP runner exit status");
-    let mut lines = stdout.lines();
-    ensure!(
-        lines.next() == Some("TAP version 13"),
-        "Missing TAP version"
-    );
-    let mut count = 0u32;
-    let mut failed = false;
-    let mut planned = None;
-    for line in lines {
-        if line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
-        ensure!(
-            !line.contains('#') && !line.starts_with("Bail out!"),
-            "Skipped, TODO or incomplete test"
-        );
-        if let Some(end) = line.strip_prefix("1..") {
-            ensure!(
-                planned.is_none() && (count == 0 || end.parse::<u32>()? == count),
-                "Invalid TAP plan"
-            );
-            planned = Some(end.parse::<u32>()?);
-        } else {
-            let (pass, rest) = if let Some(rest) = line.strip_prefix("ok ") {
-                (true, rest)
-            } else {
-                (
-                    false,
-                    line.strip_prefix("not ok ")
-                        .context("Unexpected TAP record")?,
-                )
-            };
-            let number = rest
-                .split_once(" - ")
-                .map_or(rest, |(id, _)| id)
-                .parse::<u32>()?;
-            count = count.checked_add(1).context("Test count overflow")?;
-            ensure!(number == count, "Missing or repeated TAP case");
-            failed |= !pass;
-        }
-    }
-    ensure!(
-        count > 0 && planned == Some(count) && failed == (code != 0),
-        "Zero, incomplete or contradictory test result"
-    );
-    Ok(count)
-}
-
 pub async fn run_pinned(
     store: &TaskStore,
+    executor: &mut ToolLoopExecutor,
     task_id: &str,
     job_id: uuid::Uuid,
     check: &Check,
     timeout: Duration,
 ) -> Result<RunReceipt> {
-    ensure!(
-        cfg!(target_os = "linux"),
-        "Pinned test execution is unavailable on this platform"
-    );
-    ensure!(
-        !timeout.is_zero() && timeout <= Duration::from_secs(3600),
-        "Invalid test timeout"
-    );
     let task = store.get_task(task_id)?.context("Unknown task")?;
     check_plan(&task, check)?;
     let plan = store
@@ -302,11 +248,13 @@ pub async fn run_pinned(
         "Command differs from the approved plan"
     );
     let tester = member(store, &task, MemberRole::Tester)?;
-    let _identity = tester.hold_incarnation()?;
+    let session_id = tester.id().to_owned();
+    let incarnation = tester.incarnation().to_owned();
     let pinned = confirm_inputs(store.data_dir(), &task, check.stage)?;
     let temp = tempfile::tempdir()?;
     let mut mounts = Vec::new();
     let mut selected = None;
+    let mut inputs = Vec::new();
     for repo in &task.repositories {
         let idx = mounts.len();
         let dest = temp.path().join(idx.to_string());
@@ -318,6 +266,16 @@ pub async fn run_pinned(
         };
         isolated_checkout(&repo.worktree_path, &dest, tested_commit_sha, None)?;
         clean(&dest)?;
+        ensure!(
+            git(&dest, &["rev-parse", "HEAD"])? == *tested_commit_sha,
+            "Incorrect pinned checkout"
+        );
+        let list = git_bytes(&dest, &["ls-files", "-z"])?;
+        let paths = fields(&list)?
+            .into_iter()
+            .map(PathBuf::from)
+            .chain([PathBuf::from(".git/HEAD")]);
+        inputs.push(InputFiles::capture(&dest, paths)?);
         if check.target == InputTarget::Repository(repo.repository_id.clone()) {
             selected = Some(idx);
         }
@@ -341,82 +299,167 @@ pub async fn run_pinned(
         if check.target == InputTarget::Snapshot(n.path.clone()) {
             selected = Some(idx);
         }
-        mounts.push(dir.join("payload"));
+        let payload = dir.join("payload");
+        inputs.push(InputFiles::capture(
+            &payload,
+            manifest
+                .entries
+                .iter()
+                .map(|entry| PathBuf::from(&entry.path)),
+        )?);
+        mounts.push(payload);
     }
     let selected = selected.context("Unknown working directory target")?;
-    if check.protocol == CheckProtocol::CompareFiles {
-        for rel in &check.argv[1..] {
-            let file = mounts[selected].join(rel).canonicalize()?;
-            ensure!(
-                file.starts_with(mounts[selected].canonicalize()?) && file.is_file(),
-                "Comparison operand outside pinned inputs"
-            );
-        }
-    }
-    let mut command = crate::tools::sandbox::pinned_command(&mounts, selected, &check.argv)?;
-    let started_at = chrono::Utc::now().to_rfc3339();
-    let output =
-        crate::tools::bash_process::run_raw(&mut command, timeout, 1024 * 1024, None).await?;
-    let ended_at = chrono::Utc::now().to_rfc3339();
-    ensure!(
-        output["timed_out"] == false
-            && output["stdout_truncated"] == false
-            && output["stderr_truncated"] == false,
-        "Interrupted or truncated test run"
-    );
-    let code = output["exit_code"]
-        .as_i64()
-        .context("Test command has no exit status")?;
-    let stdout = output["stdout"].as_str().context("Missing test output")?;
-    let stderr = output["stderr"]
-        .as_str()
-        .context("Missing test diagnostics")?;
-    ensure!(
-        !stderr.lines().any(|l| l.starts_with("bwrap:")),
-        "Sandbox setup failed: {stderr}"
-    );
-    let executed = count_cases(check, code, stdout)?;
-    let log = serde_json::to_vec(&review::redacted_body(
-        &json!({"stdout":stdout,"stderr":stderr}),
-    ))?;
-    let id = uuid::Uuid::new_v4();
-    let receipt = RunReceipt {
-        id,
-        task_id: task_id.into(),
-        spec_version: task.spec_version,
-        round: task.review_round,
-        session_id: tester.id().into(),
-        incarnation: tester.incarnation().into(),
-        job_id,
-        check: check.clone(),
-        command_ref: digest(&serde_json::to_vec(&check)?),
-        versions: pinned,
-        started_at,
-        ended_at,
-        exit_code: code,
-        executed,
-        log_sha256: digest(&log),
+    let cwd = mounts.swap_remove(selected);
+    let scratch = temp.path().join("out");
+    let (observer, mut done) = Observer::new(scratch.clone(), &check.protocol)?;
+    let junit = match &check.protocol {
+        CheckProtocol::Junit { patterns } => Some(JunitFiles::prepare(&cwd, &scratch, patterns)?),
+        _ => None,
     };
-    let current = store.get_task(task_id)?.context("Task disappeared")?;
-    ensure!(
-        confirm_inputs(store.data_dir(), &current, check.stage)? == receipt.versions,
-        "Input changed during run"
-    );
-    let encoded = serde_json::to_vec(&receipt)?;
-    store.write_artifact(task_id, &format!("test-{id}.log"), &log)?;
-    store.write_artifact(task_id, &format!("test-{id}.json"), &encoded)?;
-    store.run_tx("record host test run", |tx| {
-        let current = load_record_conn(tx, task_id)?.context("Task disappeared")?;
-        verify_binding(tx, &current, &receipt)?;
-        claim_operation(
-            tx,
-            &format!("tester.run.{id}"),
-            "tester.run",
-            task_id,
-            &digest(&encoded),
-        )
-    })?;
-    Ok(receipt)
+    let observer = Arc::new(observer);
+    let mut args = json!({"command":check.command, "run_in_background":true,"timeout":u64::try_from(timeout.as_millis())?});
+    if let Some(shell) = &check.shell {
+        args["shell"] = json!(shell);
+    }
+    let started_at = chrono::Utc::now().to_rfc3339();
+    let started = executor
+        .start_pinned_shell(store.data_dir(), &session_id, &cwd, args, observer.clone())
+        .await?;
+    let shell_job_id = started.job.clone();
+    let isolation = started.isolation.clone();
+    let executable = started.executable.clone();
+    let (post, post_done) = oneshot::channel::<bool>();
+    let store = store.clone();
+    let check = check.clone();
+    let (keep_running, mut caller_gone) = oneshot::channel::<()>();
+    let owner = tokio::spawn(async move {
+        // The host owns the checkout until the supervised shell terminates.
+        // Dropping a caller requests a stop and still records the terminal receipt.
+        let _checkout = temp;
+        let hook_allowed = post_done.await.unwrap_or(false);
+        if !hook_allowed {
+            crate::tools::tasks::execute_for_session_async(
+                "TaskStop",
+                json!({"task_id":shell_job_id}),
+                store.data_dir(),
+                &session_id,
+            )
+            .await?;
+        }
+        let output = tokio::select! {
+            result=&mut done => result?,
+            _=&mut caller_gone => {
+                crate::tools::tasks::execute_for_session_async("TaskStop",json!({"task_id":shell_job_id}),store.data_dir(),&session_id).await?;
+                done.await?
+            }
+        };
+        let ended_at = chrono::Utc::now().to_rfc3339();
+        let input_check = inputs.iter().try_for_each(InputFiles::verify);
+        let (streams, parsed) = observer.evidence();
+        let mut log =
+            review::redacted_body(&json!({"stdout":output["stdout"],"stderr":output["stderr"],
+            "error":output["error"],"streams":streams}));
+        let mut counts = Counts::default();
+        let mut named_check = None;
+        let evidence = (|| -> Result<()> {
+            counts = parsed?;
+            if let Some(junit) = junit {
+                ensure!(input_check.is_ok(), "Pinned inputs changed");
+                log["reports"] = junit.read(&mut counts)?;
+            }
+            if let CheckProtocol::Named { expected } = &check.protocol {
+                // A named check must match the retrievable, redacted evidence.
+                let mut parser = super::formats::Parser::new(&check.protocol)?;
+                for stream in log["streams"].as_array().context("Missing log streams")? {
+                    if let Some(text) = stream["matched_line"].as_str() {
+                        parser.line(text, false)?;
+                    }
+                }
+                ensure!(
+                    parser.witness.is_some(),
+                    "Named check {expected:?} did not match the stored log"
+                );
+                named_check = parser.witness;
+            }
+            ensure!(
+                counts.executed() > 0 || named_check.is_some(),
+                "No executed tests or matching named check"
+            );
+            Ok(())
+        })();
+        let code = output["exit_code"].as_i64();
+        let signal = output["signal"].as_i64();
+        let outcome = if input_check.is_err() {
+            RunOutcome::InvalidEvidence
+        } else if !hook_allowed {
+            RunOutcome::Cancelled
+        } else if output["cancelled"] == true {
+            RunOutcome::Cancelled
+        } else if output["timed_out"] == true {
+            RunOutcome::TimedOut
+        } else if code != Some(0) || signal.is_some() || counts.failed > 0 {
+            RunOutcome::Failed
+        } else if evidence.is_err() {
+            RunOutcome::InvalidEvidence
+        } else {
+            RunOutcome::Passed
+        };
+        let reason = input_check
+            .err()
+            .or_else(|| evidence.err())
+            .map(|e| e.to_string());
+        let id = uuid::Uuid::new_v4();
+        let log = serde_json::to_vec(&log)?;
+        let receipt = RunReceipt {
+            id,
+            task_id: task.task_id.clone(),
+            spec_version: task.spec_version,
+            round: task.review_round,
+            session_id,
+            incarnation,
+            job_id,
+            command_ref: digest(&serde_json::to_vec(&check)?),
+            check,
+            versions: pinned,
+            started_at,
+            ended_at,
+            exit_code: code,
+            signal,
+            outcome,
+            isolation,
+            shell_job_id,
+            executable,
+            counts,
+            executed: counts.executed(),
+            named_check,
+            reason,
+            log_sha256: digest(&log),
+        };
+        let current = store.get_task(&task.task_id)?.context("Task disappeared")?;
+        ensure!(
+            confirm_inputs(store.data_dir(), &current, receipt.check.stage)? == receipt.versions,
+            "Candidate changed during run"
+        );
+        let encoded = serde_json::to_vec(&receipt)?;
+        store.write_artifact(&task.task_id, &format!("test-{id}.log"), &log)?;
+        store.write_artifact(&task.task_id, &format!("test-{id}.json"), &encoded)?;
+        store.run_tx("record host test run", |tx| {
+            let current = load_record_conn(tx, &task.task_id)?.context("Task disappeared")?;
+            verify_binding(tx, &current, &receipt)?;
+            claim_operation(
+                tx,
+                &format!("tester.run.{id}"),
+                "tester.run",
+                &task.task_id,
+                &digest(&encoded),
+            )
+        })?;
+        Ok::<_, anyhow::Error>(receipt)
+    });
+    let result = executor.wait_pinned_shell(started, post, owner).await?;
+    drop(keep_running);
+    result
 }
 fn verify_binding(c: &rusqlite::Connection, task: &TaskRecord, r: &RunReceipt) -> Result<()> {
     ensure!(
@@ -465,10 +508,16 @@ pub(crate) fn verify_report(
             ensure!(digest(&raw) == hash, "Receipt artifact changed");
             let r: RunReceipt = serde_json::from_slice(&raw)?;
             verify_binding(c, task, &r)?;
-            let result = if r.exit_code == 0 {
-                ReportedTestResult::Pass
-            } else {
-                ReportedTestResult::Fail
+            let result = match r.outcome {
+                RunOutcome::Passed
+                    if r.exit_code == Some(0) && (r.executed > 0 || r.named_check.is_some()) =>
+                {
+                    ReportedTestResult::Pass
+                }
+                RunOutcome::Failed | RunOutcome::Cancelled | RunOutcome::TimedOut => {
+                    ReportedTestResult::Fail
+                }
+                _ => bail!("Run has no passing or failing evidence"),
             };
             ensure!(
                 plan.checks.contains(&r.check)
@@ -478,7 +527,6 @@ pub(crate) fn verify_report(
                     && r.check.criterion == row.criterion
                     && r.check.test_id == test.test_id
                     && r.command_ref == test.command_ref
-                    && r.executed > 0
                     && result == test.result,
                 "Test result or plan differs from receipt"
             );

@@ -564,79 +564,31 @@ fn bubblewrap() -> Option<PathBuf> {
     super::lsp_servers::find_on_path("bwrap")
 }
 
-/// Execute a verification command with only the system runtime and sealed inputs
-/// mounted. The general Bash profile exposes the host filesystem for reading.
-pub(crate) fn pinned_command(
-    inputs: &[PathBuf],
-    selected: usize,
-    argv: &[String],
-) -> Result<tokio::process::Command> {
-    anyhow::ensure!(
-        cfg!(target_os = "linux"),
-        "Pinned verification requires Linux Bubblewrap isolation"
-    );
-    anyhow::ensure!(
-        selected < inputs.len() && !argv.is_empty(),
-        "Invalid pinned command"
-    );
-    let mut cmd = tokio::process::Command::new(
-        bubblewrap().context("Pinned verification requires bubblewrap (bwrap)")?,
-    );
-    cmd.env_clear().current_dir("/").args([
-        "--unshare-user",
-        "--unshare-all",
-        "--disable-userns",
-        "--new-session",
-        "--die-with-parent",
-        "--cap-drop",
-        "ALL",
-        "--clearenv",
-    ]);
-    for path in [
-        "/usr/bin",
-        "/usr/lib",
-        "/usr/lib64",
-        "/bin",
-        "/lib",
-        "/lib64",
-    ] {
-        if Path::new(path).is_dir() {
-            cmd.args(["--ro-bind", path, path]);
+/// Probe the OS facility before asking permission for a pinned shell. Never
+/// retry the member command outside a sandbox after it has been dispatched.
+pub(crate) fn available_backend(_policy: &Value) -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut probe = std::process::Command::new(bubblewrap()?);
+        probe.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+        if _policy["network"] == false || _policy["network_rules"].is_object() {
+            probe.arg("--unshare-net");
         }
+        let status = probe.args(["--", "/bin/true"]).output().ok()?;
+        return status.status.success().then_some("bubblewrap");
     }
-    cmd.args([
-        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/out", "--dir",
-        "/inputs",
-    ]);
-    for (index, path) in inputs.iter().enumerate() {
-        cmd.arg("--ro-bind")
-            .arg(path)
-            .arg(format!("/inputs/{index}"));
+    #[cfg(target_os = "macos")]
+    {
+        return std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+            .output()
+            .ok()?
+            .status
+            .success()
+            .then_some("sandbox-exec");
     }
-    cmd.args([
-        "--setenv",
-        "LC_ALL",
-        "C",
-        "--setenv",
-        "PATH",
-        "/usr/bin:/bin",
-        "--setenv",
-        "HOME",
-        "/tmp",
-        "--setenv",
-        "TMPDIR",
-        "/tmp",
-        "--setenv",
-        "TEST_OUTPUT_DIR",
-        "/out",
-        "--remount-ro",
-        "/",
-        "--chdir",
-    ])
-    .arg(format!("/inputs/{selected}"))
-    .arg("--")
-    .args(argv);
-    Ok(cmd)
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    None
 }
 
 /// The program and leading arguments that run `shell` inside the sandbox.

@@ -704,6 +704,7 @@ pub(crate) fn start(
         id: id.clone(),
         done: false,
     };
+    let observer = super::bash_process::OBSERVATION.try_with(Clone::clone).ok();
     tokio::spawn(async move {
         let _guard = guard;
         // Held until this owner task ends: the kernel releases the lease when
@@ -732,20 +733,34 @@ pub(crate) fn start(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
-        let result = tokio::select! {
-            result = super::bash_process::run_logged(&mut command, timeout, &shell, Some(logs), stdin_pipe) => result,
-            _ = supervise => {
-                completion.finish("cancelled", json!({"is_error":true,"cancelled":true}));
-                return;
+        let run =
+            super::bash_process::run_logged(&mut command, timeout, &shell, Some(logs), stdin_pipe);
+        let observed_run = async {
+            match observer.as_ref() {
+                Some(observer) => {
+                    super::bash_process::OBSERVATION
+                        .scope(observer.clone(), run)
+                        .await
+                }
+                None => run.await,
             }
+        };
+        let result = tokio::select! {
+            result = observed_run => result,
+            _ = supervise => Ok(json!({"is_error":true,"cancelled":true})),
         };
         let output =
             result.unwrap_or_else(|error| json!({"is_error":true,"error":format!("{error:#}")}));
-        let status = if output["success"] == true {
+        let status = if output["cancelled"] == true {
+            "cancelled"
+        } else if output["success"] == true {
             "completed"
         } else {
             "failed"
         };
+        if let Some(observer) = observer {
+            observer.finished(&output);
+        }
         completion.finish(status, output);
     });
     let mut result = json!({"task_id":id,"subject":description,"status":"running","stdout_file":stdout,"stderr_file":stderr,"message":format!("Background command \"{description}\" started. Continue other work or end your turn (call no more tools) — you will be automatically notified with its task ID and `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep`, `Start-Sleep`, `timeout /t` or a sleep loop to wait; the completion notification wakes you. Then read `<output-file>` with Read, Grep or a pipeline. Use the Monitor tool for live line-by-line filtering, and TaskStop to cancel this task.")});

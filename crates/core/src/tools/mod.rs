@@ -2162,6 +2162,42 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
         cmd = launched;
         wsl_guard = Some(guard);
     }
+    let _ = bash_process::OBSERVATION.try_with(|observer| {
+        // A member started from a Git hook can inherit repository-local
+        // overrides. Resolve Git against the pinned checkout in this child.
+        for name in [
+            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_PREFIX", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+            "GIT_QUARANTINE_PATH",
+        ] {
+            cmd.env_remove(name);
+        }
+        let scratch = observer.output_dir();
+        let target = scratch.join("target");
+        let paths = [
+            ("CARGO_TARGET_DIR", target.as_path()),
+            ("CARGO_BUILD_TARGET_DIR", target.as_path()),
+            ("CARGO_BUILD_BUILD_DIR", target.as_path()),
+            ("TEST_OUTPUT_DIR", scratch),
+        ];
+        #[cfg(windows)]
+        if resolved.wsl.is_some() {
+            // Ask WSL to translate these child-only Windows paths on import.
+            let inherited = std::env::var("WSLENV").unwrap_or_default();
+            let mut entries: Vec<_> = inherited
+                .split(':')
+                .filter(|entry| {
+                    let name = entry.split('/').next().unwrap_or_default();
+                    !name.is_empty() && !paths.iter().any(|(key, _)| name.eq_ignore_ascii_case(key))
+                })
+                .map(str::to_owned)
+                .collect();
+            entries.extend(paths.iter().map(|(name, _)| format!("{name}/p")));
+            cmd.env("WSLENV", entries.join(":"));
+        }
+        cmd.envs(paths);
+    });
     #[cfg(windows)]
     if resolved.wsl.is_some() {
         // The WSL launcher already contains the command and explicit distribution.

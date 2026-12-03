@@ -18,6 +18,8 @@ mod http_fetch;
 #[cfg(test)]
 #[path = "permission_denied_tests.rs"]
 mod permission_denied_tests;
+#[path = "pinned_shell.rs"]
+mod pinned_shell;
 #[path = "plan_tool.rs"]
 mod plan_tool;
 #[path = "script_workflow.rs"]

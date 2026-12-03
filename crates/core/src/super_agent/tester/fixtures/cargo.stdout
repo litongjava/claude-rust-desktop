@@ -1,0 +1,46 @@
+running 3 tests
+test unit_ignored ... ignored
+test unit_fails ... FAILED
+test unit_passes ... ok
+
+failures:
+
+---- unit_fails stdout ----
+
+thread 'unit_fails' (2041630) panicked at src/lib.rs:16:5:
+assertion `left == right` failed
+  left: 4
+ right: 5
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    unit_fails
+
+test result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 2 tests
+test integration_passes ... ok
+test integration_fails ... FAILED
+
+failures:
+
+---- integration_fails stdout ----
+
+thread 'integration_fails' (2041633) panicked at tests/checks.rs:3:5:
+assertion `left == right` failed
+  left: 5
+ right: 6
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    integration_fails
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s

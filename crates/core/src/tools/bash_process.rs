@@ -15,6 +15,16 @@ use tokio::{
 const CAPTURE_MARKER: &[u8] = b"\n... (capture truncated; middle omitted) ...\n";
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
+/// Optional host observer for a particular managed shell. It receives the
+/// original pipe bytes and terminal status before tool-output presentation.
+pub(crate) trait ShellObserver: Send + Sync {
+    fn output_dir(&self) -> &Path;
+    fn bytes(&self, stderr: bool, bytes: &[u8]);
+    fn finished(&self, result: &Value);
+}
+pub(crate) type ShellObservation = std::sync::Arc<dyn ShellObserver>;
+tokio::task_local! {pub(crate) static OBSERVATION: ShellObservation;}
+
 /// bash reports a stage killed by SIGPIPE as 128 + 13. With `-o pipefail` that
 /// only reaches us when a reader such as `head` closed the pipe early, and it is
 /// the same number for Git Bash on Windows; other shells do not use it.
@@ -161,7 +171,9 @@ async fn capture(
     mut pipe: impl AsyncRead + Unpin,
     output: &mut Captured,
     log: Option<std::path::PathBuf>,
+    stderr: bool,
 ) -> std::io::Result<()> {
+    let observer = OBSERVATION.try_with(Clone::clone).ok();
     let mut log = log.map(std::fs::File::create).transpose()?;
     let mut buffer = [0u8; 8192];
     loop {
@@ -171,6 +183,9 @@ async fn capture(
         }
         let keep = count.min(OUTPUT_LIMIT.saturating_sub(output.extent.bytes));
         output.push(&buffer[..count]);
+        if let Some(observer) = &observer {
+            observer.bytes(stderr, &buffer[..count]);
+        }
         if let Some(log) = log.as_mut() {
             std::io::Write::write_all(log, &buffer[..keep])?;
         }
@@ -516,8 +531,8 @@ async fn run_captured(
         };
         let (status, out, err) = tokio::join!(
             wait,
-            capture(stdout, &mut stdout_bytes, out_log),
-            capture(stderr, &mut stderr_bytes, err_log)
+            capture(stdout, &mut stdout_bytes, out_log, false),
+            capture(stderr, &mut stderr_bytes, err_log, true)
         );
         out?;
         err?;

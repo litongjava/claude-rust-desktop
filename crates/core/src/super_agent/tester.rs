@@ -9,11 +9,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod evidence;
+mod formats;
 mod promotion;
 mod runner;
+pub use formats::{CheckProtocol, Counts, OutputMatch};
 pub use promotion::{prepare_test_checkout, promote_test_range, TestPatch};
 pub(super) use runner::verify_report;
-pub use runner::{reserve_test_plan, run_pinned, Check, CheckProtocol, InputTarget, RunReceipt};
+pub use runner::{reserve_test_plan, run_pinned, Check, InputTarget, RunOutcome, RunReceipt};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestPathPolicy {
@@ -593,5 +596,7 @@ fn import(dest: &Path, source: &Path, tip: &str) -> Result<()> {
     )?;
     Ok(())
 }
+#[cfg(test)]
+mod parser_tests;
 #[cfg(test)]
 mod tests;
