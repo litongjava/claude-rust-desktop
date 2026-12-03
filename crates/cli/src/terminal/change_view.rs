@@ -251,7 +251,7 @@ pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u
             .collect();
         let mut remaining = width.saturating_sub(cells);
         let mut printable = printable.as_str();
-        if !is_hint {
+        if !is_hint && !(index == 0 && strip_call_marker(&segment.text) == Some("")) {
             remaining = remaining.saturating_sub(hint.map_or(0, UnicodeWidthStr::width));
         } else if cells == 0 {
             printable = printable.trim_start();
@@ -347,10 +347,37 @@ pub fn success(summary: &str) -> Line {
         span(summary, Style::Muted),
     ])
 }
+pub(crate) const RUNNING_MARKER: &str = "○ ";
+pub(crate) const FINISHED_MARKER: &str = "● ";
+
+pub(super) fn strip_call_marker(text: &str) -> Option<&str> {
+    text.strip_prefix(RUNNING_MARKER)
+        .or_else(|| text.strip_prefix(FINISHED_MARKER))
+}
+
+pub(super) fn mark_running(line: &mut Line) {
+    if let Some(marker) = line
+        .0
+        .first_mut()
+        .filter(|span| span.text == FINISHED_MARKER)
+    {
+        marker.text = RUNNING_MARKER.into();
+    }
+}
+
+pub(crate) fn running_tool_call(label: &str, number: Option<usize>) -> Line {
+    let mut line = tool_call(label, "", false);
+    mark_running(&mut line);
+    if let Some(number) = number {
+        number_header(&mut line, number);
+    }
+    line
+}
+
 /// The header of a finished tool call: `● Bash(ls -la) · 0.1s`.
 pub fn tool_call(label: &str, detail: &str, _failed: bool) -> Line {
     let mut spans = vec![
-        span("\u{25cf} ", Style::TerminalDefault),
+        span(FINISHED_MARKER, Style::TerminalDefault),
         span(label, Style::TerminalDefault),
     ];
     if !detail.is_empty() {
@@ -360,7 +387,11 @@ pub fn tool_call(label: &str, detail: &str, _failed: bool) -> Line {
 }
 /// Puts a shell command's number left of its header: `● #3 Bash(ls -la)`.
 pub fn number_header(line: &mut Line, number: usize) {
-    let at = usize::from(line.0.first().is_some_and(|first| first.text == "\u{25cf} "));
+    let at = usize::from(
+        line.0
+            .first()
+            .is_some_and(|first| strip_call_marker(&first.text) == Some("")),
+    );
     line.0.insert(at, span(format!("#{number} "), Style::Muted));
 }
 /// The `⎿  Running…` row under a call that has not finished.

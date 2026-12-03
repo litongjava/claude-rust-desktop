@@ -115,11 +115,15 @@ pub(super) fn render(
                     .as_deref()
                     .and_then(|input| serde_json::from_str(input).ok())
                     .unwrap_or_default();
-                // A call still executing under the other owner is rendered by
-                // the observer once it has a result; saving it as "No result
-                // recorded" here would claim a completion that never happened.
-                let skip_running = recorded.is_some() && in_running_turn && tool.output.is_none();
-                // Neutral on purpose: the call may have been cut off or may still be running.
+                if in_running_turn && tool.output.is_none() {
+                    // The observer owns the live row until the result is published.
+                    if detailed {
+                        separate_block(&mut lines);
+                        let label = tool_view::label(&tool.name, &input, Some(&source.workspace));
+                        lines.push(change_view::running_tool_call(&label, number));
+                    }
+                    continue;
+                }
                 if tool.name == "TodoWrite" && !tool.is_error {
                     if let Some(items) = tool
                         .output
@@ -130,7 +134,7 @@ pub(super) fn render(
                     }
                 }
                 let output = tool.output.as_deref().unwrap_or("No result recorded");
-                if let (Some(recorded), false) = (recorded.as_deref_mut(), skip_running) {
+                if let Some(recorded) = recorded.as_deref_mut() {
                     // A saved edit looks as it did live: summary and diff preview, click for the rest.
                     let change = matches!(
                         tool.name.as_str(),
