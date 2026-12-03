@@ -1706,13 +1706,17 @@ async fn tester_worker(dir: &Path) -> Result<()> {
         ensure!(denied && local.contains("deny"), "{local}");
         child_policy.set_launch_rules(&b.session, Default::default())?;
         let rules = [("CrpSubmit".to_string(), PermissionAction::Deny)].into();
-        parent_policy.change_policy(router.id(), || parent_policy.set_launch_rules(router.id(), rules))?;
+        parent_policy.change_policy(router.id(), || {
+            parent_policy.set_launch_rules(router.id(), rules)
+        })?;
         let (_, msg, err) = engine
             .execute_tool_call("CrpSubmit", &request, "denied")
             .await;
         ensure!(err && msg.contains("deny"), "{msg}");
         let rules = [("CrpSubmit".to_string(), PermissionAction::Confirm)].into();
-        parent_policy.change_policy(router.id(), || parent_policy.set_launch_rules(router.id(), rules))?;
+        parent_policy.change_policy(router.id(), || {
+            parent_policy.set_launch_rules(router.id(), rules)
+        })?;
         crate::services::session_permission_mode::set(
             &router,
             router.id(),
@@ -1722,7 +1726,9 @@ async fn tester_worker(dir: &Path) -> Result<()> {
         let (_, msg, err) = engine.execute_tool_call("CrpSubmit", &request, "ask").await;
         ensure!(err && msg.contains("approval host"), "{msg}");
         assert_eq!(child_policy.get_mode(), PermissionMode::AskPermissions);
-        parent_policy.change_policy(router.id(), || parent_policy.set_launch_rules(router.id(), Default::default()))?;
+        parent_policy.change_policy(router.id(), || {
+            parent_policy.set_launch_rules(router.id(), Default::default())
+        })?;
         crate::services::session_permission_mode::set(
             &router,
             router.id(),

@@ -1283,7 +1283,12 @@ async fn member_permissions_matrix() -> Result<()> {
         )?;
         Ok(())
     })?;
-    store.bind_member(&task.task_id, crate::super_agent::MemberRole::Tester, &tester, child.incarnation())?;
+    store.bind_member(
+        &task.task_id,
+        crate::super_agent::MemberRole::Tester,
+        &tester,
+        child.incarnation(),
+    )?;
     let lease = Arc::new(shard.acquire_execution()?);
     policy.own_router_policy(&shard, &lease)?;
     let sdk = Updates::new(policy.clone(), router.clone());
