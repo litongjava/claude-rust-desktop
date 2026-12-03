@@ -149,7 +149,7 @@ async fn segmented_chat_summary_excludes_the_previous_responses_providers_metada
     let history = store.model_history(&id, &ApiFormat::OpenAI).unwrap();
     assert_eq!(history.last().unwrap()["provider_content"], native);
 
-    compaction::compact(&engine, &store.db, &id, "fixture", "gpt-6-astra", "")
+    compaction::compact(&engine, &store.db, &id, "fixture", "fixture-uncatalogued-model", "")
         .await
         .unwrap();
     let bodies = requests.lock().unwrap();

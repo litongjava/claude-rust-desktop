@@ -291,7 +291,7 @@ fn loop_response(api: &str, step: usize, compact: bool, automatic: bool) -> Stri
     // schema after the request has already gone out.
     let tool = match (compact, step) {
         (false, 1) => Some((READ_ID, "Read", json!({"file_path":"note.txt"}))),
-        (false, 2) if automatic => Some(("call_load", "ToolLoad", json!({"names":["ListDir"]}))),
+        (false, 2) if automatic => Some(("call_load", "ToolLoad", json!({"names":["Monitor"]}))),
         _ => None,
     };
     let tokens = if automatic && step == 2 && !compact {
@@ -616,10 +616,10 @@ async fn tool_loop_prefix(api: &'static str, automatic: bool) {
             expected.push(response_call(
                 "call_load",
                 "ToolLoad",
-                &json!({"names":["ListDir"]}),
+                &json!({"names":["Monitor"]}),
             ));
             let loaded: Value = serde_json::from_str(tools[1].output.as_deref().unwrap()).unwrap();
-            assert_eq!(loaded["loaded_tools"], json!(["ListDir"]));
+            assert_eq!(loaded["loaded_tools"], json!(["Monitor"]));
             expected.push(json!({"type":"function_call_output","call_id":"call_load","output":loaded["content"]}));
         }
         expected.push(summary_instruction(automatic));
