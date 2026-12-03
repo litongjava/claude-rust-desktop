@@ -1,4 +1,5 @@
 pub mod engine;
+pub mod aliases;
 pub mod discovery;
 pub mod states;
 pub mod bundled_resources;

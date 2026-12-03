@@ -27,6 +27,7 @@ macro_rules! command_println {
 }
 mod account_commands;
 mod agent_commands;
+mod alias_panel;
 mod args;
 mod background_commands;
 mod batch_commands;
@@ -2096,6 +2097,15 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 if line.trim() == "/tasks" {
                     line = "/tasks list".to_owned();
                 }
+            }
+            if line.trim() == "/alias" {
+                let result = if terminal::picker::available() {
+                    alias_panel::run(&paths.data_dir, &session.workspace)
+                } else {
+                    alias_panel::text(&paths.data_dir, &session.workspace).map(|text| command_eprintln!("{text}"))
+                };
+                if let Err(error) = result { command_eprintln!("Alias: {error:#}"); }
+                continue;
             }
             if line.trim() == "/vim" {
                 let on = !terminal::vim::enabled(&paths.data_dir);

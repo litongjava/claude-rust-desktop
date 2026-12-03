@@ -8,6 +8,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/bug", "Report an issue (alias for /feedback)"),
     ("/batch", "Plan and execute isolated worktree tasks: INSTRUCTION|status ID|run ID|cancel ID"),
     ("/powerup", "Explore feature lessons and track completion: [TOPIC|done TOPIC]"),
+    ("/alias", "Manage this project's aliases; run them as /NAME or /FIRST && /SECOND"),
     ("/add-dir", "Add an additional working directory: PATH"),
     ("/cd", "Change this session's working directory: PATH"),
     ("/effort", "Set thinking effort for this and new sessions: default|off|low|medium|high|xhigh|max"),

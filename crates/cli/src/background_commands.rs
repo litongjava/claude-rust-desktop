@@ -504,6 +504,10 @@ async fn stop_task(paths: &RuntimePaths, session: &Session, task: &Task) -> Resu
     Ok(())
 }
 
+/// Longer titles are cut so the status column stays next to them on a wide
+/// terminal; the details show the full command.
+const TITLE_COLUMNS: usize = 50;
+
 /// The list's subtitle, such as `2 active shells`, and one aligned row per task.
 fn task_rows(tasks: &[Task], width: usize) -> (String, Vec<crate::terminal::picker::Entry>) {
     use unicode_width::UnicodeWidthStr;
@@ -521,7 +525,9 @@ fn task_rows(tasks: &[Task], width: usize) -> (String, Vec<crate::terminal::pick
         .map(|task| task.status().width())
         .max()
         .unwrap_or(0);
-    let title_budget = width.saturating_sub(3 + "● ".width() + 3 + status_width);
+    let title_budget = width
+        .saturating_sub(3 + "● ".width() + 3 + status_width)
+        .min(TITLE_COLUMNS);
     let titles: Vec<_> = tasks
         .iter()
         .map(|task| {

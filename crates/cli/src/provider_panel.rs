@@ -23,12 +23,12 @@ use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
 /// Restore alternate screen, bracketed paste and raw mode on every exit.
-struct PanelScreen {
+pub(crate) struct PanelScreen {
     was_raw: bool,
 }
 
 impl PanelScreen {
-    fn enter() -> io::Result<Self> {
+    pub(crate) fn enter() -> io::Result<Self> {
         crate::terminal::release_handoff();
         let was_raw = terminal::is_raw_mode_enabled()?;
         if !was_raw {
@@ -1098,7 +1098,7 @@ fn header_lines(tab: Tab, width: usize) -> Vec<DisplayLine> {
     vec![(rule, TextStyle::Border), (bar, TextStyle::Plain)]
 }
 
-fn search_box_lines(query: &str, width: usize) -> (Vec<DisplayLine>, usize, usize) {
+pub(crate) fn search_box_lines(query: &str, width: usize) -> (Vec<DisplayLine>, usize, usize) {
     let inner = width.saturating_sub(2).max(4);
     let top = format!("\u{250c}{}\u{2510}", "\u{2500}".repeat(inner));
     let body = clipped(&format!("\u{2502} {query}"), width);

@@ -414,7 +414,7 @@ cargo test --locked -p deepseek-code-cli --bin dcl resume_tests
 
 有两个后台命令时输入 `/tasks`：
 
-1. 显示 `Background`、`2 active shells`，每个任务一行（`● 命令  running`），最新的在前。
+1. 显示 `Background`、`2 active shells`，每个任务一行（`● 命令  running`），最新的在前。标题最多占 50 列，超出部分显示 `…`，宽终端上状态仍紧跟标题。任务与 `Earlier in this session (N)` 之间空一行，底部提示为 `↑/↓ to select · Enter to view · x to stop · Esc to close`。
 2. `↑`/`↓` 选择，`Enter` 看详情，详情里 `←` 回到列表并保持选中项。
 3. 列表和详情里按 `x` 停止：任务立即从列表消失；停止最后一个后列表自动关闭，不再输出其他内容。
 4. 没有任务时输出 `No background tasks.`。`/tasks completed`、`/tasks show ID`、`/tasks attach ID` 文本命令照常可用。
@@ -799,6 +799,19 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 6. `--data-dir` 与 `DEEPSEEK_CODE_DATA_DIR`：两者选中的非默认数据目录都生效，模型列表和工具使用同一位置，不回退到 `~/.deepseek-code` 或 `~/.claude`。
 7. 内置工作流不得被意外覆盖：在 `<数据目录>/skills/bundled` 放与内置同名的技能，确认仍执行内置定义；直接放在 `<数据目录>/skills/<同名>` 的用户技能按既有规则覆盖内置。插件命名空间技能的行为不变。
 8. 名称兼容：把 frontmatter `name` 写成 `My Skill` 或含 `(`、`&`、`'` 的名称，确认斜杠命令分别为 `/my-skill`、保留标点的旧名称，模型列表和 `Skill` 工具使用同一个名称，不存在大小写不同的第二个别名。再放两个同名的数据目录技能，确认两者都按 `skill_<hash>` 列出，重复运行结果相同。
+
+### N0. 项目 alias
+
+```bash
+cargo test --locked -p deepseek-code-core --lib skills::aliases::
+cargo test --locked -p deepseek-code-cli --bin dcl alias_panel
+cargo test --locked -p deepseek-code-cli --test tools_cli project_aliases
+```
+
+1. 在一个 Git 项目里输入 `/alias`，面板顶部显示项目根目录。`Ctrl+A` 新增，名称填 `pull`，提示词用 `Ctrl+J` 换行，`Enter` 保存。确认文件是数据目录的 `alias/<项目目录名>/pull.md`。
+2. 补全菜单和 `/help` 列出 `/pull`，说明以 `[alias]` 开头。从项目子目录启动也能使用，在另一个项目里看不到。
+3. 再新增 `install`，输入 `/pull && /install`，模型只收到一条按顺序列出两步的消息。`/pull && /missing` 报错且不发送。不以 alias 开头的消息即使含 `&&` 也原样发送。
+4. 面板里 `Enter` 编辑，`Ctrl+D` 删除并要求确认，`Esc` 逐级返回。与内置命令同名时留在表单并显示原因。
 
 ### N1. 运行中会话的 MCP 与技能重载（I54）
 

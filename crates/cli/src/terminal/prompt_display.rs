@@ -120,7 +120,7 @@ fn wrapped_lines(prompt: &str, text: &str, width: usize) -> Vec<String> {
 /// The cursor position one row above or below in a wrapped prompt, keeping the
 /// column where it can. `None` at the first or last row, where the caller's own
 /// Up and Down behavior applies.
-pub(super) fn vertical_cursor(prompt: &str, chars: &[char], cursor: usize, limit: usize, down: bool) -> Option<usize> {
+pub(crate) fn vertical_cursor(prompt: &str, chars: &[char], cursor: usize, limit: usize, down: bool) -> Option<usize> {
     let (_, positions) = layout(prompt, chars, limit.max(4));
     let (row, cell) = *positions.get(cursor)?;
     let target = if down { row + 1 } else { row.checked_sub(1)? };

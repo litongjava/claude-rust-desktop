@@ -56,6 +56,7 @@ pub const ROOT_ALLOWLIST: &[&str] = &[
     "AGENTS.md",
     "CLAUDE.md",
     "skills",
+    "alias",
     "knowledge", // Only knowledge/favorites is a root anchor.
     "memory", // Only memory/profile is a root anchor; older scopes live under data/memory.
     "mcp-servers.json",
@@ -258,6 +259,11 @@ impl DataLayout {
 
     pub fn skills(&self) -> PathBuf {
         self.root.join("skills")
+    }
+
+    /// `alias/<project directory name>/<alias>.md`.
+    pub fn aliases(&self) -> PathBuf {
+        self.root.join("alias")
     }
 
     pub fn lsp(&self) -> PathBuf {
@@ -1081,7 +1087,7 @@ fn readme() -> String {
          | `diagnostics/` | Request records, logs, debug traces | Yes | As needed |\n\
          | `resources/` | Managed language-server installs | Yes, reinstall | No |\n\n\
          Root anchors: `global.db` (+ SQLite sidecars), `layout.json`, `AGENTS.md`, \
-         `CLAUDE.md`, `skills/`, `memory/profile/`, `knowledge/favorites/`, `mcp-servers.json`, `mcp-servers.lock`.\n\n\
+         `CLAUDE.md`, `skills/`, `alias/`, `memory/profile/`, `knowledge/favorites/`, `mcp-servers.json`, `mcp-servers.lock`.\n\n\
          New entries belong in one of the seven categories and must be registered in \
          `crates/core/src/data_layout.rs`.\n\n\
          To back up, stop every CLI and Desktop instance and copy this whole directory. \
