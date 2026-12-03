@@ -130,12 +130,30 @@ pub fn preview(name: &str, input: &Value, cwd: &Path) -> Option<Value> {
     };
     let after = match name {
         "Write" => input["content"].as_str()?.to_owned(),
-        "Edit" => replace(
-            &before,
-            input["old_string"].as_str()?,
-            input["new_string"].as_str()?,
-            input["replace_all"].as_bool().unwrap_or(false),
-        )?,
+        "Edit" => {
+            if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+                if edits.is_empty() {
+                    return None;
+                }
+                let mut content = before.clone();
+                for edit in edits {
+                    content = replace(
+                        &content,
+                        edit["old_string"].as_str()?,
+                        edit["new_string"].as_str()?,
+                        edit["replace_all"].as_bool().unwrap_or(false),
+                    )?;
+                }
+                content
+            } else {
+                replace(
+                    &before,
+                    input["old_string"].as_str()?,
+                    input["new_string"].as_str()?,
+                    input["replace_all"].as_bool().unwrap_or(false),
+                )?
+            }
+        }
         "MultiEdit" => {
             let mut content = before.clone();
             for edit in input["edits"].as_array()? {

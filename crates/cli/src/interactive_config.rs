@@ -2252,85 +2252,85 @@ pub async fn handle(
             .context("Provider has no enabled models")?;
         (provider.id.clone(), model.id.clone())
     } else {
-        let provider = providers
-            .iter()
-            .find(|p| p.id == session.binding_state().provider_id)
-            .with_context(|| {
-                let saved = providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
-                let next = match saved.first() {
-                    Some(first) => format!("Switch to a saved provider with /provider {first} (saved: {}).", saved.join(", ")),
-                    None => "Start with -m MODEL to use another model, or save a provider with /provider add.".into(),
-                };
-                format!(
-                    "The current provider ({}) comes from command-line options or environment variables and is not saved, so it has no model list. {next}",
-                    session.binding_state().provider_id
-                )
-            })?;
-        let models: Vec<_> = provider.models.iter().filter(|m| m.enabled).collect();
-        if argument.is_none() && crate::terminal::picker::available() && !models.is_empty() {
-            // As in the reference CLI: a model picker with the effort below it.
-            use crate::terminal::picker::{Entry, Key, Picked, Picker};
+        let mut candidates: Vec<(&ProviderConfig, &deepseek_code_core::config::ModelConfig)> =
+            Vec::new();
+        let current_provider_id = session.binding_state().provider_id.clone();
+        let current_model_id = session.binding_state().model.clone();
+        // Put the active provider's models first, followed by other saved providers.
+        if let Some(active) = providers.iter().find(|p| p.id == current_provider_id) {
+            for model in active.models.iter().filter(|m| m.enabled) {
+                candidates.push((*active, model));
+            }
+        }
+        for provider in &providers {
+            if provider.id == current_provider_id {
+                continue;
+            }
+            for model in provider.models.iter().filter(|m| m.enabled) {
+                candidates.push((*provider, model));
+            }
+        }
+        if argument.is_none() && crate::terminal::picker::available() && !candidates.is_empty() {
+            use crate::terminal::input::editor::Screen;
+            use crate::terminal::picker::{Key, Picked, Picker};
             let efforts = crate::session_commands::EFFORTS;
             let current_effort = crate::session_commands::session_effort(session)?;
             let mut effort = efforts
                 .iter()
                 .position(|level| Some(*level) == current_effort.as_deref())
                 .unwrap_or(0);
-            let mut selected = models
+            let mut selected_entry = candidates
                 .iter()
-                .position(|m| m.id == session.binding_state().model)
+                .position(|(p, m)| p.id == current_provider_id && m.id == current_model_id)
                 .unwrap_or(0);
+            let mut query = String::new();
+            let mut screen = Screen::default();
             loop {
-                let entries: Vec<Entry> = models
+                let level = efforts[effort];
+                let entries: Vec<_> = candidates
                     .iter()
-                    .map(|m| Entry {
-                        title: if m.id == session.binding_state().model {
-                            format!("{} \u{2714}", m.id)
-                        } else {
-                            m.id.clone()
-                        },
-                        detail: if m.name.is_empty() || m.name == m.id {
-                            String::new()
-                        } else {
-                            m.name.clone()
-                        },
+                    .map(|(p, m)| {
+                        format_model_picker_entry(
+                            &p.id,
+                            m,
+                            level,
+                            p.id == current_provider_id && m.id == current_model_id,
+                        )
                     })
                     .collect();
-                let level = efforts[effort];
-                let level_label = if level == "default" {
-                    "Default effort (model default)".to_owned()
-                } else {
-                    format!("{}{} effort", level[..1].to_uppercase(), &level[1..])
-                };
-                let subtitle = format!(
-                    "Switch between {} models. \u{25cf} {level_label} \u{2190}/\u{2192} to adjust",
-                    provider.name
-                );
+                let selected = filtered_position(&entries, &query, selected_entry);
                 let picker = Picker {
                     heading: "Select model",
-                    subtitle: Some(&subtitle),
+                    subtitle: None,
                     entries: &entries,
-                    search: false,
-                    hint: "Enter to switch \u{b7} Esc to cancel",
+                    search: true,
+                    hint: "Enter to switch \u{b7} Esc to cancel \u{b7} \u{2190}/\u{2192} to adjust effort",
                     selected,
                 };
-                match picker.run_keys(&[Key::Left, Key::Right])? {
+                match picker.run_keys_with_query(&[Key::Left, Key::Right], &mut screen, &mut query)?
+                {
                     Picked::Key(Key::Left, index) => {
-                        selected = index.unwrap_or(selected);
+                        if let Some(index) = index {
+                            selected_entry = index;
+                        }
                         effort = (effort + efforts.len() - 1) % efforts.len();
                     }
                     Picked::Key(Key::Right, index) => {
-                        selected = index.unwrap_or(selected);
+                        if let Some(index) = index {
+                            selected_entry = index;
+                        }
                         effort = (effort + 1) % efforts.len();
                     }
                     Picked::Entry(index) => {
+                        let (chosen_provider, chosen_model) = candidates[index];
                         let chosen =
                             (efforts[effort] != "default").then(|| efforts[effort].to_owned());
                         let effort_change = (chosen != current_effort).then_some(chosen.as_deref());
-                        let change_model = models[index].id != session.binding_state().model;
+                        let change_model = chosen_provider.id != current_provider_id
+                            || chosen_model.id != current_model_id;
                         if change_model || effort_change.is_some() {
                             let selection = change_model
-                                .then(|| select(paths, &provider.id, &models[index].id))
+                                .then(|| select(paths, &chosen_provider.id, &chosen_model.id))
                                 .transpose()?;
                             session
                                 .switch_with_effort(paths, selection, effort_change)
@@ -2338,7 +2338,10 @@ pub async fn handle(
                         }
                         if let Some(level) = effort_change {
                             config::save_default_effort(paths, level)?;
-                            command_eprintln!("Session effort: {} (also saved for new sessions)", level.unwrap_or("default"));
+                            command_eprintln!(
+                                "Session effort: {} (also saved for new sessions)",
+                                level.unwrap_or("default")
+                            );
                         }
                         if change_model {
                             config::save_default_model(
@@ -2357,6 +2360,21 @@ pub async fn handle(
                 }
             }
         }
+        let provider = providers
+            .iter()
+            .find(|p| p.id == session.binding_state().provider_id)
+            .with_context(|| {
+                let saved = providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>();
+                let next = match saved.first() {
+                    Some(first) => format!("Switch to a saved provider with /provider {first} (saved: {}).", saved.join(", ")),
+                    None => "Start with -m MODEL to use another model, or save a provider with /provider add.".into(),
+                };
+                format!(
+                    "The current provider ({}) comes from command-line options or environment variables and is not saved, so it has no model list. {next}",
+                    session.binding_state().provider_id
+                )
+            })?;
+        let models: Vec<_> = provider.models.iter().filter(|m| m.enabled).collect();
         for (i, m) in models.iter().enumerate() {
             command_eprintln!("{}. {}", i + 1, m.id);
         }
@@ -4516,5 +4534,91 @@ async fn settings_menu(
         if !interactive {
             return Ok(());
         }
+    }
+}
+
+fn format_model_picker_entry(
+    provider_id: &str,
+    model: &deepseek_code_core::config::ModelConfig,
+    effort: &str,
+    is_current: bool,
+) -> crate::terminal::picker::Entry {
+    let base = format!("{provider_id}:{}({effort})", model.id);
+    crate::terminal::picker::Entry {
+        title: if is_current {
+            format!("{base} \u{2714}")
+        } else {
+            base
+        },
+        detail: if model.name.is_empty() || model.name == model.id {
+            String::new()
+        } else {
+            model.name.clone()
+        },
+    }
+}
+
+fn filtered_position(
+    entries: &[crate::terminal::picker::Entry],
+    query: &str,
+    target_entry: usize,
+) -> usize {
+    let q = query.to_lowercase();
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            q.is_empty()
+                || entry.title.to_lowercase().contains(&q)
+                || entry.detail.to_lowercase().contains(&q)
+        })
+        .position(|(idx, _)| idx == target_entry)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::*;
+    use deepseek_code_core::config::ModelConfig;
+
+    fn model(id: &str, name: &str) -> ModelConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "enabled": true,
+            "supports_tools": true,
+            "supports_streaming": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn model_picker_entry_formats_provider_model_effort_and_checkmark() {
+        let astra = model("gpt-6.2-astra", "gpt-6.2-astra");
+        let current = format_model_picker_entry("java-llm-proxy", &astra, "default", true);
+        assert_eq!(current.title, "java-llm-proxy:gpt-6.2-astra(default) \u{2714}");
+        assert!(current.detail.is_empty());
+
+        let high = format_model_picker_entry("java-llm-proxy", &astra, "high", false);
+        assert_eq!(high.title, "java-llm-proxy:gpt-6.2-astra(high)");
+
+        let named = model("deepseek-chat", "DeepSeek Chat");
+        let other = format_model_picker_entry("deepseek", &named, "medium", false);
+        assert_eq!(other.title, "deepseek:deepseek-chat(medium)");
+        assert_eq!(other.detail, "DeepSeek Chat");
+    }
+
+    #[test]
+    fn model_picker_filtered_position_tracks_selected_entry_across_effort_redraws() {
+        let entries = vec![
+            format_model_picker_entry("deepseek", &model("deepseek-chat", ""), "default", false),
+            format_model_picker_entry("java-llm-proxy", &model("gpt-6.2-astra", ""), "default", true),
+            format_model_picker_entry("java-llm-proxy", &model("gpt-5", ""), "default", false),
+        ];
+        // Searching "java-llm-proxy" filters to entries [1, 2]; entry 2 is at filtered index 1.
+        assert_eq!(filtered_position(&entries, "java-llm-proxy", 1), 0);
+        assert_eq!(filtered_position(&entries, "java-llm-proxy", 2), 1);
+        assert_eq!(filtered_position(&entries, "astra", 1), 0);
+        assert_eq!(filtered_position(&entries, "", 2), 2);
     }
 }

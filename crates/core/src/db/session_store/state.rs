@@ -138,6 +138,11 @@ impl SessionRead<'_> {
     pub fn git_branch(&self) -> Result<Option<String>> {
         local(self.0, "git.branch")
     }
+    pub fn edit_tool_profile(&self) -> Result<Option<crate::services::customization::EditToolProfile>> {
+        Ok(local(self.0, "session.edit_tool_profile")?
+            .as_deref()
+            .and_then(crate::services::customization::EditToolProfile::parse))
+    }
     pub fn approved_plan_boundary(&self) -> Result<Option<String>> {
         Ok(self.0.query_row("SELECT m.id FROM deepseek_code_messages m JOIN deepseek_code_approved_plan_boundaries b ON b.message_id=m.id ORDER BY sort_order DESC,m.rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?)
     }
@@ -149,6 +154,57 @@ impl SessionRead<'_> {
     }
 }
 impl SessionDb {
+    /// Returns this session's locked edit tool profile.
+    ///
+    /// - If already stored in `deepseek_code_peripheral_settings`, returns it unchanged
+    ///   (preserving behavior across resume, model switches, and forks).
+    /// - If absent and the session already has prior model requests or assistant
+    ///   messages, treats it as a resumed legacy session (`Legacy`) without changing it.
+    /// - If absent on a fresh session, locks `EditToolProfile::from_model(model)`.
+    pub fn resolve_edit_tool_profile(
+        &self,
+        model: &str,
+        current_assistant_id: Option<&str>,
+    ) -> Result<crate::services::customization::EditToolProfile> {
+        use crate::services::customization::EditToolProfile;
+        if let Some(existing) = self.read(|r| r.edit_tool_profile())? {
+            return Ok(existing);
+        }
+        let has_prior_turn = self.read(|r| {
+            let has_req: bool = r
+                .0
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deepseek_code_model_requests LIMIT 1)",
+                    [],
+                    |row| row.get(0),
+                )?;
+            if has_req {
+                return Ok(true);
+            }
+            // Exclude the current turn's own placeholder assistant message (inserted
+            // before `prepare_turn` runs on fresh CLI/Desktop turns).
+            let has_assistant: bool = r.0.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deepseek_code_messages WHERE role='assistant' AND (?1 IS NULL OR id != ?1) LIMIT 1)",
+                [current_assistant_id],
+                |row| row.get(0),
+            )?;
+            Ok(has_assistant)
+        })?;
+        if has_prior_turn {
+            return Ok(EditToolProfile::Legacy);
+        }
+        let profile = EditToolProfile::from_model(model);
+        self.write_named("save edit tool profile", |w| {
+            if local(w.0, "session.edit_tool_profile")?.is_none() {
+                set_local(w.0, "session.edit_tool_profile", profile.as_str())?;
+            }
+            Ok(())
+        })?;
+        Ok(self
+            .read(|r| r.edit_tool_profile())?
+            .unwrap_or(profile))
+    }
+
     pub fn approve_plan(&self, content: &str) -> Result<String> {
         let _locks = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
@@ -378,5 +434,85 @@ impl GlobalPreferences for crate::db::DbManager {
         let raw=serde_json::to_string(value)?;
         self.with_conn(|c| crate::db::write_tx(c,"save global setting",crate::db::STARTUP_WRITE_DEADLINE,
             |tx|set_local(tx,key.parts()[1],&raw)))?
+    }
+}
+
+#[cfg(test)]
+mod edit_tool_profile_tests {
+    use super::*;
+    use crate::services::customization::EditToolProfile;
+
+    fn fresh_session(root: &std::path::Path) -> (std::sync::Arc<Stores>, SessionDb, String) {
+        let paths = crate::runtime::RuntimePaths::new(root.join("data")).unwrap();
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let stores = std::sync::Arc::new(paths.open_stores().unwrap());
+        let store = crate::runtime::SessionStore::new(stores.clone());
+        let id = uuid::Uuid::new_v4().to_string();
+        store.create_with_id(&workspace, "test", "test", &id).unwrap();
+        let session = stores.open_session(&id).unwrap();
+        (stores, session, id)
+    }
+
+    fn insert_assistant_message(session: &SessionDb, conv_id: &str, msg_id: &str) {
+        session
+            .write_named("insert assistant placeholder", |w| {
+                w.0.execute(
+                    "INSERT INTO deepseek_code_messages (id, conversation_id, role, content, created_at, sort_order) VALUES (?1, ?2, 'assistant', '', 1, 1)",
+                    rusqlite::params![msg_id, conv_id],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn fresh_session_with_placeholder_assistant_locks_profile_by_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, gpt_session, gpt_id) = fresh_session(&dir.path().join("gpt"));
+        let placeholder = uuid::Uuid::new_v4().to_string();
+        insert_assistant_message(&gpt_session, &gpt_id, &placeholder);
+
+        assert_eq!(
+            gpt_session
+                .resolve_edit_tool_profile("gpt-6.2-astra", Some(&placeholder))
+                .unwrap(),
+            EditToolProfile::ApplyPatch
+        );
+        // Locked profile persists even if model changes later.
+        assert_eq!(
+            gpt_session
+                .resolve_edit_tool_profile("deepseek-v4.1-flash", None)
+                .unwrap(),
+            EditToolProfile::ApplyPatch
+        );
+
+        let (_store2, ds_session, ds_id) = fresh_session(&dir.path().join("ds"));
+        let ds_placeholder = uuid::Uuid::new_v4().to_string();
+        insert_assistant_message(&ds_session, &ds_id, &ds_placeholder);
+        assert_eq!(
+            ds_session
+                .resolve_edit_tool_profile("deepseek-v4.1-flash", Some(&ds_placeholder))
+                .unwrap(),
+            EditToolProfile::EditWrite
+        );
+    }
+
+    #[test]
+    fn resumed_session_with_prior_assistant_message_stays_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, session, id) = fresh_session(dir.path());
+        let prior = uuid::Uuid::new_v4().to_string();
+        let current = uuid::Uuid::new_v4().to_string();
+        insert_assistant_message(&session, &id, &prior);
+        insert_assistant_message(&session, &id, &current);
+
+        assert_eq!(
+            session
+                .resolve_edit_tool_profile("gpt-6.2-astra", Some(&current))
+                .unwrap(),
+            EditToolProfile::Legacy
+        );
+        assert_eq!(session.read(|r| r.edit_tool_profile()).unwrap(), None);
     }
 }

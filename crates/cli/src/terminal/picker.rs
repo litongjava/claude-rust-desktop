@@ -270,6 +270,24 @@ impl Picker<'_> {
         with_raw(|next| self.drive_keys_with(keys, false, screen, next, false, &[]))
     }
 
+    /// Like `run_keys_with`, keeping the caller's search query and frame across
+    /// caller-owned key presses (such as `←`/`→` effort adjustments).
+    pub fn run_keys_with_query(
+        &self,
+        keys: &[Key],
+        screen: &mut Screen,
+        query: &mut String,
+    ) -> io::Result<Picked> {
+        let picked = with_raw(|next| {
+            self.drive_keys_with_query(keys, false, screen, next, true, query, None, &[])
+        })?;
+        Ok(match picked {
+            SearchPicked::Entry(index) => Picked::Entry(index),
+            SearchPicked::Key(key, index) => Picked::Key(key, index),
+            SearchPicked::EmptyAction(_) | SearchPicked::Cancel => Picked::Cancel,
+        })
+    }
+
     /// Like `run_keys`, with an initial search query and an optional action
     /// offered when the query matches no entries.
     pub fn run_keys_with_search(
@@ -330,15 +348,38 @@ impl Picker<'_> {
         aliases: &[&str],
     ) -> io::Result<SearchPicked> {
         let mut query = initial_query.to_owned();
+        self.drive_keys_with_query(
+            keys,
+            fill,
+            screen,
+            next_event,
+            keep_frame_on_key,
+            &mut query,
+            fallback,
+            aliases,
+        )
+    }
+
+    fn drive_keys_with_query(
+        &self,
+        keys: &[Key],
+        fill: bool,
+        screen: &mut Screen,
+        next_event: &mut dyn FnMut() -> io::Result<Option<Event>>,
+        keep_frame_on_key: bool,
+        query: &mut String,
+        fallback: Option<SearchFallback<'_>>,
+        aliases: &[&str],
+    ) -> io::Result<SearchPicked> {
         let mut selected = self.selected;
         loop {
-            let shown = self.matching_with_aliases(&query, aliases);
+            let shown = self.matching_with_aliases(query, aliases);
             selected = selected.min(shown.len().saturating_sub(1));
             let (cols, rows) = crate::terminal::size();
             let (lines, cursor_row, cursor_col) = self.lines_with_cursor(
                 &shown,
                 selected,
-                &query,
+                query,
                 cols as usize,
                 rows as usize,
                 fill,
@@ -520,7 +561,7 @@ impl Picker<'_> {
             };
             search_cursor = Some((content_row, cursor_col));
             lines.push((format!("  ╰{rule}╯"), border_style));
-            if spaced {
+            if spaced || self.heading == "Select model" {
                 lines.push((String::new(), TextStyle::Plain));
             }
         }
@@ -556,6 +597,9 @@ impl Picker<'_> {
             if !entry.detail.is_empty() {
                 lines.push((clipped(&format!("   {}", entry.detail), width), TextStyle::Muted));
             }
+        }
+        if self.heading == "Select model" && !self.hint.is_empty() {
+            lines.push((String::new(), TextStyle::Plain));
         }
         for row in wrap_hint(self.hint, width) {
             lines.push((row, TextStyle::Muted));
@@ -1099,5 +1143,51 @@ mod tests {
         // A row exactly `width - 1` columns wide stays one row.
         let exact = "x".repeat(29);
         assert_eq!(wrap_rows(&[exact], 29).len(), 1);
+    }
+
+    #[test]
+    fn search_picker_preserves_query_across_left_right_keys() {
+        let entries = vec![
+            Entry { title: "deepseek:deepseek-chat(default)".into(), detail: String::new() },
+            Entry { title: "java-llm-proxy:gpt-6.2-astra(default) \u{2714}".into(), detail: String::new() },
+        ];
+        let picker = Picker {
+            heading: "Select model",
+            subtitle: None,
+            entries: &entries,
+            search: true,
+            hint: "Enter to switch \u{b7} Esc to cancel \u{b7} \u{2190}/\u{2192} to adjust effort",
+            selected: 0,
+        };
+        let mut events = vec![
+            Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char('a'))),
+            Event::Key(crossterm::event::KeyEvent::from(KeyCode::Char('s'))),
+            Event::Key(crossterm::event::KeyEvent::from(KeyCode::Right)),
+        ]
+        .into_iter();
+        let mut query = String::new();
+        let mut screen = Screen::default();
+        let picked = picker
+            .drive_keys_with_query(
+                &[Key::Left, Key::Right],
+                false,
+                &mut screen,
+                &mut || Ok(events.next()),
+                true,
+                &mut query,
+                None,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(query, "as");
+        assert_eq!(picked, SearchPicked::Key(Key::Right, Some(1)));
+
+        // Verify the rendered frame includes the Search box, provider:model(effort), and new footer hint.
+        let (lines, _) = picker.render_lines(0, "", 120, 24, false);
+        let plain: String = lines.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(plain.contains("Select model"), "{plain}");
+        assert!(plain.contains("Search\u{2026}"), "{plain}");
+        assert!(plain.contains("java-llm-proxy:gpt-6.2-astra(default) \u{2714}"), "{plain}");
+        assert!(plain.contains("Enter to switch \u{b7} Esc to cancel \u{b7} \u{2190}/\u{2192} to adjust effort"), "{plain}");
     }
 }

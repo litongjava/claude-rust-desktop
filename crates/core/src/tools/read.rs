@@ -10,22 +10,56 @@ const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_PDF_PAGES: usize = 20;
 const PDF_PAGES_REQUIRED_OVER: usize = 10;
 
+/// Maximum files in one multi-file Read call.
+const MAX_MULTI_FILES: usize = 20;
+
+pub(crate) fn requested_paths(input: &Value) -> Vec<&str> {
+    if let Some(files) = input.get("files").and_then(Value::as_array) {
+        files
+            .iter()
+            .filter_map(|entry| entry.get("file_path").and_then(Value::as_str))
+            .collect()
+    } else if let Some(path) = input.get("file_path").and_then(Value::as_str) {
+        vec![path]
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
-        summary: Some("Read a workspace file and return its text with 1-based line numbers".into()),
+        summary: Some("Read one or more workspace files and return text with 1-based line numbers".into()),
         name: "Read".into(),
-        description: "Read a file and return its text with 1-based line numbers. Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch independent Read calls in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when the model accepts it; PDFs return page text for the pages range; .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
+        description: "Read one or more files and return text with 1-based line numbers. For one file, pass file_path (with optional offset, limit, pages, allow_large, raw). To read multiple text files in one call, pass files as an array of {file_path, offset?, limit?, allow_large?, raw?} entries (up to 20 files, do not combine with top-level file_path). Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch related files in one Read call or in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when read individually via file_path; PDFs return page text for the pages range; .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
-                "file_path": {"description": "Path to the file; relative paths resolve against the working directory.", "type": "string"},
+                "file_path": {"description": "Path to a single file; relative paths resolve against the working directory.", "type": "string"},
                 "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
                 "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
                 "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages.", "type": "string"},
                 "allow_large": {"description": "Allow text output over the 256 KiB limit; use only when the whole file is really needed.", "type": "boolean"},
-                "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"}
+                "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"},
+                "files": {
+                    "type": "array",
+                    "description": "Read multiple text files in one call (up to 20). Provide either files or file_path, not both.",
+                    "minItems": 1,
+                    "maxItems": MAX_MULTI_FILES,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "file_path": {"description": "Path to the file; relative paths resolve against the working directory.", "type": "string"},
+                            "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
+                            "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
+                            "allow_large": {"description": "Allow text output over the 256 KiB limit for this entry.", "type": "boolean"},
+                            "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"}
+                        },
+                        "required": ["file_path"],
+                        "additionalProperties": false
+                    }
+                }
             },
-            "required": ["file_path"],
+            "required": [],
             "additionalProperties": false
         }),
     }
@@ -39,11 +73,111 @@ pub(crate) fn execute_bound(
     cwd: &str,
     session: Option<&crate::db::session_store::SessionDb>,
 ) -> Result<Value> {
+    if input.get("files").is_some_and(|v| !v.is_null()) {
+        anyhow::ensure!(
+            input.get("file_path").is_none_or(Value::is_null),
+            "Provide either file_path or files, not both"
+        );
+        return execute_multi(&input, cwd, session);
+    }
+    execute_single(&input, cwd, session)
+}
+
+fn execute_multi(
+    input: &Value,
+    cwd: &str,
+    session: Option<&crate::db::session_store::SessionDb>,
+) -> Result<Value> {
+    let entries = input["files"]
+        .as_array()
+        .ok_or_else(|| anyhow!("files must be an array"))?;
+    anyhow::ensure!(!entries.is_empty(), "files must not be empty");
+    anyhow::ensure!(
+        entries.len() <= MAX_MULTI_FILES,
+        "files supports at most {MAX_MULTI_FILES} entries per Read call"
+    );
+    let top_allow_large = input["allow_large"].as_bool() == Some(true);
+    let top_raw = input["raw"].as_bool() == Some(true);
+    let mut sections = Vec::with_capacity(entries.len());
+    let mut results = Vec::with_capacity(entries.len());
+    let mut total_bytes = 0usize;
+    let mut succeeded = 0usize;
+
+    for entry in entries {
+        let file_path = entry["file_path"]
+            .as_str()
+            .ok_or_else(|| anyhow!("each files entry requires file_path"))?;
+        let mut item = entry.clone();
+        if top_allow_large && item.get("allow_large").is_none() {
+            item["allow_large"] = json!(true);
+        }
+        if top_raw && item.get("raw").is_none() {
+            item["raw"] = json!(true);
+        }
+        let outcome = execute_single(&item, cwd, session);
+        match outcome {
+            Ok(val) if val.get("image").is_some() => {
+                let msg = format!(
+                    "Image file '{file_path}' must be read individually with file_path."
+                );
+                sections.push(format!("=== {file_path} (error) ===\n{msg}"));
+                results.push(json!({"file_path": file_path, "ok": false, "error": msg}));
+            }
+            Ok(val) if val["is_error"].as_bool() == Some(true) => {
+                let msg = val["content"].as_str().unwrap_or("Read error").to_owned();
+                sections.push(format!("=== {file_path} (error) ===\n{msg}"));
+                results.push(json!({"file_path": file_path, "ok": false, "error": msg}));
+            }
+            Ok(val) => {
+                let content = val["content"].as_str().unwrap_or_default();
+                total_bytes += content.len();
+                if total_bytes > MAX_TEXT_BYTES && !top_allow_large && item["allow_large"].as_bool() != Some(true) {
+                    bail!(
+                        "Combined multi-file Read output ({} KB) exceeds the {} KB read limit. Read fewer files, use offset/limit, or pass allow_large=true.",
+                        total_bytes / 1024,
+                        MAX_TEXT_BYTES / 1024
+                    );
+                }
+                succeeded += 1;
+                sections.push(format!("=== {file_path} ===\n{content}"));
+                let mut row = json!({
+                    "file_path": file_path,
+                    "ok": true,
+                    "content": content,
+                });
+                if let Some(lines) = val.get("lines") {
+                    row["lines"] = lines.clone();
+                }
+                if let Some(truncated) = val.get("truncated") {
+                    row["truncated"] = truncated.clone();
+                }
+                results.push(row);
+            }
+            Err(error) => {
+                let msg = error.to_string();
+                sections.push(format!("=== {file_path} (error) ===\n{msg}"));
+                results.push(json!({"file_path": file_path, "ok": false, "error": msg}));
+            }
+        }
+    }
+
+    Ok(json!({
+        "content": sections.join("\n\n"),
+        "files": results,
+        "is_error": succeeded == 0,
+    }))
+}
+
+fn execute_single(
+    input: &Value,
+    cwd: &str,
+    session: Option<&crate::db::session_store::SessionDb>,
+) -> Result<Value> {
     let file_path = input["file_path"]
         .as_str()
         .ok_or_else(|| anyhow!("file_path required"))?;
     if let Some(bytes) = crate::skills::bundled_resources::read(Path::new(file_path)) {
-        return text(std::str::from_utf8(&bytes)?, &input);
+        return text(std::str::from_utf8(&bytes)?, input);
     }
     let path = if super::screenshot_file::readable(Path::new(file_path)) {
         Path::new(file_path)
@@ -427,5 +561,46 @@ mod tests {
         assert!(parse_pages("1-21", 30).is_err());
         assert!(parse_pages("6", 5).is_err());
         assert!(parse_pages("4-2", 5).is_err());
+    }
+
+    #[test]
+    fn multi_file_read_returns_sections_and_partial_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "alpha\nbeta\ngamma\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "one\ntwo\n").unwrap();
+
+        let res = execute(
+            json!({
+                "files": [
+                    {"file_path": "a.txt", "offset": 2, "limit": 2},
+                    {"file_path": "missing.txt"},
+                    {"file_path": "b.txt"}
+                ]
+            }),
+            cwd,
+        )
+        .unwrap();
+        assert_eq!(res["is_error"], false);
+        let content = res["content"].as_str().unwrap();
+        assert!(content.contains("=== a.txt ==="));
+        assert!(content.contains("     2\tbeta"));
+        assert!(content.contains("=== missing.txt (error) ==="));
+        assert!(content.contains("=== b.txt ==="));
+        assert!(content.contains("     1\tone"));
+        let files = res["files"].as_array().unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0]["ok"], true);
+        assert_eq!(files[1]["ok"], false);
+        assert_eq!(files[2]["ok"], true);
+
+        // Reject combining file_path and files.
+        assert!(execute(
+            json!({"file_path": "a.txt", "files": [{"file_path": "b.txt"}]}),
+            cwd
+        )
+        .is_err());
+        // Reject empty files array.
+        assert!(execute(json!({"files": []}), cwd).is_err());
     }
 }

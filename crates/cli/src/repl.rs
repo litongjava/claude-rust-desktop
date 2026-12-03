@@ -113,11 +113,11 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
         identity,
         ..Default::default()
     };
-    let mut out = String::new();
+    let mut out = String::from("\x1b[?2026h\x1b[0m");
     if clear {
         out.push_str("\x1b[2J\x1b[H");
         out.push_str(&crate::terminal::banner(&session.binding_state().model, &session.workspace));
-        out.push('\n');
+        out.push_str("\x1b[0m\n");
     }
     let mut recorded = crate::terminal::scrollback::Scrollback::default();
     conversation(
@@ -134,9 +134,15 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
     }
     for row in recorded.all() {
         out.push_str(&row);
-        out.push('\n');
+        out.push_str("\x1b[0m\n");
     }
-    eprint!("{out}");
+    out.push_str("\x1b[0m\x1b[?2026l");
+    {
+        use std::io::Write;
+        let mut err = crate::terminal_output::stderr_locked();
+        let _ = err.write_all(out.as_bytes());
+        let _ = err.flush();
+    }
     recorded.save();
     *session
         .replayed_peer_notices
