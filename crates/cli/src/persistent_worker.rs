@@ -259,8 +259,10 @@ pub async fn run_from_env() -> Result<bool> {
                 stream=listener.accept()=>{
                     let stream=stream?;
                     let parsed=tokio::time::timeout(Duration::from_secs(5),service::read_request(stream)).await;
-                    let Ok(Ok((stream,request)))=parsed else{continue};
-                    if matches!(&request,Request::Submit{..}|Request::Shutdown) {
+                    let Ok(Ok((mut stream,request)))=parsed else{continue};
+                    let foreground = matches!(&request, Request::ForegroundSubmit { .. });
+                    let submitting = foreground || matches!(&request, Request::Submit { .. });
+                    if submitting || matches!(&request, Request::Shutdown) {
                             // The supervisor publishes a turn's completion before this
                             // host releases admission, so a caller reacting to that
                             // publication may be early rather than wrong. Wait for the
@@ -271,7 +273,7 @@ pub async fn run_from_env() -> Result<bool> {
                             // A submission that outlives the grace is not queued and not
                             // replayed: it is answered as unsubmitted, exactly as any
                             // other refusal, and the turn keeps its admission.
-                            if admission==Admission::Expired && matches!(&request,Request::Submit{..}) {
+                            if admission==Admission::Expired && submitting {
                                 let _=service::reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
                             }
                     }
@@ -332,6 +334,7 @@ pub async fn run_from_env() -> Result<bool> {
                             response.binding_supported = Some(true);
                             response.generation_supported = Some(true);
                             response.submit_cancel_supported = Some(true);
+                            response.submit_attachment_supported = Some(true);
                             let _ = service::reply(stream, &response).await;
                         },
                         Request::SetPermissionMode { job_id, mode } => {
@@ -349,7 +352,7 @@ pub async fn run_from_env() -> Result<bool> {
                             else if deepseek_code_core::tools::background_shell::has_active() {let _=service::reply(stream,&Reply::error("Session worker owns running background shell tasks; stop them explicitly before shutdown")).await;}
                             else {let _=service::reply(stream,&Reply::ok(None)).await;eprintln!("Worker exit: explicit shutdown");break;}
                         },
-                        Request::Submit{id,prompt,arguments,environment}=>{
+                        Request::ForegroundSubmit{id,prompt,arguments,environment} | Request::Submit{id,prompt,arguments,environment}=>{
                             if fatal.load(Ordering::Acquire) {let _=service::reply(stream,&Reply::error("Session worker is shutting down; prompt was not submitted")).await;continue;}
                             if active.compare_exchange(false,true,Ordering::AcqRel,Ordering::Acquire).is_err() {
                                 let _=service::reply(stream,&Reply::error("Session worker is busy; prompt was not submitted")).await;continue;
@@ -365,7 +368,15 @@ pub async fn run_from_env() -> Result<bool> {
                                 continue;
                             }
                             *current_turn.lock().unwrap_or_else(|e|e.into_inner())=Some(id.clone());
-                            if let Err(error)=begin_selected_job(&worker,selected.as_ref(),&id,&prompt,None) {
+                            let begun = if foreground {
+                                match selected.as_ref().map(|s| s.hold_incarnation()).transpose() {
+                                    Ok(_owner) => service::begin_foreground_job(&worker, &id, &prompt, &mut stream).await,
+                                    Err(error) => Err(error),
+                                }
+                            } else {
+                                begin_selected_job(&worker, selected.as_ref(), &id, &prompt, None).map(|_| ())
+                            };
+                            if let Err(error) = begun {
                                 *current_turn.lock().unwrap_or_else(|e|e.into_inner())=None;
                                 active.store(false,Ordering::Release);let _=service::reply(stream,&Reply::error(error)).await;continue;
                             }
@@ -403,7 +414,9 @@ pub async fn run_from_env() -> Result<bool> {
                                 }
                             });
                             // A lost acknowledgement never causes replay: the job ID is durable.
-                            let _=service::reply(stream,&Reply::ok(Some(id))).await;
+                            if !foreground {
+                                let _ = service::reply(stream, &Reply::ok(Some(id))).await;
+                            }
                             idle=Instant::now();
                         },
                     }

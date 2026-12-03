@@ -4,10 +4,7 @@ use super::{
 };
 use crate::terminal_output::StdoutWriteFailed;
 use anyhow::{Context, Result};
-use deepseek_code_core::{
-    db::session_store::SessionDb,
-    services::session_worker::{self, Worker},
-};
+use deepseek_code_core::db::session_store::SessionDb;
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{oneshot, watch},
@@ -186,88 +183,6 @@ impl Shutdown {
             work.as_mut().poll(cx)
         }))
         .await
-    }
-
-    /// Reconciliation may never see a published job. Record a cancelling stop
-    /// independently, including promotion of a stdout-only stop during cleanup.
-    pub(super) async fn finish_startup(
-        &self,
-        session: &Session,
-        in_flight: Option<Worker>,
-        id: String,
-        view: Option<&mut WorkerDisplay>,
-        input: &mut Option<TerminalInput>,
-        proposal: Option<Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
-    ) -> Result<()> {
-        let Some(worker) = in_flight else {
-            return self.finish(None, view, input, proposal).await;
-        };
-        let lookup_id = id.clone();
-        let cleanup = async {
-            let attachment = self.reconcile(session, lookup_id).await?;
-            self.finish(attachment, view, input, proposal).await
-        };
-        let mut requests = self.request.subscribe();
-        tokio::pin!(cleanup);
-        let done = tokio::select! {
-            biased;
-            _ = requests.wait_for(Request::cancelling) => None,
-            result = &mut cleanup => Some(result),
-        };
-        // A stdout-only cleanup may itself have observed promotion during its
-        // final poll. Include that stop even when cleanup won the select.
-        let saved = if self.request.borrow().cancelling() {
-            let deadline = self
-                .request
-                .borrow()
-                .deadline
-                .expect("shutdown was requested");
-            deadline
-                .wait(off_thread(move || {
-                    session_worker::cancel_pending_submit(&worker, &id)
-                }))
-                .await
-                .and_then(|result| result)
-                .context("Could not persist foreground submit cancellation")
-        } else {
-            Ok(())
-        };
-        let result = match done {
-            Some(result) => result,
-            None => cleanup.await,
-        };
-        if let Err(error) = saved {
-            result.with_context(|| format!("{error:#}"))?;
-            return Err(error);
-        }
-        result
-    }
-
-    /// The server may have received the frame even if the reply was interrupted.
-    /// Look up the preallocated ID without sending a second request.
-    async fn reconcile(&self, session: &Session, id: String) -> Result<Option<Arc<Attachment>>> {
-        let deadline = self
-            .request
-            .borrow()
-            .deadline
-            .expect("shutdown was requested");
-        let root = session.paths.data_dir.clone();
-        let selected = session.selected_session()?;
-        let find = off_thread(move || loop {
-            if let Ok(job) = jobs::get(&root, &id) {
-                return Attachment::open(root, selected, job).map(Some);
-            }
-            let remaining = deadline
-                .cleanup_end()
-                .saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Ok(None);
-            }
-            std::thread::sleep(remaining.min(Duration::from_millis(10)));
-        });
-        tokio::time::timeout_at(deadline.cleanup_end(), find)
-            .await
-            .unwrap_or(Ok(None))
     }
 
     pub(super) async fn finish(

@@ -334,7 +334,7 @@ async fn single_turn(
     let (shutdown, _signal_guard) = Shutdown::listen()?;
     let root = &session.paths.data_dir;
     let id = uuid::Uuid::new_v4().to_string();
-    let mut in_flight = None;
+    let mut published_attachment = None;
     let mut display = None;
     let mut proposal = None;
     let startup = shutdown.running(async {
@@ -373,8 +373,8 @@ async fn single_turn(
         } else { None };
         let owner = session.binding.selected_session(&session.id)?;
         let _admission = owner.hold_incarnation()?;
-        let job = {
-            use deepseek_code_core::services::session_worker::{self, Request};
+        use deepseek_code_core::services::session_worker::{self, Request};
+        let (stream, job) = {
             let ready = || {
                 // Readiness also opens the session store and repairs the worker
                 // directory. Keep synchronous lock and filesystem waits off the coordinator.
@@ -418,34 +418,31 @@ async fn single_turn(
             }
             let state = session.binding.read().context("Missing session binding")?;
             environment.push((crate::worker_binding::SNAPSHOT_ENV.into(), serde_json::to_string(state.as_ref())?));
-            let request = Request::Submit {
+            let request = Request::ForegroundSubmit {
                 id: id.clone(),
                 prompt: prompt.into(),
                 arguments,
                 environment,
             };
-            let worker = in_flight.insert(worker);
-            let response = shutdown.submit(session_worker::call(worker, &request)).await;
-            // Accepted jobs are durable even when the acknowledgement is lost. Never replay.
-            match jobs::get(root, &id) {
-                Ok(job) => job,
-                Err(error) => {
-                    response?;
-                    return Err(error);
-                }
-            }
+            let intent_worker = worker.clone();
+            let intent_id = id.clone();
+            shutdown::off_thread(move || session_worker::record_unattached_submit(&intent_worker, &intent_id)).await?;
+            shutdown.submit(session_worker::submit_for_attachment(&worker, &request)).await?
         };
         drop(_admission);
-        // Keep ownership of the pending submit until an attachment can cancel it.
-        Attachment::admit(session, &job, &shutdown).await
+        let attachment = Attachment::admit(session, &job, &shutdown).await?;
+        let stream = shutdown.submit(session_worker::acknowledge_attachment(stream, &id)).await?;
+        published_attachment = Some(attachment);
+        shutdown.submit(session_worker::grant_turn_start(stream, &id)).await
     }).await;
     if shutdown.started() {
         shutdown
-            .finish_startup(session, in_flight, id, display.as_mut(), input, proposal.map(std::sync::Arc::new))
+            .finish(published_attachment, display.as_mut(), input, proposal.map(std::sync::Arc::new))
             .await?;
         return Ok(None);
     }
-    let attachment = startup?;
+    startup?;
+    let attachment = published_attachment.expect("successful submit attached to the published job");
     present(session, attachment, input, display.as_mut().expect("startup opened the view"), true, proposal, &shutdown).await?;
     if !shutdown.started() && jobs::get(root, &id)?.status == "completed" { activate_goal_proposal(session, &id) } else { Ok(None) }
 }

@@ -187,6 +187,12 @@ pub enum Request {
     EditSession {
         revoke: bool,
     },
+    ForegroundSubmit {
+        id: String,
+        prompt: String,
+        arguments: Vec<String>,
+        environment: Vec<(String, String)>,
+    },
     Submit {
         id: String,
         prompt: String,
@@ -206,6 +212,11 @@ pub struct Reply {
     /// Ping capability for foreground cancellation before job publication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submit_cancel_supported: Option<bool>,
+    /// ForegroundSubmit requires attachment and publication acknowledgements on the same stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_attachment_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_job: Option<Job>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<crate::native_engine::session_binding::BindingSnapshot>,
     pub job_id: Option<String>,
@@ -237,7 +248,7 @@ pub fn mcp_reply(result: Result<McpResult>) -> Reply {
 }
 impl Reply {
     pub fn supports_foreground_submit(&self) -> bool {
-        self.generation_supported == Some(true) && self.submit_cancel_supported == Some(true)
+        self.generation_supported == Some(true) && self.submit_attachment_supported == Some(true)
     }
 
     pub fn ok(id: Option<String>) -> Self {
@@ -246,6 +257,8 @@ impl Reply {
             binding_supported: None,
             generation_supported: None,
             submit_cancel_supported: None,
+            submit_attachment_supported: None,
+            prepared_job: None,
             snapshot: None,
             job_id: id,
             error: None,
@@ -264,6 +277,8 @@ impl Reply {
             binding_supported: None,
             generation_supported: None,
             submit_cancel_supported: None,
+            submit_attachment_supported: None,
+            prepared_job: None,
             snapshot: None,
             job_id: None,
             error: Some(error.to_string()),
@@ -537,6 +552,9 @@ pub async fn read_request(stream: LocalStream) -> Result<(LocalStream, Request)>
     Ok((reader.into_inner(), request))
 }
 pub async fn reply(mut stream: LocalStream, response: &Reply) -> Result<()> {
+    write_reply(&mut stream, response).await
+}
+async fn write_reply(stream: &mut LocalStream, response: &Reply) -> Result<()> {
     let mut bytes = serde_json::to_vec(response)?;
     bytes.push(b'\n');
     stream.write_all(&bytes).await?;
@@ -580,17 +598,77 @@ impl Reply {
 
 async fn exchange(endpoint: &str, request: &Request, timeout: Duration) -> Result<Reply> {
     tokio::time::timeout(timeout, async {
-        let mut stream = connect(endpoint).await?;
-        let mut bytes = serde_json::to_vec(request)?;
-        ensure!(bytes.len() < MAX_FRAME, "Worker request exceeds 16 MiB");
-        bytes.push(b'\n');
-        stream.write_all(&bytes).await?;
-        stream.flush().await?;
+        let stream = send_request(endpoint, request).await?;
         let (_, response) = read_reply(stream).await?;
         Ok(response)
     })
     .await
     .context("Session worker IPC timed out")?
+}
+
+async fn send_request(endpoint: &str, request: &Request) -> Result<LocalStream> {
+    let mut stream = connect(endpoint).await?;
+    let mut bytes = serde_json::to_vec(request)?;
+    ensure!(bytes.len() < MAX_FRAME, "Worker request exceeds 16 MiB");
+    bytes.push(b'\n');
+    stream.write_all(&bytes).await?;
+    stream.flush().await?;
+    Ok(stream)
+}
+
+/// Keep this connection alive until the frontend has acquired the participant guards.
+/// Dropping it at any earlier point abandons the submit.
+pub async fn submit_for_attachment(
+    worker: &Worker,
+    request: &Request,
+) -> Result<(LocalStream, Job)> {
+    let Request::ForegroundSubmit { id, .. } = request else {
+        anyhow::bail!("Expected a foreground submit");
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let stream = send_request(&worker.endpoint, request).await?;
+        let (stream, response) = read_reply(stream).await?;
+        let job = response
+            .checked()?
+            .prepared_job
+            .context("Missing prepared foreground job")?;
+        ensure!(
+            job.id == *id
+                && job.parent_session_id == worker.session_id
+                && job.session_id == worker.session_id,
+            "Worker prepared a different foreground job"
+        );
+        Ok((stream, job))
+    })
+    .await
+    .context("Session worker IPC timed out")?
+}
+
+pub async fn acknowledge_attachment(mut stream: LocalStream, id: &str) -> Result<LocalStream> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        write_attachment_ack(&mut stream, id).await?;
+        let (stream, response) = read_reply(stream).await?;
+        ensure!(
+            response.checked()?.job_id.as_deref() == Some(id),
+            "Worker published a different job"
+        );
+        Ok(stream)
+    })
+    .await
+    .context("Session worker IPC timed out")?
+}
+
+/// The frontend already holds the published attachment when it sends this grant.
+pub async fn grant_turn_start(mut stream: LocalStream, id: &str) -> Result<()> {
+    write_attachment_ack(&mut stream, id).await
+}
+
+async fn write_attachment_ack(stream: &mut LocalStream, id: &str) -> Result<()> {
+    stream
+        .write_all(uuid::Uuid::parse_str(id)?.as_bytes())
+        .await?;
+    stream.flush().await?;
+    Ok(())
 }
 
 /// `sockaddr_un::sun_path` holds this many bytes including the terminator.
@@ -815,9 +893,12 @@ fn submit_cancel_path(worker: &Worker, id: &str) -> Result<PathBuf> {
     Ok(directory(worker).join(format!("cancel-{id}")))
 }
 
-pub fn cancel_pending_submit(worker: &Worker, id: &str) -> Result<()> {
+pub fn record_unattached_submit(worker: &Worker, id: &str) -> Result<()> {
     jobs::save(&submit_cancel_path(worker, id)?, &true)
 }
+
+/// Older clients explicitly persist cancellation for their in-flight Submit.
+pub use record_unattached_submit as cancel_pending_submit;
 
 /// A cancellation racing publication uses the same completion path and
 /// supervisor-visible marker as cancellation of an attached job.
@@ -845,11 +926,76 @@ pub fn begin_job_with_target(
     child: Option<&crate::db::session_store::SessionDb>,
 ) -> Result<Job> {
     let _publication = jobs::job_publication_fence(&worker.root, false)?;
-    // A stop can arrive during an arbitrarily long wait for the publication fence.
     ensure!(
         !submit_cancel_path(worker, id)?.try_exists()?,
         "Foreground submit cancelled before job publication"
     );
+    let job = prepare_job(worker, id, prompt, child)?;
+    publish_prepared_job(worker, &job)?;
+    Ok(job)
+}
+
+/// Only participant metadata is staged while the client holds the submit connection.
+/// Nothing can observe a running job or dispatch a turn until attachment succeeds.
+pub async fn begin_foreground_job(
+    worker: &Worker,
+    id: &str,
+    prompt: &str,
+    stream: &mut LocalStream,
+) -> Result<()> {
+    let _publication = jobs::job_publication_fence(&worker.root, false)?;
+    let intent = submit_cancel_path(worker, id)?;
+    ensure!(intent.try_exists()?, "Missing foreground submit intent");
+    let job = prepare_job(worker, id, prompt, None)?;
+    let mut response = Reply::ok(None);
+    response.prepared_job = Some(job.clone());
+    if let Err(error) = confirm_foreground_attachment(stream, &response, id).await {
+        // We created this fresh directory under the publication fence. It has
+        // never had a state.json, active marker or permission to run.
+        let _ = fs::remove_dir_all(jobs::directory(&worker.root, id)?);
+        return Err(error);
+    }
+    publish_prepared_job(worker, &job)?;
+    drop(_publication);
+    // Keep the intent through publication. If publication outlasts the stop
+    // deadline, an abandoned client cannot grant a delayed start.
+    let grant = confirm_foreground_attachment(stream, &Reply::ok(Some(id.to_owned())), id)
+        .await
+        .and_then(|()| fs::remove_file(intent).context("Could not clear foreground submit intent"));
+    if let Err(error) = grant {
+        jobs::cancel(&worker.root, id)?;
+        finish_job(worker, id, Some(error.to_string())).await?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn confirm_foreground_attachment(
+    stream: &mut LocalStream,
+    response: &Reply,
+    id: &str,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        write_reply(stream, response).await?;
+        let mut ack = [0; 16];
+        stream.read_exact(&mut ack).await?;
+        ensure!(
+            uuid::Uuid::from_bytes(ack) == uuid::Uuid::parse_str(id)?,
+            "Invalid foreground attachment acknowledgement"
+        );
+        Ok(())
+    })
+    .await
+    .context("Frontend attachment timed out")?
+}
+
+fn prepare_job(
+    worker: &Worker,
+    id: &str,
+    prompt: &str,
+    child: Option<&crate::db::session_store::SessionDb>,
+) -> Result<Job> {
     let active = directory(worker).join("active.json");
     if active.exists() {
         // A finished job's marker is stale: its owner is only about to remove it.
@@ -866,7 +1012,8 @@ pub fn begin_job_with_target(
         !dir.exists(),
         "Turn ID already exists; it will not be executed twice"
     );
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(dir.parent().context("Missing job directory parent")?)?;
+    fs::create_dir(&dir)?;
     let job = Job {
         id: id.into(),
         foreground: true,
@@ -887,10 +1034,14 @@ pub fn begin_job_with_target(
     if let Some(child) = child {
         record_job_child(&worker.root, id, child)?;
     }
-    jobs::save(&dir.join("state.json"), &job)?;
     fs::File::create(dir.join("output.jsonl"))?;
-    jobs::save(&active, &id)?;
     Ok(job)
+}
+
+fn publish_prepared_job(worker: &Worker, job: &Job) -> Result<()> {
+    let dir = jobs::directory(&worker.root, &job.id)?;
+    jobs::save(&dir.join("state.json"), job)?;
+    jobs::save(&directory(worker).join("active.json"), &job.id)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1745,6 +1896,70 @@ mod active_marker_tests {
     }
     fn active(worker: &Worker) -> String {
         serde_json::from_slice(&fs::read(directory(worker).join("active.json")).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn dropping_prepared_submit_preserves_intent_without_publishing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let worker = prepare(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        record_unattached_submit(&worker, &id)?;
+        let (client, server) = tokio::io::duplex(4096);
+        let mut server: LocalStream = Box::new(server);
+        let (begun, client) = tokio::join!(
+            begin_foreground_job(&worker, &id, "prompt", &mut server),
+            async {
+                let (stream, response) = read_reply(Box::new(client)).await?;
+                assert_eq!(response.checked()?.prepared_job.unwrap().id, id);
+                assert!(!jobs::directory(root.path(), &id)?
+                    .join("state.json")
+                    .exists());
+                drop(stream);
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        client?;
+        assert!(begun.is_err());
+        assert!(submit_cancel_path(&worker, &id)?.is_file());
+        assert!(!jobs::directory(root.path(), &id)?.exists());
+        assert!(!directory(&worker).join("active.json").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn published_submit_without_start_grant_takes_cancelled_completion_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let worker = prepare(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        record_unattached_submit(&worker, &id)?;
+        let (client, server) = tokio::io::duplex(4096);
+        let mut server: LocalStream = Box::new(server);
+        let dir = jobs::directory(root.path(), &id)?;
+        let (begun, client) = tokio::join!(
+            begin_foreground_job(&worker, &id, "prompt", &mut server),
+            async {
+                let (stream, _) = read_reply(Box::new(client)).await?;
+                let stream = acknowledge_attachment(stream, &id).await?;
+                assert_eq!(active(&worker), id);
+                assert!(submit_cancel_path(&worker, &id)?.is_file());
+                drop(stream);
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !dir.join("completion.json").exists() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                assert!(dir.join("cancel").is_file());
+                // Acknowledge completion as the supervisor would.
+                finish(&worker, &id);
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        client?;
+        assert!(begun.is_err());
+        assert!(submit_cancel_path(&worker, &id)?.is_file());
+        assert!(!directory(&worker).join("active.json").exists());
+        Ok(())
     }
 
     #[test]
