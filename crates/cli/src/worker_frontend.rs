@@ -640,6 +640,7 @@ fn restore(input: &mut Option<TerminalInput>, action: Action) {
     if let Some(input) = input {
         match action {
             Action::CyclePermission => input.queue_permission_cycle(),
+            Action::Resume(target) => input.queue_prompt(format!("/resume {target}")),
             Action::Draft(draft) => input.restore_draft(draft),
             Action::Submit(prompt) | Action::Queue(prompt) => input.queue_prompt(prompt),
             Action::SideQuestion(question) => input.queue_prompt(format!("/btw {question}")),
@@ -901,6 +902,9 @@ async fn observe(
                 }
                 if drained && !matches!(job.status.as_str(), "starting"|"running") {
                     if job.session_id == owner && matches!(job.status.as_str(),"completed"|"failed"|"cancelled") {jobs::acknowledge_foreground(root,id,owner)?;}
+                    if matches!(job.status.as_str(), "failed" | "cancelled") {
+                        display.finish_interrupted_calls();
+                    }
                     ensure!(job.status == "completed", "Worker {}: {}{}", id, job.status, job.error.map(|error|format!(" - {error}")).unwrap_or_default());
                     if side.is_none() && !has_proposal { return Ok(false); }
                     display.set_activity(if has_proposal { "Task complete · goal proposal awaiting your choice" } else { "Main task complete - finishing side question" });
@@ -1027,6 +1031,13 @@ async fn observe(
                         match change {
                             Ok(mode) => display.set_permission_mode(mode),
                             Err(error) => display.notice(&format!("Permission mode unchanged: {error:#}")),
+                        }
+                    },
+                    Some(Action::Resume(target)) => {
+                        if target != session.id {
+                            jobs::detach(root, id, owner)?;
+                            restore(input, Action::Resume(target));
+                            return Ok(true);
                         }
                     },
                     Some(Action::Detach) => {

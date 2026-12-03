@@ -19,7 +19,8 @@ fn command_post_hook(root: &Path) {
     let script = root.join("post-hook.cjs");
     std::fs::write(&script, r#"let input='';process.stdin.on('data',d=>input+=d);process.stdin.on('end',()=>{const i=JSON.parse(input);if(i.tool_response[0].text!=='STDIO_RESULT')process.exit(7);process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:'PostToolUse',updatedMCPToolOutput:[{type:'text',text:'COMMAND_REDACTED'}]}}));});"#).unwrap();
     let command = format!("node \"{}\"", script.display());
-    std::fs::write(root.join("data/settings.json"),json!({"hooks":{"PostToolUse":[{"matcher":"^mcp__native__stdio_echo$","hooks":[{"type":"command","command":command}]}]}}).to_string()).unwrap();
+    std::fs::create_dir_all(root.join("data/config")).unwrap();
+    std::fs::write(root.join("data/config/settings.json"),json!({"hooks":{"PostToolUse":[{"matcher":"^mcp__native__stdio_echo$","hooks":[{"type":"command","command":command}]}]}}).to_string()).unwrap();
 }
 
 #[tokio::test]

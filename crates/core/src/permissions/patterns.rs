@@ -265,6 +265,7 @@ pub(crate) const TOOL_ALIASES: &[(&str, &str)] = &[
     ("Task", "Agent"),
     ("KillShell", "TaskStop"),
     ("Monitor", "Bash"),
+    ("MultiEdit", "Edit"),
     ("TaskOutput", "TaskGet"),
     ("AgentOutputTool", "TaskGet"),
     ("BashOutputTool", "TaskGet"),

@@ -88,13 +88,18 @@ impl SessionRead<'_> {
 
     /// Read the physical call selected by a consolidated result row. The wire
     /// projection can omit its error flag, arguments and original diagnostic.
-    pub(crate) fn compaction_result(
-        &self,
-        id: &str,
-    ) -> Result<crate::db::message_repo::ToolCallRow> {
+    /// The tool result as the model saw it, for a local window summary.
+    pub(crate) fn compaction_result(&self, id: &str) -> Result<CompactionToolResult> {
         Ok(self.0.prepare_cached(
-            "SELECT id,message_id,name,input,output,is_error,sort_order FROM deepseek_code_tool_calls WHERE id=?1",
-        )?.query_row([id], crate::db::message_repo::read_tool_call)?)
+            "SELECT name,input,coalesce(model_output,output),is_error FROM deepseek_code_tool_calls WHERE id=?1",
+        )?.query_row([id], |r| {
+            Ok(CompactionToolResult {
+                name: r.get(0)?,
+                input: r.get(1)?,
+                model_text: r.get(2)?,
+                is_error: r.get::<_, i64>(3)? != 0,
+            })
+        })?)
     }
 
     pub(crate) fn local_summary_state(
@@ -914,4 +919,12 @@ impl SessionRepository<'_> {
     pub(crate) fn latest_compact_message(&self) -> Result<Option<String>> {
         self.read(|c,id|Ok(c.query_row("SELECT id FROM deepseek_code_messages WHERE conversation_id=?1 AND is_compact_boundary=1 ORDER BY sort_order DESC,rowid DESC LIMIT 1",[id],|r|r.get(0)).optional()?))
     }
+}
+
+/// One tool call and the result text the model received.
+pub(crate) struct CompactionToolResult {
+    pub(crate) name: String,
+    pub(crate) input: Option<String>,
+    pub(crate) model_text: Option<String>,
+    pub(crate) is_error: bool,
 }

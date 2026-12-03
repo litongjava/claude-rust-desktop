@@ -31,6 +31,7 @@ pub enum Action {
     Tasks(tasks_panel::Call),
     Cancel,
     Detach,
+    Resume(String),
     Draft(String),
     /// Up in an empty input while messages wait: take them back to edit.
     EditQueued,
@@ -57,6 +58,7 @@ enum Update {
     /// A call started: its header, shown as `● Bash(ls)  ⎿  Running…`, and
     /// whether it runs a shell command.
     ToolStarted(String, change_view::Line, bool),
+    ShellCommand(String, Vec<change_view::Line>),
     /// A call finished: its result replaces the running form in one frame,
     /// with the full form a click shows when there is one.
     Finished(
@@ -72,7 +74,7 @@ enum Update {
         bool,
         Vec<change_view::Line>,
         Vec<change_view::Line>,
-        String,
+        super::tool_view::ShellReceipt,
     ),
     /// The session's working directory, shown in the footer.
     Workspace(String),
@@ -562,6 +564,8 @@ struct State {
     group: Option<Group>,
     /// Calls that have started and not finished, in the order they started.
     running: Vec<Running>,
+    shell_commands: std::collections::HashMap<String, Vec<change_view::Line>>,
+    inspected_shell: Option<String>,
     /// Messages typed during the turn, shown until the model reads them.
     queued: Vec<String>,
     notices: Vec<String>,
@@ -723,6 +727,8 @@ impl State {
             detail_entries: Vec::new(),
             group: None,
             running: Vec::new(),
+            shell_commands: Default::default(),
+            inspected_shell: None,
             queued: Vec::new(),
             notices: Vec::new(),
             copy_feedback: None,
@@ -1239,7 +1245,7 @@ impl State {
             return None;
         }
         if matches!(text.trim(), "/agents" | "/subagents") {
-            self.agent_center_command = Some(if text.trim() == "/agents" { "/agents" } else { "/subagents" });
+            self.agent_center_command = Some(if text.trim() == "/subagents" { "/subagents" } else { "/agents" });
             return None;
         }
         if text.trim() == "/mcp" {
@@ -1349,12 +1355,14 @@ fn clip(text: &str, width: usize) -> String {
     super::input::editor::clipped(text, width)
 }
 fn terminal_text(text: &str) -> String {
-    text.replace("\r\n", "\n")
-        .chars()
+    sanitize_inspection_text(text).replace('\n', "\r\n")
+}
+
+fn sanitize_inspection_text(text: &str) -> String {
+    text.chars()
         .filter(|ch| !ch.is_control() || *ch == '\n' || *ch == '\t')
         .collect::<String>()
         .replace('\t', "    ")
-        .replace('\n', "\r\n")
 }
 /// One row per waiting message, so several of them and the running calls fit.
 fn queued_rows(queued: &[String], width: usize) -> Vec<String> {
@@ -1384,6 +1392,21 @@ fn running_lines(
     room: usize,
     first_header_logged: bool,
 ) -> (Vec<String>, Option<std::ops::Range<usize>>) {
+    if super::presentation::current().compact {
+        let mut rows = Vec::new();
+        for (index, call) in state.running.iter().enumerate() {
+            if state.shell_commands.contains_key(&call.id) {
+                rows.push(compact_running_header(call, width, color));
+            } else if call.shell {
+                if index != 0 || !first_header_logged {
+                    rows.push(change_view::render(&call.header, width, color));
+                }
+                rows.push(change_view::render(&change_view::running(""), width, color));
+            }
+        }
+        rows.drain(..rows.len().saturating_sub(room));
+        return (rows, None);
+    }
     let mut rows = Vec::new();
     let mut shell = None;
     let foreground = state.activity.starts_with("Running Bash");
@@ -1439,6 +1462,29 @@ fn running_lines(
     }
     (rows, shell)
 }
+fn compact_running_header(call: &Running, width: usize, color: bool) -> String {
+    change_view::render(
+        &change_view::disclosure_header(call.header.clone(), change_view::EXPAND_HINT),
+        width,
+        color,
+    )
+}
+
+fn inspected_command(state: &State, id: &str) -> Option<String> {
+    let mut text = change_view::plain(state.shell_commands.get(id)?);
+    if let Some((root, session)) = &state.shell_context {
+        if let Ok(output) =
+            deepseek_code_core::tools::background_shell::foreground_call_output(root, session, id)
+        {
+            if !output.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(&super::tool_view::plain_terminal_text(&output));
+            }
+        }
+    }
+    Some(sanitize_inspection_text(&text))
+}
+
 /// Return complete display rows with their original UTF-8 byte endpoints.
 /// Rows break after the last space that fits; a space reaching the edge
 /// starts the next row, and a word longer than a row breaks at the edge.
@@ -1535,7 +1581,7 @@ fn log_answer_line(state: &mut State, screen: &mut Frame, rendered: &str) {
     // terminal break words at the edge.
     let width = (crate::terminal::size().0 as usize).saturating_sub(1);
     let indent = " ".repeat(2 + super::markdown::hanging_indent(rendered));
-    screen.logged.push(format!("{first}{rendered}"));
+    screen.logged.push((None, format!("{first}{rendered}")));
     for row in screen.scrollback.push_flow(rendered, first, &indent, width) {
         screen.logs.push((row, 1));
     }
@@ -1674,18 +1720,89 @@ struct Frame {
     shell_rows: Option<std::ops::Range<usize>>,
     /// Lines logged above the frame, for clicks on tool results.
     scrollback: super::scrollback::Scrollback,
-    logged: Vec<String>,
+    logged: Vec<(Option<usize>, String)>,
+    completed_calls: std::collections::HashSet<String>,
     tool_blocks: std::collections::HashMap<String, usize>,
     history_view: super::transcript_pager::HistoryView,
     composer_height: usize,
 }
 impl Frame {
-    fn detailed_log(&self, state: &State, width: usize, color: bool) -> Vec<String> {
-        let mut logged = self.logged.clone();
+    fn default_detailed_log(&self, state: &State, width: usize, color: bool) -> Vec<String> {
+        let mut logged = self
+            .logged
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect::<Vec<_>>();
         for (_, title, body) in &state.detail_entries {
-            if logged.last().is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty()) { logged.push(String::new()); }
-            logged.push(change_view::render(&change_view::heading(&format!("\u{25cf} {title}")), width, color));
-            logged.extend(body.lines().map(|line| change_view::render(&change_view::body(&format!("  {line}")), width, color)));
+            if logged
+                .last()
+                .is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty())
+            {
+                logged.push(String::new());
+            }
+            logged.push(change_view::render(
+                &change_view::heading(&format!("\u{25cf} {title}")),
+                width,
+                color,
+            ));
+            logged.extend(body.lines().map(|line| {
+                change_view::render(&change_view::body(&format!("  {line}")), width, color)
+            }));
+        }
+        if !state.markdown.preview(&state.partial, width).is_empty() {
+            if logged
+                .last()
+                .is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty())
+            {
+                logged.push(String::new());
+            }
+            logged.extend(streamed_rows(state, width, usize::MAX));
+        }
+        logged.extend(
+            state
+                .notices
+                .iter()
+                .flat_map(|text| text.lines().map(str::to_owned)),
+        );
+        logged
+    }
+    fn detailed_log(&self, state: &State, width: usize, color: bool) -> Vec<String> {
+        if !super::presentation::current().compact {
+            return self.default_detailed_log(state, width, color);
+        }
+        let mut logged = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (block, text) in &self.logged {
+            match block {
+                Some(id) if seen.insert(*id) => {
+                    logged.extend(self.scrollback.detail_block(*id, width, color))
+                }
+                Some(_) => {}
+                None => logged.push(text.clone()),
+            }
+        }
+        for (id, title, body) in &state.detail_entries {
+            if self.completed_calls.contains(id) || self.tool_blocks.contains_key(id) {
+                continue;
+            }
+            if logged
+                .last()
+                .is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty())
+            {
+                logged.push(String::new());
+            }
+            if let Some(snapshot) = inspected_command(state, id) {
+                for line in snapshot.lines() {
+                    logged.extend(super::markdown::wrap_styled(line, "", "", width));
+                }
+                continue;
+            }
+            let mut lines = vec![change_view::heading(&format!("● {title}"))];
+            lines.extend(
+                body.lines()
+                    .map(|line| change_view::body(&format!("  {line}"))),
+            );
+            logged.extend(super::transcript_pager::styled_rows(&lines, width, color));
         }
         if !state.markdown.preview(&state.partial, width).is_empty() {
             if logged.last().is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty()) { logged.push(String::new()); }
@@ -1911,7 +2028,7 @@ impl Frame {
         self.log_line(line.to_owned(), None);
     }
     fn log_line(&mut self, text: String, block: Option<usize>) {
-        self.logged.push(text.clone());
+        self.logged.push((block, text.clone()));
         if block.is_none() {
             let width = crate::terminal::size().0.saturating_sub(1) as usize;
             for line in text.split("\r\n") {
@@ -1943,7 +2060,22 @@ impl Frame {
         if state.running.iter().any(|call| call.id == id) {
             return;
         }
-        if super::tool_view::is_mcp_header(&header) {
+        if super::presentation::current().compact && !shell {
+            let short = change_view::disclosure_header(header.clone(), change_view::EXPAND_HINT);
+            let mut full = vec![header.clone()];
+            if let Some((_, _, input)) = state.detail_entries.iter().find(|entry| entry.0 == id) {
+                full.extend(
+                    input
+                        .lines()
+                        .map(|line| change_view::tool_output(line, false, false)),
+                );
+            }
+            full.push(change_view::running(""));
+            full.push(change_view::muted(super::tool_view::COLLAPSE_HINT));
+            let block = self.log_block(vec![short], full);
+            self.scrollback.bind_call(block, &id);
+            self.tool_blocks.insert(id.clone(), block);
+        } else if super::tool_view::is_mcp_header(&header) {
             let block = self.log_block(vec![header.clone()], vec![header.clone()]);
             self.tool_blocks.insert(id.clone(), block);
         }
@@ -1959,12 +2091,14 @@ impl Frame {
         short: Vec<change_view::Line>,
         full: Option<Vec<change_view::Line>>,
     ) -> io::Result<()> {
+        self.completed_calls.insert(id.to_owned());
         state.running.retain(|call| call.id != id);
         flush_notices(state, self)?;
         finish_text(state, self);
         if !short.is_empty() {
             let full = full.unwrap_or_else(|| short.clone());
             let block = self.finish_tool_block(id, short, full);
+            self.scrollback.bind_call(block, id);
             self.scrollback.bind_tool(block, name, failed);
         }
         Ok(())
@@ -1986,12 +2120,38 @@ impl Frame {
                 self.scrollback
                     .replace_block(block, short.clone(), full.clone(), bottom)
             {
+                // A fast call can finish before its pending header is painted. Keep
+                // queued rows preceding it, including other calls completed this tick.
+                if super::presentation::current().compact && start >= self.top.unwrap_or(0) {
+                    let mut prefix = usize::from(start - self.top.unwrap_or(0));
+                    let keep = self
+                        .logs
+                        .iter()
+                        .take_while(|(_, height)| {
+                            if *height > prefix {
+                                return false;
+                            }
+                            prefix -= *height;
+                            true
+                        })
+                        .count();
+                    self.logs.truncate(keep);
+                    self.logs.extend(lines);
+                    return block;
+                }
                 self.logs.clear();
                 self.pending = format!("\x1b[{};1H\x1b[J", start + 1);
                 self.lines.clear();
                 self.top = Some(start);
                 self.logs.extend(lines);
-                self.logged = self.scrollback.all();
+                if !super::presentation::current().compact {
+                    self.logged = self
+                        .scrollback
+                        .all()
+                        .into_iter()
+                        .map(|row| (None, row))
+                        .collect();
+                }
                 return block;
             }
         }
@@ -2147,16 +2307,26 @@ impl Frame {
         let indicator = crate::terminal::style::mode_indicator(&state.mode);
         let compact_extra = super::scrollback::compact().then_some("Compact · Alt+M");
         let bg = super::input::editor::background_label(state.shells, state.monitors);
+        let history_extra = crate::terminal::input::editor::history_position_label(
+            state.history_index,
+            state.history.len(),
+        );
+        let footer_extra = match (history_extra.as_deref(), compact_extra) {
+            (Some(history), Some(compact)) => Some(format!("{history} \u{b7} {compact}")),
+            (Some(history), None) => Some(history.to_owned()),
+            (None, Some(compact)) => Some(compact.to_owned()),
+            (None, None) => None,
+        };
         let (footer_rows, use_theme_colors) = if let Some(feedback) = state.copy_feedback.as_deref()
         {
             (vec![clip(feedback, width)], true)
         } else if let Some(bar) = &state.status_bar {
             (
-                bar.render_lines(&state.mode, bg.as_deref(), compact_extra, width),
+                bar.render_lines(&state.mode, bg.as_deref(), footer_extra.as_deref(), width),
                 bar.use_theme_colors,
             )
         } else {
-            let effort = compact_extra.map_or_else(
+            let effort = footer_extra.as_deref().map_or_else(
                 || state.model_label.clone(),
                 |extra| format!("{} · {extra}", state.model_label),
             );
@@ -2582,6 +2752,7 @@ fn run(
     let mut subagents: Option<super::subagents::Panel> = None;
     let mut agent_context = None;
     let mut agent_preview = String::new();
+    let mut last_shell_page = None;
     let mut agent_click: Option<(usize, Instant)> = None;
     let mut copy_click = super::mouse_selection::CopyClick::default();
     let mut copy_feedback_at: Option<Instant> = None;
@@ -2681,22 +2852,35 @@ fn run(
                     screen.log_block(short, full);
                     dirty = true;
                 }
+                Ok(Update::ShellCommand(id, lines)) => {
+                    state.shell_commands.insert(id, lines);
+                    dirty = true;
+                }
                 Ok(Update::ToolStarted(id, header, shell)) => {
                     screen.start_call(state, id, header, shell);
                     dirty = true;
                 }
                 Ok(Update::BackgroundFinished(id, name, failed, short, full, task)) => {
+                    state.shell_commands.remove(&id);
+                    screen.completed_calls.insert(id.clone());
                     state.running.retain(|call| call.id != id);
                     flush_notices(state, screen)?;
                     finish_text(state, screen);
                     let block = screen.log_block(short, full);
+                    screen.scrollback.bind_call(block, &id);
                     screen.scrollback.bind_tool(block, &name, failed);
                     if let Some((root, session)) = &state.shell_context {
-                        screen.scrollback.bind_background(root.clone(), session.clone(), task);
+                        screen.scrollback.bind_background(
+                            block,
+                            root.clone(),
+                            session.clone(),
+                            task,
+                        );
                     }
                     dirty = true;
                 }
                 Ok(Update::Finished(id, name, failed, short, full)) => {
+                    state.shell_commands.remove(&id);
                     screen.finish_call(state, &id, &name, failed, short, full)?;
                     dirty = true;
                 }
@@ -2873,8 +3057,12 @@ fn run(
                     state.mcp_menu = None;
                     state.task_panel = None;
                     state.task_reply = None;
-                    if state.status_page.take().is_some() {
-                        execute!(crate::terminal_output::stderr(), terminal::LeaveAlternateScreen)?;
+                    if state.status_page.take().is_some() || state.inspected_shell.take().is_some()
+                    {
+                        execute!(
+                            crate::terminal_output::stderr(),
+                            terminal::LeaveAlternateScreen
+                        )?;
                     }
                     state.agent_detail = None;
                     screen.history_view.close()?;
@@ -2985,6 +3173,11 @@ fn run(
             }
             if let Some(view) = &mut subagents {
                 if view.event(&event) {
+                    if let super::subagents::Panel::Center(center) = view {
+                        if let Some(target) = center.resume.take() {
+                            let _ = actions.send(Action::Resume(target));
+                        }
+                    }
                     subagents = None;
                     screen.lines.clear();
                     screen.pending = screen.scrollback.repaint(screen.top.unwrap_or(0), screen.size.1, screen.size.0);
@@ -3021,6 +3214,22 @@ fn run(
                 };
                 super::shortcuts::show(super::shortcuts::Context::Running, &background, &mut || input_reader.next(Duration::from_millis(25)))?;
                 screen.draw(state)?;
+                continue;
+            }
+            if state.inspected_shell.is_some() {
+                if matches!(&event,Event::Key(k) if matches!(k.code,KeyCode::Esc | KeyCode::Char('q')))
+                    || matches!(&event,Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) && m.row==0)
+                {
+                    state.inspected_shell = None;
+                    execute!(
+                        crate::terminal_output::stderr(),
+                        terminal::LeaveAlternateScreen
+                    )?;
+                    screen.lines.clear();
+                } else {
+                    state.inspection_scroll = inspection_scroll(state.inspection_scroll, &event);
+                }
+                dirty = true;
                 continue;
             }
             if state.status_page.is_some() || state.agent_detail.is_some() {
@@ -3164,8 +3373,12 @@ fn run(
                         let logged = screen.detailed_log(state, width, color);
                         let outcome = super::transcript_pager::run_with_logged(&state.transcript, &logged, &mut || input_reader.next(Duration::from_millis(100)))?;
                         if matches!(outcome, super::transcript_pager::Outcome::PrintToScrollback) {
-                            for line in &state.transcript {
-                                screen.log_rendered(&change_view::render(line, width, color));
+                            for row in super::transcript_pager::printed_rows(
+                                &state.transcript,
+                                width,
+                                color,
+                            ) {
+                                screen.log_rendered(&row);
                             }
                             for line in &logged {
                                 screen.log_rendered(line);
@@ -3560,6 +3773,33 @@ fn run(
                         }
                     }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && !state.shell_commands.is_empty()
+                    {
+                        let width = screen.size.0.saturating_sub(1) as usize;
+                        if let Some(row) = mouse
+                            .row
+                            .checked_sub(screen.top.unwrap_or(0))
+                            .and_then(|i| screen.lines.get(i as usize))
+                        {
+                            let plain = super::markdown::plain_rendered(row);
+                            if let Some(call) = state.running.iter().find(|c| {
+                                state.shell_commands.contains_key(&c.id)
+                                    && plain.trim()
+                                        == compact_running_header(c, width, false).trim()
+                            }) {
+                                last_shell_page = None;
+                                state.inspected_shell = Some(call.id.clone());
+                                state.inspection_scroll = 0;
+                                execute!(
+                                    crate::terminal_output::stderr(),
+                                    terminal::EnterAlternateScreen
+                                )?;
+                                dirty = true;
+                                continue;
+                            }
+                        }
+                    }
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && state.activity.starts_with("Running Bash")
                         && mouse.row.checked_sub(screen.top.unwrap_or(0))
                             .is_some_and(|row| screen.shell_rows.as_ref().is_some_and(|rows| rows.contains(&(row as usize))))
@@ -3686,6 +3926,31 @@ fn run(
             state.frame = state.frame.wrapping_add(1);
             dirty = true;
         }
+        if let Some(id) = &state.inspected_shell {
+            if !dirty {
+                continue;
+            }
+            if let Some(text) = inspected_command(state, id) {
+                let page = (text, state.inspection_scroll, crate::terminal::size());
+                if last_shell_page.as_ref() != Some(&page) {
+                    draw_sanitized_inspection(
+                        "Running command · ↑/↓ scroll · click to collapse · Esc to close",
+                        &page.0,
+                        false,
+                        state.inspection_scroll,
+                    )?;
+                    last_shell_page = Some(page);
+                }
+                continue;
+            }
+            state.inspected_shell = None;
+            execute!(
+                crate::terminal_output::stderr(),
+                terminal::LeaveAlternateScreen
+            )?;
+            screen.lines.clear();
+            dirty = true;
+        }
         if dirty && !selection.retained() {
             if let Some(view) = &mut subagents {
                 view.draw()?;
@@ -3799,11 +4064,20 @@ pub(super) fn draw_inspection(
     sidebar: bool,
     scroll: usize,
 ) -> io::Result<()> {
+    draw_sanitized_inspection(title, &sanitize_inspection_text(text), sidebar, scroll)
+}
+
+fn draw_sanitized_inspection(
+    title: &str,
+    text: &str,
+    sidebar: bool,
+    scroll: usize,
+) -> io::Result<()> {
     let (columns, rows) = crate::terminal::size();
     let left = if sidebar { columns / 2 } else { 0 };
     let width = columns.saturating_sub(left + 1) as usize;
-    let body = terminal_text(text);
-    let wrapped = body.lines()
+    let wrapped = text
+        .lines()
         .flat_map(|line| super::markdown::wrap_styled(line, "", "", width))
         .collect::<Vec<_>>();
     let body: Vec<_> = wrapped.iter().map(String::as_str).collect();
@@ -3834,6 +4108,215 @@ pub(super) fn draw_inspection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn running_compact_shell_retains_every_command_line_before_output() {
+        let _settings = crate::terminal::presentation::scoped(false, true);
+        let mut state = State::new("ask".into());
+        let input = serde_json::json!({"command":"echo first\n# middle\necho last"});
+        let full =
+            crate::terminal::tool_view::compact::expanded_shell_header("Bash", &input, false)
+                .unwrap();
+        state.running.push(Running {
+            id: "call".into(),
+            header: full[0].clone(),
+            shell: true,
+            started: Instant::now(),
+        });
+        state.shell_commands.insert("call".into(), full);
+        let (closed, _) = running_lines(&state, 40, 4, false, 4, false);
+        assert_eq!(closed.len(), 1);
+        assert!(closed[0].ends_with("(click to expand)"));
+        let text = inspected_command(&state, "call").unwrap();
+        assert!(text.contains("echo first\n# middle\necho last"), "{text}");
+        assert!(inspected_command(&state, "other").is_none());
+    }
+
+    #[test]
+    fn compact_pending_read_preserves_disclosure_when_it_finishes() {
+        let _settings = super::super::presentation::scoped(false, true);
+        let mut state = State::new("ask".into());
+        let mut frame = Frame::default();
+        let id = "read";
+        let header = change_view::tool_call("Read(notes)", "", false);
+        state.detail(
+            id.into(),
+            "Read".into(),
+            "Input:\n{\"file_path\":\"notes\"}".into(),
+        );
+        frame.start_call(&mut state, id.into(), header.clone(), false);
+        assert_eq!(frame.scrollback.all().len(), 1);
+        assert!(running_lines(&state, 80, 8, false, 8, true).0.is_empty());
+        assert!(frame.scrollback.toggle_history(0));
+        let pending = frame.scrollback.all().join("\n");
+        assert!(
+            pending.contains("file_path") && pending.contains("Running"),
+            "{pending}"
+        );
+        let details = frame.detailed_log(&state, 80, false).join("\n");
+        assert_eq!(details.matches("file_path").count(), 1);
+        frame
+            .finish_call(
+                &mut state,
+                id,
+                "Read",
+                false,
+                vec![change_view::disclosure_header(
+                    header.clone(),
+                    change_view::PREVIEW_HINT,
+                )],
+                Some(vec![
+                    header,
+                    change_view::tool_output("last line", true, false),
+                ]),
+            )
+            .unwrap();
+        let result = frame.scrollback.all().join("\n");
+        assert!(
+            result.contains("last line") && !result.contains("Running"),
+            "{result}"
+        );
+        assert!(frame.scrollback.toggle_history(0));
+        assert_eq!(frame.scrollback.all().len(), 1);
+    }
+
+    #[test]
+    fn compact_interrupted_calls_preserve_final_results_and_mark_missing_results_unknown() {
+        use deepseek_code_core::db::message_repo::{ToolCallRow, UNFINISHED_TOOL_RESULT};
+        use deepseek_code_core::db::session_store::Stores;
+
+        let _settings = super::super::presentation::scoped(false, true);
+        let root = tempfile::tempdir().unwrap();
+        let stores = Stores::open(root.path()).unwrap();
+        let session = stores.create("interrupted", Default::default()).unwrap();
+        let input = serde_json::json!({"file_path":"markers.txt"});
+        session
+            .write(|history| {
+                let message = history.append("assistant", "")?;
+                let row = ToolCallRow {
+                    id: "late".into(),
+                    message_id: message.clone(),
+                    name: "Read".into(),
+                    input: Some(input.to_string()),
+                    output: Some("saved while draining".into()),
+                    is_error: false,
+                    sort_order: 0,
+                };
+                history.stream_tools(&message, "", &[row], &Default::default())
+            })
+            .unwrap();
+        let mut display =
+            TurnDisplay::new(false, "ask", &root.path().join("keys.json"), vec![]).unwrap();
+        let (updates, receive) = mpsc::channel();
+        let (_, actions) = async_mpsc::unbounded_channel();
+        display.live = Some(LiveTurn {
+            updates,
+            actions,
+            worker: None,
+        });
+        display.set_execution_context(root.path(), session, None);
+        for id in ["missing", "late", "done"] {
+            display.tool_started(id, "Read", &input);
+        }
+        display.tool_finished("done", "Read", &input, "already shown", false);
+        display.finish_interrupted_calls();
+        display.finish_interrupted_calls();
+        let results: Vec<_> = receive
+            .try_iter()
+            .filter_map(|update| match update {
+                Update::Finished(id, _, failed, short, Some(full)) => Some((
+                    id,
+                    failed,
+                    change_view::plain(&short),
+                    change_view::plain(&full),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].0, "done");
+        assert!(!results[0].1 && results[0].3.contains("already shown"));
+        let (_, failed, short, full) = &results[1];
+        assert!(
+            *failed && short.contains("Read(markers.txt) · error"),
+            "{short}"
+        );
+        assert!(
+            full.contains(UNFINISHED_TOOL_RESULT) && !full.contains("Running"),
+            "{full}"
+        );
+        assert_eq!(results[2].0, "late");
+        assert!(!results[2].1 && results[2].3.contains("saved while draining"));
+    }
+
+    #[test]
+    fn compact_pending_calls_finishing_before_paint_keep_earlier_rows() {
+        let _settings = super::super::presentation::scoped(false, true);
+        let mut frame = Frame::default();
+        let mut state = State::new("ask".into());
+        frame.log_rendered("earlier reply");
+        for id in ["first", "second"] {
+            frame.start_call(
+                &mut state,
+                id.into(),
+                change_view::tool_call(id, "", false),
+                false,
+            );
+        }
+        for id in ["first", "second"] {
+            frame
+                .finish_call(
+                    &mut state,
+                    id,
+                    "Read",
+                    false,
+                    vec![change_view::heading(&format!("finished {id}"))],
+                    None,
+                )
+                .unwrap();
+        }
+        let queued: Vec<_> = frame.logs.iter().map(|(text, _)| text.clone()).collect();
+        assert_eq!(queued, frame.scrollback.all());
+        assert_eq!(
+            queued.iter().filter(|row| row.contains("finished")).count(),
+            2
+        );
+    }
+
+    #[test]
+    fn compact_active_shell_pager_matches_each_inspected_stream() {
+        let _settings = super::super::presentation::scoped(false, true);
+        let mut state = State::new("ask".into());
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        state.shell_context = Some((root.path().to_owned(), session.clone()));
+        for id in ["alpha", "beta"] {
+            let dir = root.path().join("tasks/shell").join(&session).join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("foreground-active"), id).unwrap();
+            std::fs::write(
+                dir.join("stdout.log"),
+                format!("output-{id}\r\nINITIAL_RECORD\rCOMPLETE\nleft\tright\x07"),
+            )
+            .unwrap();
+            let input = serde_json::json!({"command":format!("echo {id}\necho last-{id}")});
+            let command =
+                super::super::tool_view::compact::expanded_shell_header("Bash", &input, false)
+                    .unwrap();
+            state.shell_commands.insert(id.into(), command);
+            state.detail(id.into(), "Bash".into(), format!("Input:\n{input}"));
+        }
+        let snapshots = ["alpha", "beta"].map(|id| {
+            let snapshot = inspected_command(&state, id).unwrap();
+            assert!(
+                snapshot.contains(&format!("echo last-{id})\n\n[stdout]\noutput-{id}\nINITIAL_RECORDCOMPLETE\nleft    right")),
+                "{snapshot}"
+            );
+            snapshot.trim_end().to_owned()
+        });
+        let rows = Frame::default().detailed_log(&state, 100, false);
+        assert_eq!(rows.join("\n"), snapshots.join("\n\n"));
+    }
+
     #[test]
     fn running_tip_is_visible_with_queue_guidance_as_fallback() {
         let mut state = State::new("ask".into());
@@ -3886,11 +4369,20 @@ mod tests {
     #[test]
     #[ignore = "interactive ConPTY acceptance"]
     fn session_interaction_terminal_fixture() {
+        if std::env::var_os("DCL_FIXTURE_COMPACT").is_some() {
+            crate::terminal::presentation::Presentation {
+                compact: true,
+                e_ink: false,
+            }
+            .apply();
+        }
         let temp = tempfile::tempdir().unwrap();
         let paths =
             deepseek_code_core::runtime::RuntimePaths::new(temp.path().to_path_buf()).unwrap();
         let context = crate::services::context(&paths).unwrap();
-        context.db.create("child",Default::default()).unwrap();
+        context.db.create("parent", Default::default()).unwrap();
+        let child = context.db.create("child", Default::default()).unwrap();
+        crate::background_commands::seed_child_read(&child).unwrap();
         context.db.seed_preference("child", deepseek_code_core::db::session_store::settings::CHILD_PROGRESS, &serde_json::json!({"status":"running","preview":"CHILD_DETAIL_SENTINEL","started_at":chrono::Utc::now().to_rfc3339()})).unwrap();
         context
             .db.seed_preference("child", deepseek_code_core::db::session_store::settings::AGENT_DESCRIPTION, &"Child fixture")
@@ -3920,7 +4412,7 @@ mod tests {
         );
         display.queued_delivered("APPENDED_MESSAGE_SENTINEL");
         display.tool_finished("plan", "ExitPlanMode", &serde_json::json!({}), &serde_json::json!({"approved":true,"planFilePath":"plan.md","message":"Plan approved.","plan":"# PLAN_TITLE_SENTINEL\n\nPLAN_BODY_SENTINEL"}).to_string(), false);
-        display.notice("Agent message from child · queued · message-id\nMESSAGE_BODY_SENTINEL");
+        display.notice("● Message from Agent (child) · queued\n  ⎿  MESSAGE_BODY_SENTINEL");
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             loop {
@@ -4413,7 +4905,11 @@ mod tests {
                 assert_eq!(state.partial, partial);
             }
             finish_text(&mut state, &mut screen);
-            screen.logged
+            screen
+                .logged
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
         };
         let whole = render(text.chars().count());
         assert_eq!(render(17), whole);
@@ -4437,6 +4933,46 @@ mod tests {
         }
         assert!(logged.find("ANSWER_SENTINEL") < logged.find("NOTICE_SENTINEL"));
         assert!(logged.find("NOTICE_SENTINEL") < logged.find("PARTIAL_SENTINEL"));
+    }
+
+    #[test]
+    fn detailed_transcript_renders_completed_blocks_once_with_wrapped_diff_colors() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
+        use super::super::tool_view;
+        let mut state = State::new("ask".into());
+        let mut frame = Frame::default();
+        let input = serde_json::json!({"file_path":"example"});
+        let output = serde_json::json!({"success":true,"file_change":{"verified":true,"version":1,"path":"example","added":1,"removed":1,
+            "rows":[{"kind":"removed","old_line":1,"text":"old line"},
+                    {"kind":"added","new_line":1,"text":"new line LONG_DIFF_TAIL"}]}}).to_string();
+        let short = tool_view::finished("Edit", &input, &output, false, None, None);
+        let full = tool_view::expanded_block("Edit", &input, &output, false, None, None);
+        frame
+            .finish_call(&mut state, "edit", "Edit", false, short, Some(full))
+            .unwrap();
+        state.detail_entries.push((
+            "edit".into(),
+            "Edit - completed".into(),
+            "Input: raw payload".into(),
+        ));
+        let live = frame.detailed_log(&state, 16, true);
+        let idle = super::super::transcript_pager::styled_rows(
+            &tool_view::expanded("Edit", &input, &output, false, None),
+            16,
+            true,
+        );
+        assert_eq!(live, idle);
+        let plain = super::super::markdown::plain_rendered(&live.join("\n"));
+        assert_eq!(plain.matches("Updated").count(), 1);
+        assert!(!plain.contains("Input:") && !plain.contains("click to"));
+        assert!(
+            plain
+                .split_whitespace()
+                .collect::<String>()
+                .contains("LONG_DIFF_TAIL"),
+            "{plain}"
+        );
+        assert!(live.last().unwrap().contains("\x1b["));
     }
 
     #[test]
@@ -5046,11 +5582,12 @@ fn tips_data_dir(keybindings: &std::path::Path) -> Option<&std::path::Path> {
 /// Unified API: exactly one of the live actor and legacy progress writes output.
 pub struct TurnDisplay {
     running_title: Option<super::title::RunningTitle>,
+    viewer: Option<deepseek_code_core::db::session_store::SessionDb>,
     workspace: Option<std::path::PathBuf>,
     pub live: Option<LiveTurn>,
     hooks: std::collections::BTreeMap<String, String>,
     fallback: super::progress::TurnProgress,
-    tools: std::collections::HashMap<String, (Instant, Value)>,
+    tools: std::collections::HashMap<String, (Instant, String)>,
     tool_titles: std::collections::HashMap<String, String>,
     finished: std::collections::HashMap<String, (String, Value, String, bool)>,
     /// The input seen when each call started, kept for the whole turn so a
@@ -5111,6 +5648,7 @@ impl TurnDisplay {
         Ok(Self {
             running_title: interactive.then(super::title::RunningTitle::new),
             workspace: None,
+            viewer: None,
             live,
             hooks: Default::default(),
             fallback,
@@ -5162,16 +5700,31 @@ impl TurnDisplay {
         }
     }
     pub fn set_session_context(
-        &self,
+        &mut self,
         selected: &crate::session::Session,
         execution: deepseek_code_core::db::session_store::SessionDb,
     ) {
+        self.set_execution_context(
+            &selected.paths.data_dir,
+            execution,
+            Some(selected.background_counts()),
+        );
+    }
+    /// The execution shard behind shell notices and tool receipts, plus the
+    /// selected session's background counts when a session is attached.
+    pub fn set_execution_context(
+        &mut self,
+        root: &std::path::Path,
+        execution: deepseek_code_core::db::session_store::SessionDb,
+        counts: Option<crate::background_commands::BackgroundCounts>,
+    ) {
+        self.viewer = Some(execution.clone());
         if let Some(live) = &self.live {
             let _ = live.updates.send(Update::ShellContext(
-                selected.paths.data_dir.clone(),
+                root.to_owned(),
                 execution.id().into(),
                 Some(execution),
-                Some(selected.background_counts()),
+                counts,
             ));
         }
     }
@@ -5259,11 +5812,34 @@ impl TurnDisplay {
             self.started_inputs.insert(id.to_owned(), input.clone());
         }
         if let Some(live) = &self.live {
+            if super::presentation::current().compact && !self.finished.contains_key(id) {
+                if let Some(lines) =
+                    super::tool_view::compact::expanded_shell_header(name, input, false)
+                {
+                    let next = self.numbers.values().copied().max().unwrap_or(0) + 1;
+                    let number = *self.numbers.entry(id.to_owned()).or_insert(next);
+                    let _ = live.updates.send(Update::ShellCommand(
+                        id.to_owned(),
+                        super::tool_view::numbered(lines, Some(number)),
+                    ));
+                }
+            }
             if self.tools.contains_key(id) || self.finished.contains_key(id) {
                 return;
             }
-            self.tools.insert(id.to_owned(), (Instant::now(), input.clone()));
-            live.detail(id, name, &format!("Input:\n{}", input));
+            self.tools
+                .insert(id.to_owned(), (Instant::now(), name.to_owned()));
+            if super::presentation::current().compact
+                && !matches!(name, "Bash" | "PowerShell" | "Python")
+            {
+                let _ = live.updates.send(Update::Detail(
+                    id.into(),
+                    name.into(),
+                    format!("Input:\n{input:#}"),
+                ));
+            } else {
+                live.detail(id, name, &format!("Input:\n{}", input));
+            }
             // The call is printed once, with its result, when it finishes; the
             // status line names what is running meanwhile.
             let label = super::tool_view::display_label(name, input, self.workspace.as_deref(), title);
@@ -5333,97 +5909,220 @@ impl TurnDisplay {
         if let Some(live) = &self.live {
             let previous = self.tools.remove(id);
             let elapsed = previous.as_ref().map(|(start, _)| start.elapsed());
-            let body = format!("Input:\n{}\n\nOutput:\n{}", effective_input, output);
-            live.detail(
-                id,
-                &format!("{name} - {}", if failed { "error" } else { "completed" }),
-                &body,
-            );
-            let change = matches!(name, "Write" | "Edit" | "MultiEdit" | "ApplyPatch")
-                .then(|| change_view::change(output, failed))
-                .flatten();
-            if let Some(lines) = change {
-                live.detail(
-                    id,
-                    &format!("{name} - completed"),
-                    &format!("{}\n\n{}", change_view::plain(&lines), body),
-                );
-                let display_lines = super::tool_view::numbered(
-                    change_view::change_in_workspace(output, failed, self.workspace.as_deref())
-                        .unwrap_or_else(|| lines.clone()), self.numbers.get(id).copied());
-                // Summary plus four diff rows; a click, where the terminal reports one,
-                // shows the diff. Ctrl+O has the full text regardless.
-                if display_lines.len() > 1 {
-                    let short = change_view::collapsed_change(&display_lines);
-                    let mut full = display_lines;
-                    full.push(change_view::muted(super::tool_view::COLLAPSE_HINT));
-                    live.finished(id, name, failed, short, Some(full));
-                } else {
-                    live.finished(id, name, failed, display_lines, None);
-                }
+            if super::presentation::current().compact {
+                self.compact_finished(live, id, name, &effective_input, output, failed, elapsed);
             } else {
-                let label_input = &effective_input;
-                let number = self.numbers.get(id).copied();
-                let title = self.tool_titles.get(id).map(String::as_str);
-                let short = super::tool_view::numbered(super::tool_view::titled(super::tool_view::finished(
-                    name,
-                    label_input,
-                    output,
-                    failed,
-                    elapsed,
-                    self.workspace.as_deref(),
-                ), name, title, failed), number);
-                if name != "TodoWrite" {
-                    let full = super::tool_view::numbered(
-                        super::tool_view::titled(
-                            super::tool_view::expanded_block(
-                                name,
-                                label_input,
-                                output,
-                                failed,
-                                elapsed,
-                                self.workspace.as_deref(),
-                            ),
-                            name,
-                            title,
-                            failed,
-                        ),
-                        number,
-                    );
-                    if let Some(task) = super::tool_view::background_shell_id(name, output, failed)
-                    {
-                        let _ = live.updates.send(Update::BackgroundFinished(
-                            id.into(),
-                            name.into(),
-                            failed,
-                            short,
-                            full,
-                            task,
-                        ));
-                    } else {
-                        let compact = super::tool_view::compact_label(name, label_input);
-                        live.finished(id, &compact, failed, short, Some(full));
-                    }
-                } else {
-                    live.finished(id, name, failed, short, None);
-                }
+                self.default_finished(live, id, name, &effective_input, output, failed, elapsed);
             }
             let _ = live.updates.send(Update::Copy(
                 self.numbers[id],
                 super::tool_view::copy_command(name, &effective_input),
                 super::tool_view::named_result_text(name, output),
             ));
-            if name == "ExitPlanMode" && !failed {
-                if let Ok(value) = serde_json::from_str::<Value>(output) {
-                    if let Some(plan) = value["plan"].as_str().filter(|_| value["approved"] == true)
-                    {
-                        live.notice(&format!("Approved plan:\n\n{plan}"));
-                    }
-                }
-            }
             live.activity("Working");
         } else {
-            self.fallback.tool_finished(id, name, &effective_input, output, failed);
+            self.fallback
+                .tool_finished(id, name, &effective_input, output, failed);
+        }
+    }
+    /// The executor has stopped and drained its events. Reconcile only calls
+    /// still pending in this view, including results saved during cancellation.
+    pub(crate) fn finish_interrupted_calls(&mut self) {
+        if !super::presentation::current().compact || self.tools.is_empty() {
+            return;
+        }
+        let mut pending: Vec<_> = self.tools.keys().cloned().collect();
+        pending.sort_by_key(|id| self.numbers[id]);
+        for id in pending {
+            if let Some(viewer) = &self.viewer {
+                match viewer.read(|history| history.finished_occurrence(&id)) {
+                    Ok(Some(row)) => {
+                        let input = row
+                            .input
+                            .as_deref()
+                            .and_then(|json| serde_json::from_str(json).ok())
+                            .unwrap_or_default();
+                        if let Some(output) = row.output {
+                            self.tool_finished(&id, &row.name, &input, &output, row.is_error);
+                            continue;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => self.notice(&format!("Could not read the tool outcome: {error}")),
+                }
+            }
+            let name = self.tools[&id].1.clone();
+            self.tool_finished(
+                &id,
+                &name,
+                &Value::Null,
+                deepseek_code_core::db::message_repo::UNFINISHED_TOOL_RESULT,
+                true,
+            );
+        }
+    }
+
+    fn default_finished(
+        &self,
+        live: &LiveTurn,
+        id: &str,
+        name: &str,
+        effective_input: &Value,
+        output: &str,
+        failed: bool,
+        elapsed: Option<Duration>,
+    ) {
+        let body = format!("Input:\n{}\n\nOutput:\n{}", effective_input, output);
+        live.detail(
+            id,
+            &format!("{name} - {}", if failed { "error" } else { "completed" }),
+            &body,
+        );
+        let change = matches!(name, "Write" | "Edit" | "MultiEdit" | "ApplyPatch")
+            .then(|| change_view::change(output, failed))
+            .flatten();
+        if let Some(lines) = change {
+            live.detail(
+                id,
+                &format!("{name} - completed"),
+                &format!("{}\n\n{}", change_view::plain(&lines), body),
+            );
+            let display_lines = super::tool_view::numbered(
+                change_view::change_in_workspace(output, failed, self.workspace.as_deref())
+                    .unwrap_or_else(|| lines.clone()),
+                self.numbers.get(id).copied(),
+            );
+            // Summary plus four diff rows; a click, where the terminal reports one,
+            // shows the diff. Ctrl+O has the full text regardless.
+            if display_lines.len() > 1 {
+                let short = change_view::collapsed_change(&display_lines);
+                let mut full = display_lines;
+                full.push(change_view::muted(super::tool_view::COLLAPSE_HINT));
+                live.finished(id, name, failed, short, Some(full));
+            } else {
+                live.finished(id, name, failed, display_lines, None);
+            }
+        } else {
+            let label_input = effective_input;
+            let number = self.numbers.get(id).copied();
+            let title = self.tool_titles.get(id).map(String::as_str);
+            let short = super::tool_view::numbered(
+                super::tool_view::titled(
+                    super::tool_view::finished(
+                        name,
+                        label_input,
+                        output,
+                        failed,
+                        elapsed,
+                        self.workspace.as_deref(),
+                    ),
+                    name,
+                    title,
+                    failed,
+                ),
+                number,
+            );
+            if name != "TodoWrite" {
+                let full = super::tool_view::numbered(
+                    super::tool_view::titled(
+                        super::tool_view::expanded_block(
+                            name,
+                            label_input,
+                            output,
+                            failed,
+                            elapsed,
+                            self.workspace.as_deref(),
+                        ),
+                        name,
+                        title,
+                        failed,
+                    ),
+                    number,
+                );
+                if let Some(task) = super::tool_view::shell_receipt(name, output, failed) {
+                    let _ = live.updates.send(Update::BackgroundFinished(
+                        id.into(),
+                        name.into(),
+                        failed,
+                        short,
+                        full,
+                        task,
+                    ));
+                } else {
+                    let compact = super::tool_view::compact_label(name, label_input);
+                    live.finished(id, &compact, failed, short, Some(full));
+                }
+            } else {
+                live.finished(id, name, failed, short, None);
+            }
+        }
+        if name == "ExitPlanMode" && !failed {
+            if let Ok(value) = serde_json::from_str::<Value>(output) {
+                if let Some(plan) = value["plan"].as_str().filter(|_| value["approved"] == true) {
+                    live.notice(&format!("Approved plan:\n\n{plan}"));
+                }
+            }
+        }
+    }
+    fn compact_finished(
+        &self,
+        live: &LiveTurn,
+        id: &str,
+        name: &str,
+        effective_input: &Value,
+        output: &str,
+        failed: bool,
+        elapsed: Option<Duration>,
+    ) {
+        use super::tool_view;
+        let mut body = format!("Input:\n{}\n\nOutput:\n{}", effective_input, output);
+        if let Some(diff) = change_view::details(name, output, failed) {
+            body = format!("{diff}\n\n{body}");
+        }
+        live.detail(
+            id,
+            &format!("{name} - {}", if failed { "error" } else { "completed" }),
+            &body,
+        );
+        let display = tool_view::display_receipt(name, output, self.viewer.as_ref());
+        let title = self.tool_titles.get(id).map(String::as_str);
+        let number = self.numbers.get(id).copied();
+        let numbered =
+            |lines| tool_view::numbered(tool_view::titled(lines, name, title, failed), number);
+        let workspace = self.workspace.as_deref();
+        let short = numbered(tool_view::finished(
+            name,
+            effective_input,
+            &display,
+            failed,
+            elapsed,
+            workspace,
+        ));
+        let full = numbered(tool_view::expanded_block(
+            name,
+            effective_input,
+            &display,
+            failed,
+            elapsed,
+            workspace,
+        ));
+        if let Some(task) = tool_view::shell_receipt(name, output, failed) {
+            let _ = live.updates.send(Update::BackgroundFinished(
+                id.into(),
+                name.into(),
+                failed,
+                short,
+                full,
+                task,
+            ));
+        } else {
+            live.finished(
+                id,
+                &tool_view::compact_label(name, effective_input),
+                failed,
+                short,
+                Some(full),
+            );
         }
     }
     /// Lines written into the transcript as they are, such as a rejected plan.
@@ -5753,12 +6452,12 @@ mod completion_tests {
         state.block_start = true;
         stream_text(&mut state, &mut screen, "partial");
         assert_eq!(screen.logged.len(), 2);
-        assert_eq!(screen.logged[1], "");
+        assert_eq!(screen.logged[1].1, "");
         stream_text(&mut state, &mut screen, " answer");
         assert_eq!(screen.logged.len(), 2);
         finish_answer(&mut state, &mut screen);
         assert_eq!(screen.logged.len(), 3);
-        assert!(screen.logged[2].contains("partial answer"));
+        assert!(screen.logged[2].1.contains("partial answer"));
     }
 
     #[test]
@@ -5772,8 +6471,8 @@ mod completion_tests {
         state.block_start = true;
         log_answer_line(&mut state, &mut screen, "answer");
         assert_eq!(screen.logged.len(), 3);
-        assert_eq!(screen.logged[1], "");
-        assert!(screen.logged[2].contains("answer"));
+        assert_eq!(screen.logged[1].1, "");
+        assert!(screen.logged[2].1.contains("answer"));
     }
 
     #[test]
@@ -5785,7 +6484,9 @@ mod completion_tests {
         let mut screen = Frame::default();
         finish_thought(&mut state, &mut screen);
         assert!(state.thinking_span.is_none());
-        assert!(screen.logged[0].contains("Thought for 1s 2 lines (click to expand)"));
+        assert!(screen.logged[0]
+            .1
+            .contains("Thought for 1s 2 lines (click to expand)"));
     }
 
     #[test]
@@ -5902,6 +6603,7 @@ mod mcp_started_tests {
 
     #[test]
     fn started_mcp_call_reaches_scrollback_without_expansion_or_frame_clipping() {
+        let _presentation = crate::terminal::presentation::scoped(false, true);
         let temp = tempfile::tempdir().unwrap();
         let mut display =
             TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();
@@ -5924,20 +6626,25 @@ mod mcp_started_tests {
             .unwrap();
         assert!(super::super::tool_view::is_mcp_header(&header));
         let mut screen = Frame::default();
-        let block = screen.log_block(vec![header.clone()], vec![header.clone()]);
-        screen.tool_blocks.insert("one".into(), block);
-        let text = super::super::tool_view::plain_terminal_text(&screen.logged.concat());
-        assert!(text.contains(&format!("{name}({input})")));
         let mut state = State::new("ask".into());
-        state.running.push(Running {
-            id: "one".into(),
-            header,
-            started: Instant::now(),
-            shell: false,
-        });
-        let (rows, _) = running_lines(&state, 30, 2, false, 2, screen.first_running_header_logged(&state));
+        screen.start_call(&mut state, "one".into(), header, false);
+        let rows = screen.scrollback.all();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].contains("Running"));
+        let text = super::super::tool_view::plain_terminal_text(&rows[0]);
+        assert!(text.contains(name));
+        assert!(text.ends_with("(click to expand)"));
+        let (rows, _) = running_lines(
+            &state,
+            30,
+            2,
+            false,
+            2,
+            screen.first_running_header_logged(&state),
+        );
+        assert!(
+            rows.is_empty(),
+            "pending status belongs inside the compact disclosure"
+        );
         let output =
             serde_json::json!([{"type":"text","text":"MCP body\nsecond line"}]).to_string();
         let short = super::super::tool_view::finished(name, &input, &output, false, None, None);
@@ -5946,7 +6653,12 @@ mod mcp_started_tests {
         let text =
             super::super::tool_view::plain_terminal_text(&screen.scrollback.all().join("\n"));
         assert_eq!(text.matches(name).count(), 1);
+        assert!(!text.contains("MCP body"));
+        assert!(screen.scrollback.toggle_history(0));
+        let text =
+            super::super::tool_view::plain_terminal_text(&screen.scrollback.all().join("\n"));
         assert!(text.contains("MCP body"));
+        assert!(text.contains("second line"));
         assert!(!text.contains("Exploration:"));
         assert!(!text.contains("\"type\""));
     }
@@ -6042,3 +6754,6 @@ mod mcp_started_tests {
 
 #[cfg(test)]
 mod running_status_tests;
+
+#[cfg(test)]
+mod golden;

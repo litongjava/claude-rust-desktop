@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const GLOB_LIMIT: usize = 100;
+const GLOB_MAX_PATTERNS: usize = 50;
 const DEFAULT_HEAD_LIMIT: usize = 250;
 const MAX_LINE_CHARS: usize = 500;
 
@@ -14,14 +15,14 @@ pub fn definitions() -> Vec<super::ToolDefinition> {
         super::ToolDefinition {
             summary: Some("Find files by glob pattern".into()),
             name: "Glob".into(),
-            description: "Find files by glob pattern. Glob walks the directory (the working directory by default), skips .git and .gitignore matches, and matches the pattern against each file path. Results are file paths ordered newest first and capped at 100; when more match, the result says how to narrow the search. Prefer Glob over shell find and batch independent Glob calls in parallel in one turn.".into(),
+            description: "Find files by glob pattern(s). Glob walks the directory (the working directory by default), skips .git and .gitignore matches, and matches `pattern` (or all entries in `patterns` in a single walk) against each file path. Results are deduplicated file paths ordered newest first and capped at 100; when more match, the result says how to narrow the search. Prefer Glob over shell find and batch independent Glob calls in parallel in one turn.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "pattern": {"description": "Glob pattern matched against file paths, such as \"src/**/*.rs\".", "type": "string"},
+                    "pattern": {"description": "Single glob pattern matched against file paths, such as \"src/**/*.rs\". Provide either pattern or patterns.", "type": "string"},
+                    "patterns": {"description": "Multiple glob patterns matched in a single directory walk, such as [\"src/**/*.rs\", \"crates/**/Cargo.toml\"]. Results are deduplicated and ordered newest first.", "type": "array", "items": {"type": "string"}, "minItems": 1},
                     "path": {"description": "Directory to walk; defaults to the working directory.", "type": "string"}
                 },
-                "required": ["pattern"],
                 "additionalProperties": false
             }),
         },
@@ -75,19 +76,56 @@ fn sort_by_mtime(paths: &mut [PathBuf]) {
     paths.sort_by_cached_key(|path| (std::cmp::Reverse(modified(path)), path.clone()));
 }
 
+fn parse_glob_patterns(input: &Value) -> Result<Vec<String>> {
+    let has_single = input.get("pattern").is_some_and(|v| !v.is_null());
+    let has_many = input.get("patterns").is_some_and(|v| !v.is_null());
+    anyhow::ensure!(
+        !(has_single && has_many),
+        "Provide either pattern or patterns, not both"
+    );
+    if has_many {
+        let items = input["patterns"]
+            .as_array()
+            .ok_or_else(|| anyhow!("patterns must be an array of glob strings"))?;
+        anyhow::ensure!(!items.is_empty(), "patterns must not be empty");
+        anyhow::ensure!(
+            items.len() <= GLOB_MAX_PATTERNS,
+            "patterns supports at most {GLOB_MAX_PATTERNS} entries"
+        );
+        let mut patterns = Vec::with_capacity(items.len());
+        for item in items {
+            let pat = item
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| anyhow!("each entry in patterns must be a non-empty string"))?;
+            patterns.push(pat.to_owned());
+        }
+        Ok(patterns)
+    } else {
+        let pat = input["pattern"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("pattern or patterns required"))?;
+        Ok(vec![pat.to_owned()])
+    }
+}
+
 pub fn glob(input: Value, cwd: &str) -> Result<Value> {
-    let pattern = input["pattern"]
-        .as_str()
-        .ok_or_else(|| anyhow!("pattern required"))?;
+    let patterns = parse_glob_patterns(&input)?;
     let base = super::resolve_read_path(input["path"].as_str().unwrap_or(cwd), cwd)?;
     anyhow::ensure!(
         Path::new(&base).is_dir(),
         "Directory does not exist: {base}"
     );
-    let matcher = globset::GlobBuilder::new(&pattern.replace('\\', "/"))
-        .literal_separator(true)
-        .build()?
-        .compile_matcher();
+    let mut set_builder = globset::GlobSetBuilder::new();
+    for pattern in &patterns {
+        set_builder.add(
+            globset::GlobBuilder::new(&pattern.replace('\\', "/"))
+                .literal_separator(true)
+                .build()?,
+        );
+    }
+    let matcher = set_builder.build()?;
     let base_path = Path::new(&base);
     let mut files = Vec::new();
     for entry in walker(base_path).build().filter_map(|e| e.ok()) {
@@ -463,6 +501,40 @@ mod tests {
         assert_eq!(
             glob(json!({"pattern":"*.md"}), root.to_str().unwrap()).unwrap()["content"],
             "No files found"
+        );
+    }
+
+    #[test]
+    fn glob_supports_multiple_patterns_deduplicated_and_validates_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("Cargo.toml"), "").unwrap();
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        std::fs::write(root.join("README.md"), "").unwrap();
+
+        let out = glob(
+            json!({"patterns": ["**/*.rs", "*.toml", "src/*.rs"]}),
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        let files: Vec<&str> = out["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f.as_str().unwrap())
+            .collect();
+        assert_eq!(files.len(), 2, "overlapping patterns must deduplicate: {out}");
+        assert!(files.iter().any(|f| f.ends_with("lib.rs")));
+        assert!(files.iter().any(|f| f.ends_with("Cargo.toml")));
+
+        assert!(glob(json!({"patterns": []}), root.to_str().unwrap()).is_err());
+        assert!(
+            glob(
+                json!({"pattern": "*.rs", "patterns": ["*.toml"]}),
+                root.to_str().unwrap()
+            )
+            .is_err()
         );
     }
 }

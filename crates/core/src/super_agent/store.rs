@@ -116,7 +116,7 @@ pub(crate) trait TaskDatabase {
         None
     }
 
-    const ROUTED_TASKS: &'static str = "sa_tasks";
+    const ROUTED_TASKS: &'static str = "deepseek_code_sa_tasks";
     fn task_read<T>(&self, f: impl FnOnce(&Connection) -> AnyResult<T>) -> AnyResult<T>;
     fn task_write<T>(
         &self,

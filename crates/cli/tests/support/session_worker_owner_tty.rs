@@ -698,9 +698,21 @@ async fn refused_package_toggle(enabled: bool) {
             .any(|s| s.id == "plugin:busy-plugin:child" && s.running),
         enabled
     );
-    worker::shutdown(&fixture.paths.data_dir, &fixture.session)
-        .await
-        .unwrap();
+    // Shutdown refuses an active turn; the held turn ends shortly after the
+    // panel becomes available again.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match worker::shutdown(&fixture.paths.data_dir, &fixture.session).await {
+                Ok(()) => break,
+                Err(error) if error.to_string().contains("active turn") => {
+                    tokio::time::sleep(Duration::from_millis(50)).await
+                }
+                Err(error) => panic!("{error:#}"),
+            }
+        }
+    })
+    .await
+    .expect("worker kept the held turn active");
 }
 
 #[tokio::test]

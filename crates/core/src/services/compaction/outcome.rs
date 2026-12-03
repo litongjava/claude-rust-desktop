@@ -1,4 +1,4 @@
-//! Outcome contracts for the producer envelopes stored in tool_calls.output.
+//! Outcome contracts for the producer envelopes stored in the tool_calls output column.
 //! A tool's payload can itself contain arbitrary JSON. Only its contract may
 //! interpret that JSON as the outcome of this invocation.
 use serde_json::Value;

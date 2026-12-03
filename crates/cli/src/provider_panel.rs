@@ -275,6 +275,16 @@ const CONNECTION_PRESETS: &[ConnectionPreset] = &[
         key_prompt: "Get an API key at https://openrouter.ai/keys",
     },
     ConnectionPreset {
+        id: "openference",
+        name: "Openference",
+        protocols_display: "OpenAI / Anthropic",
+        host: "api.openference.com",
+        default_protocol: Protocol::OpenAI,
+        default_url: "https://api.openference.com/v1",
+        key_env: "OPENFERENCE_API_KEY",
+        key_prompt: "Get an API key at https://openference.com/docs",
+    },
+    ConnectionPreset {
         id: "taotoken",
         name: "TaoToken",
         protocols_display: "OpenAI / Anthropic",

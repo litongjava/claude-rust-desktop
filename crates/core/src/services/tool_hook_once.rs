@@ -59,8 +59,9 @@ impl HookRunner {
                 .take_while(|entry| !std::ptr::eq(*entry, hook))
                 .filter(|entry| entry.event == hook.event)
                 .count();
+            // Bash reads these exports from the data directory, so write them there.
             super::super::session_environment::hook_file(
-                self.once_directory.parent().unwrap_or(&self.workspace),
+                &self.data_dir,
                 session,
                 hook.event,
                 index,

@@ -204,53 +204,59 @@ impl ToolLoopExecutor {
             schema.ok_or_else(|| anyhow!("Tool schema unavailable for approved input: {tool}"))?;
         crate::structured_output::validate_result(&schema, &input.to_string())
             .map_err(|error| anyhow!("Invalid approved tool input: {error}"))?;
-        let path_keys: &[&str] = match tool {
-            "Write" | "Edit" | "Read" | "MultiEdit" => &["file_path"],
-            "NotebookEdit" => &["notebook_path", "path"],
-            "ListDir" | "Grep" | "Glob" => &["path"],
-            "Bash" | "Shell" => &["cwd"],
-            "LSP" | "lsp" => &["filePath", "path"],
-            "worktree" | "EnterWorktree" => &["path", "name"],
-            _ => &[],
+        let paths_to_validate: Vec<&str> = if tool == "Read" {
+            crate::tools::read::requested_paths(input)
+        } else {
+            let path_keys: &[&str] = match tool {
+                "Write" | "Edit" | "MultiEdit" => &["file_path"],
+                "NotebookEdit" => &["notebook_path", "path"],
+                "ListDir" | "Grep" | "Glob" => &["path"],
+                "Bash" | "Shell" => &["cwd"],
+                "LSP" | "lsp" => &["filePath", "path"],
+                "worktree" | "EnterWorktree" => &["path", "name"],
+                _ => &[],
+            };
+            path_keys
+                .iter()
+                .filter_map(|key| input.get(*key).and_then(Value::as_str))
+                .collect()
         };
-        for key in path_keys {
-            if let Some(path) = input.get(*key).and_then(Value::as_str) {
-                if edit_grant && crate::permissions::PermissionManager::is_file_edit_tool(tool) {
-                    continue;
-                }
-                // The exact session plan document has a separate checked runtime-data scope.
-                if self.memory_target(tool, input)?.is_some()
-                    || self.is_plan_document_tool(tool, input)
-                    || self.permission_manager.as_ref().is_some_and(|manager| {
-                        manager.get_mode() == crate::permissions::PermissionMode::BypassPermissions
-                            || (manager.get_mode() != crate::permissions::PermissionMode::PlanMode
-                                && crate::permissions::PermissionManager::is_file_edit_tool(tool)
-                                && self
-                                    .conv_id
-                                    .as_deref()
-                                    .is_some_and(|session| manager.edit_session_allowed(session)))
-                            || (manager.get_mode() == crate::permissions::PermissionMode::Auto
-                                && matches!(
-                                    tool,
-                                    "Read"
-                                        | "Glob"
-                                        | "Grep"
-                                        | "ListDir"
-                                        | "Write"
-                                        | "Edit"
-                                        | "MultiEdit"
-                                        | "NotebookEdit"
-                                ))
-                            || (manager.get_mode() == crate::permissions::PermissionMode::PlanMode
-                                && matches!(tool, "Read" | "Glob" | "Grep" | "ListDir"))
-                    })
-                    || (tool == "Read"
-                        && crate::tools::screenshot_file::readable(std::path::Path::new(path)))
-                {
-                    continue;
-                }
-                validate_workspace_path(path, &self.workspace_cwd, &self.allowed_directories)?;
+        for path in paths_to_validate {
+            if edit_grant && crate::permissions::PermissionManager::is_file_edit_tool(tool) {
+                continue;
             }
+            // The exact session plan document has a separate checked runtime-data scope.
+            if self.memory_target(tool, input)?.is_some()
+                || self.is_plan_document_tool(tool, input)
+                || self.permission_manager.as_ref().is_some_and(|manager| {
+                    manager.get_mode() == crate::permissions::PermissionMode::BypassPermissions
+                        || (manager.get_mode() != crate::permissions::PermissionMode::PlanMode
+                            && crate::permissions::PermissionManager::is_file_edit_tool(tool)
+                            && self
+                                .conv_id
+                                .as_deref()
+                                .is_some_and(|session| manager.edit_session_allowed(session)))
+                        || (manager.get_mode() == crate::permissions::PermissionMode::Auto
+                            && matches!(
+                                tool,
+                                "Read"
+                                    | "Glob"
+                                    | "Grep"
+                                    | "ListDir"
+                                    | "Write"
+                                    | "Edit"
+                                    | "MultiEdit"
+                                    | "NotebookEdit"
+                            ))
+                        || (manager.get_mode() == crate::permissions::PermissionMode::PlanMode
+                            && matches!(tool, "Read" | "Glob" | "Grep" | "ListDir"))
+                })
+                || (tool == "Read"
+                    && crate::tools::screenshot_file::readable(std::path::Path::new(path)))
+            {
+                continue;
+            }
+            validate_workspace_path(path, &self.workspace_cwd, &self.allowed_directories)?;
         }
         if let Some(reason) = self.permission_hard_denial_for(tool, input, pre_tool_hook) {
             anyhow::bail!("Permission denied for approved input: {reason}");

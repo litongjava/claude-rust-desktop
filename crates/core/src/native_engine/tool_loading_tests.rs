@@ -3058,6 +3058,60 @@ async fn monitor_is_deferred_and_loadable() {
     assert!(next.contains("Monitor"), "{next:?}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn file_memory_write_rejects_dangling_links_to_absent_managed_files() {
+    use crate::services::{memory_files::FileMemory, EnvironmentCredentials, ServiceContext};
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let paths = crate::runtime::RuntimePaths::new(root.join("session-store")).unwrap();
+    let service = ServiceContext::open(paths, Arc::new(EnvironmentCredentials)).unwrap();
+    let session = crate::runtime::SessionStore::new(service.db.clone())
+        .create(&root, "fixture", "fixture")
+        .unwrap();
+    let memory = FileMemory::session(&service, &session).unwrap();
+    memory.store(false).unwrap();
+    let target = memory.directory.join("new.md");
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    symlink(&target, outside.join("absolute")).unwrap();
+    symlink(
+        std::path::Path::new("..").join(target.strip_prefix(&root).unwrap()),
+        outside.join("relative"),
+    )
+    .unwrap();
+    symlink("relative", outside.join("chain")).unwrap();
+    symlink("ordinary.md", outside.join("ordinary")).unwrap();
+    assert!(memory
+        .target("Write", &json!({"file_path":outside.join("ordinary")}), "")
+        .unwrap()
+        .is_none());
+    let mut executor = executor(&root)
+        .with_conv_id(session)
+        .with_file_memory(memory);
+    executor
+        .permission_manager
+        .as_ref()
+        .unwrap()
+        .set_mode(crate::permissions::PermissionMode::DontAsk);
+
+    for name in ["absolute", "relative", "chain"] {
+        let input = json!({"file_path":outside.join(name), "content":"fixture"});
+        assert!(!target.try_exists().unwrap());
+        let (_, output, failed) = executor.execute_tool_call("Write", &input, name).await;
+        assert!(
+            failed && output.contains("Only the current session's memory scopes are accessible"),
+            "{name}: {output}"
+        );
+        assert!(
+            !target.try_exists().unwrap(),
+            "{name} created the managed target"
+        );
+    }
+}
+
 #[tokio::test]
 async fn file_memory_tool_dispatch_preserves_path_rules_hooks_roles_and_plan() {
     use crate::permissions::{rules::PermissionAction, PermissionMode, PermissionResult};

@@ -741,7 +741,9 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["mcpServers"]["w"]["enabled"], false);
         let status = manager.get_server("w").await.unwrap();
-        assert!(status.enabled && status.running);
+        // The saved intent is applied at once: tool calls stop using the server
+        // while the refused stop stays recorded as its error.
+        assert!(!status.enabled && !status.running);
         assert_eq!(status.error.as_deref(), Some(error.as_str()));
         assert_eq!(
             manager.reconcile_config().await.unwrap_err().to_string(),

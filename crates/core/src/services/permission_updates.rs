@@ -224,7 +224,7 @@ fn prepare(raw: RawUpdate) -> Result<Prepared> {
     }
 }
 
-fn lock_settings(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn lock_settings(path: &Path) -> Result<std::fs::File> {
     let directory = path.parent().context("Settings parent missing")?;
     std::fs::create_dir_all(directory)?;
     let name = path
