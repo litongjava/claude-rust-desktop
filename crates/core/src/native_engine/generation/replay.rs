@@ -25,6 +25,7 @@ pub(super) struct Replay<'a> {
     pub focus: &'a str,
     pub has_main_turn: bool,
     pub source_tokens: u64,
+    pub previous_window: Option<Value>,
     pub media: Vec<MediaRow>,
 }
 
@@ -36,6 +37,7 @@ pub(in crate::native_engine) async fn summarize_replay(
     has_main_turn: bool,
     wire: WireRequest,
     window: Option<WireRequest>,
+    previous_window: Option<Value>,
     checkpoint: &mut Checkpoint<'_>,
 ) -> Result<crate::services::compaction::GeneratedSummary> {
     // A cold import or oversized history must still be recoverable from before
@@ -76,6 +78,7 @@ pub(in crate::native_engine) async fn summarize_replay(
         focus,
         has_main_turn,
         source_tokens,
+        previous_window,
         media,
     };
     summarize_history(

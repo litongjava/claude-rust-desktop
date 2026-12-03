@@ -536,7 +536,7 @@ fn commit_native_fixture(session: &SessionDb, native: Value) -> Result<String> {
     owner.finish_compaction(
         &owner.claim_compaction()?.unwrap(),
         &deepseek_code_core::services::compaction::GeneratedSummary {
-            context_tokens_before: None,
+            input: Default::default(),
             text: "summary".into(),
             native: Some(native),
         },

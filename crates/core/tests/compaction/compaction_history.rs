@@ -291,7 +291,7 @@ async fn check_opaque_fallback(window: usize, padding: &str) {
             .finish_compaction(
                 &claim,
                 &compaction::GeneratedSummary {
-                    context_tokens_before: None,
+                    input: Default::default(),
                     text: "Native Responses compaction completed.".into(),
                     native: Some(
                         json!({"compaction":true,"api":"openai-responses","items":items,

@@ -535,6 +535,9 @@ pub async fn send(
     provider.ensure_current()?;
     let (client, request) = request.build_split();
     let mut request = request?;
+    if let Some(capture) = &options.compaction_wire {
+        capture.observe(api, &request);
+    }
     if options.recording.is_some() {
         // These are reqwest/hyper's defaults for the byte bodies used by model
         // clients. Making them explicit lets the record include wire headers.

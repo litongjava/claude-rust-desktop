@@ -187,10 +187,17 @@ fn committing_compaction_ends_the_previous_failure_streak() {
     }
 }
 
+/// Evidence from the successful provider POST covering the cut. Segmented or
+/// cached generations without a single such POST leave this empty.
+#[derive(Default, Clone, Copy)]
+pub struct CompactionInput {
+    pub measured: Option<u64>,
+    pub estimated: Option<u64>,
+}
+
 #[derive(Default)]
 pub struct GeneratedSummary {
-    /// Input of a single request covering the full cut, when it was measured.
-    pub context_tokens_before: Option<u64>,
+    pub input: CompactionInput,
     pub text: String,
     pub native: Option<Value>,
 }
@@ -516,20 +523,30 @@ impl CompactionResult {
         count: usize,
         generated: &GeneratedSummary,
     ) -> Self {
-        Self {
+        let mut report = Self {
             message_id,
             summarized_messages: count,
             warnings: Vec::new(),
             summary_path: None,
             export_error: None,
-            context_tokens_before: generated.context_tokens_before,
+            context_tokens_before: None,
             context_tokens_after: None,
-            summary_tokens: generated.native.is_none().then(|| {
-                crate::native_engine::token_counter::TokenCounter::estimate_text(&generated.text)
-            }),
+            summary_tokens: None,
             summary: Some(generated.text.clone()),
             duration_ms: 0,
-        }
+        };
+        report.measure(generated, None);
+        report
+    }
+
+    /// Both inputs come from the transports: the compact POST and the normal
+    /// host’s continuation with only the retained rows.
+    pub(crate) fn measure(&mut self, generated: &GeneratedSummary, retained: Option<u64>) {
+        self.context_tokens_before = generated.input.measured.or(generated.input.estimated);
+        self.context_tokens_after = retained;
+        self.summary_tokens = generated.native.is_none().then(|| {
+            crate::native_engine::token_counter::TokenCounter::estimate_text(&generated.text)
+        });
     }
 
     pub fn notice(&self) -> Vec<String> {
@@ -959,6 +976,7 @@ pub async fn compact(
             options,
         )
         .await?;
+    let before = prepared.before.clone();
     let mut result = commit_with_context(db, prepared, &summary, None)?;
     if let Some(record) = &mut record {
         record.finish(&summary, &result.message_id);
@@ -966,9 +984,16 @@ pub async fn compact(
     let repository = db.select_session(id)?;
     result.duration_ms = started.elapsed().as_millis() as u64;
     result.save_notice(&repository);
-    result.context_tokens_after = engine
-        .retained_compaction_tokens(id, provider_id, model, &result.message_id)
+    let retained = engine
+        .retained_compaction_tokens(
+            id,
+            provider_id,
+            model,
+            &result.message_id,
+            before.as_deref(),
+        )
         .await;
+    result.measure(&summary, retained);
     result.duration_ms = started.elapsed().as_millis() as u64;
     result.save_notice(&repository);
     Ok(result)
@@ -1125,8 +1150,62 @@ pub async fn compact_with_hooks_tracked(
     trigger: &str,
     tracker: Option<&CompactionTracker>,
 ) -> Result<CompactionResult> {
+    compact_on_host(
+        engine,
+        engine,
+        context,
+        workspace,
+        id,
+        provider_id,
+        model,
+        instructions,
+        trigger,
+        tracker,
+    )
+    .await
+}
+
+pub type RetainedTokens<'a> = futures::future::BoxFuture<'a, Option<u64>>;
+
+/// Selects the host that will actually assemble the next model request.
+pub trait ContinuationHost: Sync {
+    fn retained_tokens<'a>(
+        &'a self,
+        id: &'a str,
+        provider: &'a str,
+        model: &'a str,
+        boundary: &'a str,
+        before: Option<&'a str>,
+    ) -> RetainedTokens<'a>;
+}
+
+impl ContinuationHost for NativeEngine {
+    fn retained_tokens<'a>(
+        &'a self,
+        id: &'a str,
+        provider: &'a str,
+        model: &'a str,
+        boundary: &'a str,
+        before: Option<&'a str>,
+    ) -> RetainedTokens<'a> {
+        Box::pin(self.retained_compaction_tokens(id, provider, model, boundary, before))
+    }
+}
+
+pub async fn compact_on_host(
+    engine: &NativeEngine,
+    host: &dyn ContinuationHost,
+    context: &super::ServiceContext,
+    workspace: &std::path::Path,
+    id: &str,
+    provider_id: &str,
+    model: &str,
+    instructions: &str,
+    trigger: &str,
+    tracker: Option<&CompactionTracker>,
+) -> Result<CompactionResult> {
     compact_hooks(
-        Some((engine, provider_id)),
+        Some((host, provider_id)),
         context,
         workspace,
         id,
@@ -1152,7 +1231,7 @@ pub async fn compact_with_hooks_tracked(
 }
 
 async fn compact_hooks<F, Fut>(
-    selection: Option<(&NativeEngine, &str)>,
+    selection: Option<(&dyn ContinuationHost, &str)>,
     context: &super::ServiceContext,
     workspace: &std::path::Path,
     id: &str,
@@ -1229,6 +1308,7 @@ where
             ),
         };
     warnings.extend(start_warnings);
+    let before = prepared.before.clone();
     let mut result = commit_with_context(&context.db, prepared, &summary, Some(&fresh_context))?;
     if let Some(record) = &mut record {
         record.finish(&summary, &result.message_id);
@@ -1241,15 +1321,6 @@ where
     result.warnings = warnings.clone();
     if let Some(tracker) = tracker {
         tracker.record_result(&result);
-    }
-    if let Some((engine, provider)) = selection {
-        result.context_tokens_after = engine
-            .retained_compaction_tokens(id, provider, model, &result.message_id)
-            .await;
-        result.save_notice(&repository);
-        if let Some(tracker) = tracker {
-            tracker.record_result(&result);
-        }
     }
     if let Some(runner) = &runner {
         match runner
@@ -1264,10 +1335,19 @@ where
             Err(error) => warnings.push(format!("PostCompact hook: {error:#}")),
         }
     }
+    if let Some((host, provider)) = selection {
+        let retained = host
+            .retained_tokens(id, provider, model, &result.message_id, before.as_deref())
+            .await;
+        result.measure(&summary, retained);
+    }
     result.warnings = warnings;
     // The caller waits for these post steps, so the report includes them.
     result.duration_ms = started.elapsed().as_millis() as u64;
     result.save_notice(&repository);
+    if let Some(tracker) = tracker {
+        tracker.record_result(&result);
+    }
     Ok(result)
 }
 

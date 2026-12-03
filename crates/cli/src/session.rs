@@ -9,7 +9,7 @@ use crate::{
     config::Selection,
 };
 use anyhow::{bail, Context, Result};
-use deepseek_code_core::services::session_worker::{McpOp, McpResult};
+use deepseek_code_core::services::session_worker::{McpOp, McpResult, RequestLaunch};
 use deepseek_code_core::{
     cache::FileCache,
     db::message_repo,
@@ -165,7 +165,21 @@ pub(crate) enum McpHost<'a> {
     Resident(&'a WorkerMcp),
 }
 
+impl TryFrom<&Cli> for RequestLaunch {
+    type Error = anyhow::Error;
+
+    fn try_from(cli: &Cli) -> Result<Self> {
+        Ok(Self {
+            system: cli.system_prompt_text()?,
+            schema: cli.response_schema()?,
+            effort: cli.effort.clone(),
+            max_tokens: cli.max_tokens,
+        })
+    }
+}
+
 pub struct Session {
+    request_launch: std::sync::Mutex<RequestLaunch>,
     pub(crate) binding_requester: String,
     launch_binding_rejected: bool,
     pub(crate) binding: deepseek_code_core::native_engine::session_binding::ActiveBinding,
@@ -648,8 +662,12 @@ impl Session {
     /// Only the frontend that admitted these launch arguments may apply their
     /// per-request overrides. Worker turn arguments already belong to a validated admission.
     pub(crate) fn admitted_launch_options<'a>(&self, cli: &'a Cli) -> Option<&'a Cli> {
-        (self.owns_startup_transport() ||
-            self.coordination_mode == crate::local_coordination::RegistrationMode::HostOwned).then_some(cli)
+        self.admits_launch_options().then_some(cli)
+    }
+
+    fn admits_launch_options(&self) -> bool {
+        self.owns_startup_transport()
+            || self.coordination_mode == crate::local_coordination::RegistrationMode::HostOwned
     }
 
     pub(crate) async fn use_worker_binding(&mut self, binding: &deepseek_code_core::native_engine::session_binding::SessionBinding) -> Result<()> {
@@ -874,7 +892,7 @@ impl Session {
             "--fork-session requires --resume or --continue"
         );
         let launch_rules = crate::launch_permissions::rules(cli)?;
-        cli.system_prompt_text()?;
+        let request_launch = RequestLaunch::try_from(cli)?;
         deepseek_code_core::config::OrchestrationConfig::init_global()?;
         let db = paths.open_database()?;
         let store = SessionStore::new(db.clone());
@@ -1241,6 +1259,7 @@ impl Session {
         let startup_provider=took_launch_selection.then(|| crate::config::StartupProvider::new(&binding.snapshot().provider_id,cli));
         Ok(Self {
             binding_requester,
+            request_launch: std::sync::Mutex::new(request_launch),
             launch_binding_rejected,
             waiting_for_continue: std::sync::atomic::AtomicBool::new(resumed_id.is_some()),
             run_model_requests: Default::default(),
@@ -2194,12 +2213,94 @@ impl Session {
         Ok(())
     }
 
+    pub(crate) fn admitted_request_launch(&self) -> RequestLaunch {
+        let mut launch = self
+            .request_launch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !self.admits_launch_options() {
+            launch.effort = None;
+            launch.max_tokens = None;
+        }
+        launch
+    }
+
+    /// Build the request in the owning frontend. The caller supplies its rows.
+    pub(crate) async fn request_template(&self, launch: RequestLaunch) -> Result<ChatRequest> {
+        let mut system = match &self.sdk_overrides.system_prompt {
+            Some(prompt) => prompt.clone(),
+            None => launch.system,
+        };
+        let response_schema = match &self.sdk_overrides.response_schema {
+            Some(schema) => Some(schema.clone()),
+            None => launch.schema,
+        };
+        let hook_context = deepseek_code_core::services::session_hooks::context(
+            &self.hook_service_context(),
+            &self.id,
+        )?;
+        if !hook_context.is_empty() {
+            system.push_str("\nSessionStart hook context:\n");
+            system.push_str(&hook_context);
+            system.push('\n');
+        }
+        system.push_str(&crate::display_commands::style_prompt(self)?);
+        system.push_str(&crate::ide_commands::selection_prompt(self).await?);
+        if let Some(goal) = crate::session_commands::goal_prompt(self)? {
+            system.push_str(&goal);
+        }
+        if let Some(extra) = self.session_system_prompt()? {
+            system.push_str(&extra);
+        }
+        Ok(ChatRequest {
+            conversation_id: self.id.clone(),
+            context_boundary: None,
+            assistant_message_id: None,
+            messages: Vec::new(),
+            model: self.binding_state().model.clone(),
+            provider_id: if self.auto_route {
+                None
+            } else {
+                Some(self.binding_state().provider_id.clone())
+            },
+            effort: crate::session_commands::effective_effort(self, launch.effort.as_deref())?,
+            system_prompt: Some(system),
+            standalone_frontend: true,
+            max_tokens: launch.max_tokens,
+            max_turns: None,
+            response_schema,
+            workspace_path: Some(self.workspace.to_string_lossy().into_owned()),
+            temperature: None,
+            top_p: None,
+            reasoning_mode: None,
+        })
+    }
+
+    pub(crate) async fn prepare_request_host(&self, terminal_input: bool) -> Result<bool> {
+        self.configure_turn_host(terminal_input)?;
+        let local_terminal = self.local_terminal_owns_turn(terminal_input)?;
+        let context_usage = if local_terminal {
+            match (
+                self.context_window().await.filter(|window| *window > 0),
+                crate::session_commands::active_history(self),
+            ) {
+                (Some(window), Ok((_, used))) => Some((used as u64, window as u64)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        self.engine.set_context_usage(context_usage);
+        Ok(local_terminal)
+    }
+
     /// Whether a local terminal owns this turn: it either passed its input
     /// reader, or the turn runs in the session worker of a live terminal, whose
     /// control directory proves ownership. The worker case has no `input`.
-    fn local_terminal_owns_turn(&self, input: &Option<TerminalInput>) -> Result<bool> {
+    fn local_terminal_owns_turn(&self, terminal_input: bool) -> Result<bool> {
         Ok(self.sdk_permissions.is_none()
-            && (input.is_some()
+            && (terminal_input
                 || deepseek_code_core::services::background_sessions::worker_directory(
                     &self.paths.data_dir,
                     &self.id,
@@ -2840,6 +2941,8 @@ impl Session {
             let init = self.sdk_init_message().await?;
             crate::sdk_messages::emit_init_once(|| init)?;
         }
+        *self.request_launch.lock().unwrap_or_else(|e| e.into_inner()) =
+            RequestLaunch::try_from(cli)?;
         self.configure_turn_host(input.is_some())?;
         let compaction_failed = if completion.admitted_message.is_none() {
             crate::session_commands::prepare_turn(
@@ -2880,32 +2983,8 @@ impl Session {
                 &mut history,
             )?;
         }
-        let mut system = match &self.sdk_overrides.system_prompt {
-            Some(prompt) => prompt.clone(),
-            None => cli.system_prompt_text()?,
-        };
-        let response_schema = match &self.sdk_overrides.response_schema {
-            Some(schema) => Some(schema.clone()),
-            None => cli.response_schema()?,
-        };
-        let structured_output = response_schema.is_some();
-        let hook_context = deepseek_code_core::services::session_hooks::context(
-            &self.hook_service_context(),
-            &self.id,
-        )?;
-        if !hook_context.is_empty() {
-            system.push_str("\nSessionStart hook context:\n");
-            system.push_str(&hook_context);
-            system.push('\n');
-        }
-        system.push_str(&crate::display_commands::style_prompt(self)?);
-        system.push_str(&crate::ide_commands::selection_prompt(self).await?);
-        if let Some(goal) = crate::session_commands::goal_prompt(self)? {
-            system.push_str(&goal);
-        }
-        if let Some(extra) = self.session_system_prompt()? {
-            system.push_str(&extra);
-        }
+        let mut chat_request = self.request_template(self.admitted_request_launch()).await?;
+        let structured_output = chat_request.response_schema.is_some();
         let cwd = &self.workspace;
         let mut checkpoint = if hook_wake || completion.queued.is_some() {
             None
@@ -2949,51 +3028,19 @@ impl Session {
             && !cli.print
             && !cli.print_short
             && !crate::display_commands::load(self)?.focus;
-        // The model may only ask for a compaction when a local terminal owns the
-        // next prompt; SDK and print runs keep the tool unavailable.
-        let local_terminal = self.local_terminal_owns_turn(input)?;
-        let context_usage = if local_terminal {
-            match (
-                self.context_window().await.filter(|window| *window > 0),
-                crate::session_commands::active_history(self),
-            ) {
-                (Some(window), Ok((_, used))) => Some((used as u64, window as u64)),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        self.engine.set_context_usage(context_usage);
-        let chat_request = ChatRequest {
-            conversation_id: self.id.clone(),
-            context_boundary,
-            assistant_message_id: Some(assistant_id.clone()),
-            messages: history,
-            model: self.binding_state().model.clone(),
-            provider_id: if self.auto_route {
-                None
-            } else {
-                Some(self.binding_state().provider_id.clone())
-            },
-            effort: crate::session_commands::effective_effort(self, self.admitted_launch_options(cli).and_then(|args| args.effort.as_deref()))?,
-            system_prompt: Some(system),
-            standalone_frontend: true,
-            max_tokens: self.admitted_launch_options(cli).and_then(|args| args.max_tokens),
-            max_turns: cli.max_turns.map(|limit| {
-                let spent = turn_goal.as_ref().map_or_else(
-                    || self.run_requests(),
-                    |g| g.model_requests.saturating_sub(g.run_start_requests),
-                );
-                limit
-                    .saturating_sub(spent.min(u64::from(u32::MAX)) as u32)
-                    .max(1)
-            }),
-            response_schema,
-            workspace_path: Some(cwd.to_string_lossy().into_owned()),
-            temperature: None,
-            top_p: None,
-            reasoning_mode: None,
-        };
+        let local_terminal = self.prepare_request_host(input.is_some()).await?;
+        chat_request.context_boundary = context_boundary;
+        chat_request.assistant_message_id = Some(assistant_id.clone());
+        chat_request.messages = history;
+        chat_request.max_turns = cli.max_turns.map(|limit| {
+            let spent = turn_goal.as_ref().map_or_else(
+                || self.run_requests(),
+                |g| g.model_requests.saturating_sub(g.run_start_requests),
+            );
+            limit
+                .saturating_sub(spent.min(u64::from(u32::MAX)) as u32)
+                .max(1)
+        });
         if !hook_wake
             && (self.sdk_overrides.prompt_suggestions
                 || input.is_some()

@@ -298,6 +298,20 @@ pub async fn run_from_env() -> Result<bool> {
                                 |id| jobs::get(&worker.root, id).is_ok_and(|job| job.finished_ms.is_some())) == Admission::Busy;
                             mcp_target.dispatch(request, stream, &receipts, busy);
                         }
+                        Request::RetainedContext { launch, provider, model, boundary, before } => {
+                            let sessions = session.clone();
+                            tokio::spawn(async move {
+                                let mut response = Reply::ok(None);
+                                response.retained_tokens = async {
+                                    let guard = sessions.try_lock().ok()?;
+                                    let session = guard.as_ref()?;
+                                    session.measure_continuation(
+                                        launch, &provider, &model, &boundary, before.as_deref(), true,
+                                    ).await
+                                }.await;
+                                let _ = service::reply(stream, &response).await;
+                            });
+                        }
                         Request::RuntimeStatus => {
                             let source = mcp_target.runtime_status();
                             let response = match tokio::time::timeout(Duration::from_secs(1), source.snapshot()).await {

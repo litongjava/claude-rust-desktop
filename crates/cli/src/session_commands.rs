@@ -1110,7 +1110,7 @@ async fn compact_automatic(
     tracker: CompactionTracker,
     format: OutputFormat,
 ) -> Result<()> {
-    use deepseek_code_core::services::compaction::compact_with_hooks_tracked;
+    use deepseek_code_core::services::compaction::compact_on_host;
     anyhow::ensure!(gate.may_start(), "Automatic compaction is in cooldown");
     let context = crate::services::context(&session.paths)?;
     let state = session.binding_state();
@@ -1119,8 +1119,8 @@ async fn compact_automatic(
         tokio::select! {
             biased;
             _ = session.sdk_cancelled() => None,
-            result = crate::hook_progress::during(&session.id, session.sdk_permissions.is_none(), compact_with_hooks_tracked(
-                &session.engine, &context, &session.workspace, &session.id,
+            result = crate::hook_progress::during(&session.id, session.sdk_permissions.is_none(), compact_on_host(
+                &session.engine, session, &context, &session.workspace, &session.id,
                 &state.provider_id, &state.model, instructions, "auto", Some(&tracker),
             )) => Some(result),
             _ = crate::signals::interrupted() => None,

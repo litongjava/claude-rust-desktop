@@ -253,7 +253,7 @@ fn interrupted_compaction_resumes_checkpoint_and_commits_one_boundary() -> Resul
     let id = owner.finish_compaction(
         &claim,
         &GeneratedSummary {
-            context_tokens_before: None,
+            input: Default::default(),
             text: "done".into(),
             native: Some(native.clone()),
         },

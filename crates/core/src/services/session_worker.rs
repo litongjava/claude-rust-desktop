@@ -163,6 +163,15 @@ pub enum McpResult {
     },
 }
 
+/// Frontend launch options used to build the next ordinary request.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RequestLaunch {
+    pub system: String,
+    pub schema: Option<serde_json::Value>,
+    pub effort: Option<String>,
+    pub max_tokens: Option<u32>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
@@ -176,6 +185,13 @@ pub enum Request {
     },
     Ping,
     RuntimeStatus,
+    RetainedContext {
+        launch: RequestLaunch,
+        provider: String,
+        model: String,
+        boundary: String,
+        before: Option<String>,
+    },
     Bind { identity: String },
     GetBinding { generation: u64 },
     SetBinding { binding: crate::native_engine::session_binding::BindingSnapshot },
@@ -225,6 +241,8 @@ pub struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_status: Option<super::runtime_status::RuntimeStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpResult>,
 }
 pub fn mcp_reply(result: Result<McpResult>) -> Reply {
@@ -252,6 +270,7 @@ impl Reply {
             edit_session: None,
             launch_rules: None,
             runtime_status: None,
+            retained_tokens: None,
             mcp: None,
         }
     }
@@ -269,6 +288,7 @@ impl Reply {
             edit_session: None,
             launch_rules: None,
             runtime_status: None,
+            retained_tokens: None,
             mcp: None,
         }
     }

@@ -137,7 +137,7 @@ mod tests {
         worker.finish_compaction(
             &claim,
             &super::super::compaction::GeneratedSummary {
-                context_tokens_before: None,
+                input: Default::default(),
                 text: "Summary".into(),
                 native: None,
             },

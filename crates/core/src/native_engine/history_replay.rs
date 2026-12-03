@@ -581,7 +581,6 @@ impl ToolLoopExecutor {
             });
         }
 
-        let before = self.window_input_tokens(window);
         let started = std::time::Instant::now();
         let notice = format!(
             "Auto-compacting conversation (estimated {estimated} tokens, threshold {threshold})…"
@@ -721,11 +720,6 @@ impl ToolLoopExecutor {
             summarized_count,
             &generated,
         );
-        report.context_tokens_before = generated
-            .native
-            .as_ref()
-            .and_then(|window| window["usage"]["input_tokens"].as_u64())
-            .or(before);
         if let Some(root) = data_root {
             report.export(root, &conv_id);
         }
@@ -783,6 +777,7 @@ impl ToolLoopExecutor {
         self.publish_compaction_completion(
             &shard,
             report,
+            &generated,
             self.window_input_tokens(window),
             started,
         )
@@ -886,9 +881,9 @@ impl ToolLoopExecutor {
         let summary = async {
             wire.allow_text_summary();
             let opaque = self.opaque_responses_window(&rows, &system, shard.id())?;
-            if opaque.is_some() {
-                rows.remove(0);
-            }
+            let previous_window = opaque
+                .as_ref()
+                .map(|_| rows.remove(0)["provider_content"].take());
             let mut checkpoint = Checkpoint::open(&selected, shard.id(), &self.provider, &system)?;
             checkpoint.options = options;
             super::super::generation::replay::summarize_replay(
@@ -899,6 +894,7 @@ impl ToolLoopExecutor {
                 has_main_turn,
                 wire,
                 opaque,
+                previous_window,
                 &mut checkpoint,
             )
             .await
@@ -955,10 +951,11 @@ impl ToolLoopExecutor {
         &self,
         shard: &crate::db::session_store::SessionDb,
         mut report: crate::services::compaction::CompactionResult,
+        generated: &crate::services::compaction::GeneratedSummary,
         after: Option<u64>,
         started: std::time::Instant,
     ) {
-        report.context_tokens_after = after;
+        report.measure(generated, after);
         report.duration_ms = started.elapsed().as_millis() as u64;
         report.save_notice(&shard.repository());
         let _ = self
@@ -975,6 +972,7 @@ impl ToolLoopExecutor {
         encode: WireRowEncoder<M>,
         capacity: usize,
         report: crate::services::compaction::CompactionResult,
+        generated: &crate::services::compaction::GeneratedSummary,
         started: std::time::Instant,
     ) -> Result<bool> {
         let rebuilt = (|| -> Result<()> {
@@ -989,8 +987,16 @@ impl ToolLoopExecutor {
         let after = rebuilt
             .as_ref()
             .ok()
-            .and_then(|_| self.window_input_tokens(window));
-        self.publish_compaction_completion(shard, report, after, started)
+            .and_then(|_| {
+                // A pressure cut can occur before the first POST of a new turn.
+                // Its protected input is already in this window. Tool continuations
+                // instead retain the entire in-flight exchange.
+                let has_new_user = self.protected_input.is_some_and(|at| at + 1 == self.messages.len())
+                    && window.last().and_then(|row| serde_json::to_value(row).ok())
+                        .is_some_and(|row| row["role"] == "user");
+                self.window_input_tokens(&window[..window.len() - usize::from(has_new_user)])
+            });
+        self.publish_compaction_completion(shard, report, generated, after, started)
             .await;
         rebuilt.map(|()| true)
     }
@@ -1194,14 +1200,13 @@ impl ToolLoopExecutor {
                             .await?;
                         return Ok(false);
                     };
-                    let before = self.window_input_tokens(&rows);
                     let boundary = shard.commit_local_window(&cut, &text, &state)?;
-                    let mut report = crate::services::compaction::CompactionResult::for_boundary(
+                    let generated = text.into();
+                    let report = crate::services::compaction::CompactionResult::for_boundary(
                         boundary,
                         cut.summarized_messages,
-                        &text.into(),
+                        &generated,
                     );
-                    report.context_tokens_before = before;
                     gate.committed();
                     return self
                         .restore_pressure_boundary(
@@ -1211,6 +1216,7 @@ impl ToolLoopExecutor {
                             encode,
                             capacity,
                             report,
+                            &generated,
                             started,
                         )
                         .await;
@@ -1355,6 +1361,7 @@ impl ToolLoopExecutor {
                         encode,
                         capacity,
                         report,
+                        &generated,
                         started,
                     )
                     .await;

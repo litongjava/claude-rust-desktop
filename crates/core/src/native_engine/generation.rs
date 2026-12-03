@@ -541,7 +541,6 @@ struct RecoveryContext {
 }
 
 struct WholeRequest {
-    measured_input: Option<u64>,
     planner_text: String,
     has_media: bool,
     wire: WireRequest,
@@ -576,6 +575,8 @@ struct Summarizer<'a, 'b> {
     // Only the complete-history request uses this body. Split and merge nodes
     // must consume their own reduced input.
     whole_request: Option<WholeRequest>,
+    previous_window: Option<Arc<serde_json::Value>>,
+    full_input: crate::services::compaction::CompactionInput,
     fallback: Option<Arc<RecoveryContext>>,
 }
 
@@ -696,7 +697,13 @@ impl<'a, 'b> Summarizer<'a, 'b> {
         Ok(groups)
     }
 
-    async fn attempt(&mut self, text: &str, output: u32, label: &str) -> Result<String> {
+    async fn attempt(
+        &mut self,
+        text: &str,
+        output: u32,
+        label: &str,
+        full_cut: bool,
+    ) -> Result<String> {
         let key = self.request_key(text, output);
         if let Some(saved) = self.cached(text, output) {
             self.reuse(label, output);
@@ -710,7 +717,7 @@ impl<'a, 'b> Summarizer<'a, 'b> {
             )
         });
         self.last_budget = output;
-        let options = self
+        let mut options = self
             .checkpoint
             .as_ref()
             .map(|c| c.options.clone())
@@ -718,15 +725,12 @@ impl<'a, 'b> Summarizer<'a, 'b> {
                 super::request_options::RequestOptions::for_session(session.as_deref())
             })
             .compaction(label);
-        let summary = match (self.whole_request(text), &self.fallback) {
+        let capture = full_cut
+            .then(|| super::request_options::CompactionWire::new(self.previous_window.clone()));
+        options.compaction_wire = capture.clone();
+        let (summary, measured) = match (self.whole_request(text), &self.fallback) {
             (Some(request), _) => {
-                let (summary, input) =
-                    generate_followup(&self.provider, request.wire.clone(), output, options)
-                        .await?;
-                if let Some(whole) = self.whole_request.as_mut() {
-                    whole.measured_input = input;
-                }
-                summary
+                generate_followup(&self.provider, request.wire.clone(), output, options).await?
             }
             (None, Some(fallback)) => {
                 let mut wire = fallback.wire.clone();
@@ -737,9 +741,7 @@ impl<'a, 'b> Summarizer<'a, 'b> {
                 )
                 .text_subtotal();
                 ensure!(estimate <= self.input_budget(output), "Typed compaction fragment exceeds the context budget; original history retained");
-                generate_followup(&self.provider, wire, output, options)
-                    .await?
-                    .0
+                generate_followup(&self.provider, wire, output, options).await?
             }
             (None, None) => {
                 generate_request(
@@ -756,6 +758,9 @@ impl<'a, 'b> Summarizer<'a, 'b> {
             }
         };
         ensure!(is_summary_text(&summary), "Compaction returned a JSON value instead of a continuation summary; original history retained");
+        if let Some(capture) = capture {
+            self.full_input = capture.input(measured);
+        }
         // Only a complete, validated summary reaches the cache.
         if let Some(cache) = self.checkpoint.as_deref_mut() {
             cache.save(key, summary.clone())?;
@@ -838,7 +843,8 @@ impl<'a, 'b> Summarizer<'a, 'b> {
         if !self.text_fits(&text, output) {
             return Err(self.exhausted(label, output, Exhausted::Input { invalid: None }, quota));
         }
-        match self.attempt(&text, output, label).await {
+        let full_cut = depth == 0 && stage == Stage::Final;
+        match self.attempt(&text, output, label, full_cut).await {
             Ok(summary) => Ok(summary),
             Err(error) => {
                 let context_limit = self.whole_request(&text).is_some()
@@ -905,7 +911,8 @@ impl<'a, 'b> Summarizer<'a, 'b> {
             let text = self.text(stage, body);
             // Same input, same budget: the retry must not turn a raised request
             // back into the original one.
-            match self.attempt(&text, invalid.budget, &retry_label).await {
+            let full_cut = depth == 0 && stage == Stage::Final;
+            match self.attempt(&text, invalid.budget, &retry_label, full_cut).await {
                 Ok(summary) => {
                     self.save_original(stage, body, split_output, &summary)?;
                     return Ok(summary);
@@ -1148,6 +1155,7 @@ async fn summarize_history(
     );
     let targets = Targets::new(fragment_output, final_output);
     let mut media = Vec::new();
+    let mut previous_window = None;
     let whole_request = if let Some(replay) = request {
         let retains_images = replay.retains_images();
         let replay::Replay {
@@ -1155,8 +1163,10 @@ async fn summarize_history(
             focus,
             has_main_turn,
             source_tokens,
+            previous_window: native,
             media: rows,
         } = replay;
+        previous_window = native.map(Arc::new);
         media = rows;
         let limit = input_budget_for(u64::from(window), final_output);
         let _ = has_main_turn;
@@ -1176,7 +1186,6 @@ async fn summarize_history(
         )
         .text_subtotal();
         (retains_images && source_tokens <= limit && estimate <= limit).then(|| WholeRequest {
-            measured_input: None,
             has_media: !media.is_empty(),
             checkpoint_key: Checkpoint::request_key(
                 &wire.api,
@@ -1227,6 +1236,8 @@ async fn summarize_history(
         reused: 0,
         checkpoint: checkpoint.as_deref_mut(),
         whole_request,
+        previous_window,
+        full_input: Default::default(),
     };
     let final_limit = summarizer.planning_limit(final_output);
     // A history that fits one final summary is summarized in one request.
@@ -1256,9 +1267,7 @@ async fn summarize_history(
                 return Ok(crate::services::compaction::GeneratedSummary {
                     text: summary,
                     native: None,
-                    context_tokens_before: summarizer
-                        .whole_request
-                        .and_then(|whole| whole.measured_input),
+                    input: summarizer.full_input,
                 });
             }
             Err(error) if error.is::<NeedsFragments>() => {}
@@ -1427,9 +1436,6 @@ async fn generate_followup(
     mut options: super::request_options::RequestOptions,
 ) -> Result<(String, Option<u64>)> {
     use futures::StreamExt;
-    let estimated =
-        super::request_context::ContextUsage::from_body(&wire.api, &wire.body, None, output)
-            .estimated_input_tokens;
     let direct_anthropic = wire.direct_anthropic();
     let mut metrics =
         super::compaction_metrics::CompactionMetrics::start(&mut options, provider, &wire.api)?;
@@ -1460,7 +1466,7 @@ async fn generate_followup(
         }
     }
     ensure!(pending.trim().is_empty(), "Incomplete summary SSE frame");
-    let input_tokens = trace.measurement().1.input_including_cache().or(estimated);
+    let input_tokens = trace.measurement().1.input_including_cache();
     let snapshot = trace.finish("completed", None);
     let reason = snapshot["finishReason"].as_str().unwrap_or_default();
     if let Some(metrics) = metrics {
@@ -1508,7 +1514,7 @@ async fn generate_request(
     label: Option<&str>,
     source: BudgetSource,
     options: super::request_options::RequestOptions,
-) -> Result<String> {
+) -> Result<(String, Option<u64>)> {
     ensure!(
         provider.model.supports_text,
         "Selected model does not accept text"
@@ -1555,7 +1561,7 @@ async fn generate_request(
         } else {
             None
         };
-        let (text, finish, completion) = if provider.provider.builtin_id.is_some()
+        let (text, finish, completion, measured) = if provider.provider.builtin_id.is_some()
             || matches!(
                 provider.provider.api_format,
                 super::provider_manager::ApiFormat::OpenAI
@@ -1624,6 +1630,7 @@ async fn generate_request(
                 text,
                 finish,
                 usage.output.and_then(|n| u32::try_from(n).ok()),
+                usage.input_including_cache(),
             )
         } else {
             let response = AnthropicClient::new()
@@ -1682,9 +1689,10 @@ async fn generate_request(
                 text,
                 finish,
                 usage.output.and_then(|n| u32::try_from(n).ok()),
+                usage.input_including_cache(),
             )
         };
-        validate_result(text, max_tokens, finish, completion)
+        Ok((validate_result(text, max_tokens, finish, completion)?, measured))
     };
     generation_deadline(operation, short_deadline).await
 }
@@ -1767,6 +1775,7 @@ pub(crate) async fn generate_with_options(
         options,
     )
     .await
+    .map(|(text, _)| text)
 }
 
 /// A requested auxiliary output budget, reduced only when the context window
@@ -1815,6 +1824,7 @@ pub(crate) async fn generate_with_budget(
         options,
     )
     .await
+    .map(|(text, _)| text)
 }
 
 /// Whether a generation error is the structured "stopped at its output limit"
@@ -1891,6 +1901,8 @@ mod tests {
             reused: 0,
             checkpoint: None,
             whole_request: None,
+            previous_window: None,
+            full_input: Default::default(),
             fallback: None,
         }
     }

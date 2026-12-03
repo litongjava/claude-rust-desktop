@@ -877,13 +877,16 @@ pub async fn compact(
     use deepseek_code_core::services::compaction::CompactionTracker;
     let context = crate::services::context(paths)?;
     let tracker = CompactionTracker::default();
+    if !session.uses_worker() {
+        session.configure_turn_host(false)?;
+    }
     let state = session.binding_state();
     let compacted = {
         let future = crate::hook_progress::during(
             &session.id,
             session.sdk_permissions.is_none(),
-            deepseek_code_core::services::compaction::compact_with_hooks_tracked(
-                &session.engine,
+            deepseek_code_core::services::compaction::compact_on_host(
+                &session.engine, session,
                 &context,
                 &session.workspace,
                 &session.id,

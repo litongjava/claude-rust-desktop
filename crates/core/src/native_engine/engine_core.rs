@@ -647,9 +647,11 @@ impl QueryEngine {
         options: super::request_options::RequestOptions,
         native: bool,
     ) -> Result<crate::services::compaction::GeneratedSummary> {
-        let (mut turn, has_main_turn) = self
-            .prepare_compaction_turn(&shard, &provider, model_selector, history, boundary)
-            .await?;
+        let (mut request, has_main_turn) =
+            Self::saved_request_template(&shard, &provider, model_selector)?;
+        request.messages = history;
+        request.context_boundary = boundary;
+        let mut turn = self.prepare_replay(&shard, request).await?;
         let durable = turn.executor.compaction_history(..);
         if !native {
             turn.executor.apply_reasoning_prompt();
@@ -667,14 +669,11 @@ impl QueryEngine {
             .await
     }
 
-    async fn prepare_compaction_turn(
-        &self,
+    fn saved_request_template(
         shard: &crate::db::session_store::SessionDb,
         provider: &super::provider_manager::ResolvedProvider,
         model_selector: &str,
-        history: Vec<Value>,
-        boundary: Option<String>,
-    ) -> Result<(PreparedTurn, bool)> {
+    ) -> Result<(ChatRequest, bool)> {
         let session = shard.id();
         let saved_options =
             shard.read(|r| r.setting(crate::db::session_store::settings::MODEL_REQUEST_OPTIONS))?;
@@ -685,8 +684,8 @@ impl QueryEngine {
         });
         let request = ChatRequest {
             conversation_id: session.into(),
-            messages: history,
-            context_boundary: boundary,
+            messages: Vec::new(),
+            context_boundary: None,
             provider_id: Some(provider.provider.id.clone()),
             model: model_selector.to_owned(),
             effort: host.effort,
@@ -701,6 +700,14 @@ impl QueryEngine {
             temperature: None,
             top_p: None,
         };
+        Ok((request, has_main_turn))
+    }
+
+    async fn prepare_replay(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        request: ChatRequest,
+    ) -> Result<PreparedTurn> {
         let std::ops::ControlFlow::Continue(mut turn) = self
             .prepare_turn(
                 shard.clone(),
@@ -713,7 +720,7 @@ impl QueryEngine {
             anyhow::bail!("Cannot prepare a summary request");
         };
         turn.executor.restore_request_context().await?;
-        Ok((turn, has_main_turn))
+        Ok(turn)
     }
 
     pub(crate) async fn retained_compaction_tokens(
@@ -722,19 +729,50 @@ impl QueryEngine {
         provider_id: &str,
         model: &str,
         boundary_id: &str,
+        before: Option<&str>,
     ) -> Option<u64> {
         let provider = self.resolved_provider(provider_id, model).await.ok()?;
         let shard = self.db_manager.open_session(id).ok()?;
-        let (history, boundary) = shard
-            .read(|r| r.model_history(&provider.provider.api_format))
-            .ok()?;
-        if boundary.as_deref() != Some(boundary_id) {
+        let (request, has_main_turn) =
+            Self::saved_request_template(&shard, &provider, model).ok()?;
+        if !has_main_turn {
             return None;
         }
-        let (mut turn, _) = self
-            .prepare_compaction_turn(&shard, &provider, model, history, boundary)
+        self.retained_request_tokens(request, provider_id, boundary_id, before)
+            .await
+    }
+
+    /// Build the retained prefix using the normal host template and serializer.
+    pub async fn retained_request_tokens(
+        &self,
+        mut request: ChatRequest,
+        provider_id: &str,
+        boundary: &str,
+        before: Option<&str>,
+    ) -> Option<u64> {
+        let provider = self
+            .resolved_provider(provider_id, &request.model)
             .await
             .ok()?;
+        let shard = self
+            .db_manager
+            .open_session(&request.conversation_id)
+            .ok()?;
+        (request.messages, request.context_boundary) = shard
+            .read(|r| r.model_history_before(&provider.provider.api_format, before))
+            .ok()?;
+        if request.context_boundary.as_deref() != Some(boundary) {
+            return None;
+        }
+        self.measure_replay(&shard, request).await
+    }
+
+    async fn measure_replay(
+        &self,
+        shard: &crate::db::session_store::SessionDb,
+        request: ChatRequest,
+    ) -> Option<u64> {
+        let mut turn = self.prepare_replay(shard, request).await.ok()?;
         turn.executor.apply_reasoning_prompt();
         turn.executor.retained_input_tokens()
     }
@@ -827,7 +865,7 @@ impl QueryEngine {
         let had_unpersisted_tail = expected_last.is_some() && expected_last == expected_boundary;
         let (mut refreshed_history, refreshed_boundary) =
             selected.read(|r| r.model_history(&target_provider.provider.api_format))?;
-        if had_unpersisted_tail {
+        let includes_submission = if had_unpersisted_tail {
             let tail_start = request
                 .messages
                 .iter()
@@ -847,8 +885,26 @@ impl QueryEngine {
                     next
                 })
                 .unwrap_or(0);
-            refreshed_history.extend(request.messages.drain(tail_start..));
-        }
+            let tail = request.messages.drain(tail_start..);
+            let submitted = tail
+                .as_slice()
+                .last()
+                .is_some_and(|row| row["role"] == "user");
+            refreshed_history.extend(tail);
+            submitted
+        } else {
+            // The new submission can be a typed or generated row. Match the
+            // caller's final input with the durable row preserved by this cut.
+            request.messages.last().zip(refreshed_history.last()).is_some_and(
+                |(sent, saved)| {
+                    sent["role"] == "user"
+                        && saved["role"] == "user"
+                        && saved["id"].as_str() != refreshed_boundary.as_deref()
+                        && sent.get("id").is_none_or(|id| id == &saved["id"])
+                        && sent["content"] == saved["content"]
+                },
+            )
+        };
         request.messages = refreshed_history;
         request.context_boundary = refreshed_boundary;
 
@@ -860,24 +916,13 @@ impl QueryEngine {
         let mut lines = vec![format!(
             "Switched away from another model's Responses compaction window; re-compacted conversation history ({target_label})."
         )];
-        // The replay contains the retained suffix, including any host-supplied inputs.
         let mut replay = request.clone();
         replay.provider_id = Some(target_provider.provider.id.clone());
         replay.model = target_provider.model.id.clone();
-        if let Ok(std::ops::ControlFlow::Continue(mut turn)) = self
-            .prepare_turn(
-                selected.clone(),
-                replay,
-                TurnPurpose::Summary,
-                Default::default(),
-            )
-            .await
-        {
-            if turn.executor.restore_request_context().await.is_ok() {
-                turn.executor.apply_reasoning_prompt();
-                report.context_tokens_after = turn.executor.retained_input_tokens();
-            }
+        if includes_submission {
+            replay.messages.pop();
         }
+        report.measure(&generated, self.measure_replay(selected, replay).await);
         report.duration_ms = started.elapsed().as_millis() as u64;
         report.save_notice(&selected.repository());
         lines.extend(report.notice());

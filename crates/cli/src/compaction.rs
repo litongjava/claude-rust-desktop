@@ -1,3 +1,4 @@
+use crate::session::Session;
 use crate::{
     args::{Cli, OutputFormat},
     config,
@@ -5,42 +6,93 @@ use crate::{
 };
 use anyhow::Result;
 use deepseek_code_core::{
-    cache::FileCache,
-    native_engine::provider_manager::ProviderManager,
-    runtime::{self, RuntimePaths, SessionStore},
-    services::compaction::{CompactionResult, TRANSCRIPT_NOTICE},
+    runtime::{RuntimePaths, SessionStore},
+    services::{
+        compaction::{CompactionResult, ContinuationHost, RetainedTokens, TRANSCRIPT_NOTICE},
+        session_worker,
+    },
 };
-use std::sync::Arc;
-use tokio::sync::Mutex;
 use unicode_width::UnicodeWidthStr;
 
 pub async fn run(cli: &Cli, paths: &RuntimePaths, id: &str, instructions: &str) -> Result<()> {
     let db = paths.open_database()?;
     let store = SessionStore::new(db.clone());
     let session = store.resume(id)?;
-    let workspace = store.workspace(id, &paths.data_dir.join("data/workspaces"))?;
-    let context = crate::services::context(paths)?;
     let selected = config::select(
         cli,
         paths,
         session.model.as_deref(),
         session.provider.as_deref(),
     )?;
-    deepseek_code_core::config::OrchestrationConfig::init_global()?;
-    let manager = ProviderManager::in_memory(
-        selected.providers,
-        paths.layout().config_file("providers.json"),
-    );
-    let engine = runtime::create_engine(
-        paths,
-        db.clone(),
-        Arc::new(Mutex::new(manager)),
-        runtime::default_permissions(),
-        Arc::new(FileCache::new()),
-    );
-    tokio::select! {
-        result = crate::hook_progress::during(id, true, deepseek_code_core::services::compaction::compact_with_hooks(&engine, &context, &workspace, id, &selected.provider_id, &selected.model, instructions, "manual")) => crate::services::print(&result?),
-        _ = crate::signals::interrupted() => anyhow::bail!("Compaction interrupted; check /history for a completed summary. Original transcript retained"),
+    let session = Session::open(cli, paths, selected, Some(id)).await?;
+    let result = async {
+        let _lease = session.selected_session()?.acquire_execution()?;
+        let compacted = crate::repl::compact(paths, &session, instructions, None).await?;
+        crate::services::print(&compacted.report)
+    }
+    .await;
+    session.close_local().await?;
+    result
+}
+
+impl Session {
+    pub(crate) async fn measure_continuation(
+        &self,
+        launch: session_worker::RequestLaunch,
+        provider: &str,
+        model: &str,
+        boundary: &str,
+        before: Option<&str>,
+        terminal: bool,
+    ) -> Option<u64> {
+        let binding = self.binding_state();
+        if binding.provider_id != provider || binding.model != model {
+            return None;
+        }
+        self.ensure_mcp().await.ok()?;
+        self.reload_plugins().await.ok()?;
+        self.prepare_request_host(terminal).await.ok()?;
+        let request = self.request_template(launch).await.ok()?;
+        self.engine
+            .retained_request_tokens(request, provider, boundary, before)
+            .await
+    }
+}
+
+impl ContinuationHost for Session {
+    fn retained_tokens<'a>(
+        &'a self,
+        id: &'a str,
+        provider: &'a str,
+        model: &'a str,
+        boundary: &'a str,
+        before: Option<&'a str>,
+    ) -> RetainedTokens<'a> {
+        Box::pin(async move {
+            if self.id != id {
+                return None;
+            }
+            let launch = self.admitted_request_launch();
+            if self.uses_worker() {
+                // Only the resident host owns this terminal's tool registry.
+                let worker = session_worker::current(&self.paths.data_dir, id).ok()??;
+                return session_worker::call(
+                    &worker,
+                    &session_worker::Request::RetainedContext {
+                        launch,
+                        provider: provider.into(),
+                        model: model.into(),
+                        boundary: boundary.into(),
+                        before: before.map(str::to_owned),
+                    },
+                )
+                .await
+                .ok()?
+                .retained_tokens;
+            }
+            self.measure_continuation(launch, provider, model, boundary, before, false)
+                .await
+        })
     }
 }
 
