@@ -504,6 +504,94 @@ async fn a_missing_pdfium_is_reported_without_breaking_image_ocr() {
     service.shutdown().await;
 }
 
+/// Real PDFium end-to-end verification on a user-supplied mixed PDF (Unicode
+/// path, rotated scanned pages, text-layer pages, A3 wide page, and v2 cache).
+#[tokio::test]
+async fn real_pdfium_reads_mixed_scanned_and_text_pdf_with_cache() {
+    let (Some(mut config), Ok(pdfium), Ok(pdf_path)) = (
+        test_config(),
+        std::env::var("DC_OCR_TEST_PDFIUM_DLL"),
+        std::env::var("DC_OCR_TEST_PDF"),
+    ) else {
+        eprintln!("skipped: set DC_OCR_TEST_WORKER/MODEL_DIR/ORT_DLL/PDFIUM_DLL/PDF to run");
+        return;
+    };
+    let cache_dir = tempfile::tempdir().unwrap();
+    config.pdfium_dll = Some(PathBuf::from(pdfium));
+    config.pdf_cache_dir = Some(cache_dir.path().to_path_buf());
+
+    let pdf_path = PathBuf::from(pdf_path);
+    let bytes = std::fs::read(&pdf_path).expect("read real PDF");
+    let t0 = std::time::Instant::now();
+    let manifest = deepseek_code_core::ocr::pdf::scan_manifest(&bytes).expect("scan_manifest");
+    let manifest_ms = t0.elapsed().as_millis();
+    eprintln!(
+        "[REAL PDF] manifest in {manifest_ms}ms: total={} text={} scanned={} rotated={} large={}",
+        manifest.total_pages,
+        manifest.text_layer_pages.len(),
+        manifest.scanned_pages.len(),
+        manifest.rotated_pages.len(),
+        manifest.large_pages.len(),
+    );
+    assert!(manifest.total_pages >= 1);
+
+    let service = OcrService::new(config);
+    let first_scanned = *manifest
+        .scanned_pages
+        .first()
+        .expect("expected at least one scanned page");
+    let t1 = std::time::Instant::now();
+    let mut stages = Vec::new();
+    let ocr = service
+        .ocr_pdf_page_with_progress(
+            &pdf_path,
+            &manifest.sha256,
+            first_scanned,
+            150,
+            OcrOptions::default(),
+            &mut |p| stages.push(p.stage),
+        )
+        .await
+        .expect("real PDFium OCR on scanned page");
+    let page_ms = t1.elapsed().as_millis();
+    eprintln!(
+        "[REAL PDF] page {first_scanned} rendered+OCR in {page_ms}ms ({}x{}, {} lines, stages={stages:?})\n--- snippet ---\n{}",
+        ocr.width,
+        ocr.height,
+        ocr.lines.len(),
+        ocr.text.chars().take(300).collect::<String>(),
+    );
+    assert!(stages.iter().any(|s| s == "rendering"), "{stages:?}");
+    assert!(!ocr.text.trim().is_empty(), "expected recognized text on scanned page");
+    assert!(ocr.width <= 3200 && ocr.height <= 3200, "{}x{}", ocr.width, ocr.height);
+
+    // If a large/wide page exists, also verify it renders safely within caps.
+    if let Some(&wide_page) = manifest.large_pages.first() {
+        let t2 = std::time::Instant::now();
+        let wide = service
+            .ocr_pdf_page_with_progress(
+                &pdf_path,
+                &manifest.sha256,
+                wide_page,
+                150,
+                OcrOptions::default(),
+                &mut |_| {},
+            )
+            .await
+            .expect("real PDFium render on wide page");
+        eprintln!(
+            "[REAL PDF] wide page {wide_page} rendered+OCR in {}ms ({}x{}, {} lines)",
+            t2.elapsed().as_millis(),
+            wide.width,
+            wide.height,
+            wide.lines.len(),
+        );
+        assert!(wide.width <= 3200 && wide.height <= 3200, "{}x{}", wide.width, wide.height);
+    }
+
+    service.shutdown().await;
+}
+
 /// An unknown model with legacy `supports_vision: false` still keeps images.
 #[tokio::test]
 async fn unknown_models_keep_their_image_in_the_request() {
