@@ -322,6 +322,7 @@ impl TranscriptSource {
         self.owner.read(|history| {
             let mut entries = Vec::new();
             for message in history.messages()? {
+                deepseek_code_core::db::session_store::panel_access::checkpoint()?;
                 let peer = message.role == "user"
                     && history.message_origin(&message.id)?.as_deref() == Some("peer");
                 let (tools, turn) = if message.role != "user" && !message.is_compact_boundary {
@@ -439,6 +440,7 @@ fn compact_conversation(
     // Replay writes in order: today's session list must not rewrite an older footer.
     let mut todos = Vec::new();
     for (index, entry) in rows.iter().enumerate() {
+        deepseek_code_core::db::session_store::panel_access::checkpoint()?;
         let message = &entry.message;
         while let Some(notice) = pending.next_if(|n| n.created_at <= message.created_at) {
             record_incoming(

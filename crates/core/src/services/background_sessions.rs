@@ -1318,6 +1318,10 @@ pub fn list(root: &Path, parent: Option<&str>) -> Result<Vec<Job>> {
 }
 
 fn list_matching(root: &Path, include: impl Fn(&Job) -> bool) -> Result<Vec<Job>> {
+    try_list_matching(root, |job| Ok(include(job)))
+}
+
+fn try_list_matching(root: &Path, include: impl Fn(&Job) -> Result<bool>) -> Result<Vec<Job>> {
     let directory = root.join("tasks/background");
     if !directory.exists() {
         return Ok(Vec::new());
@@ -1349,7 +1353,7 @@ fn list_matching(root: &Path, include: impl Fn(&Job) -> bool) -> Result<Vec<Job>
             }
             Err(error) => return Err(error),
         };
-        if include(&job) {
+        if include(&job)? {
             jobs.push(published(&entry.path(), job)?);
         }
     }
@@ -1414,7 +1418,14 @@ pub fn owned_by_session(
     parent: &crate::db::session_store::SessionDb,
 ) -> Result<Vec<Job>> {
     let _guard = parent.hold_incarnation()?;
-    owned_jobs(root, parent.id())
+    try_list_matching(root, |job| {
+        use crate::db::session_store::panel_access;
+        panel_access::checkpoint()?;
+        match authorize_owned_attachment(root, job, parent.id()) {
+            Err(error) if panel_access::active() && panel_access::busy(&error) => Err(error),
+            result => Ok(result.is_ok()),
+        }
+    })
 }
 
 pub fn executing_in_session(

@@ -413,6 +413,7 @@ fn start_repl(
     cmd.env("PATH", std::env::var_os("PATH").unwrap());
     cmd.env("HOME", root);
     cmd.env(super::super::OBSERVER_HELPER_DIR, root);
+    cmd.env("DCL_TEST_PANEL_RETRY", root.join("panel-retry"));
     cmd.env(
         "DCL_TEST_ARGV",
         serde_json::json!([

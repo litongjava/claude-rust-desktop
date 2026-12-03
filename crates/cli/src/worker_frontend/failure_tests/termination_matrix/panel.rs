@@ -93,42 +93,54 @@ async fn held_panel(stop: bool) {
     )
     .unwrap();
 
-    tty.submit("/tasks", false).await;
-    tty.wait_output(b"Earlier in this session", true).await;
-    if stop {
-        tty.send(b"\x1b[A\r");
-    } else {
-        tty.send(b"\r");
-        tty.wait_output(b"Earlier panel child", true).await;
-        tty.send(b"\x1b[B\r");
+    async fn select(tty: &mut Terminal, stop: bool, target: &jobs::Job) {
+        tty.submit("/tasks", false).await;
+        tty.wait_output(b"Earlier in this session", true).await;
+        if stop {
+            tty.send(b"\x1b[A\r");
+        } else {
+            tty.send(b"\r");
+            tty.wait_output(b"Earlier panel child", true).await;
+            tty.send(b"\x1b[B\r");
+        }
+        tty.wait_output(target.session_id.as_bytes(), true).await;
+        tty.wait_output(b"t to view transcript", true).await;
     }
-    tty.wait_output(target.session_id.as_bytes(), true).await;
-    tty.wait_output(b"t to view transcript", true).await;
+    select(&mut tty, stop, &target).await;
     let pid = tty.pid();
     let lock = fs::File::open(data.join("state/locks/session").join(&target.session_id)).unwrap();
     if stop {
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         tty.send(b"x");
-        until("panel stop waiting for task store", || {
-            tty.pump(true);
-            fs::read_dir(format!("/proc/{pid}/task"))
-                .unwrap()
-                .flatten()
-                .any(|t| {
-                    fs::read_to_string(t.path().join("comm"))
-                        .is_ok_and(|n| n.trim() == "tasks-stop")
-                        && fs::read_to_string(t.path().join("wchan"))
-                            .is_ok_and(|w| w.contains("nanosleep"))
-                })
-        });
     } else {
         lock.try_lock().unwrap();
+        for _ in 0..4 {
+            tty.send(b"t");
+            until("transcript retry on held child", || {
+                fs::read_to_string(root.join("panel-retry"))
+                    .is_ok_and(|s| s.starts_with("transcript ") && s.contains(&target.session_id))
+            });
+            tty.send(b"\x1b");
+            until("closed panel released its worker", || {
+                tty.pump(true);
+                fs::read_dir(format!("/proc/{pid}/task"))
+                    .unwrap()
+                    .flatten()
+                    .all(|t| {
+                        !fs::read_to_string(t.path().join("comm"))
+                            .is_ok_and(|s| s.trim() == "tasks-panel")
+                    })
+            });
+            fs::remove_file(root.join("panel-retry")).unwrap();
+            select(&mut tty, false, &target).await;
+        }
         tty.send(b"t");
-        until("panel waiting on child lifecycle lock", || {
-            tty.pump(true);
-            waits_for_shared_lock(pid, &lock)
-        });
     }
+    let kind = if stop { "stop " } else { "transcript " };
+    until("requested operation retrying the held store", || {
+        tty.pump(true);
+        fs::read_to_string(root.join("panel-retry")).is_ok_and(|s| s.starts_with(kind))
+    });
 
     let start = Instant::now();
     assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);

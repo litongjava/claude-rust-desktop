@@ -425,6 +425,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl resume_tests
 
 7. 在空闲列表刷新时保持任务库的排他事务，确认方向键移动选中项、Esc 清除面板后再回滚。让托管 shell 的 stdout 和 stderr 都超过 64 KiB，在 1 MiB 以内检查 `/tasks show ID` 和 `/tasks logs ID` 均保留两个流的首尾标记。在 28×40、15×40 的真实终端检查长命令详情的完整标题、相邻两页脚本和底部按键；在紧凑视图也检查首末物理行。对已完成的 shell 和 monitor 用 `TaskUpdate` 改名，重新打开详情后耗时须保持一致。
 
+8. 运行 `cargo test --locked -p deepseek-code-cli --bin dcl closed_panels_release_guards`。持有子会话生命周期锁时连续四次关闭面板，检查一个运行请求、一个等待请求的上限、第三个停止请求的 busy 提示，以及父会话锁可独占。停用面板不能取消子任务。矩阵中的 `held_child_transcript_cancels_foreground_on_sigterm` 和 `held_stop_scan_cancels_only_foreground_on_sigterm` 在真实终端中等到一次取锁重试再发 SIGTERM，核对前台任务取消且无后续模型请求。
+
 #### I7. Monitor 自动续期
 
 ```bash

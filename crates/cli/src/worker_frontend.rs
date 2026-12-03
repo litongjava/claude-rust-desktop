@@ -536,11 +536,13 @@ async fn open_display(
     let selected = session.selected_session()?;
     let counts = session.background_counts();
     let prompt_turn = prompt.is_some();
+    let client = crate::background_commands::panel::Client::new(session, Some(shutdown.clone()));
     let cancel = shutdown.clone();
     let display = WorkerDisplay::start(shutdown, move || {
         let label = status.render_single_line(mode);
         let mut view = TurnDisplay::new_with_cancel(interactive, mode, &keys, history, Some(&root),
             Some(label), prompt, Some(Box::new(move |cause| cancel.cancel(cause))))?.with_workspace(&workspace);
+        view.set_panel_client(client);
         view.set_status_bar(status);
         view.restore_session_numbers(&selected)?;
         view.set_execution_context(&root, execution, Some(counts));
@@ -1086,7 +1088,6 @@ async fn observe(
                         if side.is_none() { side=Some(Box::pin(async move { crate::background_commands::side_question(session, &question).await })); }
                         else { display.notice("A side question is already running."); }
                     },
-                    Some(Action::Tasks(call)) => call.dispatch(&session.paths, session, Some(shutdown.clone())),
                     Some(Action::McpMenu(req)) => {
                         let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                         if mcp_task.is_none() {

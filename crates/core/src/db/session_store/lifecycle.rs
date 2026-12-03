@@ -557,7 +557,7 @@ impl Stores {
         sync_dir(stage.parent().unwrap())?;
         self.step(Phase::StageDirectory)?;
         {
-            let _permit = Permits::take(if matches!(seed, Seed::Fork(..)) { 2 } else { 1 });
+            let _permit = Permits::take(if matches!(seed, Seed::Fork(..)) { 2 } else { 1 })?;
             let sealed = layout::initialize(&stage.join("session.db"), SESSION, |tx| {
                 let n = i64::from(first.is_some());
                 tx.execute(
@@ -733,7 +733,7 @@ impl Stores {
             }
             Ok(_) => {}
         }
-        let _permit = Permits::take(1);
+        let _permit = Permits::take(1)?;
         let c = layout::open(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         // Schema, version and seal are installed in a single transaction.
         // A rolled back first transaction leaves a zero-schema SQLite file.
@@ -807,7 +807,7 @@ impl Stores {
         let live = op.live(self);
         let db = dir.join("session.db");
         let inspect = || -> Result<_> {
-            let _permit = Permits::take(1);
+            let _permit = Permits::take(1)?;
             self.upgrade_pending(op, &db)?;
             drop(super::admission::open(&db)?);
             let c = layout::open(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -1062,7 +1062,7 @@ impl Stores {
         if (dir == &live || !cleanup_authorized) && dir.try_exists()? {
             let verify = || -> Result<()> {
                 let path = dir.join("session.db");
-                let _permit = Permits::take(1);
+                let _permit = Permits::take(1)?;
                 self.upgrade_pending(op, &path)?;
                 let conn = layout::open(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
                 layout::verify(&conn, SESSION)?;
@@ -1144,7 +1144,7 @@ impl Stores {
         }
         let path = dir.join("session.db");
         let inspect = || -> Result<()> {
-            let _permit = Permits::take(1);
+            let _permit = Permits::take(1)?;
             ensure!(
                 fs::symlink_metadata(&path)?.is_file(),
                 "not a regular session file"

@@ -195,7 +195,7 @@ pub async fn handle(
                 }
 
                 "list" if command == "/tasks" && argument.trim().is_empty() && crate::terminal::picker::available() => {
-                    tasks_menu(paths, session).await?;
+                    tasks_menu(session)?;
                 }
                 filter @ ("list" | "running" | "completed" | "failed") => {
                     ensure!(
@@ -430,37 +430,21 @@ pub(crate) async fn live_tasks(session: &Session, prompt: &str) -> Result<String
     Ok(safe_output(&lines.join("\n")))
 }
 
-async fn tasks_menu(paths: &RuntimePaths, session: &Session) -> Result<()> {
+fn tasks_menu(session: &Session) -> Result<()> {
     use crate::terminal::input::editor::Screen;
     let mut panel = panel::Panel::default();
     let mut screen = Screen::default();
-    let owner = session.selected_session()?;
-    if !panel.apply(
-        panel::Request::View(panel::View::List)
-            .execute(paths, session)
-            .await?,
-    ) {
-        command_eprintln!("No background tasks.");
-        return Ok(());
-    }
-    let _mode = crate::terminal::picker::PickerMode::enter()?;
+    let client = panel::Client::new(session, None);
+    let mode = crate::terminal::picker::PickerMode::enter()?;
     let mut reader = crate::terminal::paste_input::Reader::new()?;
-    let result = async {
-        while let Some(request) = panel.read(&mut screen, &mut reader, paths, &owner)? {
-            let response = request.execute(paths, session).await?;
-            if let panel::Response::Transcript(lines) = &response {
-                screen.suspend()?;
-                crate::terminal::transcript_pager::view(lines)?;
-                panel.back_to_list();
-            } else if !panel.apply(response) {
-                break;
-            }
-        }
-        Ok(())
-    }
-    .await;
+    let result = panel.read(&mut screen, &mut reader, &client);
     screen.suspend()?;
-    result
+    drop(reader);
+    drop(mode);
+    if !result? {
+        command_eprintln!("No background tasks.");
+    }
+    Ok(())
 }
 
 /// Current and earlier work are both scoped to the selected session.
@@ -1707,7 +1691,7 @@ mod worker_config_tests {
                 id: id.to_owned(),
                 from_detail,
             }
-            .execute(&paths, &session)
+            .execute(&session)
             .await
             .unwrap();
             match reply {
