@@ -265,8 +265,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 3. Bash、Python、PowerShell 的结果默认只留带 `(click to expand)` 的标题。点击显示完整多行命令和输出，收起后恢复一行。
 4. `--resume` 后，修改行的显示和点击效果与上面相同。
 5. 思考内容 `Thought ... (click to expand)` 和较长的用户消息也能展开、收起。
-6. `Ctrl+O` 的详细记录不受影响，也不出现点击提示。
-7. `cargo test --locked -p deepseek-code-cli --bin dcl running_status_tests -- --nocapture --test-threads=1`：本地模拟一段 11 行思考，然后分别启动 1、2、3 个调用，最后一个为 Bash。对比第 2 秒和第 3 秒（出现 Ctrl+B 提示）的渲染行；80×15 的两个调用和 80×24 的三个调用都应各有一个 `⎿  Running…`，紧跟自己的编号标题，不能挂在 `Thought for …` 下。缩到 12 行时只能隐藏整个调用；逆序完成后，相应状态消失，结果只显示一次。
+6. 在工具返回前按 `Ctrl+O` 并保持详细记录打开。调用返回时标题从 `○` 变为 `●`，不出现点击提示；退出后同一调用只有一个结果。
+7. `cargo test --locked -p deepseek-code-cli --bin dcl running_status_tests -- --nocapture --test-threads=1`：本地模拟一段 11 行思考，然后分别启动 1、2、3 个调用，最后一个为 Bash。对比第 2 秒和第 3 秒（出现 Ctrl+B 提示）的渲染行；80×15 的两个调用和 80×24 的三个调用都应各有一个 `⎿  Running…`，紧跟自己的空心圆编号标题（如 `○ #2 Bash(ls)`），不能挂在 `Thought for …` 下。缩到 12 行时只能隐藏整个调用；逆序完成后，对应标题变为 `●`，仍在运行的调用保持 `○`。失败、拒绝、中断或命令转入后台时也要核对实心圆；两种工具布局中展开、收起和调整宽度后标记均应正确。
 
 8. 白底终端上检查编号 Todo 的复选框和文字、Edit 标题的路径与计数、Python 输出和展开的后台 Bash 日志。六种主题下均应可读，进行中的 Todo 保持粗体，已完成项仍有删除线，diff 保留自己的底色。用多行脚本分别运行 Python、Bash 和 PowerShell，点击折叠标题应先看到含空行和缩进的完整命令，再看到输出；再点标题或收起提示，标题回到一行。自动检查：`cargo test --locked -p deepseek-code-cli --bin dcl terminal::scrollback::transcript_tests`。
 
@@ -326,7 +326,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 `--print` 和 `--output-format json` 直接执行时，回合以执行租约标为“运行中”，并按秒发布已生成的公开文本和工具行（每个回合只有消息行和工具行，不写逐 token 文件）。恢复时必须按租约和 `execution_turns` 判断真实状态，不能只查 worker 任务；部分回答不能显示成已完成的 `Previous turn`。
 
 1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、默认的结果预览或 compact 设置下的单行标题和 Read 的 `(click to preview)`、点击后的结果和编辑 diff、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
-2. **观察期间的新进度**：只有观察开始之后发布的内容才算增量。助手文本按完整行经 Markdown 流提交；没有换行且超过约 200 字符的文本先显示一段并以 `…` 结尾，不能无限缓冲。`output` 为空（仍在执行）的工具只出现在输入框上方的常驻活动提示（如 `Running Bash(...)`），有结果后才一次性提交富文本块；回合结束或中断时仍未完成的工具按历史规则提交 `No result recorded`。
+2. **观察期间的新进度**：只有观察开始之后发布的内容才算增量。助手文本按完整行经 Markdown 流提交；没有换行且超过约 200 字符的文本先显示一段并以 `…` 结尾，不能无限缓冲。`output` 为空（仍在执行）的工具显示在输入框上方的常驻活动提示（如 `○ #2 Bash(...)`），打开的 `Ctrl+O` 详细记录也使用空心圆。有结果后详细记录改为实心圆，主视图一次性提交富文本块；回合结束或中断时仍未完成的工具按历史规则提交 `No result recorded`。
 3. **每段独立游标**：一个回合因恢复或压缩包含多个 assistant 段时，每段各自记住已显示位置；重复轮询不重放任何一段。`--resume`/`/resume` 已由 `show_resumed` 渲染的文本和已完成工具通过 `ResumedView` 移交给观察器，后续工具继续按会话中真实的 `#N` 编号，不重复显示。切换到别的会话（`/resume`）会清空状态，空闲会话不显示上一会话的完成信息。
 4. **占用期间输入 `/continue`**：只提示继续观察（`Progress appears here as it is published`），不提交新回合。
 5. **观察中退出终端**：输入 `/exit` 或按 `Ctrl+C`/EOF 只离开只读视图，提示 `Leaving read-only view; the session continues running in another worker.`，原进程继续运行；不得调用 `quit_worker`，不得 cancel 托管 job、停止 shell 或 shutdown worker，也不得向共享 async hook 目录写 `cancel` 文件。服务端请求数、工具执行次数和数据库中的行都不变。只读占用时 prompt 保持正常样式，状态由输入框上方的常驻只读行表达，不再使用 `… ` 或错误的 `Esc exits`。

@@ -92,12 +92,16 @@ pub(crate) fn mcp_call(name: &str, input: &Value) -> Option<String> {
 }
 
 pub(super) fn is_mcp_header(line: &Line) -> bool {
-    line.0.first().is_some_and(|span| span.text == "● ")
+    line.0
+        .first()
+        .is_some_and(|span| change_view::strip_call_marker(&span.text) == Some(""))
         && line.0.iter().any(|span| span.text.starts_with("mcp__"))
 }
 
 pub(super) fn is_shell_header(line: &Line) -> bool {
-    line.0.first().is_some_and(|span| span.text == "● ")
+    line.0
+        .first()
+        .is_some_and(|span| change_view::strip_call_marker(&span.text) == Some(""))
         && line.0.iter().any(|span| {
             span.text.starts_with("Bash(")
                 || span.text.starts_with("PowerShell(")
@@ -109,7 +113,9 @@ pub(super) const TOOL_LOAD_PREFIX: &str = "ToolLoad(";
 pub(super) const TOOL_LOAD_MIN_WIDTH: usize = TOOL_LOAD_PREFIX.len() + 2;
 
 pub(super) fn is_tool_load_header(line: &Line) -> bool {
-    line.0.first().is_some_and(|span| span.text == "● ")
+    line.0
+        .first()
+        .is_some_and(|span| change_view::strip_call_marker(&span.text) == Some(""))
         && line
             .0
             .iter()
@@ -793,6 +799,20 @@ pub fn expanded(
 
 /// The footer of a block that a click expanded.
 pub const COLLAPSE_HINT: &str = "     (click to collapse)";
+
+/// Strip the inline disclosure controls before displaying an expanded tool in the pager.
+pub(super) fn detail_lines(mut full: &[Line]) -> &[Line] {
+    if full
+        .last()
+        .is_some_and(|line| change_view::plain(std::slice::from_ref(line)) == COLLAPSE_HINT)
+    {
+        full = &full[..full.len() - 1];
+        if full.last().is_some_and(|row| matches!(row.0.as_slice(), [span] if matches!(span.style, change_view::Style::Muted) && span.text.starts_with("  • "))) {
+            full = &full[..full.len() - 1];
+        }
+    }
+    full
+}
 
 /// Expanded inline block, with timing and a clickable collapse footer.
 pub fn expanded_block(

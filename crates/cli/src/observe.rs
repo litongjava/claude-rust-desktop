@@ -361,7 +361,7 @@ impl Observer {
             if running.len() > 3 {
                 labels.push(format!("+{} more", running.len() - 3));
             }
-            format!("Running {}", labels.join(" · "))
+            labels.join("\n")
         });
         Ok(())
     }
@@ -434,7 +434,10 @@ impl Cursor {
             None => {
                 self.tools.entry(tool.id.clone()).or_insert(false);
                 let label = crate::terminal::tool_view::label(&tool.name, &tool_input(&tool), workspace);
-                running.push(label);
+                running.push(format!(
+                    "{}#{number} {label}",
+                    crate::terminal::change_view::RUNNING_MARKER
+                ));
                 self.running.insert(tool.id.clone(), (tool, number));
             }
         }
@@ -642,7 +645,7 @@ mod tests {
             result.updates
         );
         assert!(
-            result.activity.as_deref().is_some_and(|activity| activity.contains("Read(fixture.txt)")),
+            result.activity.as_deref() == Some("○ #1 Read(fixture.txt)"),
             "{:?}",
             result.activity
         );

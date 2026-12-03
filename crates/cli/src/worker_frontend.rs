@@ -338,12 +338,17 @@ pub(crate) fn observation_status_with_since(
         }
     };
     if let Some(activity) = activity.filter(|activity| !activity.trim().is_empty()) {
-        let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .collect();
-        detail.push_str(" · ");
-        detail.push_str(&activity);
+        let tool_headers = activity.starts_with(crate::terminal::change_view::RUNNING_MARKER);
+        let activity = crate::terminal::tool_view::plain_terminal_text(activity);
+        if tool_headers {
+            for header in activity.lines() {
+                detail.push('\n');
+                detail.extend(header.chars().filter(|ch| !ch.is_control()));
+            }
+        } else {
+            detail.push_str(" · ");
+            detail.extend(activity.chars().filter(|ch| !ch.is_control()));
+        }
     }
     Some(format!("{header}\n{detail}"))
 }
@@ -607,6 +612,9 @@ async fn present(
         ) {
             let _ = writeln!(file, "Frontend observed: {error:#}");
         }
+    }
+    if still_running || matches!(result, Ok(true)) {
+        display.detach_pending();
     }
     let footer = if matches!(result, Ok(true)) {
         Some("detached - worker continues")
@@ -2708,6 +2716,14 @@ mod status_tests {
         assert!(lease.contains("occupied by another worker"), "{lease}");
         assert!(lease.contains("prompts disabled"), "{lease}");
         assert!(lease.contains("Running Bash(ls)"), "{lease}");
+
+        let parallel = observation_status(
+            Some(&Occupancy::Lease),
+            true,
+            Some("○ #1 Read(a)\n○ #2 Bash(ls)"),
+        )
+        .unwrap();
+        assert!(parallel.ends_with("\n○ #1 Read(a)\n○ #2 Bash(ls)"));
 
         let job = jobs::Job {
             id: "job-1".into(),

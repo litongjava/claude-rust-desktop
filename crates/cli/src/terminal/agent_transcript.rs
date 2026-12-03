@@ -51,9 +51,20 @@ impl Transcript {
         }
     }
 
-    pub fn tool(&mut self, name: &str, input: &Value, output: &str, failed: bool) {
+    pub fn tool(&mut self, name: &str, input: &Value, output: Option<&str>, failed: bool) {
         self.number += 1;
-        self.finished(self.number, name, input, output, failed, None);
+        match output {
+            Some(output) => self.finished(self.number, name, input, output, failed, None),
+            None => self.running(self.number, name, input, None),
+        }
+    }
+
+    fn running(&mut self, number: usize, name: &str, input: &Value, title: Option<&str>) {
+        self.note(&format!(
+            "{}#{number} {} · running",
+            super::change_view::RUNNING_MARKER,
+            tool_view::display_label(name, input, None, title),
+        ));
     }
 
     fn finished(&mut self, number: usize, name: &str, input: &Value, output: &str, failed: bool, title: Option<&str>) {
@@ -186,10 +197,7 @@ impl Transcript {
         let mut pending = self.calls.drain().map(|(_, call)| call).collect::<Vec<_>>();
         pending.sort_by_key(|call| call.0);
         for (number, name, input, title) in pending {
-            self.note(&format!(
-                "● #{number} {} · running",
-                tool_view::display_label(&name, &input, None, title.as_deref())
-            ));
+            self.running(number, &name, &input, title.as_deref());
         }
     }
 }
@@ -231,10 +239,10 @@ mod tests {
         assert_eq!(body.matches("Hello world").count(), 1);
         assert!(!body.contains("READ_RESULT"));
         assert!(
-            body.contains("#1 Read(fixture.md) (click to preview)"),
+            body.contains("● #1 Read(fixture.md) (click to preview)"),
             "{body}"
         );
-        assert!(body.contains("#2 Read(pending.md) · running"), "{body}");
+        assert!(body.contains("○ #2 Read(pending.md) · running"), "{body}");
         assert!(!body.contains("OTHER_SESSION"));
         assert!(body.contains("world\n\n"));
         let index = transcript

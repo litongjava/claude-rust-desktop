@@ -2067,6 +2067,45 @@ mod agent_row_tests {
     }
 
     #[test]
+    fn child_call_without_a_receipt_is_hollow_only_while_its_turn_is_owned() {
+        use deepseek_code_core::db::{
+            message_repo::ToolCallRow,
+            turn_repo::{TurnStatus, TurnTimer},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_owned()).unwrap();
+        let context = crate::services::context(&paths).unwrap();
+        let child = context.db.create("child", Default::default()).unwrap();
+        let lease = child.acquire_execution().unwrap();
+        let mut timer = TurnTimer::in_session(child.clone()).unwrap();
+        let message = timer.ensure_segment().unwrap();
+        child
+            .write(|history| {
+                history.stream_tools(
+                    &message,
+                    "",
+                    &[ToolCallRow {
+                        id: "read".into(),
+                        message_id: message.clone(),
+                        name: "Read".into(),
+                        input: Some(r#"{"file_path":"pending.txt"}"#.into()),
+                        output: None,
+                        is_error: false,
+                        sort_order: 0,
+                    }],
+                    &Default::default(),
+                )
+            })
+            .unwrap();
+        let panel = || agent_execution(&context, &child.address());
+        assert!(panel().contains("○ #1 Read(pending.txt)"));
+        timer.finish(TurnStatus::Cancelled).unwrap();
+        drop(lease);
+        assert!(panel().contains("● #1 Read(pending.txt)"));
+    }
+
+    #[test]
     fn compact_child_panel_presents_only_peer_origin_as_incoming_mail() {
         let _settings = crate::terminal::presentation::scoped(false, true);
         let tmp = tempfile::tempdir().unwrap();
@@ -2260,6 +2299,22 @@ pub(crate) fn agent_transcript(
                     transcript.user(&message.text);
                 }
                 if message.role == "assistant" {
+                    let executing = message
+                        .tools
+                        .iter()
+                        .any(|(_, _, output, _)| output.is_none())
+                        && child
+                            .read(|r| r.message_turn(&message.id))
+                            .ok()
+                            .flatten()
+                            .is_some_and(|turn| {
+                                turn.status
+                                    == deepseek_code_core::db::turn_repo::TurnStatus::Running
+                            })
+                        && child
+                            .repository()
+                            .execution_active(child.scoped_stores().data_dir())
+                            .unwrap_or(false);
                     for (name, input, output, failed) in &message.tools {
                         let input = input
                             .as_ref()
@@ -2268,7 +2323,11 @@ pub(crate) fn agent_transcript(
                         transcript.tool(
                             name,
                             &input,
-                            output.as_deref().unwrap_or_default(),
+                            if executing {
+                                output.as_deref()
+                            } else {
+                                Some(output.as_deref().unwrap_or_default())
+                            },
                             *failed,
                         );
                     }

@@ -115,6 +115,12 @@ async fn default_transcript_matches_main_in_all_four_views() {
         actions,
         worker: None,
     });
+    let mut pending_frame = Frame::default();
+    let mut pending_state = State::new("ask".into());
+    let header = change_view::running_tool_call("Read(lib.rs)", Some(1));
+    pending_frame.start_call(&mut pending_state, "read".into(), header, false);
+    let (running, _) = running_lines(&pending_state, 99, 4, true, 4, false);
+
     for (n, (name, input, output, failed)) in calls.iter().enumerate() {
         display.tool_finished(
             &format!("tool-{n}"),
@@ -157,13 +163,20 @@ async fn default_transcript_matches_main_in_all_four_views() {
     }
     let idle = crate::repl::transcript(&session).unwrap();
     let result = json!({
+        "running":running,
         "inline":frame.scrollback.all(),
-        "mid_turn_ctrl_o":super::super::transcript_pager::golden_rows(&[],&frame.detailed_log(&state,99,true)),
+        "mid_turn_ctrl_o":super::super::transcript_pager::golden_rows(&[],&frame.detailed_log(&state,99,true,true)),
         "idle_ctrl_o":super::super::transcript_pager::golden_rows(&idle,&[]),
         "resume":crate::repl::golden_resumed_rows(&session),
     });
     let expected: Value = serde_json::from_str(include_str!("default-transcript.json")).unwrap();
-    for view in ["inline", "mid_turn_ctrl_o", "idle_ctrl_o", "resume"] {
+    for view in [
+        "running",
+        "inline",
+        "mid_turn_ctrl_o",
+        "idle_ctrl_o",
+        "resume",
+    ] {
         let actual = result[view].as_array().unwrap();
         let reference = expected[view].as_array().unwrap();
         for (i, (actual, reference)) in actual.iter().zip(reference).enumerate() {

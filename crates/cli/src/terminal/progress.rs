@@ -31,6 +31,7 @@ pub struct TurnProgress {
     line_open: bool,
     usage: ReportedUsage,
     tools: HashMap<String, Instant>,
+    pending_headers: std::collections::BTreeMap<usize, (String, bool)>,
     tool_titles: HashMap<String, String>,
     /// The input seen at start, retained so a completion without input keeps
     /// the call's command/path label.
@@ -74,6 +75,7 @@ impl TurnProgress {
             line_open: false,
             usage: ReportedUsage::default(),
             tools: HashMap::new(),
+            pending_headers: Default::default(),
             tool_titles: HashMap::new(),
             inputs: HashMap::new(),
             numbers: HashMap::new(),
@@ -135,9 +137,13 @@ impl TurnProgress {
         } else {
             tool_preview_in_workspace(name, input, self.workspace.as_deref())
         };
-        self.notice_with_wrap(
-            &format!("• #{number} {preview}"),
-            super::tool_view::mcp_call(name, input).is_some(),
+        self.clear();
+        self.pending_headers.insert(
+            number,
+            (
+                format!("#{number} {preview}"),
+                super::tool_view::mcp_call(name, input).is_some(),
+            ),
         );
         let label = if let Some(activity) = super::tool_view::task_output_activity(name, input) {
             activity.to_owned()
@@ -182,12 +188,26 @@ impl TurnProgress {
         );
         let elapsed = self.tools.remove(id).map(|start| start.elapsed());
         let next = self.numbers.values().copied().max().unwrap_or(0) + 1;
-        let number = format!("#{} ", self.numbers.entry(id.to_owned()).or_insert(next));
-        if let Some(call) = super::tool_view::mcp_call(name, &effective_input) {
-            self.notice_with_wrap(&format!("  {number}{call}"), true);
+        let number = *self.numbers.entry(id.to_owned()).or_insert(next);
+        if let Some((header, wrap)) = self.pending_headers.remove(&number) {
+            self.notice_with_wrap(
+                &format!("{}{header}", super::change_view::FINISHED_MARKER),
+                wrap,
+            );
+        } else {
+            let label = super::tool_view::display_label(
+                name,
+                &effective_input,
+                self.workspace.as_deref(),
+                self.tool_titles.get(id).map(String::as_str),
+            );
+            self.notice_with_wrap(
+                &format!("{}#{number} {label}", super::change_view::FINISHED_MARKER),
+                super::tool_view::mcp_call(name, &effective_input).is_some(),
+            );
         }
         let label = self.tool_titles.get(id).map(|title| super::tool_view::display_label(name, &effective_input, self.workspace.as_deref(), Some(title)));
-        self.notice(&format!("  {number}{}", tool_result_summary(label.as_deref().unwrap_or(name), output, failed, elapsed).trim_start()));
+        self.notice(&format!("  #{number} {}", tool_result_summary(label.as_deref().unwrap_or(name), output, failed, elapsed).trim_start()));
         self.set_activity("Working");
     }
     pub fn agent_progress(&mut self, id: &str, agent_type: &str, status: &str, tool: Option<&str>) {
@@ -309,6 +329,15 @@ impl TurnProgress {
             height as usize,
             self.color,
         ) };
+        // Keep pending headers inside the erasable frame, even when several
+        // calls overlap. Printed transcript rows can already be in native history.
+        let room = (height as usize).saturating_sub(lines.len());
+        let mut headers = Vec::new();
+        for (header, wrap) in self.pending_headers.values() {
+            let header = format!("{}{header}", super::change_view::RUNNING_MARKER);
+            headers.extend(notice_rows(&header, width.saturating_sub(1), *wrap));
+        }
+        lines.splice(0..0, headers.into_iter().take(room));
         let output = if self.visible {
             // Resize invalidates the cached row contents. Reuse only the rows
             // already reserved and still in the viewport; never add new rows
@@ -350,9 +379,19 @@ impl TurnProgress {
         }
     }
 
+    pub(super) fn detach_pending(&mut self) {
+        self.pending_headers.clear();
+    }
+
     pub fn finish(&mut self, error: Option<&str>) {
         self.clear();
         if self.enabled {
+            for (_, (header, wrap)) in std::mem::take(&mut self.pending_headers) {
+                self.notice_with_wrap(
+                    &format!("{}{header}", super::change_view::FINISHED_MARKER),
+                    wrap,
+                );
+            }
             let elapsed = self.started.elapsed();
             let time = chrono::Local::now().format("%-I:%M %p").to_string();
             let line = format!(
@@ -557,12 +596,12 @@ fn notice_rows(message: &str, width: usize, wrap: bool) -> Vec<String> {
         super::tool_view::wrap_call(message, width)
     } else {
         let line = single_line(message);
-        if let Some((number, label)) = line
-            .strip_prefix("• #")
-            .and_then(|notice| notice.split_once(' '))
+        if let Some((_, label)) = super::change_view::strip_call_marker(&line)
+            .and_then(|rest| rest.strip_prefix('#'))
+            .and_then(|rest| rest.split_once(' '))
         {
-            if let Some(fitted) = fit_tool_load_with_prefix(&format!("• #{number} "), label, width)
-            {
+            let prefix = &line[..line.len() - label.len()];
+            if let Some(fitted) = fit_tool_load_with_prefix(prefix, label, width) {
                 return vec![fitted];
             }
         }
@@ -955,7 +994,7 @@ mod tests {
         for grapheme in ["界", "✈️", "👩🏽‍💻", "e\u{301}"] {
             let input = serde_json::json!({"names": [grapheme.repeat(90)]});
             let label = super::tool_load_label(&input, 80);
-            let notice = format!("• #1 {label}");
+            let notice = format!("○ #1 {label}");
             for width in [1, 8, 16, 17, 32, 64] {
                 let rows = super::notice_rows(&notice, width, false);
                 assert_eq!(rows.len(), 1);
@@ -964,7 +1003,7 @@ mod tests {
                     let count = (width - 16) / grapheme.width();
                     assert_eq!(
                         rows[0],
-                        format!("• #1 ToolLoad({}…)", grapheme.repeat(count))
+                        format!("○ #1 ToolLoad({}…)", grapheme.repeat(count))
                     );
                 }
             }
@@ -1125,6 +1164,18 @@ mod tests {
         assert!(!progress.visible);
         progress.tool_finished("one", "Bash", &serde_json::json!({"command":"echo hi"}), "hi", false);
         assert!(progress.tools.is_empty());
+        assert!(!progress.visible);
+    }
+
+    #[test]
+    fn fallback_retires_only_the_returned_header() {
+        let mut progress = TurnProgress::new(false);
+        let input = serde_json::json!({"command":"echo hi"});
+        progress.tool_started("shell", "Bash", &input);
+        progress.tool_started("read", "Read", &serde_json::json!({"file_path":"later"}));
+        progress.tool_finished("shell", "Bash", &input, "hi", false);
+        assert_eq!(progress.pending_headers.len(), 1);
+        assert_eq!(progress.pending_headers[&2].0, "#2 Read: later");
         assert!(!progress.visible);
     }
 

@@ -335,6 +335,23 @@ impl TranscriptSource {
         })
     }
 
+    pub(crate) fn observed_details(&self) -> Result<Vec<crate::terminal::change_view::Line>> {
+        let repo = self.owner.repository();
+        let running = if repo.execution_active(&self.data_dir)? {
+            repo.running_turn()?
+        } else {
+            None
+        };
+        read_conversation(
+            self,
+            true,
+            None,
+            running.is_some(),
+            running.as_ref().map(|turn| turn.turn_id.as_str()),
+            None,
+        )
+    }
+
     pub(crate) fn details(&self) -> Result<Vec<crate::terminal::change_view::Line>> {
         read_conversation(self, true, None, false, None, None)
     }
@@ -547,11 +564,15 @@ fn compact_conversation(
                 .as_deref()
                 .and_then(|input| serde_json::from_str(input).ok())
                 .unwrap_or_default();
-            // A call still executing under the other owner is rendered by
-            // the observer once it has a result; saving it as "No result
-            // recorded" here would claim a completion that never happened.
-            let skip_running = recorded.is_some() && in_running_turn && tool.output.is_none();
-            // Neutral on purpose: the call may have been cut off or may still be running.
+            if in_running_turn && tool.output.is_none() {
+                // The observer owns the live row until the result is published.
+                if detailed {
+                    separate_block(&mut lines);
+                    let label = tool_view::label(&tool.name, &input, Some(&source.workspace));
+                    lines.push(change_view::running_tool_call(&label, number));
+                }
+                continue;
+            }
             if tool.name == "TodoWrite" && !tool.is_error {
                 if let Some(items) = tool
                     .output
@@ -565,7 +586,7 @@ fn compact_conversation(
             let display_output = tool_view::display_receipt(&tool.name, output, Some(owner));
             let output = display_output.as_ref();
             let receipt = tool_view::shell_receipt(&tool.name, output, tool.is_error);
-            if let (Some(recorded), false) = (recorded.as_deref_mut(), skip_running) {
+            if let Some(recorded) = recorded.as_deref_mut() {
                 let short = tool_view::finished(
                     &tool.name,
                     &input,
@@ -939,6 +960,12 @@ async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
         .unwrap()
         .acquire_execution()
         .unwrap();
+    for compact in [false, true] {
+        let _layout = crate::terminal::presentation::scoped(false, compact);
+        let source = TranscriptSource::new(&session, &id).unwrap();
+        let details = crate::terminal::change_view::plain(&source.observed_details().unwrap());
+        assert!(details.contains("○ #2 Read(running.txt)"), "{details}");
+    }
     let first = observer
         .poll_at(&paths.data_dir, &session.store.db, &id, Some(root.path()))
         .unwrap();

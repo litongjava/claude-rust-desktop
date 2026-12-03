@@ -481,7 +481,11 @@ pub fn wrap_styled(text: &str, first: &str, indent: &str, width: usize) -> Vec<S
             // partial word after the row's last space.
             let carried = if grapheme == " " { None } else { space.take() };
             space = None;
-            match carried.filter(|(at, _, _)| *at < row.len()) {
+            // A long word after a short prefix may already fill the indented
+            // continuation. In that case break at the edge of this row.
+            match carried.filter(|(at, _, before)| {
+                *at < row.len() && indent_cells + (cells - before) + size <= width
+            }) {
                 Some((at, styles, before)) => {
                     let tail = row.split_off(at);
                     close(&mut row, &styles);
