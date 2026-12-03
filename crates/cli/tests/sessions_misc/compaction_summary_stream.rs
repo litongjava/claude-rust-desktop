@@ -330,6 +330,12 @@ fn write_responses_fixture(paths: &RuntimePaths, base: &str) {
 }
 
 fn resumed_command(paths: &RuntimePaths, workspace: &std::path::Path, id: &str) -> Command {
+    let mut cli = workspace_command(paths, workspace);
+    cli.args(["--resume", id]);
+    cli
+}
+
+fn workspace_command(paths: &RuntimePaths, workspace: &std::path::Path) -> Command {
     let mut cli = Command::new(env!("CARGO_BIN_EXE_dcl"));
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("DEEPSEEK_CODE") {
@@ -339,7 +345,6 @@ fn resumed_command(paths: &RuntimePaths, workspace: &std::path::Path, id: &str) 
     cli.env("DEEPSEEK_CODE_DATA_DIR", &paths.data_dir)
         .arg("--path")
         .arg(workspace)
-        .args(["--resume", id])
         .kill_on_drop(true);
     cli
 }

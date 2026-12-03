@@ -327,9 +327,13 @@ async fn gpt_native_compaction_then_switch_to_deepseek_responses_recompacts_and_
         .expect("expected DeepSeek Responses turn request");
     assert_eq!(turn_call.body["model"], "deepseek-v4.1-flash");
     assert_eq!(saved.context_tokens_before, Some(60));
+    let mut prefix = turn_call.body.clone();
+    let submitted = prefix["input"].as_array_mut().unwrap().pop().unwrap();
+    assert_eq!(submitted["role"], "user");
+    assert!(submitted["content"].to_string().contains("Continue on DeepSeek Responses"));
     let retained = deepseek_code_core::native_engine::request_context::ContextUsage::from_body(
         "openai-responses",
-        &turn_call.body,
+        &prefix,
         None,
         0,
     );

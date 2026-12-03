@@ -11,10 +11,41 @@ use deepseek_code_core::{
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}"#;
 const SUMMARY_TEXT: &str = "Resume the implementation using the saved findings.";
+const HOST_PROMPT: &str = "Use the current compaction host settings for this continuation.";
 const FOLLOW: &str = "Continue from the boundary.";
 const OVERFLOW: &str = "Retry this specific input after compaction.";
 
 type Requests = Arc<Mutex<Vec<(String, Value)>>>;
+
+#[derive(Clone, Copy, Debug)]
+enum Protocol {
+    Chat,
+    Responses,
+    Native,
+}
+
+impl Protocol {
+    fn api(self) -> &'static str {
+        match self {
+            Self::Chat => "openai-completions",
+            _ => "openai-responses",
+        }
+    }
+    fn model(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Responses => "responses-text",
+            Self::Native => "gpt-known",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Mock {
+    requests: Requests,
+    measured: bool,
+}
+const READ: &str = "Read evidence.txt and finish.";
 
 fn prompt_schema(body: &Value) -> bool {
     body["messages"]
@@ -28,18 +59,21 @@ fn prompt_schema(body: &Value) -> bool {
 }
 
 async fn reply(
-    State(requests): State<Requests>,
+    State(mock): State<Mock>,
     uri: Uri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     let kind = headers["x-dcl-request-kind"].to_str().unwrap();
-    let mut requests = requests.lock().unwrap();
+    let mut requests = mock.requests.lock().unwrap();
     let reject = kind == "turn"
         && body.to_string().contains(OVERFLOW)
         && !requests
             .iter()
             .any(|(_, prior)| prior.to_string().contains(OVERFLOW));
+    let tool_call = kind == "turn"
+        && body.to_string().contains(READ)
+        && !requests.iter().any(|(kind, _)| kind == "turn");
     requests.push((kind.to_string(), body.clone()));
     if reject {
         return (
@@ -51,10 +85,22 @@ async fn reply(
         )
             .into_response();
     }
+    let input = if tool_call {
+        110_000
+    } else if kind == "compaction" {
+        31_000
+    } else {
+        2000
+    };
+    let mut usage = json!({"output_tokens":5});
+    if kind != "compaction" || mock.measured {
+        usage["input_tokens"] = json!(input);
+    }
     if uri.path().ends_with("/responses/compact") {
+        usage["output_tokens"] = json!(24_000);
         return Json(json!({"object":"response.compaction","output":[{
             "type":"compaction","id":"cmp","encrypted_content":"opaque"
-        }],"usage":{"input_tokens":31000,"output_tokens":24000}}))
+        }],"usage":usage}))
         .into_response();
     }
     let answer = if prompt_schema(&body) || body["response_format"]["type"] == "json_schema" {
@@ -65,15 +111,33 @@ async fn reply(
         "Finished."
     };
     let events = if uri.path().ends_with("/responses") {
-        let delta = json!({"type":"response.output_text.delta","delta":answer});
-        let done = json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[
-            {"type":"message","role":"assistant","content":[{"type":"output_text","text":answer}]}
-        ],"usage":{"input_tokens":2000,"output_tokens":5}}});
-        format!("data: {delta}\n\ndata: {done}\n\n")
+        let output = if tool_call {
+            json!([{"type":"function_call","id":"fc-read","call_id":"read1","name":"Read","arguments":r#"{"file_path":"evidence.txt"}"#}])
+        } else {
+            json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":answer}]}])
+        };
+        let done = json!({"type":"response.completed","response":{"id":"r","status":"completed","output":output,"usage":usage}});
+        let mut frames = String::new();
+        if !tool_call {
+            let delta = json!({"type":"response.output_text.delta","delta":answer});
+            frames.push_str(&format!("data: {delta}\n\n"));
+        }
+        format!("{frames}data: {done}\n\n")
     } else {
-        frame(json!({"content":answer}), Value::Null)
-            + &frame(json!({}), json!("stop"))
-            + "data: [DONE]\n\n"
+        let (delta, reason) = if tool_call {
+            (
+                json!({"tool_calls":[{"index":0,"id":"read1","type":"function","function":{
+                "name":"Read","arguments":r#"{"file_path":"evidence.txt"}"#}}]}),
+                "tool_calls",
+            )
+        } else {
+            (json!({"content":answer}), "stop")
+        };
+        let mut done = json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]});
+        if let Some(tokens) = usage["input_tokens"].as_u64() {
+            done["usage"] = json!({"prompt_tokens":tokens,"completion_tokens":5});
+        }
+        frame(delta, Value::Null) + &format!("data: {done}\n\ndata: [DONE]\n\n")
     };
     ([("content-type", "text/event-stream")], events).into_response()
 }
@@ -88,21 +152,29 @@ struct Gateway {
 }
 
 impl Gateway {
-    async fn open(api: &str, base_path: &str) -> Self {
+    async fn open(protocol: Protocol, base_path: &str, measured: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}{base_path}", listener.local_addr().unwrap());
         let requests = Requests::default();
-        let app = Router::new()
-            .fallback(post(reply))
-            .with_state(requests.clone());
+        let app = Router::new().fallback(post(reply)).with_state(Mock {
+            requests: requests.clone(),
+            measured,
+        });
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let root = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(root.path().join("data")).unwrap();
-        let model = if api == "openai-responses" {
-            "gpt-known"
-        } else {
-            "chat"
-        };
+        let api = protocol.api();
+        let model = protocol.model();
+        std::fs::write(
+            root.path().join("evidence.txt"),
+            "evidence line\n".repeat(500),
+        )
+        .unwrap();
+        deepseek_code_core::data_layout::write_config_file(
+            paths.data_dir.join("config/startup-prompts.json"),
+            json!({"trusted_folders":[root.path()]}).to_string(),
+        )
+        .unwrap();
         let provider = json!([{"id":"local","name":"Local","builtin_id":"openai","api_format":"openai",
         "enabled":true,"base_url":url,"api_key":"fixture","models":[
             {"id":model,"name":model,"api":api,"enabled":true,"context_window":128000,"max_tokens":2048,"supports_web_search":false}
@@ -126,6 +198,9 @@ impl Gateway {
 
     async fn print(&self, prompt: &str, schema: bool) {
         let mut cli = resumed_command(&self.paths, self.root.path(), &self.id);
+        if !schema && matches!(prompt, "/compact" | FOLLOW) {
+            cli.args(["--system-prompt", HOST_PROMPT]);
+        }
         if schema {
             cli.args(["--json-schema", SCHEMA]);
         }
@@ -162,12 +237,12 @@ impl Drop for Gateway {
 }
 
 #[tokio::test]
-async fn schema_turn_compacts_as_free_text_and_retains_the_headless_chat_window() {
+async fn schema_turn_compacts_as_free_text() {
     for (path, embedded) in [("/v1", false), ("/deepseek.com/v1", true)] {
-        let gateway = Gateway::open("openai-completions", path).await;
+        let gateway = Gateway::open(Protocol::Chat, path, true).await;
         gateway.print("Report status.", true).await;
         gateway.print("/compact", false).await;
-        let report = gateway.boundary();
+        gateway.boundary();
         gateway.print(FOLLOW, true).await;
         let calls = gateway.requests.lock().unwrap();
         assert_eq!(
@@ -186,114 +261,269 @@ async fn schema_turn_compacts_as_free_text_and_retains_the_headless_chat_window(
                 !embedded
             );
         }
-        let mut next = calls[2].1.clone();
-        let new_user = next["messages"].as_array_mut().unwrap().pop().unwrap();
-        assert_eq!(new_user["role"], "user");
-        assert!(new_user["content"].to_string().contains(FOLLOW));
-        assert!(next["messages"].to_string().contains(SUMMARY_TEXT));
-        let retained = ContextUsage::from_body("openai-completions", &next, None, 0)
-            .estimated_input_tokens
-            .unwrap();
-        assert_eq!(report.context_tokens_after, Some(retained));
+        assert!(calls[2].1["messages"].to_string().contains(SUMMARY_TEXT));
     }
 }
 
-#[tokio::test]
-async fn headless_native_retained_window_matches_next_request_without_new_input() {
-    let gateway = Gateway::open("openai-responses", "/v1").await;
-    gateway.print("Seed a completed turn.", false).await;
-    gateway.print("/compact", false).await;
-    let report = gateway.boundary();
-    gateway.print(FOLLOW, false).await;
-    let calls = gateway.requests.lock().unwrap();
-    assert_eq!(calls.len(), 3);
-    let mut next = calls[2].1.clone();
-    let input = next["input"].as_array_mut().unwrap();
-    let user = input.pop().unwrap();
-    assert_eq!(user["role"], "user");
-    assert!(user["content"].to_string().contains(FOLLOW));
-    let item = input
-        .iter()
-        .position(|row| row["type"] == "compaction")
-        .unwrap();
-    assert_eq!(input.remove(item)["encrypted_content"], "opaque");
-    let extra = ContextUsage::from_body("openai-responses", &next, None, 0)
-        .estimated_input_tokens
-        .unwrap();
-    assert_eq!(report.context_tokens_after, Some(24_000 + extra));
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Entry {
+    Print,
+    Sessions,
+    Terminal,
+    SdkManual,
+    Threshold,
+    Rejection,
+    SdkMidTurn,
+    WorkerMidTurn,
 }
 
-async fn sdk_auto_compaction(threshold: bool) {
-    let gateway = Gateway::open("openai-completions", "/v1").await;
-    let prompt = if threshold {
-        gateway.print(&"threshold seed ".repeat(3400), false).await;
-        gateway
-            .store
-            .db
-            .open_session(&gateway.id)
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../support/linux_terminal.rs"]
+mod linux_terminal;
+
+impl Gateway {
+    async fn sdk(&self, prompt: &str) -> Vec<Value> {
+        let run = sdk_prompt(&self.paths, self.root.path(), &self.id, prompt).await;
+        let stderr = String::from_utf8(run.stderr).unwrap();
+        assert!(run.status.success(), "{stderr}");
+        let frames: Vec<Value> = std::str::from_utf8(&run.stdout)
             .unwrap()
-            .write(|w| {
-                w.set_setting(
-                    PREFERENCES,
-                    &Preferences {
-                        autocompact_percent: Some(10.try_into().unwrap()),
-                        ..Default::default()
-                    },
-                )
-            })
-            .unwrap();
-        FOLLOW
-    } else {
-        gateway.print("Seed a completed turn.", false).await;
-        OVERFLOW
-    };
-    let run = sdk_prompt(&gateway.paths, gateway.root.path(), &gateway.id, prompt).await;
-    let stderr = String::from_utf8(run.stderr).unwrap();
-    assert!(run.status.success(), "{stderr}");
-    let frames: Vec<Value> = std::str::from_utf8(&run.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let result = frames.last().unwrap();
-    assert_eq!(
-        (&result["type"], &result["is_error"]),
-        (&json!("result"), &json!(false))
-    );
-    let report = gateway.boundary();
-    let resets: Vec<_> = frames
-        .iter()
-        .filter(|f| f["type"] == "context_reset")
-        .collect();
-    assert_eq!(resets.len(), 1);
-    assert_eq!(resets[0]["reason"], "auto_compact");
-    assert_eq!(resets[0]["session_id"], gateway.id);
-    assert_eq!(resets[0]["boundary_id"], report.message_id);
-    let completions: Vec<_> = frames
-        .iter()
-        .filter(|f| f["type"] == "compaction_notice")
-        .filter_map(|f| f["message"].as_str())
-        .filter(|text| text.contains("messages summarized"))
-        .collect();
-    assert_eq!(completions, [report.notice().join("\n")]);
-    assert!(!stderr.contains("messages summarized"));
-    let calls = gateway.requests.lock().unwrap();
-    let kinds: Vec<_> = calls.iter().map(|(kind, _)| kind.as_str()).collect();
-    if threshold {
-        assert_eq!(kinds, ["turn", "compaction", "turn"]);
-    } else {
-        assert_eq!(kinds, ["turn", "turn", "compaction", "turn"]);
-        assert!(!calls[2].1.to_string().contains(OVERFLOW));
-        assert!(calls[3].1.to_string().contains(OVERFLOW));
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(frames.last().unwrap()["is_error"], false, "{stderr}");
+        assert!(!stderr.contains("messages summarized"));
+        frames
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn submit(terminal: &mut linux_terminal::Terminal, command: &str) {
+        terminal.clear_output();
+        terminal.send(command.as_bytes());
+        terminal.wait_output(command.as_bytes(), true).await;
+        // The terminal accepts an Enter immediately following a text burst as a
+        // multiline paste. Send it as a separate keypress, as a user would.
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        terminal.send(b"\r");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn terminal_case(&self, entry: Entry) {
+        let mut cmd = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_dcl"));
+        cmd.cwd(self.root.path());
+        cmd.env_clear();
+        cmd.env("HOME", self.root.path());
+        cmd.env("PATH", std::env::var_os("PATH").unwrap());
+        cmd.env("TERM", "xterm-256color");
+        cmd.args(["--resume", &self.id, "--data-dir"]);
+        cmd.arg(&self.paths.data_dir);
+        let mut terminal = linux_terminal::Terminal::spawn(cmd);
+        terminal.wait_output(linux_terminal::PROMPT, true).await;
+        if entry == Entry::Terminal {
+            Self::submit(&mut terminal, "Seed a completed turn.").await;
+            terminal.wait_output(b"Finished.", true).await;
+            terminal.wait_output(b"done", true).await;
+            Self::submit(&mut terminal, "/compact").await;
+            terminal.wait_output(b"Summary saved to:", true).await;
+            // Slash output temporarily releases the editor. Wait for the new
+            // input row and status footer before sending the next user's text.
+            let saved = b"Summary saved to:";
+            let offset = terminal
+                .transcript
+                .windows(saved.len())
+                .position(|w| w == saved)
+                .unwrap()
+                + saved.len();
+            terminal.wait_output_since(offset, b"code |", true).await;
+            Self::submit(&mut terminal, FOLLOW).await;
+        } else {
+            Self::submit(&mut terminal, READ).await;
+        }
+        terminal.wait_output(b"Finished.", true).await;
+        terminal.wait_output(b"done", true).await;
+        // This fixture owns the observed resident worker. Address it directly:
+        // session recovery contends with the still-attached terminal's polling.
+        use deepseek_code_core::services::session_worker;
+        let worker = session_worker::current(&self.paths.data_dir, &self.id)
+            .unwrap()
+            .expect("resident worker that completed this turn");
+        drop(terminal);
+        session_worker::shutdown_worker(&worker).await.unwrap();
+    }
+
+    async fn exercise(&self, entry: Entry) -> Vec<Value> {
+        if matches!(entry, Entry::Terminal | Entry::WorkerMidTurn) {
+            #[cfg(target_os = "linux")]
+            self.terminal_case(entry).await;
+            return Vec::new();
+        }
+        if entry == Entry::SdkMidTurn {
+            return self.sdk(READ).await;
+        }
+        let seed = if entry == Entry::Threshold {
+            "threshold seed ".repeat(3400)
+        } else {
+            "Seed a completed turn.".into()
+        };
+        self.print(&seed, false).await;
+        let mut frames = Vec::new();
+        match entry {
+            Entry::Print => self.print("/compact", false).await,
+            Entry::Sessions => {
+                let run = workspace_command(&self.paths, self.root.path())
+                    .args(["--system-prompt", HOST_PROMPT])
+                    .args(["sessions", "compact", &self.id])
+                    .output()
+                    .await
+                    .unwrap();
+                assert!(
+                    run.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+                let output: Value = serde_json::from_slice(&run.stdout).unwrap();
+                assert_eq!(output["message_id"], self.boundary().message_id);
+            }
+            Entry::SdkManual => frames = self.sdk("/compact").await,
+            Entry::Threshold => {
+                self.store
+                    .db
+                    .open_session(&self.id)
+                    .unwrap()
+                    .write(|w| {
+                        w.set_setting(
+                            PREFERENCES,
+                            &Preferences {
+                                autocompact_percent: Some(10.try_into().unwrap()),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .unwrap();
+                return self.sdk(FOLLOW).await;
+            }
+            Entry::Rejection => return self.sdk(OVERFLOW).await,
+            _ => unreachable!(),
+        }
+        if entry == Entry::SdkManual {
+            self.sdk(FOLLOW).await;
+        } else {
+            self.print(FOLLOW, false).await;
+        }
+        frames
     }
 }
 
-#[tokio::test]
-async fn sdk_saved_threshold_emits_one_completion_and_reset() {
-    sdk_auto_compaction(true).await;
-}
-
-#[tokio::test]
-async fn sdk_rejected_turn_emits_one_completion_and_reset_before_retry() {
-    sdk_auto_compaction(false).await;
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compaction_accounting_matrix() {
+    use Entry::*;
+    let entries = [
+        #[cfg(target_os = "linux")]
+        Terminal,
+        #[cfg(target_os = "linux")]
+        WorkerMidTurn,
+        Print,
+        Sessions,
+        SdkManual,
+        Threshold,
+        Rejection,
+        SdkMidTurn,
+    ];
+    for entry in entries {
+        let cases = [Protocol::Chat, Protocol::Responses, Protocol::Native]
+            .into_iter()
+            .flat_map(|protocol| [false, true].map(|measured| (protocol, measured)));
+        use futures::StreamExt;
+        // A PTY must answer cursor probes while the child initializes. Each
+        // terminal gets the driver's undivided attention until its worker exits.
+        let concurrency = if matches!(entry, Terminal | WorkerMidTurn) {
+            1
+        } else {
+            3
+        };
+        futures::stream::iter(cases)
+            .for_each_concurrent(concurrency, |(protocol, measured)| async move {
+                let case = format!("{entry:?}/{protocol:?}/measured={measured}");
+                eprintln!("testing {case}");
+                let gateway = Gateway::open(protocol, "/v1", measured).await;
+                let frames = gateway.exercise(entry).await;
+                let report = gateway.boundary();
+                let calls = gateway.requests.lock().unwrap();
+                let summaries: Vec<_> = calls
+                    .iter()
+                    .filter(|(kind, _)| kind == "compaction")
+                    .collect();
+                assert_eq!(summaries.len(), 1, "{case}");
+                let compact = &summaries[0].1;
+                let native = matches!(protocol, Protocol::Native);
+                if native {
+                    assert!(
+                        compact["input"].is_array() && compact.get("tools").is_none(),
+                        "{case}"
+                    );
+                }
+                let estimate = |body: &Value| {
+                    ContextUsage::from_body(protocol.api(), body, None, 0).estimated_input_tokens
+                };
+                let before = if measured {
+                    Some(31_000)
+                } else {
+                    estimate(compact)
+                };
+                assert!(before.is_some(), "{case}");
+                assert_eq!(report.context_tokens_before, before, "{case}");
+                let (kind, body) = calls.last().unwrap();
+                assert_eq!(kind, "turn", "{case}");
+                if matches!(entry, Print | Sessions) {
+                    assert!(body.to_string().contains(HOST_PROMPT), "{case}");
+                }
+                let mut next = body.clone();
+                let key = if matches!(protocol, Protocol::Chat) {
+                    "messages"
+                } else {
+                    "input"
+                };
+                let rows = next[key].as_array_mut().unwrap();
+                if !matches!(entry, SdkMidTurn | WorkerMidTurn) {
+                    let new_user = rows.pop().unwrap();
+                    assert_eq!(new_user["role"], "user", "{case}");
+                    let marker = if entry == Rejection { OVERFLOW } else { FOLLOW };
+                    assert!(new_user["content"].to_string().contains(marker), "{case}");
+                    assert!(!compact.to_string().contains(marker), "{case}");
+                }
+                let returned = if native {
+                    let i = rows.iter().position(|r| r["type"] == "compaction").unwrap();
+                    assert_eq!(rows.remove(i)["encrypted_content"], "opaque", "{case}");
+                    24_000
+                } else {
+                    0
+                };
+                let after = estimate(&next).unwrap() + returned;
+                assert_eq!(report.context_tokens_after, Some(after), "{case}");
+                assert_eq!(
+                    report.summary_tokens,
+                    (!native).then_some(SUMMARY_TEXT.len().div_ceil(3) as u64),
+                    "{case}"
+                );
+                if !frames.is_empty() {
+                    let resets: Vec<_> = frames
+                        .iter()
+                        .filter(|f| f["type"] == "context_reset")
+                        .collect();
+                    assert_eq!(resets.len(), 1, "{case}");
+                    assert_eq!(resets[0]["session_id"], gateway.id);
+                    assert_eq!(resets[0]["boundary_id"], report.message_id);
+                    let done: Vec<_> = frames
+                        .iter()
+                        .filter(|f| f["type"] == "compaction_notice")
+                        .filter_map(|f| f["message"].as_str())
+                        .filter(|m| m.contains("messages summarized"))
+                        .collect();
+                    assert_eq!(done, [report.notice().join("\n")], "{case}");
+                }
+                eprintln!("passed {case}: {before:?} -> {after}");
+            })
+            .await;
+    }
 }

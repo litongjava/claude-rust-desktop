@@ -490,8 +490,8 @@ async fn protected_exchange_must_fit_with_the_host_boundary_and_request_overhead
 }
 
 #[tokio::test]
-async fn manual_notice_counts_native_usage_once_and_omits_unmeasured_opaque_tokens() {
-    use deepseek_code_core::native_engine::request_context::ContextUsage;
+async fn manual_notice_omits_retained_count_without_a_continuation_host() {
+    // Imported rows supply no request options for a future core host.
     for mode in [0, 9] {
         let f = fixture(mode).await;
         let report =
@@ -499,19 +499,7 @@ async fn manual_notice_counts_native_usage_once_and_omits_unmeasured_opaque_toke
                 .await
                 .unwrap();
         assert_eq!(report.summary_tokens, None);
-        let body = f.seen.lock().unwrap()[0].clone();
-        if mode == 9 {
-            assert_eq!(
-                report.context_tokens_before,
-                ContextUsage::from_body("openai-responses", &body, None, 0).estimated_input_tokens
-            );
-            assert_eq!(report.context_tokens_after, None);
-        } else {
-            assert_eq!(report.context_tokens_before, Some(150));
-            assert!(report
-                .context_tokens_after
-                .is_some_and(|tokens| tokens >= 77));
-        }
+        assert_eq!(report.context_tokens_after, None);
         let saved = f
             .store
             .db
@@ -587,6 +575,11 @@ async fn running_responses_turn_uses_native_compaction_before_local_truncation()
         .unwrap()
         .unwrap();
     let mut retained = requests[1].clone();
+    // The generated "Continue" row was part of the cut. There is no new
+    // user submission to remove from this native continuation.
+    assert!(requests[0]["input"].as_array().unwrap().iter().any(|row| {
+        row["role"] == "user" && row["content"].to_string().contains("Continue")
+    }));
     retained["input"]
         .as_array_mut()
         .unwrap()
