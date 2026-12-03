@@ -130,15 +130,13 @@ fn has_footer(rows: &[String]) -> bool {
         && rows.iter().any(|row| row.contains("bypass"))
 }
 
-async fn list(tty: &mut Terminal, earlier_selected: bool) {
+async fn list(tty: &mut Terminal) {
     let rows = screen(tty, "selected running shell", |rows| {
         rows.iter()
             .any(|row| row.trim() == "↑/↓ to select · Enter to view · x to stop · Esc to close")
-            && rows.iter().any(|row| {
-                row.contains('…')
-                    && row.ends_with("running")
-                    && (earlier_selected || row.contains("❯ ●"))
-            })
+            && rows
+                .iter()
+                .any(|row| row.contains('…') && row.ends_with("running") && row.contains("❯ ●"))
     })
     .await;
     let start = rows
@@ -150,17 +148,14 @@ async fn list(tty: &mut Terminal, earlier_selected: bool) {
         .position(|row| row.trim() == "↑/↓ to select · Enter to view · x to stop · Esc to close")
         .unwrap();
     assert_eq!(rows[start + 1].trim(), "1 active shell");
-    assert!(rows[start..end].iter().any(|row| row.trim()
-        == if earlier_selected {
-            "❯   Earlier in this session (0)"
-        } else {
-            "Earlier in this session (0)"
-        }));
+    assert!(rows[start..end]
+        .iter()
+        .any(|row| row.trim() == "Earlier in this session (0)"));
     eprintln!("LIST\n{}", rows[start.saturating_sub(1)..=end].join("\n"));
 }
 
 async fn detail(tty: &mut Terminal) {
-    tty.send(b"\x1b[A\r");
+    tty.send(b"\r");
     let rows = screen(tty, "complete shell detail", |rows| {
         rows.iter()
             .any(|row| row.contains("Esc/Enter/Space to close · x to stop"))
@@ -298,10 +293,10 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
     .await;
 
     tty.send(b"\x1b[B");
-    list(&mut tty, true).await;
+    list(&mut tty).await;
     detail(&mut tty).await;
     tty.send(b"\x1b[D");
-    list(&mut tty, false).await;
+    list(&mut tty).await;
     tty.send(b"\x1b");
     screen(&mut tty, "return to working prompt", has_footer).await;
     release.send(true).unwrap();
@@ -356,14 +351,14 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
         } else {
             tty.send(open);
         }
-        list(&mut tty, true).await;
+        list(&mut tty).await;
         detail(&mut tty).await;
         tty.send(close);
         screen(&mut tty, "closed details", has_footer).await;
     }
 
     tty.send(b"\x1b[B");
-    list(&mut tty, true).await;
+    list(&mut tty).await;
     detail(&mut tty).await;
     tty.send(b"x");
     screen(&mut tty, "last shell stopped", |rows| {
@@ -492,10 +487,11 @@ async fn narrow_live_page(cols: u16, alternate: bool) {
     }
     tty.send(b"\x1b[B");
     screen_at(&mut tty, cols, "initial list selection", |rows| {
-        compact(rows).contains("❯Earlierinthissession(0)")
+        let page = compact(rows);
+        page.contains("❯●") && page.contains("Earlierinthissession(0)")
     })
     .await;
-    tty.send(b"\x1b[A\r");
+    tty.send(b"\r");
     let first = screen_at(&mut tty, cols, "full first script page", |rows| {
         compact(rows).contains("Script:v=000")
     })
@@ -792,7 +788,10 @@ async fn lifecycle_run(open_shell: bool) {
         rows.iter().any(|r| r.trim() == "2 active shells")
             && rows
                 .iter()
-                .any(|r| r.trim() == "❯   Earlier in this session (0)")
+                .any(|r| r.contains("❯ ● independent monitor") && r.ends_with("running"))
+            && rows
+                .iter()
+                .any(|r| r.trim() == "Earlier in this session (0)")
     })
     .await;
 
@@ -800,12 +799,12 @@ async fn lifecycle_run(open_shell: bool) {
     if open_shell {
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         tokio::time::sleep(Duration::from_millis(800)).await;
-        tty.send(b"\x1b[A");
+        tty.send(b"\x1b[B");
         tokio::time::timeout(
             Duration::from_millis(650),
             screen(&mut tty, "move under lock", |rows| {
                 rows.iter()
-                    .any(|r| r.contains("❯ ●") && r.ends_with("running"))
+                    .any(|r| r.contains("❯ ● while [ ! -f finish-shell") && r.ends_with("running"))
             }),
         )
         .await
@@ -831,10 +830,16 @@ async fn lifecycle_run(open_shell: bool) {
         tty.send(b"\x1b[B");
         screen(&mut tty, "reopened idle list", |rows| {
             rows.iter()
-                .any(|r| r.trim() == "❯   Earlier in this session (0)")
+                .any(|r| r.contains("❯ ● independent monitor") && r.ends_with("running"))
         })
         .await;
     }
+    tty.send(b"\x1b[B\x1b[B");
+    screen(&mut tty, "history heading selected", |rows| {
+        rows.iter()
+            .any(|r| r.trim() == "❯   Earlier in this session (0)")
+    })
+    .await;
     let shell = task_record(&db, false)["id"].as_str().unwrap().to_owned();
     let monitor = task_record(&db, true)["id"].as_str().unwrap().to_owned();
     std::fs::write(work.join("finish-shell"), []).unwrap();
@@ -862,10 +867,13 @@ async fn lifecycle_run(open_shell: bool) {
     tty.send(b"\x1b[B");
     screen(&mut tty, "remaining monitor", |rows| {
         rows.iter()
-            .any(|r| r.trim() == "❯   Earlier in this session (1)")
+            .any(|r| r.contains("❯ ● independent monitor") && r.ends_with("running"))
+            && rows
+                .iter()
+                .any(|r| r.trim() == "Earlier in this session (1)")
     })
     .await;
-    tty.send(b"\x1b[A\r");
+    tty.send(b"\r");
     screen(&mut tty, "active monitor details", |rows| {
         rows.iter().any(|r| r.trim() == "Monitor details")
             && rows
