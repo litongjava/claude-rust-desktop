@@ -190,6 +190,8 @@ async fn coder_private_toolscript_requires_current_plan_approval_for_every_write
         .create(&f.workspace, "fixture", "fixture")
         .unwrap();
     super_agent::role::set(&r.db, &router, Role::Router).unwrap();
+    let owner = r.db.open_session(&router).unwrap();
+    crate::router_policy(&owner);
     let store = r.store();
     let task = store
         .create_task(
@@ -480,4 +482,76 @@ async fn corrupt_super_authority_fails_private_worker_before_any_call() {
     assert_eq!(result, Value::Null);
     assert!(!log.contains("start "));
     assert!(!f.workspace.join("write.txt").exists());
+}
+
+#[tokio::test]
+async fn reviewer_worker_observes_sdk_rules_and_plan_at_the_next_admission() {
+    use deepseek_code_core::services::permission_updates::Updates;
+
+    let f = Fixture::new();
+    let r = &f.runtime;
+    let router = SessionStore::new(r.db.clone())
+        .create(&f.workspace, "fixture", "fixture")
+        .unwrap();
+    super_agent::role::set(&r.db, &router, Role::Router).unwrap();
+    let manager = crate::router_policy(&r.db.open_session(&router).unwrap());
+    let store = r.store();
+    let task = store
+        .create_task(
+            &router,
+            TaskSpec {
+                title: "Live policy".into(),
+                workspace: f.workspace.clone(),
+                targets: vec![f.workspace.display().to_string()],
+                goal: "Observe worker policy changes".into(),
+                requirements: vec![],
+                acceptance_criteria: vec![],
+                constraints: vec![],
+                out_of_scope: vec![],
+                target_branch: None,
+                repository_target_branches: Default::default(),
+            },
+            "live",
+        )
+        .unwrap();
+    store
+        .set_sessions(&task.task_id, None, Some(&r.session_id))
+        .unwrap();
+    let source = r#"
+        await tools.call("Bash", {command:"touch ready; while [ ! -f release ]; do sleep 0.05; done"});
+        const errors = [];
+        for (const [tool, input] of [["Read",{file_path:"ready"}],["Write",{file_path:"blocked",content:"bad"}]]) {
+            try { await tools.call(tool,input); } catch (e) { errors.push(e.message); }
+        }
+        return errors;
+    "#;
+    let change = async {
+        tokio::time::timeout(Duration::from_secs(25), async {
+            while !f.workspace.join("ready").is_file() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("private worker did not enter its first call");
+        Updates::new(manager, router).apply(&json!([
+            {"type":"addRules","destination":"session","behavior":"deny","rules":[{"toolName":"Read"}]},
+            {"type":"setMode","destination":"session","mode":"plan"}
+        ])).unwrap();
+        std::fs::write(f.workspace.join("release"), "").unwrap();
+    };
+    let ((state, result, log), ()) = tokio::join!(f.worker("live", source), change);
+    assert_eq!(state["status"], "completed", "{state} {log}");
+    assert_eq!(state["calls_succeeded"], 1);
+    assert!(
+        result["value"][0]
+            .as_str()
+            .unwrap()
+            .contains("Explicit tool deny"),
+        "{result}"
+    );
+    assert!(
+        result["value"][1].as_str().unwrap().contains("Plan mode"),
+        "{result}"
+    );
+    assert!(!f.workspace.join("blocked").exists());
 }

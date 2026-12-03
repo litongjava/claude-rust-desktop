@@ -85,7 +85,13 @@ enum AutoPolicy {
     Classify,
 }
 
+mod router_policy;
+pub use router_policy::RouterPolicy;
+use router_policy::{MemberPolicy, Publication};
+
 pub struct PermissionManager {
+    publication: std::sync::OnceLock<Mutex<HashMap<String, Publication>>>,
+    member_policy: std::sync::OnceLock<Mutex<HashMap<String, MemberPolicy>>>,
     bypass_available: std::sync::atomic::AtomicBool,
     full_access_available: std::sync::atomic::AtomicBool,
     policy_revision: Mutex<u64>,
@@ -257,6 +263,22 @@ impl PermissionManager {
             .unwrap_or_else(|e| e.into_inner())
             .contains(session)
     }
+    pub fn change_session_grant(
+        &self,
+        session: &str,
+        tool: &str,
+        allowed: bool,
+    ) -> anyhow::Result<()> {
+        self.change_policy(session, || {
+            match tool {
+                "Bash" => self.set_bash_session_allowed(session, allowed),
+                "Edit" => self.set_edit_session_allowed(session, allowed),
+                _ => anyhow::bail!("Unknown session grant for {tool}"),
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_edit_session_allowed(&self, session: &str, allowed: bool) {
         let mut revision = self
             .policy_revision
@@ -354,6 +376,8 @@ impl PermissionManager {
             bypass_available: std::sync::atomic::AtomicBool::new(false),
             full_access_available: std::sync::atomic::AtomicBool::new(false),
             policy_revision: Mutex::new(0),
+            publication: Default::default(),
+            member_policy: Default::default(),
             bash_sessions: Mutex::new(Default::default()),
             edit_sessions: Mutex::new(Default::default()),
             auto_stats: Mutex::new(HashMap::new()),
@@ -417,6 +441,8 @@ impl PermissionManager {
             bypass_available: std::sync::atomic::AtomicBool::new(false),
             full_access_available: std::sync::atomic::AtomicBool::new(false),
             policy_revision: Mutex::new(0),
+            publication: Default::default(),
+            member_policy: Default::default(),
             bash_sessions: Mutex::new(Default::default()),
             edit_sessions: Mutex::new(Default::default()),
             auto_stats: Mutex::new(HashMap::new()),
@@ -854,15 +880,24 @@ impl PermissionManager {
         memory_document: bool,
     ) -> PermissionDecision {
         let mode = self.get_mode();
-        let decision = self
+        let inherited = self.member_policy.get().map(|p| p.lock().unwrap());
+        let router = inherited
+            .as_ref()
+            .and_then(|p| p.get(&context.conversation_id));
+        let local = self
             .static_decision(
                 context,
                 mode,
                 plan_document,
                 memory_document,
-                super::full_access(),
+                router.is_none() && super::full_access(),
+                router.is_some(),
             )
             .in_mode(mode);
+        let decision = match router {
+            Some(router) => router.decide(local, context, plan_document, memory_document),
+            None => local,
+        };
         self.audit_logger.log(
             AuditEntry::new(
                 match &decision.result {
@@ -886,6 +921,7 @@ impl PermissionManager {
         plan_document: bool,
         memory_document: bool,
         full_access: bool,
+        launch_restrictions: bool,
     ) -> PermissionDecision {
         use DecisionOrigin::*;
         let decision = PermissionDecision::new;
@@ -975,7 +1011,7 @@ impl PermissionManager {
                 ToolSetting,
             );
         }
-        if http_fetch {
+        if http_fetch || (launch_restrictions && mode == PermissionMode::BypassPermissions) {
             if actions.contains(&PermissionAction::Confirm) {
                 return decision(self.request_confirmation(context), ExplicitRule);
             }
@@ -1213,7 +1249,13 @@ impl PermissionManager {
                 }
             }
         }
-        decision(self.request_confirmation(context), DefaultPrompt)
+        if launch_restrictions {
+            // The Router supplies the default decision. Only an actual
+            // member restriction can make that decision stricter.
+            decision(PermissionResult::Granted, Mode)
+        } else {
+            decision(self.request_confirmation(context), DefaultPrompt)
+        }
     }
 
     fn extract_action_from_context(&self, context: &PermissionContext) -> String {
@@ -2001,7 +2043,7 @@ mod policy_tests {
             for host in ["example.org", "localhost"] {
                 let mut call = context("WebFetch");
                 call.tool_input = serde_json::json!({"url": format!("http://{host}/")});
-                let decision = manager.static_decision(&call, mode, false, false, true);
+                let decision = manager.static_decision(&call, mode, false, false, true, false);
                 assert_eq!(decision.origin, DecisionOrigin::ExplicitRule);
                 assert!(!decision.classifier_eligible);
                 assert!(match action {
@@ -2012,7 +2054,9 @@ mod policy_tests {
                 });
                 call.tool_input = serde_json::json!({"url": format!("https://{host}/")});
                 assert_eq!(
-                    manager.static_decision(&call, mode, false, false, true).result,
+                    manager
+                        .static_decision(&call, mode, false, false, true, false)
+                        .result,
                     PermissionResult::Granted
                 );
             }

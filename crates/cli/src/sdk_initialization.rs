@@ -76,9 +76,12 @@ impl State {
                 session.sdk_set_model(&format!("{}::{}", provider.provider_id, provider.model)).await?;
             }
             if let Some(mode) = &agent.permission_mode {
-                session
-                    .permissions
-                    .set_mode(deepseek_code_core::permissions::PermissionMode::parse(mode)?);
+                session.permissions.change_policy(&session.id, || {
+                    session.permissions.set_mode(
+                        deepseek_code_core::permissions::PermissionMode::parse(mode)?,
+                    );
+                    Ok(())
+                })?;
             }
         }
         let entries = response["agents"]

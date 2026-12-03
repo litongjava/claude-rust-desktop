@@ -2304,6 +2304,10 @@ impl QueryEngine {
             option_store.write(|w| w.set_setting(MODEL_REQUEST_OPTIONS, &options))?;
         }
         let event_tx_for_turn = event_tx.clone();
+        if executor.super_agent_role.is_router() {
+            self.permission_manager
+                .own_router_policy(&option_store, &lease)?;
+        }
         let execution_lease = Some(lease);
         // Ownership stays with the executor for its entire task lifetime,
         // including the cleanup after the public MessageStop. The host shares

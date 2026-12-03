@@ -10,3 +10,15 @@ mod super_agent_watcher;
 mod teams;
 mod toolscript_history;
 mod toolscript_super_agent;
+
+/// These host fixtures drive the orchestrator themselves, without a Router
+/// model turn. Use the same lease and publication as a real execution owner.
+fn router_policy(
+    shard: &deepseek_code_core::db::session_store::SessionDb,
+) -> std::sync::Arc<deepseek_code_core::permissions::PermissionManager> {
+    let manager = deepseek_code_core::runtime::default_permissions();
+    manager.set_mode(deepseek_code_core::permissions::PermissionMode::BypassPermissions);
+    let lease = std::sync::Arc::new(shard.acquire_execution().unwrap());
+    manager.own_router_policy(shard, &lease).unwrap();
+    manager
+}

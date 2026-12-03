@@ -64,6 +64,9 @@ impl ToolLoopExecutor {
 
     /// Follow parent mode changes without undoing a child's explicit Plan entry.
     pub(super) fn sync_parent_permission_mode(&self) {
+        if self.member_router.is_some() {
+            return;
+        }
         let Some(parent) = self.delegated_parent() else {
             return;
         };
@@ -255,11 +258,9 @@ impl ToolLoopExecutor {
                             "The host has not approved the current task plan; submit it with CrpSubmit(kind=\"plan\") and wait"
                         );
                         let context = crate::services::session_messages::context(&root)?;
-                        let inherited = crate::services::session_permission_mode::load(
-                            &context.db,
-                            &task.router_session_id,
-                        )?
-                        .unwrap_or(PermissionMode::AcceptEdits);
+                        let inherited = manager
+                            .router_mode(session_id)
+                            .context("Missing Router permission policy")?;
                         let expected_mode = manager.mode_snapshot();
                         anyhow::ensure!(
                             expected_mode.mode == PermissionMode::PlanMode,
@@ -427,6 +428,7 @@ impl ToolLoopExecutor {
         self.answer_waiters.lock().await.remove(&request_id);
         let answer = answer.context("Plan approval cancelled; planning mode retained")??;
         use crate::services::plan_approval::{self, Choice};
+        anyhow::ensure!(!self.refresh_member_policy()?, "Router permission policy changed during plan approval");
         let choice = plan_approval::parse_response(&answer, &approval_request, bypass, manager.bypass_available())?;
         anyhow::ensure!(
             plans::read(&root, &session)?.as_deref() == Some(plan.as_str()),
@@ -465,9 +467,10 @@ impl ToolLoopExecutor {
                 _ => context.db.open_session(&session)?,
             };
             anyhow::ensure!(shard.id() == session, "Plan approval belongs to another session");
-            let boundary = shard.repository()
-                .accept_plan(&message, true, Some((&manager, expected_mode, mode)))?
-                .context("Missing approved boundary")?;
+            let boundary = manager.change_policy(&session, || {
+                shard.repository().accept_plan(&message, true, Some((&manager, expected_mode, mode)))?
+                    .context("Missing approved boundary")
+            })?;
             self.pending_plan_reset = Some((boundary, shard));
         }
         if !clear {

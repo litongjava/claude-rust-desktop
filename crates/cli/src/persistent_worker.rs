@@ -297,7 +297,12 @@ pub async fn run_from_env() -> Result<bool> {
                     match request {
                         Request::BashSession { revoke } => {
                             let manager = bash_target.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                            if revoke { if let Some(manager) = &manager { manager.set_bash_session_allowed(&worker.session_id, false); } }
+                            if let Some(manager) = manager.as_ref().filter(|_| revoke) {
+                                if let Err(error) = manager.change_session_grant(&worker.session_id, "Bash", false) {
+                                    let _ = service::reply(stream, &Reply::error(format!("{error:#}"))).await;
+                                    continue;
+                                }
+                            }
                             let mut response = Reply::ok(None);
                             response.permission_session_id = Some(worker.session_id.clone());
                             response.bash_session = Some(manager.is_some_and(|manager| manager.bash_session_allowed(&worker.session_id)));
@@ -305,7 +310,12 @@ pub async fn run_from_env() -> Result<bool> {
                         },
                         Request::EditSession { revoke } => {
                             let manager = bash_target.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                            if revoke { if let Some(manager) = &manager { manager.set_edit_session_allowed(&worker.session_id, false); } }
+                            if let Some(manager) = manager.as_ref().filter(|_| revoke) {
+                                if let Err(error) = manager.change_session_grant(&worker.session_id, "Edit", false) {
+                                    let _ = service::reply(stream, &Reply::error(format!("{error:#}"))).await;
+                                    continue;
+                                }
+                            }
                             let mut response = Reply::ok(None);
                             response.permission_session_id = Some(worker.session_id.clone());
                             response.edit_session = Some(manager.is_some_and(|manager| manager.edit_session_allowed(&worker.session_id)));

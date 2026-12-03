@@ -41,6 +41,16 @@ impl SessionRepository<'_> {
 }
 
 impl Stores {
+    pub(crate) fn member_router(&self, task: &str) -> Result<super::SessionDb> {
+        let (id, incarnation): (String, String) = self.global().read(|c| {
+            Ok(c.query_row(
+                "SELECT session_id,incarnation FROM deepseek_code_sa_member_sessions WHERE task_id=?1 AND role='router'",
+                [task], |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })?;
+        self.open_recorded(&id, &incarnation)
+    }
+
     pub(crate) fn recorded_task_member(
         &self,
         task: &str,

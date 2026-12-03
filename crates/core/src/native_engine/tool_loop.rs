@@ -482,7 +482,8 @@ pub struct ToolLoopExecutor {
     /// the loading gate must not refuse.
     host_tool: Option<String>,
     /// Durable Super Agent identity of this session, resolved by the host.
-    super_agent_role: crate::super_agent::Role,
+    pub(super) super_agent_role: crate::super_agent::Role,
+    member_router: Option<crate::db::session_store::SessionDb>,
     super_agent_member: Option<crate::super_agent::MemberRole>,
     super_agent: Option<crate::super_agent::crp::ToolRuntime>,
     /// Unique per executor/turn, so an occurrence never collides with saved
@@ -2095,6 +2096,7 @@ impl ToolLoopExecutor {
             builtin_names: Default::default(),
             host_tool: None,
             super_agent_role: crate::super_agent::Role::Agent,
+            member_router: None,
             super_agent_member: None,
             super_agent: None,
             turn_scope: uuid::Uuid::new_v4().to_string(),
@@ -2439,6 +2441,12 @@ impl ToolLoopExecutor {
             loaded_tools: self.loaded_tools.iter().cloned().collect(),
             reasoning: self.reasoning_mode.clone(),
             permission_mode: crate::services::session_permission_mode::name(mode).to_owned(),
+            member_launch_rules: self
+                .member_router
+                .as_ref()
+                .and(self.permission_manager.as_ref())
+                .map(|m| m.launch_rules(&session))
+                .unwrap_or_default(),
             allowed_tools: self.allowed_tools.clone(),
             exposed_tools: self
                 .exposed_tools
@@ -3000,6 +3008,9 @@ impl ToolLoopExecutor {
             }
             return finished(input.clone(), violation);
         }
+        if let Err(error) = self.refresh_member_policy() {
+            return finished(input.clone(), format!("Permission denied: {error:#}"));
+        }
         self.sync_parent_permission_mode();
         self.mcp_outputs.remove(id);
         if let Err(error) = self.ensure_permission_continuation() {
@@ -3387,16 +3398,27 @@ impl ToolLoopExecutor {
 
     /// Identity used to authorize Super Agent tools. Passing a runtime also
     /// makes the CRP tools reachable; the role decides which schemas appear.
-    pub fn with_super_agent(
+    fn bind_super_agent(
         mut self,
         role: crate::super_agent::Role,
-        member: Option<crate::super_agent::MemberRole>,
+        binding: Option<(String, crate::super_agent::MemberRole)>,
         runtime: crate::super_agent::crp::ToolRuntime,
-    ) -> Self {
+    ) -> Result<Self> {
+        let member = binding.as_ref().map(|(_, role)| *role);
+        if let Some((task, _)) = binding {
+            self.member_router = Some(
+                runtime
+                    .db
+                    .member_router(&task)
+                    .context("Cannot identify current Router permission policy")?,
+            );
+            self.permission_manager
+                .get_or_insert_with(crate::runtime::default_permissions);
+        }
         self.super_agent_role = role;
         self.super_agent_member = member;
         self.super_agent = Some(runtime);
-        self
+        Ok(self)
     }
 
     /// Bind the same durable authority for direct turns and private workers.
@@ -3412,9 +3434,8 @@ impl ToolLoopExecutor {
             runtime.db = Arc::new(session.scoped_stores());
         }
         let role = crate::super_agent::role::load(&runtime.db, &runtime.session_id)?;
-        let member = crate::super_agent::role::membership(&runtime.db, &runtime.session_id)?
-            .map(|(_, role)| role);
-        Ok(self.with_super_agent(role, member, runtime))
+        let member = crate::super_agent::role::membership(&runtime.db, &runtime.session_id)?;
+        self.bind_super_agent(role, member, runtime)
     }
 
     pub(super) fn assistant_message_id(&self) -> Option<&str> {

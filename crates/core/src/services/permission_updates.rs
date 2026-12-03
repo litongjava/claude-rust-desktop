@@ -502,7 +502,8 @@ impl Updates {
     }
 
     pub fn apply(&self, value: &Value) -> Result<()> {
-        self.apply_inner(value, true)
+        self.manager
+            .change_policy(&self.session, || self.apply_inner(value, true))
     }
 
     pub fn prepare(
@@ -619,7 +620,9 @@ impl Updates {
     }
 
     pub fn clear(&self) {
-        self.manager.clear_runtime_rules(&self.session);
+        if !self.manager.has_router_policy(&self.session) {
+            self.manager.clear_runtime_rules(&self.session);
+        }
     }
 }
 pub struct Cleanup(pub Arc<Updates>);
@@ -648,6 +651,24 @@ pub struct LoadedPermissions {
     pub rules: HashMap<String, PermissionAction>,
     pub directories: Vec<PathBuf>,
     pub default_mode: Option<String>,
+}
+
+impl LoadedPermissions {
+    pub fn apply(
+        self,
+        manager: &PermissionManager,
+        session: &str,
+        mut flags: HashMap<String, PermissionAction>,
+    ) -> Result<()> {
+        for (pattern, action) in self.rules {
+            if flags.get(&pattern) != Some(&PermissionAction::Deny) {
+                flags.insert(pattern, action);
+            }
+        }
+        manager.set_launch_rules(session, flags)?;
+        manager.set_session_directories(session, self.directories);
+        Ok(())
+    }
 }
 
 /// Reads persisted permission rules with local > project > user precedence.
