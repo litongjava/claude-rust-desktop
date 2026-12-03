@@ -14,6 +14,7 @@ export interface PendingFile {
   status: 'uploading' | 'done' | 'error';
   error?: string;
   previewUrl?: string;
+  dataUrl?: string;
   lineCount?: number;
   storedPath?: string;
   pdfManifest?: PdfUploadManifest;

@@ -1,6 +1,7 @@
-import { uploadFile, deleteAttachment, createConversation, warmEngine, materializeGithub } from '../../api';
+import { uploadFile, attachLocalFile, deleteAttachment, createConversation, warmEngine, materializeGithub } from '../../api';
 import { PendingFile } from '../../components/FileUploadPreview';
 import { draftsStore } from '../message-list/MessageList';
+import { isNativeDesktopFileDialogAvailable, pickNativeDesktopFiles } from './nativeFileDialog';
 
 const ACCEPTED_TYPES = 'image/png,image/jpeg,image/jpg,image/gif,image/webp,video/mp4,video/webm,video/quicktime,video/x-msvideo,audio/mpeg,audio/wav,audio/ogg,audio/webm,application/pdf,.docx,.xlsx,.pptx,.odt,.rtf,.epub,.txt,.md,.csv,.json,.xml,.yaml,.yml,.js,.jsx,.ts,.tsx,.py,.java,.cpp,.c,.h,.cs,.go,.rs,.rb,.php,.swift,.kt,.scala,.html,.css,.scss,.less,.sql,.sh,.bash,.vue,.svelte,.lua,.r,.m,.pl,.ex,.exs,.mp4,.webm,.mov,.avi,.mp3,.wav,.ogg,.m4a';
 
@@ -92,11 +93,70 @@ export function useFileUpload(opts: UseFileUploadOpts) {
     }
   };
 
+  const handleLocalPathsSelected = (paths: string[]) => {
+    const maxFiles = 20;
+    const currentCount = pendingFiles.length;
+    const allowed = paths.slice(0, Math.max(0, maxFiles - currentCount));
+
+    for (const filePath of allowed) {
+      const id = Math.random().toString(36).slice(2);
+      const fileName = filePath.split(/[/\\]/).pop() || filePath;
+      const pending: PendingFile = {
+        id,
+        file: new File([], fileName),
+        fileName,
+        mimeType: 'application/octet-stream',
+        size: 0,
+        progress: 50,
+        status: 'uploading',
+        storedPath: filePath,
+      };
+      setPendingFiles(prev => [...prev, pending]);
+
+      attachLocalFile(filePath).then((result) => {
+        setPendingFiles(prev => prev.map(f => f.id === id ? {
+          ...f,
+          fileId: result.fileId,
+          fileName: result.fileName || f.fileName,
+          fileType: result.fileType,
+          mimeType: result.mimeType,
+          size: result.size,
+          storedPath: result.storedPath || filePath,
+          pdfManifest: result.pdfManifest,
+          dataUrl: result.dataUrl,
+          previewUrl: result.dataUrl || f.previewUrl,
+          lineCount: result.lineCount,
+          status: 'done' as const,
+          progress: 100,
+        } : f));
+      }).catch((err) => {
+        setPendingFiles(prev => prev.map(f => f.id === id ? {
+          ...f,
+          status: 'error' as const,
+          error: err.message || String(err),
+        } : f));
+      });
+    }
+  };
+
+  const openAttachmentPicker = async (
+    fallbackInputRef: React.RefObject<HTMLInputElement | null>,
+  ): Promise<void> => {
+    if (isNativeDesktopFileDialogAvailable()) {
+      const paths = await pickNativeDesktopFiles();
+      if (paths && paths.length > 0) {
+        handleLocalPathsSelected(paths);
+      }
+      return;
+    }
+    fallbackInputRef.current?.click();
+  };
+
   const handleRemoveFile = (id: string) => {
     setPendingFiles(prev => {
       const file = prev.find(f => f.id === id);
-      if (file?.previewUrl) URL.revokeObjectURL(file.previewUrl);
-      if (file?.fileId) {
+      if (file?.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(file.previewUrl);
+      if (file?.fileId && !file.fileId.startsWith('local:')) {
         deleteAttachment(file.fileId).catch(() => {});
       }
       return prev.filter(f => f.id !== id);
@@ -148,5 +208,5 @@ export function useFileUpload(opts: UseFileUploadOpts) {
     }
   };
 
-  return { handleFilesSelected, handleRemoveFile, handleGithubAdd };
+  return { handleFilesSelected, handleLocalPathsSelected, openAttachmentPicker, handleRemoveFile, handleGithubAdd };
 }

@@ -1284,7 +1284,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     }
 
     // 清空 pendingFiles 并释放预览 URL
-    files.forEach(f => { if (f.previewUrl) URL.revokeObjectURL(f.previewUrl); });
+    files.forEach(f => { if (f.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(f.previewUrl); });
     setPendingFiles([]);
     draftsStore.delete(activeId || '__new__');
 
@@ -1296,13 +1296,16 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     }
 
     // Optimistic UI: Add user message immediately
-    const imageFiles = files.filter(f => f.status === 'done' && f.fileType === 'image' && f.previewUrl);
+    const imageFiles = files.filter(f => f.status === 'done' && f.fileType === 'image' && (f.dataUrl || f.previewUrl));
     const hasImages = imageFiles.length > 0;
 
     let tempUserMsg: any;
     if (hasImages) {
       // Multi-content block message with images
       const contentBlocks: any[] = await Promise.all(imageFiles.map(async f => {
+        if (f.dataUrl) {
+          return { type: 'image_url' as const, image_url: { url: f.dataUrl } };
+        }
         const { url: dataUrl } = await readImageDataUrl(f.file, `无法读取图片：${f.fileName}`);
         return { type: 'image_url' as const, image_url: { url: dataUrl } };
       }));
@@ -1776,7 +1779,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     );
   };
 
-  const { handleFilesSelected, handleRemoveFile, handleGithubAdd } = useFileUpload({
+  const { handleFilesSelected, openAttachmentPicker, handleRemoveFile, handleGithubAdd } = useFileUpload({
     activeId,
     pendingFiles,
     setPendingFiles,
@@ -1848,7 +1851,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
   // Shared PlusMenu callbacks — identical across both modes (only onCompact differs)
   const plusMenuCallbacks = useMemo(() => ({
     onClose: () => setShowPlusMenu(false),
-    onAddAttachment: () => { setShowPlusMenu(false); fileInputRef.current?.click(); },
+    onAddAttachment: () => { setShowPlusMenu(false); void openAttachmentPicker(fileInputRef); },
     onAddFromGithub: () => { setShowPlusMenu(false); setShowGithubModal(true); },
     onAttachToProject: handleAttachToProject,
     onCreateProject: () => {
@@ -2075,7 +2078,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                       {...plusMenuCallbacks}
                     />
                   )}
-                  {!isCodeMode && <button type="button" onClick={() => fileInputRef.current?.click()} aria-label={t('chat.addAttachment')} title={t('chat.addAttachment')}
+                  {!isCodeMode && <button type="button" onClick={() => void openAttachmentPicker(fileInputRef)} aria-label={t('chat.addAttachment')} title={t('chat.addAttachment')}
                     className="p-2 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded-lg transition-colors">
                     <Paperclip size={20} />
                   </button>}
@@ -2290,7 +2293,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                         {...plusMenuCallbacks}
                       />
                     )}
-                    {!isCodeMode && <button type="button" onClick={() => fileInputRef.current?.click()} aria-label={t('chat.addAttachment')} title={t('chat.addAttachment')}
+                    {!isCodeMode && <button type="button" onClick={() => void openAttachmentPicker(fileInputRef)} aria-label={t('chat.addAttachment')} title={t('chat.addAttachment')}
                       className="p-2 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded-lg transition-colors">
                       <Paperclip size={20} />
                     </button>}

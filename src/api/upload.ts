@@ -17,11 +17,25 @@ export interface PdfUploadManifest {
 export interface UploadResult {
   fileId: string;
   fileName: string;
-  fileType: 'image' | 'document' | 'text';
+  fileType: 'image' | 'document' | 'text' | 'video' | 'audio';
   mimeType: string;
   size: number;
   storedPath?: string;
   pdfManifest?: PdfUploadManifest;
+  dataUrl?: string;
+  lineCount?: number;
+}
+
+/**
+ * Registers a zero-copy reference to a local file selected through the Tauri
+ * native OS file dialog without uploading or copying its bytes.
+ */
+export async function attachLocalFile(path: string): Promise<UploadResult> {
+  const res = await request('/uploads/local-ref', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  });
+  return res.json();
 }
 
 export async function uploadFile(

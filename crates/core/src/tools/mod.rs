@@ -17,6 +17,7 @@ mod notebook;
 pub(crate) mod ocr;
 pub mod plan_import;
 pub(crate) mod read;
+pub use read::allow_user_selected_file;
 mod search;
 mod sleep_guard;
 pub mod tasks;
