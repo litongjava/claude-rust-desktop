@@ -152,20 +152,23 @@ fn go_verbose(line: &str, totals: &mut Counts) -> Result<()> {
     }
     Ok(())
 }
-fn go_json(line: &str, totals: &mut Counts) -> Result<()> {
+// Return whether a terminal record identifies a Go package or test.
+fn go_json(line: &str, totals: &mut Counts) -> Result<bool> {
     if line.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let record: serde_json::Value = serde_json::from_str(line)?;
     let action = record["Action"]
         .as_str()
         .context("Missing go test action")?;
-    if record["Test"].as_str().is_some_and(|s| !s.is_empty())
-        && matches!(action, "pass" | "fail" | "skip")
-    {
+    if !matches!(action, "pass" | "fail" | "skip") {
+        return Ok(false);
+    }
+    let test = record["Test"].as_str().is_some_and(|s| !s.is_empty());
+    if test {
         totals.add(1, action)?;
     }
-    Ok(())
+    Ok(test || record["Package"].is_string())
 }
 
 #[derive(Default)]
@@ -213,7 +216,7 @@ impl Tap {
                 self.finish()?;
             }
             self.levels.clear();
-            self.started = false;
+            self.started = true;
             return Ok(());
         }
         let plan = line.strip_prefix("1..");
@@ -394,20 +397,35 @@ impl Parser {
             CheckProtocol::Jest => jest(line, &mut self.totals),
             CheckProtocol::Pytest => pytest(line, &mut self.totals),
             CheckProtocol::GoVerbose => go_verbose(line, &mut self.totals),
-            CheckProtocol::GoJson if !stderr => go_json(line, &mut self.totals),
+            CheckProtocol::GoJson if !stderr => go_json(line, &mut self.totals).map(|_| ()),
             CheckProtocol::Tap13 if !stderr => self.tap.line(text, &mut self.totals),
             CheckProtocol::Named { expected } => {
                 // A suite cannot turn a recognized zero/skip-only summary into
                 // a named PASS merely by also printing a success marker.
-                if line.starts_with("test result: ") {
+                if line.starts_with("test result: ok. ")
+                    || line.starts_with("test result: FAILED. ")
+                {
                     cargo(line, self.known_suite.get_or_insert_default())?;
-                } else if line.starts_with("Tests:") {
+                } else if line.starts_with("Tests:") && line.ends_with(" total") {
                     jest(line, self.known_suite.get_or_insert_default())?;
-                } else if line.starts_with("Tests ") && line.ends_with(')') {
+                } else if line
+                    .strip_prefix("Tests ")
+                    .is_some_and(|row| row.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+                    && line.ends_with(')')
+                {
                     vitest(line, self.known_suite.get_or_insert_default())?;
-                } else if line.starts_with("--- ") {
+                } else if ["--- PASS: ", "--- FAIL: ", "--- SKIP: "]
+                    .iter()
+                    .any(|prefix| line.starts_with(prefix))
+                {
                     go_verbose(line, self.known_suite.get_or_insert_default())?;
-                } else if line.starts_with("1..") || line == "TAP version 13" || self.tap.started {
+                } else if line.strip_prefix("1..").is_some_and(|plan| {
+                    plan.split_whitespace()
+                        .next()
+                        .is_some_and(|count| count.parse::<u64>().is_ok())
+                }) || line == "TAP version 13"
+                    || self.tap.started
+                {
                     self.tap
                         .line(text, self.known_suite.get_or_insert_default())?;
                 } else if line.contains(" in ") {
@@ -420,7 +438,10 @@ impl Parser {
                         self.known_suite.get_or_insert_default().combine(c)?;
                     }
                 } else if line.starts_with('{') && line.contains("\"Action\"") {
-                    go_json(line, self.known_suite.get_or_insert_default())?;
+                    let mut counts = Counts::default();
+                    if go_json(line, &mut counts).unwrap_or(false) {
+                        self.known_suite.get_or_insert_default().combine(counts)?;
+                    }
                 } else if line.ends_with("[no test files]")
                     || line.ends_with("[no tests to run]")
                     || line.starts_with("No tests found")

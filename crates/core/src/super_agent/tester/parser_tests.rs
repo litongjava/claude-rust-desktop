@@ -65,6 +65,26 @@ fn runner_parser_table() -> Result<()> {
         parser.line(output, false)?;
         assert_eq!(parser.known_suite, Some(Counts::default()));
     }
+    let mut custom = Parser::new(&Named {
+        expected: OutputMatch::Line("checked".into()),
+    })?;
+    for text in [
+        "--- validate project ---",
+        "Tests: dependency check",
+        "Tests found (local)",
+        "test result: checksum",
+        r#"{"Action":"sync"}"#,
+        "checked",
+    ] {
+        custom.line(text, false)?;
+    }
+    assert_eq!(custom.witness.as_deref(), Some("checked"));
+    assert_eq!(custom.known_suite, None);
+    for text in ["TAP version 13", "ok 1 - executed", "1..1"] {
+        custom.line(text, false)?;
+    }
+    custom.finish()?;
+    assert_eq!(custom.known_suite.unwrap().executed(), 1);
     let xml_samples = [
         (include_str!("fixtures/junit.xml"), (1, 1, 1)),
         ("<testsuites><testsuite tests='3'><testcase name='test_good'/><testcase name='test_bad'><failure message='failed'>C:\\tests\\file.rs</failure></testcase><testcase name='test_skip'><skipped/></testcase></testsuite></testsuites>", (1, 1, 1)),
