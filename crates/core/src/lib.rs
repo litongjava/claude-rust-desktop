@@ -33,6 +33,7 @@ pub mod clipboard;
 pub mod notification;
 pub use deepseek_code_foundation::logger;
 pub mod worktree;
+pub mod cli_commands;
 #[cfg(feature = "desktop")]
 pub mod ide;
 #[cfg(feature = "desktop")]

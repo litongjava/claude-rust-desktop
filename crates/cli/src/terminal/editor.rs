@@ -464,7 +464,7 @@ pub(crate) fn matches(commands: &[(String, String)], text: &str) -> Vec<usize> {
                 2
             } else if name.contains(&query) {
                 3
-            } else if name[1..].starts_with(&query[..query.len().min(1)])
+            } else if name[1..].chars().next() == query.chars().next()
                 && query.chars().all(|wanted| letters.any(|ch| ch == wanted))
             {
                 // Letters in order from the first one: `/memory` for `mo`.
@@ -2016,7 +2016,6 @@ impl PromptEditor {
             .unwrap_or_else(std::time::Instant::now);
         let mut agents: Vec<String> = Vec::new();
         let mut agent_records = Vec::<crate::background_commands::Agent>::new();
-        let mut agent_click: Option<(crate::background_commands::HistoryAddress, std::time::Instant)> = None;
         let mut subagents: Option<crate::terminal::subagents::View> = None;
         let mut agent_detail: Option<crate::background_commands::HistoryAddress> = None;
         let mut agent_preview = String::new();
@@ -2440,19 +2439,26 @@ impl PromptEditor {
                 ));
             }
             let command_menu: Vec<DisplayLine> = lines.drain(panel_height..).collect();
-            if self.observation_status.is_none()
-                && crate::terminal::TODOS_VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
-            {
-                for (row, done, current) in crate::terminal::todo_rows(&todo_list, width) {
-                    lines.push((
-                        row,
-                        if done {
-                            TextStyle::Muted
-                        } else if current {
-                            TextStyle::Selected
-                        } else {
-                            TextStyle::Plain
-                        },
+            if self.observation_status.is_none() {
+                if crate::terminal::TODOS_VISIBLE.load(std::sync::atomic::Ordering::Relaxed) {
+                    for (row, done, current) in crate::terminal::todo_rows(&todo_list, width) {
+                        lines.push((
+                            row,
+                            if done {
+                                TextStyle::Muted
+                            } else if current {
+                                TextStyle::Selected
+                            } else {
+                                TextStyle::Plain
+                            },
+                        ));
+                    }
+                } else if !agents.is_empty() {
+                    let todo_budget = (rows as usize).saturating_sub(10).min(13);
+                    lines.extend(crate::terminal::todos::pinned_rows(
+                        &todo_list,
+                        width,
+                        todo_budget,
                     ));
                 }
             }
@@ -2811,49 +2817,6 @@ impl PromptEditor {
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         selection_size = Some((cols, rows));
                     }
-                    let composer: Vec<String> =
-                        lines.iter().map(|(text, _)| text.clone()).collect();
-                    let snapshot = if history_view.active() {
-                        history_view.screen_rows(rows as usize, &composer)
-                    } else {
-                        let mut snapshot = above.screen(
-                            screen
-                                .transcript_end
-                                .unwrap_or(screen.top.unwrap_or(0) as usize)
-                                as u16,
-                            rows,
-                        );
-                        for (index, text) in composer.iter().enumerate() {
-                            if let Some(row) =
-                                snapshot.get_mut(screen.top.unwrap_or(0) as usize + index)
-                            {
-                                *row = text.clone();
-                            }
-                        }
-                        snapshot
-                    };
-                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-                        if let Some(index) = crate::terminal::live::agent_row_at(
-                            &snapshot,
-                            mouse.row as usize,
-                            agent_records.len(),
-                        ) {
-                            let id = agent_records[index].address.clone();
-                            if agent_click.as_ref().is_some_and(|(old, at)| {
-                                old == &id && at.elapsed() < std::time::Duration::from_millis(500)
-                            }) {
-                                if let Some(details) = &self.agent_details {
-                                    agent_preview = details(&id);
-                                }
-                                agent_detail = Some(id);
-                                agent_scroll = 0;
-                                agent_click = None;
-                            } else {
-                                agent_click = Some((id, std::time::Instant::now()));
-                            }
-                            continue;
-                        }
-                    }
                     let copy = if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
                         None
                     } else if history_view.active() {
@@ -2899,6 +2862,8 @@ impl PromptEditor {
                                 mouse.kind == MouseEventKind::ScrollUp || mouse.row == 0,
                                 page,
                             );
+                            let composer: Vec<String> =
+                                lines.iter().map(|(text, _)| text.clone()).collect();
                             history_view.draw(&composer, input_row, cursor_col, (cols, rows))?;
                             selection.scroll_to(
                                 history_view.top(),
@@ -2949,6 +2914,29 @@ impl PromptEditor {
                         }
                         if let Some(click) = selected {
                             if click.kind == MouseEventKind::Down(MouseButton::Left) {
+                                if let Some(hit) = crate::terminal::live::agent_panel_hit(
+                                    &snapshot,
+                                    click.row as usize,
+                                    agent_records.len(),
+                                ) {
+                                    match hit {
+                                        crate::terminal::live::AgentPanelHit::Main => {
+                                            if agent_detail.take().is_some() {
+                                                history_view.invalidate();
+                                                screen.invalidated = true;
+                                            }
+                                        }
+                                        crate::terminal::live::AgentPanelHit::Agent(index) => {
+                                            let id = agent_records[index].address.clone();
+                                            if let Some(details) = &self.agent_details {
+                                                agent_preview = details(&id);
+                                            }
+                                            agent_detail = Some(id);
+                                            agent_scroll = 0;
+                                        }
+                                    }
+                                    continue;
+                                }
                                 if (click.row as usize) < history_view.header_rows(page) {
                                     let row = above.expand_prompt(&pinned.text, width);
                                     history_view.refresh(&[], &above.presentation(), width, page);
@@ -2992,6 +2980,44 @@ impl PromptEditor {
                     let Some(mouse) = event else {
                         continue;
                     };
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                        if let Some(hit) = crate::terminal::live::agent_panel_hit(
+                            &snapshot,
+                            mouse.row as usize,
+                            agent_records.len(),
+                        ) {
+                            match hit {
+                                crate::terminal::live::AgentPanelHit::Main => {
+                                    if agent_detail.take().is_some() {
+                                        history_view.invalidate();
+                                        write!(
+                                            crate::terminal_output::stderr(),
+                                            "{}",
+                                            above.repaint(
+                                                screen
+                                                    .transcript_end
+                                                    .unwrap_or(screen.top.unwrap_or(0) as usize)
+                                                    as u16,
+                                                rows,
+                                                cols
+                                            )
+                                        )?;
+                                        crate::terminal_output::stderr().flush()?;
+                                        screen.invalidated = true;
+                                    }
+                                }
+                                crate::terminal::live::AgentPanelHit::Agent(index) => {
+                                    let id = agent_records[index].address.clone();
+                                    if let Some(details) = &self.agent_details {
+                                        agent_preview = details(&id);
+                                    }
+                                    agent_detail = Some(id);
+                                    agent_scroll = 0;
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                         && pinned.click(mouse.row)
                     {

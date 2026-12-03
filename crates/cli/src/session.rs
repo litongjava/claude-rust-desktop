@@ -302,6 +302,7 @@ pub(crate) fn recall_queued(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnOrigin<'a> {
     User(&'a str),
+    Alias(&'a str),
     Generated,
     Delegation,
     McpPrompt,
@@ -316,6 +317,9 @@ pub(crate) enum TurnOrigin<'a> {
 
 impl<'a> TurnOrigin<'a> {
     pub(crate) fn command_line(cli: &'a Cli, text: &'a str) -> Self {
+        if let Some(literal) = cli.project_alias_input.as_deref() {
+            return Self::Alias(literal);
+        }
         match cli.generated_continuation {
             Some(crate::args::Continuation::Goal) => Self::GoalContinuation,
             Some(crate::args::Continuation::Resume) => Self::Continuation,
@@ -336,6 +340,10 @@ impl<'a> TurnOrigin<'a> {
         use deepseek_code_core::services::background_sessions::PromptOrigin;
         let mut options = Vec::new();
         let provenance = match self {
+            Self::Alias(literal) => {
+                options.push(format!("--project-alias-input={literal}"));
+                PromptOrigin::Generated
+            }
             Self::User(raw) => {
                 if raw != prompt {
                     options.push(format!("--original-user-input={raw}"));
@@ -367,6 +375,7 @@ impl<'a> TurnOrigin<'a> {
         content: Option<&Value>,
     ) -> Result<String> {
         match self {
+            Self::Alias(literal) => shard.admit_alias(display, content, literal),
             Self::Queue(tag, payload) => shard.admit_prompt(display, Some(payload), tag),
             _ => shard.admit_prompt(display, content, self.tag()),
         }
@@ -374,7 +383,7 @@ impl<'a> TurnOrigin<'a> {
 
     fn tag(self) -> &'a str {
         match self {
-            Self::User(_) => "typed",
+            Self::User(_) | Self::Alias(_) => "typed",
             Self::Generated => "generated",
             Self::Delegation => "delegation",
             Self::McpPrompt => "mcp_prompt",
@@ -2401,7 +2410,7 @@ impl Session {
         cli: &Cli,
         prompt: &str,
         input: &mut Option<TerminalInput>,
-        origin: TurnOrigin<'_>,
+        mut origin: TurnOrigin<'_>,
     ) -> Result<()> {
         self.ensure_writable_workspace("the prompt")?;
         // Verify session credentials before opening a turn timer or persisting
@@ -2421,15 +2430,6 @@ impl Session {
         let frontend =
             std::env::var_os(deepseek_code_core::services::background_sessions::CONTROL_ENV)
                 .is_none();
-        // An alias stands for text the user wrote, so the expansion is the user's input.
-        let aliased = if frontend && self.sdk_content.is_none() && origin == TurnOrigin::User(prompt) {
-            let aliases = deepseek_code_core::skills::aliases::load(&self.paths.data_dir, &self.workspace)?;
-            deepseek_code_core::skills::aliases::expand(&aliases.entries, prompt)?
-        } else {
-            None
-        };
-        let prompt = aliased.as_deref().unwrap_or(prompt);
-        let mut origin = if aliased.is_some() { TurnOrigin::User(prompt) } else { origin };
         let mentioned = (frontend && self.sdk_content.is_none())
             .then(|| crate::mentions::expand(&self.workspace, prompt))
             .flatten();
@@ -2453,9 +2453,13 @@ impl Session {
         }
         let hook_session = self.id.clone();
         let hook_interactive = input.is_some() && cli.output_format == OutputFormat::Text;
-        let prepared = tokio::select! {
-            prepared = crate::hook_progress::during(&hook_session, hook_interactive, crate::skill_commands::prepare_invocation(cli, self, prompt, input)) => prepared?,
-            _ = crate::signals::interrupted() => bail!("Skill invocation cancelled"),
+        let prepared = if matches!(origin, TurnOrigin::Alias(_)) {
+            crate::skill_commands::PreparedInvocation::NotHandled
+        } else {
+            tokio::select! {
+                prepared = crate::hook_progress::during(&hook_session, hook_interactive, crate::skill_commands::prepare_invocation(cli, self, prompt, input)) => prepared?,
+                _ = crate::signals::interrupted() => bail!("Skill invocation cancelled"),
+            }
         };
         let expanded;
         let prompt = match prepared {

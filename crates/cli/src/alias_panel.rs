@@ -3,7 +3,7 @@
 use crate::provider_panel::{search_box_lines, PanelScreen};
 use crate::terminal::input::editor::{clipped, DisplayLine, Screen, TextStyle};
 use crate::terminal::{paste_input::Reader, prompt_display};
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use deepseek_code_core::skills::aliases::{self, Alias};
 use std::path::{Path, PathBuf};
@@ -69,11 +69,25 @@ enum View {
     Delete(Alias),
 }
 
+enum Row {
+    Saved(Alias),
+    Invalid(String),
+}
+
+impl Row {
+    fn fields(&self) -> (&str, &str) {
+        match self {
+            Row::Saved(alias) => (&alias.name, &alias.description),
+            Row::Invalid(file) => (file, "Invalid alias file"),
+        }
+    }
+}
+
 struct Panel {
     data_dir: PathBuf,
     workspace: PathBuf,
     root: String,
-    aliases: Vec<Alias>,
+    rows: Vec<Row>,
     filter: String,
     selected: usize,
     notice: Option<(String, TextStyle)>,
@@ -84,14 +98,6 @@ struct Panel {
 fn save(data_dir: &Path, workspace: &Path, form: &Form) -> Result<String> {
     let [name, description, prompt] = [0, 1, 2].map(|field| form.fields[field].text());
     let name = name.trim().trim_start_matches('/').to_owned();
-    let command = format!("/{name}");
-    ensure!(
-        !crate::command_catalog::COMMANDS
-            .iter()
-            .any(|(builtin, _)| *builtin == command)
-            && crate::command_catalog::canonical(&command) == command,
-        "{command} is a built-in command"
-    );
     aliases::save(
         data_dir,
         workspace,
@@ -109,7 +115,7 @@ impl Panel {
             data_dir: data_dir.to_path_buf(),
             workspace: workspace.to_path_buf(),
             root: aliases::project_root(workspace).display().to_string(),
-            aliases: Vec::new(),
+            rows: Vec::new(),
             filter: String::new(),
             selected: 0,
             notice: None,
@@ -121,21 +127,26 @@ impl Panel {
 
     fn reload(&mut self) -> Result<()> {
         let loaded = aliases::load(&self.data_dir, &self.workspace)?;
-        self.aliases = loaded.entries;
-        self.notice = loaded
-            .invalid
-            .first()
-            .map(|path| (format!("Cannot read {}", path.display()), TextStyle::Accent));
+        self.rows = loaded.entries.into_iter().map(Row::Saved).collect();
+        self.rows.extend(loaded.invalid.into_iter().map(|path| {
+            Row::Invalid(
+                path.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        }));
         Ok(())
     }
 
-    fn visible(&self) -> Vec<&Alias> {
+    fn visible(&self) -> Vec<&Row> {
         let filter = self.filter.to_lowercase();
-        self.aliases
+        self.rows
             .iter()
-            .filter(|alias| {
-                alias.name.to_lowercase().contains(&filter)
-                    || alias.description.to_lowercase().contains(&filter)
+            .filter(|row| {
+                let (name, description) = row.fields();
+                name.to_lowercase().contains(&filter)
+                    || description.to_lowercase().contains(&filter)
             })
             .collect()
     }
@@ -190,7 +201,7 @@ impl Panel {
             TextStyle::Muted,
         ));
         if visible.is_empty() {
-            let text = if self.aliases.is_empty() {
+            let text = if self.rows.is_empty() {
                 "  No aliases in this project. Press ^a to add one."
             } else {
                 "  No matching aliases"
@@ -199,20 +210,25 @@ impl Panel {
         }
         let column = visible
             .iter()
-            .map(|alias| alias.name.width())
+            .map(|row| row.fields().0.width())
             .max()
             .unwrap_or(0);
-        for (index, alias) in visible.iter().enumerate().take(end).skip(start) {
-            let padding = " ".repeat(column - alias.name.width());
-            let description = alias
-                .description
+        for (index, row) in visible.iter().enumerate().take(end).skip(start) {
+            let (name, description) = row.fields();
+            let prefix = if matches!(row, Row::Saved(_)) {
+                "/"
+            } else {
+                ""
+            };
+            let padding = " ".repeat(column - name.width());
+            let description = description
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
             let marker = if index == selected { ">" } else { " " };
             lines.push((
                 clipped(
-                    &format!("{marker} /{}{padding}   {description}", alias.name),
+                    &format!("{marker} {prefix}{name}{padding}   {description}"),
                     width,
                 ),
                 if index == selected {
@@ -264,7 +280,10 @@ impl Panel {
                 let visible = self.visible();
                 let last = visible.len().saturating_sub(1);
                 let selected = self.selected.min(last);
-                let current = visible.get(selected).map(|alias| (*alias).clone());
+                let current = visible.get(selected).and_then(|row| match row {
+                    Row::Saved(alias) => Some(alias.clone()),
+                    Row::Invalid(_) => None,
+                });
                 self.selected = selected;
                 match key.code {
                     KeyCode::Esc => return Ok(false),
@@ -346,9 +365,9 @@ impl Panel {
                             self.filter.clear();
                             self.reload()?;
                             self.selected = self
-                                .aliases
+                                .rows
                                 .iter()
-                                .position(|alias| alias.name == name)
+                                .position(|row| matches!(row, Row::Saved(alias) if alias.name == name))
                                 .unwrap_or(0);
                             self.notice = Some((format!("Saved /{name}"), TextStyle::Success));
                         }
@@ -453,7 +472,7 @@ pub(crate) fn text(data_dir: &Path, workspace: &Path) -> Result<String> {
     if rows.is_empty() {
         rows.push(format!(
             "No aliases in this project. Add one as {}",
-            aliases::directory(data_dir, workspace)
+            loaded.directory
                 .join("NAME.md")
                 .display()
         ));
@@ -462,7 +481,7 @@ pub(crate) fn text(data_dir: &Path, workspace: &Path) -> Result<String> {
         loaded
             .invalid
             .iter()
-            .map(|path| format!("Cannot read {}", path.display())),
+            .map(|path| format!("Invalid alias file: {}", path.display())),
     );
     Ok(rows.join("\n"))
 }
@@ -512,6 +531,47 @@ mod tests {
         let (lines, row, _) = panel.render(100, 30);
         assert!(row < lines.len() && lines.len() <= 30);
         lines.into_iter().map(|(text, _)| text + "\n").collect()
+    }
+
+    #[tokio::test]
+    async fn alias_panel_reports_directory_errors_without_blocking_command_discovery() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("project");
+        std::fs::create_dir(&work).unwrap();
+        let paths =
+            deepseek_code_core::runtime::RuntimePaths::new(root.path().join("data")).unwrap();
+        std::fs::create_dir_all(paths.data_dir.join("alias")).unwrap();
+        std::fs::write(paths.data_dir.join("alias/project"), "not a directory").unwrap();
+        assert!(Panel::load(&paths.data_dir, &work).is_err());
+        assert!(text(&paths.data_dir, &work).is_err());
+        assert!(crate::skill_commands::load_for_workspace(&paths, &work)
+            .await
+            .is_ok());
+        for line in ["ordinary message", "/unrelated"] {
+            assert_eq!(
+                aliases::resolve(&paths.data_dir, &work, line).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn alias_panel_lists_each_invalid_file() {
+        let root = tempfile::tempdir().unwrap();
+        let work = root.path().join("project");
+        std::fs::create_dir(&work).unwrap();
+        let dir = root.path().join("alias/project");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["help", "new"] {
+            std::fs::write(dir.join(format!("{name}.md")), "saved by hand").unwrap();
+        }
+        let panel = Panel::load(root.path(), &work).unwrap();
+        let rows = screen(&panel);
+        for name in ["help.md", "new.md"] {
+            assert!(rows
+                .lines()
+                .any(|line| line.contains(name) && line.contains("Invalid alias file")));
+        }
     }
 
     #[test]
