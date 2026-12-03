@@ -1,6 +1,18 @@
 use super::*;
 use crossterm::event::KeyEvent;
 
+fn scripted_display(keys: &std::path::Path) -> (TurnDisplay, mpsc::Receiver<Update>) {
+    let mut display = TurnDisplay::new(false, "ask", keys, vec![]).unwrap();
+    let (updates, receive) = mpsc::channel();
+    let (_, actions) = async_mpsc::unbounded_channel();
+    display.live = Some(LiveTurn {
+        controls: LiveControls { updates },
+        actions,
+        worker: None,
+    });
+    (display, receive)
+}
+
 fn dispatch(receive: &mpsc::Receiver<Update>, frame: &mut Frame, state: &mut State) {
     for event in receive.try_iter() {
         match event {
@@ -10,7 +22,12 @@ fn dispatch(receive: &mpsc::Receiver<Update>, frame: &mut Frame, state: &mut Sta
                 state.thinking_preview = text;
             }
             Update::ToolStarted(id, header, shell) => frame.start_call(state, id, header, shell),
+            Update::Detail(id, title, body) => state.detail(id, title, body),
+            Update::ShellCommand(id, lines) => {
+                state.shell_commands.insert(id, lines);
+            }
             Update::Finished(id, name, failed, short, full) => {
+                state.shell_commands.remove(&id);
                 frame
                     .finish_call(state, &id, &name, failed, short, full)
                     .unwrap();
@@ -39,7 +56,7 @@ fn assert_owners(rows: &[String], numbers: std::ops::RangeInclusive<usize>) {
     for number in numbers {
         let (i, _) = owners.next().expect("missing running status");
         assert!(
-            i > 0 && rows[i - 1].contains(&format!("● #{number} ")),
+            i > 0 && rows[i - 1].contains(&format!("○ #{number} ")),
             "detached status: {rows:?}"
         );
     }
@@ -53,14 +70,7 @@ fn assert_owners(rows: &[String], numbers: std::ops::RangeInclusive<usize>) {
 // wall-clock sleeps, or terminal queries are required to replay these frames.
 fn mock_turn(count: usize, height: u16) {
     let tmp = tempfile::tempdir().unwrap();
-    let mut display = TurnDisplay::new(false, "ask", &tmp.path().join("keys"), vec![]).unwrap();
-    let (updates, receive) = mpsc::channel();
-    let (_, actions) = async_mpsc::unbounded_channel();
-    display.live = Some(LiveTurn {
-        controls: LiveControls { updates },
-        actions,
-        worker: None,
-    });
+    let (mut display, receive) = scripted_display(&tmp.path().join("keys"));
     display.record_thinking(&["Checking"; 11].join("\n"));
     let calls = [
         ("Read", serde_json::json!({"file_path":"fixture"})),
@@ -162,6 +172,176 @@ fn three_parallel_calls_after_thought() {
     mock_turn(3, 24);
 }
 
+#[test]
+fn tool_markers_follow_results_errors_and_interrupts_in_both_layouts() {
+    let temp = tempfile::tempdir().unwrap();
+    for compact in [false, true] {
+        let _layout = crate::terminal::presentation::scoped(false, compact);
+        for (name, input) in [
+            ("Bash", serde_json::json!({"command":"echo marker"})),
+            ("Read", serde_json::json!({"file_path":"marker.txt"})),
+            (
+                "mcp__fixture__inspect",
+                serde_json::json!({"text":"界".repeat(120)}),
+            ),
+        ] {
+            for outcome in ["success", "error", "interrupt"] {
+                let (mut display, receive) = scripted_display(&temp.path().join("keys"));
+                let mut state = State::new("ask".into());
+                let mut frame = Frame::default();
+                display.tool_started("one", name, &input);
+                dispatch(&receive, &mut frame, &mut state);
+
+                let adjacent = frame.first_running_header_logged(&state);
+                let (live, _) = running_lines(&state, 40, 8, false, 8, adjacent);
+                let rows = frame
+                    .scrollback
+                    .all()
+                    .into_iter()
+                    .chain(live)
+                    .collect::<Vec<_>>();
+                let pending = super::super::markdown::plain_rendered(&rows.join("\n"));
+                assert_eq!(pending.matches("○ #1 ").count(), 1, "{name} {pending}");
+                if compact && name == "Bash" {
+                    assert!(inspected_command(&state, "one")
+                        .unwrap()
+                        .starts_with("○ #1 Bash("));
+                }
+                assert!(frame
+                    .detailed_log(&state, 40, false)
+                    .join("\n")
+                    .contains("○ "));
+
+                if outcome == "interrupt" {
+                    display.finish_interrupted_calls();
+                } else {
+                    display.tool_finished("one", name, &input, "marker result", outcome == "error");
+                }
+                dispatch(&receive, &mut frame, &mut state);
+                assert!(state.running.is_empty());
+                let rows =
+                    super::super::markdown::plain_rendered(&frame.scrollback.all().join("\n"));
+                assert_eq!(rows.matches("● #1 ").count(), 1, "{outcome} {name}: {rows}");
+                assert!(!rows.contains('○'));
+                assert!(!frame
+                    .detailed_log(&state, 40, false)
+                    .join("\n")
+                    .contains('○'));
+            }
+        }
+    }
+}
+
+#[test]
+fn short_and_wrapped_mcp_calls_keep_their_copy_targets_and_start_order() {
+    let _layout = crate::terminal::presentation::scoped(false, false);
+    let temp = tempfile::tempdir().unwrap();
+    let (mut display, receive) = scripted_display(&temp.path().join("keys"));
+    let mut frame = Frame::default();
+    let mut state = State::new("ask".into());
+    let name = "mcp__fixture__echo";
+    let short = serde_json::json!({"q":"one"});
+    let long = serde_json::json!({"q":"界".repeat(120)});
+    display.tool_started("short", name, &short);
+    display.tool_started("long", name, &long);
+    dispatch(&receive, &mut frame, &mut state);
+    let block = frame.tool_blocks["short"];
+    assert_eq!(
+        frame.scrollback.copy_presentation(0, 80).unwrap(),
+        format!("○ #1 {name}({short})")
+    );
+    assert!(frame.tool_blocks["long"] > block);
+    display.tool_finished("long", name, &long, "second", false);
+    dispatch(&receive, &mut frame, &mut state);
+    let text = super::super::markdown::plain_rendered(&frame.scrollback.all().join("\n"));
+    assert!(
+        text.starts_with("○ #1 ") && text.contains("● #2 "),
+        "{text}"
+    );
+    display.tool_finished("short", name, &short, "first", false);
+    dispatch(&receive, &mut frame, &mut state);
+    let text = super::super::markdown::plain_rendered(&frame.scrollback.all().join("\n"));
+    assert!(
+        text.starts_with("● #1 ") && text.contains("● #2 "),
+        "{text}"
+    );
+    assert_eq!(text.matches(name).count(), 2);
+    assert!(!text.contains('○'));
+}
+
+#[test]
+fn completing_the_middle_parallel_call_changes_only_its_header() {
+    for compact in [false, true] {
+        let _layout = crate::terminal::presentation::scoped(false, compact);
+        let temp = tempfile::tempdir().unwrap();
+        let (mut display, receive) = scripted_display(&temp.path().join("keys"));
+        let mut frame = Frame::default();
+        let mut state = State::new("ask".into());
+        let names = ["Read", "mcp__fixture__read", "Bash"];
+        let inputs = [
+            serde_json::json!({"file_path":"one"}),
+            serde_json::json!({"q":"two"}),
+            serde_json::json!({"command":"echo three"}),
+        ];
+        for (name, input) in names.iter().zip(&inputs) {
+            display.tool_started(name, name, input);
+        }
+        dispatch(&receive, &mut frame, &mut state);
+        display.tool_finished(names[1], names[1], &inputs[1], "two", false);
+        dispatch(&receive, &mut frame, &mut state);
+        let (transient, _) = running_lines(
+            &state,
+            80,
+            8,
+            false,
+            8,
+            frame.first_running_header_logged(&state),
+        );
+        let rows = frame
+            .scrollback
+            .all()
+            .into_iter()
+            .chain(transient)
+            .collect::<Vec<_>>();
+        let text = super::super::markdown::plain_rendered(&rows.join("\n"));
+        for title in ["○ #1 Read(", "● #2 mcp__fixture__read(", "○ #3 Bash("] {
+            assert_eq!(text.matches(title).count(), 1, "{text}");
+        }
+        assert!(!text.contains("○ #2"), "{text}");
+    }
+}
+
+#[test]
+fn returning_a_background_shell_receipt_finishes_the_call_in_both_layouts() {
+    let temp = tempfile::tempdir().unwrap();
+    for compact in [false, true] {
+        let _layout = crate::terminal::presentation::scoped(false, compact);
+        let (mut display, receive) = scripted_display(&temp.path().join("keys"));
+        let input = serde_json::json!({"command":"echo background","run_in_background":true});
+        display.tool_started("bg", "Bash", &input);
+        let mut frame = Frame::default();
+        let mut state = State::new("ask".into());
+        dispatch(&receive, &mut frame, &mut state);
+        assert!(
+            change_view::plain(std::slice::from_ref(&state.running[0].header))
+                .starts_with("○ #1 Bash(")
+        );
+        let output = serde_json::json!({"status":"running","task_id":"26000000-0000-4000-8000-000000000001"}).to_string();
+        display.tool_finished("bg", "Bash", &input, &output, false);
+        let (short, full) = receive
+            .try_iter()
+            .find_map(|update| match update {
+                Update::BackgroundFinished(_, _, _, short, full, _) => Some((short, full)),
+                _ => None,
+            })
+            .expect("background receipt");
+        assert!(change_view::plain(&short).starts_with("● #1 Bash("));
+        assert!(change_view::plain(&full).starts_with("● #1 Bash("));
+        let receipt = if compact { &full } else { &short };
+        assert!(change_view::plain(receipt).contains("Running in background"));
+    }
+}
+
 struct CompactReset;
 
 impl Drop for CompactReset {
@@ -188,15 +368,7 @@ impl CompactTurn {
         let reset = CompactReset;
         crate::terminal::scrollback::set_compact(Some(true));
         let tmp = tempfile::tempdir().unwrap();
-        let mut display =
-            TurnDisplay::new(false, "ask", &tmp.path().join("keys"), vec![]).unwrap();
-        let (updates, receive) = mpsc::channel();
-        let (_, actions) = async_mpsc::unbounded_channel();
-        display.live = Some(LiveTurn {
-            controls: LiveControls { updates },
-            actions,
-            worker: None,
-        });
+        let (mut display, receive) = scripted_display(&tmp.path().join("keys"));
         display.record_thinking(&["Checking"; 11].join("\n"));
         let calls = [
             ("Read", serde_json::json!({"file_path":"fixture"})),
@@ -279,7 +451,7 @@ fn assert_visible_pairs(rows: &[String], count: usize) {
     let headers: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| row.contains("\u{25cf} #"))
+        .filter(|(_, row)| row.contains("○ #"))
         .map(|(index, _)| index)
         .collect();
     let statuses: Vec<usize> = rows
@@ -292,7 +464,7 @@ fn assert_visible_pairs(rows: &[String], count: usize) {
     assert_eq!(statuses.len(), count, "missing running statuses: {rows:#?}");
     for status in statuses {
         assert!(
-            status > 0 && rows[status - 1].contains("\u{25cf} #"),
+            status > 0 && rows[status - 1].contains("○ #"),
             "detached status: {rows:#?}"
         );
     }
@@ -359,7 +531,7 @@ fn manual_scroll_stops_the_compact_follow_until_ctrl_end() {
     );
     let visible = turn.visible_rows();
     assert!(
-        !visible.iter().any(|row| row.contains("\u{25cf} #3")),
+        !visible.iter().any(|row| row.contains("○ #3")),
         "the newest call stays below a manual scroll: {visible:#?}"
     );
     turn.frame

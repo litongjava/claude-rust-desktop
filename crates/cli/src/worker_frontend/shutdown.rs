@@ -742,7 +742,7 @@ impl Shutdown {
             let Some(target) = target.filter(|_| first.cancelling()) else { return false };
             loop {
                 if let Some(result) = target.settlement.borrow().as_ref() {
-                    return matches!(result, Ok(Some(job)) if matches!(job.status.as_str(), "cancelled" | "failed"));
+                    return matches!(result, Ok(Some(job)) if terminal(job) && job.status != "completed");
                 }
                 if Instant::now() >= deadline.cleanup_end() { return false; }
                 std::thread::sleep(Duration::from_millis(10));
@@ -820,7 +820,7 @@ impl Shutdown {
     }
 }
 
-fn terminal(job: &jobs::Job) -> bool {
+pub(super) fn terminal(job: &jobs::Job) -> bool {
     job.finished_ms.is_some() && matches!(job.status.as_str(), "completed" | "failed" | "cancelled")
 }
 

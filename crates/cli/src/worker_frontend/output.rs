@@ -158,12 +158,14 @@ impl WorkerDisplay {
         interrupted: impl FnOnce() -> bool + Send + 'static,
     ) -> oneshot::Receiver<Option<Vec<Action>>> {
         self.finalize(move |view| {
-            // A compact tool row can gain a durable result while the worker cancels.
+            // A pending tool row can gain a durable result while the worker cancels.
             // Only the output thread waits for the deadline-bounded settlement.
-            if view.has_pending_compact_calls()
-                && interrupted()
-            {
-                view.finish_interrupted_calls();
+            if view.has_pending_calls() {
+                if interrupted() {
+                    view.finish_interrupted_calls();
+                } else {
+                    view.detach_pending();
+                }
             }
             if !view.is_live() {
                 view.notice(&reason);

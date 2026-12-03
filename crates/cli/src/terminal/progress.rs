@@ -1,5 +1,6 @@
 //! Ephemeral activity output. Only the event consumer writes to the terminal;
 //! the timer never races the editor or response stream.
+use super::change_view::{FINISHED_MARKER, RUNNING_MARKER};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
@@ -136,7 +137,7 @@ impl TurnProgress {
             tool_preview_in_workspace(name, input, self.workspace.as_deref())
         };
         self.notice_with_wrap(
-            &format!("• #{number} {preview}"),
+            &format!("{RUNNING_MARKER}#{number} {preview}"),
             super::tool_view::mcp_call(name, input).is_some(),
         );
         let label = if let Some(activity) = super::tool_view::task_output_activity(name, input) {
@@ -183,11 +184,15 @@ impl TurnProgress {
         let elapsed = self.tools.remove(id).map(|start| start.elapsed());
         let next = self.numbers.values().copied().max().unwrap_or(0) + 1;
         let number = format!("#{} ", self.numbers.entry(id.to_owned()).or_insert(next));
-        if let Some(call) = super::tool_view::mcp_call(name, &effective_input) {
-            self.notice_with_wrap(&format!("  {number}{call}"), true);
-        }
+        let summary_prefix = if let Some(call) = super::tool_view::mcp_call(name, &effective_input)
+        {
+            self.notice_with_wrap(&format!("{FINISHED_MARKER}{number}{call}"), true);
+            "  "
+        } else {
+            FINISHED_MARKER
+        };
         let label = self.tool_titles.get(id).map(|title| super::tool_view::display_label(name, &effective_input, self.workspace.as_deref(), Some(title)));
-        self.notice(&format!("  {number}{}", tool_result_summary(label.as_deref().unwrap_or(name), output, failed, elapsed).trim_start()));
+        self.notice(&format!("{summary_prefix}{number}{}", tool_result_summary(label.as_deref().unwrap_or(name), output, failed, elapsed).trim_start()));
         self.set_activity("Working");
     }
     pub fn agent_progress(&mut self, id: &str, agent_type: &str, status: &str, tool: Option<&str>) {
@@ -558,10 +563,12 @@ fn notice_rows(message: &str, width: usize, wrap: bool) -> Vec<String> {
     } else {
         let line = single_line(message);
         if let Some((number, label)) = line
-            .strip_prefix("• #")
+            .strip_prefix(RUNNING_MARKER)
+            .and_then(|notice| notice.strip_prefix('#'))
             .and_then(|notice| notice.split_once(' '))
         {
-            if let Some(fitted) = fit_tool_load_with_prefix(&format!("• #{number} "), label, width)
+            if let Some(fitted) =
+                fit_tool_load_with_prefix(&format!("{RUNNING_MARKER}#{number} "), label, width)
             {
                 return vec![fitted];
             }
@@ -955,7 +962,7 @@ mod tests {
         for grapheme in ["界", "✈️", "👩🏽‍💻", "e\u{301}"] {
             let input = serde_json::json!({"names": [grapheme.repeat(90)]});
             let label = super::tool_load_label(&input, 80);
-            let notice = format!("• #1 {label}");
+            let notice = format!("○ #1 {label}");
             for width in [1, 8, 16, 17, 32, 64] {
                 let rows = super::notice_rows(&notice, width, false);
                 assert_eq!(rows.len(), 1);
@@ -964,7 +971,7 @@ mod tests {
                     let count = (width - 16) / grapheme.width();
                     assert_eq!(
                         rows[0],
-                        format!("• #1 ToolLoad({}…)", grapheme.repeat(count))
+                        format!("○ #1 ToolLoad({}…)", grapheme.repeat(count))
                     );
                 }
             }
@@ -1126,6 +1133,56 @@ mod tests {
         progress.tool_finished("one", "Bash", &serde_json::json!({"command":"echo hi"}), "hi", false);
         assert!(progress.tools.is_empty());
         assert!(!progress.visible);
+    }
+
+    #[test]
+    fn fallback_keeps_started_calls_above_streamed_text_and_prints_effective_input() {
+        const CHILD: &str = "DCL_TEST_FALLBACK_MARKERS";
+        if std::env::var_os(CHILD).is_some() {
+            let mut progress = TurnProgress::new(false);
+            progress.enabled = true;
+            let mcp = "mcp__fixture__probe";
+            let original = serde_json::json!({"q": "original"});
+            let effective = serde_json::json!({"q": "effective"});
+            progress.tool_started("mcp", mcp, &original);
+            progress.before_text("Streamed text\n");
+            eprintln!("Streamed text");
+            progress.tool_finished("mcp", mcp, &effective, "ok", false);
+            progress.tool_started("bash", "Bash", &serde_json::json!({"command": "pwd"}));
+            progress.tool_finished("bash", "Bash", &serde_json::Value::Null, "ok", false);
+            progress.clear();
+            return;
+        }
+
+        // Capture the real fallback writes and replay the status-frame erases.
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success());
+        let output = String::from_utf8(child.stderr)
+            .unwrap()
+            .replace('\n', "\r\n");
+        let mut terminal = vt100::Parser::new(40, 100, 0);
+        terminal.process(output.as_bytes());
+        let screen = terminal.screen().contents();
+        let rows: Vec<_> = screen.lines().collect();
+        let start = rows
+            .iter()
+            .position(|row| *row == r#"○ #1 mcp__fixture__probe({"q":"original"})"#)
+            .unwrap();
+        assert_eq!(rows[start + 1], "Streamed text");
+        assert_eq!(
+            rows[start + 2],
+            r#"● #1 mcp__fixture__probe({"q":"effective"})"#
+        );
+        assert_eq!(screen.matches("● #1").count(), 1);
+        assert!(screen.contains("● #2 Bash · done"), "{screen}");
     }
 
     #[test]

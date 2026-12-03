@@ -18,7 +18,7 @@ use serde_json::Value;
 mod output;
 mod shutdown;
 use output::WorkerDisplay;
-use shutdown::Attachment;
+use shutdown::{terminal as finished_job, Attachment};
 pub(crate) use shutdown::{cancel_job, cancel_panel_job, ActionOrigin, Shutdown};
 
 #[derive(Default)]
@@ -373,12 +373,17 @@ pub(crate) fn observation_status_with_since(
         }
     };
     if let Some(activity) = activity.filter(|activity| !activity.trim().is_empty()) {
-        let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .collect();
-        detail.push_str(" · ");
-        detail.push_str(&activity);
+        let tool_headers = activity.starts_with(crate::terminal::change_view::RUNNING_MARKER);
+        let activity = crate::terminal::tool_view::plain_terminal_text(activity);
+        if tool_headers {
+            for header in activity.lines() {
+                detail.push('\n');
+                detail.extend(header.chars().filter(|ch| !ch.is_control()));
+            }
+        } else {
+            detail.push_str(" · ");
+            detail.extend(activity.chars().filter(|ch| !ch.is_control()));
+        }
     }
     Some(format!("{header}\n{detail}"))
 }
@@ -614,6 +619,14 @@ async fn present(
     finish_observation(session, job, input, display, result).await
 }
 
+// A lost heartbeat or unreadable state ends the view without completing its calls.
+fn view_detached(result: &Result<bool>, failed_view_job: Option<&jobs::Job>) -> bool {
+    match result {
+        Ok(detached) => *detached,
+        Err(_) => !failed_view_job.is_some_and(finished_job),
+    }
+}
+
 async fn finish_observation(
     session: &Session,
     job: &jobs::Job,
@@ -636,9 +649,12 @@ async fn finish_observation(
     let (actions, outcome) = display.finish_with(move |view| {
         let root = &paths.data_dir;
         let mut error_text = None;
+        let state = result.as_ref().err().and_then(|_| jobs::get(root, &job.id).ok());
+        if view_detached(&result, state.as_ref()) {
+            view.detach_pending();
+        }
         if let Err(error) = &result {
             log_job_observation(root, &job.id, &format!("Frontend observed: {error:#}"));
-            let state = jobs::get(root, &job.id).ok();
             let running = state.as_ref().is_some_and(|j| matches!(j.status.as_str(), "starting" | "running"));
             error_text = Some(if running {
                 let _ = jobs::detach(root, &job.id, &job.parent_session_id);
@@ -846,7 +862,7 @@ async fn observe(
                 };
                 let drained = cursor == next;
                 cursor = next;
-                let finished_mode = job.finished_ms.is_some() && matches!(job.status.as_str(), "completed" | "failed" | "cancelled");
+                let finished_mode = finished_job(&job);
                 let refresh_mode = sync_mode && job.session_id == session.id
                     && (events.iter().any(permission_event) || (finished_mode && !final_mode_synced));
                 if refresh_mode {
@@ -945,7 +961,7 @@ async fn observe(
                 }
                 if drained && !matches!(job.status.as_str(), "starting"|"running") {
                     if job.session_id == owner && matches!(job.status.as_str(),"completed"|"failed"|"cancelled") {jobs::acknowledge_foreground(root,id,owner)?;}
-                    if matches!(job.status.as_str(), "failed" | "cancelled") {
+                    if finished_job(&job) && job.status != "completed" {
                         display.update(TurnDisplay::finish_interrupted_calls);
                     }
                     ensure!(job.status == "completed", "Worker {}: {}{}", id, job.status, job.error.map(|error|format!(" - {error}")).unwrap_or_default());
@@ -1283,16 +1299,12 @@ async fn refresh_permission_mode_with_query(
         job.session_id == session.id,
         "Permission mode belongs to another session"
     );
-    let terminal = |job: &jobs::Job| {
-        job.finished_ms.is_some()
-            && matches!(job.status.as_str(), "completed" | "failed" | "cancelled")
-    };
     let persisted = || {
         session_permission_mode::load(&session.store.db, &session.id)?
             .ok_or_else(|| anyhow::anyhow!("Final permission mode unavailable"))
     };
     // Historical events only trigger a query; their old mode is never applied.
-    let mode = if terminal(job) {
+    let mode = if finished_job(job) {
         persisted()?
     } else {
         match query.await {
@@ -1302,7 +1314,7 @@ async fn refresh_permission_mode_with_query(
                 // Only a fresh terminal record for this session authorizes the
                 // persisted fallback; active IPC failures remain visible.
                 let finished = jobs::get(&session.paths.data_dir, &job.id)
-                    .is_ok_and(|latest| latest.session_id == session.id && terminal(&latest));
+                    .is_ok_and(|latest| latest.session_id == session.id && finished_job(&latest));
                 if !finished {
                     return Err(error);
                 }
@@ -1964,6 +1976,27 @@ mod failure_tests {
         .unwrap();
         assert!(jobs::authorize_attachment(&paths.data_dir, &job, &parent).is_err());
         assert!(jobs::authorize_attachment(&paths.data_dir, &job, &child).is_err());
+    }
+
+    #[test]
+    fn heartbeat_loss_and_disconnection_leave_pending_calls_unsettled() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = root.path().join("tasks/background").join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = serde_json::json!({
+            "id": id, "parent_session_id": "parent", "session_id": "worker", "title": "Bash",
+            "status": "running", "heartbeat_ms": 1, "started_ms": 1, "launched": true
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let mut job = jobs::get(root.path(), &id).unwrap();
+        assert_eq!(job.status, "unresponsive");
+        let error = Err(anyhow::anyhow!("lost worker connection"));
+        assert!(view_detached(&error, Some(&job)));
+        assert!(view_detached(&error, None));
+        job.status = "cancelled".into();
+        job.finished_ms = Some(2);
+        assert!(!view_detached(&error, Some(&job)));
     }
 
     async fn running_job_fixture() -> (tempfile::TempDir, Cli, Session, jobs::Job) {
@@ -2949,6 +2982,14 @@ mod status_tests {
         assert!(lease.contains("occupied by another worker"), "{lease}");
         assert!(lease.contains("prompts disabled"), "{lease}");
         assert!(lease.contains("Running Bash(ls)"), "{lease}");
+
+        let parallel = observation_status(
+            Some(&Occupancy::Lease),
+            true,
+            Some("○ #1 Read(a)\n○ #2 Bash(ls)"),
+        )
+        .unwrap();
+        assert!(parallel.ends_with("\n○ #1 Read(a)\n○ #2 Bash(ls)"));
 
         let job = jobs::Job {
             id: "job-1".into(),
