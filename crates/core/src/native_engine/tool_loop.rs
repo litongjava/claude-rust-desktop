@@ -3886,7 +3886,7 @@ impl ToolLoopExecutor {
             .preference(crate::db::session_store::settings::PREFERENCES)
             .ok()?
             .unwrap_or_default()
-            .compact_reminder_percent();
+            .compact_reminder_percent(window);
         if used.saturating_mul(100) < window.saturating_mul(u64::from(threshold)) {
             return None;
         }

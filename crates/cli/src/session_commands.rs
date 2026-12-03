@@ -34,13 +34,17 @@ impl Settings {
         }
     }
 
-    fn compact_reminder_percent(&self) -> u8 {
-        self.compact_reminder_percent.unwrap_or(settings::DEFAULT_COMPACT_REMINDER_PERCENT)
+    /// The reminder threshold for this window, or the small-window default
+    /// when the model has no configured window.
+    fn compact_reminder_percent(&self, window: Option<u64>) -> u8 {
+        self.compact_reminder_percent.unwrap_or_else(|| {
+            window.map_or(settings::DEFAULT_COMPACT_REMINDER_PERCENT, settings::default_compact_reminder_percent)
+        })
     }
 }
 
-/// Compacts at 80% of the window by default, leaving a fifth for the next
-/// response and for summarization, e.g. 160k of a 200k window.
+/// Compacts at 80% of the window by default (45% for windows of 1M tokens or
+/// more), e.g. 160k of a 200k window or 450k of a 1M window.
 fn default_autocompact_tokens(window: u64) -> Option<u64> {
     settings::default_autocompact_tokens(window)
 }
@@ -513,8 +517,14 @@ pub async fn handle(
             let status = match (settings.autocompact_percent, settings.autocompact_off) {
                 (Some(percent), _) => format!("{percent}% of configured context window (checked before each turn and during long turns)"),
                 (None, true) => "off".into(),
-                (None, false) => match session.context_window().await.and_then(|window| default_autocompact_tokens(window as u64)) {
-                    Some(tokens) => format!("on at {tokens} tokens (default: 80% of the context window)"),
+                (None, false) => match session.context_window().await.map(u64::from) {
+                    Some(window) => match default_autocompact_tokens(window) {
+                        Some(tokens) => format!(
+                            "on at {tokens} tokens (default: {}% of the context window)",
+                            settings::default_autocompact_percent(window)
+                        ),
+                        None => "on by default once the model has a configured context window".into(),
+                    },
                     None => "on by default once the model has a configured context window".into(),
                 },
             };
@@ -529,7 +539,8 @@ pub async fn handle(
                 settings.compact_reminder_percent = Some(parse_compact_reminder_threshold(argument)?);
                 save(&session.store.db, &session.id, &settings)?;
             }
-            let percent = settings.compact_reminder_percent();
+            let window = session.context_window().await.map(u64::from);
+            let percent = settings.compact_reminder_percent(window);
             let default = if settings.compact_reminder_percent.is_some() { "" } else { " (default)" };
             command_eprintln!("Compact reminder: {percent}% of the configured context window{default}");
         }
@@ -1167,6 +1178,16 @@ mod tests {
     }
 
     #[test]
+    fn compact_reminder_default_follows_the_window_unless_set() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.compact_reminder_percent(None), 60);
+        assert_eq!(settings.compact_reminder_percent(Some(999_999)), 60);
+        assert_eq!(settings.compact_reminder_percent(Some(1_000_000)), 40);
+        settings.compact_reminder_percent = Some(70);
+        assert_eq!(settings.compact_reminder_percent(Some(1_000_000)), 70);
+    }
+
+    #[test]
     fn queued_commands_and_shell_input_say_so_but_plain_text_does_not() {
         assert_eq!(
             queued_notice("/model sonnet").as_deref(),
@@ -1183,9 +1204,12 @@ mod tests {
     fn autocompact_defaults_to_eighty_percent_until_turned_off() {
         let mut settings = Settings::default();
         assert_eq!(settings.autocompact_tokens(200_000), Some(160_000));
-        assert_eq!(settings.autocompact_tokens(1_000_000), Some(800_000));
+        assert_eq!(settings.autocompact_tokens(999_999), Some(799_999));
+        // Windows of 1M tokens or more compact at 45% by default.
+        assert_eq!(settings.autocompact_tokens(1_000_000), Some(450_000));
         settings.autocompact_percent = Some(50);
         assert_eq!(settings.autocompact_tokens(200_000), Some(100_000));
+        assert_eq!(settings.autocompact_tokens(1_000_000), Some(500_000));
         settings.autocompact_percent = None;
         settings.autocompact_off = true;
         assert_eq!(settings.autocompact_tokens(200_000), None);
