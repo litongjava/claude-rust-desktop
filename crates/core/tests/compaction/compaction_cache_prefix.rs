@@ -239,7 +239,14 @@ const PREAMBLE: &str = "I will inspect the note.";
 const ANSWER: &str = "The note was verified.";
 
 fn response_message(text: &str) -> Value {
-    json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":text}]})
+    json!({"type":"message","id":format!("msg_{}",text.len()),"status":"completed","role":"assistant",
+        "content":[{"type":"output_text","text":text,"annotations":[{"type":"url_citation",
+            "url":"https://example.org/note","title":"Note","start_index":0,"end_index":1}]}]})
+}
+
+fn response_call(id: &str, name: &str, arguments: &Value) -> Value {
+    json!({"type":"function_call","id":format!("fc_{id}"),"status":"completed","call_id":id,
+        "name":name,"arguments":serde_json::to_string_pretty(arguments).unwrap()})
 }
 
 fn final_items() -> Vec<Value> {
@@ -307,7 +314,7 @@ fn loop_response(api: &str, step: usize, compact: bool, automatic: bool) -> Stri
                 vec![response_message(text)]
             };
             if let Some((id, name, args)) = tool {
-                items.push(json!({"type":"function_call","call_id":id,"name":name,"arguments":args.to_string()}));
+                items.push(response_call(id, name, &args));
             }
             responses_sse(json!(items), Some(text), tokens)
         }
@@ -437,6 +444,7 @@ async fn tool_loop_prefix(api: &'static str, automatic: bool) {
     let main = engine().with_mcp_registry(Arc::new(McpToolRegistry::new(Arc::new(
         McpServerManager::new(paths.data_dir.join("mcp.json")),
     ))));
+    main.set_permission_host_available(false);
     let request = serde_json::from_value(json!({"conversation_id":id, "assistant_message_id":segment,
         "messages":store.model_history(&id,&provider.api_format).unwrap(), "standalone_frontend":true,
         "model":"model","provider_id":"fixture","workspace_path":root.path()})).unwrap();
@@ -549,6 +557,20 @@ async fn tool_loop_prefix(api: &'static str, automatic: bool) {
             })
             .collect::<Vec<_>>()
     };
+    let system_header = |body: &Value| match api {
+        "openai-responses" => body["instructions"].clone(),
+        "openai" => body["messages"][0].clone(),
+        // Anthropic applies ephemeral cache markers separately at transport time.
+        _ => json!(body["system"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|block| &block["text"])
+            .collect::<Vec<_>>()),
+    };
+    let system = system_header(main);
+    assert!(system.to_string().contains("do not call AskUserQuestion"));
+    assert_eq!(system_header(summary), system);
     let main_names = names(main);
     let compact_names = names(summary);
     assert!(
@@ -578,12 +600,18 @@ async fn tool_loop_prefix(api: &'static str, automatic: bool) {
     if responses {
         let items = summary["input"].as_array().unwrap();
         let mut expected = main["input"].as_array().unwrap().clone();
+        assert!(expected.windows(2).any(|pair| pair
+            == [
+                response_message(PREAMBLE),
+                response_call(READ_ID, "Read", &json!({"file_path":"note.txt"})),
+            ]));
         expected.extend(final_items());
         if automatic {
-            expected.push(
-                json!({"type":"function_call","call_id":"call_load","name":"ToolLoad",
-                "arguments":json!({"names":["ListDir"]}).to_string()}),
-            );
+            expected.push(response_call(
+                "call_load",
+                "ToolLoad",
+                &json!({"names":["ListDir"]}),
+            ));
             let loaded: Value = serde_json::from_str(tools[1].output.as_deref().unwrap()).unwrap();
             assert_eq!(loaded["loaded_tools"], json!(["ListDir"]));
             expected.push(json!({"type":"function_call_output","call_id":"call_load","output":loaded["content"]}));

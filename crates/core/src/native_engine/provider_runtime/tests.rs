@@ -492,6 +492,45 @@ fn responses_stream_summary_only_reasoning_round_trips_to_next_request() {
 }
 
 #[test]
+fn responses_replays_native_message_fields_only_for_the_matching_row_and_issuer() {
+    let p = provider("openai", "openai-responses", "http://localhost/v1");
+    let item = json!({"type":"message","id":"msg_saved","status":"completed","role":"assistant",
+        "content":[{"type":"output_text","text":"original","annotations":[]}]});
+    let mut row = user();
+    row.role = "assistant".into();
+    row.content = OpenAIContent::Text("original".into());
+    row.provider_content = Some(json!({"api":"openai-responses","provider":p.provider.id,
+        "model":p.model.id,"reasoning_only":false,"items":[item]}));
+    let render = |row| {
+        messages::request(
+            "openai-responses",
+            &p,
+            &Value::Null,
+            vec![row],
+            None,
+            vec![],
+            100,
+        )
+        .unwrap()["input"]
+            .clone()
+    };
+    assert_eq!(render(row.clone()), json!([item]));
+    let mut foreign = row.clone();
+    foreign.provider_content.as_mut().unwrap()["provider"] = json!("other");
+    assert_eq!(
+        render(foreign),
+        json!([{"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"original"}]}])
+    );
+    row.content = OpenAIContent::Text("edited".into());
+    assert_eq!(
+        render(row),
+        json!([{"type":"message","role":"assistant",
+        "content":[{"type":"output_text","text":"edited"}]}])
+    );
+}
+
+#[test]
 fn responses_replays_persisted_reasoning_only_before_assistant_and_tool_calls() {
     let mut p = provider("openai", "openai-responses", "http://localhost/v1");
     p.model.id = "gpt-6.2-astra".into();

@@ -7791,7 +7791,7 @@ impl ToolLoopExecutor {
                                 object.insert("provider".into(), json!(self.provider.provider.id));
                                 object.insert("model".into(), json!(self.provider.model.id));
                             }
-                            request_trace.set_provider_reasoning(&native);
+                            request_trace.set_responses_output(&native);
                             assistant_provider_content = Some(native);
                         }
                         // Usage-only final chunks have no choices and must still be recorded.

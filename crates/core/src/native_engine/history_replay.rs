@@ -10,7 +10,7 @@ pub(in crate::native_engine) struct CompactionHistory {
     rows: Vec<Value>,
     protected_input: Option<usize>,
     // Freeze the successful live step before reloading flushes its trajectory.
-    tools: Option<Value>,
+    request: Option<PreparedRequest>,
 }
 
 impl CompactionHistory {
@@ -304,7 +304,7 @@ impl ToolLoopExecutor {
             source: CompactionHistory {
                 rows: previous,
                 protected_input: None,
-                tools: None,
+                request: None,
             },
             rendered_len,
         });
@@ -528,7 +528,7 @@ impl ToolLoopExecutor {
 
         // Flush the active segment's tool calls and text before reloading so
         // both microcompact and full summarization see the latest progress.
-        let mut snapshot = self.compaction_history(..0);
+        let mut snapshot = self.compaction_history(..0)?;
         self.flush_replay_segment(&shard, Some(current_text))?;
         let additions = window.split_off(durable_len.min(window.len()));
         let (_, microcompact_changed, _) =
@@ -790,40 +790,50 @@ impl ToolLoopExecutor {
     pub(in crate::native_engine) fn compaction_history(
         &self,
         cut: impl std::slice::SliceIndex<[Value], Output = [Value]>,
-    ) -> CompactionHistory {
-        CompactionHistory {
+    ) -> Result<CompactionHistory> {
+        let latest = self
+            .replay_snapshots
+            .iter()
+            .rev()
+            .find(|s| s["status"] == "completed");
+        Ok(CompactionHistory {
             rows: self.messages[cut].to_vec(),
             protected_input: None,
-            tools: self
-                .replay_snapshots
-                .last()
-                .and_then(|s| s.get("tools"))
-                .cloned(),
+            request: latest.map(Self::snapshot_request).transpose()?.flatten(),
+        })
+    }
+
+    // Both fields belong to one successful main request. An empty tool list
+    // or an explicitly absent system prompt is a valid captured header.
+    fn snapshot_request(snapshot: &Value) -> Result<Option<PreparedRequest>> {
+        if snapshot["tools"].is_null() {
+            return Ok(None);
         }
+        Ok(Some(PreparedRequest {
+            tools: serde::Deserialize::deserialize(&snapshot["tools"])
+                .context("Invalid tools in main request snapshot")?,
+            system_prompt: serde::Deserialize::deserialize(&snapshot["systemPrompt"])
+                .context("Invalid system prompt in main request snapshot")?,
+        }))
     }
 
     fn prepare_summary_request(
         &self,
         shard: &crate::db::session_store::SessionDb,
-        live_tools: Option<Value>,
+        live_request: Option<PreparedRequest>,
     ) -> Result<PreparedRequest> {
-        // matching_snapshot reads the newest main trajectory first and hydrates
-        // the selected header blob. An empty tool list is a real snapshot.
-        let tools = match live_tools {
-            Some(tools) => Some(tools),
-            None => shard
-                .repository()
-                .matching_snapshot(|s| s["status"] == "completed")?
-                .and_then(|mut s| s.get_mut("tools").map(Value::take)),
-        };
-        match tools {
-            Some(tools) if !tools.is_null() => Ok(PreparedRequest {
-                tools: serde_json::from_value(tools)
-                    .context("Invalid tools in main request snapshot")?,
-                system_prompt: self.request_system_prompt(),
-            }),
-            _ => self.prepare_request(),
+        if let Some(request) = live_request {
+            return Ok(request);
         }
+        if let Some(snapshot) = shard
+            .repository()
+            .matching_snapshot(|s| s["status"] == "completed")?
+        {
+            if let Some(request) = Self::snapshot_request(&snapshot)? {
+                return Ok(request);
+            }
+        }
+        self.prepare_request()
     }
 
     fn text_summary_input<M: serde::Serialize>(
@@ -851,7 +861,7 @@ impl ToolLoopExecutor {
     ) -> Result<crate::services::compaction::GeneratedSummary> {
         use crate::services::compaction::{checkpoint::Checkpoint, native, STATE_INSTRUCTIONS};
         let system = format!("{system}\n\n{STATE_INSTRUCTIONS}");
-        let prepared = self.prepare_summary_request(shard, history.tools.take())?;
+        let prepared = self.prepare_summary_request(shard, history.request.take())?;
         let canonical = history.with_consolidated_rows(
             shard,
             self.parent_message_id.is_some(),
@@ -1040,7 +1050,7 @@ impl ToolLoopExecutor {
         {
             return Ok(false);
         }
-        let mut snapshot = self.compaction_history(..0);
+        let mut snapshot = self.compaction_history(..0)?;
         let mut physical_cut = None;
         let mut microcompact_changed = false;
         let mut persisted_len = window.len();
@@ -1048,7 +1058,7 @@ impl ToolLoopExecutor {
         let mut refreshed_prefix = None;
         if let Some(end) = host_cut {
             explicit_history = Some(ExplicitHistory {
-                source: self.compaction_history(..end),
+                source: self.compaction_history(..end)?,
                 rendered_len: end,
             });
         } else if let (Some(durable_len), Some(ExecutorHistory::Session(shard))) =
@@ -1437,5 +1447,29 @@ impl ToolLoopExecutor {
             .map(serde_json::from_value)
             .collect::<serde_json::Result<_>>()?;
         Ok(microcompact_changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_header_restores_the_main_prompt_including_an_explicitly_absent_prompt() {
+        let snapshot = json!({"tools": [], "systemPrompt": "Saved headless instructions\n"});
+        let request = ToolLoopExecutor::snapshot_request(&snapshot)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            request.system_prompt.as_deref(),
+            snapshot["systemPrompt"].as_str()
+        );
+        assert!(request.tools.is_empty());
+
+        let snapshot = json!({"tools": [], "systemPrompt": null});
+        let request = ToolLoopExecutor::snapshot_request(&snapshot)
+            .unwrap()
+            .unwrap();
+        assert!(request.system_prompt.is_none());
     }
 }
