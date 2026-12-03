@@ -560,17 +560,23 @@ async fn tool_loop_prefix(api: &'static str, automatic: bool) {
     let system_header = |body: &Value| match api {
         "openai-responses" => body["instructions"].clone(),
         "openai" => body["messages"][0].clone(),
-        // Anthropic applies ephemeral cache markers separately at transport time.
-        _ => json!(body["system"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|block| &block["text"])
-            .collect::<Vec<_>>()),
+        _ => body["system"].clone(),
     };
     let system = system_header(main);
     assert!(system.to_string().contains("do not call AskUserQuestion"));
     assert_eq!(system_header(summary), system);
+    if api == "anthropic" {
+        let main_messages = main["messages"].as_array().unwrap();
+        let summary_messages = summary["messages"].as_array().unwrap();
+        assert_eq!(&summary_messages[..main_messages.len()], main_messages);
+        assert_eq!(
+            main_messages.last().unwrap()["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        let markers = |body: &Value| body.to_string().matches("\"cache_control\":").count();
+        assert_eq!(markers(main), 4);
+        assert_eq!(markers(summary), 4);
+    }
     let main_names = names(main);
     let compact_names = names(summary);
     assert!(

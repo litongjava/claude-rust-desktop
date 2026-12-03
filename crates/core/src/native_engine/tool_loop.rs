@@ -528,6 +528,7 @@ struct Continuation<M> {
 
 /// Tools and system prompt for a single provider request.
 struct PreparedRequest {
+    anthropic_cache_breakpoints: Option<crate::performance::AnthropicCacheBreakpoints>,
     tools: Vec<crate::tools::ToolDefinition>,
     system_prompt: Option<String>,
 }
@@ -4156,6 +4157,7 @@ impl ToolLoopExecutor {
         let tools = self.prepare_tool_definitions(&customization, catalog)?;
         let system_prompt = self.request_system_prompt();
         Ok(PreparedRequest {
+            anthropic_cache_breakpoints: None,
             tools,
             system_prompt,
         })
@@ -6550,6 +6552,7 @@ impl ToolLoopExecutor {
             let PreparedRequest {
                 tools,
                 system_prompt,
+                ..
             } = self.prepare_request()?;
             self.exposed_tools = Some(tools.iter().map(|tool| tool.name.clone()).collect());
             self.streaming_tool_args.clear();
@@ -7471,6 +7474,7 @@ impl ToolLoopExecutor {
             let PreparedRequest {
                 tools,
                 system_prompt,
+                ..
             } = prepared;
             self.exposed_tools = Some(tools.iter().map(|tool| tool.name.clone()).collect());
             // One attempt of this model step. A stalled attempt that is replaced

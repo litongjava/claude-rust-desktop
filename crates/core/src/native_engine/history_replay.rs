@@ -328,7 +328,7 @@ impl ToolLoopExecutor {
             .iter()
             .map(serde_json::to_value)
             .collect::<serde_json::Result<Vec<_>>>()?;
-        match self.provider.provider.api_format {
+        let mut wire = match self.provider.provider.api_format {
             ApiFormat::Anthropic => {
                 let messages: Vec<AnthropicMessage> = raw
                     .into_iter()
@@ -342,11 +342,11 @@ impl ToolLoopExecutor {
                     self.max_tokens,
                     matches!(self.reasoning_mode, ReasoningMode::Deep),
                 )?;
-                Ok(super::super::followup::WireRequest {
+                super::super::followup::WireRequest {
                     api: "anthropic-messages".into(),
                     body,
                     builtin_vision: None,
-                })
+                }
             }
             ApiFormat::OpenAI => {
                 let messages: Vec<OpenAIMessage> = raw
@@ -360,9 +360,15 @@ impl ToolLoopExecutor {
                     prepared.tools,
                     self.max_tokens,
                     self.conv_id.as_deref(),
-                )
+                )?
+            }
+        };
+        if wire.api == "anthropic-messages" {
+            if let Some(breakpoints) = prepared.anthropic_cache_breakpoints {
+                breakpoints.restore(&mut wire.body);
             }
         }
+        Ok(wire)
     }
 
     fn opaque_responses_window(
@@ -799,21 +805,32 @@ impl ToolLoopExecutor {
         Ok(CompactionHistory {
             rows: self.messages[cut].to_vec(),
             protected_input: None,
-            request: latest.map(Self::snapshot_request).transpose()?.flatten(),
+            request: latest
+                .map(|s| self.snapshot_request(s))
+                .transpose()?
+                .flatten(),
         })
     }
 
     // Both fields belong to one successful main request. An empty tool list
     // or an explicitly absent system prompt is a valid captured header.
-    fn snapshot_request(snapshot: &Value) -> Result<Option<PreparedRequest>> {
+    fn snapshot_request(&self, snapshot: &Value) -> Result<Option<PreparedRequest>> {
         if snapshot["tools"].is_null() {
             return Ok(None);
         }
         Ok(Some(PreparedRequest {
             tools: serde::Deserialize::deserialize(&snapshot["tools"])
                 .context("Invalid tools in main request snapshot")?,
-            system_prompt: serde::Deserialize::deserialize(&snapshot["systemPrompt"])
-                .context("Invalid system prompt in main request snapshot")?,
+            system_prompt: snapshot_system_prompt(snapshot, || self.request_system_prompt())?,
+            anthropic_cache_breakpoints: if snapshot["providerId"] == self.provider.provider.id
+                && snapshot["model"] == self.provider.model.id
+            {
+                snapshot
+                    .get("anthropicCacheBreakpoints")
+                    .and_then(|value| serde::Deserialize::deserialize(value).ok())
+            } else {
+                None
+            },
         }))
     }
 
@@ -829,7 +846,7 @@ impl ToolLoopExecutor {
             .repository()
             .matching_snapshot(|s| s["status"] == "completed")?
         {
-            if let Some(request) = Self::snapshot_request(&snapshot)? {
+            if let Some(request) = self.snapshot_request(&snapshot)? {
                 return Ok(request);
             }
         }
@@ -1450,26 +1467,39 @@ impl ToolLoopExecutor {
     }
 }
 
+fn snapshot_system_prompt(
+    snapshot: &Value,
+    rebuild: impl FnOnce() -> Option<String>,
+) -> Result<Option<String>> {
+    match snapshot.get("systemPrompt") {
+        Some(value) => serde::Deserialize::deserialize(value)
+            .context("Invalid system prompt in main request snapshot"),
+        None => Ok(rebuild()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn summary_header_restores_the_main_prompt_including_an_explicitly_absent_prompt() {
-        let snapshot = json!({"tools": [], "systemPrompt": "Saved headless instructions\n"});
-        let request = ToolLoopExecutor::snapshot_request(&snapshot)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            request.system_prompt.as_deref(),
-            snapshot["systemPrompt"].as_str()
-        );
-        assert!(request.tools.is_empty());
+        for prompt in [json!("Saved headless instructions\n"), Value::Null] {
+            let snapshot = json!({"tools": [], "systemPrompt": prompt});
+            let restored =
+                snapshot_system_prompt(&snapshot, || panic!("saved prompt must win")).unwrap();
+            assert_eq!(restored.as_deref(), prompt.as_str());
+        }
+    }
 
-        let snapshot = json!({"tools": [], "systemPrompt": null});
-        let request = ToolLoopExecutor::snapshot_request(&snapshot)
-            .unwrap()
-            .unwrap();
-        assert!(request.system_prompt.is_none());
+    #[test]
+    fn missing_system_prompt_rebuilds_only_the_missing_header() {
+        for snapshot in [
+            json!({"tools":[]}),
+            json!({"tools":[],"systemPromptRef":"missing-blob"}),
+        ] {
+            let restored = snapshot_system_prompt(&snapshot, || Some("rebuilt".into())).unwrap();
+            assert_eq!(restored.as_deref(), Some("rebuilt"));
+        }
     }
 }

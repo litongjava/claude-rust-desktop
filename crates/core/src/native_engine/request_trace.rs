@@ -128,8 +128,8 @@ impl RequestTrace {
         snapshot["normalizedUsage"] = json!(self.tokens);
         snapshot["inputTokens"] = json!(self.tokens.input_including_cache());
         snapshot["totalTokens"] = json!(self.tokens.total());
-        if let Some(usage) = self.context_capture.as_ref().and_then(|c| c.snapshot()) {
-            snapshot["contextUsage"] = serde_json::to_value(usage).unwrap_or(Value::Null);
+        if let Some(capture) = &self.context_capture {
+            capture.annotate_snapshot(&mut snapshot);
         }
         snapshot
     }

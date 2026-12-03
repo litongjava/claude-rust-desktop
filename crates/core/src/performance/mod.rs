@@ -805,22 +805,134 @@ pub fn apply_prompt_cache(body: &mut serde_json::Value) {
     }
 }
 
+/// Locations assigned by the Anthropic conversation request builder. Store only
+/// positions in the request trajectory, never system text or tool results.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AnthropicCacheBreakpoints {
+    system: Vec<usize>,
+    conversation: Vec<(usize, usize)>,
+}
+
+impl AnthropicCacheBreakpoints {
+    pub(crate) fn capture(body: &serde_json::Value) -> Self {
+        let marked = |block: &serde_json::Value| block.get("cache_control").is_some();
+        let system = body["system"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(index, block)| marked(block).then_some(index))
+            .collect();
+        let mut conversation = Vec::new();
+        for (row, message) in body["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            for (block, content) in message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if marked(content) {
+                    conversation.push((row, block));
+                }
+            }
+        }
+        Self {
+            system,
+            conversation,
+        }
+    }
+
+    pub(crate) fn restore(&self, body: &mut serde_json::Value) {
+        let current = Self::capture(body);
+        if current == *self || self.system.len() + self.conversation.len() > 4 {
+            return;
+        }
+        if self
+            .system
+            .iter()
+            .any(|&i| body["system"][i]["type"] != "text")
+        {
+            return;
+        }
+        for &(row, block) in &self.conversation {
+            let message = &body["messages"][row];
+            let content = &message["content"];
+            if message["role"] != "user"
+                || !(block == 0 && content.as_str().is_some_and(|s| !s.is_empty())
+                    || cacheable_user_block(&content[block]))
+            {
+                // A partial compaction may exclude the marked exchange.
+                return;
+            }
+        }
+        for i in current.system {
+            body["system"][i]
+                .as_object_mut()
+                .unwrap()
+                .remove("cache_control");
+        }
+        for (row, block) in current.conversation {
+            body["messages"][row]["content"][block]
+                .as_object_mut()
+                .unwrap()
+                .remove("cache_control");
+        }
+        let marker = serde_json::json!({"type":"ephemeral"});
+        for &i in &self.system {
+            body["system"][i]["cache_control"] = marker.clone();
+        }
+        for &(row, block) in &self.conversation {
+            let content = &mut body["messages"][row]["content"];
+            if content.is_string() {
+                *content = serde_json::json!([{"type":"text","text":content.take()}]);
+            }
+            content[block]["cache_control"] = marker.clone();
+        }
+    }
+}
+
+fn cacheable_user_block(block: &serde_json::Value) -> bool {
+    match block["type"].as_str() {
+        Some("text") => block["text"].as_str().is_some_and(|text| !text.is_empty()),
+        Some("tool_result" | "image" | "document") => true,
+        _ => false,
+    }
+}
+
 /// For agent conversations: the system breakpoints plus a rolling breakpoint on
 /// the last user block, so the next turn reuses the conversation so far. One-shot
 /// requests skip it because a cache write nobody reads only costs more.
 pub fn apply_conversation_cache(body: &mut serde_json::Value) {
     apply_prompt_cache(body);
     let ephemeral = || serde_json::json!({"type":"ephemeral"});
-    let Some(last) = body.get_mut("messages").and_then(|m| m.as_array_mut()).and_then(|m| m.last_mut()) else { return };
-    if last["role"] != "user" { return; }
-    if let Some(text) = last["content"].as_str().filter(|text| !text.is_empty()).map(str::to_owned) {
-        last["content"] = serde_json::json!([{"type":"text","text":text,"cache_control":ephemeral()}]);
-    } else if let Some(block) = last["content"].as_array_mut().and_then(|blocks| blocks.iter_mut().rev().find(|block| match block["type"].as_str() {
-        // Empty text blocks and thinking blocks reject cache_control.
-        Some("text") => block["text"].as_str().is_some_and(|text| !text.is_empty()),
-        Some("tool_result" | "image" | "document") => true,
-        _ => false,
-    })) {
+    let Some(last) = body
+        .get_mut("messages")
+        .and_then(|m| m.as_array_mut())
+        .and_then(|m| m.last_mut())
+    else {
+        return;
+    };
+    if last["role"] != "user" {
+        return;
+    }
+    if let Some(text) = last["content"]
+        .as_str()
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+    {
+        last["content"] =
+            serde_json::json!([{"type":"text","text":text,"cache_control":ephemeral()}]);
+    } else if let Some(block) = last["content"].as_array_mut().and_then(|blocks| {
+        blocks
+            .iter_mut()
+            .rev()
+            .find(|block| cacheable_user_block(block))
+    }) {
         block["cache_control"] = ephemeral();
     } else {
         return;
