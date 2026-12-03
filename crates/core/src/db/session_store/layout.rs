@@ -12,7 +12,7 @@ pub(super) struct InvalidFormat(pub(super) String);
 
 pub(super) const GLOBAL: i32 = 0x4443_4c47; // DCLG
 pub(super) const SESSION: i32 = 0x4443_4c53; // DCLS
-pub(super) const GLOBAL_VERSION: i32 = 18;
+pub(super) const GLOBAL_VERSION: i32 = 21;
 pub(super) const SESSION_VERSION: i32 = 17;
 
 pub(super) fn canonical_uuid(id: &str) -> bool {
@@ -352,6 +352,9 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             if kind == GLOBAL && version < 18 {
                 migrate_global_to_v18(tx)?;
             }
+            if kind == GLOBAL && version < 21 {
+                migrate_global_to_v21(tx)?;
+            }
             tx.pragma_update(None, "user_version", schema_version(kind))?;
             // Roll back an upgrade that cannot produce the current store layout.
             if kind == GLOBAL {
@@ -389,6 +392,40 @@ fn rename_unprefixed_tables(tx: &Connection, skip: &[&str]) -> Result<()> {
 
 fn migrate_global_to_v18(tx: &Connection) -> Result<()> {
     rename_unprefixed_tables(tx, &[])
+}
+
+fn migrate_global_to_v21(tx: &Connection) -> Result<()> {
+    let has_col = |name: &str| -> Result<bool> {
+        Ok(tx
+            .prepare(
+                "SELECT 1 FROM pragma_table_info('deepseek_code_session_inbox') WHERE name=?1",
+            )?
+            .exists([name])?)
+    };
+    if !has_col("notice_sender")? {
+        tx.execute_batch("ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_sender TEXT;")?;
+    }
+    if !has_col("notice_state")? {
+        tx.execute_batch("ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_state TEXT;")?;
+    }
+    if !has_col("notice_title")? {
+        tx.execute_batch(
+            "ALTER TABLE deepseek_code_session_inbox ADD COLUMN notice_title TEXT;
+             UPDATE deepseek_code_session_inbox AS i SET notice_title=coalesce((
+                 SELECT c.title FROM deepseek_code_conversations c
+                 WHERE c.id=i.sender AND c.incarnation=i.sender_incarnation
+             ), 'Agent') WHERE notified=1;",
+        )?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deepseek_code_transcript_recipients (
+            message_id TEXT NOT NULL,
+            sender TEXT NOT NULL REFERENCES deepseek_code_conversations(id) ON DELETE CASCADE,
+            label TEXT NOT NULL,
+            PRIMARY KEY (sender, message_id)
+        );",
+    )?;
+    Ok(())
 }
 
 fn migrate_session_to_v17(tx: &Connection) -> Result<()> {
