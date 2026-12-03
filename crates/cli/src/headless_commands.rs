@@ -9,6 +9,7 @@ use serde_json::json;
 
 enum Builtin<'a> {
     Compact,
+    Aliases,
     Help,
     Status,
     Context,
@@ -43,6 +44,7 @@ pub(crate) fn parse<'a>(session: &Session, line: &'a str) -> Result<Option<Comma
         }));
     }
     let builtin = match name {
+        "/alias" => Builtin::Aliases,
         "/compact" => Builtin::Compact,
         "/help" => Builtin::Help,
         "/status" => Builtin::Status,
@@ -82,6 +84,9 @@ pub(crate) async fn run(cli: &Cli, session: &Session, cmd: Command<'_>) -> Resul
     }
     let message = match cmd.builtin {
         Builtin::Compact => manual_compact(session, cmd.argument, stream).await?,
+        Builtin::Aliases if cmd.argument.is_empty() => {
+            crate::alias_panel::text(&session.paths.data_dir, &session.workspace)?
+        }
         Builtin::Help => command_catalog::help(),
         Builtin::StatsDoctor(doctor) => doctor.rows(session).await?.join("\n"),
         Builtin::Status if cmd.argument.is_empty() => {

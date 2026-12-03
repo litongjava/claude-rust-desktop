@@ -464,7 +464,7 @@ pub(crate) fn matches(commands: &[(String, String)], text: &str) -> Vec<usize> {
                 2
             } else if name.contains(&query) {
                 3
-            } else if name[1..].starts_with(&query[..query.len().min(1)])
+            } else if name[1..].chars().next() == query.chars().next()
                 && query.chars().all(|wanted| letters.any(|ch| ch == wanted))
             {
                 // Letters in order from the first one: `/memory` for `mo`.

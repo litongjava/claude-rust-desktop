@@ -4,14 +4,15 @@ use crate::{
     config,
     session::emit_json,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use deepseek_code_core::{
     cache::FileCache,
     native_engine::provider_manager::ProviderManager,
     runtime::{self, RuntimePaths, SessionStore},
     services::{
         compaction::{
-            compact_on_host, CompactionResult, ContinuationHost, RetainedTokens, TRANSCRIPT_NOTICE,
+            compact_on_host, CompactionResult, CompactionTracker, ContinuationHost, RetainedTokens,
+            TRANSCRIPT_NOTICE,
         },
         session_worker,
     },
@@ -23,7 +24,12 @@ use unicode_width::UnicodeWidthStr;
 /// Compact a saved session without opening it as a frontend: opening would
 /// rebind its provider and persist a resume permission mode.
 pub async fn run(cli: &Cli, paths: &RuntimePaths, id: &str, instructions: &str) -> Result<()> {
+    let mut interrupt = crate::signals::interrupt_scope();
     let db = paths.open_database()?;
+    let shard = db.open_session(id)?;
+    let _lease = shard.acquire_execution().with_context(|| {
+        format!("Cannot compact session {id}: could not acquire its execution lease")
+    })?;
     let store = SessionStore::new(db.clone());
     let session = store.resume(id)?;
     let workspace = store.workspace(id, &paths.data_dir.join("data/workspaces"))?;
@@ -46,7 +52,16 @@ pub async fn run(cli: &Cli, paths: &RuntimePaths, id: &str, instructions: &str) 
         runtime::default_permissions(),
         Arc::new(FileCache::new()),
     );
-    tokio::select! {
+    let tracker = CompactionTracker::default();
+    let report = tokio::select! {
+        biased;
+        _ = interrupt.interrupted() => {
+            let outcome = tracker.outcome().context("Compaction interrupted before it was saved; original transcript retained")?;
+            let mut report = CompactionResult::from(outcome);
+            report.duration_ms = tracker.elapsed_ms();
+            report.save_notice(&shard.repository());
+            report
+        }
         result = crate::hook_progress::during(id, true, compact_on_host(
             &engine,
             &UnknownContinuation,
@@ -57,10 +72,10 @@ pub async fn run(cli: &Cli, paths: &RuntimePaths, id: &str, instructions: &str) 
             &selected.model,
             instructions,
             "manual",
-            None,
-        )) => crate::services::print(&result?),
-        _ = crate::signals::interrupted() => anyhow::bail!("Compaction interrupted; check /history for a completed summary. Original transcript retained"),
-    }
+            Some(&tracker),
+        )) => result?,
+    };
+    crate::services::print(&report)
 }
 
 /// The next turn may come from an attached terminal, a resume or a headless

@@ -391,7 +391,8 @@ pub async fn load_for_workspace(
         }
     }
     // An alias hides a skill of the same name: the user defined it for this project.
-    let aliases = deepseek_code_core::skills::aliases::load(&paths.data_dir, workspace)?;
+    let aliases =
+        deepseek_code_core::skills::aliases::load(&paths.data_dir, workspace).unwrap_or_default();
     commands.extend(aliases.entries.into_iter().map(|alias| {
         (format!("/{}", alias.name), format!("[alias] {}", alias.description))
     }));

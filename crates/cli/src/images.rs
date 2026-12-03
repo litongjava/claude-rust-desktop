@@ -152,8 +152,8 @@ pub(crate) fn image_paths(workspace: &Path, prompt: &str) -> Vec<PathBuf> {
 }
 
 /// User content with the prompt text and its images, when it names any.
-pub fn content(workspace: &Path, prompt: &str) -> Result<Option<Value>> {
-    let paths = image_paths(workspace, prompt);
+pub fn content(workspace: &Path, typed: &str, prompt: &str) -> Result<Option<Value>> {
+    let paths = image_paths(workspace, typed);
     if paths.is_empty() {
         return Ok(None);
     }
@@ -295,7 +295,7 @@ mod tests {
         for quote in ['"', '\''] {
             let prompt = format!("INTEROP_SINGLE 请保留这张图片。 {quote}{}{quote} 然后描述图片", path.display());
             assert_eq!(image_paths(dir.path(), &prompt), [path.clone()]);
-            let blocks = content(dir.path(), &prompt).unwrap().unwrap();
+            let blocks = content(dir.path(), &prompt, &prompt).unwrap().unwrap();
             let blocks = blocks.as_array().unwrap();
             assert_eq!(blocks.len(), 2);
             assert_eq!(blocks[0], json!({"type": "text", "text": prompt}));
@@ -338,7 +338,10 @@ mod tests {
             "prefix\"a.png\"",
         ] {
             assert!(image_paths(dir.path(), prompt).is_empty(), "{prompt}");
-            assert!(content(dir.path(), prompt).unwrap().is_none(), "{prompt}");
+            assert!(
+                content(dir.path(), prompt, prompt).unwrap().is_none(),
+                "{prompt}"
+            );
         }
     }
 
@@ -365,6 +368,6 @@ mod tests {
         let placeholder = attach(image.clone());
         assert_eq!(attach(image.clone()), placeholder, "the same image keeps its number");
         assert_eq!(image_paths(dir.path(), &format!("what is in {placeholder}?")), [image]);
-        assert!(content(dir.path(), "no images here").unwrap().is_none());
+        assert!(content(dir.path(), "no images here", "no images here").unwrap().is_none());
     }
 }

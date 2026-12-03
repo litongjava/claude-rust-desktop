@@ -407,6 +407,26 @@ impl super::SessionDb {
         content: Option<&Value>,
         origin: &str,
     ) -> Result<String> {
+        self.admit_prompt_with_literal(display, content, origin, None)
+    }
+
+    /// Admit the expanded message and its literal permission authority in one transaction.
+    pub fn admit_alias(
+        &self,
+        display: &str,
+        content: Option<&Value>,
+        literal: &str,
+    ) -> Result<String> {
+        self.admit_prompt_with_literal(display, content, "typed", Some(literal))
+    }
+
+    fn admit_prompt_with_literal(
+        &self,
+        display: &str,
+        content: Option<&Value>,
+        origin: &str,
+        literal: Option<&str>,
+    ) -> Result<String> {
         let _guard = self.hold_incarnation()?;
         let memory = crate::services::memory_files::prompt::Admission::session(self)?;
         self.write(|w| {
@@ -414,13 +434,23 @@ impl super::SessionDb {
                 return w.append_hook_user(display);
             }
             let id = match content {
-                Some(content) => w.append_user_content(display, content, origin == "typed")?,
+                Some(content) => {
+                    w.append_user_content(display, content, origin == "typed" && literal.is_none())?
+                }
                 None => w.append("user", display)?,
             };
             w.set_prompt_origin(&id, origin)?;
             memory.admit(w.0, &id)?;
             if origin == "typed" {
                 mark_input_pending(w.0, &id)?;
+            }
+            if let Some(literal) = literal {
+                permission_authority::record_conn(
+                    w.0,
+                    w.1,
+                    permission_authority::Source::User,
+                    &Value::from(literal),
+                )?;
             }
             Ok(id)
         })

@@ -749,6 +749,8 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 - `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::`：通过本地 OpenCode Go Chat 接口续接超阈值会话。角色帧和正文帧被合并为一个流元素时，摘要按 SSE 帧顺序解码，正文中的 JSON 字面文本原样写入边界，续接主请求只发送一次。若单个提供方帧内含两个 JSON 值，首个分段请求失败，保留原历史和解析位置，不重发、不写入边界。下一请求仍能装下时带原上下文继续，装不下时不发送主请求。如果本地估算可发送而提供方返回 413，错误中保留压缩失败原因和恢复方法。
 - `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::completion::`：先用 `--json-schema` 完成一轮，再执行 `dcl -p "/compact"`。本地 Chat 接口分别按 DeepSeek 的提示词和 API 的 `response_format` 回答；摘要请求应取得自由文本，续接时仍可指定原 schema。同组的 `compaction_accounting_matrix` 用本地提供方捕获 Chat、Responses 文本摘要和原生压缩的实际请求，分别提供和省略输入用量。覆盖无头、独立子命令、SDK 与终端手动压缩、阈值、超限重试、SDK 与终端 worker 回合中压缩（终端用例在 Linux PTY 运行）。逐项核对边界的原始计数：压缩前优先用提供方用量，其次按压缩请求体估算；压缩后按下一请求估算，扣除新提交的用户消息。SDK 成功时还要核对唯一完成报告和对应边界的 `context_reset`。独立子命令 `dcl sessions compact` 无法得知下一轮由哪个终端继续，边界不保存压缩后的数值，通知也不显示 `context`。`standalone_compaction_uses_its_provider_and_leaves_the_session_settings` 用两个本地网关检查：摘要只发给 `--provider`/`--model` 指定的提供方；成功和 401 失败都不改会话保存的权限模式、提供方与模型；下一轮仍走原提供方。
 
+- 同组 `standalone_compaction_requires_the_execution_lease` 检查已有执行者时零摘要请求与零边界；在运行中的 worker 上配置 PreCompact、SessionStart(compact)、PostCompact，三者均不应执行。`standalone_interrupt_reports_only_a_committed_boundary` 分别在 PreCompact、PostCompact 中断，核对退出状态和边界 ID，并检查钩子期间仍持有执行租约。
+
 1. `cargo test --locked -p deepseek-code-core --test compaction compaction_status_regressions::`（3 项）：指令开销的 `unknown_parts` 不为 0 时估算不得标为完整；与压缩边界同一毫秒、但没有记录该边界的旧请求不得成为当前用量；旧分支复制了祖先边界且没有计数键时，次数为“未知（旧历史）”、可证明的自身次数为 0，不显示精确的祖先累计值。
 2. `cargo test --locked -p deepseek-code-core --test compaction compaction_boundary_provenance::`（6 项，均覆盖 OpenAI 与 Anthropic）：先按当前历史读取消息与压缩边界，再由另一入口提交新的压缩，随后用旧消息发出真实 HTTP 请求。断言服务端正文是旧上下文、不含新摘要，且每个请求快照记录的 `contextBoundary` 都不是新边界；没有可信来源的主机消息记录为未知边界。把执行器改回“发送时查询数据库最新边界”后这 4 项全部失败，证明它们确实覆盖该缺陷。
 3. `cargo test --locked -p deepseek-code-core --test compaction compaction_truncation::`（41 项）：两个协议下首次摘要请求直接使用所选模型配置的输出上限（缺失或 0 时用 32768 固定回退）且篇幅目标不变、模型上限下按 token 二分并合并、合并再次截断后按同一预算拆分、合并持续截断停在深度上限并复用已完成分段、单段额度耗尽时其它分段继续完成、恢复合并超过 64K 时拒绝发送、恢复结果在失败和重启后复用、合并超出安全输入预算、最后实际预算与拟请求预算分开报告、窗口过小与分段规划失败的完整诊断、非截断立即停止、截断文本不进入缓存、缓存写入失败不提交、并发修改历史拒绝提交、局部摘要截断、约 85 万 tokens 历史的分段与分层合并、约 80 万 tokens 的单段失败隔离与缓存复用、长摘要形成小于 8 份的分组并单项传递、空正文按同一预算重试一次后安装、空正文重试仍为空时进入拆分、超长正文直接拆分且只按同一预算拆分不原样重发、拆分恢复返回空正文时先在同一预算原样重试、重试成功时不再拆分、重试仍为空时按同一预算拆分、拆分恢复返回超长正文时按同一预算拆分且不再重试、持续空正文停在深度上限且不写缓存、持续空正文与持续超长正文的最终错误保留结束原因、字符数、预算与用量、空正文导致的分段失败不影响其它分段并在重试时复用它们、大量分段共用额度时拆分请求未发出仍报告触发它的超长正文、空正文重试后再拆分同样保留诊断、取消后新增真实记录时内容未变的分段不再重发（同进程）、同一场景在关闭并重新打开数据库与引擎后仍只重发改变的分段。多数用例在 OpenAI 与 Anthropic 各跑一遍；`persistent_empty_summaries_stop_at_the_depth_limit_and_cache_nothing` 只跑 OpenAI。
@@ -806,12 +808,19 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 cargo test --locked -p deepseek-code-core --lib skills::aliases::
 cargo test --locked -p deepseek-code-cli --bin dcl alias_panel
 cargo test --locked -p deepseek-code-cli --test tools_cli project_aliases
+cargo test --locked -p deepseek-code-cli --bin dcl native_dispatcher_words_are_reserved
+cargo test --locked -p deepseek-code-cli --test sessions_misc project_alias_sdk_replaces_only
 ```
 
 1. 在一个 Git 项目里输入 `/alias`，面板顶部显示项目根目录。`Ctrl+A` 新增，名称填 `pull`，提示词用 `Ctrl+J` 换行，`Enter` 保存。确认文件是数据目录的 `alias/<项目目录名>/pull.md`。
 2. 补全菜单和 `/help` 列出 `/pull`，说明以 `[alias]` 开头。从项目子目录启动也能使用，在另一个项目里看不到。
 3. 再新增 `install`，输入 `/pull && /install`，模型只收到一条按顺序列出两步的消息。`/pull && /missing` 报错且不发送。不以 alias 开头的消息即使含 `&&` 也原样发送。
 4. 面板里 `Enter` 编辑，`Ctrl+D` 删除并要求确认，`Esc` 逐级返回。与内置命令同名时留在表单并显示原因。
+
+5. `project_aliases_submission_matrix` 对 print、SDK 文本与图片块、Linux worker 终端提交相同输入，核对别名与普通消息的请求、图片、授权行和无效图片拒绝。SDK 只传显式图片块；使用 agent initialPrompt 时仍保留普通消息的图文顺序。在终端执行 `/subtask /pull sample.png`，子任务应收到原文和有效图片。另以 `sessions send` 投递别名原文，按 Desktop 编辑后再次交付，并验证旧版能依次消费该条和后续文字。运行中输入 `/pull 图片路径 && /install` 按 Enter，待当前回合结束后应仅发送一次；用 Tab 排队结果相同。
+6. 两个同名项目并发打开手写目录时只允许一个取得原目录。用 CRLF 编辑 `.workspace` 后重新打开原项目；同名项目仍隔离。在目标路径建一个目录，再尝试改名，核对原文件内容及目录均保留。手写 `help.md`、`new.md` 在面板和文本列表中显示为无效。
+7. 将别名目录设为不可读，检查终端启动、命令列表和普通消息。只有打开 `/alias` 时应显示读取错误。
+8. 在终端输入 `/a sample.png`，保留草稿。按 Enter 前新增同名别名时，请求应含别名正文和图片；删除别名时，应执行已安装的同名技能，只把文件名作为技能参数。没有同名技能则提示未知命令，不发送请求。
 
 ### N1. 运行中会话的 MCP 与技能重载（I54）
 

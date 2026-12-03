@@ -759,7 +759,7 @@ async fn run_inner(
             }
             started = true;
         }
-        if let Some(message) = queue.pop_front() {
+        if let Some(mut message) = queue.pop_front() {
             // Dropping the prior set aborts in-flight work and discards any
             // queued result before this user message can start a new turn.
             suggestions = tokio::task::JoinSet::new();
@@ -775,12 +775,12 @@ async fn run_inner(
             // Every accepted message gets a UUID so hosts can address it later.
             let message_uuid = message.uuid.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             if cli.replay_user_messages {
-                let mut envelope = message.envelope;
+                let mut envelope = std::mem::take(&mut message.envelope);
                 envelope["session_id"] = json!(session.id);
                 envelope["uuid"] = json!(message_uuid);
                 crate::session::emit_json(&envelope)?;
             }
-            let image_content = message
+            let mut image_content = message
                 .content
                 .as_array()
                 .filter(|blocks| blocks.iter().any(|b| b["type"] == "image_url"))
@@ -835,6 +835,8 @@ async fn run_inner(
                 }
             }
             let mut terminal = None;
+            let alias =
+                crate::alias_submission::sdk(session, cli, &mut message, &mut image_content);
             session.sdk_content = image_content;
             let text = match session.sdk_overrides.initial_prompt.take() {
                 Some(initial) if !initial.trim().is_empty() => {
@@ -865,6 +867,16 @@ async fn run_inner(
             // this future records here, so the handoff below is exactly what
             // this message handled rather than whatever else saw the signal.
             let turn = Box::pin(crate::signals::capture_turn_interrupt(async {
+                if let Some(literal) = alias? {
+                    return session
+                        .turn(
+                            cli,
+                            &text,
+                            &mut terminal,
+                            crate::session::TurnOrigin::Alias(&literal),
+                        )
+                        .await;
+                }
                 let origin = match message.source {
                     UserSource::SessionStartHook => {
                         return session
