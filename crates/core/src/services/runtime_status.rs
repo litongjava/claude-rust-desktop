@@ -23,6 +23,10 @@ pub struct RuntimeStatus {
     pub lsp_configured: usize,
     pub lsp_pooled: Vec<ToolStatus>,
     pub native_tools: usize,
+    #[serde(default)]
+    pub native_tools_on_demand: usize,
+    #[serde(default)]
+    pub native_tools_total: usize,
 }
 #[derive(Clone)]
 pub struct RuntimeSource {
@@ -68,6 +72,8 @@ impl RuntimeSource {
             configured_mcp(&self.data_dir.join("mcp-servers.json"))
         };
         mcp.sort_by(|a, b| a.name.cmp(&b.name));
+        let (native_tools, native_tools_on_demand, native_tools_total) =
+            builtin_tool_counts(&self.data_dir);
         let mut report = RuntimeStatus {
             mcp_initialized: live.is_some(),
             mcp_configuration: configuration,
@@ -75,7 +81,9 @@ impl RuntimeSource {
             lsp_state: "unavailable".into(),
             lsp_configured: 0,
             lsp_pooled: Vec::new(),
-            native_tools: crate::tools::get_tool_definitions().len(),
+            native_tools,
+            native_tools_on_demand,
+            native_tools_total,
         };
         if let Ok(Ok(value)) = tokio::time::timeout(
             Duration::from_millis(500),
@@ -105,6 +113,26 @@ impl RuntimeSource {
         }
         report
     }
+}
+
+/// Count resident (loaded), on-demand-only, and total built-in tools according
+/// to the saved customization for `data_dir`.
+pub fn builtin_tool_counts(data_dir: &Path) -> (usize, usize, usize) {
+    let customization =
+        crate::services::customization::load(data_dir).unwrap_or_default();
+    let catalog = crate::native_engine::tool_loop::builtin_tool_catalog();
+    let total = catalog.len();
+    let mut loaded = 0;
+    let mut on_demand = 0;
+    for tool in &catalog {
+        let loading = customization.loading(&tool.name);
+        if loading.enabled {
+            loaded += 1;
+        } else if loading.on_demand {
+            on_demand += 1;
+        }
+    }
+    (loaded, on_demand, total)
 }
 fn configured_mcp(path: &Path) -> (String, Vec<ToolStatus>) {
     let result = (|| -> anyhow::Result<Vec<ToolStatus>> {
@@ -319,5 +347,46 @@ mod tests {
         let report = http_reachability("file:///private-key", Duration::from_millis(50)).await;
         assert_eq!(report.state, "invalid_endpoint");
         assert_eq!(report.origin, "invalid endpoint");
+    }
+
+    #[test]
+    fn builtin_tool_counts_reflect_loaded_and_on_demand_customization() {
+        let dir = tempfile::tempdir().unwrap();
+        let (loaded, on_demand, total) = builtin_tool_counts(dir.path());
+        assert!(total > 0);
+        assert!(loaded > 0 && loaded < total, "expected loaded ({loaded}) < total ({total})");
+        assert!(on_demand > 0, "expected on-demand tools > 0, got {on_demand}");
+        assert!(loaded + on_demand <= total);
+
+        // Promote a default on-demand tool to resident and confirm counts update.
+        let mut customization = crate::services::customization::load(dir.path()).unwrap();
+        let on_demand_tool = crate::native_engine::tool_loop::builtin_tool_catalog()
+            .into_iter()
+            .find(|tool| {
+                let loading = customization.loading(&tool.name);
+                !loading.enabled && loading.on_demand
+            })
+            .expect("at least one on-demand tool");
+        customization.tool_loading.insert(
+            on_demand_tool.name.clone(),
+            crate::services::customization::ToolLoading {
+                enabled: true,
+                on_demand: false,
+            },
+        );
+        let builtin_names: Vec<String> = crate::native_engine::tool_loop::builtin_tool_catalog()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect();
+        crate::services::customization::save_tools(
+            dir.path(),
+            &customization,
+            &builtin_names,
+        )
+        .unwrap();
+        let (loaded_after, on_demand_after, total_after) = builtin_tool_counts(dir.path());
+        assert_eq!(total_after, total);
+        assert_eq!(loaded_after, loaded + 1);
+        assert_eq!(on_demand_after, on_demand - 1);
     }
 }
