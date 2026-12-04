@@ -279,6 +279,127 @@ pub fn get_request_snapshots(conn: &Connection, message_id: &str) -> Result<serd
     Ok(serde_json::Value::Array(snapshots))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepThinking {
+    pub request_id: String,
+    pub thinking: String,
+}
+
+fn extract_thinking_from_response_blocks(raw: &str) -> Option<String> {
+    let blocks: Vec<serde_json::Value> = serde_json::from_str(raw).ok()?;
+    let parts: Vec<&str> = blocks
+        .iter()
+        .filter(|b| b.get("type").and_then(|v| v.as_str()) == Some("thinking"))
+        .filter_map(|b| {
+            b.get("text")
+                .or_else(|| b.get("thinking"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
+    }
+}
+
+fn extract_thinking_from_provider_reasoning(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let items = value.get("items")?.as_array()?;
+    let mut parts: Vec<&str> = Vec::new();
+    for item in items {
+        if item.get("type").and_then(|v| v.as_str()) != Some("reasoning") {
+            continue;
+        }
+        for key in ["summary", "content"] {
+            if let Some(entries) = item.get(key).and_then(|v| v.as_array()) {
+                for entry in entries {
+                    if let Some(text) = entry
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        parts.push(text);
+                    }
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
+    }
+}
+
+/// Returns ordered per-step reasoning text for an assistant message without expanding
+/// trajectory blobs, so CLI history replay can render each step's thinking in place.
+pub fn get_step_thinkings(conn: &Connection, message_id: &str) -> Result<Vec<StepThinking>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.request_id, t.response_blocks_json, r.response_blocks_json, t.provider_reasoning_json
+         FROM deepseek_code_message_trajectory_requests t
+         LEFT JOIN deepseek_code_model_requests r ON r.id = t.request_id
+         WHERE t.message_id = ?1
+         ORDER BY t.seq ASC",
+    )?;
+    let rows = stmt.query_map(params![message_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    let mut result = Vec::new();
+    for row in rows {
+        let (request_id, traj_blocks, model_blocks, provider_reasoning) = row?;
+        let thinking = traj_blocks
+            .as_deref()
+            .and_then(extract_thinking_from_response_blocks)
+            .or_else(|| {
+                model_blocks
+                    .as_deref()
+                    .and_then(extract_thinking_from_response_blocks)
+            })
+            .or_else(|| {
+                provider_reasoning
+                    .as_deref()
+                    .and_then(extract_thinking_from_provider_reasoning)
+            });
+        if let Some(thinking) = thinking {
+            result.push(StepThinking {
+                request_id,
+                thinking,
+            });
+        }
+    }
+    Ok(result)
+}
+
+/// Maps `tool_call_id -> request_id` for all tool calls belonging to `message_id`.
+pub fn get_tool_call_request_ids(
+    conn: &Connection,
+    message_id: &str,
+) -> Result<std::collections::HashMap<String, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, request_id
+         FROM deepseek_code_tool_calls
+         WHERE message_id = ?1 AND request_id IS NOT NULL AND request_id <> ''",
+    )?;
+    let rows = stmt.query_map(params![message_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut map = std::collections::HashMap::new();
+    for row in rows {
+        let (id, request_id) = row?;
+        map.insert(id, request_id);
+    }
+    Ok(map)
+}
+
 /// Header fields shared by most requests of a session, chosen by measured size
 /// (`tools` 79.6%, `systemPrompt` 16.3%, `systemMessages` 1.0% of requests_json).
 const TRAJECTORY_BLOB_FIELDS: [&str; 3] = ["systemPrompt", "tools", "systemMessages"];
@@ -1230,5 +1351,60 @@ mod trajectory_tests {
         save_request_snapshots(&conn, "assistant", &payload).unwrap();
         assert_eq!(payload[0]["systemPrompt"], "original prompt");
         assert!(payload[0].get("systemPromptRef").is_none());
+    }
+
+    #[test]
+    fn step_thinkings_returns_per_request_reasoning_in_order() {
+        let conn = fixture();
+        let payload = json!([
+            {
+                "id": "req-1",
+                "responseBlocks": [
+                    {"type": "thinking", "text": "Step 1 thought"},
+                    {"type": "tool_call", "name": "Read"}
+                ]
+            },
+            {
+                "id": "req-2",
+                "providerReasoning": {
+                    "api": "openai-responses",
+                    "items": [
+                        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Step 2 summary"}]}
+                    ]
+                }
+            },
+            {
+                "id": "req-3",
+                "responseBlocks": [
+                    {"type": "text", "text": "No thinking here"}
+                ]
+            },
+            {
+                "id": "req-4",
+                "responseBlocks": [
+                    {"type": "thinking", "text": "Step 4 final thought"},
+                    {"type": "text", "text": "Done"}
+                ]
+            }
+        ]);
+        save_request_snapshots(&conn, "assistant", &payload).unwrap();
+        let steps = get_step_thinkings(&conn, "assistant").unwrap();
+        assert_eq!(
+            steps,
+            vec![
+                StepThinking {
+                    request_id: "req-1".into(),
+                    thinking: "Step 1 thought".into(),
+                },
+                StepThinking {
+                    request_id: "req-2".into(),
+                    thinking: "Step 2 summary".into(),
+                },
+                StepThinking {
+                    request_id: "req-4".into(),
+                    thinking: "Step 4 final thought".into(),
+                },
+            ]
+        );
     }
 }

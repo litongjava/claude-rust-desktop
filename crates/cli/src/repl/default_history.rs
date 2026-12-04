@@ -65,37 +65,47 @@ pub(super) fn render(
                 let header = format!("{time} {}", source.model);
                 lines.push(change_view::muted(&format!("{header:>width$}")));
             }
-            if let (Some(recorded), Some(thinking)) = (
-                recorded.as_deref_mut(),
-                message
+            let step_thinkings = history.step_thinkings(&message.id)?;
+            let tool_request_ids = if step_thinkings.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                history.tool_request_ids(&message.id)?
+            };
+            let mut next_step_thinking = 0usize;
+            let emit_thinking = |thinking: &str,
+                                 recorded: &mut Option<&mut crate::terminal::scrollback::Scrollback>,
+                                 lines: &mut Vec<change_view::Line>| {
+                if let Some(recorded) = recorded.as_deref_mut() {
+                    if recorded.needs_separator() {
+                        recorded.push(String::new(), None);
+                    }
+                    let (short, full) = tool_view::thought(thinking, None);
+                    let (id, rows) = recorded.block(short, full);
+                    for row in rows {
+                        recorded.push(row, Some(id));
+                    }
+                }
+                if detailed {
+                    separate_block(lines);
+                    let mut text = thinking.lines();
+                    lines.push(change_view::muted(&format!(
+                        "\u{2234} {}",
+                        text.next().unwrap_or_default()
+                    )));
+                    lines.extend(
+                        text.take(400)
+                            .map(|line| change_view::muted(&format!("  {line}"))),
+                    );
+                }
+            };
+            if step_thinkings.is_empty() {
+                if let Some(thinking) = message
                     .thinking
                     .as_deref()
-                    .filter(|text| !text.trim().is_empty()),
-            ) {
-                if recorded.needs_separator() {
-                    recorded.push(String::new(), None);
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    emit_thinking(thinking, &mut recorded, &mut lines);
                 }
-                let (short, full) = tool_view::thought(thinking, None);
-                let (id, rows) = recorded.block(short, full);
-                for row in rows {
-                    recorded.push(row, Some(id));
-                }
-            }
-            if let Some(thinking) = message
-                .thinking
-                .as_deref()
-                .filter(|text| detailed && !text.trim().is_empty())
-            {
-                separate_block(&mut lines);
-                let mut text = thinking.lines();
-                lines.push(change_view::muted(&format!(
-                    "\u{2234} {}",
-                    text.next().unwrap_or_default()
-                )));
-                lines.extend(
-                    text.take(400)
-                        .map(|line| change_view::muted(&format!("  {line}"))),
-                );
             }
             if let Some(recorded) = recorded.as_deref_mut() {
                 record_lines(recorded, &lines[message_start..], width);
@@ -109,6 +119,18 @@ pub(super) fn render(
                         .is_some_and(|record| record.turn_id == turn)
                 });
             for tool in history.tools(&message.id)? {
+                if let Some(req_id) = tool_request_ids.get(&tool.id) {
+                    if let Some(pos) = step_thinkings[next_step_thinking..]
+                        .iter()
+                        .position(|step| &step.request_id == req_id)
+                    {
+                        let end = next_step_thinking + pos;
+                        for step in &step_thinkings[next_step_thinking..=end] {
+                            emit_thinking(&step.thinking, &mut recorded, &mut lines);
+                        }
+                        next_step_thinking = end + 1;
+                    }
+                }
                 tool_number += 1;
                 let number = Some(tool_number);
                 let input = tool
@@ -228,6 +250,9 @@ pub(super) fn render(
                     },
                     number,
                 ));
+            }
+            for step in &step_thinkings[next_step_thinking..] {
+                emit_thinking(&step.thinking, &mut recorded, &mut lines);
             }
             let answer_start = lines.len();
             let mut text = message.content.lines();
