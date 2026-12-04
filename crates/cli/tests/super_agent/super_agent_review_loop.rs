@@ -476,7 +476,7 @@ fn integration_tool_calls(state: &MockState) -> usize {
 
 fn tool_output(result: &str) -> String {
     result
-        .split_once("Output:\n")
+        .split_once("stdout:\n")
         .map(|(_, output)| output.trim().to_owned())
         .unwrap_or_else(|| result.trim().to_owned())
 }
