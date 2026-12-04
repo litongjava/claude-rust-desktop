@@ -562,10 +562,14 @@ async fn foreground_agent_uses_child_memory_after_parent_index_changes() {
     let (stored, _) =
         crate::services::memory_files::prompt::replay(&shard, boundary.as_deref(), &messages)
             .unwrap();
-    let stored = stored.join("\n\n");
-    assert!(stored.contains("CHILD_FROZEN_INDEX"));
+    assert!(stored.join("\n\n").contains("CHILD_FROZEN_INDEX"));
     let request = serde_json::to_value(prepared.child.build_openai_messages().unwrap()).unwrap();
     let first = request[0]["content"].as_str().unwrap();
-    assert!(first.contains(&stored));
+    // The request carries all memory scopes in one reminder, in stored order.
+    let sections: Vec<_> = stored
+        .iter()
+        .map(|block| crate::prompt::unwrap_system_reminder(block).unwrap())
+        .collect();
+    assert!(first.contains(&sections.join("\n\n")), "{first}");
     assert!(!first.contains("PARENT_ONLY_INDEX"));
 }

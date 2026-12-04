@@ -987,18 +987,19 @@ async fn native_window_survives_reload_fork_and_actual_next_request_without_rewr
         assert_eq!(input.len(), 5);
         assert_eq!(&input[..3], window().as_array().unwrap());
         assert_eq!(input[3]["role"], "user");
-        // The resident indexes and the frozen profile precede the date on replay.
+        // One reminder with the resident indexes and the frozen profile precedes
+        // the date on replay.
         let parts = input[3]["content"].as_array().unwrap();
-        assert_eq!(parts.len(), 9);
+        assert_eq!(parts.len(), 7);
         assert_eq!(&parts[..5], &frozen[..5]);
-        for (part, scope) in parts[5..8].iter().zip(["global", "project", "profile"]) {
-            assert_eq!(part["type"], "input_text");
-            assert!(part["text"]
-                .as_str()
-                .unwrap()
-                .starts_with(&format!("<system-reminder>\n<{scope}_memory>\n")));
-        }
-        assert_eq!(parts[8], frozen[5]);
+        assert_eq!(parts[5]["type"], "input_text");
+        let memory = parts[5]["text"].as_str().unwrap();
+        assert!(memory.starts_with("<system-reminder>\n<global_memory>\n"));
+        let sections = ["<global_memory>", "<project_memory>", "<profile_memory>"]
+            .map(|scope| memory.find(scope).unwrap());
+        assert!(sections.is_sorted(), "{memory}");
+        assert_eq!(memory.matches("<system-reminder>").count(), 1);
+        assert_eq!(parts[6], frozen[5]);
         assert_eq!(
             input[4],
             json!({"role":"user","content":[{"type":"input_text","text":"Continue"}]})

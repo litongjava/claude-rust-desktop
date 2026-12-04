@@ -644,7 +644,7 @@ impl SessionReminders {
     }
 }
 
-fn unwrap_system_reminder(block: &str) -> Option<&str> {
+pub(crate) fn unwrap_system_reminder(block: &str) -> Option<&str> {
     let trimmed = block.trim();
     let inner = trimmed
         .strip_prefix("<system-reminder>")?
