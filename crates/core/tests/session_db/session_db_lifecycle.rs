@@ -1566,3 +1566,46 @@ fn tester_v21_upgrade_preserves_evidence() -> Result<()> {
     }
     Ok(())
 }
+
+/// The first turn generates the parent's title while it may already be starting
+/// a child. Only a changed binding, such as the model, rejects the child.
+#[test]
+fn renaming_the_parent_does_not_reject_a_child_being_published() {
+    const CHILD: &str = "22345678-abcd-4abc-89ef-123456789abc";
+    const REJECTED: &str = "32345678-abcd-4abc-89ef-123456789abc";
+    let tmp = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let data = tmp.path().to_path_buf();
+    let options = CreateOptions {
+        project: Some(ProjectSelection::Workspace(workspace.path().into())),
+        ..first()
+    };
+    let stores = Stores::open(&data).unwrap();
+    stores.create(ID, options).unwrap();
+    let derive = |child: &str, change: &'static str| {
+        let data = data.clone();
+        let hooked = stores.with_fault_hook(move |phase| {
+            if phase == Phase::Installed {
+                global(&data).execute(change, [])?;
+            }
+            Ok(())
+        });
+        hooked
+            .open_session(ID)
+            .unwrap()
+            .derive_owned_child(child, workspace.path())
+    };
+    derive(
+        CHILD,
+        "UPDATE deepseek_code_conversations SET title='Generated',metadata_revision=metadata_revision+1",
+    )
+    .unwrap();
+    assert!(stores.open_session(CHILD).is_ok());
+    let error = derive(REJECTED, "UPDATE deepseek_code_conversations SET model='other'")
+        .err()
+        .unwrap();
+    assert!(
+        format!("{error:#}").contains("Source binding changed"),
+        "{error:#}"
+    );
+}

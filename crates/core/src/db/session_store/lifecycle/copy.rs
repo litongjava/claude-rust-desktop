@@ -24,7 +24,6 @@ pub enum Branch<'a> {
 pub(super) struct Source {
     pub id: String,
     pub incarnation: String,
-    pub revision: i64,
     pub child: bool,
     pub expected_cwd: Option<PathBuf>,
     pub binding: String,
@@ -77,11 +76,12 @@ pub(in crate::db::session_store) fn workspace(
 }
 
 pub(super) fn binding(c: &Connection, id: &str) -> Result<String> {
-    // Worktree and private-parent changes can be made independently of title
-    // and other directory metadata. Fence their actual values at publication.
-
+    // Fence the values a derived session depends on. A title generated while the
+    // copy is being built must not reject it. Project folders are checked by the
+    // project selection.
     Ok(c.query_row(
-        "SELECT json_array(c.workspace_mode,c.project_id,c.archived, w.project_id,
+        "SELECT json_array(c.workspace_mode,c.project_id,c.archived,c.model,c.provider,
+        c.research_mode,c.workspace_path,w.project_id,
         w.source_path,w.repo_path,w.path,w.branch,b.backend,b.metadata,p.parent_id,p.parent_incarnation,
         (SELECT incarnation FROM deepseek_code_conversations WHERE id=p.parent_id))
         FROM deepseek_code_conversations c LEFT JOIN deepseek_code_conversation_worktrees w ON w.conversation_id=c.id
@@ -206,17 +206,12 @@ impl SessionDb {
         let s = &self.stores;
         let _locks = s.group_access(vec![(&self.key, false, false), (&dest, true, true)])?;
         self.binding_control()?;
-        let (row, revision, binding) = s.global().read(|conn| {
+        let (row, binding) = s.global().read(|conn| {
             let snapshot = conn.unchecked_transaction()?;
             let c = &snapshot;
             let row = super::super::directory::one(c, &self.id)?
                 .context("Source unavailable")?
                 .conversation;
-            let revision = c.query_row(
-                "SELECT metadata_revision FROM deepseek_code_conversations WHERE id=?1",
-                [&self.id],
-                |r| r.get(0),
-            )?;
             if matches!(
                 boundary,
                 Branch::Child | Branch::Clear | Branch::AgentFork { .. }
@@ -233,7 +228,7 @@ impl SessionDb {
                     )?;
                 }
             }
-            Ok((row, revision, binding(c, &self.id)?))
+            Ok((row, binding(c, &self.id)?))
         })?;
         let options = CreateOptions {
             title: Some(if let Branch::AgentFork { title, .. } = boundary {
@@ -260,7 +255,6 @@ impl SessionDb {
             Some(Source {
                 id: self.id.clone(),
                 incarnation: self.incarnation.clone(),
-                revision,
                 child: matches!(boundary, Branch::Child | Branch::AgentFork { .. }),
                 expected_cwd,
                 binding,

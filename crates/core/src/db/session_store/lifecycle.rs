@@ -951,7 +951,7 @@ impl Stores {
         }
         if let Some(saved) = &meta.source {
             let source = &saved.id;
-            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2 AND metadata_revision=?3)",params![source,saved.incarnation,saved.revision],|r|r.get(0))?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations WHERE id=?1 AND incarnation=?2)",params![source,saved.incarnation],|r|r.get(0))?;
             ensure!(
                 valid && copy::binding(tx, source)? == saved.binding,
                 "Source binding changed"
