@@ -1799,3 +1799,30 @@ async fn apply_patch_accept_edits_without_a_path_rule_still_applies() {
         "ONE\n"
     );
 }
+
+/// Rejecting a tool inside a foreground child stops the waiting turn as well;
+/// an ordinary child failure leaves the parent free to continue.
+#[test]
+fn a_rejection_inside_a_child_interrupts_the_parent_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = ResolvedProvider {
+        provider: serde_json::from_value(json!({"id":"fixture","name":"fixture","base_url":"http://127.0.0.1:1","api_key":"unused","api_format":"openai","models":[],"enabled":true})).unwrap(),
+        model: serde_json::from_value(json!({"id":"fixture","name":"fixture","enabled":true,"supports_vision":false,"supports_web_search":false})).unwrap(),
+    };
+    let parent = ToolLoopExecutor::new(
+        provider,
+        Vec::new(),
+        None,
+        128,
+        mpsc::channel(1).0,
+        root.path().to_string_lossy().into_owned(),
+        ReasoningMode::Standard,
+    );
+    parent.adopt_child_interruption(&anyhow!("Child session x did not complete: error"));
+    parent.ensure_permission_continuation().unwrap();
+
+    let child = anyhow!("{PERMISSION_INTERRUPTED}The user said no").context("Child failed");
+    parent.adopt_child_interruption(&child);
+    let error = parent.ensure_permission_continuation().unwrap_err().to_string();
+    assert_eq!(error, format!("{PERMISSION_INTERRUPTED}The user said no"));
+}

@@ -5947,7 +5947,10 @@ impl ToolLoopExecutor {
             let failed = result.is_err();
             let output = match result {
                 Ok(value) => value.to_string(),
-                Err(error) => format!("Delegation failed: {error}"),
+                Err(error) => {
+                    self.adopt_child_interruption(&error);
+                    format!("Delegation failed: {error}")
+                }
             };
             return CallStep::Finished((tool_input.clone(), output, failed));
         }

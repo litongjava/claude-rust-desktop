@@ -8,6 +8,9 @@ pub(super) struct ExactApproval {
     pub pre_tool_hook: bool,
 }
 
+/// Starts the error of a turn the user stopped by rejecting a tool.
+const PERMISSION_INTERRUPTED: &str = "Tool permission interrupted the turn: ";
+
 impl ToolLoopExecutor {
     pub(crate) fn with_permission_mailbox(
         mut self,
@@ -171,13 +174,26 @@ impl ToolLoopExecutor {
         }
     }
 
+    /// A rejection inside a child this turn waits for stops this turn too, as if
+    /// the user had rejected one of its own tools. Otherwise the model sees an
+    /// ordinary failure and asks for the same thing through another tool.
+    pub(super) fn adopt_child_interruption(&self, error: &anyhow::Error) {
+        let error = format!("{error:#}");
+        if let Some((_, reason)) = error.split_once(PERMISSION_INTERRUPTED) {
+            *self
+                .permission_interrupted
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(reason.to_owned());
+        }
+    }
+
     pub(super) fn ensure_permission_continuation(&self) -> Result<()> {
         if let Some(reason) = &*self
             .permission_interrupted
             .lock()
             .unwrap_or_else(|error| error.into_inner())
         {
-            anyhow::bail!("Tool permission interrupted the turn: {reason}");
+            anyhow::bail!("{PERMISSION_INTERRUPTED}{reason}");
         }
         Ok(())
     }
