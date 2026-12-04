@@ -110,6 +110,8 @@ pub struct JobSpec {
     pub loaded_tools: Vec<String>,
     pub reasoning: ReasoningMode,
     pub permission_mode: String,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub member_launch_rules: HashMap<String, crate::permissions::rules::PermissionAction>,
     pub allowed_tools: Option<Vec<String>>,
     pub exposed_tools: Option<Vec<String>>,
     pub source_sha256: String,
@@ -327,6 +329,7 @@ pub(super) async fn start_bound_job(
     mut spec: JobSpec,
     provider: Option<&ResolvedProvider>,
 ) -> Result<StartOutcome> {
+    crate::foreground::check()?;
     // A job can outlive the submitting session. Freeze only its selected model
     // and provider. The durable job spec and task record contain no credential.
     let frozen = provider.map(freeze_launch).transpose()?.flatten();
@@ -415,7 +418,7 @@ pub(super) async fn start_bound_job(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000 | 0x00000200);
     }
-    let mut child = match command.spawn() {
+    let mut child = match crate::foreground::launch(|| command.spawn()) {
         Ok(child) => child,
         Err(error) => {
             let message = format!("Starting the ToolScript owner: {error}");
@@ -973,6 +976,11 @@ async fn run_script(directory: &Path, spec: &JobSpec, state: &mut JobState) -> R
             .or_else(|| crate::services::session_permission_mode::parse(&spec.permission_mode).ok())
             .unwrap_or(crate::permissions::PermissionMode::AskPermissions),
     );
+    // Keep the launching member's restrictions independent of the worker's
+    // refreshed settings and saved session rules.
+    if !spec.member_launch_rules.is_empty() {
+        permissions.set_runtime_rules(&spec.session, vec![spec.member_launch_rules.clone()]);
+    }
     apply_permission_snapshot(&permissions, &spec.session, snapshot)?;
     // The same manager is refreshed below while the job runs, so a revocation
     // applied by the host takes effect on the next nested call.
@@ -1489,7 +1497,10 @@ fn apply_permission_snapshot(
         .set_launch_rules(session, snapshot.rules)
         .context("Applying the ToolScript permission rules")?;
     policy.set_session_directories(session, snapshot.directories);
-    if let Some(mode) = snapshot.mode {
+    if let Some(mode) = snapshot
+        .mode
+        .filter(|_| policy.router_mode(session).is_none())
+    {
         policy.set_mode(mode);
     }
     Ok(())
@@ -1653,6 +1664,7 @@ mod j1_tests {
             loaded_tools: Vec::new(),
             reasoning: ReasoningMode::Standard,
             permission_mode: "ask".into(),
+            member_launch_rules: Default::default(),
             allowed_tools: None,
             exposed_tools: None,
             source_sha256: String::new(),

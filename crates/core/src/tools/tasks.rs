@@ -615,6 +615,7 @@ pub(crate) fn execute_for_shell_owner(
         matches!(name, "TaskCreate" | "TaskUpdate"),
         "Invalid shell owner operation"
     );
+    if name == "TaskCreate" { crate::foreground::check()?; }
     let session = uuid::Uuid::parse_str(session).context("Invalid task session ID")?;
     execute_at_owned(
         name,
@@ -649,6 +650,7 @@ pub(crate) fn update_if_unchanged(
     std::fs::create_dir_all(path.parent().context("Task storage parent missing")?)?;
     let mut db = rusqlite::Connection::open(&path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
+    crate::db::session_store::panel_access::bound_connection(&db)?;
     crate::db::peripheral_schemas::init_peripheral_schema(
         &db,
         crate::db::peripheral_schemas::TASKS_LEGACY_TABLES,
@@ -755,6 +757,7 @@ fn execute_at_owned(name: &str, mut input: Value, path: &Path, shell_owner: bool
         rusqlite::Connection::open(path)?
     };
     db.busy_timeout(std::time::Duration::from_secs(5))?;
+    crate::db::session_store::panel_access::bound_connection(&db)?;
     if !readonly {
         crate::db::peripheral_schemas::init_peripheral_schema(
             &db,

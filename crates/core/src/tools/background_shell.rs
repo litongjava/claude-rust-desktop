@@ -704,7 +704,8 @@ pub(crate) fn start(
         id: id.clone(),
         done: false,
     };
-    tokio::spawn(async move {
+    let observer = super::bash_process::OBSERVATION.try_with(Clone::clone).ok();
+    tokio::spawn(crate::foreground::inherit(async move {
         let _guard = guard;
         // Held until this owner task ends: the kernel releases the lease when
         // the process exits, so no PID reuse can impersonate it.
@@ -732,22 +733,43 @@ pub(crate) fn start(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
-        let result = tokio::select! {
-            result = super::bash_process::run_logged(&mut command, timeout, &shell, Some(logs), stdin_pipe) => result,
-            _ = supervise => {
-                completion.finish("cancelled", json!({"is_error":true,"cancelled":true}));
-                return;
+        let observed_start = observer
+            .as_ref()
+            .map(|_| (chrono::Utc::now(), std::time::Instant::now()));
+        let run =
+            super::bash_process::run_logged(&mut command, timeout, &shell, Some(logs), stdin_pipe);
+        let observed_run = async {
+            match observer.as_ref() {
+                Some(observer) => {
+                    super::bash_process::OBSERVATION
+                        .scope(observer.clone(), run)
+                        .await
+                }
+                None => run.await,
             }
+        };
+        let result = tokio::select! {
+            result = observed_run => result,
+            _ = supervise => Ok(json!({"is_error":true,"cancelled":true})),
         };
         let output =
             result.unwrap_or_else(|error| json!({"is_error":true,"error":format!("{error:#}")}));
-        let status = if output["success"] == true {
+        let status = if output["cancelled"] == true {
+            "cancelled"
+        } else if output["success"] == true {
             "completed"
         } else {
             "failed"
         };
+        if let (Some(observer), Some((started, clock))) = (observer, observed_start) {
+            let mut receipt = output.clone();
+            receipt["started_at"] = json!(started);
+            receipt["ended_at"] = json!(chrono::Utc::now());
+            receipt["duration_ms"] = json!(clock.elapsed().as_millis() as u64);
+            observer.finished(&receipt);
+        }
         completion.finish(status, output);
-    });
+    }));
     let mut result = json!({"task_id":id,"subject":description,"status":"running","stdout_file":stdout,"stderr_file":stderr,"message":format!("Background command \"{description}\" started. Continue other work or end your turn (call no more tools) — you will be automatically notified with its task ID and `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep`, `Start-Sleep`, `timeout /t` or a sleep loop to wait; the completion notification wakes you. Then read `<output-file>` with Read, Grep or a pipeline. Use the Monitor tool for live line-by-line filtering, and TaskStop to cancel this task.")});
     if interaction == Interaction::StdinPipe {
         result["interaction"] = json!("pipe");
@@ -1052,7 +1074,7 @@ pub(super) async fn run_foreground(
     let started_ms = chrono::Utc::now().timestamp_millis();
     let logs = (directory.join("stdout.log"), directory.join("stderr.log"));
     let shell_name = shell.to_owned();
-    let mut running = AbortOnDrop(Some(tokio::spawn(async move {
+    let mut running = AbortOnDrop(Some(tokio::spawn(crate::foreground::inherit(async move {
         let _guard = guard;
         // A managed call carries no timeout inside the capture: the poll loop
         // below hands the process to the model as a background task, so a
@@ -1065,7 +1087,7 @@ pub(super) async fn run_foreground(
             None,
         )
         .await
-    })));
+    }))));
     let reason = loop {
         let handle = running.0.as_mut().context("Shell task missing")?;
         tokio::select! {
@@ -1515,6 +1537,29 @@ pub(super) fn control(
     root: &Path,
     session: &str,
 ) -> Result<Option<Value>> {
+    control_if(name, input, root, session, || true)
+}
+
+/// Stop only a managed shell or monitor in this session. A panel may close or
+/// its foreground attachment may stop while the ownership lookup is blocked.
+pub fn stop_managed_if(
+    root: &Path,
+    session: &str,
+    id: &str,
+    authorize: impl Fn() -> bool,
+) -> Result<()> {
+    control_if("TaskStop", &json!({"task_id": id}), root, session, authorize)?
+        .context("Not a managed shell or monitor")?;
+    Ok(())
+}
+
+fn control_if(
+    name: &str,
+    input: &Value,
+    root: &Path,
+    session: &str,
+    authorize_stop: impl Fn() -> bool,
+) -> Result<Option<Value>> {
     if !matches!(name, "TaskGet" | "TaskOutput" | "TaskStop") {
         return Ok(None);
     }
@@ -1572,6 +1617,9 @@ pub(super) fn control(
         // A verified owner death is a failed task even when the record update
         // could not be persisted; that failure is reported separately.
         status = json!("failed");
+    }
+    if name == "TaskStop" && !authorize_stop() {
+        return Ok(Some(json!({"task_id": id, "cancellation_requested": false})));
     }
     if monitor {
         if name == "TaskStop" {
@@ -2218,6 +2266,23 @@ mod tests {
         std::fs::write(directory.join("stdout.log"), b"partial output").unwrap();
         id
     }
+    #[test]
+    fn managed_stop_rechecks_panel_authorization_before_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let id = running_fixture(root.path(), &session, "panel stop");
+        let marker = root
+            .path()
+            .join("tasks/shell")
+            .join(&session)
+            .join(&id)
+            .join("cancel");
+        stop_managed_if(root.path(), &session, &id, || false).unwrap();
+        assert!(!marker.exists());
+        stop_managed_if(root.path(), &session, &id, || true).unwrap();
+        assert_eq!(std::fs::read(marker).unwrap(), b"cancel");
+    }
+
     #[test]
     fn task_get_snapshot_keeps_stored_fields_and_adds_live_output() {
         let root = tempfile::tempdir().unwrap();

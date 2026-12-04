@@ -73,7 +73,16 @@ async fn earlier(tty: &mut Terminal) {
         rows.iter().any(|r| r.trim() == "2 active shells")
             && rows
                 .iter()
-                .any(|r| r.trim() == "❯   Earlier in this session (1)")
+                .any(|r| r.contains("❯ ● independent monitor") && r.ends_with("running"))
+            && rows
+                .iter()
+                .any(|r| r.trim() == "Earlier in this session (1)")
+    })
+    .await;
+    tty.send(b"\x1b[B\x1b[B");
+    screen(tty, "selected history heading", |rows| {
+        rows.iter()
+            .any(|r| r.trim() == "❯   Earlier in this session (1)")
     })
     .await;
 }

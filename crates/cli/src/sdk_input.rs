@@ -16,6 +16,7 @@ pub(crate) enum UserSource {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct UserMessage {
+    pub(crate) action: crate::worker_frontend::ActionOrigin,
     pub text: String,
     pub(crate) source: UserSource,
     pub session_id: Option<String>,
@@ -98,6 +99,7 @@ pub fn parse_line(line: &str) -> Result<UserMessage> {
         _ => bail!("SDK message.content must be a string or an array of text blocks"),
     };
     Ok(UserMessage {
+        action: crate::worker_frontend::Shutdown::explicit_action(),
         source: UserSource::Frame,
         text,
         content,
@@ -154,6 +156,7 @@ pub fn frames_from_reader(
                 let text = std::str::from_utf8(&bytes).context("SDK input must be UTF-8")?;
                 if text.trim().is_empty() {
                     return Ok(Some(Frame::User(UserMessage {
+                        action: Default::default(),
                         source: UserSource::Frame,
                         text: String::new(),
                         session_id: None,

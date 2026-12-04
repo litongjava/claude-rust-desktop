@@ -1377,3 +1377,22 @@ async fn cleanup_excludes_import_publication() -> anyhow::Result<()> {
     assert!(attempted && !wt.exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn tester_cleanup_entry_matrix() -> anyhow::Result<()> {
+    crate::super_agent::tester::tests::cleanup_promoted_checkout_matrix().await?;
+    // A historical completion has no Tester assets to claim, including lookalike paths.
+    let f = cleanup_fixture(1).await;
+    let owned_by_user = f
+        .data
+        .join("tasks/super-agent")
+        .join(&f.task_id)
+        .join("tester-author");
+    std::fs::create_dir_all(&owned_by_user)?;
+    std::fs::write(owned_by_user.join("mine"), "preserve")?;
+    reopened_cleanup(&f).tick(&f.router).await?;
+    assert_eq!(cleanup_events(&f), 1);
+    assert!(f.task().tester.session_id.is_none());
+    assert_eq!(std::fs::read(owned_by_user.join("mine"))?, b"preserve");
+    Ok(())
+}

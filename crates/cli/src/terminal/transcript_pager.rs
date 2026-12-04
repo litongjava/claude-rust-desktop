@@ -65,7 +65,7 @@ fn default_rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
             .unwrap_or(change_view::Style::Body);
         // Continuation rows keep the line's indent: two cells after a `●` or
         // `❯` marker, otherwise its leading spaces.
-        let indent = if plain.starts_with('\u{25cf}')
+        let indent = if change_view::strip_call_marker(plain).is_some()
             || plain.starts_with(crate::terminal::prompt_glyph())
         {
             2
@@ -114,7 +114,9 @@ fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
         }
         // Continuation rows keep the line's indent: two cells after a `●` or
         // `❯` marker, otherwise its leading spaces.
-        let indent = if plain.starts_with('\u{25cf}') || plain.starts_with(crate::terminal::prompt_glyph()) {
+        let indent = if change_view::strip_call_marker(plain).is_some()
+            || plain.starts_with(crate::terminal::prompt_glyph())
+        {
             2
         } else {
             plain.chars().take_while(|ch| *ch == ' ').count()
@@ -777,6 +779,33 @@ fn wheel_top(top: usize, up: bool) -> usize {
 mod tests {
     use super::*;
     use crossterm::event::KeyEvent;
+
+    #[test]
+    fn narrow_tool_headers_keep_the_same_hanging_indent_for_both_markers() {
+        for compact in [false, true] {
+            let _layout = crate::terminal::presentation::scoped(false, compact);
+            for numbered in [false, true] {
+                let mut header = change_view::tool_call("Bash(界界界界界)", "", false);
+                let mut pending = header.clone();
+                change_view::mark_running(&mut pending);
+                if numbered {
+                    change_view::number_header(&mut header, 42);
+                    change_view::number_header(&mut pending, 42);
+                }
+                let finished = styled_rows(&[header], 9, false);
+                let running = styled_rows(&[pending], 9, false);
+                assert_eq!(running[0].strip_prefix('○'), finished[0].strip_prefix('●'));
+                assert!(running[0].starts_with('○'), "{running:?}");
+                assert_eq!(running.join("").contains("#42"), numbered);
+                assert!(running.len() > 1);
+                assert_eq!(running[1..], finished[1..]);
+                assert!(
+                    running[1..].iter().all(|row| row.starts_with("  ")),
+                    "{running:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn detail_pager_wheel_moves_one_row_by_default() {

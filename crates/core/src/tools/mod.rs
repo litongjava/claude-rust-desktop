@@ -1849,6 +1849,68 @@ fn pipeline_failure_flag(flag: &str, shell: &str, wsl: bool) -> bool {
     flag == "-c" && !wsl && matches!(shell, "bash" | "zsh")
 }
 
+/// A minimal sh cannot propagate a pipeline status. Ignore ordinary quoted
+/// arguments, escaped separators and logical OR when checking for a pipe.
+fn needs_pipefail(command: &str) -> bool {
+    let mut chars = command.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if q == c => quote = None,
+            (Some('\''), _) => (),
+            (_, '\\') => {
+                chars.next();
+            }
+            // Substitutions can contain pipelines even in a double-quoted word.
+            (_, '`') => return command.contains('|'),
+            (_, '$') if chars.peek() == Some(&'(') => return command.contains('|'),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|') if chars.peek() == Some(&'|') => {
+                chars.next();
+            }
+            (None, '|') => return true,
+            _ => (),
+        }
+    }
+    false
+}
+
+/// PowerShell 7.4 surfaces native pipeline failures as error records. Older
+/// engines expose only LASTEXITCODE, so two native stages would lose a status.
+fn pinned_powershell(command: &str) -> String {
+    const FOOTER: &str = r#"
+$__dcl_ok = $?
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if (-not $__dcl_ok) { exit 1 }
+}
+if ($PSVersionTable.PSVersion -ge [version]'7.4') {
+    $PSNativeCommandUseErrorActionPreference = $true
+    $ErrorActionPreference = 'Stop'
+} else {
+    foreach ($pipe in $__dcl_run.Ast.FindAll({param($a) $a -is [System.Management.Automation.Language.PipelineAst] -and $a.PipelineElements.Count -gt 1}, $true)) {
+        $native = 0
+        foreach ($stage in $pipe.PipelineElements) {
+            if ($stage -isnot [System.Management.Automation.Language.CommandAst]) { continue }
+            $name = $stage.GetCommandName()
+            $cmd = if ($name) { Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1 }
+            if ($cmd -is [System.Management.Automation.AliasInfo]) { $cmd = $cmd.ResolvedCommand }
+            if (!$cmd -or $cmd.CommandType -ne 'Cmdlet') { $native++ }
+        }
+        if ($native -gt 1) {
+            [Console]::Error.WriteLine('This PowerShell exposes only the last native exit code. Use a single native stage, Bash with pipefail, or PowerShell 7.4+.')
+            exit 1
+        }
+    }
+}
+try { . $__dcl_run } catch {
+    [Console]::Error.WriteLine($_)
+    if ($_.Exception.ExitCode) { exit $_.Exception.ExitCode }
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    exit 1
+}"#;
+    utf8::powershell_command(&format!("$__dcl_run = {{\n{command}\n{FOOTER}"))
+}
+
 /// Monitor is a Bash `run_in_background` call with a different finishing step.
 /// The model's input becomes the Bash-shaped input the shell path expects;
 /// `__monitor_timeout_ms` tells that path to start a monitor instead.
@@ -1879,7 +1941,10 @@ fn monitor_input(mut input: serde_json::Value) -> Result<serde_json::Value> {
     Ok(input)
 }
 
-async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_json::Value> {
+pub(crate) async fn tool_bash_async(
+    input: serde_json::Value,
+    cwd: &str,
+) -> Result<serde_json::Value> {
     let command = input["command"]
         .as_str()
         .ok_or_else(|| anyhow!("command required"))?;
@@ -1935,7 +2000,16 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
     );
     let timeout = std::time::Duration::from_millis(timeout_ms);
     let settings = background_shell::shell_settings()?;
-    let resolved = settings.resolve(input["shell"].as_str(), false)?;
+    let pinned = bash_process::OBSERVATION.try_with(|_| ()).is_ok();
+    let shell = input["shell"].as_str();
+    let resolved = if pinned && matches!(shell.unwrap_or(&settings.tool_default), "bash" | "sh") {
+        // A plain sh is sufficient for a single command on minimal hosts.
+        settings.resolve(Some("bash"), false).or_else(|_| {
+            settings.resolve(Some(if cfg!(windows) { "powershell" } else { "sh" }), false)
+        })?
+    } else {
+        settings.resolve(shell, false)?
+    };
     let shell_type = resolved.name.as_str();
     #[cfg(windows)]
     if pty_size.is_some() {
@@ -1963,7 +2037,18 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
     let shell = resolved.program;
     let flag = resolved.command_flag.to_string();
 
-    let actual_shell = shell_type;
+    let actual_shell = if pinned && Path::new(&shell).file_stem().is_some_and(|s| s == "sh") {
+        "sh"
+    } else {
+        shell_type
+    };
+    if pinned {
+        match actual_shell {
+            "sh" => anyhow::ensure!(!needs_pipefail(command), "A pinned pipeline needs Bash with pipefail; run a single command on this sh-only host"),
+            "bash" | "zsh" | "powershell" | "pwsh" | "wsl" => (),
+            _ => anyhow::bail!("Select Bash or PowerShell for a pinned test command"),
+        }
+    }
     // The result names the request next to the executable that actually ran, so
     // the model renderer can report a silent fallback (for example pwsh being
     // served by powershell.exe) without exposing the path on every call.
@@ -2207,7 +2292,7 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
     let safe_cwd = cwd.to_owned();
     // Like the reference CLI, a foreground shell keeps its working directory
     // between calls; the engine passes a per-session state file.
-    let shell_name = shell_type.to_lowercase();
+    let shell_name = actual_shell.to_lowercase();
     let powershell = flag == "-Command";
     let cmd_shell = flag == "/C" && cfg!(windows);
     let cwd_state = input["__cwd_state"]
@@ -2264,7 +2349,13 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
     let raw_command = command.to_owned();
     let command = if flag == "-Command" {
         cmd.args(["-NoProfile", "-NonInteractive"]);
-        utf8::powershell_command(command)
+        if pinned {
+            pinned_powershell(command)
+        } else {
+            utf8::powershell_command(command)
+        }
+    } else if pinned && resolved.wsl.is_some() {
+        format!("set -o pipefail || exit 1\n{command}")
     } else if flag == "/C" && cfg!(windows) {
         utf8::cmd_command(command)
     } else {
@@ -2356,6 +2447,42 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
         cmd = launched;
         wsl_guard = Some(guard);
     }
+    let _ = bash_process::OBSERVATION.try_with(|observer| {
+        // A member started from a Git hook can inherit repository-local
+        // overrides. Resolve Git against the pinned checkout in this child.
+        for name in [
+            "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_PREFIX", "GIT_NAMESPACE", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE",
+            "GIT_QUARANTINE_PATH",
+        ] {
+            cmd.env_remove(name);
+        }
+        let scratch = observer.output_dir();
+        let target = scratch.join("target");
+        let paths = [
+            ("CARGO_TARGET_DIR", target.as_path()),
+            ("CARGO_BUILD_TARGET_DIR", target.as_path()),
+            ("CARGO_BUILD_BUILD_DIR", target.as_path()),
+            ("TEST_OUTPUT_DIR", scratch),
+        ];
+        #[cfg(windows)]
+        if resolved.wsl.is_some() {
+            // Ask WSL to translate these child-only Windows paths on import.
+            let inherited = std::env::var("WSLENV").unwrap_or_default();
+            let mut entries: Vec<_> = inherited
+                .split(':')
+                .filter(|entry| {
+                    let name = entry.split('/').next().unwrap_or_default();
+                    !name.is_empty() && !paths.iter().any(|(key, _)| name.eq_ignore_ascii_case(key))
+                })
+                .map(str::to_owned)
+                .collect();
+            entries.extend(paths.iter().map(|(name, _)| format!("{name}/p")));
+            cmd.env("WSLENV", entries.join(":"));
+        }
+        cmd.envs(paths);
+    });
     #[cfg(windows)]
     if resolved.wsl.is_some() {
         // The WSL launcher already contains the command and explicit distribution.

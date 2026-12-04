@@ -280,6 +280,14 @@ fn contract(name: &str) -> Option<Contract> {
     use crate::permissions::patterns::canonical_tool_name;
     Some(match canonical_tool_name(name) {
         "Bash" | "PowerShell" | "Python" => shell,
+        "CrpRunTest" => |fields, _| ToolOutcome {
+            exit_code: fields["exit_code"].as_i64(),
+            failed: matches!(
+                fields["outcome"].as_str(),
+                Some("Failed" | "Cancelled" | "TimedOut" | "InvalidEvidence")
+            ),
+            ..Default::default()
+        },
         "GitHub" => github,
         "Agent" => agent,
         "Workflow" | "ToolScript" => task_state,

@@ -20,8 +20,7 @@ use std::{
     process::ExitCode,
 };
 
-#[path = "../../tests/support/linux_terminal.rs"]
-mod linux_terminal;
+use crate::linux_terminal;
 use linux_terminal::{Terminal, Trigger, PROMPT};
 
 const VISIBLE: &str = "visible-assistant-token";
@@ -84,7 +83,9 @@ async fn reply(
 #[test]
 #[ignore = "launched by the streaming PTY tests"]
 fn instrumented_cli() {
-    if std::env::var_os("DCL_TEST_ARGV").is_none() {
+    if std::env::var_os("DCL_TEST_ARGV").is_none()
+        && std::env::var_os("DCL_TEST_ARGV_LINES").is_none()
+    {
         return;
     }
     std::panic::set_hook(Box::new(|info| {
@@ -100,9 +101,12 @@ fn instrumented_cli() {
         );
     }
     let status = crate::cli_main(|| {
-        let args: Vec<String> =
-            serde_json::from_str(&std::env::var("DCL_TEST_ARGV").unwrap()).unwrap();
-        crate::Cli::try_parse_with_mode_source(args).unwrap()
+        // A worker launched through the self wrapper passes its argv as lines.
+        let args: Vec<String> = match std::env::var("DCL_TEST_ARGV_LINES") {
+            Ok(lines) => lines.lines().map(str::to_owned).collect(),
+            Err(_) => serde_json::from_str(&std::env::var("DCL_TEST_ARGV").unwrap()).unwrap(),
+        };
+        crate::Cli::try_parse_with_mode_source(args)
     });
     if status == ExitCode::FAILURE {
         std::process::exit(1);
@@ -162,6 +166,21 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
         .collect();
     let args = serde_json::to_string(&args).unwrap();
     command.env("DCL_TEST_ARGV", args);
+    // The session worker re-enters this instrumented CLI rather than libtest.
+    let wrapper = fixture.path().join("dcl-self");
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nunset DCL_TEST_STDOUT DCL_TEST_ARGV\nDCL_TEST_ARGV_LINES=\"$(printf '%s\\n' \"$0\" \"$@\")\" exec \"$DCL_TEST_BINARY\" --ignored --exact {CHILD} --nocapture\n"
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    command.env("DCL_TEST_BINARY", std::env::current_exe().unwrap());
+    command.env("DCL_TEST_SELF_EXE", &wrapper);
     command.get_argv_mut().truncate(1);
     command.args(["--ignored", "--exact", CHILD, "--nocapture"]);
     let trace = workspace.join("strace.log");
@@ -253,11 +272,9 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
                         && line.contains("EIO")
                         && line.contains("INJECTED")));
             }
-            if matches!(failure, DisplayFailure::FullWithTimerFailure) {
-                TurnStatus::Running
-            } else {
-                TurnStatus::Failed
-            }
+            // Only the view failed: the detached worker writes the whole reply,
+            // and the turn is settled when a frontend next opens the session.
+            TurnStatus::Running
         }
     };
     assert!(
@@ -290,6 +307,17 @@ async fn fail_stream(screen_reader: bool, failure: DisplayFailure) {
     let session = hook["session_id"].as_str().unwrap();
     let paths = RuntimePaths::new(data).unwrap();
     let store = SessionStore::new(paths.open_database().unwrap());
+    if expected_status == TurnStatus::Running {
+        // The worker outlives the failed view; wait for it to save the reply.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < deadline
+            && !store.history(session).unwrap().iter().any(|row| {
+                row["role"] == "assistant" && row["content"].as_str() == Some(response_text().as_str())
+            })
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
     let history = store.history(session).unwrap();
     let assistant = history
         .iter()

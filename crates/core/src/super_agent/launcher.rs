@@ -25,6 +25,7 @@ use crate::super_agent::delivery::{
     is_delivery_purpose, is_delivery_purpose_namespace, DeliveryOperationIdentity,
     DELIVERY_IDENTITY_VERSION, LEGACY_DELIVERY_PURPOSE,
 };
+use crate::super_agent::isolation::link_directory;
 use crate::super_agent::role::MemberRole;
 use crate::super_agent::store::TaskStore;
 use crate::super_agent::{Phase, TaskRecord};
@@ -420,6 +421,7 @@ impl Launcher {
         member: MemberRole,
         instruction: &str,
         operation_id: &str,
+        old_job: &str,
     ) -> Result<LaunchOutcome> {
         let session = member_session(task, member).context("Recovery member missing")?;
         let workspace = self
@@ -432,6 +434,33 @@ impl Launcher {
         let role = match member {
             MemberRole::Coder => AgentModelRole::Coder,
             MemberRole::Reviewer => AgentModelRole::Reviewer,
+            MemberRole::Tester => {
+                use super::tester::assignment::Assignment;
+                let old: Assignment = self
+                    .context
+                    .db
+                    .task_state(&format!("tester.turn.{old_job}"))?
+                    .context("Restore the interrupted Tester assignment")?;
+                old.scope.check(task)?;
+                ensure!(
+                    old.job.to_string() == old_job
+                        && old.session == session
+                        && old.incarnation == self.context.db.open_session(session)?.incarnation(),
+                    "Recover the original Tester incarnation"
+                );
+                ensure!(
+                    self.context
+                        .db
+                        .reserve_task_state(operation_id, old.scope.clone())?
+                        == old.scope
+                        && self.context.db.reserve_task_state(
+                            &format!("tester.predecessor.{operation_id}"),
+                            old.clone()
+                        )? == old,
+                    "Tester recovery reservation changed"
+                );
+                AgentModelRole::Tester
+            }
         };
         let (model, warning) = self.resolve_model(role);
         self.run(LaunchDraft {
@@ -535,6 +564,143 @@ impl Launcher {
             model: model.id,
             warning,
             allow_workspace_move: false,
+        })
+        .await
+    }
+
+    /// Explicit host entry points. Scheduling is owned by the orchestrator.
+    pub async fn launch_tester(&self, task: &TaskRecord) -> Result<LaunchOutcome> {
+        self.tester_turn(task, super::tester::TesterTurn::Author, LaunchKind::Initial)
+            .await
+    }
+
+    pub async fn resume_tester(
+        &self,
+        task: &TaskRecord,
+        turn: super::tester::TesterTurn,
+    ) -> Result<LaunchOutcome> {
+        self.tester_turn(task, turn, LaunchKind::Resume).await
+    }
+
+    async fn tester_turn(
+        &self,
+        task: &TaskRecord,
+        turn: super::tester::TesterTurn,
+        kind: LaunchKind,
+    ) -> Result<LaunchOutcome> {
+        use super::tester::{assignment::Scope, TesterTurn};
+        ensure!(
+            self.config.agents.tester.enabled,
+            "Enable Tester before launching this member"
+        );
+        super::store::validate_task_id(&task.task_id)?;
+        let root = self
+            .context
+            .paths
+            .data_dir
+            .join("tasks/super-agent")
+            .join(&task.task_id);
+        std::fs::create_dir_all(&root)?;
+        let guard = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join("tester-launch.lock"))?;
+        crate::fs::try_lock_file(&guard)
+            .context("Another host is preparing the Tester turn; retry this launch")?;
+        let _guard = super::HeldFileLock(guard);
+        let task = self
+            .store()
+            .get_task(&task.task_id)?
+            .context("Unknown Tester task")?;
+        let scope = Scope::new(&task, turn.clone())?;
+        let purpose = scope.purpose()?;
+        // Asking to resume the exact initial authoring assignment replays that reservation.
+        let initial = operation_key(&task, MemberRole::Tester, LaunchKind::Initial, &purpose);
+        let kind = if kind == LaunchKind::Resume
+            && turn == TesterTurn::Author
+            && self.load_operation(&initial)?.is_some()
+        {
+            LaunchKind::Initial
+        } else {
+            kind
+        };
+        let session = match kind {
+            LaunchKind::Initial => None,
+            LaunchKind::Resume => Some(
+                task.tester
+                    .session_id
+                    .clone()
+                    .context("Launch the Tester before resuming it")?,
+            ),
+        };
+        let key = operation_key(&task, MemberRole::Tester, kind, &purpose);
+        if let Some(operation) = self.load_operation(&key)? {
+            let draft = LaunchDraft {
+                task: &task,
+                member: MemberRole::Tester,
+                kind,
+                purpose: &purpose,
+                delivery: None,
+                workspace: operation.workspace.clone(),
+                resume_session: session,
+                prompt: operation.prompt.clone(),
+                model: operation.model.clone(),
+                warning: operation.warning.clone(),
+                allow_workspace_move: operation.allow_workspace_move,
+            };
+            return self.proceed(&draft, operation).await;
+        }
+        if let Some(session) = session.as_deref() {
+            use crate::db::session_store::WorkerDirectory;
+            if let Some(prior) = self.context.db.child_owner(session)?.and_then(|o| o.job_id) {
+                let job = background_sessions::read_job(&background_sessions::directory(
+                    &self.context.paths.data_dir,
+                    &prior,
+                )?)?;
+                ensure!(
+                    job.finished_ms.is_some()
+                        && matches!(job.status.as_str(), "completed" | "failed" | "cancelled"),
+                    "Wait for the preceding Tester job to stop before resuming its session"
+                );
+            }
+        }
+        let workspace = match &turn {
+            TesterTurn::Author => root.join("tester-author"),
+            _ => root.join("tester-verify").join(&purpose),
+        };
+        std::fs::create_dir_all(&workspace)?;
+        let plan =
+            super::tester::submission::turn_prompt(&self.store(), &task, &scope, &workspace)?;
+        if kind == LaunchKind::Initial {
+            let first = self
+                .context
+                .db
+                .reserve_task_state(&format!("tester.initial.{}", task.task_id), purpose.clone())?;
+            ensure!(
+                first == purpose,
+                "A Tester was already reserved. Resume its existing session for the new candidate"
+            );
+        }
+        let reserved = self
+            .context
+            .db
+            .reserve_task_state(&purpose, scope.clone())?;
+        ensure!(reserved == scope, "Tester candidate changed");
+        let (model, warning) = self.resolve_model(AgentModelRole::Tester);
+        self.run(LaunchDraft {
+            task: &task,
+            member: MemberRole::Tester,
+            kind,
+            purpose: &purpose,
+            delivery: None,
+            workspace: canonical(workspace)?,
+            resume_session: session,
+            prompt: plan,
+            model: model.id,
+            warning,
+            allow_workspace_move: kind == LaunchKind::Resume,
         })
         .await
     }
@@ -1261,6 +1427,40 @@ impl Launcher {
                 },
             });
         }
+        if let Some(pair) = &plan.tester_signoffs {
+            let events = self.store().events(&task.task_id)?;
+            for (role, id) in [
+                (MemberRole::Reviewer, &pair.review),
+                (MemberRole::Tester, &pair.test),
+            ] {
+                let session = task.member(role).session_id.as_deref().unwrap_or_default();
+                let job = events
+                    .iter()
+                    .find(|e| {
+                        e.causation_id.as_ref() == Some(id)
+                            && e.session_id.as_deref() == Some(session)
+                    })
+                    .and_then(|e| e.run_id.as_deref());
+                let covered = result.observations.iter().any(|obs| {
+                    obs.receipt.role == role.as_str()
+                        && obs.receipt.session_id == session
+                        && job == Some(&obs.receipt.job_id)
+                        && obs.receipt.spec_version == task.spec_version
+                        && obs.receipt.review_round == task.review_round
+                });
+                if !covered {
+                    result.observations.push(unknown_receipt(
+                        "required final signing job".into(),
+                        role.as_str(),
+                        session,
+                        format!(
+                            "Restore the launch receipt for final {} report {id}",
+                            role.as_str()
+                        ),
+                    ));
+                }
+            }
+        }
         // The required receipt must belong to the delivery plan actually used
         // for completion, so a narrowed or replaced plan cannot reuse a review
         // receipt from a different delivery.
@@ -1407,6 +1607,9 @@ impl Launcher {
             "Background task {} belongs to another child session",
             job.id
         );
+        if draft.member == MemberRole::Tester {
+            super::tester::assignment::check_reservation(&self.store(), draft.task, &operation)?;
+        }
         if let Some(launch) = background_sessions::launch_of(&self.context.paths.data_dir, &job.id)?
         {
             ensure!(
@@ -1469,7 +1672,18 @@ impl Launcher {
         operation: LaunchOperation,
     ) -> Result<LaunchOutcome> {
         let key = key_of(&operation);
+        // Reserve candidate authority before preparing or spawning a member.
+        self.store().run_tx("bind member turn to candidate", |tx| {
+            super::store::completion::admit_turn(tx, draft.task, &operation)
+        })?;
         let prepared = self.prepare(draft, &operation).await?;
+        if draft.member == MemberRole::Tester {
+            let task = self
+                .store()
+                .get_task(&operation.task_id)?
+                .context("Missing Tester task")?;
+            super::tester::assignment::bind_job(&self.store(), &task, &operation)?;
+        }
         self.mark_state(&key, "session")?;
         self.gate("after-session")?;
         // The typed identity is durable on the reserved job before any process
@@ -1566,6 +1780,16 @@ impl Launcher {
             }
             _ => None,
         };
+        if member == MemberRole::Tester {
+            super::tester::assignment::check_reservation(&self.store(), task, &operation)?;
+            let actual = job.as_ref().context("Reserved Tester job is missing")?;
+            ensure!(
+                actual.id == operation.job_id
+                    && actual.parent_session_id == task.router_session_id
+                    && actual.session_id == operation.session_id,
+                "Reserved Tester job ownership changed"
+            );
+        }
         if operation.delivery.is_some() {
             // The sidecar is self-consistency only. The actual background task
             // must still be the one this operation reserved for this Coder
@@ -1656,7 +1880,12 @@ impl Launcher {
             // so two repositories of one plan never share an operation identity
             // even when only the opaque purpose differs. Other launch kinds
             // keep their historical ID exactly.
-            operation_id: if draft.delivery.is_some() {
+            operation_id: if draft.delivery.is_some()
+                || draft.member == MemberRole::Tester
+                || (draft.task.tester.session_id.is_some()
+                    && draft.member == MemberRole::Reviewer
+                    && matches!(draft.purpose, "final-delivery" | "final-completion"))
+            {
                 operation_key(draft.task, draft.member, draft.kind, draft.purpose)
             } else {
                 format!(
@@ -1811,15 +2040,14 @@ impl Launcher {
             "Reserved child session belongs to another workspace"
         );
         let store = self.store();
-        match draft.member {
-            MemberRole::Coder => {
-                store.set_sessions(&draft.task.task_id, Some(&operation.session_id), None)
-            }
-            MemberRole::Reviewer => {
-                store.set_sessions(&draft.task.task_id, None, Some(&operation.session_id))
-            }
-        }
-        .map_err(|error| anyhow!(error.to_string()))?;
+        store
+            .bind_member(
+                &draft.task.task_id,
+                draft.member,
+                child.id(),
+                child.incarnation(),
+            )
+            .map_err(|error| anyhow!(error.to_string()))?;
         crate::native_engine::child_session::record_adopted_ownership(
             &self.context,
             &operation.session_id,
@@ -2025,6 +2253,7 @@ fn operation_receipt_session(
     let expected = match operation.role.as_str() {
         "coder" => coder,
         "reviewer" => reviewer,
+        "tester" => task.tester.session_id.as_deref(),
         other => return Err(format!("the operation names unknown member role {other:?}")),
     };
     let Some(expected) = expected else {
@@ -2059,7 +2288,14 @@ fn operation_receipt_session(
             "the operation is stored under {key} but identifies itself as {identity}"
         ));
     }
-    let expected_operation_id = if operation.delivery.is_some() {
+    let expected_operation_id = if operation.delivery.is_some()
+        || operation.role == "tester"
+        || (task.tester.session_id.is_some()
+            && operation.role == "reviewer"
+            && matches!(
+                operation.purpose.as_str(),
+                "final-delivery" | "final-completion"
+            )) {
         identity
     } else {
         format!("{}:{}:{}", task.task_id, operation.role, operation.kind)
@@ -2237,7 +2473,12 @@ fn operation_key(task: &TaskRecord, member: MemberRole, kind: LaunchKind, purpos
         task.spec_version,
         task.review_round
     );
-    if purpose.is_empty() {
+    if member == MemberRole::Reviewer
+        && task.tester.session_id.is_some()
+        && matches!(purpose, "final-delivery" | "final-completion")
+    {
+        format!("{base}.{purpose}.candidate-{}", task.candidate_generation)
+    } else if purpose.is_empty() {
         base
     } else {
         format!("{base}.{purpose}")
@@ -2245,6 +2486,15 @@ fn operation_key(task: &TaskRecord, member: MemberRole, kind: LaunchKind, purpos
 }
 
 fn key_of(operation: &LaunchOperation) -> String {
+    if operation.role == "reviewer"
+        && matches!(
+            operation.purpose.as_str(),
+            "final-delivery" | "final-completion"
+        )
+        && operation.operation_id.starts_with("super-agent.launch-op.")
+    {
+        return operation.operation_id.clone();
+    }
     let base = format!(
         "super-agent.launch-op.{}.{}.{}.{}.{}",
         operation.task_id,
@@ -2271,10 +2521,7 @@ fn state_rank(state: &str) -> u8 {
 }
 
 fn member_session(task: &TaskRecord, member: MemberRole) -> Option<&str> {
-    match member {
-        MemberRole::Coder => task.coder.session_id.as_deref(),
-        MemberRole::Reviewer => task.reviewer.session_id.as_deref(),
-    }
+    task.member(member).session_id.as_deref()
 }
 
 fn outcome_from_record(
@@ -2311,28 +2558,6 @@ fn launch_key(task_id: &str, role: &str) -> String {
     format!("super-agent.launch.{task_id}.{role}")
 }
 
-#[cfg(unix)]
-fn link_directory(target: &Path, link: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(target, link)?;
-    Ok(())
-}
-
-#[cfg(windows)]
-fn link_directory(target: &Path, link: &Path) -> Result<()> {
-    let output = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()
-        .context("Creating a review workspace junction")?;
-    ensure!(
-        output.status.success(),
-        "Creating a review workspace junction failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(())
-}
-
 /// Appended after the general agent system prompt on every launch, including a
 /// resumed turn, so a resumed member keeps its role.
 pub fn member_instructions(task: &TaskRecord, member: MemberRole) -> String {
@@ -2343,6 +2568,7 @@ pub fn member_instructions(task: &TaskRecord, member: MemberRole) -> String {
             "## Super Agent Task {} / Coder\n\nYou are the Coder for one task. Work only inside the task workspace. The task specification is authoritative:\n\n```json\n{spec}\n```\n\nRepositories and isolated branches:\n{repos}\n\nRules:\n- Start by calling EnterPlanMode. Investigate before proposing changes.\n- Submit your plan with CrpSubmit using kind \"plan\" and a PlanReport payload containing spec_version, round, understanding, scope, steps, verification and risks.\n- Do not edit business code before the plan is approved by the host.\n- When you implement, commit your work in the task workspace. Submit kind \"implementation\" with an ImplementationReport.\n- When the host asks for integration, merge the requested target ref into your task branch, resolve any conflicts, run the required verification, and submit kind \"integration\" with an IntegrationReport. Do not switch or modify the user's target branch.\n- Report unrelated findings with CrpProposeTask instead of expanding this task.\n",
             task.task_id
         ),
+        MemberRole::Tester => format!("## Super Agent Task {} / Tester\n\nDerive your test plan independently from the Task Specification and its acceptance criteria. Submit test_plan before writing tests. In the private checkouts commit only tests under tests/ or __tests__/ or conventionally named test files. Submit test_patch. On a verification turn run the plan with CrpRunTest and submit test with its receipts. For each passing check, state how many tests ran and quote one exact line from its log showing they ran.\n\nTask Specification:\n{spec}",task.task_id),
         MemberRole::Reviewer => format!(
             "## Super Agent Task {} / Reviewer\n\nYou review one task independently. You have a read-only checkout of the submitted commit. Do not modify files.\n\nThe task specification is authoritative:\n\n```json\n{spec}\n```\n\nRules:\n- Check the submitted commit against every acceptance criterion.\n- Submit kind \"review\" with a TaskReviewReport whose stage matches the one the host asks for: \"IMPLEMENTATION\" for the submitted candidate, \"FINAL_DELIVERY\" for the verified integrated content.\n- Submit kind \"harness\" with a HarnessAnalysisReport carrying the same stage. A Harness-category finding with severity high or critical blocks delivery; efficiency suggestions do not.\n- If the work is incomplete, use verdict \"CHANGES_REQUESTED\" and list concrete issues. Use \"BLOCKED\" only when the task cannot be verified.\n",
             task.task_id
@@ -2458,7 +2684,7 @@ pub fn reviewer_prompt(task: &TaskRecord, review_request: &serde_json::Value) ->
         .collect();
     let request = serde_json::to_string_pretty(review_request).unwrap_or_default();
     format!(
-        "Task {}: {}\n\nThe host pinned the submitted implementation ({}). Review every acceptance criterion independently. Use SessionMetadata, SessionMessages, SessionEvents, SessionChildren and ArtifactRead to inspect the Coder session tree; they are read-only and scoped to this task. For a non-Git target, answer only the pinned snapshot shown in review_request and set reviewed_versions[].snapshot_ref to that immutable snapshot_ref. Then submit CrpSubmit(kind=\"review\") and CrpSubmit(kind=\"harness\"). Both reports are required before the host decides the outcome.\n\nreview_request:\n```json\n{request}\n```",
+        "Task {}: {}\n\nThe host pinned the submitted implementation ({}). Review every acceptance criterion independently. When a Tester report is present, compare each quote with its log and reject a run that did not exercise the change. Use SessionMetadata, SessionMessages, SessionEvents, SessionChildren and ArtifactRead to inspect the Coder session tree; they are read-only and scoped to this task. For a non-Git target, answer only the pinned snapshot shown in review_request and set reviewed_versions[].snapshot_ref to that immutable snapshot_ref. Then submit CrpSubmit(kind=\"review\") and CrpSubmit(kind=\"harness\"). Both reports are required before the host decides the outcome.\n\nreview_request:\n```json\n{request}\n```",
         task.task_id,
         task.title,
         versions.join(", ")

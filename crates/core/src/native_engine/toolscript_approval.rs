@@ -143,6 +143,7 @@ impl ToolLoopExecutor {
         host.mcp_registry = self.mcp_registry.clone();
         host.mcp_read_only_tools = self.mcp_read_only_tools.clone();
         host.super_agent_role = self.super_agent_role;
+        host.member_router = self.member_router.clone();
         host.super_agent_member = self.super_agent_member;
         host.super_agent = self.super_agent.clone();
         host.durable_user_input = self.durable_user_input;
@@ -172,6 +173,7 @@ impl ToolLoopExecutor {
                         if Some(&request.session) != host.conv_id.as_ref()
                             || request.parent_tool_use_id != host.approval_origin.as_ref().unwrap().parent_tool_use_id { continue; }
                         let approval = async {
+                            host.refresh_member_policy()?;
                             if let Some(reason) = host.permission_hard_denial(&request.tool, &request.input) { anyhow::bail!("{reason}"); }
                             // SDK session patches live in the owning process.
                             // They can resolve a default prompt, but cannot
@@ -290,6 +292,7 @@ impl ToolLoopExecutor {
                     );
                     return Err(error);
                 }
+                self.recheck_member_approval()?;
                 let session = self.conv_id.as_deref().unwrap_or_default();
                 manager.set_edit_session_allowed(session, reply.edits_session);
                 manager.set_bash_session_allowed(session, reply.bash_session);

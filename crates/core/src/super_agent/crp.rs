@@ -55,7 +55,8 @@ impl ToolRuntime {
 }
 
 pub fn handles(name: &str) -> bool {
-    ROUTER_TOOL_NAMES.contains(&name)
+    name == "CrpRunTest"
+        || ROUTER_TOOL_NAMES.contains(&name)
         || MEMBER_TOOL_NAMES.contains(&name)
         || crate::super_agent::review::handles(name)
 }
@@ -75,6 +76,7 @@ fn report_payload_schema(kind: ReportKind) -> Value {
     });
     let mut properties = common.as_object().cloned().unwrap_or_default();
     match kind {
+        ReportKind::TestPlan | ReportKind::TestPatch | ReportKind::Test => json!(false),
         ReportKind::Plan => {
             for (name, schema) in [
                 ("understanding", json!({"type":"string"})),
@@ -288,12 +290,12 @@ pub fn definitions(role: Role, member: Option<MemberRole>) -> Vec<ToolDefinition
         definitions.push(ToolDefinition {
             summary: None,
             name: "CrpSend".into(),
-            description: "Send a message to this task's current Coder or Reviewer through the session message queue. The member must already have a session.".into(),
+            description: "Send a message to this task's current Coder, Reviewer or Tester through the session message queue. The member must already have a session.".into(),
             input_schema: text(
                 "Send a task message",
                 json!({
                     "task_id":{"type":"string"},
-                    "to":{"type":"string","enum":["coder","reviewer"]},
+                    "to":{"type":"string","enum":["coder","reviewer","tester"]},
                     "content":{"type":"string"}
                 }),
                 &["task_id","to","content"],
@@ -324,7 +326,7 @@ pub fn definitions(role: Role, member: Option<MemberRole>) -> Vec<ToolDefinition
             ),
         });
     }
-    if member.is_some() {
+    if matches!(member, Some(MemberRole::Coder | MemberRole::Reviewer)) {
         definitions.push(ToolDefinition {
             summary: None,
             name: "CrpSubmit".into(),
@@ -365,11 +367,22 @@ pub fn execute(
     if crate::super_agent::review::handles(name) {
         return crate::super_agent::review::execute(runtime, name, input);
     }
+    if name == "CrpRunTest" {
+        anyhow::bail!("Run the approved test_id through the bound Tester executor");
+    }
+    if name == "CrpSubmit"
+        && matches!(
+            input["kind"].as_str(),
+            Some("test_plan" | "test_patch" | "test")
+        )
+    {
+        return super::tester::submission::submit(runtime, input, tool_use_id);
+    }
     let context = runtime.context()?;
     match name {
         "CrpCreate" => create(runtime, &context, input, tool_use_id),
-        "CrpList" => list(runtime, input),
-        "CrpShow" => show(runtime, input),
+        "CrpList" => list(runtime, &context, input),
+        "CrpShow" => show(runtime, &context, input),
         "CrpSend" => send(runtime, &context, input, tool_use_id),
         "CrpUpdateSpec" => update_spec(runtime, input, tool_use_id),
         "CrpAnswer" => answer(runtime, input, tool_use_id),
@@ -435,7 +448,7 @@ fn create(
     }))
 }
 
-fn list(runtime: &ToolRuntime, input: Value) -> Result<Value> {
+fn list(runtime: &ToolRuntime, context: &ServiceContext, input: Value) -> Result<Value> {
     let store = require_router(runtime)?;
     let status = match input["status"].as_str() {
         Some(value) => Some(crate::super_agent::Status::parse(
@@ -446,10 +459,13 @@ fn list(runtime: &ToolRuntime, input: Value) -> Result<Value> {
     let tasks = store
         .list_tasks(&runtime.session_id, status)
         .map_err(store_error)?;
+    let config = super::SuperAgentConfig::load(context)?;
     let tasks: Vec<Value> = tasks
         .into_iter()
-        .map(|task| {
-            json!({
+        .map(|task| -> Result<Value> {
+            let tester = super::status::project(&store, &task, &config, &store.reports(&task.task_id)?)?;
+            Ok(json!({
+                "coder_status": task.coder.agent_status, "reviewer_status": task.reviewer.agent_status, "tester":tester, "spec_version": task.spec_version,
                 "task_id": task.task_id,
                 "pair_id": task.pair_id,
                 "title": task.title,
@@ -457,13 +473,13 @@ fn list(runtime: &ToolRuntime, input: Value) -> Result<Value> {
                 "status": task.status.as_str(),
                 "review_round": task.review_round,
                 "updated_at": task.updated_at
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(json!({"tasks": tasks, "count": tasks.len()}))
 }
 
-fn show(runtime: &ToolRuntime, input: Value) -> Result<Value> {
+fn show(runtime: &ToolRuntime, context: &ServiceContext, input: Value) -> Result<Value> {
     let mut store = require_router(runtime)?;
     let task_id = input["task_id"].as_str().context("task_id is required")?;
     let task = owned_task(&mut store, &runtime.session_id, task_id)?;
@@ -481,6 +497,12 @@ fn show(runtime: &ToolRuntime, input: Value) -> Result<Value> {
         })
         .collect();
     let reports = store.reports(task_id).map_err(store_error)?;
+    let tester = super::status::project(
+        &store,
+        &task,
+        &super::SuperAgentConfig::load(context)?,
+        &reports,
+    )?;
     let reports: Vec<Value> = reports
         .iter()
         .map(|report| {
@@ -520,6 +542,8 @@ fn show(runtime: &ToolRuntime, input: Value) -> Result<Value> {
         "acceptance_criteria": task.spec.acceptance_criteria,
         "coder_session_id": task.coder.session_id,
         "reviewer_session_id": task.reviewer.session_id,
+        "tester_session_id": task.tester.session_id, "tester": tester,
+        "coder_status":task.coder.agent_status, "reviewer_status":task.reviewer.agent_status,
         "cleanup_status": task.cleanup_status.as_str(),
         "pending_approvals": pending,
         "reports": reports,
@@ -538,19 +562,18 @@ fn send(
     let task_id = input["task_id"].as_str().context("task_id is required")?;
     let task = owned_task(&mut store, &runtime.session_id, task_id)?;
     let to = input["to"].as_str().context("to is required")?;
-    let recipient = match to {
-        "coder" => task
-            .coder
-            .session_id
-            .clone()
-            .context("Task has no Coder session yet"),
-        "reviewer" => task
-            .reviewer
-            .session_id
-            .clone()
-            .context("Task has no Reviewer session yet"),
-        other => anyhow::bail!("Unknown member {other}; use coder or reviewer"),
-    }?;
+    let member =
+        super::MemberRole::parse(to).context("Unknown member: use coder, reviewer or tester")?;
+    let recipient = task
+        .member(member)
+        .session_id
+        .clone()
+        .with_context(|| format!("Task has no {to} session yet"))?;
+    let incarnation = runtime
+        .db
+        .recorded_task_member(task_id, member, &recipient)?;
+    let selected = runtime.db.open_recorded(&recipient, &incarnation)?;
+    let _member = selected.hold_incarnation()?;
     let content = input["content"].as_str().context("content is required")?;
     let operation_id = operation(tool_use_id, "crp-send")?;
     let message = crate::services::session_messages::send_once(
@@ -751,6 +774,44 @@ fn submit(runtime: &ToolRuntime, input: Value, tool_use_id: &str) -> Result<Valu
             );
         }
     }
+    if task.tester.session_id.is_some()
+        && member == MemberRole::Reviewer
+        && matches!(task.phase, Phase::FinalReview | Phase::Finalizing)
+    {
+        use crate::services::background_sessions;
+        let dir = background_sessions::worker_directory(&runtime.data_dir, &runtime.session_id)?
+            .context("Submit the final decision from the reserved Reviewer job")?;
+        let job = background_sessions::read_job(&dir)?;
+        ensure!(
+            job.session_id == runtime.session_id
+                && job.parent_session_id == task.router_session_id
+                && matches!(job.status.as_str(), "starting" | "running")
+                && job.finished_ms.is_none(),
+            "Submit the final decision from the active Reviewer job"
+        );
+        let op = operation(tool_use_id, "crp-report")?;
+        let report = store
+            .record_report(
+                &op,
+                &task_id,
+                report_kind,
+                task.spec_version,
+                task.review_round,
+                payload,
+                Some(super::store::ReportProducer::Reviewer(&job)),
+            )
+            .map_err(store_error)?;
+        let event_id = store
+            .events(&task_id)?
+            .into_iter()
+            .find(|e| e.operation_id == format!("final-submit-{op}"))
+            .context("Missing final submission event")?
+            .event_id;
+        return Ok(
+            json!({"task_id":task_id,"report_id":report.report_id,"kind":report_kind.as_str(),"spec_version":report.spec_version,"round":report.round,"event_id":event_id,
+            "message":"Report recorded. The host processes it; this does not change task state directly."}),
+        );
+    }
     let report = store
         .add_report(
             &operation(tool_use_id, "crp-report")?,
@@ -778,6 +839,9 @@ fn submit(runtime: &ToolRuntime, input: Value, tool_use_id: &str) -> Result<Valu
             EventType::ReviewSubmitted
         }
         ReportKind::Harness => EventType::HarnessSubmitted,
+        ReportKind::Test | ReportKind::TestPlan | ReportKind::TestPatch => {
+            anyhow::bail!("Use a reserved Tester turn for test submissions")
+        }
     };
     let mut payload = json!({"report_id":report.report_id,"to":member.as_str()});
     if let Some(verdict) = payload_value(&report.body)["verdict"].as_str() {
@@ -815,6 +879,10 @@ fn propose(runtime: &ToolRuntime, input: Value, tool_use_id: &str) -> Result<Val
     let membership = role::membership(&runtime.db, &runtime.session_id)?
         .context("This session is not a current Coder or Reviewer of any task")?;
     let (task_id, member) = membership;
+    ensure!(
+        member != MemberRole::Tester,
+        "Tester proposals are unavailable"
+    );
     let proposal = input["proposal"].clone();
     ensure!(
         proposal["summary"]
@@ -874,6 +942,7 @@ pub fn task_summary(task: &TaskRecord) -> Value {
         "phase": task.phase.as_str(),
         "status": task.status.as_str(),
         "goal": task.spec.goal,
+        "coder": task.coder, "reviewer": task.reviewer, "tester": task.tester,
         "unfinished_non_git_targets": non_git
     })
 }

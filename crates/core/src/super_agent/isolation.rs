@@ -464,7 +464,7 @@ fn worktree_working_path(worktree: &TaskWorktree, target: &Path) -> Result<PathB
     }
 }
 
-fn link_directory(target: &Path, link: &Path) -> Result<()> {
+pub(super) fn link_directory(target: &Path, link: &Path) -> Result<()> {
     if link.symlink_metadata().is_ok() {
         let actual = link
             .canonicalize()
@@ -481,10 +481,16 @@ fn link_directory(target: &Path, link: &Path) -> Result<()> {
         .with_context(|| format!("Linking {} into the task workspace", target.display()))?;
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        // mklink treats forward slashes in a path as switches. Resolve the
+        // parent since the junction itself does not exist yet.
+        let parent = dunce::canonicalize(link.parent().context("Missing workspace directory")?)?;
+        let link = parent.join(link.file_name().context("Missing junction name")?);
         let output = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .args(["/D", "/V:OFF", "/C"])
+            .raw_arg(r#"mklink /J "%DC_WORKSPACE_LINK%" "%DC_WORKSPACE_TARGET%""#)
+            .env("DC_WORKSPACE_LINK", link)
+            .env("DC_WORKSPACE_TARGET", dunce::canonicalize(target)?)
             .output()
             .context("Creating a task workspace junction")?;
         ensure!(
@@ -666,7 +672,7 @@ fn copy_symlink(target: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn hash_file(path: &Path) -> Result<String> {
+pub(super) fn hash_file(path: &Path) -> Result<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();

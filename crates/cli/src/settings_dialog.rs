@@ -176,6 +176,10 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     let experience = deepseek_code_core::experience::enabled(&crate::services::context(paths)?);
     let saved = paths.read_config()?;
     let language = ui_language::display_value(saved.language.as_deref());
+    let members =
+        deepseek_code_core::super_agent::SuperAgentConfig::load(&crate::services::context(paths)?)?
+            .agents;
+    let model = |id: Option<String>| id.unwrap_or_else(|| "inherit".into());
     let settings: Vec<(&str, &str, String)> = vec![
         ("model", "Model", session.binding_state().model.clone()),
         ("provider", "Provider", session.binding_state().provider_id.clone()),
@@ -212,6 +216,26 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("fetch-proxy", "Web fetch proxy", crate::interactive_config::fetch_proxy_status(&saved.web_fetch)),
         ("shell", "Shell", crate::interactive_config::shell_status(&paths.data_dir)),
         ("statusline", "Status line", "configure \u{203a}".into()),
+        (
+            "superAgent.agents.coder.model",
+            "Coder model",
+            model(members.coder.model),
+        ),
+        (
+            "superAgent.agents.reviewer.model",
+            "Reviewer model",
+            model(members.reviewer.model),
+        ),
+        (
+            "superAgent.agents.tester.enabled",
+            "Enable Tester",
+            members.tester.enabled.to_string(),
+        ),
+        (
+            "superAgent.agents.tester.model",
+            "Tester model",
+            model(members.tester.model),
+        ),
     ];
     let rows: Vec<TableRow> = settings
         .iter()
@@ -252,6 +276,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         "theme" => &["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"],
         "color-scheme" => &["default", "e-ink"],
         "tool-display" => &["default", "compact"],
+        "superAgent.agents.tester.enabled" => &["true", "false"],
         "color" => &["default", "red", "orange", "yellow", "green", "blue", "purple", "pink", "cyan"],
         "focus" => &["on", "off"],
         "editor" => &["normal", "vim"],
@@ -267,7 +292,20 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
             crossterm::terminal::Clear(crossterm::terminal::ClearType::All),
             crossterm::cursor::MoveTo(0, 0)
         );
-        let result = if *key == assistant_name::KEY {
+        let result = if let Some(field) = key.strip_prefix("superAgent.agents.") {
+            if let Some(value) = input
+                .read_answer("Model ID (inherit uses the Router model): ")
+                .await?
+            {
+                deepseek_code_core::super_agent::SuperAgentConfig::set_member(
+                    &crate::services::context(paths)?,
+                    field,
+                    value.trim(),
+                )
+            } else {
+                Ok(())
+            }
+        } else if *key == assistant_name::KEY {
             crate::interactive_config::configure_assistant_name(paths, input, None).await
         } else {
             let command = match *key {
@@ -287,6 +325,13 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         let choice = choices.iter().position(|choice| choice == value).map_or(0, |current| (current + 1) % choices.len());
         match Some(choice) {
             Some(choice) if choices[choice] != value => match *key {
+                "superAgent.agents.tester.enabled" => {
+                    deepseek_code_core::super_agent::SuperAgentConfig::set_member(
+                        &crate::services::context(paths)?,
+                        "tester.enabled",
+                        choices[choice],
+                    )
+                }
                 "language" => crate::interactive_config::set_language(paths, choices[choice]).map(|_| ()),
                 "color-scheme" | "tool-display" => {
                     crate::terminal::presentation::set(paths, key, choices[choice])

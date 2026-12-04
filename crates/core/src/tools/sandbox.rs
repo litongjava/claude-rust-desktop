@@ -560,6 +560,37 @@ fn bridge_executable() -> Result<PathBuf> {
     }
 }
 
+fn bubblewrap() -> Option<PathBuf> {
+    super::lsp_servers::find_on_path("bwrap")
+}
+
+/// Probe the OS facility before asking permission for a pinned shell. Never
+/// retry the member command outside a sandbox after it has been dispatched.
+pub(crate) fn available_backend(_policy: &Value) -> Option<&'static str> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut probe = std::process::Command::new(bubblewrap()?);
+        probe.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
+        if _policy["network"] == false || _policy["network_rules"].is_object() {
+            probe.arg("--unshare-net");
+        }
+        let status = probe.args(["--", "/bin/true"]).output().ok()?;
+        return status.status.success().then_some("bubblewrap");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+            .output()
+            .ok()?
+            .status
+            .success()
+            .then_some("sandbox-exec");
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    None
+}
+
 /// The program and leading arguments that run `shell` inside the sandbox.
 pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
     let writable: Vec<&str> = policy["writable"]
@@ -572,9 +603,7 @@ pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
     let network = policy["network"] != false;
     let filtered = network && policy["network_rules"].is_object();
     if cfg!(target_os = "linux") {
-        let Some(bwrap) = super::lsp_servers::find_on_path("bwrap") else {
-            bail!("The sandbox is enabled but bubblewrap (bwrap) is not installed; install it or set sandbox.enabled to false");
-        };
+        let bwrap = bubblewrap().context("The sandbox is enabled but bubblewrap (bwrap) is not installed; install it or set sandbox.enabled to false")?;
         let mut args: Vec<String> = [
             "--ro-bind",
             "/",

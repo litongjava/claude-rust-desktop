@@ -232,6 +232,11 @@ pub async fn run(
     };
     let operation = async {
         loop {
+            let action = if file.is_none() {
+                crate::worker_frontend::Shutdown::explicit_action()
+            } else {
+                Default::default()
+            };
             let (bytes, mime) = if let Some(file) = file {
                 let size = std::fs::metadata(file)?.len();
                 ensure!(
@@ -270,6 +275,7 @@ pub async fn run(
                 }
                 (bytes, "audio/wav")
             };
+            crate::worker_frontend::Shutdown::dispatch(action)?;
             eprintln!("Transcribing…");
             let text = deepseek_code_core::services::voice::transcribe(context, bytes, mime).await?;
             if let Some(session) = &session {

@@ -246,7 +246,7 @@ fn start_source_with_runtime_limit(
                 .stderr(Stdio::piped());
             #[cfg(unix)]
             command.process_group(0);
-            let mut child = match command.spawn() {
+            let mut child = match crate::foreground::launch(|| command.spawn()) {
                 Ok(child) => child,
                 Err(error) => {
                     completion.finish(

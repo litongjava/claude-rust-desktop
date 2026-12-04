@@ -4717,6 +4717,18 @@ async fn settings_menu(
             .split_once(char::is_whitespace)
             .unwrap_or((&choice, ""));
         let setting = if setting == "assistant-name" { assistant_name::KEY } else { setting };
+        if let Some(field) = setting.strip_prefix("superAgent.agents.") {
+            deepseek_code_core::super_agent::SuperAgentConfig::set_member(
+                &crate::services::context(paths)?,
+                field,
+                value,
+            )?;
+            command_eprintln!("Updated {setting}");
+            if interactive {
+                continue;
+            }
+            return Ok(());
+        }
         ensure!(
             [
                 "provider",

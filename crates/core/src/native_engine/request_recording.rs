@@ -585,12 +585,12 @@ pub async fn send(
             anyhow::bail!("Suggestion expired before dispatch");
         }
     }
-    let response = match client.execute(request).await {
+    let response = match crate::foreground::send(reqwest::RequestBuilder::from_parts(client, request)).await {
         Ok(response) => response,
         Err(error) => {
             if let Some(recording) = &mut recording {
                 recording.finish(
-                    Some(if error.is_timeout() {
+                    Some(if error.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout) {
                         "HTTP request timed out"
                     } else {
                         "HTTP request failed"

@@ -55,9 +55,39 @@ impl Drop for ScreenMode {
     }
 }
 
+/// A blocked renderer may never run its raw-mode guard. Retain the original
+/// console state and a restore lane before the first frontend can change it.
+pub(crate) fn reserve_exit_restore() -> io::Result<Option<std::sync::mpsc::SyncSender<std::time::Instant>>> {
+    if !io::stdin().is_terminal() { return Ok(None); }
+    #[cfg(unix)]
+    let restore = {
+        use std::os::fd::{AsFd, AsRawFd};
+        let tty = io::stdin().as_fd().try_clone_to_owned()?;
+        let mut initial = std::mem::MaybeUninit::uninit();
+        if unsafe { libc::tcgetattr(tty.as_raw_fd(), initial.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let initial = unsafe { initial.assume_init() };
+        move || { unsafe { libc::tcsetattr(tty.as_raw_fd(), libc::TCSANOW, &initial) }; }
+    };
+    #[cfg(windows)]
+    let restore = {
+        let modes = ConsoleModes::capture();
+        move || drop(modes)
+    };
+    let (send, receive) = std::sync::mpsc::sync_channel::<std::time::Instant>(1);
+    std::thread::Builder::new().name("dcl-restore".into()).spawn(move || {
+        if let Ok(end) = receive.recv() {
+            std::thread::sleep(end.saturating_duration_since(std::time::Instant::now()));
+            restore();
+        }
+    })?;
+    Ok(Some(send))
+}
+
 /// Final safety net: restore the shell's exact console modes after all TUI guards.
 #[cfg(windows)]
-pub struct ConsoleModes(Vec<(*mut std::ffi::c_void, u32)>);
+pub struct ConsoleModes(Vec<(usize, u32)>);
 #[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
@@ -74,7 +104,7 @@ impl ConsoleModes {
                 let handle = GetStdHandle(which as u32);
                 let mut mode = 0;
                 if GetConsoleMode(handle, &mut mode) != 0 {
-                    modes.push((handle, mode));
+                    modes.push((handle as usize, mode));
                 }
             }
         }
@@ -86,7 +116,7 @@ impl Drop for ConsoleModes {
     fn drop(&mut self) {
         for &(handle, mode) in &self.0 {
             unsafe {
-                SetConsoleMode(handle, mode);
+                SetConsoleMode(handle as *mut _, mode);
             }
         }
     }

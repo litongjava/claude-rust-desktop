@@ -45,7 +45,7 @@ notify = { version = "6", default-features = false, features = ["macos_fsevent"]
 bytes = "1"
 dirs = "5"
 dunce = "1"
-rusqlite = { version = "0.31", features = ["bundled", "chrono", "blob", "backup"] }
+rusqlite = { version = "0.31", features = ["bundled", "chrono", "blob", "backup", "hooks"] }
 r2d2 = "0.8"
 r2d2_sqlite = "0.24"
 base64 = "0.22"

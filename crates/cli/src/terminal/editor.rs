@@ -3359,7 +3359,8 @@ impl PromptEditor {
                     }
                     shortcuts = false;
                     if control && key.code == KeyCode::Char('o') {
-                        if crate::terminal::presentation::current().compact
+                        if (self.observation_status.is_some()
+                            || crate::terminal::presentation::current().compact)
                             && self.details.entries.is_empty()
                         {
                             if let Some(lines) = self

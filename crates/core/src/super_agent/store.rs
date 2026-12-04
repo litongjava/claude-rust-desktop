@@ -12,7 +12,7 @@ use super::model::{
     GateDeliveryEvidence, GateDeliveryTarget, GateEvidence, HarnessAnalysisReport,
     ImplementationReport, IntegrationReport, IntegrationStatus, NewEvent, NonGitStatus,
     NonGitSubmission, NonGitTarget, Phase, PlanReport, RepoTarget, Report, ReportKind, SessionRef,
-    Status, TaskRecord, TaskReviewReport, TaskSpec, VerificationStatus,
+    Status, TaskRecord, TaskReviewReport, TaskSpec, Unmet, VerificationStatus,
 };
 use super::state::{self, StateError, StatePolicy};
 use crate::db::DbManager;
@@ -28,6 +28,13 @@ use std::{
 };
 use thiserror::Error;
 
+pub(super) mod completion;
+
+pub(super) enum ReportProducer<'a> {
+    Tester(&'a super::tester::assignment::Assignment),
+    Reviewer(&'a crate::services::background_sessions::Job),
+}
+
 const MAX_REPORT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const WRITE_DEADLINE: Duration = Duration::from_secs(10);
@@ -42,7 +49,7 @@ pub enum StoreError {
     AlreadyResolved(String),
     #[error("lock {0} is held by another task")]
     LockBusy(String),
-    #[error("completion gate is not satisfied: {0:?}")]
+    #[error("completion gate is not satisfied: {}", .0.iter().map(super::model::Unmet::describe).collect::<Vec<_>>().join("; "))]
     Gate(Vec<super::model::Unmet>),
     #[error("invalid super agent request: {0}")]
     Invalid(String),
@@ -108,6 +115,9 @@ pub(crate) struct MemberEvidence {
 }
 #[derive(Default)]
 pub(crate) struct EvidenceFence {
+    pub candidates: std::collections::BTreeMap<String, u64>,
+    pub publication: Option<crate::services::background_sessions::PublicationFence>,
+    pub executions: Vec<crate::services::session_messages::ExecutionLease>,
     pub locks: Vec<std::fs::File>,
     pub members: std::collections::BTreeMap<String, MemberEvidence>,
 }
@@ -116,6 +126,10 @@ pub(crate) trait TaskDatabase {
         None
     }
 
+    // Shared child ownership lives in the worker registration JSON.
+    const CHILD_OWNER: &'static str = "EXISTS (SELECT 1 FROM deepseek_code_peripheral_settings o
+        WHERE o.key='child-owner.' || c.id AND json_extract(o.value,'$.child_incarnation')=c.incarnation
+          AND json_extract(o.value,'$.parent_incarnation')=p.incarnation)";
     const ROUTED_TASKS: &'static str = "deepseek_code_sa_tasks";
     fn task_read<T>(&self, f: impl FnOnce(&Connection) -> AnyResult<T>) -> AnyResult<T>;
     fn task_write<T>(
@@ -212,7 +226,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         &self.data_dir
     }
 
-    fn run_tx<T>(
+    pub(super) fn run_tx<T>(
         &self,
         label: &str,
         mut operation: impl FnMut(&Transaction<'_>) -> Result<T, StoreError>,
@@ -275,6 +289,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             let pair_id = format!("crp-{number:03}");
             let now = chrono::Utc::now().to_rfc3339();
             let record = TaskRecord {
+                candidate_generation: 0,
                 task_id: task_id.clone(),
                 pair_id: pair_id.clone(),
                 router_session_id: router_session_id.into(),
@@ -287,6 +302,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                 parent_task_id: None,
                 depends_on: Vec::new(),
                 coder: SessionRef::default(),
+                tester: SessionRef::default(),
                 reviewer: SessionRef::default(),
                 cleanup_status: CleanupStatus::NotStarted,
                 permission_policy_version: 1,
@@ -363,7 +379,11 @@ impl<D: TaskDatabase> TaskStore<D> {
         };
         self.run_tx("super-agent apply event", |tx| {
             let (stored, inserted) = append_event_conn(tx, task_id, &event)?;
-            if inserted {
+            if inserted
+                || (!stored.processed
+                    && stored.event_type == EventType::TaskCompleted
+                    && completion::has_tester(tx, task_id)?)
+            {
                 apply_transition_conn(tx, &self.data_dir, &stored, policy, fence.as_ref())?;
             }
             Ok(EventAppend {
@@ -460,6 +480,64 @@ impl<D: TaskDatabase> TaskStore<D> {
             .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))
     }
 
+    /// Claim a vacant member slot, or confirm the same admitted incarnation.
+    pub fn bind_member(
+        &self,
+        task_id: &str,
+        role: super::MemberRole,
+        session: &str,
+        incarnation: &str,
+    ) -> Result<(), StoreError> {
+        self.run_tx("super-agent bind member", |tx| {
+            let mut task = load_record_conn(tx, task_id)?
+                .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
+            if self.router.as_ref().is_some_and(|scope| scope.session != task.router_session_id ||
+                scope.task.as_deref().is_some_and(|selected| selected != task_id)) {
+                return Err(StoreError::Invalid("Member belongs to another Router task".into()));
+            }
+            if [super::MemberRole::Coder, super::MemberRole::Reviewer, super::MemberRole::Tester]
+                .into_iter().any(|other| other != role && task.member(other).session_id.as_deref() == Some(session)) {
+                return Err(StoreError::Invalid("Member sessions must be distinct".into()));
+            }
+            let admitted: bool = tx.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM deepseek_code_sa_member_sessions r
+                    JOIN deepseek_code_conversations p ON (p.id,p.incarnation)=(r.session_id,r.incarnation)
+                    JOIN deepseek_code_conversations c ON c.id=?3 AND c.incarnation=?4
+                    WHERE r.task_id=?1 AND r.role='router' AND p.id=?2 AND p.id<>c.id
+                      AND p.archived=0 AND c.archived=0 AND {})", D::CHILD_OWNER),
+                params![task_id, task.router_session_id, session, incarnation],
+                |r| r.get(0),
+            )?;
+            if !admitted {
+                return Err(StoreError::Invalid("Member is not a current child of the task Router".into()));
+            }
+            if let Some(id) = task.member(role).session_id.as_deref() {
+                let same = id == session && tx.prepare(
+                    "SELECT 1 FROM deepseek_code_sa_member_sessions WHERE task_id=?1 AND role=?2
+                     AND session_id=?3 AND incarnation=?4",
+                )?.exists([task_id, role.as_str(), session, incarnation])?;
+                return if same { Ok(()) } else {
+                    Err(StoreError::Invalid("Member slot already bound".into()))
+                };
+            }
+            if tx.prepare("SELECT 1 FROM deepseek_code_sa_member_sessions WHERE session_id=?1 AND incarnation=?2")?
+                .exists([session, incarnation])? {
+                return Err(StoreError::Invalid("Session already belongs to a task".into()));
+            }
+            if role == super::MemberRole::Tester && task.status.is_terminal() {
+                return Err(StoreError::Invalid("Bind the Tester before the task finishes".into()));
+            }
+            let member = match role {
+                super::MemberRole::Coder => &mut task.coder,
+                super::MemberRole::Reviewer => &mut task.reviewer,
+                super::MemberRole::Tester => &mut task.tester,
+            };
+            member.session_id = Some(session.into());
+            task.updated_at = chrono::Utc::now().to_rfc3339();
+            update_task_conn(tx, &task)
+        })
+    }
+
     pub fn set_sessions(
         &self,
         task_id: &str,
@@ -469,10 +547,18 @@ impl<D: TaskDatabase> TaskStore<D> {
         self.run_tx("super-agent set sessions", |tx| {
             let mut record = load_record_conn(tx, task_id)?
                 .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
+            if coder_session_id.is_some_and(|s| Some(s) != record.coder.session_id.as_deref())
+                || reviewer_session_id
+                    .is_some_and(|s| Some(s) != record.reviewer.session_id.as_deref())
+            {
+                completion::revoke(tx, &record, &uuid::Uuid::new_v4().to_string())?;
+            }
             if let Some(session) = coder_session_id {
+                reject_tester_alias(tx, session)?;
                 record.coder.session_id = Some(session.into());
             }
             if let Some(session) = reviewer_session_id {
+                reject_tester_alias(tx, session)?;
                 record.reviewer.session_id = Some(session.into());
             }
             record.updated_at = chrono::Utc::now().to_rfc3339();
@@ -484,6 +570,8 @@ impl<D: TaskDatabase> TaskStore<D> {
         self.run_tx("super-agent replace coder", |tx| {
             let mut record = load_record_conn(tx, task_id)?
                 .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
+            reject_tester_alias(tx, session_id)?;
+            completion::revoke(tx, &record, &uuid::Uuid::new_v4().to_string())?;
             if let Some(previous) = record.coder.session_id.replace(session_id.into()) {
                 record.coder.previous_session_ids.push(previous);
             }
@@ -502,14 +590,23 @@ impl<D: TaskDatabase> TaskStore<D> {
             if record.status != Status::Completed {
                 return Err(StoreError::Invalid("Cleanup requires COMPLETED".into()));
             }
-            let evidence = gate_evidence_conn(conn, &self.data_dir, &record, fence.as_ref())?;
+            let reports = load_reports_conn(conn, task_id)?;
+            let evidence = gate_evidence_conn(
+                conn,
+                &self.data_dir,
+                &record,
+                &reports,
+                fence.as_ref(),
+                None,
+            )?;
             state::completion_gate(
                 &record,
                 &record.repositories,
-                &load_reports_conn(conn, task_id)?,
+                &reports,
                 &load_approvals_conn(conn, task_id)?,
                 &evidence,
             )
+            .map(drop)
             .map_err(StoreError::Gate)
         })
     }
@@ -553,6 +650,24 @@ impl<D: TaskDatabase> TaskStore<D> {
         round: u32,
         body: Value,
     ) -> Result<Report, StoreError> {
+        self.record_report(operation_id, task_id, kind, spec_version, round, body, None)
+    }
+
+    pub(super) fn record_report(
+        &self,
+        operation_id: &str,
+        task_id: &str,
+        kind: ReportKind,
+        spec_version: u32,
+        round: u32,
+        body: Value,
+        producer: Option<ReportProducer<'_>>,
+    ) -> Result<Report, StoreError> {
+        if matches!(kind, ReportKind::TestPlan | ReportKind::TestPatch) && producer.is_none() {
+            return Err(StoreError::Invalid(
+                "Submit this report through the reserved Tester job".into(),
+            ));
+        }
         validate_operation_id(operation_id)?;
         if spec_version == 0 {
             return Err(StoreError::Invalid(
@@ -566,11 +681,35 @@ impl<D: TaskDatabase> TaskStore<D> {
         let hash = hash_json(
             &json!({"task":task_id,"kind":kind,"spec":spec_version,"round":round,"body":body}),
         );
+        let hash = match &producer {
+            Some(ReportProducer::Reviewer(job)) => {
+                hash_json(&json!([hash, job.session_id, job.id]))
+            }
+            _ => hash,
+        };
         self.run_tx("super-agent add report", |tx| {
+            if let Some(ReportProducer::Tester(binding)) = &producer {
+                let task=load_record_conn(tx,task_id)?.ok_or_else(||StoreError::TaskNotFound(task_id.into()))?;
+                binding.scope.check(&task).map_err(|e| StoreError::Invalid(e.to_string()))?;
+                if task.tester.session_id.as_deref()!=Some(&binding.session) ||
+                    !tx.prepare("SELECT 1 FROM deepseek_code_sa_member_sessions m JOIN deepseek_code_conversations c ON c.id=m.session_id AND c.incarnation=m.incarnation WHERE m.task_id=?1 AND m.role='tester' AND m.session_id=?2 AND m.incarnation=?3 AND c.archived=0 AND EXISTS(
+                        SELECT 1 FROM deepseek_code_child_owners o JOIN deepseek_code_sa_member_sessions r
+                        ON r.incarnation=o.parent_incarnation AND r.role='router' AND r.task_id=m.task_id
+                        JOIN deepseek_code_conversations p ON p.incarnation=r.incarnation AND p.id=r.session_id
+                        WHERE p.archived=0 AND o.child_incarnation=m.incarnation AND json_extract(o.record,'$.job_id')=?4
+                    )")?.exists([task_id,&binding.session,&binding.incarnation,&binding.job.to_string()])? {
+                    return Err(StoreError::Invalid("Tester incarnation changed; resume the current session".into()));
+                }
+            }
             if let Some((stored_kind, stored_task, stored_hash)) =
                 operation_row(tx, operation_id)?
             {
                 if stored_kind == "report.add" && stored_task == task_id && stored_hash == hash {
+                    if kind == ReportKind::Test {
+                        let record = load_record_conn(tx, task_id)?
+                            .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
+                        validate_report_body(tx, &self.data_dir, &record, kind, spec_version, round, &body)?;
+                    }
                     return report_by_operation(tx, operation_id)?
                         .ok_or_else(|| StoreError::Invalid("report operation is missing".into()));
                 }
@@ -581,7 +720,14 @@ impl<D: TaskDatabase> TaskStore<D> {
             }
             let record = load_record_conn(tx, task_id)?
                 .ok_or_else(|| StoreError::TaskNotFound(task_id.into()))?;
-            validate_report_body(&record, kind, spec_version, round, &body)?;
+            validate_report_body(tx, &self.data_dir, &record, kind, spec_version, round, &body)?;
+            if matches!(kind, ReportKind::TestPatch | ReportKind::TestPlan) && tx.prepare(
+                "SELECT 1 FROM deepseek_code_sa_reports WHERE task_id=?1 AND kind=?2 AND spec_version=?3 AND round=?4 AND invalidated=0"
+            )?.exists(params![task_id,kind.as_str(),spec_version,round])? {
+                completion::revoke(tx,&record,operation_id)?;
+                tx.execute("UPDATE deepseek_code_sa_reports SET invalidated=1 WHERE task_id=?1 AND kind=?2 AND spec_version=?3 AND round=?4",
+                    params![task_id,kind.as_str(),spec_version,round])?;
+            }
             let report = Report {
                 report_id: uuid::Uuid::new_v4().to_string(),
                 task_id: task_id.into(),
@@ -606,6 +752,34 @@ impl<D: TaskDatabase> TaskStore<D> {
                     report.created_at
                 ],
             )?;
+            if record.tester.session_id.is_some() && record.status.is_terminal() {
+                return Err(StoreError::Invalid("The terminal task has sealed its reports".into()));
+            }
+            if let Some(ReportProducer::Reviewer(job)) = &producer {
+                completion::sign(tx, &record, &report, "reviewer", &job.session_id, &job.id)?;
+                let event_type = if kind == ReportKind::Review { EventType::ReviewSubmitted } else { EventType::HarnessSubmitted };
+                append_event_conn(tx, task_id, &NewEvent {
+                    session_id: Some(job.session_id.clone()), run_id: Some(job.id.clone()), event_type,
+                    causation_id: Some(report.report_id.clone()), operation_id: format!("final-submit-{operation_id}"),
+                    payload: json!({"report_id":report.report_id,"to":"reviewer","verdict":body["verdict"]}),
+                })?;
+            }
+            if let Some(ReportProducer::Tester(binding))=&producer {
+                if kind == ReportKind::Test && matches!(binding.scope.turn, super::tester::TesterTurn::RunFinal { .. }) {
+                    completion::sign(tx, &record, &report, "tester", &binding.session, &binding.job.to_string())?;
+                }
+                let event_type=match kind {
+                    ReportKind::TestPlan=>EventType::TestPlanSubmitted,
+                    ReportKind::TestPatch=>EventType::TestPatchSubmitted,
+                    ReportKind::Test=>EventType::TestSubmitted,
+                    _=>return Err(StoreError::Invalid("Unknown Tester submission kind".into())),
+                };
+                append_event_conn(tx,task_id,&NewEvent {
+                    session_id:Some(binding.session.clone()),run_id:Some(binding.job.to_string()),
+                    event_type,causation_id:Some(report.report_id.clone()),operation_id:format!("tester-event-{operation_id}"),
+                    payload:json!({"report_id":report.report_id,"incarnation":binding.incarnation,"assignment":binding.scope}),
+                })?;
+            }
             Ok(report)
         })
     }
@@ -838,6 +1012,7 @@ impl<D: TaskDatabase> TaskStore<D> {
     pub fn save_delivery_plan(&self, plan: &DeliveryPlan) -> Result<(), StoreError> {
         let encoded = serde_json::to_string(plan)?;
         self.run_tx("super-agent save delivery plan", |tx| {
+            completion::check_plan(tx, &self.data_dir, plan)?;
             let existing: Option<String> = tx
                 .query_row(
                     "SELECT plan_json FROM deepseek_code_sa_delivery_plans WHERE operation_id=?1",
@@ -853,6 +1028,12 @@ impl<D: TaskDatabase> TaskStore<D> {
                     "delivery plan {} is already recorded with different facts",
                     plan.operation_id
                 )));
+            }
+            if let Some(task) = load_record_conn(tx,&plan.task_id)?.filter(|t| t.tester.session_id.is_some()) {
+                if task.status.is_terminal() {
+                    return Err(StoreError::Invalid("The terminal task has sealed its delivery plan".into()));
+                }
+                claim_operation(tx,&format!("candidate-plan.{}",plan.operation_id),"candidate.plan",&plan.task_id,&task.candidate_generation.to_string())?;
             }
             tx.execute(
                 "INSERT INTO deepseek_code_sa_delivery_plans(operation_id,task_id,spec_version,review_round,created_at,plan_json) VALUES(?1,?2,?3,?4,?5,?6)",
@@ -968,6 +1149,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             ));
         }
         self.run_tx("super-agent begin delivery dispatch", |tx| {
+            if completion::has_tester(tx,&dispatch.task_id)? { return Err(StoreError::Invalid("Use a signed repository dispatch for this task".into())); }
             let existing = load_delivery_dispatch_conn(
                 tx,
                 &dispatch.task_id,
@@ -1080,6 +1262,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         }
         self.run_tx("super-agent begin repository dispatch", |tx| {
             let plan = load_repository_dispatch_plan(tx, dispatch)?;
+            completion::check_plan(tx, &self.data_dir, &plan)?;
             validate_repository_dispatch_conn(
                 tx,
                 &plan,
@@ -1323,6 +1506,7 @@ impl<D: TaskDatabase> TaskStore<D> {
                     observation.plan_operation_id, observation.task_id
                 ))
             })?;
+            completion::check_plan(tx, &self.data_dir, &plan)?;
             if plan.spec_version != observation.spec_version
                 || plan.review_round != observation.review_round
             {
@@ -1484,6 +1668,7 @@ impl<D: TaskDatabase> TaskStore<D> {
             ));
         }
         self.run_tx("super-agent record delivered target", |tx| {
+            completion::check_plan(tx,&self.data_dir,plan)?;
             if let Some(existing) = event_by_operation(tx, operation_id)? {
                 // An operation ID is global. A replay may only return this
                 // task's own event, never another task's completed delivery.
@@ -1643,11 +1828,20 @@ impl<D: TaskDatabase> TaskStore<D> {
         name: &str,
         bytes: &[u8],
     ) -> Result<PathBuf, StoreError> {
-        validate_task_id(task_id)?;
-        validate_artifact_name(name)?;
         if bytes.len() > MAX_ARTIFACT_BYTES {
             return Err(StoreError::Invalid("Artifact exceeds 64 MiB".into()));
         }
+        self.write_artifact_with(task_id, name, |file| std::io::Write::write_all(file, bytes))
+    }
+
+    pub(super) fn write_artifact_with(
+        &self,
+        task_id: &str,
+        name: &str,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<PathBuf, StoreError> {
+        validate_task_id(task_id)?;
+        validate_artifact_name(name)?;
         let directory = self
             .data_dir
             .join("tasks/super-agent")
@@ -1656,7 +1850,7 @@ impl<D: TaskDatabase> TaskStore<D> {
         std::fs::create_dir_all(&directory)?;
         let path = directory.join(name);
         let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-        std::io::Write::write_all(&mut temporary, bytes)?;
+        write(temporary.as_file_mut())?;
         std::io::Write::flush(&mut temporary)?;
         temporary.as_file().sync_all()?;
         temporary
@@ -1672,6 +1866,8 @@ impl<D: TaskDatabase> TaskStore<D> {
 /// A report that describes another specification version or review round is
 /// rejected instead of being stored where a later gate could trust it.
 fn validate_report_body(
+    conn: &Connection,
+    data_dir: &Path,
     record: &TaskRecord,
     kind: ReportKind,
     spec_version: u32,
@@ -1702,6 +1898,15 @@ fn validate_report_body(
         Ok(())
     };
     match kind {
+        ReportKind::TestPlan | ReportKind::TestPatch => {} // Validated by the typed producer before insertion.
+        ReportKind::Test => {
+            let parsed: super::TestReport =
+                serde_json::from_value(body.clone()).map_err(invalid)?;
+            parsed
+                .validate(record)
+                .and_then(|()| super::tester::verify_report(conn, data_dir, record, &parsed, None))
+                .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        }
         ReportKind::Review => {
             let parsed: TaskReviewReport = serde_json::from_value(body.clone()).map_err(invalid)?;
             check(parsed.spec_version, parsed.round)?;
@@ -1759,12 +1964,15 @@ fn gate_evidence_conn(
     conn: &Connection,
     data_dir: &Path,
     record: &TaskRecord,
+    reports: &[Report],
     fence: Option<&EvidenceFence>,
+    request: Option<&Event>,
 ) -> Result<GateEvidence, StoreError> {
     let mut evidence = GateEvidence::default();
     for session in [
         record.coder.session_id.as_deref(),
         record.reviewer.session_id.as_deref(),
+        record.tester.session_id.as_deref(),
     ]
     .into_iter()
     .flatten()
@@ -1780,7 +1988,11 @@ fn gate_evidence_conn(
                 let visible:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations c JOIN deepseek_code_sa_member_sessions b ON b.session_id=c.id AND b.incarnation=c.incarnation
                     WHERE c.id=?1 AND c.incarnation=?2 AND c.archived=0 AND c.workspace_mode='code' AND b.task_id=?3)",
                     [id,&member.incarnation,&record.task_id],|r|r.get(0))?;
-                if member.nonempty && visible {
+                let sealed_history = record.tester.session_id.is_none() || record.status != Status::Completed
+                    || conn.prepare("SELECT 1 FROM deepseek_code_sa_completion_evidence v JOIN deepseek_code_sa_events e USING(event_id)
+                        WHERE e.task_id=?1 AND e.event_type='TASK_COMPLETED' AND e.processed=1 AND v.session_id=?2 AND v.incarnation=?3 AND v.content_revision<=?4")?
+                        .exists(params![record.task_id,id,member.incarnation,member.revision])?;
+                if member.nonempty && visible && sealed_history {
                     evidence.verified_sessions.insert(id.into());
                 }
             }
@@ -1875,6 +2087,23 @@ fn gate_evidence_conn(
         evidence.non_git_manifests.insert(path, verification);
     }
     evidence.delivery = gate_delivery_evidence_conn(conn, record)?;
+    if record.tester.session_id.is_some() {
+        if fence.is_none() {
+            evidence.final_evidence_errors.push(Unmet::FinalEvidence { requirement:
+                "Open the split session store to verify the original member incarnations".into(),
+            });
+        } else if fence.and_then(|f| f.candidates.get(&record.task_id))
+            != Some(&record.candidate_generation)
+        {
+            evidence.final_evidence_errors.push(Unmet::CandidateChanged);
+        } else if let Err(error) =
+            completion::collect(conn, data_dir, record, reports, &mut evidence, request)
+        {
+            evidence.final_evidence_errors.push(Unmet::FinalEvidence {
+                requirement: format!("{error:#}"),
+            });
+        }
+    }
     Ok(evidence)
 }
 
@@ -2008,7 +2237,18 @@ fn load_events_conn(conn: &Connection, task_id: &str) -> Result<Vec<Event>, Stor
     Ok(result)
 }
 
-fn upsert_repo_conn(conn: &Connection, repo: &RepoTarget) -> Result<(), StoreError> {
+pub(super) fn upsert_repo_conn(conn: &Connection, repo: &RepoTarget) -> Result<(), StoreError> {
+    completion::before_target_write(conn, &repo.task_id, |task| {
+        task.repositories
+            .iter()
+            .find(|r| r.repository_id == repo.repository_id)
+            .is_none_or(|old| {
+                let mut candidate = repo.clone();
+                candidate.integration_status = old.integration_status;
+                candidate.verification_status = old.verification_status;
+                &candidate != old
+            })
+    })?;
     conn.execute(
         "INSERT INTO deepseek_code_sa_task_repos(task_id,repository_id,repo_root,git_common_dir,target_path,target_branch,task_branch,worktree_path,working_path,base_commit,submitted_commit,reviewed_commit,integrated_commit,integration_status,verification_status,source_state_json) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(task_id,repository_id) DO UPDATE SET repo_root=excluded.repo_root,git_common_dir=excluded.git_common_dir,target_path=excluded.target_path,target_branch=excluded.target_branch,task_branch=excluded.task_branch,worktree_path=excluded.worktree_path,working_path=excluded.working_path,base_commit=excluded.base_commit,submitted_commit=excluded.submitted_commit,reviewed_commit=excluded.reviewed_commit,integrated_commit=excluded.integrated_commit,integration_status=excluded.integration_status,verification_status=excluded.verification_status,source_state_json=excluded.source_state_json",
         params![
@@ -2034,6 +2274,16 @@ fn upsert_repo_conn(conn: &Connection, repo: &RepoTarget) -> Result<(), StoreErr
 }
 
 fn upsert_non_git_conn(conn: &Connection, target: &NonGitTarget) -> Result<(), StoreError> {
+    completion::before_target_write(conn, &target.task_id, |task| {
+        task.non_git_targets
+            .iter()
+            .find(|t| t.path == target.path)
+            .is_none_or(|old| {
+                let mut candidate = target.clone();
+                candidate.status = old.status;
+                &candidate != old
+            })
+    })?;
     let submission = target
         .submission
         .as_ref()
@@ -2134,9 +2384,19 @@ fn append_event_conn(
     event: &NewEvent,
 ) -> Result<(Event, bool), StoreError> {
     if let Some(existing) = event_by_operation(tx, &event.operation_id)? {
+        // The accepted terminal event also carries the host's plan ID. Compare
+        // replays to the original request, before the host enriched its payload.
+        let same_payload = if event.event_type == EventType::TaskCompleted
+            && completion::has_tester(tx, task_id)?
+        {
+            operation_row(tx, &event.operation_id)?
+                .is_some_and(|(_, _, hash)| hash == event_hash(task_id, event))
+        } else {
+            existing.payload == event.payload
+        };
         if existing.task_id == task_id
             && existing.event_type == event.event_type
-            && existing.payload == event.payload
+            && same_payload
             && existing.session_id == event.session_id
             && existing.run_id == event.run_id
             && existing.causation_id == event.causation_id
@@ -2178,6 +2438,9 @@ fn append_event_conn(
         task_id,
         &event_hash(task_id, event),
     )?;
+    if stored.event_type == EventType::TaskCompleted && record.tester.session_id.is_some() {
+        completion::stamp_request(tx, &record, &stored)?;
+    }
     insert_event_conn(tx, &stored)?;
     Ok((stored, true))
 }
@@ -2191,21 +2454,26 @@ fn apply_transition_conn(
 ) -> Result<TaskRecord, StoreError> {
     let record = load_record_conn(tx, &event.task_id)?
         .ok_or_else(|| StoreError::TaskNotFound(event.task_id.clone()))?;
+    let mut proof = None;
     if event.event_type == EventType::TaskCompleted {
         let repos = load_repos_conn(tx, &event.task_id)?;
         let reports = load_reports_conn(tx, &event.task_id)?;
         let approvals = load_approvals_conn(tx, &event.task_id)?;
-        let evidence = gate_evidence_conn(tx, data_dir, &record, fence)?;
-        if let Err(unmet) = state::completion_gate(&record, &repos, &reports, &approvals, &evidence)
-        {
-            return Err(StoreError::Gate(unmet));
-        }
+        let evidence = gate_evidence_conn(tx, data_dir, &record, &reports, fence, Some(event))?;
+        proof = Some(
+            state::completion_gate(&record, &repos, &reports, &approvals, &evidence)
+                .map_err(StoreError::Gate)?,
+        );
+
         if let Some(fence) = fence {
             for id in &evidence.verified_sessions {
                 let member = &fence.members[id];
                 tx.execute("INSERT INTO deepseek_code_sa_completion_evidence(event_id,session_id,incarnation,content_revision) VALUES(?1,?2,?3,?4)",
                     params![event.event_id,id,member.incarnation,member.revision])?;
             }
+        }
+        if record.tester.session_id.is_some() {
+            completion::seal(tx, &record, &evidence, event)?;
         }
     }
     let draft = NewEvent {
@@ -2216,8 +2484,20 @@ fn apply_transition_conn(
         operation_id: event.operation_id.clone(),
         payload: event.payload.clone(),
     };
-    let transition = state::apply(&record, &draft, policy)?;
+    let transition = match proof {
+        Some(completion) => completion.apply(&draft, policy)?,
+        None => state::apply(&record, &draft, policy)?,
+    };
+    let candidate_changed = record.spec_version != transition.spec_version
+        || record.review_round != transition.review_round
+        || event.event_type == EventType::IntegrationPrepared;
+    if candidate_changed {
+        completion::revoke(tx, &record, &event.event_id)?;
+    }
     let mut updated = record;
+    if updated.tester.session_id.is_some() && candidate_changed {
+        updated.candidate_generation = completion::generation(tx, &updated.task_id)?;
+    }
     updated.phase = transition.phase;
     updated.status = transition.status;
     updated.review_round = transition.review_round;
@@ -2230,6 +2510,7 @@ fn apply_transition_conn(
         match role {
             super::model::AgentRole::Coder => updated.coder.agent_status = *agent_status,
             super::model::AgentRole::Reviewer => updated.reviewer.agent_status = *agent_status,
+            super::model::AgentRole::Tester => updated.tester.agent_status = *agent_status,
         }
     }
     if let Some(cleanup) = transition.cleanup_status {
@@ -2335,7 +2616,7 @@ fn event_hash(task_id: &str, event: &NewEvent) -> String {
     }))
 }
 
-fn operation_row(
+pub(super) fn operation_row(
     conn: &Connection,
     operation_id: &str,
 ) -> Result<Option<(String, String, String)>, StoreError> {
@@ -2348,7 +2629,7 @@ fn operation_row(
         .optional()?)
 }
 
-fn claim_operation(
+pub(super) fn claim_operation(
     conn: &Connection,
     operation_id: &str,
     kind: &str,
@@ -2395,6 +2676,16 @@ fn next_task_number(conn: &Connection) -> Result<u32, StoreError> {
         .ok_or_else(|| StoreError::Invalid("Task ID space exhausted".into()))
 }
 
+// The pair-only setter and Coder replacement must preserve a bound Tester's identity.
+fn reject_tester_alias(conn: &Connection, session: &str) -> Result<(), StoreError> {
+    if conn.prepare("SELECT 1 FROM deepseek_code_sa_member_sessions m JOIN deepseek_code_conversations c
+        ON (c.id,c.incarnation)=(m.session_id,m.incarnation) WHERE m.role='tester' AND m.session_id=?1")?
+        .exists([session])? {
+        return Err(StoreError::Invalid("Session is already the Tester".into()));
+    }
+    Ok(())
+}
+
 struct RawTask {
     task_id: String,
     router_session_id: String,
@@ -2410,6 +2701,8 @@ struct RawTask {
     coder_session_id: Option<String>,
     coder_previous_json: String,
     coder_agent_status: String,
+    tester_session_id: Option<String>,
+    tester_agent_status: String,
     reviewer_session_id: Option<String>,
     reviewer_agent_status: String,
     cleanup_status: String,
@@ -2418,10 +2711,13 @@ struct RawTask {
     updated_at: String,
 }
 
-fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecord>, StoreError> {
+pub(crate) fn load_record_conn(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<TaskRecord>, StoreError> {
     let raw = conn
         .query_row(
-            "SELECT task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at FROM deepseek_code_sa_tasks WHERE task_id=?1",
+            "SELECT task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at,tester_session_id,tester_agent_status FROM deepseek_code_sa_tasks WHERE task_id=?1",
             [task_id],
             |row| {
                 Ok(RawTask {
@@ -2445,6 +2741,8 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
                     permission_policy_version: row.get::<_, i64>(17)? as u32,
                     created_at: row.get(18)?,
                     updated_at: row.get(19)?,
+                    tester_session_id: row.get(20)?,
+                    tester_agent_status: row.get(21)?,
                 })
             },
         )
@@ -2455,6 +2753,11 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
     let spec: TaskSpec = serde_json::from_str(&raw.spec_json)
         .with_context(|| format!("Invalid task spec for {}", raw.task_id))?;
     let mut record = TaskRecord {
+        candidate_generation: if raw.tester_session_id.is_some() {
+            completion::generation(conn, task_id)?
+        } else {
+            0
+        },
         task_id: raw.task_id,
         pair_id: raw.pair_id,
         router_session_id: raw.router_session_id,
@@ -2472,6 +2775,11 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
             previous_session_ids: serde_json::from_str(&raw.coder_previous_json)
                 .context("Invalid coder session history")?,
             agent_status: AgentStatus::parse(&raw.coder_agent_status)?,
+        },
+        tester: SessionRef {
+            session_id: raw.tester_session_id,
+            agent_status: AgentStatus::parse(&raw.tester_agent_status)?,
+            ..SessionRef::default()
         },
         reviewer: SessionRef {
             session_id: raw.reviewer_session_id,
@@ -2493,7 +2801,7 @@ fn load_record_conn(conn: &Connection, task_id: &str) -> Result<Option<TaskRecor
 
 fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO deepseek_code_sa_tasks(task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+        "INSERT INTO deepseek_code_sa_tasks(task_id,router_session_id,pair_id,title,spec_json,spec_version,phase,status,review_round,parent_task_id,depends_on_json,coder_session_id,coder_previous_json,coder_agent_status,reviewer_session_id,reviewer_agent_status,cleanup_status,permission_policy_version,created_at,updated_at,tester_session_id,tester_agent_status) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
         params![
             record.task_id,
             record.router_session_id,
@@ -2514,7 +2822,9 @@ fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
             record.cleanup_status.as_str(),
             record.permission_policy_version,
             record.created_at,
-            record.updated_at
+            record.updated_at,
+            record.tester.session_id,
+            record.tester.agent_status.as_str()
         ],
     )?;
     Ok(())
@@ -2522,7 +2832,7 @@ fn insert_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
 
 fn update_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreError> {
     conn.execute(
-        "UPDATE deepseek_code_sa_tasks SET title=?2,spec_json=?3,spec_version=?4,phase=?5,status=?6,review_round=?7,parent_task_id=?8,depends_on_json=?9,coder_session_id=?10,coder_previous_json=?11,coder_agent_status=?12,reviewer_session_id=?13,reviewer_agent_status=?14,cleanup_status=?15,permission_policy_version=?16,updated_at=?17 WHERE task_id=?1",
+        "UPDATE deepseek_code_sa_tasks SET title=?2,spec_json=?3,spec_version=?4,phase=?5,status=?6,review_round=?7,parent_task_id=?8,depends_on_json=?9,coder_session_id=?10,coder_previous_json=?11,coder_agent_status=?12,reviewer_session_id=?13,reviewer_agent_status=?14,cleanup_status=?15,permission_policy_version=?16,updated_at=?17,tester_session_id=?18,tester_agent_status=?19 WHERE task_id=?1",
         params![
             record.task_id,
             record.title,
@@ -2540,7 +2850,9 @@ fn update_task_conn(conn: &Connection, record: &TaskRecord) -> Result<(), StoreE
             record.reviewer.agent_status.as_str(),
             record.cleanup_status.as_str(),
             record.permission_policy_version,
-            record.updated_at
+            record.updated_at,
+            record.tester.session_id,
+            record.tester.agent_status.as_str()
         ],
     )?;
     Ok(())

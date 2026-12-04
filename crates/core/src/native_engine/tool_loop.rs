@@ -18,6 +18,8 @@ mod http_fetch;
 #[cfg(test)]
 #[path = "permission_denied_tests.rs"]
 mod permission_denied_tests;
+#[path = "pinned_shell.rs"]
+mod pinned_shell;
 #[path = "plan_tool.rs"]
 mod plan_tool;
 #[path = "script_workflow.rs"]
@@ -561,7 +563,8 @@ pub struct ToolLoopExecutor {
     /// the loading gate must not refuse.
     host_tool: Option<String>,
     /// Durable Super Agent identity of this session, resolved by the host.
-    super_agent_role: crate::super_agent::Role,
+    pub(super) super_agent_role: crate::super_agent::Role,
+    member_router: Option<crate::db::session_store::SessionDb>,
     super_agent_member: Option<crate::super_agent::MemberRole>,
     super_agent: Option<crate::super_agent::crp::ToolRuntime>,
     /// Unique per executor/turn, so an occurrence never collides with saved
@@ -2190,6 +2193,7 @@ impl ToolLoopExecutor {
             builtin_names: Default::default(),
             host_tool: None,
             super_agent_role: crate::super_agent::Role::Agent,
+            member_router: None,
             super_agent_member: None,
             super_agent: None,
             turn_scope: uuid::Uuid::new_v4().to_string(),
@@ -2341,7 +2345,7 @@ impl ToolLoopExecutor {
         Ok(None)
     }
 
-    async fn execute_tool_call(
+    pub(crate) async fn execute_tool_call(
         &mut self,
         name: &str,
         input: &Value,
@@ -2362,6 +2366,23 @@ impl ToolLoopExecutor {
     ) -> (Value, String, bool) {
         let prepared = Box::pin(self.prepare_tool_call_with(name, input, id, provider_id)).await;
         let ran = match prepared.step {
+            CallStep::Builtin(input, _) if name == "CrpRunTest" => {
+                let result = match self.super_agent.clone() {
+                    Some(runtime) => {
+                        crate::super_agent::tester::submission::run(&runtime, self, input.clone())
+                            .await
+                    }
+                    None => Err(anyhow::anyhow!("Use the assigned Tester session")),
+                };
+                let failed = result.is_err();
+                (
+                    input,
+                    result
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|e| format!("Error: {e:#}")),
+                    failed,
+                )
+            }
             CallStep::Finished(result) => result,
             CallStep::Builtin(input, approved) => {
                 self.run_prepared_builtin(name, &input, id, approved).await
@@ -2396,7 +2417,7 @@ impl ToolLoopExecutor {
         let _batch_bash_guard = (count_foreground_bash_calls(calls) >= 2)
             .then(|| BatchBashHintGuard::set(&self.shell_batch_bash_hint, true));
         let turn_cwd_guard = self.begin_turn_shell_cwd_batch(calls);
-        if calls.len() < 2 {
+        if calls.len() < 2 || calls.iter().any(|call| call.name == "CrpRunTest") {
             let mut results = Vec::new();
             for call in calls {
                 results.push(
@@ -2534,6 +2555,12 @@ impl ToolLoopExecutor {
             loaded_tools: self.loaded_tools.iter().cloned().collect(),
             reasoning: self.reasoning_mode.clone(),
             permission_mode: crate::services::session_permission_mode::name(mode).to_owned(),
+            member_launch_rules: self
+                .member_router
+                .as_ref()
+                .and(self.permission_manager.as_ref())
+                .map(|m| m.launch_rules(&session))
+                .unwrap_or_default(),
             allowed_tools: self.allowed_tools.clone(),
             exposed_tools: self
                 .exposed_tools
@@ -3095,6 +3122,9 @@ impl ToolLoopExecutor {
             }
             return finished(input.clone(), violation);
         }
+        if let Err(error) = self.refresh_member_policy() {
+            return finished(input.clone(), format!("Permission denied: {error:#}"));
+        }
         self.sync_parent_permission_mode();
         self.mcp_outputs.remove(id);
         if let Err(error) = self.ensure_permission_continuation() {
@@ -3480,36 +3510,44 @@ impl ToolLoopExecutor {
         self
     }
 
-    /// Identity used to authorize Super Agent tools. Passing a runtime also
-    /// makes the CRP tools reachable; the role decides which schemas appear.
-    pub fn with_super_agent(
-        mut self,
-        role: crate::super_agent::Role,
-        member: Option<crate::super_agent::MemberRole>,
-        runtime: crate::super_agent::crp::ToolRuntime,
-    ) -> Self {
-        self.super_agent_role = role;
-        self.super_agent_member = member;
-        self.super_agent = Some(runtime);
-        self
-    }
-
-    /// Bind the same durable authority for direct turns and private workers.
-    /// Missing roles mean an ordinary Agent; unreadable or invalid authority
-    /// must fail startup instead of silently dropping Router/Coder gates.
+    /// Bind the role from the already admitted history. Both the native
+    /// executor and private worker keep using that same session incarnation.
     pub fn with_durable_super_agent(
         self,
         runtime: crate::super_agent::crp::ToolRuntime,
-    ) -> anyhow::Result<Self> {
-        let mut runtime = runtime;
+    ) -> Result<Self> {
+        let role = match &self.executor_history {
+            Some(history) => crate::super_agent::role::load(history, &runtime.session_id)?,
+            None => crate::super_agent::role::load(&runtime.db, &runtime.session_id)?,
+        };
+        self.bind_super_agent(role, runtime)
+    }
+
+    pub(super) fn bind_super_agent(
+        mut self,
+        role: crate::super_agent::Role,
+        mut runtime: crate::super_agent::crp::ToolRuntime,
+    ) -> Result<Self> {
         if let Some(ExecutorHistory::Session(session)) = &self.executor_history {
             anyhow::ensure!(session.id() == runtime.session_id, "Role session changed");
             runtime.db = Arc::new(session.scoped_stores());
         }
-        let role = crate::super_agent::role::load(&runtime.db, &runtime.session_id)?;
-        let member = crate::super_agent::role::membership(&runtime.db, &runtime.session_id)?
-            .map(|(_, role)| role);
-        Ok(self.with_super_agent(role, member, runtime))
+        if let Some((task, member)) =
+            crate::super_agent::role::membership(&runtime.db, &runtime.session_id)?
+        {
+            self.member_router = Some(
+                runtime
+                    .db
+                    .member_router(&task)
+                    .context("Cannot identify current Router permission policy")?,
+            );
+            self.super_agent_member = Some(member);
+            self.permission_manager
+                .get_or_insert_with(crate::runtime::default_permissions);
+        }
+        self.super_agent_role = role;
+        self.super_agent = Some(runtime);
+        Ok(self)
     }
 
     pub(super) fn assistant_message_id(&self) -> Option<&str> {
@@ -4277,7 +4315,7 @@ impl ToolLoopExecutor {
         })
     }
 
-    fn tool_definitions(&self) -> Result<Vec<crate::tools::ToolDefinition>> {
+    pub(crate) fn tool_definitions(&self) -> Result<Vec<crate::tools::ToolDefinition>> {
         let customization = self.customization()?;
         let catalog = customization.described(self.builtin_catalog());
         self.prepare_tool_definitions(&customization, catalog)
@@ -4337,16 +4375,34 @@ impl ToolLoopExecutor {
         if self.super_agent_role.is_router() {
             tools.retain(|tool| !crate::super_agent::crp::is_forbidden_router_tool(&tool.name));
         }
+        // A custom definition cannot publish a host-owned Tester tool to another role.
+        tools.retain(|t| {
+            t.name != "CrpRunTest"
+                && !(t.name == "CrpSubmit"
+                    && self.super_agent_member == Some(crate::super_agent::MemberRole::Tester))
+        });
         if self.super_agent.is_some() {
             let names: std::collections::HashSet<String> =
                 tools.iter().map(|tool| tool.name.clone()).collect();
+            let mut definitions = crate::super_agent::crp::definitions(
+                self.super_agent_role,
+                self.super_agent_member,
+            );
+            if self.super_agent_member == Some(crate::super_agent::MemberRole::Tester) {
+                if let Some((_, binding)) = self.super_agent.as_ref().and_then(|runtime| {
+                    crate::super_agent::tester::assignment::authority(runtime).ok()
+                }) {
+                    definitions.extend(
+                        crate::super_agent::tester::schema::definitions(&binding.scope.turn)
+                            .into_iter()
+                            .filter(|d| allowed(&d.name)),
+                    );
+                }
+            }
             tools.extend(
-                crate::super_agent::crp::definitions(
-                    self.super_agent_role,
-                    self.super_agent_member,
-                )
-                .into_iter()
-                .filter(|tool| !names.contains(&tool.name)),
+                definitions
+                    .into_iter()
+                    .filter(|tool| !names.contains(&tool.name)),
             );
         }
         // Agent is deferred by default, so a model that wants to pick a type
@@ -5497,7 +5553,17 @@ impl ToolLoopExecutor {
         loop_result
     }
 
-    async fn execute_tool_call_inner(
+    fn execute_tool_call_inner<'a>(
+        &'a mut self,
+        tool_name: &'a str,
+        tool_input: &'a Value,
+        tool_use_id: &'a str,
+        provider_id: &'a str,
+    ) -> futures::future::BoxFuture<'a, CallStep> {
+        Box::pin(self.dispatch_tool_call(tool_name, tool_input, tool_use_id, provider_id))
+    }
+
+    async fn dispatch_tool_call(
         &mut self,
         tool_name: &str,
         tool_input: &Value,
@@ -5557,6 +5623,51 @@ impl ToolLoopExecutor {
                     "This agent can run read-only shell commands only (for example git log, git blame, ls, find, cat); this command was refused.".into(),
                     true,
                 ));
+            }
+        }
+        if crate::super_agent::tester::assignment::tester_tool(tool_name, tool_input) {
+            let authority = self
+                .super_agent
+                .as_ref()
+                .context("Use the assigned Tester session")
+                .and_then(|runtime| {
+                    crate::super_agent::tester::assignment::authorize_tool(
+                        runtime, tool_name, tool_input,
+                    )
+                });
+            if let Err(error) = authority {
+                return CallStep::Finished((
+                    tool_input.clone(),
+                    format!("Permission denied: {error:#}"),
+                    true,
+                ));
+            }
+            match self
+                .check_permission_with(tool_name, tool_input, _tool_use_id)
+                .await
+            {
+                PermissionResult::Denied(reason) => {
+                    return CallStep::Finished((
+                        tool_input.clone(),
+                        format!("Permission denied: {reason}"),
+                        true,
+                    ))
+                }
+                PermissionResult::RequiresConfirmation(message) => {
+                    return self
+                        .prepare_after_confirmation_with(
+                            tool_name,
+                            tool_input,
+                            _tool_use_id,
+                            provider_id,
+                            &message,
+                        )
+                        .await
+                }
+                PermissionResult::Granted => {}
+            }
+            if tool_name == "CrpRunTest" {
+                return CallStep::Builtin(tool_input.clone(), true);
             }
         }
         if crate::super_agent::crp::handles(tool_name) {

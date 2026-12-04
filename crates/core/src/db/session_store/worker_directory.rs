@@ -16,7 +16,9 @@ use std::{
 pub struct WorkerPair {
     parent: String,
     child: String,
-    identities: Option<(String, String, String)>,
+    store_uuid: Option<String>,
+    parent_incarnation: String,
+    child_incarnation: String,
 }
 
 pub trait WorkerDirectory: SessionAccess {
@@ -36,7 +38,7 @@ pub trait WorkerDirectory: SessionAccess {
 
 impl WorkerPair {
     pub(crate) fn hold_for_resume(&self, stores: &Stores) -> Result<impl Drop> {
-        let (_, parent, child) = self.recorded_identities()?;
+        let (parent, child) = (&self.parent_incarnation, &self.child_incarnation);
         // Opening an old shard needs its exclusive lifecycle lock. Upgrade each
         // recorded incarnation separately, then verify both under the shared pair.
         stores.open_recorded(&self.parent, parent)?;
@@ -54,18 +56,20 @@ impl WorkerPair {
         Ok(guards)
     }
 
-    fn recorded_identities(&self) -> Result<&(String, String, String)> {
-        self.identities
-            .as_ref()
-            .context("Worker registration lacks a shard identity")
+    pub fn child_incarnation(&self) -> &str {
+        &self.child_incarnation
     }
 
     fn verify<'a>(&'a self, stores: &Stores, tx: &Connection) -> Result<(&'a str, &'a str)> {
-        let (store, parent, child) = self.recorded_identities()?;
         ensure!(
-            store == stores.global().store_uuid(),
+            self.store_uuid.as_deref() == Some(stores.global().store_uuid()),
             "Worker data root changed"
         );
+        self.verify_sessions(tx)
+    }
+
+    fn verify_sessions(&self, tx: &Connection) -> Result<(&str, &str)> {
+        let (parent, child) = (&self.parent_incarnation, &self.child_incarnation);
         let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM deepseek_code_conversations p, deepseek_code_conversations c
             WHERE p.id=?1 AND c.id=?2 AND p.incarnation=?3 AND c.incarnation=?4 AND p.archived=0 AND c.archived=0)",
             params![self.parent,self.child,parent,child], |r| r.get(0))?;
@@ -77,18 +81,31 @@ impl WorkerPair {
     }
 }
 
+fn worker_pair(
+    conn: &Connection,
+    parent: &str,
+    child: &str,
+    store_uuid: Option<String>,
+) -> Result<WorkerPair> {
+    Ok(conn.query_row(
+        "SELECT p.incarnation,c.incarnation FROM deepseek_code_conversations p, deepseek_code_conversations c
+         WHERE p.id=?1 AND c.id=?2 AND p.archived=0 AND c.archived=0",
+        [parent, child],
+        |row| Ok(WorkerPair {
+            parent: parent.into(), child: child.into(), store_uuid,
+            parent_incarnation: row.get(0)?, child_incarnation: row.get(1)?,
+        }),
+    )?)
+}
+
 impl WorkerDirectory for Stores {
     fn worker_pair(&self, parent: &str, child: &str) -> Result<WorkerPair> {
-        let (p,c): (String,String) = self.global().read(|conn| Ok(conn.query_row("SELECT p.incarnation,c.incarnation
-            FROM deepseek_code_conversations p, deepseek_code_conversations c WHERE p.id=?1 AND c.id=?2 AND p.archived=0 AND c.archived=0",
-            [parent,child], |r| Ok((r.get(0)?,r.get(1)?)))?))?;
-        self.check_selected(parent, &p)?;
-        self.check_selected(child, &c)?;
-        Ok(WorkerPair {
-            parent: parent.into(),
-            child: child.into(),
-            identities: Some((self.global().uuid.clone(), p, c)),
-        })
+        let pair = self
+            .global()
+            .read(|c| worker_pair(c, parent, child, Some(self.global().uuid.clone())))?;
+        self.check_selected(parent, &pair.parent_incarnation)?;
+        self.check_selected(child, &pair.child_incarnation)?;
+        Ok(pair)
     }
     fn save_child_owner(&self, pair: &WorkerPair, record: &ChildOwnership) -> Result<()> {
         ensure!(
@@ -167,22 +184,29 @@ fn save_shared(db: &DbManager, key: &str, encoded: &str) -> Result<()> {
 
 impl WorkerDirectory for DbManager {
     fn worker_pair(&self, parent: &str, child: &str) -> Result<WorkerPair> {
-        Ok(WorkerPair {
-            parent: parent.into(),
-            child: child.into(),
-            identities: None,
-        })
+        self.with_conn(|c| worker_pair(c, parent, child, None))?
     }
     fn save_child_owner(&self, pair: &WorkerPair, record: &ChildOwnership) -> Result<()> {
         ensure!(
-            record.parent_session_id == pair.parent,
+            record.parent_session_id == pair.parent && pair.parent != pair.child,
             "Child ownership mismatch"
         );
-        save_shared(
-            self,
-            &format!("{OWNER_KEY_PREFIX}{}", pair.child),
-            &serde_json::to_string(record)?,
-        )
+        let key = format!("{OWNER_KEY_PREFIX}{}", pair.child);
+        let mut value = serde_json::to_value(record)?;
+        value["child_incarnation"] = serde_json::json!(pair.child_incarnation);
+        value["parent_incarnation"] = serde_json::json!(pair.parent_incarnation);
+        let encoded = serde_json::to_string(&value)?;
+        self.with_conn(|c| crate::db::write_tx(c, "record child ownership", crate::db::STARTUP_WRITE_DEADLINE, |tx| {
+            pair.verify_sessions(tx)?;
+            let changed = tx.execute(
+                "INSERT INTO deepseek_code_peripheral_settings(key,value) VALUES(?1,?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                 WHERE json_extract(value,'$.child_incarnation') IS NOT ?3 OR json_extract(value,'$.parent_incarnation')=?4",
+                params![key, encoded, pair.child_incarnation, pair.parent_incarnation],
+            )?;
+            ensure!(changed == 1, "Child belongs to another owner");
+            Ok(())
+        }))?
     }
     fn child_owner(&self, child: &str) -> Result<Option<ChildOwnership>> {
         let raw: Option<String> = self.with_conn(|c| {
@@ -396,7 +420,7 @@ impl Stores {
         self.global().read(|c| {
             let mut q = c.prepare("SELECT incarnation FROM deepseek_code_sa_member_sessions WHERE task_id=?1 AND role=?2 AND session_id=?3")?;
             let mut members = Vec::new();
-            for (role, id) in [("coder", &task.coder.session_id), ("reviewer", &task.reviewer.session_id)] {
+            for (role, id) in [("coder", &task.coder.session_id), ("reviewer", &task.reviewer.session_id), ("tester", &task.tester.session_id)] {
                 if let Some(id) = id {
                     let incarnation = q.query_row([&task.task_id, role, id], |r| r.get(0))
                         .with_context(|| format!("Missing recorded {role} incarnation for {id}"))?;

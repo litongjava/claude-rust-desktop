@@ -208,6 +208,12 @@ pub enum Request {
     EditSession {
         revoke: bool,
     },
+    ForegroundSubmit {
+        id: String,
+        prompt: String,
+        arguments: Vec<String>,
+        environment: Vec<(String, String)>,
+    },
     Submit {
         id: String,
         prompt: String,
@@ -224,6 +230,14 @@ pub struct Reply {
     pub binding_supported: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation_supported: Option<bool>,
+    /// Ping capability for foreground cancellation before job publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_cancel_supported: Option<bool>,
+    /// ForegroundSubmit requires attachment and publication acknowledgements on the same stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_attachment_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_job: Option<Job>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<crate::native_engine::session_binding::BindingSnapshot>,
     pub job_id: Option<String>,
@@ -256,11 +270,18 @@ pub fn mcp_reply(result: Result<McpResult>) -> Reply {
     }
 }
 impl Reply {
+    pub fn supports_foreground_submit(&self) -> bool {
+        self.generation_supported == Some(true) && self.submit_attachment_supported == Some(true)
+    }
+
     pub fn ok(id: Option<String>) -> Self {
         Self {
             ok: true,
             binding_supported: None,
             generation_supported: None,
+            submit_cancel_supported: None,
+            submit_attachment_supported: None,
+            prepared_job: None,
             snapshot: None,
             job_id: id,
             error: None,
@@ -279,6 +300,9 @@ impl Reply {
             ok: false,
             binding_supported: None,
             generation_supported: None,
+            submit_cancel_supported: None,
+            submit_attachment_supported: None,
+            prepared_job: None,
             snapshot: None,
             job_id: None,
             error: Some(error.to_string()),
@@ -553,6 +577,9 @@ pub async fn read_request(stream: LocalStream) -> Result<(LocalStream, Request)>
     Ok((reader.into_inner(), request))
 }
 pub async fn reply(mut stream: LocalStream, response: &Reply) -> Result<()> {
+    write_reply(&mut stream, response).await
+}
+async fn write_reply(stream: &mut LocalStream, response: &Reply) -> Result<()> {
     let mut bytes = serde_json::to_vec(response)?;
     bytes.push(b'\n');
     stream.write_all(&bytes).await?;
@@ -596,17 +623,86 @@ impl Reply {
 
 async fn exchange(endpoint: &str, request: &Request, timeout: Duration) -> Result<Reply> {
     tokio::time::timeout(timeout, async {
-        let mut stream = connect(endpoint).await?;
-        let mut bytes = serde_json::to_vec(request)?;
-        ensure!(bytes.len() < MAX_FRAME, "Worker request exceeds 16 MiB");
-        bytes.push(b'\n');
-        stream.write_all(&bytes).await?;
-        stream.flush().await?;
+        let stream = send_request(endpoint, request).await?;
         let (_, response) = read_reply(stream).await?;
         Ok(response)
     })
     .await
     .context("Session worker IPC timed out")?
+}
+
+async fn send_request(endpoint: &str, request: &Request) -> Result<LocalStream> {
+    let mut stream = connect(endpoint).await?;
+    let mut bytes = serde_json::to_vec(request)?;
+    ensure!(bytes.len() < MAX_FRAME, "Worker request exceeds 16 MiB");
+    bytes.push(b'\n');
+    if matches!(request, Request::Submit { .. } | Request::ForegroundSubmit { .. }) {
+        write_admitted(&mut stream, &bytes).await?;
+    } else {
+        stream.write_all(&bytes).await?;
+    }
+    stream.flush().await?;
+    Ok(stream)
+}
+
+/// Keep this connection alive until the frontend has acquired the participant guards.
+/// Dropping it at any earlier point abandons the submit.
+pub async fn submit_for_attachment(
+    worker: &Worker,
+    request: &Request,
+) -> Result<(LocalStream, Job)> {
+    let Request::ForegroundSubmit { id, .. } = request else {
+        anyhow::bail!("Expected a foreground submit");
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let stream = send_request(&worker.endpoint, request).await?;
+        let (stream, response) = read_reply(stream).await?;
+        let job = response
+            .checked()?
+            .prepared_job
+            .context("Missing prepared foreground job")?;
+        ensure!(
+            job.id == *id
+                && job.parent_session_id == worker.session_id
+                && job.session_id == worker.session_id,
+            "Worker prepared a different foreground job"
+        );
+        Ok((stream, job))
+    })
+    .await
+    .context("Session worker IPC timed out")?
+}
+
+pub async fn acknowledge_attachment(mut stream: LocalStream, id: &str) -> Result<LocalStream> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        write_attachment_ack(&mut stream, id).await?;
+        let (stream, response) = read_reply(stream).await?;
+        ensure!(
+            response.checked()?.job_id.as_deref() == Some(id),
+            "Worker published a different job"
+        );
+        Ok(stream)
+    })
+    .await
+    .context("Session worker IPC timed out")?
+}
+
+/// The frontend already holds the published attachment when it sends this grant.
+pub async fn grant_turn_start(mut stream: LocalStream, id: &str) -> Result<()> {
+    write_attachment_ack(&mut stream, id).await
+}
+
+async fn write_attachment_ack(stream: &mut LocalStream, id: &str) -> Result<()> {
+    write_admitted(stream, uuid::Uuid::parse_str(id)?.as_bytes()).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+async fn write_admitted(stream: &mut LocalStream, bytes: &[u8]) -> std::io::Result<()> {
+    use std::future::{poll_fn, Future};
+    let write = stream.write_all(bytes);
+    tokio::pin!(write);
+    poll_fn(|cx| crate::foreground::launch(|| std::io::Result::Ok(write.as_mut().poll(cx)))?).await
 }
 
 /// `sockaddr_un::sun_path` holds this many bytes including the terminator.
@@ -701,6 +797,7 @@ pub async fn ensure_worker(
             }
         }
     }
+    crate::foreground::check()?;
     let id = uuid::Uuid::new_v4().to_string();
     fs::create_dir_all(root.join("tasks/background"))?;
     let mut claim = SessionClaim::acquire(root, session, &id)?;
@@ -745,7 +842,7 @@ pub async fn ensure_worker(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
+    let mut child = match crate::foreground::launch(|| command.spawn()) {
         Ok(child) => child,
         Err(error) => {
             let mut failed = worker.clone();
@@ -792,7 +889,7 @@ async fn wait_stopped(worker: &Worker) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if read_worker(&dir)?.status == "stopped"
-                && worker.supervisor_pid.is_none_or(recovery::exited)
+                && worker.supervisor_pid.is_none_or(supervisor_exited)
             {
                 return Ok::<_, anyhow::Error>(());
             }
@@ -824,6 +921,35 @@ fn startup_failure(error: Option<&str>, dir: &Path) -> String {
     })
 }
 
+/// The submitting frontend owns a fresh ID even before a Job or its participant
+/// records exist. Keep that intent with the worker generation that received it.
+fn submit_cancel_path(worker: &Worker, id: &str) -> Result<PathBuf> {
+    let id = uuid::Uuid::parse_str(id).context("Invalid foreground submit ID")?;
+    Ok(directory(worker).join(format!("cancel-{id}")))
+}
+
+pub fn record_unattached_submit(worker: &Worker, id: &str) -> Result<()> {
+    jobs::save(&submit_cancel_path(worker, id)?, &true)
+}
+
+/// Older clients explicitly persist cancellation for their in-flight Submit.
+pub use record_unattached_submit as cancel_pending_submit;
+
+/// A cancellation racing publication uses the same completion path and
+/// supervisor-visible marker as cancellation of an attached job.
+pub fn check_turn_start(worker: &Worker, id: &str) -> Result<()> {
+    let cancel = jobs::directory(&worker.root, id)?.join("cancel");
+    if submit_cancel_path(worker, id)?.try_exists()? {
+        fs::write(&cancel, b"cancel")?;
+        anyhow::bail!("Foreground submit cancelled before turn start");
+    }
+    ensure!(
+        !cancel.try_exists()?,
+        "Foreground turn cancelled before start"
+    );
+    Ok(())
+}
+
 pub fn begin_job(worker: &Worker, id: &str, prompt: &str) -> Result<Job> {
     begin_job_with_target(worker, id, prompt, None)
 }
@@ -835,6 +961,121 @@ pub fn begin_job_with_target(
     child: Option<&crate::db::session_store::SessionDb>,
 ) -> Result<Job> {
     let _publication = jobs::job_publication_fence(&worker.root, false)?;
+    ensure!(
+        !submit_cancel_path(worker, id)?.try_exists()?,
+        "Foreground submit cancelled before job publication"
+    );
+    let job = prepare_job(worker, id, prompt, child)?;
+    publish_prepared_job(worker, &job)?;
+    Ok(job)
+}
+
+/// Only participant metadata is staged while the client holds the submit connection.
+/// Nothing can observe a running job or dispatch a turn until attachment succeeds.
+pub async fn begin_foreground_job(
+    worker: &Worker,
+    id: &str,
+    prompt: &str,
+    stream: &mut LocalStream,
+) -> Result<()> {
+    let _publication = jobs::job_publication_fence(&worker.root, false)?;
+    let intent = submit_cancel_path(worker, id)?;
+    ensure!(intent.try_exists()?, "Missing foreground submit intent");
+    let job = prepare_job(worker, id, prompt, None)?;
+    let mut response = Reply::ok(None);
+    response.prepared_job = Some(job.clone());
+    if let Err(error) = confirm_foreground_attachment(stream, &response, id).await {
+        // We created this fresh directory under the publication fence. It has
+        // never had a state.json, active marker or permission to run.
+        let _ = fs::remove_dir_all(jobs::directory(&worker.root, id)?);
+        return Err(error);
+    }
+    publish_prepared_job(worker, &job)?;
+    drop(_publication);
+    // Keep the intent through publication. If publication outlasts the stop
+    // deadline, an abandoned client cannot grant a delayed start.
+    let grant = confirm_foreground_attachment(stream, &Reply::ok(Some(id.to_owned())), id)
+        .await
+        .and_then(|()| fs::remove_file(intent).context("Could not clear foreground submit intent"));
+    if let Err(error) = grant {
+        let pending = |retry_cancel| PendingForegroundCompletion {
+            reason: error.to_string(),
+            retry_cancel,
+        };
+        jobs::cancel(&worker.root, id).with_context(|| pending(true))?;
+        finish_job(worker, id, Some(error.to_string()))
+            .await
+            .with_context(|| pending(false))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// The worker still owns this published job. Report the IPC rejection, then
+/// finish it before reopening admission. If storage remains unavailable the
+/// host exits and its supervisor finalizes the job on confirmed process exit.
+#[derive(Debug, thiserror::Error)]
+#[error("Foreground job still needs completion: {reason}")]
+pub struct PendingForegroundCompletion {
+    reason: String,
+    retry_cancel: bool,
+}
+
+impl PendingForegroundCompletion {
+    pub async fn finish(&self, worker: &Worker, id: &str) -> Result<()> {
+        let mut reason = self.reason.clone();
+        if self.retry_cancel {
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+            loop {
+                match jobs::cancel(&worker.root, id) {
+                    Ok(_) => break,
+                    Err(error) if tokio::time::Instant::now() >= deadline => {
+                        reason = format!("{reason}. Could not persist cancel marker: {error:#}");
+                        break;
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(25)).await,
+                }
+            }
+        }
+        // An error completion is terminal even without a cancel marker.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            match finish_job(worker, id, Some(reason.clone())).await {
+                Err(_) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+async fn confirm_foreground_attachment(
+    stream: &mut LocalStream,
+    response: &Reply,
+    id: &str,
+) -> Result<()> {
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        write_reply(stream, response).await?;
+        let mut ack = [0; 16];
+        stream.read_exact(&mut ack).await?;
+        ensure!(
+            uuid::Uuid::from_bytes(ack) == uuid::Uuid::parse_str(id)?,
+            "Invalid foreground attachment acknowledgement"
+        );
+        Ok(())
+    })
+    .await
+    .context("Frontend attachment timed out")?
+}
+
+fn prepare_job(
+    worker: &Worker,
+    id: &str,
+    prompt: &str,
+    child: Option<&crate::db::session_store::SessionDb>,
+) -> Result<Job> {
     let active = directory(worker).join("active.json");
     if active.exists() {
         // A finished job's marker is stale: its owner is only about to remove it.
@@ -851,7 +1092,8 @@ pub fn begin_job_with_target(
         !dir.exists(),
         "Turn ID already exists; it will not be executed twice"
     );
-    fs::create_dir_all(&dir)?;
+    fs::create_dir_all(dir.parent().context("Missing job directory parent")?)?;
+    fs::create_dir(&dir)?;
     let job = Job {
         id: id.into(),
         foreground: true,
@@ -872,10 +1114,14 @@ pub fn begin_job_with_target(
     if let Some(child) = child {
         record_job_child(&worker.root, id, child)?;
     }
-    jobs::save(&dir.join("state.json"), &job)?;
     fs::File::create(dir.join("output.jsonl"))?;
-    jobs::save(&active, &id)?;
     Ok(job)
+}
+
+fn publish_prepared_job(worker: &Worker, job: &Job) -> Result<()> {
+    let dir = jobs::directory(&worker.root, &job.id)?;
+    jobs::save(&dir.join("state.json"), job)?;
+    jobs::save(&directory(worker).join("active.json"), &job.id)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -946,12 +1192,12 @@ pub(crate) fn recorded_job_target(root: &Path, job: &Job) -> Result<String> {
 /// turn finishing cannot delete the marker of a turn another frontend started.
 fn release_active(worker: &Worker, id: &str) -> Result<()> {
     let active = directory(worker).join("active.json");
-    if fs::read(&active)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok())
-        .as_deref()
-        == Some(id)
-    {
+    let bytes = match fs::read(&active) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if serde_json::from_slice::<String>(&bytes)? == id {
         fs::remove_file(active)?;
     }
     Ok(())
@@ -988,11 +1234,27 @@ pub async fn shutdown_worker(worker: &Worker) -> Result<()> {
     Ok(())
 }
 
+// /restart execs the frontend, preserving its child supervisor but losing the
+// thread that waited for it. A zombie still passes the ordinary existence probe.
+fn supervisor_exited(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use rustix::process::{waitpid, Pid, WaitOptions};
+        let Some(child) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+            return false;
+        };
+        if let Ok(status) = waitpid(Some(child), WaitOptions::NOHANG) {
+            return status.is_some_and(|(_, status)| status.exited() || status.signaled());
+        }
+    }
+    recovery::exited(pid)
+}
+
 async fn wait_for_worker_stopped(worker: &Worker, timeout: Duration) -> Result<()> {
     tokio::time::timeout(timeout, async {
         loop {
             if read_worker(&directory(worker))?.status == "stopped"
-                && worker.supervisor_pid.is_none_or(recovery::exited)
+                && worker.supervisor_pid.is_none_or(supervisor_exited)
                 && worker.child_pid.is_none_or(recovery::exited)
             {
                 return Ok::<_, anyhow::Error>(());
@@ -1308,6 +1570,7 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
         #[cfg(target_os = "linux")]
         reap_adopted_children(child.0.id())?;
         let exited = child.0.try_wait()?;
+        let mut retry_state_write = false;
         worker.active_job = fs::read(dir.join("active.json"))
             .ok()
             .map(|bytes| serde_json::from_slice(&bytes))
@@ -1319,15 +1582,18 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
                 let cancel = job_dir.join("cancel").exists();
                 let complete = fs::read(job_dir.join("completion.json")).ok();
                 if complete.is_some() || exited.is_some() {
-                    let error: Option<String> = complete
+                    let completion: Option<Option<String>> = complete
                         .map(|bytes| serde_json::from_slice(&bytes))
-                        .transpose()?
-                        .flatten();
+                        .transpose()?;
+                    let successful = matches!(completion, Some(None));
+                    let error = completion.flatten();
                     // A bare "No" to an approval stops the turn like Esc does.
                     let declined = error
                         .as_deref()
                         .is_some_and(|error| error.contains("Tool permission interrupted the turn"));
-                    job.status = if cancel || (declined && exited.is_none()) {
+                    job.status = if successful {
+                        "completed"
+                    } else if cancel || (declined && exited.is_none()) {
                         "cancelled"
                     } else if exited.is_some() || error.is_some() {
                         "failed"
@@ -1336,7 +1602,7 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
                     }
                     .into();
                     job.error = error.or_else(|| {
-                        exited.map(|status| format!("Session worker exited unexpectedly: {status}"))
+                        exited.filter(|_| !successful).map(|status| format!("Session worker exited unexpectedly: {status}"))
                     });
                     job.exit_code = Some(if job.status == "completed" { 0 } else { 1 });
                     job.finished_ms = Some(jobs::now());
@@ -1371,14 +1637,29 @@ fn supervise(dir: &Path, worker: &mut Worker) -> Result<()> {
                     }
                 }
                 job.heartbeat_ms = jobs::now();
-                jobs::save(&job_dir.join("state.json"), &job)?;
+                if let Err(error) = jobs::save(&job_dir.join("state.json"), &job) {
+                    if submit_cancel_path(worker, id)?.try_exists()? {
+                        // A published, ungranted job can share the worker's transient
+                        // storage failure. Retain ownership and retry the state write.
+                        retry_state_write = true;
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
+            if exited.is_some()
+                && !retry_state_write
+                && submit_cancel_path(worker, id)?.try_exists()?
+            {
+                release_active(worker, id)?;
+                worker.active_job = None;
             }
         } else {
             cancelling = None;
         }
         worker.heartbeat_ms = jobs::now();
         jobs::save(&dir.join("worker.json"), worker)?;
-        if exited.is_some() {
+        if exited.is_some() && !retry_state_write {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1585,6 +1866,63 @@ mod settle_tests {
         pid
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn exec_parent_reaps_only_its_exited_supervisor() {
+        use rustix::process::{waitpid, Pid, WaitOptions};
+        use std::{os::unix::process::CommandExt, process::Command, time::Instant};
+
+        const STAGE: &str = "DCL_TEST_SUPERVISOR_EXEC_STAGE";
+        const TEST: &str =
+            "services::session_worker::settle_tests::exec_parent_reaps_only_its_exited_supervisor";
+        let mut helper = Command::new(std::env::current_exe().unwrap());
+        helper.args(["--exact", TEST, "--nocapture"]);
+        match std::env::var(STAGE).as_deref() {
+            Ok("launch") => {
+                let sibling = Command::new("sh").args(["-c", "exit 42"]).spawn().unwrap();
+                let supervisor = Command::new("true").spawn().unwrap();
+                let error = helper
+                    .env(STAGE, "reap")
+                    .env("DCL_TEST_SUPERVISOR_PID", supervisor.id().to_string())
+                    .env("DCL_TEST_SIBLING_PID", sibling.id().to_string())
+                    .exec();
+                panic!("exec failed: {error}");
+            }
+            Ok("reap") => {
+                let pid = |key| std::env::var(key).unwrap().parse::<i32>().unwrap();
+                let supervisor = pid("DCL_TEST_SUPERVISOR_PID");
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !supervisor_exited(supervisor as u32) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "supervisor {supervisor} still present"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let supervisor = Pid::from_raw(supervisor).unwrap();
+                assert!(matches!(
+                    waitpid(Some(supervisor), WaitOptions::NOHANG),
+                    Err(rustix::io::Errno::CHILD)
+                ));
+                let sibling = Pid::from_raw(pid("DCL_TEST_SIBLING_PID")).unwrap();
+                let (reaped, status) = waitpid(Some(sibling), WaitOptions::empty())
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((reaped, status.exit_status()), (sibling, Some(42)));
+                println!("verified both child statuses after exec");
+            }
+            _ => {
+                let output = helper.env(STAGE, "launch").output().unwrap();
+                assert!(
+                    output.status.success()
+                        && String::from_utf8_lossy(&output.stdout)
+                            .contains("verified both child statuses after exec"),
+                    "{output:?}"
+                );
+            }
+        }
+    }
+
     fn job(root: &Path, session: &str, pid: u32, status: &str, heartbeat_ms: u64) -> Job {
         let id = uuid::Uuid::new_v4().to_string();
         let dir = jobs::directory(root, &id).unwrap();
@@ -1736,6 +2074,88 @@ mod active_marker_tests {
     }
     fn active(worker: &Worker) -> String {
         serde_json::from_slice(&fs::read(directory(worker).join("active.json")).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn dropping_prepared_submit_preserves_intent_without_publishing() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let worker = prepare(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        record_unattached_submit(&worker, &id)?;
+        let (client, server) = tokio::io::duplex(4096);
+        let mut server: LocalStream = Box::new(server);
+        let (begun, client) = tokio::join!(
+            begin_foreground_job(&worker, &id, "prompt", &mut server),
+            async {
+                let (stream, response) = read_reply(Box::new(client)).await?;
+                assert_eq!(response.checked()?.prepared_job.unwrap().id, id);
+                assert!(!jobs::directory(root.path(), &id)?
+                    .join("state.json")
+                    .exists());
+                drop(stream);
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        client?;
+        assert!(begun.is_err());
+        assert!(submit_cancel_path(&worker, &id)?.is_file());
+        assert!(!jobs::directory(root.path(), &id)?.exists());
+        assert!(!directory(&worker).join("active.json").exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn published_submit_without_start_grant_takes_cancelled_completion_path() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let worker = prepare(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        record_unattached_submit(&worker, &id)?;
+        let (client, server) = tokio::io::duplex(4096);
+        let mut server: LocalStream = Box::new(server);
+        let dir = jobs::directory(root.path(), &id)?;
+        let (begun, client) = tokio::join!(
+            begin_foreground_job(&worker, &id, "prompt", &mut server),
+            async {
+                let (stream, _) = read_reply(Box::new(client)).await?;
+                let stream = acknowledge_attachment(stream, &id).await?;
+                assert_eq!(active(&worker), id);
+                assert!(submit_cancel_path(&worker, &id)?.is_file());
+                drop(stream);
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !dir.join("completion.json").exists() {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await?;
+                assert!(dir.join("cancel").is_file());
+                // Acknowledge completion as the supervisor would.
+                finish(&worker, &id);
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        client?;
+        assert!(begun.is_err());
+        assert!(submit_cancel_path(&worker, &id)?.is_file());
+        assert!(!directory(&worker).join("active.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn cancellation_after_publication_stops_dispatch_of_only_that_submit() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let worker = prepare(root.path());
+        let id = uuid::Uuid::new_v4().to_string();
+        let other = uuid::Uuid::new_v4().to_string();
+        cancel_pending_submit(&worker, &other)?;
+        begin_job(&worker, &id, "prompt")?;
+        check_turn_start(&worker, &id)?;
+        cancel_pending_submit(&worker, &id)?;
+        assert!(check_turn_start(&worker, &id).is_err());
+        assert_eq!(
+            fs::read(jobs::directory(root.path(), &id)?.join("cancel"))?,
+            b"cancel"
+        );
+        Ok(())
     }
 
     #[test]

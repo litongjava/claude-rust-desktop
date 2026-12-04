@@ -6,6 +6,7 @@
 //! approval, and resumes the same Coder afterwards. Every step is keyed by a
 //! durable operation or marker, so repeated ticks cannot duplicate sessions,
 //! jobs or approvals.
+mod testing;
 use crate::db::session_store::TaskState;
 use crate::native_engine::provider_manager::ResolvedProvider;
 use crate::services::ServiceContext;
@@ -36,6 +37,8 @@ pub struct TickReport {
     pub approvals: Vec<String>,
     /// Credential-free warnings, such as a model fallback.
     pub warnings: Vec<String>,
+    /// Member waits observed by the watcher, including recovery backoff.
+    pub waiting: Vec<String>,
     /// Tasks the host had to block, with a short reason.
     pub blocked: Vec<String>,
 }
@@ -46,6 +49,7 @@ impl TickReport {
             && self.launched.is_empty()
             && self.approvals.is_empty()
             && self.warnings.is_empty()
+            && self.waiting.is_empty()
             && self.blocked.is_empty()
     }
 }
@@ -184,6 +188,8 @@ impl Orchestrator {
         report.processed += processed;
         report.launched.extend(reconciled.resumed);
         report.launched.extend(watched.resumed);
+        report.waiting.extend(reconciled.waiting);
+        report.waiting.extend(watched.waiting);
         report.blocked.extend(reconciled.blocked);
         report.blocked.extend(watched.blocked);
         Ok(report)
@@ -243,6 +249,15 @@ impl Orchestrator {
             }
             match self.advance(&store, &task, &mut report).await {
                 Ok(()) => {}
+                Err(error) if crate::foreground::refused(&error) => break,
+                Err(error)
+                    if error.is::<crate::native_engine::child_session::ActiveChildExecution>() =>
+                {
+                    report.waiting.push(format!(
+                        "{} waiting for the previous member turn to finish before resuming",
+                        task.task_id
+                    ));
+                }
                 Err(error) => {
                     let reason = format!("{error:#}");
                     report.blocked.push(format!("{}: {reason}", task.task_id));
@@ -314,7 +329,28 @@ impl Orchestrator {
         // 5. Pin the actual submitted commit and record non-Git changes before
         // the Reviewer starts.
         if task.phase == Phase::Reviewing {
-            task = self.pin_submission(store, &task)?;
+            if self.config.agents.tester.enabled || task.tester.session_id.is_some() {
+                if !task.status.is_active()
+                    || self
+                        .member_job(&task, super::MemberRole::Coder)?
+                        .is_some_and(|j| j.finished_ms.is_none())
+                {
+                    return Ok(());
+                }
+                let key = format!(
+                    "tester.pinned.{}.{}.{}",
+                    task.task_id, task.spec_version, task.review_round
+                );
+                if store.db().task_state::<bool>(&key)?.is_none() {
+                    task = self.pin_submission(store, &task)?;
+                    store.db().reserve_task_state(&key, true)?;
+                }
+                if !self.test_before_review(store, &task, report).await? {
+                    return Ok(());
+                }
+            } else {
+                task = self.pin_submission(store, &task)?;
+            }
             self.ensure_reviewer_for_round(store, &task, report).await?;
             self.decide_review(store, &task, report)?;
             task = store
@@ -364,6 +400,9 @@ impl Orchestrator {
         // 9. Integrated content that differs from the reviewed content needs a
         // new final-delivery review of the exact integrated commit.
         if task.phase == Phase::FinalReview {
+            if !self.test_before_review(store, &task, report).await? {
+                return Ok(());
+            }
             self.ensure_final_reviewer(store, &task, report).await?;
             self.decide_review(store, &task, report)?;
         }
@@ -1354,6 +1393,9 @@ impl Orchestrator {
         // snapshot/report completion rules are a separate increment, so it is
         // left untouched rather than treated as delivered.
         if !task.non_git_targets.is_empty() || task.repositories.is_empty() {
+            if task.tester.session_id.is_some() {
+                report.warnings.push(format!("{}: verification finished; automatic delivery requires Git targets. Inspect the pinned snapshot and reports",task.task_id));
+            }
             return Ok(());
         }
         let Some(plan) = self.persisted_delivery_plan(store, task)? else {
@@ -2020,6 +2062,22 @@ impl Orchestrator {
         let Some(reviewer) = task.reviewer.session_id.as_deref() else {
             return Ok(());
         };
+        if task.tester.session_id.is_some()
+            && self
+                .launcher()
+                .find_operation(
+                    &task.task_id,
+                    super::MemberRole::Reviewer,
+                    super::launcher::LaunchKind::Initial,
+                )?
+                .is_some_and(|first| {
+                    first.spec_version == task.spec_version
+                        && first.review_round == task.review_round
+                })
+        {
+            // A failing first test round can postpone the initial review until the repair.
+            return Ok(());
+        }
         let reports = store.reports(&task.task_id).map_err(store_error)?;
         let current = |kind| {
             reports.iter().any(|report| {
@@ -2100,6 +2158,9 @@ impl Orchestrator {
                 && event.spec_version == task.spec_version
                 && event.review_round == task.review_round
                 && event.payload["stage"].as_str() == Some(expected.as_str())
+                && (task.tester.session_id.is_none()
+                    || (event.payload["review_report_id"] == review_report.report_id
+                        && event.payload["harness_report_id"] == harness_report.report_id))
         });
         if decided {
             return Ok(());
@@ -2135,6 +2196,13 @@ impl Orchestrator {
             finding.category == crate::super_agent::model::HarnessCategory::Harness
                 && finding.severity >= self.config.review.blocking_severity
         });
+        if task.tester.session_id.is_some()
+            && self
+                .member_job(task, super::MemberRole::Reviewer)?
+                .is_some_and(|job| job.finished_ms.is_none())
+        {
+            return Ok(());
+        }
         let verdict = if harness_blocks {
             ReviewVerdict::Blocked
         } else {
@@ -2183,17 +2251,21 @@ impl Orchestrator {
                 }
             }
         }
+        let mut operation = format!(
+            "orchestrator:{}:review-completed:{}:{}:{}",
+            task.task_id,
+            task.spec_version,
+            task.review_round,
+            expected.as_str()
+        );
+        if task.tester.session_id.is_some() {
+            operation.push_str(&format!(":{}", task.candidate_generation));
+        }
         self.ingest(
             store,
             &task.task_id,
             EventType::ReviewCompleted,
-            format!(
-                "orchestrator:{}:review-completed:{}:{}:{}",
-                task.task_id,
-                task.spec_version,
-                task.review_round,
-                expected.as_str()
-            ),
+            operation,
             serde_json::json!({
                 "verdict": verdict.as_str(),
                 "stage": expected.as_str(),
@@ -2293,7 +2365,35 @@ impl Orchestrator {
                 && report.round == previous_round
                 && report.body["verdict"].as_str() == Some("CHANGES_REQUESTED")
         });
-        let Some(changes) = changes else {
+        let decision = if task.tester.session_id.is_some() {
+            store.events(&task.task_id)?.into_iter().rev().find(|e| {
+                e.processed
+                    && e.event_type == EventType::ReviewCompleted
+                    && e.spec_version == task.spec_version
+                    && e.review_round == previous_round
+                    && e.payload["test_report_id"].is_string()
+            })
+        } else {
+            None
+        };
+        let failed = if let Some(event) = &decision {
+            ensure!(
+                event.payload["coder_session"].as_str().is_some()
+                    && event.payload["coder_session"].as_str() == task.coder.session_id.as_deref(),
+                "Restore the original Coder session to address the Tester's findings"
+            );
+            Some(
+                reports
+                    .iter()
+                    .find(|r| {
+                        Some(r.report_id.as_str()) == event.payload["test_report_id"].as_str()
+                    })
+                    .context("Restore the failed Tester report for this repair")?,
+            )
+        } else {
+            None
+        };
+        let Some(changes) = failed.or(changes) else {
             return Ok(());
         };
         let key = format!(
@@ -2319,14 +2419,18 @@ impl Orchestrator {
                     .collect()
             })
             .unwrap_or_default();
-        let instruction = format!(
-            "The Reviewer requested changes for task {} (spec version {}, review round {}). Fix exactly these issues in the same task workspace, rerun verification, commit, and submit CrpSubmit(kind=\"implementation\") again with a report whose spec_version is {} and round is {}:\n{}",
-            task.task_id,
-            task.spec_version,
-            task.review_round,
-            task.spec_version,
-            task.review_round,
+        let feedback = if failed.is_some() {
+            format!(
+                "Tester report {}: {}. Check logs: {}",
+                changes.report_id, changes.body["defects"], changes.body["acceptance_results"]
+            )
+        } else {
             issues.join("\n")
+        };
+        let instruction = format!(
+            "The {} requested changes for task {} (spec version {}, review round {}). Fix exactly these issues in the same task workspace, rerun verification, commit, and submit CrpSubmit(kind=\"implementation\") again with a report whose spec_version is {} and round is {}:\n{}",
+            if failed.is_some() { "Tester" } else { "Reviewer" }, task.task_id,
+            task.spec_version, task.review_round, task.spec_version, task.review_round, feedback
         );
         let outcome = self
             .launcher()
@@ -2539,7 +2643,15 @@ impl Orchestrator {
             "super-agent.reviewer-resume.{}.{}.{}.final-delivery",
             task.task_id, task.spec_version, task.review_round
         );
-        if self.context.db.task_state::<serde_json::Value>(&key)?.is_some() {
+        if self
+            .context
+            .db
+            .task_state::<serde_json::Value>(&key)?
+            .is_some_and(|marker| {
+                task.tester.session_id.is_none()
+                    || marker["generation"].as_u64() == Some(task.candidate_generation)
+            })
+        {
             return Ok(());
         }
         let outcome = self.launcher().resume_final_reviewer(task).await?;
@@ -2548,6 +2660,7 @@ impl Orchestrator {
             &serde_json::json!({
                 "session_id": outcome.session_id,
                 "job_id": outcome.job_id,
+                "generation":task.candidate_generation,
                 "at": chrono::Utc::now().to_rfc3339()
             }),
         )?;

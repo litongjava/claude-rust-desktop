@@ -15,6 +15,12 @@ use anyhow::{ensure, Result};
 use deepseek_code_core::services::background_sessions as jobs;
 use serde_json::Value;
 
+mod output;
+mod shutdown;
+use output::WorkerDisplay;
+use shutdown::{terminal as finished_job, Attachment};
+pub(crate) use shutdown::{cancel_job, cancel_panel_job, ActionOrigin, Shutdown};
+
 #[derive(Default)]
 struct ProposalRetry {
     since: Option<std::time::Instant>,
@@ -80,14 +86,27 @@ impl StateRetry {
 }
 
 fn log_job_observation(root: &std::path::Path, id: &str, message: &str) {
-    use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
+    let _ = append_job_observation(root, id, message, None);
+}
+
+fn append_job_observation(
+    root: &std::path::Path,
+    id: &str,
+    message: &str,
+    deadline: Option<std::time::Instant>,
+) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(root.join("tasks/background").join(id).join("stderr.log"))
-    {
-        let _ = writeln!(file, "{} {message}", chrono::Utc::now().to_rfc3339());
+        .open(root.join("tasks/background").join(id).join("stderr.log"))?;
+    // Opening the log itself may have consumed the remaining budget.
+    if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
+        return Err(std::io::ErrorKind::TimedOut.into());
     }
+    crate::terminal_output::write_record(
+        &mut file,
+        format_args!("{} {message}", chrono::Utc::now().to_rfc3339()),
+    )
 }
 
 #[test]
@@ -179,28 +198,44 @@ pub async fn turn(
     session: &Session,
     prompt: &str,
     input: &mut Option<TerminalInput>,
-    mut origin: crate::session::TurnOrigin<'_>,
-    mut kind: Option<WorkerInput>,
+    origin: crate::session::TurnOrigin<'_>,
+    kind: Option<WorkerInput>,
 ) -> Result<()> {
-    let mut next = prompt.to_owned();
-    while !crate::signals::terminating() {
-        let Some(kickoff) = Box::pin(single_turn(cli, session, &next, input, origin, kind.take())).await? else {
-            return Ok(());
-        };
-        next = kickoff;
-        origin = crate::session::TurnOrigin::GoalContinuation;
+    drive(cli, session, input, Entry::Prompt(prompt, origin, kind)).await
+}
+
+pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<TerminalInput>) -> Result<()> {
+    drive(cli, session, input, Entry::Existing(id)).await
+}
+
+enum Entry<'a> {
+    Prompt(&'a str, crate::session::TurnOrigin<'a>, Option<WorkerInput>),
+    Existing(&'a str),
+}
+
+async fn drive(cli: &Cli, session: &Session, input: &mut Option<TerminalInput>, entry: Entry<'_>) -> Result<()> {
+    let (owner, _signals) = Shutdown::foreground()?;
+    let mut next = run_entry(cli, session, input, entry, &owner).await?;
+    while let Some(prompt) = next {
+        next = run_entry(cli, session, input, Entry::Prompt(&prompt, crate::session::TurnOrigin::GoalContinuation, None), &owner).await?;
     }
     Ok(())
 }
 
 /// A frontend that was killed cannot release its lease, which then expires
 /// within seconds. Wait that out; a frontend still heartbeating keeps the lease.
-async fn acquire_proposal_frontend(session: &Session) -> Result<deepseek_code_core::services::goal_proposals::Frontend> {
+async fn acquire_proposal_frontend(
+    session: &Session,
+) -> Result<deepseek_code_core::services::goal_proposals::Frontend> {
     use deepseek_code_core::services::goal_proposals::Frontend;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
     loop {
-        match Frontend::acquire(session.store.db.clone(), &session.id) {
-            Err(_) if std::time::Instant::now() < deadline => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+        let db = session.store.db.clone();
+        let id = session.id.clone();
+        match shutdown::off_thread(move || Frontend::try_acquire(db, &id)).await {
+            Err(_) if std::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await
+            }
             result => return result,
         }
     }
@@ -338,301 +373,316 @@ pub(crate) fn observation_status_with_since(
         }
     };
     if let Some(activity) = activity.filter(|activity| !activity.trim().is_empty()) {
-        let activity: String = crate::terminal::tool_view::plain_terminal_text(activity)
-            .chars()
-            .filter(|ch| !ch.is_control())
-            .collect();
-        detail.push_str(" · ");
-        detail.push_str(&activity);
+        let tool_headers = activity.starts_with(crate::terminal::change_view::RUNNING_MARKER);
+        let activity = crate::terminal::tool_view::plain_terminal_text(activity);
+        if tool_headers {
+            for header in activity.lines() {
+                detail.push('\n');
+                detail.extend(header.chars().filter(|ch| !ch.is_control()));
+            }
+        } else {
+            detail.push_str(" · ");
+            detail.extend(activity.chars().filter(|ch| !ch.is_control()));
+        }
     }
     Some(format!("{header}\n{detail}"))
 }
 
-async fn single_turn(
-    cli: &Cli,
-    session: &Session,
-    prompt: &str,
-    input: &mut Option<TerminalInput>,
-    origin: crate::session::TurnOrigin<'_>,
-    kind: Option<WorkerInput>,
-) -> Result<Option<String>> {
-    let root = &session.paths.data_dir;
-    if let Some(job) = settle_session(session)? {
-        anyhow::bail!("{} The current prompt was not submitted.", active_worker_message(&job));
-    }
-    if crate::observe::execution_lease_active(session)? {
-        anyhow::bail!(
-            "{} The current prompt was not submitted.",
-            crate::observe::running_notice(session)?
-        );
-    }
-    let provider = session.launch_provider().await?;
-    let executable = std::env::current_exe()?;
-    // Validate interactive configuration before launching a request that must survive us.
-    let history = crate::repl::prompt_history(session)?;
-    let status_bar = crate::session_commands::status_bar(session).await;
-    let model_label = status_bar.render_single_line(session.permission_mode());
-    let mut display = TurnDisplay::new_with_initial(
-        !crate::display_commands::load(session)?.focus,
-        session.permission_mode(),
-        &deepseek_code_core::data_layout::DataLayout::from_root(&root)
-            .config_file("keybindings.json"),
-        history,
-        Some(root),
-        Some(model_label),
-        Some(prompt.to_owned()),
-    )?
-    .with_workspace(&session.workspace);
-    display.set_status_bar(status_bar);
-    display.restore_numbers(session)?;
-    display.set_session_context(session, session.selected_session()?);
-    if display.is_live() {
-        display.set_transcript(crate::repl::transcript(session).unwrap_or_default());
-        display.set_todos(crate::background_commands::todo_items(&session.paths, &session.id));
-    }
-    let proposal_frontend = if display.live.is_some() {
+#[derive(Default)]
+struct ForegroundView {
+    display: Option<WorkerDisplay>,
+    proposal: Option<std::sync::Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
+}
+
+impl ForegroundView {
+    async fn proposal(&mut self, session: &Session, main_execution: bool, attached: Option<&str>) {
+        let Some(display) = self.display.as_ref().filter(|d| main_execution && d.live.is_some()) else { return };
         match acquire_proposal_frontend(session).await {
-            Ok(frontend) => Some(frontend),
+            Ok(frontend) => self.proposal = Some(std::sync::Arc::new(frontend)),
             Err(error) => {
-                // Goal proposals are auxiliary UI; losing their frontend must
-                // never abort the turn itself.
-                tracing::warn!(
-                    "Goal proposal frontend unavailable for session {}: {error:#}",
-                    session.id
-                );
-                display.notice("Goal proposal controls are unavailable; the turn continues.");
-                None
+                if let Some(id) = attached {
+                    log_job_observation(&session.paths.data_dir, id, &format!("Goal proposal frontend unavailable: {error:#}"));
+                    display.notice("Goal proposal controls are unavailable; task output continues.");
+                } else {
+                    tracing::warn!("Goal proposal frontend unavailable for {}: {error:#}", session.id);
+                    display.notice("Goal proposal controls are unavailable; the turn continues.");
+                }
             }
         }
-    } else { None };
-    let owner = session.binding.selected_session(&session.id)?;
-    let _admission = owner.hold_incarnation()?;
-    let job = {
+    }
+}
+
+async fn prepare_turn(
+    cli: &Cli, session: &Session, prompt: &str, origin: crate::session::TurnOrigin<'_>,
+    kind: Option<WorkerInput>, view: &mut ForegroundView, shutdown: &Shutdown,
+) -> Result<std::sync::Arc<Attachment>> {
+    let root = &session.paths.data_dir;
+    let id = uuid::Uuid::new_v4().to_string();
+    shutdown.running(async {
+        let data = root.clone();
+        let owner_id = session.id.clone();
+        let settled = shutdown::off_thread(move || deepseek_code_core::services::session_worker::settle_session(&data, &owner_id)).await?;
+        if let Some(job) = settled.active {
+            anyhow::bail!("{} The current prompt was not submitted.", active_worker_message(&job));
+        }
+        if crate::observe::execution_lease_active(session)? {
+            anyhow::bail!(
+                "{} The current prompt was not submitted.",
+                crate::observe::running_notice(session)?
+            );
+        }
+        let provider = session.launch_provider().await?;
+        let executable = crate::worker_executable()?;
+        let display = view.display.insert(open_display(session, &session.workspace, session.selected_session()?, Some(prompt.to_owned()), shutdown).await?);
+        if settled.recovered {
+            display.notice("Recovered interrupted worker state; previous work was preserved and will not be replayed.");
+        }
+        view.proposal(session, true, None).await;
+        let owner = session.binding.selected_session(&session.id)?;
+        let _admission = owner.hold_incarnation()?;
         use deepseek_code_core::services::session_worker::{self, Request};
-        let mut worker =
-            session_worker::ensure_worker(root, &executable, &session.id, &session.workspace)
-                .await?;
-        let arguments = crate::background_commands::turn_arguments(
-            cli,
-            &session.paths,
-            session,
-            &session.id,
-            prompt,
-            origin,
-            &provider,
-        )?;
-        let mut environment = vec![(
-            "DEEPSEEK_CODE_WORKER_AUTO_ROUTE".to_owned(),
-            session.auto_route.to_string(),
-        )];
-        if let Some(kind) = kind {
-            environment.push((INPUT_KEY.into(), serde_json::to_string(&kind)?));
-        }
-        if session_worker::call(&worker, &Request::Ping)
-            .await?
-            .generation_supported
-            != Some(true)
         {
-            session_worker::shutdown_worker(&worker)
-                .await
-                .context("Provider switch pending; observe the legacy job with /continue")?;
-            worker =
-                session_worker::ensure_worker(root, &executable, &session.id, &session.workspace)
+            let ready = || {
+                // Readiness also opens the session store and repairs the worker
+                // directory. Keep synchronous lock and filesystem waits off the coordinator.
+                let (data, exe, id, workspace) = (root.clone(), executable.clone(), session.id.clone(), session.workspace.clone());
+                let handle = tokio::runtime::Handle::current();
+                let stop = shutdown.clone();
+                shutdown::off_thread(move || handle.block_on(stop.running(session_worker::ensure_worker(&data, &exe, &id, &workspace))))
+            };
+            let mut worker = shutdown.running(ready()).await?;
+            let arguments = crate::background_commands::turn_arguments(
+                cli,
+                &session.paths,
+                session,
+                &session.id,
+                prompt,
+                origin,
+                &provider,
+            )?;
+            let mut environment = vec![(
+                "DEEPSEEK_CODE_WORKER_AUTO_ROUTE".to_owned(),
+                session.auto_route.to_string(),
+            )];
+            if let Some(kind) = kind {
+                environment.push((INPUT_KEY.into(), serde_json::to_string(&kind)?));
+            }
+            let ping = shutdown
+                .running(session_worker::call(&worker, &Request::Ping))
+                .await?;
+            if !ping.supports_foreground_submit() {
+                shutdown.running(session_worker::shutdown_worker(&worker))
+                    .await
+                    .context("Could not retire the legacy worker; observe its job with /continue")?;
+                worker = shutdown.running(ready()).await?;
+                let ping = shutdown
+                    .running(session_worker::call(&worker, &Request::Ping))
                     .await?;
-        }
-        let state = session.binding.read().context("Missing session binding")?;
-        environment.push((crate::worker_binding::SNAPSHOT_ENV.into(), serde_json::to_string(state.as_ref())?));
-        let id = uuid::Uuid::new_v4().to_string();
-        let response = session_worker::call(
-            &worker,
-            &Request::Submit {
+                ensure!(
+                    ping.supports_foreground_submit(),
+                    "Session worker does not support cancellable foreground submissions"
+                );
+            }
+            let state = session.binding.read().context("Missing session binding")?;
+            environment.push((crate::worker_binding::SNAPSHOT_ENV.into(), serde_json::to_string(state.as_ref())?));
+            let request = Request::ForegroundSubmit {
                 id: id.clone(),
                 prompt: prompt.into(),
                 arguments,
                 environment,
-            },
-        )
-        .await;
-        // Accepted jobs are durable even when the acknowledgement is lost. Never replay.
-        match jobs::get(root, &id) {
-            Ok(job) => job,
-            Err(error) => {
-                response?;
-                return Err(error);
-            }
+            };
+            shutdown.submit_turn(session, &worker, &request, &id, _admission).await
         }
-    };
-    drop(_admission);
-    present(session, &job, input, &mut display, true, proposal_frontend).await?;
-    if jobs::get(root, &job.id)?.status == "completed" { activate_goal_proposal(session, &job.id) } else { Ok(None) }
+    }).await
 }
 
-fn activate_goal_proposal(session: &Session, job: &str) -> Result<Option<String>> {
-    let kickoff = deepseek_code_core::services::goal_proposals::activate_from_job(&session.store.db, &session.id, &session.paths.data_dir, &session.workspace, &session.permissions, job)?;
-    if kickoff.is_some() { crate::session_commands::goal_notice("Approved session goal is now active."); }
-    Ok(kickoff)
+async fn run_entry(
+    cli: &Cli, session: &Session, input: &mut Option<TerminalInput>, entry: Entry<'_>, shutdown: &Shutdown,
+) -> Result<Option<String>> {
+    let _entry = shutdown.begin_entry()?;
+    let mut view = ForegroundView::default();
+    let outcome = async {
+        let (target, fresh, main) = match entry {
+            Entry::Prompt(prompt, origin, kind) => {
+                let target = prepare_turn(cli, session, prompt, origin, kind, &mut view, shutdown).await?;
+                (target, true, true)
+            }
+            Entry::Existing(id) => {
+                let target = Attachment::resolve(session, id, shutdown).await?;
+                let job = &target.job;
+                let main = shutdown.running(async {
+                    let root = &session.paths.data_dir;
+                    let main = is_main_execution(root, job, &session.id)?;
+                    let workspace = session.store.workspace(&job.session_id, &root.join("data/workspaces"))?;
+                    let execution = jobs::participant_execution(root, &session.selected_session()?, job)?;
+                    view.display = Some(open_display(session, &workspace, execution, None, shutdown).await?);
+                    view.proposal(session, main, Some(id)).await;
+                    Ok(main)
+                }).await?;
+                (target, false, main)
+            }
+        };
+        shutdown.running(async {
+            present(session, &target, input, view.display.as_mut().expect("foreground view opened"), fresh, &mut view.proposal, shutdown).await?;
+            if main && jobs::get(&session.paths.data_dir, &target.job.id)?.status == "completed" {
+                let kickoff = deepseek_code_core::services::goal_proposals::activate_if_running(
+                    &session.store.db, &session.id, &session.paths.data_dir, &session.workspace,
+                    &session.permissions, &target.job.id, || shutdown.enqueue(|| ()).context("Goal activation interrupted"),
+                )?;
+                if kickoff.is_some() { crate::session_commands::goal_notice("Approved session goal is now active."); }
+                Ok(kickoff)
+            } else { Ok(None) }
+        }).await
+    }.await;
+    shutdown.finish_entry(outcome, view.display.as_mut(), input, view.proposal).await
 }
 
-/// Attach to durable events only: never submit or recreate a worker request.
-pub async fn attach(cli: &Cli, session: &Session, id: &str, input: &mut Option<TerminalInput>) -> Result<()> {
-    let job = jobs::get(&session.paths.data_dir, id)?;
-    let _participants =
-        jobs::hold_attachment(&session.paths.data_dir, &job, &session.selected_session()?)?;
-    let workspace = session.store.workspace(
-        &job.session_id,
-        &session.paths.data_dir.join("data/workspaces"),
-    )?;
-    let status_bar = crate::session_commands::status_bar(session).await;
-    let model_label = status_bar.render_single_line(session.permission_mode());
-    let mut display = TurnDisplay::new_with_initial(
-        !crate::display_commands::load(session)?.focus,
-        session.permission_mode(),
-        &session.paths.layout().config_file("keybindings.json"),
-        crate::repl::prompt_history(session)?,
-        Some(&session.paths.data_dir),
-        Some(model_label),
-        None,
-    )?
-    .with_workspace(&workspace);
-    display.set_status_bar(status_bar);
-    display.restore_numbers(session)?;
-    display.set_session_context(
-        session,
-        jobs::participant_execution(&session.paths.data_dir, &session.selected_session()?, &job)?,
-    );
-    display.notice(&format!(
-        "Attached to task {id}. Esc cancels; Ctrl+B or /background detaches without restarting."
-    ));
-    if job.session_id != session.id {
-        display.notice("Follow-up prompts are queued to your current session after this view closes; they do not steer the attached child. /btw uses your current session context.");
+async fn open_display(
+    session: &Session,
+    workspace: &std::path::Path,
+    execution: deepseek_code_core::db::session_store::SessionDb,
+    prompt: Option<String>,
+    shutdown: &Shutdown,
+) -> Result<WorkerDisplay> {
+    let interactive = !crate::display_commands::load(session)?.focus;
+    let status = crate::session_commands::status_bar(session).await;
+    let mode = session.permission_mode();
+    let keys = session.paths.layout().config_file("keybindings.json");
+    let history = crate::repl::prompt_history(session)?;
+    let root = session.paths.data_dir.clone();
+    let workspace = workspace.to_owned();
+    let selected = session.selected_session()?;
+    let counts = session.background_counts();
+    let prompt_turn = prompt.is_some();
+    let client = crate::background_commands::panel::Client::new(session, Some(shutdown.clone()));
+    let cancel = shutdown.clone();
+    let display = WorkerDisplay::start(shutdown, move || {
+        let label = status.render_single_line(mode);
+        let mut view = TurnDisplay::new_with_cancel(interactive, mode, &keys, history, Some(&root),
+            Some(label), prompt, Some(Box::new(move |cause| cancel.cancel(cause))))?.with_workspace(&workspace);
+        view.set_panel_client(client);
+        view.set_status_bar(status);
+        view.restore_session_numbers(&selected)?;
+        view.set_execution_context(&root, execution, Some(counts));
+        Ok(view)
+    }).await?;
+    if prompt_turn && display.live.is_some() {
+        let transcript = crate::repl::transcript(session).unwrap_or_default();
+        let todos = crate::background_commands::todo_items(&session.paths, &session.id);
+        display.update(move |view| {
+            view.set_transcript(transcript);
+            view.set_todos(todos);
+        });
     }
-    let main_execution = is_main_execution(&session.paths.data_dir, &job, &session.id)?;
-    let proposal_frontend = if display.live.is_some() && main_execution {
-        match acquire_proposal_frontend(session).await {
-            Ok(frontend) => Some(frontend),
-            Err(error) => {
-                log_job_observation(
-                    &session.paths.data_dir,
-                    id,
-                    &format!("Goal proposal frontend unavailable: {error:#}"),
-                );
-                display.notice("Goal proposal controls are unavailable; task output continues.");
-                None
-            }
-        }
-    } else { None };
-    present(session, &job, input, &mut display, false, proposal_frontend).await?;
-    let kickoff = if main_execution && jobs::get(&session.paths.data_dir, &job.id)?.status == "completed" { activate_goal_proposal(session, &job.id)? } else { None };
-    if let Some(kickoff) = kickoff {
-        Box::pin(turn(
-            cli,
-            session,
-            &kickoff,
-            input,
-            crate::session::TurnOrigin::GoalContinuation,
-            None,
-        ))
-        .await?;
-    }
-    Ok(())
+    Ok(display)
 }
 
 fn is_main_execution(root: &std::path::Path, job: &jobs::Job, session: &str) -> Result<bool> {
     Ok(job.session_id == session && deepseek_code_core::services::session_worker::job_execution_session(root, job)? == session)
 }
 
-pub(crate) fn cancel_job(session: &Session, id: &str) -> Result<()> {
-    let _participants = jobs::hold_attachment(
-        &session.paths.data_dir,
-        &jobs::get(&session.paths.data_dir, id)?,
-        &session.selected_session()?,
-    )?;
-    let job = jobs::cancel(&session.paths.data_dir, id)?;
-    let execution_session = deepseek_code_core::services::session_worker::job_execution_session(
-        &session.paths.data_dir,
-        &job,
-    )?;
-    deepseek_code_core::services::async_hooks::signal_cancel(&session.paths.data_dir, &execution_session);
-    if is_main_execution(&session.paths.data_dir, &job, &session.id)? {
-        deepseek_code_core::services::goal_proposals::discard(&session.store.db, &session.id)?;
+async fn present(
+    session: &Session,
+    attachment: &Attachment,
+    input: &mut Option<TerminalInput>,
+    display: &mut WorkerDisplay,
+    sync_plan_mode: bool,
+    proposal: &mut Option<std::sync::Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
+    shutdown: &Shutdown,
+) -> Result<()> {
+    let job = &attachment.job;
+    // The relay can request a stop while a live command is in synchronous I/O.
+    // Dropping the set unsubscribes when this presentation ends.
+    let mut remote_listener = tokio::task::JoinSet::new();
+    if let Some(relay) = session.remote_relay() {
+        let mut interrupts = relay.interrupts();
+        let stop = shutdown.clone();
+        remote_listener.spawn(async move {
+            interrupts.next().await;
+            stop.cancel("Remote Control");
+        });
     }
-    Ok(())
+    let result = observe(
+        session,
+        &job.id,
+        &job.parent_session_id,
+        input,
+        display,
+        sync_plan_mode,
+        proposal,
+        shutdown,
+    )
+    .await;
+    if matches!(result, Ok(true)) {
+        shutdown.release();
+    }
+    finish_observation(session, job, input, display, result).await
 }
 
-async fn present(
+// A lost heartbeat or unreadable state ends the view without completing its calls.
+fn view_detached(result: &Result<bool>, failed_view_job: Option<&jobs::Job>) -> bool {
+    match result {
+        Ok(detached) => *detached,
+        Err(_) => !failed_view_job.is_some_and(finished_job),
+    }
+}
+
+async fn finish_observation(
     session: &Session,
     job: &jobs::Job,
     input: &mut Option<TerminalInput>,
-    display: &mut TurnDisplay,
-    sync_plan_mode: bool,
-    proposal_frontend: Option<deepseek_code_core::services::goal_proposals::Frontend>,
+    display: &mut WorkerDisplay,
+    result: Result<bool>,
 ) -> Result<()> {
-    let _participants =
-        jobs::hold_attachment(&session.paths.data_dir, job, &session.selected_session()?)?;
-    let root = &session.paths.data_dir;
-    let result = observe(session, &job.id, &job.parent_session_id, input, display, sync_plan_mode, proposal_frontend).await;
-    let still_running = result.is_err()
-        && jobs::get(root, &job.id)
-            .is_ok_and(|job| matches!(job.status.as_str(), "starting" | "running"));
-    if still_running {
-        // Observation is not execution: a failed view must never cancel work.
-        let _ = jobs::detach(root, &job.id, &job.parent_session_id);
-        display.notice(&format!("Task {} continues in the background after a view error. Use /tasks attach {} to return; /tasks show {} contains the original diagnostic.", job.id, job.id, job.id));
-    }
-    // Raw engine events and terminal error remain in the durable job logs.
-    // Present one sanitized diagnostic before the REPL resumes.
-    let error_text = result.as_ref().err().map(|error| {
-        if still_running {
-            return format!(
-                "Task view failed; worker continues. Details: /tasks show {}",
-                job.id
-            );
-        }
-        let state = jobs::get(root, &job.id).ok();
-        failure_message(
-            &job.id,
-            state
-                .as_ref()
-                .map(|job| job.status.as_str())
-                .unwrap_or("failed"),
-            &format!("{error:#}"),
-        )
-    });
-    if let Err(error) = &result {
-        use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(
-            root.join("tasks/background")
-                .join(&job.id)
-                .join("stderr.log"),
-        ) {
-            let _ = writeln!(file, "Frontend observed: {error:#}");
-        }
-    }
-    let footer = if matches!(result, Ok(true)) {
-        Some("detached - worker continues")
+    let paths = session.paths.clone();
+    let store = session.store.db.clone();
+    let binding = session.binding.clone();
+    let owner = session.id.clone();
+    let job = job.clone();
+    let closing_shells = if display.live.is_some() {
+        Some(session.closing_shell_count().await)
     } else {
-        error_text.as_deref()
+        None
     };
-    if display.is_live() {
-        display.set_running_shells(session.closing_shell_count().await);
-        display.set_running_agents(crate::background_commands::running_agents(&session.paths, &session.store.db, &session.id).len());
-    }
-    if !display.is_live() {
-        if let Some(message) = error_text.as_deref() {
-            display.notice(message);
+    // Even a normal completion can be interrupted while inspecting the store
+    // or draining the terminal. The observer remains available to take over.
+    let (actions, outcome) = display.finish_with(move |view| {
+        let root = &paths.data_dir;
+        let mut error_text = None;
+        let state = result.as_ref().err().and_then(|_| jobs::get(root, &job.id).ok());
+        if view_detached(&result, state.as_ref()) {
+            view.detach_pending();
         }
-    }
-    for action in display.finish(footer) {
+        if let Err(error) = &result {
+            log_job_observation(root, &job.id, &format!("Frontend observed: {error:#}"));
+            let running = state.as_ref().is_some_and(|j| matches!(j.status.as_str(), "starting" | "running"));
+            error_text = Some(if running {
+                let _ = jobs::detach(root, &job.id, &job.parent_session_id);
+                view.notice(&format!("Task {} continues in the background after a view error. Use /tasks attach {} to return; /tasks show {} contains the original diagnostic.", job.id, job.id, job.id));
+                format!("Task view failed; worker continues. Details: /tasks show {}", job.id)
+            } else {
+                failure_message(&job.id, state.as_ref().map(|j| j.status.as_str()).unwrap_or("failed"), &format!("{error:#}"))
+            });
+        }
+        if let Some(shells) = closing_shells {
+            view.set_running_shells(shells);
+            view.set_running_agents(crate::background_commands::running_agents(&paths, &store, &owner).len());
+        } else if let Some(message) = error_text.as_deref() {
+            view.notice(message);
+        }
+        let footer = if matches!(result, Ok(true)) { Some("detached - worker continues") } else { error_text.as_deref() };
+        let actions = view.finish(footer);
+        if let Err(error) = crate::repl::save_completion_with(root, || binding.selected_session(&owner)) {
+            eprintln!("Could not save turn completion status: {error}");
+        }
+        (actions, error_text.map(PresentedFailure))
+    })?.await.context("Worker output stopped")?.context("Worker view already finished")?;
+    for action in actions.into_iter().chain(display.pending_actions()) {
         restore(input, action);
     }
-    if let Err(error) = crate::repl::save_completion(session) {
-        eprintln!("Could not save turn completion status: {error}");
-    }
-    match result {
-        Ok(_) => Ok(()),
-        Err(_) => {
-            Err(PresentedFailure(error_text.unwrap_or_else(|| "Request failed".into())).into())
-        }
+    match outcome {
+        Some(error) => Err(error.into()),
+        None => Ok(()),
     }
 }
 
@@ -654,20 +704,29 @@ async fn observe(
     id: &str,
     owner: &str,
     input: &mut Option<TerminalInput>,
-    display: &mut TurnDisplay,
+    display: &mut WorkerDisplay,
     sync_plan_mode: bool,
-    proposal_frontend: Option<deepseek_code_core::services::goal_proposals::Frontend>,
+    proposal_frontend: &mut Option<std::sync::Arc<deepseek_code_core::services::goal_proposals::Frontend>>,
+    shutdown: &Shutdown,
 ) -> Result<bool> {
     let root = &session.paths.data_dir;
     let initial_job = jobs::get(root, id)?;
     let execution_session = deepseek_code_core::services::session_worker::job_execution_session(root, &initial_job)?;
     let child_target = (execution_session != initial_job.session_id).then_some(execution_session);
-    if let Some(child) = &child_target {
-        display.notice(&format!("Task controls apply to owned child session {child}."));
+    let mut streamed = false;
+    let mut notices = Vec::new();
+    if !sync_plan_mode {
+        notices.push(serde_json::json!({"type": "notice", "message": format!("Attached to task {id}. Esc cancels; Ctrl+B or /background detaches without restarting.")}));
+        if initial_job.session_id != session.id {
+            notices.push(serde_json::json!({"type": "notice", "message": "Follow-up prompts are queued to your current session after this view closes; they do not steer the attached child. /btw uses your current session context."}));
+        }
     }
+    if let Some(child) = &child_target {
+        notices.push(serde_json::json!({"type": "notice", "message": format!("Task controls apply to owned child session {child}.")}));
+    }
+    display.events(notices, &mut streamed).await?;
     let sync_mode = child_target.is_none() && may_sync_permission_mode(&session.id, &initial_job.session_id, &initial_job.status, sync_plan_mode);
     let mut cursor = 0;
-    let mut streamed = false;
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut answered = std::collections::HashSet::new();
@@ -688,7 +747,6 @@ async fn observe(
         >,
     > = None;
     let mut pending_mcp = std::collections::VecDeque::<crate::mcp_menu::LiveMcpAction>::new();
-    let mut cancelled = false;
     // Messages typed during this job that the model has not read yet.
     let mut queued_inputs = Vec::<String>::new();
     let mut notified = std::time::Instant::now();
@@ -700,24 +758,17 @@ async fn observe(
     let mut current_proposal = None;
     // Goal proposals are auxiliary UI. This frontend may be replaced while a
     // turn runs; that must never end the task view.
-    let mut proposal_frontend = proposal_frontend;
     let mut proposal_reacquired = false;
     let relay = session.remote_relay();
     let mut remote_request: Option<deepseek_code_core::services::remote_control::PermissionRequest> = None;
-    let mut remote_interrupts = session.remote_interrupts();
     let mut local_hooks = deepseek_code_core::services::hook_progress::subscribe(&session.id);
     let mut local_hook_ids = Vec::new();
     for (id, message) in local_hooks.snapshot() {
         display.hook_progress(&id, Some(&message));
         local_hook_ids.push(id);
     }
-    // The count is captured before the first poll, so a Ctrl-C that arrives
-    // while a tick or an event is being handled still cancels the worker. The
-    // loop keeps watching after cancelling, so the branch rearms.
-    let mut interrupt = crate::signals::interrupt_scope();
-    let mut termination_handled = false;
-    let mut terminal_actions_open = true;
     loop {
+        if shutdown.started() { return Ok(false); }
         tokio::select! {
             hooks = local_hooks.changed() => {
                 for id in local_hook_ids.drain(..) { display.hook_progress(&id, None); }
@@ -728,7 +779,10 @@ async fn observe(
             },
             _ = tick.tick() => {
                 if proposal_retry.due(std::time::Instant::now()) {
-                  let polled = proposal_frontend.as_ref().map(|frontend| frontend.poll());
+                  let polled = match proposal_frontend.clone() {
+                    Some(frontend) => Some(display.dispatch(move || frontend.poll())?.await.context("Worker view stopped")?),
+                    None => None,
+                  };
                   match polled {
                     Some(Ok(proposal)) => {
                         if let Some(elapsed) = proposal_retry.recovered(std::time::Instant::now()) {
@@ -750,15 +804,17 @@ async fn observe(
                         current_proposal = None;
                         shown_proposal = None;
                         if let Some(live) = &display.live { live.goal_proposal(None); }
-                        proposal_frontend = if proposal_reacquired {
+                        *proposal_frontend = if proposal_reacquired {
                             None
                         } else {
                             proposal_reacquired = true;
                             use deepseek_code_core::services::goal_proposals::Frontend;
-                            match Frontend::acquire(session.store.db.clone(), &session.id) {
+                            let db = session.store.db.clone();
+                            let owner = session.id.clone();
+                            match display.dispatch(move || Frontend::try_acquire(db, &owner))?.await.context("Worker view stopped")? {
                                 Ok(frontend) => {
                                     log_job_observation(root, id, "Goal proposal frontend reacquired");
-                                    Some(frontend)
+                                    Some(std::sync::Arc::new(frontend))
                                 }
                                 Err(retry) => {
                                     log_job_observation(root, id, &format!("Goal proposal frontend could not be reacquired: {retry:#}"));
@@ -780,7 +836,11 @@ async fn observe(
                     shown_proposal = proposal.as_ref().map(|p| p.id.clone());
                     if let Some(live) = &display.live { live.goal_proposal(proposal.map(|p| (p.id, p.condition))); }
                 }
-                let observation = jobs::events_since(root, id, owner, cursor);
+                let observation = {
+                    let root = root.clone();
+                    let (id, owner) = (id.to_owned(), owner.to_owned());
+                    display.dispatch(move || jobs::events_since(&root, &id, &owner, cursor))?.await.context("Worker view stopped")?
+                };
                 let (job, next, events) = match observation {
                     Ok(observed) => {
                         if let Some(elapsed) = state_retry.recovered(std::time::Instant::now()) {
@@ -802,37 +862,36 @@ async fn observe(
                 };
                 let drained = cursor == next;
                 cursor = next;
-                let finished_mode = job.finished_ms.is_some() && matches!(job.status.as_str(), "completed" | "failed" | "cancelled");
+                let finished_mode = finished_job(&job);
                 let refresh_mode = sync_mode && job.session_id == session.id
                     && (events.iter().any(permission_event) || (finished_mode && !final_mode_synced));
                 if refresh_mode {
                     match refresh_permission_mode(session, &job).await {
-                        Ok(mode) => { display.set_permission_mode(mode); final_mode_synced = finished_mode; },
+                        Ok(mode) => { display.update(move |view| view.set_permission_mode(mode)); final_mode_synced = finished_mode; },
                         Err(error) => display.notice(&format!("Could not refresh permission mode; keeping last confirmed mode: {error:#}")),
                     }
                 }
                 if let Some(child) = &child_target {
                     if events.iter().any(|event| permission_event(event) || event["type"] == "owned_child_wake") || (finished_mode && !final_mode_synced) {
                         match refresh_child_permission_mode(session, &job, child).await {
-                            Ok(mode) => { display.set_permission_mode(mode); final_mode_synced = finished_mode; },
+                            Ok(mode) => { display.update(move |view| view.set_permission_mode(mode)); final_mode_synced = finished_mode; },
                             Err(error) => display.notice(&format!("Child {child} mode unavailable: {error:#}")),
                         }
                     }
                 }
+                let mut batch = Vec::with_capacity(events.len());
                 for event in events {
-                    if event["type"] == "text" { streamed = true; }
                     if let Some(text) = event["text"].as_str().filter(|_| event["type"] == "queued_input") {
                         if let Some(index) = queued_inputs.iter().position(|queued| queued == text) { queued_inputs.remove(index); }
                     }
-                    if event["type"] == "result" {
-                        if let Some(text) = result_text(&event, streamed) { render_text(display, text)?; }
-                        streamed = false;
+                    if event["type"] == "context_reset" && display.live.is_some() {
+                        display.events(std::mem::take(&mut batch), &mut streamed).await?;
+                        let status = crate::session_commands::status_bar(session).await;
+                        display.update(move |view| view.set_status_bar(status));
                     }
-                    if event["type"] == "context_reset" && display.is_live() {
-                        display.set_status_bar(crate::session_commands::status_bar(session).await);
-                    }
-                    render(display, &event)?;
+                    batch.push(event);
                 }
+                display.events(batch, &mut streamed).await?;
                 let question = jobs::pending_question(root, id, owner)?;
                 let current = question.as_ref().map(|question| question.request_id.as_str());
                 // Dropping a stale remote request cancels it on the remote client.
@@ -849,12 +908,12 @@ async fn observe(
                     // only its answer draft and restore the queued prompt draft.
                     pending = None;
                     pending_plan = None;
-                    display.set_activity("Working");
+                    display.update(|view| view.set_activity("Working"));
                 }
                 if plain_pending.as_ref().is_some_and(|(request, _)| Some(request.as_str()) != current) {
                     plain_pending = None;
                     if let Some(reader) = input.as_mut() { reader.dismiss_answer().await?; }
-                    display.set_activity("Working");
+                    display.update(|view| view.set_activity("Working"));
                 }
                 if pending.is_none() && plain_pending.is_none() && agent_pending.is_none() && question.is_none() {
                     if let (Some(live), Some((job, description, agent))) = (&display.live, crate::background_commands::agent_question(&session.paths, session)) {
@@ -902,15 +961,23 @@ async fn observe(
                 }
                 if drained && !matches!(job.status.as_str(), "starting"|"running") {
                     if job.session_id == owner && matches!(job.status.as_str(),"completed"|"failed"|"cancelled") {jobs::acknowledge_foreground(root,id,owner)?;}
-                    if matches!(job.status.as_str(), "failed" | "cancelled") {
-                        display.finish_interrupted_calls();
+                    if finished_job(&job) && job.status != "completed" {
+                        display.update(TurnDisplay::finish_interrupted_calls);
                     }
                     ensure!(job.status == "completed", "Worker {}: {}{}", id, job.status, job.error.map(|error|format!(" - {error}")).unwrap_or_default());
                     if side.is_none() && !has_proposal { return Ok(false); }
-                    display.set_activity(if has_proposal { "Task complete · goal proposal awaiting your choice" } else { "Main task complete - finishing side question" });
+                    display.update(move |view| view.set_activity(if has_proposal { "Task complete · goal proposal awaiting your choice" } else { "Main task complete - finishing side question" }));
                 }
                 if notified.elapsed() >= std::time::Duration::from_secs(1) {
-                    match crate::background_commands::collect_completed(session) {
+                    let paths = session.paths.clone();
+                    let store = deepseek_code_core::runtime::SessionStore::new(session.store.db.clone());
+                    let owner = session.id.clone();
+                    let binding = session.binding.clone();
+                    let replayed = session.replayed_peer_notices.clone();
+                    let notices = display.dispatch(move || {
+                        crate::background_commands::collect_completed_for(&paths, &store, &owner, &binding, &replayed)
+                    })?.await.context("Worker view stopped")?;
+                    match notices {
                         Ok(notices) => {
                             notification_error = None;
                             for notice in notices { display.notice(&notice); }
@@ -937,10 +1004,7 @@ async fn observe(
                     if let Some(reader) = input.as_mut() { reader.dismiss_answer().await?; }
                 }
                 display.notice(if allowed { "Remote Control allowed the tool request." } else { "Remote Control denied the tool request." });
-                display.set_activity("Working");
-            },
-            _ = remote_interrupts.next() => {
-                if !cancelled { cancel_job(session, id)?; cancelled = true; display.notice("Remote Control interrupted the turn."); display.set_activity("Cancelling worker"); }
+                display.update(|view| view.set_activity("Working"));
             },
             answer = async { match agent_pending.as_mut() { Some((_, _, answer)) => answer.await, None => std::future::pending().await } } => {
                 let (job, request, _) = agent_pending.take().unwrap();
@@ -962,7 +1026,8 @@ async fn observe(
                     }
                     if crate::terminal::plan_view::decide(&answer, false, false).rejected {
                         let width = crate::terminal::size().0.saturating_sub(1) as usize;
-                        display.styled_lines(crate::terminal::plan_view::rejected(&plan, width));
+                        let lines = crate::terminal::plan_view::rejected(&plan, width);
+                        display.update(move |view| view.styled_lines(lines));
                     }
                     answer = format!("plan:{answer}");
                 }
@@ -971,11 +1036,12 @@ async fn observe(
                 }
                 answer_if_current(root, id, owner, &request, &answer)?;
                 answered.insert(request);
-                display.set_activity("Working");
+                display.update(|view| view.set_activity("Working"));
             },
             answer = async {
                 if let (Some((_, question)), Some(reader)) = (plain_pending.as_ref(), input.as_mut()) {
-                    reader.read_answer(question).await
+                    let stop = shutdown.clone();
+                    reader.read_answer_with_interrupt(question, Some(Box::new(move || stop.cancel("Ctrl+C")))).await
                 } else { std::future::pending().await }
             } => {
                 let (request, _) = plain_pending.take().unwrap();
@@ -983,26 +1049,21 @@ async fn observe(
                 if answer.is_err() { crate::signals::check_terminal_hangup(); }
                 if crate::signals::terminating() { continue; }
                 if answer.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted) {
-                    if !cancelled {
-                        cancel_job(session, id)?;
-                        cancelled = true;
-                        display.set_activity("Cancelling worker");
-                    }
-                    answered.insert(request);
-                    continue;
+                    shutdown.cancel("Ctrl+C");
+                    return Ok(false);
                 }
                 if let Some(answer) = answer? { answer_if_current(root, id, owner, &request, &answer)?; }
                 answered.insert(request);
-                display.set_activity("Working");
+                display.update(|view| view.set_activity("Working"));
             },
-            action = display.action(), if terminal_actions_open => {
-                // A closed action channel remains ready forever. Cancel once
-                // and let the observer sleep between worker status checks.
-                terminal_actions_open = action.is_some();
+            action = display.action() => {
                 match action {
                     Some(Action::GoalDecision { id, approved }) => {
-                        if let Some(frontend) = proposal_frontend.as_ref() {
-                            match frontend.decide(&id, approved, root, &session.workspace, &session.permissions) {
+                        if let Some(frontend) = proposal_frontend.clone() {
+                            let root = root.clone();
+                            let workspace = session.workspace.clone();
+                            let permissions = session.permissions.clone();
+                            match display.dispatch(move || frontend.decide(&id, approved, &root, &workspace, &permissions))?.await.context("Worker view stopped")? {
                                 Ok(true) => display.notice(if approved { "Goal approved. It will start after the current turn finishes." } else { "Goal proposal declined. Current work continues." }),
                                 Ok(false) => display.notice("That goal proposal is no longer current."),
                                 Err(error) => display.notice(&format!("Goal proposal not approved: {error:#}")),
@@ -1029,7 +1090,7 @@ async fn observe(
                             Ok::<_, anyhow::Error>(mode)
                         }.await;
                         match change {
-                            Ok(mode) => display.set_permission_mode(mode),
+                            Ok(mode) => display.update(move |view| view.set_permission_mode(mode)),
                             Err(error) => display.notice(&format!("Permission mode unchanged: {error:#}")),
                         }
                     },
@@ -1049,14 +1110,13 @@ async fn observe(
                         return Ok(true);
                     },
                     Some(Action::Cancel) | None => {
-                        if jobs::get(root, id)?.status == "completed" { return Ok(false); }
-                        if !cancelled { cancel_job(session, id)?; cancelled = true; display.set_activity("Cancelling worker"); }
+                        if !shutdown.started() { shutdown.cancel("terminal input"); }
+                        return Ok(false);
                     },
                     Some(Action::SideQuestion(question)) => {
                         if side.is_none() { side=Some(Box::pin(async move { crate::background_commands::side_question(session, &question).await })); }
                         else { display.notice("A side question is already running."); }
                     },
-                    Some(Action::Tasks(call)) => call.answer(session).await,
                     Some(Action::McpMenu(req)) => {
                         let action = crate::mcp_menu::LiveMcpAction::Menu(req);
                         if mcp_task.is_none() {
@@ -1078,7 +1138,8 @@ async fn observe(
                         if crate::session_commands::is_live_inspection(&prompt) {
                             if let Some(message) = crate::session_commands::live_inspection(session, &prompt).await {
                                 display.inspection(&prompt, &message);
-                                display.set_model_label(&crate::session_commands::model_label(session).await);
+                                let label = crate::session_commands::model_label(session).await;
+                                display.update(move |view| view.set_model_label(&label));
                             }
                             continue;
                         }
@@ -1088,25 +1149,27 @@ async fn observe(
                             } else if let Some(message) = crate::session_commands::live_inspection(session, &prompt).await {
                                 // Answered here so status never waits for a long tool call.
                                 if !matches!(prompt.trim(), "/effort +" | "/effort -") || !message.starts_with("Reasoning effort:") { display.inspection(&prompt, &message); }
-                                display.set_model_label(&crate::session_commands::model_label(session).await);
+                                let label = crate::session_commands::model_label(session).await;
+                                display.update(move |view| view.set_model_label(&label));
                             } else {
-                                if let Some(goal) = deepseek_code_core::services::session_goals::active(&session.store.db, &session.id)?.filter(|g|g.state == "waiting") {
-                                    deepseek_code_core::services::session_goals::pause(&session.store.db, &session.id, &goal.id, "New user input interrupted the retry delay")?;
-                                    jobs::cancel(root, id)?;
-                                    cancelled = true;
-                                }
-                                if child_target.is_none() && crate::session::queues_mid_turn(&prompt) && display.is_live() {
+                                let waiting_goal = deepseek_code_core::services::session_goals::active(&session.store.db, &session.id)?.filter(|g|g.state == "waiting");
+                                if child_target.is_none() && crate::session::queues_mid_turn(&prompt) && display.live.is_some() {
                                     // As in the reference CLI the running turn reads it after its
                                     // next tool results; unread messages become the next prompt.
                                     crate::images::share(&session.id, &prompt);
                                     session.selected_session()?.enqueue_cli_input(deepseek_code_core::services::input_queue::QueueOrigin::User, &prompt)?;
                                     queued_inputs.push(prompt);
-                                    display.queued(queued_inputs.clone());
+                                    let queued = queued_inputs.clone();
+                                    display.update(move |view| view.queued(queued));
                                 } else {
                                     if let Some(notice) = crate::session_commands::queued_notice(&prompt) {
                                         display.notice(&notice);
                                     }
                                     restore(input, Action::Submit(prompt));
+                                }
+                                if let Some(goal) = waiting_goal {
+                                    shutdown.interrupt_goal(goal.id);
+                                    return Ok(false);
                                 }
                                 if jobs::get(root, id)?.status == "completed" { return Ok(false); }
                             }
@@ -1120,8 +1183,8 @@ async fn observe(
                     Some(Action::EditQueued) => {
                         let taken = crate::session::recall_queued(session, input, &queued_inputs)?;
                         queued_inputs.clear();
-                        display.queued(Vec::new());
-                        if !taken.is_empty() { display.set_draft(&taken.join("\n")); }
+                        display.update(|view| view.queued(Vec::new()));
+                        if !taken.is_empty() { display.update(move |view| view.set_draft(&taken.join("\n"))); }
                     },
                     Some(Action::Queue(prompt)) => {
                         // Tracked with steered input so a later update keeps it on screen.
@@ -1137,18 +1200,10 @@ async fn observe(
             },
             outcome = async { match mcp_task.as_mut() { Some(task) => task.await, None => std::future::pending().await } } => {
                 mcp_task = None;
-                crate::mcp_menu::apply_live_outcome(display, outcome);
+                display.update(move |view| crate::mcp_menu::apply_live_outcome(view, outcome));
                 if let Some(next) = pending_mcp.pop_front() {
                     mcp_task = Some(Box::pin(crate::mcp_menu::run_live_mcp(session, next)));
                 }
-            },
-            _ = interrupt.interrupted(), if !termination_handled => {
-                if !cancelled { cancel_job(session, id)?; cancelled = true; display.set_activity("Cancelling worker"); }
-                // A termination stays signalled; after cancelling once, keep
-                // observing without selecting it again, or the loop would spin
-                // until the worker ends.
-                termination_handled = crate::signals::terminating();
-                interrupt.rearm();
             },
         }
     }
@@ -1244,16 +1299,12 @@ async fn refresh_permission_mode_with_query(
         job.session_id == session.id,
         "Permission mode belongs to another session"
     );
-    let terminal = |job: &jobs::Job| {
-        job.finished_ms.is_some()
-            && matches!(job.status.as_str(), "completed" | "failed" | "cancelled")
-    };
     let persisted = || {
         session_permission_mode::load(&session.store.db, &session.id)?
             .ok_or_else(|| anyhow::anyhow!("Final permission mode unavailable"))
     };
     // Historical events only trigger a query; their old mode is never applied.
-    let mode = if terminal(job) {
+    let mode = if finished_job(job) {
         persisted()?
     } else {
         match query.await {
@@ -1263,7 +1314,7 @@ async fn refresh_permission_mode_with_query(
                 // Only a fresh terminal record for this session authorizes the
                 // persisted fallback; active IPC failures remain visible.
                 let finished = jobs::get(&session.paths.data_dir, &job.id)
-                    .is_ok_and(|latest| latest.session_id == session.id && terminal(&latest));
+                    .is_ok_and(|latest| latest.session_id == session.id && finished_job(&latest));
                 if !finished {
                     return Err(error);
                 }
@@ -1804,7 +1855,7 @@ mod failure_tests {
         // Cancelling an idle child also leaves the parent's separate approval intact.
         job.status = "running".into(); job.finished_ms = None; job.heartbeat_ms = chrono::Utc::now().timestamp_millis() as u64;
         std::fs::write(directory.join("state.json"), serde_json::to_vec(&job).unwrap()).unwrap();
-        cancel_job(&session, &id).unwrap();
+        cancel_job(&session, &id).await.unwrap();
         assert!(goal_proposals::activate(&session.store.db, &parent, &paths.data_dir, &session.workspace, &session.permissions).unwrap().is_some());
         session_goals::clear(&session.store.db, &parent).unwrap();
         let frontend = goal_proposals::Frontend::acquire(session.store.db.clone(), &parent).unwrap();
@@ -1814,7 +1865,7 @@ mod failure_tests {
         frontend.decide(&proposal.id, true, &paths.data_dir, &session.workspace, &session.permissions).unwrap();
         std::fs::remove_file(directory.join("owned-child.json")).unwrap();
         assert!(is_main_execution(&paths.data_dir, &job, &parent).unwrap());
-        cancel_job(&session, &id).unwrap();
+        cancel_job(&session, &id).await.unwrap();
         assert!(goal_proposals::activate(&session.store.db, &parent, &paths.data_dir, &session.workspace, &session.permissions).unwrap().is_none());
         assert!(session_goals::active(&session.store.db, &parent).unwrap().is_none());
     }
@@ -1961,8 +2012,28 @@ mod failure_tests {
         assert!(jobs::authorize_attachment(&paths.data_dir, &job, &child).is_err());
     }
 
-    #[tokio::test]
-    async fn failed_observation_preserves_running_job_and_original_diagnostic() {
+    #[test]
+    fn heartbeat_loss_and_disconnection_leave_pending_calls_unsettled() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let dir = root.path().join("tasks/background").join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = serde_json::json!({
+            "id": id, "parent_session_id": "parent", "session_id": "worker", "title": "Bash",
+            "status": "running", "heartbeat_ms": 1, "started_ms": 1, "launched": true
+        });
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        let mut job = jobs::get(root.path(), &id).unwrap();
+        assert_eq!(job.status, "unresponsive");
+        let error = Err(anyhow::anyhow!("lost worker connection"));
+        assert!(view_detached(&error, Some(&job)));
+        assert!(view_detached(&error, None));
+        job.status = "cancelled".into();
+        job.finished_ms = Some(2);
+        assert!(!view_detached(&error, Some(&job)));
+    }
+
+    async fn running_job_fixture() -> (tempfile::TempDir, Cli, Session, jobs::Job) {
         use clap::Parser;
         let temp = tempfile::tempdir().unwrap();
         let paths = deepseek_code_core::runtime::RuntimePaths::new(temp.path().join("data")).unwrap();
@@ -2010,6 +2081,125 @@ mod failure_tests {
             serde_json::to_vec(&job).unwrap(),
         )
         .unwrap();
+        (temp, cli, session, job)
+    }
+
+    #[tokio::test]
+    async fn termination_bounds_a_worker_that_never_settles() {
+        check_worker_termination("termination_bounds_a_worker_that_never_settles", false).await;
+    }
+
+    #[tokio::test]
+    async fn termination_bounds_cancellation_with_a_held_sqlite_writer() {
+        check_worker_termination(
+            "termination_bounds_cancellation_with_a_held_sqlite_writer",
+            true,
+        )
+        .await;
+    }
+
+    async fn check_worker_termination(test: &str, hold_writer: bool) {
+        use std::time::Duration;
+
+        // Termination is process-wide and sticky. Give this observer its own process.
+        const CHILD: &str = "DCL_TEST_STUCK_WORKER";
+        if std::env::var_os(CHILD).is_none() {
+            let status = tokio::time::timeout(
+                Duration::from_secs(20),
+                tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        &format!("worker_frontend::failure_tests::{test}"),
+                        "--nocapture",
+                    ])
+                    .env(CHILD, "1")
+                    .kill_on_drop(true)
+                    .status(),
+            )
+            .await
+            .expect("observer did not exit after termination")
+            .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let (temp, cli, session, job) = running_job_fixture().await;
+        let directory = session
+            .paths
+            .data_dir
+            .join("tasks/background")
+            .join(&job.id);
+        crate::signals::install().unwrap();
+        let marker = directory.join("cancel");
+        let (armed, ready) = tokio::sync::oneshot::channel();
+        let signal = tokio::spawn(async move {
+            if hold_writer {
+                ready.await.unwrap();
+            } else {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            crate::signals::notify_terminal_loss();
+            if hold_writer {
+                // This test has a current-thread runtime. Settlement must begin even
+                // while neither present nor finish can be polled.
+                let end = std::time::Instant::now() + Duration::from_millis(1200);
+                while !marker.is_file() && std::time::Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                assert!(marker.is_file(), "cancellation depended on an observer poll");
+            }
+        });
+        let writer;
+        let error = if hold_writer {
+            let frontend = acquire_proposal_frontend(&session).await.unwrap();
+            writer =
+                crate::fixture_sql::shard_connection(&session.paths.data_dir, &session.id).unwrap();
+            writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let display =
+                TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();
+            let (shutdown, _signal_guard) = Shutdown::listen().unwrap();
+            let attachment = Attachment::admit(&session, &job, &shutdown).await.unwrap();
+            shutdown.arm(&attachment);
+            armed.send(()).unwrap();
+            let mut display = WorkerDisplay::start(&shutdown, move || Ok(display)).await.unwrap();
+            let mut proposal = Some(std::sync::Arc::new(frontend));
+            let outcome = shutdown.running(present(&session, &attachment, &mut None, &mut display, false, &mut proposal, &shutdown)).await;
+            shutdown.finish_entry(outcome.map(|_| None), Some(&mut display), &mut None, proposal).await
+            .unwrap_err()
+        } else {
+            attach(&cli, &session, &job.id, &mut None)
+                .await
+                .unwrap_err()
+        };
+        signal.await.unwrap();
+        let elapsed = crate::signals::termination_started().unwrap().elapsed();
+        assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+        assert!(directory.join("cancel").is_file(), "{error:#}");
+        let log = std::fs::read_to_string(directory.join("stderr.log")).unwrap();
+        if hold_writer {
+            assert!(
+                log.contains("Could not cancel worker on termination"),
+                "{log}"
+            );
+            assert!(log.contains("database stayed locked"), "{log}");
+        } else {
+            assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+            assert!(
+                log.contains("Timed out waiting for worker cancellation"),
+                "{log}"
+            );
+        }
+        assert_eq!(
+            jobs::get(&session.paths.data_dir, &job.id).unwrap().status,
+            "running"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_observation_preserves_running_job_and_original_diagnostic() {
+        let (_temp, cli, session, job) = running_job_fixture().await;
+        let paths = &session.paths;
+        let id = job.id;
+        let directory = paths.data_dir.join("tasks/background").join(&id);
         std::fs::write(directory.join("output.jsonl"), "broken-json\n").unwrap();
         let error = attach(&cli, &session, &id, &mut None).await.unwrap_err();
         assert!(error.to_string().contains("worker continues"));
@@ -2116,7 +2306,7 @@ mod failure_tests {
             )
             .unwrap();
         });
-        let mut display = TurnDisplay::new_with_initial(
+        let display = TurnDisplay::new_with_initial(
             true,
             session.permission_mode(),
             &session.paths.layout().config_file("keybindings.json"),
@@ -2126,9 +2316,13 @@ mod failure_tests {
             None,
         )
         .unwrap();
+        let (shutdown, _signal_guard) = Shutdown::listen().unwrap();
+        let mut display = WorkerDisplay::start(&shutdown, move || Ok(display)).await.unwrap();
+        let attachment = Attachment::admit(&session, &job, &shutdown).await.unwrap();
+        shutdown.arm(&attachment);
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            present(&session, &job, &mut None, &mut display, false, Some(frontend)),
+            present(&session, &attachment, &mut None, &mut display, false, &mut Some(std::sync::Arc::new(frontend)), &shutdown),
         )
         .await
         .unwrap();
@@ -2418,7 +2612,7 @@ mod failure_tests {
     /// holds one very large notice, so printing it blocks inside the tick
     /// branch instead of returning to the select.
     ///
-    /// Only a helper for the two signal tests below; without
+    /// Only a helper for the isolated observer tests. Without
     /// `DCL_OBSERVER_HELPER_DIR` it does nothing, so running ignored tests
     /// normally cannot signal this process.
     #[cfg(target_os = "linux")]
@@ -2430,6 +2624,28 @@ mod failure_tests {
             return;
         };
         let dir = std::path::PathBuf::from(dir);
+        let mode = std::fs::read_to_string(dir.join("monitor-fixture")).unwrap_or_default();
+        let main = (mode == "seal").then(|| {
+            let (events, receive) = std::sync::mpsc::channel();
+            crate::MAIN_EVENTS.sync_scope(events.clone(), || Shutdown::install().unwrap());
+            Shutdown::single_command(true);
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let status = crate::wait_for_main(receive);
+                let since_signal = crate::signals::termination_started().unwrap().elapsed();
+                std::fs::write(
+                    dir.join("seal-decision"),
+                    format!("ingress to seal {since_signal:?}, {status:?}"),
+                )
+                .unwrap();
+                std::process::exit(if status == std::process::ExitCode::FAILURE {
+                    1
+                } else {
+                    0
+                });
+            });
+            events
+        });
         // The real listeners, in this process only: the parent signals this pid.
         crate::signals::install().unwrap();
         let paths = deepseek_code_core::runtime::RuntimePaths::new(dir.join("data")).unwrap();
@@ -2452,6 +2668,14 @@ mod failure_tests {
         )
         .await
         .unwrap();
+        std::fs::write(dir.join("session-id"), &parent).unwrap();
+        std::fs::write(dir.join("data-dir"), paths.data_dir.display().to_string()).unwrap();
+        if dir.join("startup").exists() {
+            let text = "observe worker startup";
+            let result = turn(&cli, &session, text, &mut None, crate::session::TurnOrigin::User(text), None).await;
+            std::fs::write(dir.join("observer-result"), format!("{result:?}")).unwrap();
+            return;
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let directory = paths.data_dir.join("tasks/background").join(&id);
         std::fs::create_dir_all(&directory).unwrap();
@@ -2483,19 +2707,53 @@ mod failure_tests {
             "type": "notice",
             "message": format!("{}{}", "OBSERVER-NOTICE-", "N".repeat(200_000)),
         });
-        std::fs::write(directory.join("output.jsonl"), format!("{notice}\n")).unwrap();
+        if dir.join("live-fifo").exists() {
+            use std::os::unix::ffi::OsStrExt;
+            let path = std::ffi::CString::new(directory.join("output.jsonl").as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        } else {
+            std::fs::write(directory.join("output.jsonl"), format!("{notice}\n")).unwrap();
+        }
         std::fs::write(dir.join("job-id"), &id).unwrap();
-        std::fs::write(
-            dir.join("data-dir"),
-            paths.data_dir.display().to_string(),
-        )
-        .unwrap();
         std::fs::write(dir.join("ready"), b"").unwrap();
+        // The matrix injects a real redirected stdout failure during attach.
+        // Restore the harness output before it prints the child's test result.
+        use std::os::fd::{AsFd, AsRawFd};
+        let stdout = std::io::stdout();
+        let saved = stdout.as_fd().try_clone_to_owned().unwrap();
+        if dir.join("fail-stdout").exists() {
+            let full = std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            assert!(unsafe { libc::dup2(full.as_raw_fd(), libc::STDOUT_FILENO) } >= 0);
+        }
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(30),
             attach(&cli, &session, &id, &mut None),
         )
         .await;
+        assert!(unsafe { libc::dup2(saved.as_raw_fd(), libc::STDOUT_FILENO) } >= 0);
+        let stdout_failed = result
+            .as_ref()
+            .ok()
+            .and_then(|r| r.as_ref().err())
+            .is_some_and(|e| e.is::<crate::terminal_output::StdoutWriteFailed>());
+        std::fs::write(
+            dir.join("observer-result"),
+            format!("{result:?}\nstdout_failed={stdout_failed}"),
+        )
+        .unwrap();
+        if let Some(main) = main {
+            main.send(crate::MainEvent::Finished(std::process::ExitCode::FAILURE))
+                .unwrap();
+            std::future::pending::<()>().await;
+        }
+        if mode == "return" {
+            // The companion run measures OS main. End the typed-result probe
+            // here so libtest and Tokio teardown are outside that measurement.
+            std::process::exit(0);
+        }
         println!("observer helper finished: {result:?}");
     }
 
@@ -2518,7 +2776,7 @@ mod failure_tests {
                 .env(OBSERVER_HELPER_DIR, dir)
                 .env_remove("DEEPSEEK_CODE_DATA_DIR")
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
+                .stdout(std::fs::File::create(dir.join("child.stdout")).unwrap())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -2598,11 +2856,28 @@ mod failure_tests {
     fn signal_helper_job(dir: &std::path::Path) -> (String, std::path::PathBuf) {
         assert!(
             signal_wait_for_path(&dir.join("ready"), 20),
-            "the observer helper never became ready"
+            "observer never became ready: stdout={:?} stderr={:?}",
+            std::fs::read_to_string(dir.join("child.stdout")),
+            std::fs::read_to_string(dir.join("child.stderr"))
         );
         let id = std::fs::read_to_string(dir.join("job-id")).unwrap();
         let data = std::path::PathBuf::from(std::fs::read_to_string(dir.join("data-dir")).unwrap());
         (id, data)
+    }
+
+    #[cfg(target_os = "linux")]
+    mod termination_matrix;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn broken_stdout_alone_detaches_the_running_worker() {
+        termination_matrix::check_stdout_only();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hangup_obeys_the_deadline_with_a_contended_writer() {
+        termination_matrix::check_hangup();
     }
 
     /// A Ctrl-C delivered while the observer is printing inside a tick (not
@@ -2666,14 +2941,13 @@ mod failure_tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         // SAFETY: sending a signal to the child this test started.
         assert_eq!(unsafe { kill(pid as std::ffi::c_int, SIGINT) }, 0);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let _ = release_tx.send(());
         let cancel = data.join("tasks/background").join(&id).join("cancel");
         assert!(
-            signal_wait_for_path(&cancel, 10),
+            signal_wait_for_path(&cancel, 1),
             "a Ctrl-C received during a tick was lost: no {}",
             cancel.display()
         );
+        let _ = release_tx.send(());
         signal_finish_job(cancel.parent().unwrap());
         assert!(
             signal_wait_exit(helper.child(), 15).is_some(),
@@ -2742,6 +3016,14 @@ mod status_tests {
         assert!(lease.contains("occupied by another worker"), "{lease}");
         assert!(lease.contains("prompts disabled"), "{lease}");
         assert!(lease.contains("Running Bash(ls)"), "{lease}");
+
+        let parallel = observation_status(
+            Some(&Occupancy::Lease),
+            true,
+            Some("○ #1 Read(a)\n○ #2 Bash(ls)"),
+        )
+        .unwrap();
+        assert!(parallel.ends_with("\n○ #1 Read(a)\n○ #2 Bash(ls)"));
 
         let job = jobs::Job {
             id: "job-1".into(),

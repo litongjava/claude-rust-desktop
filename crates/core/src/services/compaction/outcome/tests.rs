@@ -102,6 +102,12 @@ async fn every_dispatched_tool_has_an_outcome_decision() {
     ] {
         defs.extend(crp::definitions(role, member));
     }
+    use crate::super_agent::tester::{schema, TesterTurn};
+    defs.extend(schema::definitions(&TesterTurn::Author));
+    defs.extend(schema::definitions(&TesterTurn::RunSubmission {
+        plan_id: "fixture".into(),
+        patch_id: "patch".into(),
+    }));
     let root = tempfile::tempdir().unwrap();
     let registry = crate::mcp::McpToolRegistry::new(std::sync::Arc::new(
         crate::mcp::McpServerManager::new(root.path().join("mcp.json")),

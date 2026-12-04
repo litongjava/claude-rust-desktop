@@ -126,6 +126,9 @@ const UNSUPPORTED_LIFECYCLE: &[&str] = &[
 ];
 
 fn unsupported_nested_tool(name: &str, input: &Value) -> Option<String> {
+    if crate::super_agent::tester::assignment::tester_tool(name, input) {
+        return Some("Call this tool directly from the assigned Tester turn".into());
+    }
     if name.starts_with("mcp__") {
         return Some(
             "MCP tools are not supported inside a ToolScript job: the durable owner has no MCP registry, OAuth callback route or elicitation host, so the call was refused before any side effect."
@@ -587,7 +590,7 @@ impl ToolLoopExecutor {
                             None => futures::future::pending::<()>().await,
                         }
                     } => Prepared::Abandoned,
-                    prepared = Box::pin(self.prepare_tool_call_with(
+                    prepared = crate::super_agent::tester::assignment::NESTED_CALL.scope((), self.prepare_tool_call_with(
                         &name,
                         &effective,
                         &occurrence,

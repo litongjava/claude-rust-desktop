@@ -28,7 +28,6 @@ pub enum Action {
     Queue(String),
     SideQuestion(String),
     McpMenu(crate::mcp_menu::McpMenuRequest),
-    Tasks(tasks_panel::Call),
     Cancel,
     Detach,
     Resume(String),
@@ -42,6 +41,7 @@ pub enum Action {
     SendNow,
 }
 enum Update {
+    PanelClient(tasks_panel::Client),
     GoalProposal(Option<(String, String)>),
     PermissionMode(String),
     Text(String),
@@ -55,7 +55,7 @@ enum Update {
     /// terminal select text). Ctrl+O lists the full
     /// text without a click.
     Expandable(Vec<change_view::Line>, Vec<change_view::Line>),
-    /// A call started: its header, shown as `● Bash(ls)  ⎿  Running…`, and
+    /// A call started: its header, shown as `○ Bash(ls)  ⎿  Running…`, and
     /// whether it runs a shell command.
     ToolStarted(String, change_view::Line, bool),
     ShellCommand(String, Vec<change_view::Line>),
@@ -116,6 +116,8 @@ enum Update {
     QueuedDelivered(String),
     SetDraft(String),
     McpMenu(crate::mcp_menu::McpMenuUpdate),
+    /// The worker still owns these calls after the frontend detaches.
+    DetachPending,
     Stop(Option<String>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,31 +133,51 @@ struct Group {
     /// The latest call, shown under the line while the group grows.
     hint: String,
 }
-pub struct LiveTurn {
+pub(crate) type CancelAtInput = Box<dyn Fn(&'static str) + Send>;
+
+/// The observer can open a prompt without owning the terminal or its join handle.
+#[derive(Clone)]
+pub struct LiveControls {
     updates: mpsc::Sender<Update>,
+}
+
+pub struct LiveTurn {
+    pub(crate) controls: LiveControls,
     pub actions: async_mpsc::UnboundedReceiver<Action>,
     worker: Option<thread::JoinHandle<()>>,
 }
-impl LiveTurn {
+impl std::ops::Deref for LiveTurn {
+    type Target = LiveControls;
+
+    fn deref(&self) -> &LiveControls {
+        &self.controls
+    }
+}
+
+impl LiveControls {
     pub fn goal_proposal(&self, proposal: Option<(String, String)>) {
         let _ = self.updates.send(Update::GoalProposal(proposal));
     }
+}
+
+impl LiveTurn {
     pub fn start(
         mode: &str,
         bindings: crate::keybindings::Keybindings,
         history: Vec<String>,
         tip: Option<String>,
     ) -> Option<Self> {
-        Self::start_with_initial(mode, bindings, history, tip, None, None)
+        Self::start_with_initial(mode, bindings, history, tip, None, None, None)
     }
 
-    pub fn start_with_initial(
+    fn start_with_initial(
         mode: &str,
         bindings: crate::keybindings::Keybindings,
         history: Vec<String>,
         tip: Option<String>,
         model_label: Option<String>,
         pinned_prompt: Option<String>,
+        on_cancel: Option<CancelAtInput>,
     ) -> Option<Self> {
         if crate::terminal::screen_reader()
             || !io::stdin().is_terminal()
@@ -212,13 +234,18 @@ impl LiveTurn {
                 ..Frame::default()
             };
             // Publish terminal loss before dropping the action and answer senders.
-            let result = run(&mut state, &mut screen, &receiver, &actions);
-            #[cfg(unix)]
+            let result = run(&mut state, &mut screen, &receiver, &actions, on_cancel.as_deref());
             if result.is_err() {
-                crate::signals::check_terminal_hangup();
+                #[cfg(unix)]
+                let lost = crate::signals::check_terminal_hangup();
+                #[cfg(not(unix))]
+                let lost = false;
+                if !lost {
+                    if let Some(publish) = &on_cancel {
+                        publish("terminal input");
+                    }
+                }
             }
-            #[cfg(not(unix))]
-            let _ = result;
             let _ = screen.clear();
             // The prompt that follows starts right below these lines.
             std::mem::take(&mut screen.scrollback).save();
@@ -228,7 +255,7 @@ impl LiveTurn {
             return None;
         }
         Some(Self {
-            updates,
+            controls: LiveControls { updates },
             actions: action_receiver,
             worker: Some(worker),
         })
@@ -286,6 +313,9 @@ impl LiveTurn {
     pub fn context_usage(&self, used: u64) {
         let _ = self.updates.send(Update::ContextUsage(used));
     }
+}
+
+impl LiveControls {
     pub fn question(&self, text: String) -> oneshot::Receiver<String> {
         let (send, receive) = oneshot::channel();
         let _ = self.updates.send(Update::Question(text, send));
@@ -314,6 +344,9 @@ impl LiveTurn {
     pub fn mcp_menu_update(&self, update: crate::mcp_menu::McpMenuUpdate) {
         let _ = self.updates.send(Update::McpMenu(update));
     }
+}
+
+impl LiveTurn {
     pub fn finish(mut self, error: Option<&str>) -> Vec<Action> {
         let _ = self.updates.send(Update::Stop(error.map(str::to_owned)));
         if let Some(worker) = self.worker.take() {
@@ -548,8 +581,7 @@ struct State {
     mcp_menu: Option<crate::mcp_menu::MenuState>,
     background_counts: Option<crate::background_commands::BackgroundCounts>,
     task_panel: Option<tasks_panel::Panel>,
-    refreshing_tasks: bool,
-    task_reply: Option<oneshot::Receiver<anyhow::Result<tasks_panel::Response>>>,
+    panel_client: Option<tasks_panel::Client>,
     monitors: usize,
     partial: String,
     usage: super::progress::ReportedUsage,
@@ -712,8 +744,7 @@ impl State {
             mcp_menu: None,
             background_counts: None,
             task_panel: None,
-            refreshing_tasks: false,
-            task_reply: None,
+            panel_client: None,
             monitors: 0,
             partial: String::new(),
             usage: Default::default(),
@@ -880,7 +911,6 @@ impl State {
 
     fn question(&mut self, reply: oneshot::Sender<String>) {
         self.task_panel = None;
-        self.task_reply = None;
         self.dismiss_closed_question();
         self.saved_draft = Some(std::mem::take(&mut self.draft));
         self.answer = Some(reply);
@@ -913,52 +943,33 @@ impl State {
         false
     }
 
-    fn request_tasks(
-        &mut self,
-        request: tasks_panel::Request,
-        actions: &async_mpsc::UnboundedSender<Action>,
-    ) {
-        let (send, receive) = oneshot::channel();
-        self.refreshing_tasks = false;
-        self.task_reply = Some(receive);
-        let _ = actions.send(Action::Tasks(tasks_panel::Call(request, send)));
+    fn open_tasks(&mut self) {
+        let Some(client) = &self.panel_client else {
+            return;
+        };
+        let mut panel = tasks_panel::Panel::default();
+        panel.request(
+            client,
+            tasks_panel::Request::View(tasks_panel::View::List),
+            false,
+        );
+        self.task_panel = Some(panel);
     }
 
-    fn open_tasks(&mut self, actions: &async_mpsc::UnboundedSender<Action>) {
-        self.task_panel = Some(tasks_panel::Panel::default());
-        self.request_tasks(tasks_panel::Request::View(tasks_panel::View::List), actions);
-    }
-
-    fn task_panel_key(
-        &mut self,
-        key: crossterm::event::KeyEvent,
-        actions: &async_mpsc::UnboundedSender<Action>,
-    ) {
-        let (cols, _) = super::size();
-        let step = self.task_panel.as_mut().unwrap().key(key, cols.into());
-        match step {
-            tasks_panel::Step::Close => {
-                self.task_panel = None;
-                self.task_reply = None;
+    fn task_panel_key(&mut self, key: crossterm::event::KeyEvent) {
+        let panel = self.task_panel.as_mut().unwrap();
+        match panel.key(key, super::size().0.into()) {
+            tasks_panel::Step::Close => self.task_panel = None,
+            tasks_panel::Step::Request(request) => {
+                panel.request(self.panel_client.as_ref().unwrap(), request, false)
             }
-            tasks_panel::Step::Request(request)
-                if self.task_reply.is_none() || self.refreshing_tasks =>
-            {
-                self.request_tasks(request, actions)
-            }
-            _ => {}
+            tasks_panel::Step::Stay => {}
         }
     }
 
     fn poll_task_panel(&mut self) -> Option<String> {
-        let reply = match self.task_reply.as_mut()?.try_recv() {
-            Ok(result) => result,
-            Err(oneshot::error::TryRecvError::Empty) => return None,
-            Err(oneshot::error::TryRecvError::Closed) => Err(anyhow::anyhow!("Task panel closed")),
-        };
-        self.task_reply = None;
         let panel = self.task_panel.as_mut()?;
-        match reply {
+        match panel.poll(self.panel_client.as_ref()?)? {
             Ok(response) => {
                 let opened = panel.opened();
                 if !panel.apply(response) {
@@ -967,7 +978,6 @@ impl State {
                 }
                 None
             }
-            Err(_) if self.refreshing_tasks => None,
             Err(error) => {
                 self.task_panel = None;
                 Some(format!("Tasks: {error:#}"))
@@ -1274,7 +1284,7 @@ impl State {
             return Some("Side question submitted; main task continues.".into());
         }
         if text.trim() == "/tasks" && self.background_counts.is_some() {
-            self.open_tasks(actions);
+            self.open_tasks();
             return None;
         }
         if matches!(text.trim(), "/agents" | "/subagents") {
@@ -1414,7 +1424,7 @@ const MAX_DRAFT_ROWS: usize = 8;
 fn content_budget(height: u16) -> usize {
     (height as usize).saturating_sub(10).clamp(2, 8)
 }
-/// Calls in progress in their transcript form: `● #2 Bash(ls)` over
+/// Calls in progress in their transcript form: `○ #2 Bash(ls)` over
 /// `⎿  Running…`. A shell command adds the Ctrl+B hint and, once clicked,
 /// its latest output. Returns the rows and those of the running shell call.
 fn running_lines(
@@ -1501,6 +1511,19 @@ fn compact_running_header(call: &Running, width: usize, color: bool) -> String {
         width,
         color,
     )
+}
+
+fn detail_heading(
+    running: &std::collections::HashSet<&str>,
+    id: &str,
+    title: &str,
+) -> change_view::Line {
+    let marker = if running.contains(id) {
+        change_view::RUNNING_MARKER
+    } else {
+        change_view::FINISHED_MARKER
+    };
+    change_view::heading(&format!("{marker}{title}"))
 }
 
 fn inspected_command(state: &State, id: &str) -> Option<String> {
@@ -1760,13 +1783,19 @@ struct Frame {
     composer_height: usize,
 }
 impl Frame {
-    fn default_detailed_log(&self, state: &State, width: usize, color: bool) -> Vec<String> {
+    fn default_detailed_log(
+        &self,
+        state: &State,
+        width: usize,
+        color: bool,
+        running: &std::collections::HashSet<&str>,
+    ) -> Vec<String> {
         let mut logged = self
             .logged
             .iter()
             .map(|(_, text)| text.clone())
             .collect::<Vec<_>>();
-        for (_, title, body) in &state.detail_entries {
+        for (id, title, body) in &state.detail_entries {
             if logged
                 .last()
                 .is_some_and(|row| !super::markdown::plain_rendered(row).trim().is_empty())
@@ -1774,7 +1803,7 @@ impl Frame {
                 logged.push(String::new());
             }
             logged.push(change_view::render(
-                &change_view::heading(&format!("\u{25cf} {title}")),
+                &detail_heading(running, id, title),
                 width,
                 color,
             ));
@@ -1800,8 +1829,9 @@ impl Frame {
         logged
     }
     fn detailed_log(&self, state: &State, width: usize, color: bool) -> Vec<String> {
+        let running = state.running.iter().map(|call| call.id.as_str()).collect();
         if !super::presentation::current().compact {
-            return self.default_detailed_log(state, width, color);
+            return self.default_detailed_log(state, width, color, &running);
         }
         let mut logged = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -1830,7 +1860,7 @@ impl Frame {
                 }
                 continue;
             }
-            let mut lines = vec![change_view::heading(&format!("● {title}"))];
+            let mut lines = vec![detail_heading(&running, id, title)];
             lines.extend(
                 body.lines()
                     .map(|line| change_view::body(&format!("  {line}"))),
@@ -2153,9 +2183,17 @@ impl Frame {
                 self.scrollback
                     .replace_block(block, short.clone(), full.clone(), bottom)
             {
+                if !super::presentation::current().compact {
+                    self.logged = self
+                        .scrollback
+                        .all()
+                        .into_iter()
+                        .map(|row| (None, row))
+                        .collect();
+                }
                 // A fast call can finish before its pending header is painted. Keep
                 // queued rows preceding it, including other calls completed this tick.
-                if super::presentation::current().compact && start >= self.top.unwrap_or(0) {
+                if start >= self.top.unwrap_or(0) {
                     let mut prefix = usize::from(start - self.top.unwrap_or(0));
                     let keep = self
                         .logs
@@ -2177,14 +2215,6 @@ impl Frame {
                 self.lines.clear();
                 self.top = Some(start);
                 self.logs.extend(lines);
-                if !super::presentation::current().compact {
-                    self.logged = self
-                        .scrollback
-                        .all()
-                        .into_iter()
-                        .map(|row| (None, row))
-                        .collect();
-                }
                 return block;
             }
         }
@@ -2775,7 +2805,14 @@ fn run(
     screen: &mut Frame,
     updates: &mpsc::Receiver<Update>,
     actions: &async_mpsc::UnboundedSender<Action>,
+    on_cancel: Option<&(dyn Fn(&'static str) + Send)>,
 ) -> io::Result<()> {
+    let cancel = |cause| {
+        if let Some(publish) = on_cancel {
+            publish(cause);
+        }
+        let _ = actions.send(Action::Cancel);
+    };
     let _alternate_cleanup = AlternateCleanup;
     let mut selection = super::mouse_selection::Selection::default();
     let mut last_tick = Instant::now();
@@ -2813,6 +2850,7 @@ fn run(
                 Ok(Update::Copy(number, command, body)) => {
                     screen.scrollback.bind_tool_copy(number, command, body)
                 }
+                Ok(Update::PanelClient(client)) => state.panel_client = Some(client),
                 Ok(Update::GoalProposal(proposal)) => {
                     if let Some((id, condition)) = &proposal {
                         if state.goal_proposal.as_ref().is_none_or(|old| old.0 != *id) {
@@ -2896,7 +2934,7 @@ fn run(
                     state.running.retain(|call| call.id != id);
                     flush_notices(state, screen)?;
                     finish_text(state, screen);
-                    let block = screen.log_block(short, full);
+                    let block = screen.finish_tool_block(&id, short, full);
                     screen.scrollback.bind_call(block, &id);
                     screen.scrollback.bind_tool(block, &name, failed);
                     if let Some((root, session)) = &state.shell_context {
@@ -3081,12 +3119,18 @@ fn run(
                     state.question(reply);
                     dirty = true;
                 }
+                Ok(Update::DetachPending) => {
+                    for call in std::mem::take(&mut state.running) {
+                        if screen.tool_blocks.contains_key(&call.id) {
+                            screen.finish_tool_block(&call.id, Vec::new(), Vec::new());
+                        }
+                    }
+                }
                 Ok(Update::Stop(error)) => {
                     drop(subagents.take());
                     state.agent_center_command = None;
                     state.mcp_menu = None;
                     state.task_panel = None;
-                    state.task_reply = None;
                     if state.status_page.take().is_some() || state.inspected_shell.take().is_some()
                     {
                         execute!(
@@ -3109,7 +3153,13 @@ fn run(
                     if !draft.is_empty() {
                         let _ = actions.send(Action::Draft(draft));
                     }
-                    state.running.clear();
+                    for call in std::mem::take(&mut state.running) {
+                        let mut header = call.header;
+                        if let Some(marker) = header.0.first_mut() {
+                            marker.text = change_view::FINISHED_MARKER.into();
+                        }
+                        screen.finish_tool_block(&call.id, vec![header.clone()], vec![header]);
+                    }
                     // As in the reference CLI, after a blank line:
                     // "✻ Churned for 7m 7s · done 10:41 AM · 133.5 tok/s · cache 91%".
                     let elapsed = state.started.elapsed();
@@ -3178,16 +3228,6 @@ fn run(
             screen.log(&message)?;
             dirty = true;
         }
-        if state.task_reply.is_none() {
-            if let Some(request) = state
-                .task_panel
-                .as_mut()
-                .and_then(tasks_panel::Panel::refresh_due)
-            {
-                state.request_tasks(tasks_panel::Request::View(request), actions);
-                state.refreshing_tasks = true;
-            }
-        }
         if let Some(command) = state.agent_center_command.take() {
             if let Some((root, session)) = &state.shell_context {
                 if let Ok(context) = deepseek_code_core::runtime::RuntimePaths::new(root.clone()).and_then(|paths| crate::services::context(&paths)) {
@@ -3202,7 +3242,7 @@ fn run(
         if let Some(event) = input_reader.next(Duration::from_millis(25))? {
             if state.task_panel.is_some() && state.choice.is_none() && state.answer.is_none() {
                 if let Event::Key(key) = event {
-                    state.task_panel_key(key, actions);
+                    state.task_panel_key(key);
                 }
                 screen.draw(state)?;
                 continue;
@@ -3443,7 +3483,7 @@ fn run(
                         && state.draft.characters.is_empty()
                     {
                         let _ = actions.send(Action::Submit("/exit".into()));
-                        let _ = actions.send(Action::Cancel);
+                        cancel("terminal input");
                     } else if state.details.expanded
                         && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
                     {
@@ -3492,12 +3532,12 @@ fn run(
                         && state.history_index == state.history.len()
                         && state.shells + state.monitors > 0
                     {
-                        state.open_tasks(actions);
+                        state.open_tasks();
                     } else if (key.code == KeyCode::Char('c')
                         && key.modifiers.contains(KeyModifiers::CONTROL))
                         || key.code == KeyCode::Esc
                     {
-                        let _ = actions.send(Action::Cancel);
+                        cancel(if key.code == KeyCode::Char('c') { "Ctrl+C" } else { "terminal input" });
                         state.activity = "Cancelling".into();
                     } else if state.answer.is_none() && edit_draft(state, screen, key)? {
                         // The prompt's editing shortcuts, during the turn too.
@@ -4186,9 +4226,10 @@ mod tests {
         let _settings = crate::terminal::presentation::scoped(false, true);
         let mut state = State::new("ask".into());
         let input = serde_json::json!({"command":"echo first\n# middle\necho last"});
-        let full =
+        let mut full =
             crate::terminal::tool_view::compact::expanded_shell_header("Bash", &input, false)
                 .unwrap();
+        change_view::mark_running(&mut full[0]);
         state.running.push(Running {
             id: "call".into(),
             header: full[0].clone(),
@@ -4216,13 +4257,24 @@ mod tests {
             "Read".into(),
             "Input:\n{\"file_path\":\"notes\"}".into(),
         );
-        frame.start_call(&mut state, id.into(), header.clone(), false);
+        frame.start_call(
+            &mut state,
+            id.into(),
+            change_view::running_tool_call("Read(notes)", None),
+            false,
+        );
+        assert!(
+            super::super::markdown::plain_rendered(&frame.scrollback.all()[0])
+                .starts_with("○ Read(")
+        );
         assert_eq!(frame.scrollback.all().len(), 1);
         assert!(running_lines(&state, 80, 8, false, 8, true).0.is_empty());
-        assert!(frame.scrollback.toggle_history(0));
+        assert!(frame.scrollback.click_presentation(0, 80));
         let pending = frame.scrollback.all().join("\n");
         assert!(
-            pending.contains("file_path") && pending.contains("Running"),
+            super::super::markdown::plain_rendered(&pending).starts_with("○ Read(")
+                && pending.contains("file_path")
+                && pending.contains("Running"),
             "{pending}"
         );
         let details = frame.detailed_log(&state, 80, false).join("\n");
@@ -4245,10 +4297,12 @@ mod tests {
             .unwrap();
         let result = frame.scrollback.all().join("\n");
         assert!(
-            result.contains("last line") && !result.contains("Running"),
+            super::super::markdown::plain_rendered(&result).starts_with("● Read(")
+                && result.contains("last line")
+                && !result.contains("Running"),
             "{result}"
         );
-        assert!(frame.scrollback.toggle_history(0));
+        assert!(frame.scrollback.click_presentation(0, 80));
         assert_eq!(frame.scrollback.all().len(), 1);
     }
 
@@ -4282,7 +4336,7 @@ mod tests {
         let (updates, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates,
+            controls: LiveControls { updates },
             actions,
             worker: None,
         });
@@ -4331,7 +4385,7 @@ mod tests {
             frame.start_call(
                 &mut state,
                 id.into(),
-                change_view::tool_call(id, "", false),
+                change_view::running_tool_call(id, None),
                 false,
             );
         }
@@ -4372,9 +4426,10 @@ mod tests {
             )
             .unwrap();
             let input = serde_json::json!({"command":format!("echo {id}\necho last-{id}")});
-            let command =
+            let mut command =
                 super::super::tool_view::compact::expanded_shell_header("Bash", &input, false)
                     .unwrap();
+            change_view::mark_running(&mut command[0]);
             state.shell_commands.insert(id.into(), command);
             state.detail(id.into(), "Bash".into(), format!("Input:\n{input}"));
         }
@@ -4622,10 +4677,16 @@ mod tests {
             assert_eq!(terminal.screen().cursor_position(), (height - 3, 2));
             // The reasoning joins the transcript and the call shows in its place.
             frame.log_rendered("Thought for 1s 1 line");
-            place(&mut frame, &mut terminal, &["", "\u{25cf} #1 Bash(ls)", "  \u{23bf}  Running\u{2026}"], "working", 0);
+            place(
+                &mut frame,
+                &mut terminal,
+                &["", "○ #1 Bash(ls)", "  \u{23bf}  Running\u{2026}"],
+                "working",
+                0,
+            );
             let second = screen(&terminal);
             assert_eq!(second[rows - 12], "Thought for 1s 1 line");
-            assert_eq!(second[rows - 10], "\u{25cf} #1 Bash(ls)");
+            assert_eq!(second[rows - 10], "○ #1 Bash(ls)");
             assert_eq!(second[rows - 9], "  \u{23bf}  Running\u{2026}");
             assert_eq!(second[rows - 13], "prompt");
             for row in [rows - 8, rows - 5, rows - 4, rows - 3, rows - 2, rows - 1] {
@@ -5737,6 +5798,19 @@ impl TurnDisplay {
         model_label: Option<String>,
         pinned_prompt: Option<String>,
     ) -> anyhow::Result<Self> {
+        Self::new_with_cancel(interactive, mode, keybindings, history, data_dir, model_label, pinned_prompt, None)
+    }
+
+    pub(crate) fn new_with_cancel(
+        interactive: bool,
+        mode: &str,
+        keybindings: &std::path::Path,
+        history: Vec<String>,
+        data_dir: Option<&std::path::Path>,
+        model_label: Option<String>,
+        pinned_prompt: Option<String>,
+        on_cancel: Option<CancelAtInput>,
+    ) -> anyhow::Result<Self> {
         let live = if interactive {
             LiveTurn::start_with_initial(
                 mode,
@@ -5747,6 +5821,7 @@ impl TurnDisplay {
                     .and_then(super::tips::next),
                 model_label,
                 pinned_prompt,
+                on_cancel,
             )
         } else {
             None
@@ -5772,7 +5847,11 @@ impl TurnDisplay {
         })
     }
     pub fn restore_numbers(&mut self, session: &crate::session::Session) -> anyhow::Result<()> {
-        self.numbers = session.selected_session()?.read(|history| {
+        self.restore_session_numbers(&session.selected_session()?)
+    }
+
+    pub(crate) fn restore_session_numbers(&mut self, selected: &deepseek_code_core::db::session_store::SessionDb) -> anyhow::Result<()> {
+        self.numbers = selected.read(|history| {
             let mut numbers = std::collections::HashMap::new();
             let mut next = 0usize;
             for message in history.messages()? {
@@ -5807,11 +5886,17 @@ impl TurnDisplay {
             ));
         }
     }
+    pub(crate) fn set_panel_client(&self, client: tasks_panel::Client) {
+        if let Some(live) = &self.live {
+            let _ = live.updates.send(Update::PanelClient(client));
+        }
+    }
     pub fn set_session_context(
         &mut self,
         selected: &crate::session::Session,
         execution: deepseek_code_core::db::session_store::SessionDb,
     ) {
+        self.set_panel_client(tasks_panel::Client::new(selected, None));
         self.set_execution_context(
             &selected.paths.data_dir,
             execution,
@@ -5921,9 +6006,10 @@ impl TurnDisplay {
         }
         if let Some(live) = &self.live {
             if super::presentation::current().compact && !self.finished.contains_key(id) {
-                if let Some(lines) =
+                if let Some(mut lines) =
                     super::tool_view::compact::expanded_shell_header(name, input, false)
                 {
+                    change_view::mark_running(&mut lines[0]);
                     let next = self.numbers.values().copied().max().unwrap_or(0) + 1;
                     let number = *self.numbers.entry(id.to_owned()).or_insert(next);
                     let _ = live.updates.send(Update::ShellCommand(
@@ -5952,9 +6038,9 @@ impl TurnDisplay {
             // status line names what is running meanwhile.
             let label = super::tool_view::display_label(name, input, self.workspace.as_deref(), title);
             let next = self.numbers.values().copied().max().unwrap_or(0) + 1;
-            let number = Some(*self.numbers.entry(id.to_owned()).or_insert(next));
-            let header = super::tool_view::numbered(vec![change_view::tool_call(&label, "", false)], number);
-            live.tool_started(id, header.into_iter().next().unwrap_or_else(|| change_view::tool_call(&label, "", false)), matches!(name, "Bash" | "PowerShell" | "Python"));
+            let number = *self.numbers.entry(id.to_owned()).or_insert(next);
+            let header = change_view::running_tool_call(&label, Some(number));
+            live.tool_started(id, header, matches!(name, "Bash" | "PowerShell" | "Python"));
             let activity = super::tool_view::task_output_activity(name, input)
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Running {label}"));
@@ -6033,10 +6119,14 @@ impl TurnDisplay {
                 .tool_finished(id, name, &effective_input, output, failed);
         }
     }
+    pub(crate) fn has_pending_calls(&self) -> bool {
+        !self.tools.is_empty()
+    }
+
     /// The executor has stopped and drained its events. Reconcile only calls
     /// still pending in this view, including results saved during cancellation.
     pub(crate) fn finish_interrupted_calls(&mut self) {
-        if !super::presentation::current().compact || self.tools.is_empty() {
+        if !self.has_pending_calls() {
             return;
         }
         let mut pending: Vec<_> = self.tools.keys().cloned().collect();
@@ -6372,6 +6462,12 @@ impl TurnDisplay {
         }
         lines
     }
+    pub(crate) fn detach_pending(&mut self) {
+        if let Some(live) = &self.live {
+            let _ = live.updates.send(Update::DetachPending);
+        }
+    }
+
     pub fn finish(&mut self, error: Option<&str>) -> Vec<Action> {
         self.running_title.take();
         if let Some(live) = self.live.take() {
@@ -6605,7 +6701,7 @@ mod completion_tests {
         let (send, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates: send,
+            controls: LiveControls { updates: send },
             actions,
             worker: None,
         });
@@ -6718,7 +6814,7 @@ mod mcp_started_tests {
         let (send, receive) = mpsc::channel();
         let (_, actions) = async_mpsc::unbounded_channel();
         display.live = Some(LiveTurn {
-            updates: send,
+            controls: LiveControls { updates: send },
             actions,
             worker: None,
         });
@@ -6774,8 +6870,10 @@ mod mcp_started_tests {
     #[test]
     fn completed_offscreen_call_updates_history_without_replaying_its_title() {
         let mut screen = Frame::default();
-        let header = change_view::heading("● mcp__fixture__inspect({})");
-        let block = screen.log_block(vec![header.clone()], vec![header.clone()]);
+        let header = change_view::tool_call("mcp__fixture__inspect({})", "", false);
+        let mut pending = header.clone();
+        change_view::mark_running(&mut pending);
+        let block = screen.log_block(vec![pending.clone()], vec![pending]);
         screen.tool_blocks.insert("offscreen".into(), block);
         for _ in 0..40 {
             screen.log_rendered("later output");
@@ -6801,6 +6899,8 @@ mod mcp_started_tests {
             .iter()
             .any(|(line, _)| line.contains("mcp__fixture__inspect")));
         assert!(screen.scrollback.all().join("\n").contains("body"));
+        assert!(!screen.scrollback.all().join("\n").contains('○'));
+        assert!(!screen.logged.iter().any(|(_, row)| row.contains('○')));
     }
 
     #[test]

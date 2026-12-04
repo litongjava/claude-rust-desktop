@@ -122,12 +122,12 @@ pub(crate) fn generate(
     let binding = session.binding_state();
     let id = session.id.clone();
     let input: String = text.chars().take(2000).collect();
-    async move {
+    deepseek_code_core::foreground::inherit(async move {
         let reply = engine
             .generate_text_for_purpose(Some(&id), "title", &binding.provider_id, &binding.model, PROMPT, &input)
             .await?;
         tidy(&reply).ok_or_else(|| anyhow::anyhow!("Model returned an empty title"))
-    }
+    })
 }
 
 /// Names the session's topic from its first prompt, in the background.

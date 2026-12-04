@@ -231,7 +231,7 @@ pub(crate) fn start(
             })?;
         // Ownership is established: release the gate. From here the supervisor
         // knows the exact session and can clean it if this process dies.
-        gate.release()
+        crate::foreground::launch(|| gate.release())
             .with_context(|| format!("Releasing the execution gate for task {id}"))?;
         Ok(lease)
     })();

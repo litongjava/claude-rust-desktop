@@ -80,7 +80,7 @@ impl Stores {
         );
         let uuid = std::fs::read_to_string(locks.join(".initialized"))?;
         let global = data_layout.global_db();
-        let _permit = layout::Permits::take(1);
+        let _permit = layout::Permits::take(1)?;
         let mut stream = Stream {
             output,
             check,

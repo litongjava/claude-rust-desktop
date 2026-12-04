@@ -150,6 +150,7 @@ impl RepoFixture {
 
 fn task_with(repos: Vec<RepoTarget>) -> TaskRecord {
     TaskRecord {
+        candidate_generation: 0,
         task_id: "task-001".into(),
         pair_id: "pair-001".into(),
         router_session_id: "router".into(),
@@ -173,6 +174,7 @@ fn task_with(repos: Vec<RepoTarget>) -> TaskRecord {
         parent_task_id: None,
         depends_on: vec![],
         coder: SessionRef::default(),
+        tester: SessionRef::default(),
         reviewer: SessionRef::default(),
         cleanup_status: Default::default(),
         permission_policy_version: 1,
