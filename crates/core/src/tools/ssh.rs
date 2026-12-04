@@ -431,9 +431,11 @@ mod tests {
         assert_eq!(saved["username"], "root");
         assert_eq!(saved["host"], "10.0.0.1");
         assert_eq!(saved["auth"], "password");
-        call(json!({"action": "save", "name": "keys", "host": "build", "identity_file": "id_test"}))
-            .await
-            .unwrap();
+        call(
+            json!({"action": "save", "name": "keys", "host": "build", "identity_file": "id_test"}),
+        )
+        .await
+        .unwrap();
         let listed = call(json!({"action": "list"})).await.unwrap();
         assert!(!format!("{saved}{listed}").contains("s3cret"));
         assert_eq!(listed["connections"][0]["name"], "keys");
@@ -482,7 +484,16 @@ mod tests {
         assert!(!shown.iter().any(|arg| arg.contains("s3cret")));
         assert!(shown.windows(2).any(|pair| pair == ["-F", "none"]));
         assert!(shown.ends_with(
-            &["-p", "2222", "-l", "root", "10.0.0.1", "--", "-oProxyCommand=id"].map(str::to_owned)
+            &[
+                "-p",
+                "2222",
+                "-l",
+                "root",
+                "10.0.0.1",
+                "--",
+                "-oProxyCommand=id"
+            ]
+            .map(str::to_owned)
         ));
         assert_eq!(env(&cmd, ASKPASS_ENV).as_deref(), Some("s3cret"));
         assert_eq!(env(&cmd, "SSH_ASKPASS_REQUIRE").as_deref(), Some("force"));
@@ -514,7 +525,9 @@ mod tests {
         assert_eq!(failed["exit_code"], 3);
         assert_eq!(failed["success"], false);
 
-        let late = run(shell("echo first; exec sleep 30"), 1_000).await.unwrap();
+        let late = run(shell("echo first; exec sleep 30"), 1_000)
+            .await
+            .unwrap();
         assert_eq!(late["stdout"], "first");
         assert_eq!(late["timed_out"], true);
 
