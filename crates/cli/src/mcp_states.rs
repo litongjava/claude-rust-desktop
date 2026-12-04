@@ -24,6 +24,32 @@ fn line(states: &BTreeMap<String, McpState>, server: &McpServerStatus) -> String
     )
 }
 
+pub(crate) fn state_listing(
+    servers: &[McpServerStatus],
+    stored: &BTreeMap<String, McpState>,
+    server: Option<&str>,
+) -> Result<String> {
+    match server {
+        None => {
+            let mut listed: Vec<&McpServerStatus> = servers
+                .iter()
+                .filter(|server| !crate::mcp_menu::untouched_preset(server))
+                .collect();
+            listed.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(listed
+                .iter()
+                .map(|server| line(stored, server))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        Some(query) => {
+            let found = find(servers, query)
+                .ok_or_else(|| anyhow::anyhow!("Unknown MCP server {query}"))?;
+            Ok(line(stored, found))
+        }
+    }
+}
+
 /// Shared by `dcl mcp state` and `/mcp state`. No server: every `NAME  STATE`
 /// line (configured servers without untouched presets, sorted by name).
 /// Server only: its line. Server and state: apply it and return its line.
@@ -36,23 +62,7 @@ pub async fn state_command(
     let servers = manager.list_servers().await;
     let stored = states::load(&paths.data_dir);
     match (server, state) {
-        (None, _) => {
-            let mut listed: Vec<&McpServerStatus> = servers
-                .iter()
-                .filter(|server| !crate::mcp_menu::untouched_preset(server))
-                .collect();
-            listed.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(listed
-                .iter()
-                .map(|server| line(&stored, server))
-                .collect::<Vec<_>>()
-                .join("\n"))
-        }
-        (Some(query), None) => {
-            let found = find(&servers, query)
-                .ok_or_else(|| anyhow::anyhow!("Unknown MCP server {query}"))?;
-            Ok(line(&stored, found))
-        }
+        (_, None) | (None, _) => state_listing(&servers, &stored, server),
         (Some(query), Some(label)) => {
             let found = find(&servers, query)
                 .ok_or_else(|| anyhow::anyhow!("Unknown MCP server {query}"))?

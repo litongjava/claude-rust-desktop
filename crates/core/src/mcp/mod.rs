@@ -680,7 +680,7 @@ impl McpServerManager {
             state.config.clone()
         };
 
-        if !config.enabled {
+        if !config.enabled && !self.is_mode_enabled(id) {
             return Err(anyhow!("Server is disabled: {}", id));
         }
 

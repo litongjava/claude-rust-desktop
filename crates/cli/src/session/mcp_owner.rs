@@ -114,12 +114,12 @@ pub(crate) async fn local_operation(
         let notices = manager.sync_for_mode(&active_mode).await;
         return Ok(McpResult::Reloaded { notices });
     }
-    if matches!(op, McpOp::ListServers) {
+    if matches!(op, McpOp::ListServers | McpOp::State { state: None, .. }) {
         let active_mode = deepseek_code_core::modes::active_mode_for_workspace(
             &paths.data_dir,
             Some(workspace),
         );
-        let servers = manager
+        let servers: Vec<_> = manager
             .list_servers()
             .await
             .into_iter()
@@ -132,6 +132,11 @@ pub(crate) async fn local_operation(
                 server
             })
             .collect();
+        if let McpOp::State { server, .. } = op {
+            let stored = deepseek_code_core::mcp::states::load(&paths.data_dir);
+            let text = crate::mcp_states::state_listing(&servers, &stored, server.as_deref())?;
+            return Ok(McpResult::State { text, failure: None });
+        }
         return Ok(McpResult::Servers {
             servers,
             tools: manager.get_all_tools().await,
