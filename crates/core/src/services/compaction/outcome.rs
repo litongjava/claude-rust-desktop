@@ -279,7 +279,7 @@ type Contract = fn(&Value, &Value) -> ToolOutcome;
 fn contract(name: &str) -> Option<Contract> {
     use crate::permissions::patterns::canonical_tool_name;
     Some(match canonical_tool_name(name) {
-        "Bash" | "PowerShell" | "Python" => shell,
+        "Bash" | "PowerShell" | "Python" | "SSH" => shell,
         "CrpRunTest" => |fields, _| ToolOutcome {
             exit_code: fields["exit_code"].as_i64(),
             failed: matches!(

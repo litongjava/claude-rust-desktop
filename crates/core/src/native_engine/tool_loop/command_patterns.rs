@@ -456,7 +456,7 @@ pub(super) fn has_wrapped_powershell_command(input: &Value, command: &str) -> bo
     false
 }
 
-/// Detects a foreground `mysql`, `psql`, or `sqlite3` CLI call in `Bash` with 0 or 1 top-level
+/// Detects a foreground `mysql`, `psql`, `sqlite3` or `ssh` CLI call in `Bash` with 0 or 1 top-level
 /// pipe (e.g. `mysql ... 2>&1 | grep -v Warning`). Multi-pipe commands (`>= 2` pipes) return `None`.
 pub(super) fn detect_standalone_db_cli_tool(command: &str) -> Option<&'static str> {
     let trimmed = command.trim();
@@ -649,8 +649,32 @@ pub(super) fn detect_standalone_db_cli_tool(command: &str) -> Option<&'static st
         "mysql" => Some("MySQL"),
         "psql" => Some("Postgres"),
         "sqlite3" | "sqlite" => Some("SQLite"),
+        "ssh" if ssh_runs_a_command(iter) => Some("SSH"),
         _ => None,
     }
+}
+
+/// Whether `ssh` arguments name a host and a command. Tunnels, terminals and
+/// other special uses have no equivalent in the `SSH` tool.
+fn ssh_runs_a_command<'a>(mut args: impl Iterator<Item = &'a String>) -> bool {
+    while let Some(arg) = args.next() {
+        let Some(option) = arg.strip_prefix('-') else {
+            return args.next().is_some();
+        };
+        let Some(first) = option.chars().next() else {
+            return false;
+        };
+        if option.contains(['N', 'f', 't', 'W', 'G', 'V']) && !matches!(first, 'o' | 'i' | 'l' | 'F' | 'J' | 'p')
+            || matches!(first, 'L' | 'R' | 'D')
+        {
+            return false;
+        }
+        let takes_value = matches!(first, 'b' | 'c' | 'E' | 'e' | 'F' | 'I' | 'i' | 'J' | 'l' | 'm' | 'O' | 'o' | 'p' | 'Q' | 'S' | 'w');
+        if takes_value && option.len() == 1 {
+            args.next();
+        }
+    }
+    false
 }
 
 fn is_shell_env_assignment(word: &str) -> bool {

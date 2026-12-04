@@ -103,10 +103,11 @@ pub(super) fn is_shell_header(line: &Line) -> bool {
         .first()
         .is_some_and(|span| change_view::strip_call_marker(&span.text) == Some(""))
         && line.0.iter().any(|span| {
-            matches!(span.text.as_str(), "Bash" | "PowerShell" | "Python")
+            matches!(span.text.as_str(), "Bash" | "PowerShell" | "Python" | "SSH")
                 || span.text.starts_with("Bash(")
                 || span.text.starts_with("PowerShell(")
                 || span.text.starts_with("Python(")
+                || span.text.starts_with("SSH(")
         })
 }
 
@@ -686,11 +687,15 @@ fn printable(line: &str) -> String {
         .collect()
 }
 
-pub(super) fn bash_detach_prefix(name: &str, input: &Value) -> &'static str {
-    if name == "Bash" && input["detach"] == true {
-        "detach,"
-    } else {
-        ""
+/// What precedes the command in a shell call's label: `detach,` or the SSH connection.
+pub(super) fn command_prefix(name: &str, input: &Value) -> String {
+    match name {
+        "Bash" if input["detach"] == true => "detach,".into(),
+        "SSH" => input["name"]
+            .as_str()
+            .map(|connection| format!("{},", super::progress::single_line(&plain_terminal_text(connection))))
+            .unwrap_or_default(),
+        _ => String::new(),
     }
 }
 
@@ -1107,12 +1112,15 @@ pub fn approval(
                     lines.push(change_view::body(&format!("  {}", printable(input["url"].as_str().unwrap_or_default()))));
                     lines.push(change_view::muted(&format!("  DeepSeek Code wants to fetch content from {host}")));
                 }
-                ("Bash" | "PowerShell", Some(command)) => {
+                ("Bash" | "PowerShell" | "SSH", Some(command)) => {
                     // As in the reference CLI: the description, then the command
                     // between dashed rules.
                     let width = crate::terminal::size().0.saturating_sub(1).max(20) as usize;
                     let rule = change_view::muted(&"\u{254c}".repeat(width));
                     lines.push(change_view::heading(&format!("{name} command")));
+                    if name == "SSH" {
+                        lines.push(change_view::muted(&format!("  Connection: {}", printable(input["name"].as_str().unwrap_or_default()))));
+                    }
                     if let Some(description) = input["description"].as_str() {
                         lines.push(change_view::muted(&printable(description)));
                     }
@@ -1381,6 +1389,13 @@ mod tests {
 
         let detached = text(&finished("Bash", &json!({"command":"dsb server start","detach":true}), &bash, false, None, None));
         assert_eq!(detached, ["● Bash(detach,dsb server start) (click to expand)"]);
+        let remote = json!({"name":"test","command":"docker ps | head -3\necho done"});
+        let output = json!({"stdout":"up","stderr":"","success":true,"exit_code":0}).to_string();
+        let shown = text(&finished("SSH", &remote, &output, false, None, None));
+        assert!(shown[0].starts_with("● SSH(test,docker ps | head -3 echo done)"), "{shown:?}");
+        let save = json!({"action":"save","name":"test","host":"h","username":"u","password":"s3cret"});
+        assert_eq!(label("SSH", &save, None), "SSH(save test)");
+        assert_eq!(label("SSH", &json!({"action":"list"}), None), "SSH(list)");
 
         let read = json!({"content":"1\tx\n2\ty","lines":2,"truncated":false}).to_string();
         let lines = text(&finished("Read", &json!({"file_path":"README.md"}), &read, false, None, None));

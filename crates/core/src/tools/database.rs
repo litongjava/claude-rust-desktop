@@ -242,12 +242,12 @@ Use `action: \"save\"` with `{name, path}` to store a reusable profile; `list` a
     }
 }
 
-fn default_store_path() -> Result<PathBuf> {
+pub(super) fn default_store_path() -> Result<PathBuf> {
     let data_dir = crate::runtime::resolve_default_data_dir()?;
     Ok(data_dir.join("data").join("db_connections.sqlite"))
 }
 
-fn open_store(path: &Path) -> Result<Connection> {
+pub(super) fn open_store(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("Creating directory {}", parent.display()))?;
@@ -369,7 +369,7 @@ fn delete_connection(store_path: &Path, engine: &str, name: &str) -> Result<bool
     Ok(changed > 0)
 }
 
-fn require_non_empty<'a>(input: &'a Value, field: &str) -> Result<&'a str> {
+pub(super) fn require_non_empty<'a>(input: &'a Value, field: &str) -> Result<&'a str> {
     input
         .get(field)
         .and_then(Value::as_str)
@@ -378,7 +378,7 @@ fn require_non_empty<'a>(input: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| anyhow!("Missing required non-empty `{field}` parameter"))
 }
 
-fn optional_non_empty<'a>(input: &'a Value, field: &str) -> Option<&'a str> {
+pub(super) fn optional_non_empty<'a>(input: &'a Value, field: &str) -> Option<&'a str> {
     input
         .get(field)
         .and_then(Value::as_str)
@@ -397,7 +397,7 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
     (s[..end].to_owned(), true)
 }
 
-fn find_on_path(binary: &str) -> Option<PathBuf> {
+pub(super) fn find_on_path(binary: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     let candidates: Vec<String> = if cfg!(windows) {
         vec![format!("{binary}.exe"), binary.to_owned()]

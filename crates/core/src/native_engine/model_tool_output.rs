@@ -403,7 +403,7 @@ fn render_with_spans(
     }
     if !matches!(
         name,
-        "Bash" | "Python" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
+        "Bash" | "Python" | "SSH" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
     ) {
         return output.into();
     }

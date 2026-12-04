@@ -163,11 +163,11 @@ pub(in crate::terminal) fn expanded_shell_header(
     failed: bool,
 ) -> Option<Vec<Line>> {
     let command = match name {
-        "Bash" | "PowerShell" => input["command"].as_str(),
+        "Bash" | "PowerShell" | "SSH" => input["command"].as_str(),
         "Python" => input["code"].as_str(),
         _ => None,
     }?;
-    let mut label = format!("{name}({}", bash_detach_prefix(name, input));
+    let mut label = format!("{name}({}", command_prefix(name, input));
     if name == "Python" {
         for value in ["description", "save_name"]
             .iter()

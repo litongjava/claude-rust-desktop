@@ -22,6 +22,7 @@ pub(crate) mod read;
 pub use read::allow_user_selected_file;
 mod search;
 mod sleep_guard;
+pub(crate) mod ssh;
 pub mod tasks;
 pub mod toolscript;
 
@@ -87,7 +88,13 @@ mod web;
 pub(crate) use web::{execute_approved_http_fetch_async, validate_plaintext_http_input, HttpFallbackRequired};
 pub use provider_search::search as search_provider;
 
-/// Host entry for the internal managed-PTY roles.
+/// The SSH password prompt alone, for hosts without the managed-PTY roles.
+#[doc(hidden)]
+pub fn run_ssh_askpass_role() -> Option<i32> {
+    ssh::run_askpass_from_env()
+}
+
+/// Host entry for the internal managed-PTY roles and the SSH password prompt.
 ///
 /// The supervisor and the execution gate are separate execs of the same host
 /// executable. Both must run before the CLI or Desktop initialises a runtime,
@@ -97,6 +104,9 @@ pub use provider_search::search as search_provider;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub fn run_internal_pty_role() -> anyhow::Result<Option<i32>> {
+    if let Some(code) = ssh::run_askpass_from_env() {
+        return Ok(Some(code));
+    }
     if let Some(code) = pty_gate::run_from_env()? {
         return Ok(Some(code));
     }
@@ -109,13 +119,16 @@ pub fn run_internal_pty_role() -> anyhow::Result<Option<i32>> {
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn run_internal_pty_role() -> anyhow::Result<Option<i32>> {
+    if let Some(code) = ssh::run_askpass_from_env() {
+        return Ok(Some(code));
+    }
     conpty::run_gate()
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
 #[doc(hidden)]
 pub fn run_internal_pty_role() -> anyhow::Result<Option<i32>> {
-    Ok(None)
+    Ok(ssh::run_askpass_from_env())
 }
 
 #[cfg(windows)]
@@ -284,6 +297,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
         database::mysql_definition(),
         database::postgres_definition(),
         database::sqlite_definition(),
+        ssh::definition(),
         ToolDefinition {
             summary: Some("List the contents of a directory".into()),
             name: "ListDir".to_string(),
@@ -518,6 +532,9 @@ pub fn execute_tool(name: &str, input: serde_json::Value, cwd: &str) -> Result<s
     if name == "Python" {
         return python::execute_blocking(input, cwd);
     }
+    if name == ssh::SSH_NAME {
+        return ssh::execute_blocking(input, cwd);
+    }
     if name == database::MYSQL_NAME {
         return database::execute_mysql_blocking(input);
     }
@@ -548,6 +565,9 @@ pub async fn execute_tool_async(
     }
     if name == "Python" {
         return python::execute(input, cwd).await;
+    }
+    if name == ssh::SSH_NAME {
+        return ssh::execute(input, cwd).await;
     }
     if name == database::MYSQL_NAME {
         return database::execute_mysql(input).await;

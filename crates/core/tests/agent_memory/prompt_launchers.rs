@@ -117,6 +117,8 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             | ("pty_supervisor.rs", "supervisor_command")
             | ("conpty.rs", "start")
             | ("sandbox.rs", "bridge_executable")
+            // ssh starts it to read a password; it runs no prompt.
+            | ("ssh.rs", "askpass_program")
             | ("dcd-server.rs", "default_web_dir")
             // Internal brush roles run shell commands and bundled utilities.
             | ("mod.rs", "tool_bash_async")

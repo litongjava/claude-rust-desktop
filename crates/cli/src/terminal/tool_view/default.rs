@@ -126,10 +126,10 @@ pub(super) fn expanded(
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
     let header = match input["command"].as_str() {
-        Some(command) if matches!(name, "Bash" | "PowerShell") => {
+        Some(command) if matches!(name, "Bash" | "PowerShell" | "SSH") => {
             format!(
                 "{name}({}{})",
-                bash_detach_prefix(name, input),
+                command_prefix(name, input),
                 crate::terminal::progress::single_line(command)
             )
         }

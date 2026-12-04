@@ -95,6 +95,10 @@ fn default_web_dir() -> Option<PathBuf> {
 }
 
 fn main() {
+    // The ssh client starts this executable to read a saved password.
+    if let Some(code) = deepseek_code_core::tools::run_ssh_askpass_role() {
+        std::process::exit(code);
+    }
     // Sandboxed commands re-enter this executable to carry the network proxy.
     if let Some(code) = deepseek_code_core::tools::sandbox::run_bridge_from_args() {
         std::process::exit(code);

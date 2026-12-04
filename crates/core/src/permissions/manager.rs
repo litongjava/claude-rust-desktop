@@ -634,7 +634,7 @@ impl PermissionManager {
 
     fn broad_auto_grant(pattern: &str) -> bool {
         let name = pattern.split('(').next().unwrap_or(pattern);
-        matches!(name, "Bash" | "PowerShell" | "Agent" | "Task" | "team")
+        matches!(name, "Bash" | "PowerShell" | "SSH" | "Agent" | "Task" | "team")
             && (!pattern.contains('(') || pattern.contains('*'))
     }
 
@@ -1113,7 +1113,7 @@ impl PermissionManager {
                 }
             };
         }
-        if shell
+        if (shell || context.tool_name == "SSH")
             && context.tool_input["command"]
                 .as_str()
                 .is_some_and(crate::tools::is_dangerous_command)

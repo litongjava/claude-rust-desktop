@@ -671,14 +671,16 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
         input["query"].as_str().map(|query| format!("\"{}\"", single_line(query)))
     } else if name == "Python" {
         python_preview(input)
-    } else if matches!(name.as_str(), "Bash" | "PowerShell") {
+    } else if name == "SSH" && input["command"].is_null() {
+        // Managing connections: `save test`.
+        let words: Vec<_> = ["action", "name"]
+            .iter()
+            .filter_map(|key| input[*key].as_str().map(single_line))
+            .collect();
+        (!words.is_empty()).then(|| words.join(" "))
+    } else if matches!(name.as_str(), "Bash" | "PowerShell" | "SSH") {
         input["command"].as_str().map(|cmd| {
-            let cmd = single_line(cmd);
-            if name == "Bash" && input["detach"] == true {
-                format!("detach,{cmd}")
-            } else {
-                cmd
-            }
+            format!("{}{}", super::tool_view::command_prefix(&name, input), single_line(cmd))
         })
     } else {
         ["file_path", "path", "pattern", "agent_type", "operation", "prompt"]
@@ -694,7 +696,7 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
     };
     let name = display_name(&name);
     match preview {
-        Some(preview) if matches!(name, "Bash" | "PowerShell") => format!("{name}: {preview}"),
+        Some(preview) if matches!(name, "Bash" | "PowerShell" | "SSH") => format!("{name}: {preview}"),
         Some(preview) if !preview.is_empty() => format!("{name}: {}", clipped(&preview, 100)),
         _ => name.to_owned(),
     }

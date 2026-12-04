@@ -1039,7 +1039,7 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "Write",
         ],
     ),
-    ("Shell & system", &["Bash", "Monitor", "Python", "computer_use"]),
+    ("Shell & system", &["Bash", "Monitor", "Python", "SSH", "computer_use"]),
     ("Databases", &["MySQL", "Postgres", "SQLite"]),
     ("Web & services", &["GitHub", "ImageGenerate", "WebFetch", "WebSearch"]),
     (
