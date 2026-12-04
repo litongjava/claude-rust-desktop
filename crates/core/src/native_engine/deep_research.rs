@@ -608,7 +608,7 @@ mod tests {
         requests: std::sync::Mutex<Vec<Value>>,
         active: AtomicUsize,
         peak: AtomicUsize,
-        searches_in_flight: tokio::sync::Notify,
+        search_batch_full: tokio::sync::watch::Sender<bool>,
         base_url: String,
         searches: AtomicUsize,
         fetches: AtomicUsize,
@@ -659,13 +659,18 @@ mod tests {
                 "Bash" | "Write" | "Agent" | "Workflow" | "Skill"
             ));
         }
-        if fixture.mode == "cancel" && phase == "Search" {
+        // Hold the first search requests until all parallel children reach the
+        // provider. Later waves can proceed immediately after that observation.
+        if phase == "Search" && matches!(fixture.mode, "success" | "cancel") {
+            let mut full = fixture.search_batch_full.subscribe();
             if current == PARALLELISM {
-                fixture.searches_in_flight.notify_one();
+                fixture.search_batch_full.send_replace(true);
             }
-            std::future::pending::<()>().await;
-        } else {
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            if fixture.mode == "cancel" {
+                std::future::pending::<()>().await;
+            } else {
+                full.wait_for(|ready| *ready).await.unwrap();
+            }
         }
         let url = format!("{}/evidence", fixture.base_url);
         let value = match phase {
@@ -771,7 +776,7 @@ mod tests {
             requests: std::sync::Mutex::new(vec![]),
             active: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
-            searches_in_flight: tokio::sync::Notify::new(),
+            search_batch_full: tokio::sync::watch::channel(false).0,
             base_url: format!("http://{address}"),
             searches: AtomicUsize::new(0),
             fetches: AtomicUsize::new(0),
@@ -884,10 +889,7 @@ mod tests {
     #[tokio::test]
     async fn explicit_research_runs_real_children_bounded_and_persists_results() {
         let mut run = setup("success").await;
-        let result = tokio::time::timeout(Duration::from_secs(30), run.executor.execute())
-            .await
-            .unwrap()
-            .unwrap();
+        let result = run.executor.execute().await.unwrap();
         assert!(result.0.contains("Fixture summary"));
         let stored = saved_runs(&run.context,run.executor.conv_id.as_deref().unwrap());
         assert_eq!(stored.len(), 1);
@@ -921,9 +923,7 @@ mod tests {
             "split_vote",
         ] {
             let mut run = setup(mode).await;
-            let result = tokio::time::timeout(Duration::from_secs(30), run.executor.execute())
-                .await
-                .unwrap();
+            let result = run.executor.execute().await;
             assert_eq!(
                 result.is_err(),
                 matches!(mode, "failed_vote" | "no_quorum" | "split_vote"),
@@ -969,9 +969,7 @@ mod tests {
             "search_only_remembered",
         ] {
             let mut run = setup(mode).await;
-            let result = tokio::time::timeout(Duration::from_secs(30), run.executor.execute())
-                .await
-                .unwrap();
+            let result = run.executor.execute().await;
             assert!(result.is_err(), "{mode}: {result:?}");
             let saved = saved_runs(&run.context,run.executor.conv_id.as_deref().unwrap());
             assert_eq!(saved[0].status, RunStatus::Failed, "{mode}");
@@ -993,20 +991,22 @@ mod tests {
         for mode in ["cancel", "permission", "hook_permission"] {
             let mut run = setup(mode).await;
             let mut future = Box::pin(run.executor.execute());
-            tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    tokio::select! {
-                        _ = run.fixture.searches_in_flight.notified(), if mode == "cancel" => break,
-                        event = run.events.recv() => {
-                            let event = event.expect("research event stream closed");
-                            if mode != "cancel" && matches!(event, EngineEvent::ToolPermission { .. }) {
-                                break;
-                            }
-                        }
-                        result = &mut future => panic!("Research ended before cancellation: {result:?}"),
+            let mut full = run.fixture.search_batch_full.subscribe();
+            loop {
+                tokio::select! {
+                    ready = full.wait_for(|ready| *ready), if mode == "cancel" => {
+                        ready.expect("research provider closed");
+                        break;
                     }
+                    event = run.events.recv() => {
+                        let event = event.expect("research event stream closed");
+                        if mode != "cancel" && matches!(event, EngineEvent::ToolPermission { .. }) {
+                            break;
+                        }
+                    }
+                    result = &mut future => panic!("Research ended before cancellation: {result:?}"),
                 }
-            }).await.unwrap_or_else(|_| panic!("research did not reach the {mode} cancellation point"));
+            }
             drop(future);
             tokio::task::yield_now().await;
             assert!(run.executor.answer_waiters.lock().await.is_empty());
