@@ -433,6 +433,8 @@ async fn sdk_toolscript_persistent_allow_rule_applies_to_later_calls() {
     let server = ScriptServer::start(root.path(), source, false).await;
     let mut client = server.client(root.path());
     client.send(user("approve with a rule")).await;
+    assert_eq!(client.frame("tool_start").await["name"], "ToolLoad");
+    assert_eq!(client.frame("tool_start").await["name"], "ToolScript");
     let pending = client.frame("control_request").await;
     origin(&pending);
     let mut reply = answer(&pending, true);

@@ -1830,7 +1830,7 @@ mod tests {
         )?;
         let get = |input| execute_for_session_async("TaskGet", input, root.path(), &parent);
         assert_eq!(
-            get(json!({"task_id":job})).await?["stdout"],
+            get(json!({"block":true,"task_id":job})).await?["stdout"],
             "recorded history"
         );
         target.delete()?;
@@ -1838,14 +1838,14 @@ mod tests {
             .create(&child, Default::default())?
             .write(|w| w.append("assistant", "new history"))?;
         for input in [
-            json!({"task_id":job}),
-            json!({"task_id":job,"max_output_bytes":80}),
+            json!({"block":true,"task_id":job}),
+            json!({"block":true,"task_id":job,"max_output_bytes":80}),
         ] {
             assert_eq!(get(input).await?["stdout"], "saved output");
         }
         owner.delete()?;
         stores.create(&parent, Default::default())?;
-        assert!(get(json!({"task_id":job})).await.is_err());
+        assert!(get(json!({"block":true,"task_id":job})).await.is_err());
         Ok(())
     }
 
@@ -2461,7 +2461,7 @@ mod tests {
 
         let value = execute_for_session_async(
             "TaskGet",
-            json!({"task_id":id,"max_output_bytes":8}),
+            json!({"block":true,"task_id":id,"max_output_bytes":8}),
             root.path(),
             &session,
         )
@@ -2479,7 +2479,7 @@ mod tests {
                 .encode();
         let error = execute_for_session_async(
             "TaskGet",
-            json!({"task_id":id,"cursor":cursor}),
+            json!({"block":true,"task_id":id,"cursor":cursor}),
             root.path(),
             &session,
         )

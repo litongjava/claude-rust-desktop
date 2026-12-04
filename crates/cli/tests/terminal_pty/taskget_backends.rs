@@ -305,6 +305,7 @@ return { ok: true }
 "#;
 
 async fn binding_workflow_response(
+    last_agent: Arc<tokio::sync::Notify>,
     State(fixture): State<FixtureState>,
     Json(body): Json<Value>,
 ) -> axum::response::Response {
@@ -313,6 +314,9 @@ async fn binding_workflow_response(
     let last = body["messages"].as_array().unwrap().last().unwrap();
     let text = last["content"].as_str().unwrap_or_default();
     if last["role"] == "user" && text.contains("workflow binding agent") {
+        if text.contains("override workflow binding agent") {
+            last_agent.notify_one();
+        }
         return stream(text_frames("agent binding observed"));
     }
     let results = tool_results(&body);
@@ -331,11 +335,16 @@ return [
 ];
 "#}),
         ),
-        [started] => tool_call_frame(
-            "binding-wait",
-            "TaskGet",
-            &json!({"task_id":started["task_id"],"block":true,"timeout":10000}),
-        ),
+        [started] => {
+            // Model selection is the subject of this test. Let all five child
+            // requests reach the provider before waiting for the final receipt.
+            last_agent.notified().await;
+            tool_call_frame(
+                "binding-wait",
+                "TaskGet",
+                &json!({"task_id":started["task_id"],"block":true,"timeout":10000}),
+            )
+        }
         [_, completed, ..] => {
             fixture.store("binding_workflow", completed.clone());
             text_frames("workflow binding observed")
@@ -355,7 +364,10 @@ async fn workflow_with_a_virtual_context_keeps_only_matching_snapshots() {
 }
 
 async fn check_workflow_model_selection(parent: &str, bare_budget: u32, context_budget: u32) {
-    let (fixture, state) = start_cli_fixture(post(binding_workflow_response)).await;
+    let last_agent = Arc::new(tokio::sync::Notify::new());
+    let (fixture, state) = start_cli_fixture(post(move |state, body| {
+        binding_workflow_response(last_agent.clone(), state, body)
+    })).await;
     let session = uuid::Uuid::new_v4().to_string();
     let output = run_cli_with_options(&fixture, &session, parent, &["--max-tokens", "211"]).await;
     assert_turn_results(&output, &state);

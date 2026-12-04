@@ -2974,11 +2974,13 @@ mod two_repository_delivery {
         let plan = fixture.prepare_plan();
         fixture.set_target(0, &fixture.repos[0].reviewed);
         fixture.record_observation(&plan, 0);
+        let held = fixture.hold_future_children();
         let orchestrator = fixture.orchestrator();
 
         // B's real child starts and finishes without moving its target.
         let first = orchestrator.tick(&fixture.router).await.unwrap();
         assert_eq!(first.blocked, Vec::<String>::new(), "{first:?}");
+        held.release();
         fixture.wait_settled().await;
         let second = orchestrator.tick(&fixture.router).await.unwrap();
         assert!(

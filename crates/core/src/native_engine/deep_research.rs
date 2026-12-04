@@ -608,6 +608,7 @@ mod tests {
         requests: std::sync::Mutex<Vec<Value>>,
         active: AtomicUsize,
         peak: AtomicUsize,
+        searches_in_flight: tokio::sync::Notify,
         base_url: String,
         searches: AtomicUsize,
         fetches: AtomicUsize,
@@ -659,7 +660,10 @@ mod tests {
             ));
         }
         if fixture.mode == "cancel" && phase == "Search" {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            if current == PARALLELISM {
+                fixture.searches_in_flight.notify_one();
+            }
+            std::future::pending::<()>().await;
         } else {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
@@ -767,6 +771,7 @@ mod tests {
             requests: std::sync::Mutex::new(vec![]),
             active: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
+            searches_in_flight: tokio::sync::Notify::new(),
             base_url: format!("http://{address}"),
             searches: AtomicUsize::new(0),
             fetches: AtomicUsize::new(0),
@@ -988,16 +993,20 @@ mod tests {
         for mode in ["cancel", "permission", "hook_permission"] {
             let mut run = setup(mode).await;
             let mut future = Box::pin(run.executor.execute());
-            tokio::time::timeout(Duration::from_secs(10),async {
-                loop {tokio::select! {
-                    event=run.events.recv()=>{
-                        if matches!(event,Some(EngineEvent::ToolPermission{..})) && matches!(mode,"permission"|"hook_permission") {break;}
-                        if mode=="cancel" && run.fixture.active.load(Ordering::SeqCst)>=4 {break;}
-                    },
-                    _=tokio::time::sleep(Duration::from_millis(20))=>{if mode=="cancel" && run.fixture.active.load(Ordering::SeqCst)>=4 {break;}},
-                    result=&mut future=>panic!("Research ended before cancellation: {result:?}"),
-                }}
-            }).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    tokio::select! {
+                        _ = run.fixture.searches_in_flight.notified(), if mode == "cancel" => break,
+                        event = run.events.recv() => {
+                            let event = event.expect("research event stream closed");
+                            if mode != "cancel" && matches!(event, EngineEvent::ToolPermission { .. }) {
+                                break;
+                            }
+                        }
+                        result = &mut future => panic!("Research ended before cancellation: {result:?}"),
+                    }
+                }
+            }).await.unwrap_or_else(|_| panic!("research did not reach the {mode} cancellation point"));
             drop(future);
             tokio::task::yield_now().await;
             assert!(run.executor.answer_waiters.lock().await.is_empty());
