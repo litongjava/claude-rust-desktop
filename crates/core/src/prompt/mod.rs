@@ -1328,9 +1328,13 @@ mod tests {
     fn memory_guidance_never_names_retired_remote_tools() {
         for profile in [super::PromptProfile::Desktop, super::PromptProfile::Code] {
             let prompt = super::compose_system_prompt(None, profile);
-            assert!(prompt.contains("<memory_guidance>"));
-            for retired in ["memory_search", "memory_ingest", "HTTP", "http://", "https://"] {
+            let guidance = prompt.split_once("<memory_guidance>").unwrap().1
+                .split_once("</memory_guidance>").unwrap().0;
+            for retired in ["memory_search", "memory_ingest"] {
                 assert!(!prompt.contains(retired), "{profile:?} contains {retired}");
+            }
+            for retired in ["HTTP", "http://", "https://"] {
+                assert!(!guidance.contains(retired), "{profile:?} contains {retired}");
             }
         }
     }
@@ -1372,7 +1376,7 @@ mod tests {
             "Batch independent tool calls in one turn",
             "Prefer dedicated read/search tools and omit redundant `cd`",
             "Verify once with a compound command; do not re-run passing checks",
-            "Batch multiple edits in one file",
+            "combine non-adjacent edits to the same file",
             "Never poll with `sleep`",
         ] {
             assert!(prompt.contains(required), "missing efficiency rule: {required}");

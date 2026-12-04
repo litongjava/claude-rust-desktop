@@ -5,6 +5,7 @@ crates/cli/src/session_origin_tests.rs	peripheral_settings	1	52fab50d09af17108b5
 crates/cli/src/startup_contention_tests.rs	Connection::open	1	556ec7ec48a423d89404683a7813e63e3d33aa93bfbaf326bd5e396c47294afa	Colocated test setup or SQL fault injection for startup_contention_tests
 crates/cli/src/terminal/scrollback.rs	with_conn	1	abccba0e9d55777ced6c325a470957c4ed21d4e4b3fc3ff5ea5d99c7a7fb38bc	Standalone task database fixture
 crates/cli/src/worker_frontend.rs	peripheral_settings	4	a4911b8542b2abcf7b4fa0c50a632ff2f778ef498b6115612472522facf7bac8	Colocated test setup or SQL fault injection for worker_frontend
+crates/cli/src/worker_frontend/failure_tests/termination_matrix/panel.rs	Connection::open	1	e5ca84c9049189b74ea87c0650430b948af884e89461c39a802a7db33068c20e	Create the temporary task database for the terminal panel fixture
 crates/cli/src/worker_frontend/failure_tests/termination_matrix/phase_tests.rs	Connection::open	1	1795a1b306893272bb52ae6d84133df80bdeb0a0bc619623055841dd5df88701	Seed a monitor event in the disposable task database and verify its durable claim before blocking stderr.
 crates/cli/tests/diagnostics/usage_accounting.rs	Connection::open	2	1e04f6f0c201af9bfdbaf6bb08914a8f0c7e5134cf40a8d2d4a413cb71df8548	Integration test reads stored usage rows
 crates/cli/tests/sessions_misc/sdk/apply_patch_permissions.rs	peripheral_settings	2	c8292c0f977fe1ffa4a06796850fd3f8d9a43399c2bd65e44fe240ee3316eee2	apply_patch_permissions integration or repository fixture
@@ -16,6 +17,7 @@ crates/cli/tests/super_agent/toolscript_super_agent.rs	peripheral_settings	1	dc6
 crates/cli/tests/terminal_pty/local_coordination_registry.rs	Connection::open	1	f2a9358e7f288b4ae460ba95ad8a0e928221e8594a44cb0c15d8fb7335ebcd15	local_coordination_registry integration or repository fixture
 crates/cli/tests/tools_cli/apply_patch_tool.rs	peripheral_settings	1	6abc9d2de6fe940595a85dd9e9ab2ab54fe12db503b213fd2e9b21692412792e	apply_patch_tool integration or repository fixture
 crates/cli/tests/tools_cli/batch.rs	peripheral_settings	2	a33d15d3e1f07c379e02573309df6ac58b6ad4f5de69682f2eb5b5d41a844f7d	batch integration or repository fixture
+crates/cli/tests/tools_cli/skills.rs	Connection::open	1	db092ff818a797fd7a7a85ed4bc85a68b82b82331f5af5c1371dddd8b74a7304	Inspect the stored alias-submission blob hash in the CLI fixture
 crates/cli/tests/tools_cli/standalone.rs	deepseek_code.db	1	f97c12b607890ff4376b11731fbeeb5e60001a3bbb2055f2c0723ea8c21aa31e	Untouched legacy-file sentinel assertion
 crates/cli/tests/tools_cli/standalone.rs	peripheral_settings	1	3f38b4ab72cdebc247fe426ec407c08055d247efbf47a924b4c3d13450241b0f	standalone integration or repository fixture
 crates/cli/tests/worker_sessions/session_trust.rs	with_conn	1	9949d5a7ae8a5785b8f319bbd0cd57ec496bfb21a0eae53edeeeea929b6c9a54	Standalone task database fixture
@@ -74,7 +76,7 @@ crates/core/src/services/plan_approval.rs	with_conn	1	cbaffb7a37a2f0375a2fc6f335
 crates/core/src/services/session_goals.rs	peripheral_settings	2	423727fc54c89d663a37241581c94b378ab8ec9419ebb97a82c5ff252b0950e5	Session goal repository and injected rollback fixtures
 crates/core/src/services/session_goals.rs	with_conn	5	42c803895bcbd7f09e1d72128b666508bb17018254ab858583d58f26bfbc1a59	Session goal repository and injected rollback fixtures
 crates/core/src/services/session_import.rs	with_conn	2	9d1d401517c9554bbfebada705c25a32659f0936d25f048a0ae46ce69b25d6e4	DbManager backup/import adapter
-crates/core/src/services/session_messages.rs	Connection::open	2	a529641487af3ff9c39fee1733d900e51bceb8fbe925dd95bdfd9f7de09996f8	DbManager mailbox and family adapters and lock fixtures
+crates/core/src/services/session_messages.rs	Connection::open	3	2ff2c06a7b31f28a04dc238526a9df9c42c9b0f107b880ebea5b6c2411cf3b6c	Isolated Tester membership and mailbox contention fixtures
 crates/core/src/services/session_messages.rs	peripheral_settings	1	4b1ece4f0055ccad4f8093703a3668c36c026f2fc3feceb3286e58c39f69e5d3	DbManager mailbox and family adapters and lock fixtures
 crates/core/src/services/session_messages.rs	with_conn	8	c6ce85d7ae5f3d743e312192de0b6bed7f8513a523ac7496c8f92731912da981	DbManager mailbox and family adapters and lock fixtures
 crates/core/src/services/session_parking.rs	peripheral_settings	1	df4385ddb55df9691f1051b21adf5beefdbcc6e897f9738d243c038b724039aa	Colocated session_parking repository fixture
@@ -87,7 +89,9 @@ crates/core/src/services/subagents.rs	peripheral_settings	6	f5993c306643e86940b0
 crates/core/src/services/team_server.rs	Connection::open	1	e9a0e22c45ab069418c9e750a753bac0dd637e6bed4fa1e1282aa22c6f704280	Server-side team replica database
 crates/core/src/services/tool_history.rs	Connection::open	1	5a83b8af97489da936018e98dda7bbb38394d93706dee7bc436b7aa06cd56ab1	Colocated tool_history repository fixture
 crates/core/src/services/workspace_files.rs	Connection::open	2	880d2724ff6ef65c76f6a2bf4637cec00d635295224bbfeab33ad2bc6d308bff	Colocated workspace_files repository fixture
+crates/core/src/super_agent/store.rs	peripheral_settings	1	9051e16e9bdbc44d10e9cb536ac999cfb4c2334a56d0baa7cc4fe81ccae57c93	Shared-store adapter checks registered child and parent incarnations
 crates/core/src/super_agent/store.rs	with_conn	2	4583dad3617dde37503cba1a4d6a4e91f10f92e24176e2180978d7d4c32cc9d4	DbManager task ledger repository implementation
+crates/core/src/super_agent/store/tests.rs	Connection::open	1	15c12eb6b091befcfb32f88b0f3c4eefa08555d0f9228716709e4cccd66aab74	Recreate an old global schema for the migration fixture
 crates/core/src/tools/agent_messages.rs	Connection::open	2	fbc2ec62ba77a36d521daba87010187165113634e2c9bc2b58104bf363d6a7f3	Independent named-agent mailbox database
 crates/core/src/tools/background_shell.rs	Connection::open	2	fe5c3a9773afa4eba60b834cb1537e6e835128797825309fdfcb67ca2cf22d86	Colocated background_shell repository fixture
 crates/core/src/tools/context_search.rs	Connection::open	1	a8c4f14fa397a031189e3aaab4a269d400b3e0e194970914ce5f352b026f7f2d	Optional in-memory FTS candidate selection and repository fixture adapter
