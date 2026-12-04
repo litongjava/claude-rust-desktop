@@ -786,9 +786,16 @@ impl Shutdown {
                 None => Vec::new(),
             }
         };
-        let (actions, _) = tokio::join!(
+        let report_after_release = async {
+            let _ = tokio::time::timeout_at(deadline.cleanup_end(), release).await;
+            // Preserve the initial observation's order, then record settlement
+            // even while terminal output is blocked. Later revisions wake the writer.
+            self.request.send_modify(|s| s.final_log = true);
+            self.wake();
+        };
+        let (actions, ()) = tokio::join!(
             tokio::time::timeout_at(deadline.cleanup_end(), output),
-            tokio::time::timeout_at(deadline.cleanup_end(), release),
+            report_after_release,
         );
         for action in actions
             .unwrap_or_default()
@@ -798,11 +805,6 @@ impl Shutdown {
             restore(input, action);
         }
         let mut changes = self.request.subscribe();
-        // Start the final diagnostic once the initial write and detach have drained.
-        // A later signal or settlement invalidates its receipt, including after this
-        // future returns and the application runs its final writes and destructors.
-        self.request.send_modify(|s| s.final_log = true);
-        self.wake();
         let settled = |s: &Request| {
             !s.cancelling()
                 || s.attachment
