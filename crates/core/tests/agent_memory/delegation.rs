@@ -277,3 +277,116 @@ async fn run_case(cancel: bool, team: bool) {
     assert_eq!(seen.lock().unwrap().len(), 4);
     server.abort();
 }
+
+/// The main session has no WebFetch definition. It starts the web-fetch agent
+/// without run_in_background and gets the answer in the same turn, and the
+/// child's only tool is WebFetch.
+#[tokio::test]
+async fn web_fetch_agent_gets_only_web_fetch_and_answers_in_the_same_turn() {
+    deepseek_code_core::config::OrchestrationConfig::init_global().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(bool, Vec<String>)>::new()));
+    let captured = seen.clone();
+    let app = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let captured = captured.clone();
+            async move {
+                let messages = body["messages"].as_array().unwrap();
+                let child = messages.iter().any(|m| {
+                    m["role"] == "system"
+                        && m["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("Child session ID:"))
+                });
+                let names = body["tools"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|tool| tool["function"]["name"].as_str().map(String::from))
+                    .collect();
+                captured.lock().unwrap().push((child, names));
+                let response = if child {
+                    stream(json!({"content":"page answer"}), "stop")
+                } else if messages.iter().any(|m| m["role"] == "tool") {
+                    stream(json!({"content":"done"}), "stop")
+                } else {
+                    stream(json!({"tool_calls":[call("fetch-1","Agent",json!({"description":"Read a page","prompt":"Read https://example.com/ and give its title","subagent_type":"web-fetch"}),0)]}), "tool_calls")
+                };
+                ([("content-type", "text/event-stream")], response)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let paths = RuntimePaths::new(dir.path().into()).unwrap();
+    let context = ServiceContext::open(paths.clone(), Arc::new(EnvironmentCredentials)).unwrap();
+    let provider: Provider = serde_json::from_value(json!({"id":"local","name":"Local","base_url":format!("http://{addr}"),"api_key":"fixture","api_format":"openai","enabled":true,"models":[{"id":"fixture","name":"Fixture","enabled":true,"max_tokens":1000,"supports_vision":false,"supports_web_search":false}]})).unwrap();
+    let manager = Arc::new(tokio::sync::Mutex::new(ProviderManager::in_memory(
+        vec![provider],
+        dir.path().join("config/providers.json"),
+    )));
+    let permissions = runtime::default_permissions();
+    permissions.set_mode(deepseek_code_core::permissions::PermissionMode::BypassPermissions);
+    let engine = runtime::create_engine(
+        &paths,
+        context.db.clone(),
+        manager,
+        permissions,
+        Arc::new(deepseek_code_core::cache::FileCache::new()),
+    );
+    let id = SessionStore::new(context.db.clone())
+        .create(dir.path(), "fixture", "local")
+        .unwrap();
+    let mut events = engine
+        .send_message(ChatRequest {
+            max_turns: None,
+            response_schema: None,
+            conversation_id: id,
+            assistant_message_id: None,
+            context_boundary: None,
+            messages: vec![json!({"role":"user","content":"What is the title of example.com?"})],
+            model: "fixture".into(),
+            provider_id: Some("local".into()),
+            effort: None,
+            system_prompt: None,
+            standalone_frontend: false,
+            max_tokens: Some(1000),
+            workspace_path: Some(dir.path().to_string_lossy().into_owned()),
+            temperature: None,
+            top_p: None,
+            reasoning_mode: None,
+        })
+        .await
+        .unwrap();
+    let mut answer = None;
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        while let Some(event) = events.recv().await {
+            if let deepseek_code_core::native_engine::tool_loop::EngineEvent::ToolUseDone {
+                tool_name,
+                output,
+                is_error,
+                ..
+            } = event
+            {
+                assert_eq!(tool_name, "Agent");
+                assert!(!is_error, "{output}");
+                answer = Some(output);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let answer = answer.expect("an Agent result");
+    assert!(answer.contains("page answer"), "{answer}");
+    let seen = seen.lock().unwrap();
+    let (_, main) = seen.iter().find(|(child, _)| !child).unwrap();
+    assert!(main.contains(&"Agent".to_owned()), "{main:?}");
+    assert!(!main.contains(&"WebFetch".to_owned()), "{main:?}");
+    let (_, child) = seen.iter().find(|(child, _)| *child).unwrap();
+    assert_eq!(child, &["WebFetch"]);
+}

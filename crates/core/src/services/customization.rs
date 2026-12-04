@@ -54,7 +54,8 @@ fn enabled_by_default() -> bool {
 }
 
 /// Tools that load by default. Every other built-in is available on demand, so
-/// the model asks ToolLoad for it before the request that uses it.
+/// the model asks ToolLoad for it before the request that uses it. WebFetch is
+/// left out on purpose: the `web-fetch` agent reads pages in its own context.
 pub const CORE_TOOLS: &[&str] = &[
     "Bash",
     "Read",
@@ -74,7 +75,6 @@ pub const CORE_TOOLS: &[&str] = &[
     "TaskStop",
     "TodoRead",
     "TodoWrite",
-    "WebFetch",
     "WebSearch",
 ];
 
@@ -543,14 +543,13 @@ mod tests {
                 "TaskStop",
                 "TodoRead",
                 "TodoWrite",
-                "WebFetch",
                 "WebSearch",
             ]
         );
         for name in CORE_TOOLS {
             assert_eq!(default_loading(name), ToolLoading { enabled: true, on_demand: true }, "{name}");
         }
-        for name in ["Monitor", "NotebookEdit", "Workflow", "computer_use", "ProposeGoal"] {
+        for name in ["Monitor", "NotebookEdit", "WebFetch", "Workflow", "computer_use", "ProposeGoal"] {
             assert!(!is_core_tool(name), "{name}");
             assert_eq!(default_loading(name), ToolLoading { enabled: false, on_demand: true }, "{name}");
         }

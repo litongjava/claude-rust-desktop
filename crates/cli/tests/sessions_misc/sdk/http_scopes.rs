@@ -51,6 +51,8 @@ impl HttpFixture {
     }
 
     fn client(&self, root: &Path, args: &[&str]) -> Client {
+        // The main session has no WebFetch by default; these cases call it directly.
+        tool_loading::enable(&root.join("data"), &["WebFetch"]);
         Client::launch(root, Some((&self.origin, "openai")), args)
     }
 

@@ -93,7 +93,7 @@ fn invalid_tools_schema_and_reserved_names_never_register() {
     for id in ["guide", "GUIDE", "GENERAL-PURPOSE", "bad id"] {
         assert!(agent_import::import(&ctx, &source, id, false).is_err());
     }
-    assert_eq!(agents::list(&ctx).unwrap().len(), 5);
+    assert_eq!(agents::list(&ctx).unwrap().len(), agents::builtins().len());
     let mut empty = fixture();
     empty["tools"] = json!([]);
     std::fs::write(&source, empty.to_string()).unwrap();

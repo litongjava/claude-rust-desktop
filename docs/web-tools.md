@@ -1,5 +1,7 @@
 # Bounded web tools
 
+The main session does not carry `WebFetch` by default. The model starts the built-in `web-fetch` agent (`services/agents.rs`), whose only tool is `WebFetch`; the page stays in the child's context and the parent receives the answer. That type runs in the foreground unless the call sets `run_in_background: true`. `WebFetch` stays loadable through `ToolLoad`, and agents that list it (`explore`, `plan`, `guide`, `web-fetch`, `/deep-research` children) receive it directly.
+
 `WebFetch` takes `url`, `prompt` and an optional `offset`, as in the reference CLI. It converts the page's main content to text (scripts, styles, navigation, forms and hidden elements are dropped). Cleaned text of at most 20,000 characters is returned as-is, without a second model request. Only a longer page is sent to the session's model, which answers `prompt` against the text with an 8,192-token output limit and is asked to keep relevant URLs; the next request then carries the answer rather than the whole page. If that summary still exceeds the output limit or is empty/oversized, WebFetch degrades to the first 20,000 characters of cleaned text with `truncated: true` and a `next_offset` instead of failing the tool.
 
 - Pages are cached for 15 minutes per URL.

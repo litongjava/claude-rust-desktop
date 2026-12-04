@@ -69,7 +69,7 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
     vec![ToolDefinition {
         summary: Some("Start a child agent on one task and return its result".into()),
         name: "Agent".into(),
-        description: "Start a child agent on one task. Pick a subagent_type from the runtime list; leaving it out starts a general-purpose agent, whose prompt and tools come from its definition.\n\nA fork branches this session instead: it keeps the full history, runs in the background on this session's model and takes prompt as its directive, and it cannot start another fork.\n\nMain-session children run in the background by default and send a completion notification, so keep working rather than polling; pass run_in_background: false to get the result before you continue. isolation: \"worktree\" puts the child in its own git worktree. The user does not see a child's report, so relay what matters; SendMessage continues the same child with its context, while a new Agent call starts fresh.".into(),
+        description: "Start a child agent on one task. Pick a subagent_type from the runtime list; leaving it out starts a general-purpose agent, whose prompt and tools come from its definition.\n\nA fork branches this session instead: it keeps the full history, runs in the background on this session's model and takes prompt as its directive, and it cannot start another fork.\n\nMain-session children run in the background by default (web-fetch runs in the foreground) and send a completion notification, so keep working rather than polling; pass run_in_background: false to get the result before you continue. isolation: \"worktree\" puts the child in its own git worktree. The user does not see a child's report, so relay what matters; SendMessage continues the same child with its context, while a new Agent call starts fresh.".into(),
         input_schema: json!({"type":"object","properties":{
             "description":{"description":"Short label (about 3-5 words) for the task.","type":"string"},
             "prompt":{"description":"What the child agent should do.","type":"string"},
@@ -77,13 +77,14 @@ pub(super) fn definitions() -> Vec<ToolDefinition> {
             "model":{"description":"Optional model override for this agent: a model ID configured for the current provider. If omitted, the agent uses the parent's model.","type":"string"},
             "effort":{"description":"Overrides the child's reasoning effort. Pass it only when the user, AGENTS.md or a skill explicitly names a level for this work; omit it to use the agent type's normal setting.","type":"string","enum":["low","medium","high","xhigh","max"]},
             "isolation":{"description":"Optional isolation. Omit or use null for the current workspace. Use worktree only when the task requests an isolated copy.","type":["string","null"],"enum":["worktree",null]},
-            "run_in_background":{"description":"Defaults to true. Set to false to wait for the agent's result in this turn.","type":"boolean"}
+            "run_in_background":{"description":"Defaults to true, or false for web-fetch. Set to false to wait for the agent's result in this turn.","type":"boolean"}
         },"required":["description","prompt"],"additionalProperties":false})
     }]
 }
 
 /// Maps the reference Agent input onto the delegation fields: subagent_type
-/// names the definition and, from the main session, agents run in the background.
+/// names the definition and, from the main session, agents run in the background
+/// unless their type waits by default.
 pub(super) fn normalize_agent_input(input: &Value, main_session: bool) -> Value {
     let mut input = input.clone();
     if input["agent_type"].is_null() {
@@ -99,7 +100,10 @@ pub(super) fn normalize_agent_input(input: &Value, main_session: bool) -> Value 
         }
     }
     if input["run_in_background"].is_null() && main_session {
-        input["run_in_background"] = json!(true);
+        let foreground = input["agent_type"]
+            .as_str()
+            .is_some_and(agents::runs_in_foreground);
+        input["run_in_background"] = json!(!foreground);
     }
     input
 }
@@ -2066,6 +2070,15 @@ fn agent_input_maps_subagent_type_and_defaults_to_background_in_the_main_session
         (Some("reviewer"), Some(false))
     );
     assert!(normalize_agent_input(&json!({"prompt":"p"}), false)["run_in_background"].is_null());
+    // Reading a page answers the current step, so the main session waits for it
+    // unless the call asks for the background.
+    let fetch = normalize_agent_input(&json!({"prompt":"p","subagent_type":"web-fetch"}), true);
+    assert_eq!(fetch["run_in_background"], false);
+    let background = normalize_agent_input(
+        &json!({"prompt":"p","subagent_type":"web-fetch","run_in_background":true}),
+        true,
+    );
+    assert_eq!(background["run_in_background"], true);
 }
 
 #[cfg(test)]
