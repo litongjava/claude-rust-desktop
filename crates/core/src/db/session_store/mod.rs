@@ -125,6 +125,16 @@ struct Root {
 type RootSlot = Arc<Mutex<Weak<Root>>>;
 static ROOTS: LazyLock<Mutex<HashMap<PathBuf, RootSlot>>> = LazyLock::new(Default::default);
 
+#[cfg(test)]
+pub(crate) fn root_initialization_in_progress(path: &Path) -> bool {
+    let Ok(roots) = ROOTS.try_lock() else {
+        return false;
+    };
+    roots
+        .get(path)
+        .is_some_and(|slot| matches!(slot.try_lock(), Err(std::sync::TryLockError::WouldBlock)))
+}
+
 impl Root {
     fn layout(&self) -> crate::data_layout::DataLayout {
         crate::data_layout::DataLayout::new(self.path.clone())
