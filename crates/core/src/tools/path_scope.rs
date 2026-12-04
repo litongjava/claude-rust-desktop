@@ -36,6 +36,14 @@ pub(crate) fn allowed_roots() -> Vec<PathBuf> {
     ALLOWED.try_with(Clone::clone).unwrap_or_default()
 }
 
+pub(crate) fn sync_scope_allowed<R>(directories: Vec<PathBuf>, work: impl FnOnce() -> R) -> R {
+    let roots = directories
+        .into_iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .collect();
+    ALLOWED.sync_scope(roots, work)
+}
+
 /// An explicit rule that covers this target as one of the shared file-edit
 /// operations. Only deny and explicit ask rules are reported: mode grants,
 /// saved approvals and allow rules belong to the tool-level decision.

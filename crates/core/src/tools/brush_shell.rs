@@ -28,9 +28,10 @@ use std::time::{Duration, Instant};
 /// uutils coreutil with full OS stdio piping and redirection.
 pub const BUNDLED_COREUTIL_FLAG: &str = "--dcl-brush-coreutil";
 
-/// Command-line flag used when `dcl` re-enters itself as an isolated child
-/// `brush` process (for `detach`, `Monitor`, or OS sandbox).
-pub const EXEC_ROLE_FLAG: &str = "--exec-brush";
+/// Public CLI subcommand used when running the built-in `brush` shell as a
+/// standalone child process (for `detach: true`, OS sandbox, or direct user
+/// invocation via `dcl brush -c "<script>"`).
+pub const BRUSH_SUBCOMMAND: &str = "brush";
 
 static BUNDLED_COREUTILS_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -54,11 +55,13 @@ pub fn run_internal_role() -> Option<i32> {
     if role == BUNDLED_COREUTIL_FLAG {
         return Some(run_bundled_coreutil(&raw_args[2..]));
     }
-    if role == EXEC_ROLE_FLAG {
-        enable_bundled_coreutils();
-        return Some(run_exec_role(&raw_args[2..]));
-    }
     None
+}
+
+/// Entrypoint for the public `dcl brush [-o pipefail] -c <command>` subcommand.
+pub fn run_brush_subcommand(args: &[OsString]) -> i32 {
+    enable_bundled_coreutils();
+    run_exec_role(args)
 }
 
 /// Extra cross-platform GNU utilities bundled alongside `uutils/coreutils`.
@@ -156,10 +159,11 @@ fn run_exec_role(args: &[OsString]) -> i32 {
         }
     };
     runtime.block_on(async move {
-        // `--exec-brush` is spawned as a standalone child process (for `detach: true`
-        // or OS sandbox). Its caller owns any Job Object lifecycle; wrapping children
-        // in a kill-on-close BrushJob here would immediately kill detached daemons
-        // (e.g. `dsb server start`) as soon as the launcher command exits.
+        // `dcl brush` runs as a standalone child process (for `detach: true`,
+        // OS sandbox, or direct CLI invocation). Its caller owns any Job Object
+        // lifecycle; wrapping children in a kill-on-close BrushJob here would
+        // immediately kill detached daemons (e.g. `dsb server start`) as soon as
+        // the launcher command exits.
         let launcher = JobProcessLauncher { job: None };
         let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
             .shell_name("brush".to_string())
@@ -404,6 +408,99 @@ const DC_GLOB_USAGE: &str = "Usage: dc-glob <pattern> [pattern...] [--path <dir>
 const DC_GREP_USAGE: &str = "Usage: dc-grep <pattern> [path] [--glob <glob>] [--type <type>] [--mode content|files_with_matches|count] [-l] [-c] [-i] [-n|--no-line-number] [-o] [-C <n>] [-A <n>] [-B <n>] [--limit <n>] [--offset <n>] [--multiline]";
 const DC_READ_USAGE: &str =
     "Usage: dc-read <file_path> [--offset <n>] [--limit <n>] [--pages <range>] [--allow-large] [--raw]";
+
+/// Environment variable carrying trusted workspace roots into non-`brush`
+/// `dcl tool` shims so external shells share the same read boundary.
+pub const TOOL_ALLOWED_ROOTS_ENV: &str = "DEEPSEEK_CODE_TOOL_ALLOWED_ROOTS";
+
+/// Execute `dc-glob`, `dc-grep`, or `dc-read` directly (also used by the public
+/// `dcl tool <glob|grep|read>` CLI subcommand and non-`brush` PATH shims).
+pub fn run_dc_tool_cli(tool: &str, args: &[String], cwd: &str) -> Result<(String, String, i32)> {
+    match tool {
+        "glob" | "dc-glob" => run_dc_glob(args, cwd),
+        "grep" | "dc-grep" => run_dc_grep(args, cwd),
+        "read" | "dc-read" => run_dc_read(args, cwd),
+        _ => Err(anyhow!("unknown built-in tool: {tool} (expected glob, grep, or read)")),
+    }
+}
+
+/// Entrypoint for `dcl tool <glob|grep|read> [args...]`, writing stdout/stderr
+/// and returning a POSIX exit code.
+pub fn run_dc_tool_from_env(tool: &str, args: &[String]) -> i32 {
+    let cwd = match std::env::current_dir() {
+        Ok(dir) => dir.to_string_lossy().into_owned(),
+        Err(err) => {
+            eprintln!("dc-{tool}: cannot determine working directory: {err}");
+            return 1;
+        }
+    };
+    let roots: Vec<PathBuf> = std::env::var_os(TOOL_ALLOWED_ROOTS_ENV)
+        .map(|raw| std::env::split_paths(&raw).collect())
+        .unwrap_or_default();
+    let outcome = if roots.is_empty() {
+        run_dc_tool_cli(tool, args, &cwd)
+    } else {
+        super::path_scope::sync_scope_allowed(roots, || run_dc_tool_cli(tool, args, &cwd))
+    };
+    match outcome {
+        Ok((stdout, stderr, code)) => {
+            if !stdout.is_empty() {
+                let _ = std::io::stdout().write_all(stdout.as_bytes());
+                let _ = std::io::stdout().flush();
+            }
+            if !stderr.is_empty() {
+                let _ = std::io::stderr().write_all(stderr.as_bytes());
+                let _ = std::io::stderr().flush();
+            }
+            code.clamp(0, 255)
+        }
+        Err(error) => {
+            eprintln!("dc-{tool}: {error}");
+            1
+        }
+    }
+}
+
+/// Create or refresh lightweight `dc-glob`, `dc-grep`, and `dc-read` PATH shims
+/// under `<data_dir>/state/tool-shims/` forwarding to `<dcl> tool <name>` for
+/// non-`brush` shells (bash, zsh, Git Bash, PowerShell, cmd).
+pub fn ensure_non_brush_tool_shims(data_dir: &Path) -> Option<PathBuf> {
+    if !internal_role_enabled() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let exe_str = exe.to_string_lossy().into_owned();
+    let dir = data_dir.join("state").join("tool-shims");
+    let marker = dir.join(".exe-path");
+    let up_to_date = std::fs::read_to_string(&marker)
+        .ok()
+        .is_some_and(|saved| saved.trim() == exe_str)
+        && dir.join("dc-read").exists()
+        && (!cfg!(windows) || dir.join("dc-read.cmd").exists());
+    if up_to_date {
+        return Some(dir);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let sh_exe = exe_str.replace('\\', "/").replace('\'', "'\"'\"'");
+    for sub in ["glob", "grep", "read"] {
+        let sh_path = dir.join(format!("dc-{sub}"));
+        let sh_body = format!("#!/bin/sh\nexec '{sh_exe}' tool {sub} \"$@\"\n");
+        std::fs::write(&sh_path, sh_body).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&sh_path, std::fs::Permissions::from_mode(0o755));
+        }
+        #[cfg(windows)]
+        {
+            let cmd_path = dir.join(format!("dc-{sub}.cmd"));
+            let cmd_body = format!("@echo off\r\n\"{exe_str}\" tool {sub} %*\r\n");
+            std::fs::write(&cmd_path, cmd_body).ok()?;
+        }
+    }
+    let _ = std::fs::write(&marker, format!("{exe_str}\n"));
+    Some(dir)
+}
 
 const DC_TOOL_BUILTINS: [&str; 3] = ["dc-glob", "dc-grep", "dc-read"];
 

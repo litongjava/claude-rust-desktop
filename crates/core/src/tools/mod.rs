@@ -2270,7 +2270,7 @@ pub(crate) async fn tool_bash_async(
             .map_err(|e| anyhow!("Cannot locate current executable for brush subprocess: {e}"))?;
         (
             exe.to_string_lossy().into_owned(),
-            Some(brush_shell::EXEC_ROLE_FLAG),
+            Some(brush_shell::BRUSH_SUBCOMMAND),
         )
     } else {
         (shell.clone(), None)
@@ -2313,6 +2313,29 @@ pub(crate) async fn tool_bash_async(
     // A shell is a separate session: the worker's host-private variables must
     // not reach it, nor the nested CLI or test runner it may start.
     crate::services::background_sessions::strip_internal_env(&mut cmd);
+
+    // Expose `dc-glob`, `dc-grep`, and `dc-read` to non-`brush` host shells via
+    // lightweight PATH shims forwarding to `dcl tool <name>`.
+    if resolved.wsl.is_none() {
+        if let Some(shim_dir) = crate::runtime::resolve_default_data_dir()
+            .ok()
+            .and_then(|data_dir| brush_shell::ensure_non_brush_tool_shims(&data_dir))
+        {
+            let mut paths = vec![shim_dir];
+            if let Some(existing) = std::env::var_os("PATH") {
+                paths.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+            let allowed = path_scope::allowed_roots();
+            if !allowed.is_empty() {
+                if let Ok(joined) = std::env::join_paths(allowed) {
+                    cmd.env(brush_shell::TOOL_ALLOWED_ROOTS_ENV, joined);
+                }
+            }
+        }
+    }
 
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);

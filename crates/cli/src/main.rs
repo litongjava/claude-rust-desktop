@@ -240,8 +240,44 @@ pub(crate) fn worker_executable() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 
+fn try_fast_public_subcommand() -> Option<i32> {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let sub = raw_args.get(1)?.to_str()?;
+    match sub {
+        "tool" => {
+            let tool = raw_args.get(2)?.to_str()?;
+            if matches!(tool, "glob" | "grep" | "read") {
+                let forwarded: Vec<String> = raw_args[3..]
+                    .iter()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                return Some(deepseek_code_core::tools::brush_shell::run_dc_tool_from_env(
+                    tool, &forwarded,
+                ));
+            }
+            None
+        }
+        "brush" => {
+            let rest = &raw_args[2..];
+            if rest.is_empty()
+                || (rest.len() == 1
+                    && rest[0]
+                        .to_str()
+                        .is_some_and(|arg| matches!(arg, "-h" | "--help")))
+            {
+                return None;
+            }
+            Some(deepseek_code_core::tools::brush_shell::run_brush_subcommand(rest))
+        }
+        _ => None,
+    }
+}
+
 fn cli_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process::ExitCode {
     if let Some(code) = deepseek_code_core::tools::brush_shell::run_internal_role() {
+        return std::process::ExitCode::from(code.clamp(0, 255) as u8);
+    }
+    if let Some(code) = try_fast_public_subcommand() {
         return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
     deepseek_code_core::tools::brush_shell::enable_bundled_coreutils();
@@ -628,6 +664,28 @@ async fn run(cli: &mut Cli) -> Result<()> {
     if let Some(Commands::Tasks { action }) = &cli.command {
         return task_commands::run(&paths, action);
     }
+    if let Some(Commands::Tool { name, args }) = &cli.command {
+        if let Some(path) = &cli.path {
+            std::env::set_current_dir(path).context("Cannot open project directory")?;
+        }
+        let code = deepseek_code_core::tools::brush_shell::run_dc_tool_from_env(name, args);
+        if code != 0 {
+            forward_exit(code)?;
+        }
+        return Ok(());
+    }
+    if let Some(Commands::Brush { args }) = &cli.command {
+        if let Some(path) = &cli.path {
+            std::env::set_current_dir(path).context("Cannot open project directory")?;
+        }
+        let os_args: Vec<std::ffi::OsString> =
+            args.iter().map(std::ffi::OsString::from).collect();
+        let code = deepseek_code_core::tools::brush_shell::run_brush_subcommand(&os_args);
+        if code != 0 {
+            forward_exit(code)?;
+        }
+        return Ok(());
+    }
     if let Some(Commands::Requests { session_id }) = &cli.command {
         print!(
             "{}",
@@ -662,7 +720,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
     }
     let mut skill_prompt = None;
     match &cli.command {
-        Some(Commands::Requests { .. }) => unreachable!("handled before startup"),
+        Some(Commands::Requests { .. } | Commands::Tool { .. } | Commands::Brush { .. }) => {
+            unreachable!("handled before startup")
+        }
         Some(Commands::Auth { action }) => return account_commands::run(&paths, action).await,
         Some(Commands::Plugin { action }) => return plugins::run(&paths, action).await,
         Some(Commands::Update { url }) => {

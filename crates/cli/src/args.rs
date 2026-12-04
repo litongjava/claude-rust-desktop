@@ -619,6 +619,21 @@ pub enum Commands {
         #[arg(short, long)]
         name: Option<String>,
     },
+    /// Run a built-in read-only workspace tool (`glob`, `grep`, or `read`).
+    Tool {
+        /// Tool name: glob, grep, or read.
+        #[arg(value_parser = ["glob", "grep", "read"])]
+        name: String,
+        /// Arguments forwarded to the tool (pass `--help` for tool-specific flags).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run a command in the built-in Rust `brush` POSIX/Bash shell.
+    Brush {
+        /// Shell flags and command, e.g. `-o pipefail -c "echo hello"`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
