@@ -126,7 +126,7 @@ fn emit_result(cli: &Cli, session: &Session, message: &str) -> Result<()> {
 async fn manual_compact(session: &Session, focus: &str, stream: bool) -> Result<String> {
     let _lease = session.selected_session()?.acquire_execution()?;
     let mut progress = deepseek_code_core::services::hook_progress::subscribe(&session.id);
-    let future = repl::compact(&session.paths, session, focus, None);
+    let future = repl::compact(&session.paths, session, focus, "manual", None);
     tokio::pin!(future);
     let compacted = loop {
         tokio::select! {

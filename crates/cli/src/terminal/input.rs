@@ -68,6 +68,31 @@ struct WatchRequest {
     stop: Arc<AtomicBool>,
     signal: oneshot::Sender<()>,
     transcript: Arc<std::sync::Mutex<Vec<super::change_view::Line>>>,
+    /// The user did not start this command and may be typing a prompt.
+    keep_text: bool,
+}
+
+/// Collects what would have been typed at the prompt; nothing is submitted.
+fn collect_text(text: &mut String, event: &crossterm::event::Event) {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
+    match event {
+        Event::Paste(pasted) => text.push_str(pasted),
+        Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+            // AltGr arrives as Ctrl+Alt on Windows.
+            KeyCode::Char(ch)
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    == key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                text.push(ch)
+            }
+            KeyCode::Enter => text.push('\n'),
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            _ => {}
+        },
+        _ => {}
+    }
 }
 
 impl WatchRequest {
@@ -76,11 +101,12 @@ impl WatchRequest {
     /// wait. Resize is left to the progress renderer, which re-measures on its
     /// next tick. Other keys are discarded by policy: the prompt is not
     /// active, and replaying them later would submit input the user did not
-    /// type at a prompt.
-    fn run(self) {
+    /// type at a prompt. With `keep_text` they are returned for the draft.
+    fn run(self) -> String {
+        let mut text = String::new();
         let mut signal = Some(self.signal);
         if crossterm::terminal::enable_raw_mode().is_err() {
-            return;
+            return text;
         }
         while !self.stop.load(Ordering::Acquire) && !crate::signals::terminating() {
             match crossterm::event::poll(std::time::Duration::from_millis(50)) {
@@ -120,6 +146,7 @@ impl WatchRequest {
                         }
                     }
                     Ok(crossterm::event::Event::Resize(_, _)) => {}
+                    Ok(event) if self.keep_text => collect_text(&mut text, &event),
                     Ok(_) => {}
                     Err(_) => break,
                 },
@@ -128,6 +155,8 @@ impl WatchRequest {
             }
         }
         let _ = crossterm::terminal::disable_raw_mode();
+        text.truncate(text.trim_end_matches('\n').len());
+        text
     }
 }
 
@@ -303,7 +332,7 @@ impl TerminalInput {
                     }
                     Message::Read(request) => request,
                     Message::Watch(request) => {
-                        request.run();
+                        editor.insert_into_draft(&request.run());
                         continue;
                     }
                 };
@@ -562,6 +591,16 @@ impl TerminalInput {
     /// Arms Esc/Ctrl+C cancellation for a synchronous command that runs outside
     /// the prompt loop. `None` when no key can arrive (piped or minimalist input).
     pub fn watch_cancel(&mut self) -> io::Result<Option<CancelWatch>> {
+        self.watch(false)
+    }
+
+    /// Like [`Self::watch_cancel`] for work the user did not start: text typed
+    /// while it runs is added to the draft of the next prompt.
+    pub fn watch_cancel_keeping_text(&mut self) -> io::Result<Option<CancelWatch>> {
+        self.watch(true)
+    }
+
+    fn watch(&mut self, keep_text: bool) -> io::Result<Option<CancelWatch>> {
         if self.fixture.is_some() || self.pending.is_some() || !interactive_terminal() {
             return Ok(None);
         }
@@ -572,6 +611,7 @@ impl TerminalInput {
                 stop: stop.clone(),
                 signal,
                 transcript: self.transcript.clone(),
+                keep_text,
             }))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "Terminal input closed"))?;
         Ok(Some(CancelWatch {
@@ -1051,6 +1091,24 @@ mod tests {
             signal: receiver,
         };
         assert!(!watch.wait().await);
+    }
+
+    #[test]
+    fn typed_text_is_collected_without_shortcuts() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+        let mut text = String::new();
+        let mut press = |code, modifiers| {
+            super::collect_text(&mut text, &Event::Key(KeyEvent::new(code, modifiers)))
+        };
+        press(KeyCode::Char('H'), KeyModifiers::SHIFT);
+        press(KeyCode::Char('好'), KeyModifiers::NONE);
+        press(KeyCode::Char('x'), KeyModifiers::NONE);
+        press(KeyCode::Backspace, KeyModifiers::NONE);
+        press(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        press(KeyCode::Enter, KeyModifiers::NONE);
+        press(KeyCode::Char('@'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        super::collect_text(&mut text, &Event::Paste("a b".into()));
+        assert_eq!(text, "H好\n@a b");
     }
 
     #[test]

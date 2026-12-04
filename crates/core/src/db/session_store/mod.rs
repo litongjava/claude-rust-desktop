@@ -38,7 +38,7 @@ mod segment;
 mod owned;
 mod observation;
 mod goal_state;
-pub use owned::{SessionAccess,SessionRepository};
+pub use owned::{LastRequest,SessionAccess,SessionRepository};
 pub use segment::{SegmentPlacement, SegmentUpdate};
 pub use executor::{ExecutorHistory,HookSessions};
 mod global;

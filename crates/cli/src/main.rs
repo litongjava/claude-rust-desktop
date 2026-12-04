@@ -77,6 +77,7 @@ mod persistent_worker;
 mod plugins;
 mod plugins_panel;
 mod powerup;
+mod idle_compaction;
 mod prompt_suggestion;
 mod provider_panel;
 mod remote_client;
@@ -1554,6 +1555,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
         }
         let mut last_config_error = String::new();
+        let mut idle_compaction = idle_compaction::IdleCompaction::default();
         let mut reported_binding_failures = std::collections::HashMap::new();
         // Read-only view of a turn a direct print/json owner still executes.
         let mut execution_observer = observe::Observer::default();
@@ -2126,6 +2128,26 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                     for notice in notices {
                         input.as_ref().expect("interactive reader").notice(notice);
+                    }
+                    // Nothing else is waiting: use the prompt cache once more
+                    // before it expires.
+                    if last_occupancy_error.is_empty() && !observing && !session.waiting_for_continue() && !composer.is_pending() {
+                        match idle_compaction.due(&session).await {
+                            Ok(Some(request)) if input.as_mut().expect("interactive reader").yield_prompt().await? => {
+                                if let Err(error) = idle_compaction.run(request, &session, input.as_mut().expect("interactive reader")).await {
+                                    command_eprintln!("Idle compaction: {error:#}");
+                                }
+                                continue 'repl;
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                let text = format!("Idle compaction: {error:#}");
+                                if last_config_error != text {
+                                    input.as_ref().expect("interactive reader").notice(text.clone());
+                                    last_config_error = text;
+                                }
+                            }
+                        }
                     }
                 },
                 update = remote.update() => {

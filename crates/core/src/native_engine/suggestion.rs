@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TTL: Duration = Duration::from_secs(300);
+const TTL: Duration = super::request_options::PROMPT_CACHE_TTL;
 /// Hard limit for one suggestion request; request recording reports it by name.
 pub(super) const SUGGESTION_TIMEOUT: Duration = Duration::from_secs(45);
 

@@ -183,6 +183,20 @@ pub fn is_deepseek(provider: &ResolvedProvider) -> bool {
             .is_some_and(|host| host == "deepseek.com" || host.ends_with(".deepseek.com"))
 }
 
+/// Providers commonly keep an unused prefix for five minutes, the lifetime of
+/// the ephemeral markers sent to Anthropic.
+pub const PROMPT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// How long an unused prompt prefix can be expected to stay cached. DeepSeek
+/// keeps its disk cache for hours; one hour is a safe lower bound.
+pub fn prompt_cache_lifetime(provider: &ResolvedProvider) -> std::time::Duration {
+    if is_deepseek(provider) {
+        std::time::Duration::from_secs(3600)
+    } else {
+        PROMPT_CACHE_TTL
+    }
+}
+
 #[cfg(test)]
 #[path = "request_options_tests.rs"]
 mod tests;

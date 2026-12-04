@@ -5,6 +5,16 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use std::sync::Arc;
 
+/// When, and against which model, the provider last saw this conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastRequest {
+    pub started_at_ms: i64,
+    pub provider_id: String,
+    pub model: String,
+    /// The provider reported reading or writing a cached prefix.
+    pub cached: bool,
+}
+
 pub trait SessionAccess {
     fn select_session<'a>(&'a self, id: &'a str) -> Result<SessionRepository<'a>>;
 }
@@ -194,6 +204,30 @@ impl SessionRepository<'_> {
 
     pub fn messages(&self) -> Result<Vec<crate::db::message_repo::MessageRow>> {
         self.read(crate::db::message_repo::get_messages_by_conversation)
+    }
+
+    /// The newest completed model request this session sent itself.
+    pub fn last_model_request(&self) -> Result<Option<LastRequest>> {
+        use rusqlite::OptionalExtension;
+        self.read(|c, id| {
+            Ok(c.prepare_cached(
+                "SELECT started_at_ms,provider_id,model,
+                    coalesce(cache_read_tokens,0)+coalesce(cache_write_tokens,0)>0
+                 FROM deepseek_code_model_requests
+                 WHERE conversation_id=?1 AND origin_session IS NULL AND status='completed'
+                    AND request_number>0 AND started_at_ms IS NOT NULL
+                 ORDER BY started_at_ms DESC,rowid DESC LIMIT 1",
+            )?
+            .query_row([id], |row| {
+                Ok(LastRequest {
+                    started_at_ms: row.get(0)?,
+                    provider_id: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    model: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    cached: row.get(3)?,
+                })
+            })
+            .optional()?)
+        })
     }
 
     pub fn active_history_size(&self) -> Result<(usize, usize)> {

@@ -24,6 +24,8 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[path = "prompt_submit_stability/idle_compaction.rs"]
+mod idle_compaction;
 #[path = "../support/web_fetch_http_prompt.rs"]
 mod web_fetch_http_prompt;
 

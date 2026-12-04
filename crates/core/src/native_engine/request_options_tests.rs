@@ -62,6 +62,15 @@ fn platform_uses_builtin_or_exact_hostname_not_model_or_url_substrings() {
 }
 
 #[test]
+fn only_deepseek_keeps_an_unused_prefix_beyond_five_minutes() {
+    let seconds = |url| {
+        prompt_cache_lifetime(&provider(None, url, "anthropic-messages")).as_secs()
+    };
+    assert_eq!(seconds("https://api.deepseek.com/anthropic"), 3600);
+    assert_eq!(seconds("https://api.anthropic.com"), 300);
+}
+
+#[test]
 fn invalid_session_id_is_rejected_without_rewriting_it() {
     let options = RequestOptions::for_session(Some("session\r\ninjected: true"));
     assert!(options

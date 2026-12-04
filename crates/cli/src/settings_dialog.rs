@@ -145,6 +145,7 @@ fn setting_description(key: &str) -> &'static str {
         "tool-display" => {
             "default shows result previews \u{b7} compact shows clickable tool headers"
         }
+        "idle-compaction" => "compact a long conversation before its prompt cache expires",
         "shell" => "tool and terminal shell (git-bash, brush, pwsh, wsl)",
         _ => "",
     }
@@ -188,6 +189,11 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("permissions", "Permission mode", session.permission_mode().to_owned()),
         ("effort", "Effort", effort),
         ("autocompact", "Auto-compact", autocompact),
+        (
+            "idle-compaction",
+            "Idle compaction",
+            on_off(crate::idle_compaction::enabled(paths)),
+        ),
         ("compact-reminder", "Compact reminder", compact_reminder),
         ("memory.global", "Global memory", on_off(memory.global_enabled)),
         ("memory.project", "Project memory", on_off(memory.project_enabled)),
@@ -272,7 +278,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         "autocompact" => &["default", "off", "70%", "80%", "90%"],
         "compact-reminder" => &["default", "30%", "40%", "50%", "60%", "70%", "80%", "90%"],
         key if key.starts_with("memory.") => &["on", "off"],
-        "experience" => &["on", "off"],
+        "experience" | "idle-compaction" => &["on", "off"],
         "theme" => &["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"],
         "color-scheme" => &["default", "e-ink"],
         "tool-display" => &["default", "compact"],
@@ -339,6 +345,9 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
                 "permissions" => session.set_permission_mode(choices[choice]).await,
                 "editor" => crate::terminal::vim::set_enabled(&paths.data_dir, choices[choice] == "vim").map(|()| input.set_vim(choices[choice] == "vim")),
                 key if key.starts_with("memory.") => crate::config::set_memory_switch(paths, &key["memory.".len()..], choices[choice] == "on"),
+                "idle-compaction" => {
+                    crate::idle_compaction::set_enabled(paths, choices[choice] == "on")
+                }
                 "experience" => deepseek_code_core::experience::set_enabled(
                     &crate::services::context(paths)?,
                     choices[choice] == "on",

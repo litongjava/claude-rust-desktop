@@ -1915,6 +1915,16 @@ impl PromptEditor {
         self.pending_cursor = None;
         self.pending_paste = None;
     }
+    /// Adds text at the cursor of the draft kept for the next prompt.
+    pub fn insert_into_draft(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let mut buffer = self.resume_buffer();
+        buffer.insert(text);
+        self.pending_draft = buffer.text();
+        self.pending_cursor = Some(buffer.cursor);
+    }
     pub fn set_commands(&mut self, commands: Vec<(String, String)>) {
         self.commands = commands;
     }

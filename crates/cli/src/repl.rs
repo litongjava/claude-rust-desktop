@@ -1192,6 +1192,7 @@ pub async fn compact(
     paths: &RuntimePaths,
     session: &Session,
     instructions: &str,
+    trigger: &str,
     mut cancel: Option<crate::terminal::input::CancelWatch>,
 ) -> Result<Compacted> {
     use deepseek_code_core::services::compaction::CompactionTracker;
@@ -1213,7 +1214,7 @@ pub async fn compact(
                 &state.provider_id,
                 &state.model,
                 instructions.trim(),
-                "manual",
+                trigger,
                 Some(&tracker),
             ),
         );
@@ -1333,7 +1334,7 @@ pub async fn handle(
                 Some(input) => input.watch_cancel()?,
                 None => None,
             };
-            let compacted = compact(paths, session, argument, watch).await?;
+            let compacted = compact(paths, session, argument, "manual", watch).await?;
             let report = &compacted.report;
             crate::terminal::print_recorded_rows(&crate::compaction::compact_output(
                 report,
