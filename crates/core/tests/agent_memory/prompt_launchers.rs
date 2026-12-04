@@ -63,6 +63,10 @@ fn bypasses<'a>(file: &str, source: &'a str) -> Vec<&'a str> {
             ("restart.rs", "command") => &["launch.arguments)"],
             ("remote_host.rs", "run") => &["&launch.arguments)"],
             ("batch.rs", "supervisor_command") => &[],
+            // The binary re-enters itself as a shell, never as a prompt.
+            ("mod.rs", "tool_bash_async") if body.contains("brush_shell::EXEC_ROLE_FLAG") => {
+                continue
+            }
             _ if self_exe.is_match(body) => &[],
             _ => continue,
         };
@@ -114,8 +118,11 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             | ("conpty.rs", "start")
             | ("sandbox.rs", "bridge_executable")
             | ("dcd-server.rs", "default_web_dir")
-            // Runs the shell command under the internal brush role.
+            // Internal brush roles run shell commands and bundled utilities.
             | ("mod.rs", "tool_bash_async")
+            | ("brush_shell.rs", "execute")
+            // Locates the packaged OCR worker and models beside the binary.
+            | ("mod.rs", "discover")
             // Starts the session worker; no prompt or directive is passed.
             | ("mcp_owner.rs", "mcp_call")
             // Locates the worker host; test builds may point it at a wrapper.
