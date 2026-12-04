@@ -1,0 +1,25 @@
+[package]
+name = "deepseek-code-ocr-worker"
+version.workspace = true
+edition.workspace = true
+description = "Local PP-OCRv6 CPU worker for the DeepSeek Code host"
+publish = false
+
+[[bin]]
+name = "dc-ocr-worker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+deepseek-code-ocr-protocol = { path = "../ocr-protocol" }
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+libloading = "0.8"
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "cuda", "directml", "openvino", "qnn"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"

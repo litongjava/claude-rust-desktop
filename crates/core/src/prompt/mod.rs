@@ -1514,7 +1514,10 @@ mod tests {
         if let Some(at) = system.find(" - Shell: ") {
             let line = system[at..].split('\n').next().unwrap();
             let program = line.trim_start_matches(" - Shell: ");
-            assert!(std::path::Path::new(program).is_absolute(), "{line}");
+            assert!(
+                program == "brush" || std::path::Path::new(program).is_absolute(),
+                "{line}"
+            );
         }
         assert!(!system.contains("Today's date"), "the date is its own reminder");
         assert_eq!(reminder_date(&date_reminder("2026-11-19")).as_deref(), Some("2026-11-19"));

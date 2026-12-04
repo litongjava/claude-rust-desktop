@@ -20,6 +20,7 @@ When a call ends, every process it started is stopped, including background chil
 Ordinary capture keeps up to 1 MiB per stream; long results show head and tail within the preview budget (100 KiB per stream by default). Command permission checks also apply outside the sandbox.";
 
 const GIT_BASH_NOTE: &str = "The default is Git Bash. Use $NAME for variables, /dev/null for discarded output and slash-separated paths. Native Windows executables receive translated path arguments. Set MSYS_NO_PATHCONV=1 for a command that needs its arguments verbatim, or use cygpath -w to supply a Windows path explicitly.";
+const BRUSH_NOTE: &str = "The default is brush (built-in Rust brush-core POSIX/Bash shell). Use $NAME for variables, /dev/null for discarded output and slash-separated paths. Standard Bash builtins and the full cross-platform GNU-compatible coreutils suite (including ls, cat, cp, mv, rm, mkdir, touch, head, tail, wc, sort, uniq, tr, cut, tee, date, du, df, env, dirname, basename, realpath, mktemp, split, tac, nl, comm, paste, base64, sha256sum, md5sum, nproc, uname, whoami, sleep) are built in and take precedence over Windows built-ins (such as cmd date/sort), so run them directly without PowerShell/cmd fallbacks or spawning WSL/Git Bash.";
 const POWER_SHELL_NOTE: &str = "The default is Windows PowerShell 5.1 with UTF-8 I/O. Read environment values with $env:NAME and discard output with Out-Null. Use a newline between statements and test $? for conditional execution. Backticks escape special characters.";
 const PWSH_NOTE: &str = "The default is PowerShell 7 with UTF-8 I/O. Use $env:NAME for the environment, Out-Null to discard output and a backtick for escaping. Conditional chains accept && and ||.";
 const CMD_NOTE: &str = "The default is cmd.exe. Expand variables with %NAME%, redirect to NUL to discard output and quote paths containing spaces with double quotes.";
@@ -85,6 +86,7 @@ fn build(
     let mut shells = Vec::new();
     for name in [
         "bash",
+        "brush",
         "zsh",
         "fish",
         "sh",
@@ -94,7 +96,7 @@ fn build(
         "wsl",
     ] {
         let usable = match name {
-            "bash" => true,
+            "bash" | "brush" => true,
             "cmd" | "powershell" => host_os == "windows",
             "wsl" => host_os == "windows" && settings.wsl.distribution.is_some(),
             _ => found(name),
@@ -151,12 +153,13 @@ fn append_execution_note(note: &mut String, shell: &ResolvedShell, host_os: &str
     if super::pipeline_failure_flag(shell.command_flag, name, shell.wsl.is_some()) {
         note.push_str(" With pipefail enabled, a failing pipeline stage can surface even when the last stage succeeds.");
     }
-    if matches!(name, "bash" | "sh" | "zsh" | "wsl") {
+    if matches!(name, "bash" | "brush" | "sh" | "zsh" | "wsl") {
         note.push_str(
             " Status 141 indicates partial output because a pipeline reader closed early.",
         );
     }
     note.push_str(match (host_os, name) {
+        (_, "brush") => " PTY interaction is unavailable with this shell.",
         ("windows", "cmd" | "wsl") => " PTY interaction is unavailable with this shell.",
         ("linux" | "windows", _) => " A background PTY merges stdout and stderr and requires a run without a sandbox policy or process timeout.",
         _ => " PTY interaction is unavailable on this host.",
@@ -168,7 +171,7 @@ fn append_execution_note(note: &mut String, shell: &ResolvedShell, host_os: &str
 /// its paths and available tools differ.
 fn syntax_family(shell: &str, default: &str, is_git_bash_default: bool) -> &'static str {
     match shell {
-        "bash" | "sh" | "zsh" => "posix",
+        "bash" | "brush" | "sh" | "zsh" => "posix",
         "wsl" => {
             if is_git_bash_default || matches!(default, "powershell" | "pwsh" | "cmd") {
                 "wsl"
@@ -200,6 +203,7 @@ fn shell_note(shell: &ResolvedShell) -> Option<String> {
     }
     match shell.name.as_str() {
         "bash" if is_git_bash(&shell.program) => Some(GIT_BASH_NOTE.into()),
+        "brush" => Some(BRUSH_NOTE.into()),
         "powershell" => Some(POWER_SHELL_NOTE.into()),
         "pwsh" => Some(PWSH_NOTE.into()),
         "cmd" => Some(CMD_NOTE.into()),
@@ -313,7 +317,7 @@ mod tests {
             "linux",
             &|name| name == "bash",
         );
-        assert_eq!(tool.shell_parameter(), "Choose from bash (default bash).");
+        assert_eq!(tool.shell_parameter(), "Choose from bash, brush (default bash).");
         assert_eq!(tool.monitor_suffix(), "");
 
         let tool = build(
@@ -324,7 +328,7 @@ mod tests {
         );
         assert_eq!(
             tool.shell_parameter(),
-            "Choose from bash, zsh, fish, sh, pwsh (default bash)."
+            "Choose from bash, brush, zsh, fish, sh, pwsh (default bash)."
         );
         assert_eq!(tool.monitor_suffix(), format!("\n\n{OTHER_SHELL_HINT}"));
     }
@@ -339,7 +343,7 @@ mod tests {
         );
         assert_eq!(
             posix_only.shell_parameter(),
-            "Choose from bash, zsh, sh (default bash)."
+            "Choose from bash, brush, zsh, sh (default bash)."
         );
         assert_eq!(posix_only.monitor_suffix(), "");
         assert!(!posix_only.description().contains(OTHER_SHELL_HINT));
@@ -352,7 +356,7 @@ mod tests {
         );
         assert_eq!(
             with_pwsh.shell_parameter(),
-            "Choose from bash, sh, pwsh (default bash)."
+            "Choose from bash, brush, sh, pwsh (default bash)."
         );
         assert_eq!(
             with_pwsh.monitor_suffix(),
@@ -367,7 +371,7 @@ mod tests {
         );
         assert_eq!(
             git_bash.shell_parameter(),
-            "Choose from bash, zsh, sh, cmd, powershell (default bash)."
+            "Choose from bash, brush, zsh, sh, cmd, powershell (default bash)."
         );
         assert_eq!(
             git_bash.monitor_suffix(),
@@ -382,7 +386,7 @@ mod tests {
         );
         assert_eq!(
             powershell_default.shell_parameter(),
-            "Choose from bash, cmd, powershell (default powershell)."
+            "Choose from bash, brush, cmd, powershell (default powershell)."
         );
         assert_eq!(
             powershell_default.monitor_suffix(),
@@ -400,7 +404,7 @@ mod tests {
         );
         assert_eq!(
             git_bash_with_wsl.shell_parameter(),
-            "Choose from bash, cmd, powershell, wsl (default bash)."
+            "Choose from bash, brush, cmd, powershell, wsl (default bash)."
         );
         assert!(git_bash_with_wsl
             .monitor_suffix()
@@ -422,7 +426,7 @@ mod tests {
         });
         assert_eq!(
             tool.shell_parameter(),
-            "Choose from bash, zsh, fish, sh, pwsh (default bash)."
+            "Choose from bash, brush, zsh, fish, sh, pwsh (default bash)."
         );
         assert!(!tool.shell_parameter().contains("cmd"));
         assert!(!tool.shell_parameter().contains("powershell"));
@@ -442,7 +446,7 @@ mod tests {
         );
         assert_eq!(
             tool.shell_parameter(),
-            "Choose from bash, cmd, powershell, pwsh, wsl (default powershell)."
+            "Choose from bash, brush, cmd, powershell, pwsh, wsl (default powershell)."
         );
         assert!(tool
             .monitor_suffix()
@@ -457,7 +461,7 @@ mod tests {
         );
         assert_eq!(
             tool.shell_parameter(),
-            "Choose from bash, zsh, fish, sh, cmd, powershell (default bash)."
+            "Choose from bash, brush, zsh, fish, sh, cmd, powershell (default bash)."
         );
         assert_eq!(
             tool.monitor_suffix(),
@@ -475,7 +479,7 @@ mod tests {
         );
         assert_eq!(
             tool.shell_parameter(),
-            "Choose from bash, zsh (default zsh)."
+            "Choose from bash, brush, zsh (default zsh)."
         );
         assert_eq!(tool.monitor_suffix(), "");
     }

@@ -925,6 +925,20 @@
     "settings": "yapılandırma",
     "saved": "Kaydedildi. Yeni komutlar ve terminaller bu ayarları kullanır."
   },
+  "ocr": {
+    "running": "Yerel OCR",
+    "stage": {
+      "starting": "Başlatılıyor",
+      "orienting": "Sayfa yönü denetleniyor",
+      "rendering": "Sayfa oluşturuluyor",
+      "detecting": "Metin algılanıyor",
+      "classifying": "Satır yönü denetleniyor",
+      "recognizing": "Metin tanınıyor",
+      "cached": "Önbellek sonucu kullanılıyor",
+      "failed": "Başarısız",
+      "done": "Tamamlandı"
+    }
+  },
   "network": {
     "unreachable": "Sunucuya ulaşılamıyor. Ağ bağlantınızı veya sunucunun çalışıp çalışmadığını kontrol edip yeniden deneyin."
   },

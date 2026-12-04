@@ -8,6 +8,143 @@ use tokio::time::timeout;
 
 fn default_true() -> bool { true }
 
+/// Model families known to accept only text. Unknown IDs default to vision
+/// because the endpoint, not local metadata, is the authority on input types.
+///
+/// Check image-specific markers first so multimodal members of an otherwise
+/// text-only family (for example `deepseek-vl`, `qwen3-vl`, `glm-4.5v`) keep
+/// image input. The embedded provider catalog is consulted for exact model IDs
+/// before the family fallback, so new multimodal releases are not caught by a
+/// legacy family substring. Keep the fallback list conservative: a false
+/// negative sends an image and lets the provider report the error, while a
+/// false positive silently prevents an image from ever reaching a capable
+/// model.
+pub fn default_supports_vision(model_id: &str) -> bool {
+    // The trailing `[1M]` context selector belongs to the request, not the
+    // model ID, so `deepseek-v4-pro[1M]` must classify like its base model.
+    let base = one_million_context_base(model_id).unwrap_or(model_id);
+    let full = base.trim().to_ascii_lowercase();
+    // Image-specific markers win, so multimodal members of an otherwise
+    // text-only family (for example `deepseek-vl`, `qwen3-vl`, `glm-4.5v`)
+    // keep image input.
+    const VISION_MARKERS: &[&str] = &[
+        "vision", "multimodal", "-vl", "vl-", "vl.", "vl_", "omni", "pixtral",
+        "llava", "internvl", "idefics", "molmo", "image", "-img", "img-",
+        "glm-4v", "glm-4.1v", "glm-4.5v", "glm-4.6v", "glm-5v", "qwen-vl",
+        "minimax-vl", "kimi-vl", "deepseek-vl", "dall-e", "sora", "flux",
+        "stable-diffusion", "midjourney",
+    ];
+    if VISION_MARKERS.iter().any(|marker| full.contains(marker)) {
+        return true;
+    }
+    // The embedded catalog is authoritative for every model it lists, so a
+    // new multimodal version (deepseek-v4.1-flash, kimi-k2.6, qwen3.8-max,
+    // glm-5.3-flash, minimax-m3, ...) is classified by its own entry rather
+    // than by a legacy family substring.
+    if let Some(supports_vision) = super::provider_runtime::catalog_supports_vision(&full) {
+        return supports_vision;
+    }
+    // A custom gateway prefixes its own route (`my-proxy/deepseek-v4-pro`); the
+    // bare model name after the last slash is what carries the capability.
+    let bare = full.rsplit('/').next().unwrap_or(&full);
+    if bare != full {
+        if let Some(supports_vision) = super::provider_runtime::catalog_supports_vision(bare) {
+            return supports_vision;
+        }
+    }
+    // Only legacy or unknown families known to reject images. A family that is
+    // merely suspected is left out: sending an image to a text-only endpoint
+    // fails with a visible provider error, while marking a vision model
+    // text-only would silently replace images with OCR.
+    !is_known_text_only_fallback(bare)
+}
+
+fn is_known_text_only_fallback(id: &str) -> bool {
+    // Exact IDs stay precise; `.` versions are deliberately not matched by the
+    // dash-prefixed families, so `kimi-k2.5` and `qwen3.5` are not caught by
+    // their legacy `kimi-k2` / `qwen3` ancestors.
+    const EXACT: &[&str] = &[
+        "deepseek-chat",
+        "deepseek-reasoner",
+        "deepseek-coder",
+        "deepseek-flash",
+        "deepseek-v3",
+        "deepseek-v3.1",
+        "deepseek-v3.2",
+        "deepseek-r1",
+        "deepseek-v4-pro",
+        "deepseek-v4-flash",
+        "glm-4",
+        "glm-5",
+        "kimi-k2",
+        "minimax-m2",
+        "qwen3",
+        "qwen2.5",
+        "gpt-4",
+        "gpt-4-32k",
+        "gpt-4-0314",
+        "gpt-4-0613",
+        "gpt-4-1106-preview",
+        "gpt-4-0125-preview",
+        "devstral-2512",
+        "devstral-latest",
+    ];
+    const PREFIXES: &[&str] = &[
+        "deepseek-chat-",
+        "deepseek-reasoner-",
+        "deepseek-coder-",
+        "deepseek-v3-",
+        "deepseek-v3.",
+        "deepseek-r1-",
+        "deepseek-v4-pro-",
+        "deepseek-v4-flash-",
+        "glm-4-",
+        "glm-4.",
+        "glm-5-",
+        "kimi-k2-",
+        "minimax-m2-",
+        "minimax-m2.",
+        "moonshot-v1",
+        "qwen3-",
+        "qwen2.5-",
+        "llama-3.1",
+        "llama-3.3",
+        "gpt-oss",
+        "gpt-3.5",
+        "o3-mini",
+        "mai-code-1-",
+        "codestral",
+        "devstral-medium",
+        "devstral-small-250",
+        "mistral-large-24",
+        "mixtral",
+        "voxtral",
+        "nemotron-3-",
+        "nemotron-nano-9b",
+        "nemotron-super",
+        "nemotron-ultra",
+        "nova-micro",
+        "command-r",
+        "command-a",
+        "granite",
+    ];
+    EXACT.contains(&id) || PREFIXES.iter().any(|prefix| id.starts_with(prefix))
+}
+
+/// Repair model metadata written before vision input became the default.
+///
+/// A stored `false` is trusted only for a family above. Any other model is
+/// normalized to `true` so an old text-only default no longer contradicts the
+/// request path, which sends images regardless of this flag.
+pub fn normalize_model_vision(model: &mut ModelConfig) {
+    if model.supports_vision == Some(false) && default_supports_vision(&model.id) {
+        model.supports_vision = Some(true);
+    }
+    if model.supports_vision == Some(true) {
+        model.supports_text = true;
+    }
+}
+
 /// Only the documented trailing context selector is special; arbitrary custom
 /// model IDs and other bracket suffixes remain opaque provider identifiers.
 pub fn one_million_context_base(id: &str) -> Option<&str> {
@@ -61,6 +198,10 @@ pub struct ModelConfig {
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_vision: Option<bool>,
+    /// `preserve` (default) sends the image; `ocr_text` sends local OCR text.
+    /// Unknown or absent values follow the known model capability.
+    #[serde(default)]
+    pub image_mode: Option<String>,
     pub supports_web_search: bool,
     #[serde(default)]
     pub context_window: Option<u32>,
@@ -275,7 +416,12 @@ impl ProviderManager {
     pub fn load(&mut self) {
         if self.config_path.exists() {
             if let Ok(content) = std::fs::read_to_string(&self.config_path) {
-                if let Ok(providers) = serde_json::from_str::<Vec<Provider>>(&content) {
+                if let Ok(mut providers) = serde_json::from_str::<Vec<Provider>>(&content) {
+                    for provider in &mut providers {
+                        for model in &mut provider.models {
+                            normalize_model_vision(model);
+                        }
+                    }
                     self.providers = providers;
                     self.invalidate_cache();
                     tracing::info!(module = "ProviderManager", "Loaded {} providers from {}", self.providers.len(), self.config_path.display());
@@ -757,5 +903,160 @@ mod provider_selection_tests {
         assert_eq!(model.id,"deepseek-v4.1-flash[1m]");assert_eq!(model.context_window,Some(42));
         manager.set_model_fast("p","deepseek-v4.1-flash[1M]",true).unwrap();
         assert!(manager.resolve_selected("p","deepseek-v4.1-flash").unwrap().model.fast);
+    }
+
+    #[test]
+    fn vision_defaults_name_known_text_only_families() {
+        for id in [
+            "deepseek-v4-pro",
+            "deepseek-chat",
+            "deepseek-flash",
+            "qwen3-coder",
+            "kimi-k2-thinking",
+            "glm-5",
+            "gpt-oss-120b",
+            "llama-3.3-70b-instruct",
+            "o3-mini",
+            "gpt-4",
+            "codestral-latest",
+            "minimax-m2.7",
+        ] {
+            assert!(!default_supports_vision(id), "{id} should be text only");
+        }
+        for id in [
+            "claude-opus-4-8",
+            "gpt-4o",
+            "gpt-5.3-codex",
+            "gemini-3.5-pro",
+            "qwen3-vl-235b",
+            "deepseek-vl2",
+            "glm-4.5v",
+            "minimax-vl-01",
+            "some-new-model",
+            "custom-vl-72b",
+        ] {
+            assert!(default_supports_vision(id), "{id} should accept images");
+        }
+    }
+
+    #[test]
+    fn the_catalog_keeps_new_multimodal_versions_on_image_input() {
+        for id in [
+            "deepseek-v4.1-flash",
+            "kimi-k2.5",
+            "kimi-k2.6",
+            "kimi-k2.7-code",
+            "moonshotai/Kimi-K3",
+            "Qwen/Qwen3.5-9B",
+            "Qwen/Qwen3.5-122B-A10B",
+            "Qwen/Qwen3.6-27B",
+            "Qwen/Qwen3.8-27B",
+            "glm-5.3-flash",
+            "glm-5.3-fast",
+            "minimax-m3",
+            "minimax-m3.1-flash",
+            "mistral-large-latest",
+            "mistral-large-3",
+            "mistral/devstral-small-2",
+            "mistral.magistral-small-2509",
+            "mai-code-1.1-flash",
+            "nvidia.nemotron-nano-12b-v2",
+        ] {
+            assert!(default_supports_vision(id), "{id} should accept images");
+        }
+    }
+
+    #[test]
+    fn vision_defaults_strip_the_context_suffix_and_gateway_prefix() {
+        for id in [
+            "deepseek-v4-pro[1M]",
+            "deepseek-v4-flash[1M]",
+            "deepseek-chat[1M]",
+            "deepseek-v3.2[1M]",
+            "my-proxy/deepseek-v4-pro",
+            "my-proxy/deepseek-chat",
+            "my-proxy/qwen3-coder",
+            "deepseek-v3.1-terminus",
+            "deepseek-v3.2-exp",
+        ] {
+            assert!(!default_supports_vision(id), "{id} should be text only");
+        }
+        for id in [
+            "deepseek-v4.1-flash[1M]",
+            "my-proxy/deepseek-v4.1-flash",
+            "my-proxy/kimi-k2.5",
+            "my-proxy/Qwen3.5-27B",
+        ] {
+            assert!(default_supports_vision(id), "{id} should accept images");
+        }
+    }
+
+    #[test]
+    fn no_catalog_model_with_image_input_is_classified_text_only() {
+        // The catalog ships with the binary; a regression in lookup or fallback
+        // must never silently route one of these models through OCR.
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../src/data/providerCatalog.json")).unwrap();
+        let mut checked = 0;
+        for provider in catalog["providers"].as_array().unwrap() {
+            for model in provider["models"].as_array().into_iter().flatten() {
+                let Some(id) = model["id"].as_str() else {
+                    continue;
+                };
+                let accepts_images = model["inputTypes"]
+                    .as_array()
+                    .is_some_and(|types| types.iter().any(|kind| kind == "image"));
+                if accepts_images {
+                    assert!(default_supports_vision(id), "{id} must keep image input");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked > 500,
+            "the embedded catalog should stay populated: {checked}"
+        );
+    }
+
+    #[test]
+    fn legacy_false_vision_is_repaired_only_for_unknown_models() {
+        let model = |id: &str, vision: bool| {
+            serde_json::from_value::<ModelConfig>(serde_json::json!({
+                "id": id, "name": id, "enabled": true,
+                "supports_vision": vision, "supports_web_search": false
+            }))
+            .unwrap()
+        };
+        let mut unknown = model("images-test", false);
+        normalize_model_vision(&mut unknown);
+        assert_eq!(unknown.supports_vision, Some(true));
+
+        let mut text_only = model("deepseek-v4-pro", false);
+        normalize_model_vision(&mut text_only);
+        assert_eq!(text_only.supports_vision, Some(false));
+
+        let mut explicit = model("claude-opus-4-8", false);
+        normalize_model_vision(&mut explicit);
+        assert_eq!(explicit.supports_vision, Some(true));
+        assert!(explicit.supports_text);
+    }
+
+    #[test]
+    fn loading_providers_repairs_stale_vision_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("providers.json");
+        std::fs::write(
+            &path,
+            r#"[{"id":"p","name":"p","base_url":"http://localhost","api_key":"","api_format":"openai","enabled":true,
+                "models":[
+                  {"id":"old-unknown-model","name":"Old","enabled":true,"supports_vision":false,"supports_web_search":false},
+                  {"id":"deepseek-v4-pro","name":"DS","enabled":true,"supports_vision":false,"supports_web_search":false}
+                ]}]"#,
+        )
+        .unwrap();
+        let manager = ProviderManager::new(path);
+        let models = &manager.providers[0].models;
+        assert_eq!(models[0].supports_vision, Some(true));
+        assert_eq!(models[1].supports_vision, Some(false));
     }
 }

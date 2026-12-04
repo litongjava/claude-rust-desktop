@@ -1400,6 +1400,33 @@ fn resource_alert_renders_a_system_resource_warning_notice() {
 }
 
 #[test]
+fn ocr_progress_updates_the_status_line_without_printing_notices() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut display =
+        TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();
+    for (stage, done) in [("detecting", false), ("recognizing", false), ("done", true)] {
+        render(
+            &mut display,
+            &serde_json::json!({
+                "type": "ocr_progress",
+                "phase": "auto_image",
+                "stage": stage,
+                "current": 1,
+                "total": 2,
+                "page": null,
+                "backend": "cpu",
+                "message": format!("Local OCR: {stage} 1/2"),
+                "done": done
+            }),
+        )
+        .unwrap();
+    }
+    // A status line is overwritten in place; every frame must stay out of the
+    // notice log so a large scan cannot flood the terminal.
+    assert!(display.take_notices().is_empty());
+}
+
+#[test]
 fn attached_worker_shows_compaction_notice_and_keeps_recovery_footer() {
     let temp = tempfile::tempdir().unwrap();
     let mut display =
@@ -1455,6 +1482,13 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
             let summary = text("summary");
             if !summary.is_empty() {
                 display.notice(&format!("● System resource warning: {summary}"));
+            }
+        }
+        "ocr_progress" => {
+            if event["done"].as_bool().unwrap_or(false) {
+                display.set_activity("Working");
+            } else {
+                display.set_activity(&crate::terminal::progress::running_activity(text("message")));
             }
         }
         "request_attempt" => { if let Some(message) = event["message"].as_str() { display.notice(message); } },

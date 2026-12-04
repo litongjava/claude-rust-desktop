@@ -343,6 +343,19 @@ pub(super) async fn start_authorized_chat(
                 crate::native_engine::tool_loop::EngineEvent::CompactionNotice(message) => {
                     Some(serde_json::json!({"type":"compaction_notice","message":message}))
                 }
+                crate::native_engine::tool_loop::EngineEvent::OcrProgress(progress) => {
+                    Some(serde_json::json!({
+                        "type":"ocr_progress",
+                        "phase":progress.phase,
+                        "stage":progress.stage,
+                        "current":progress.current,
+                        "total":progress.total,
+                        "page":progress.page,
+                        "backend":progress.backend,
+                        "message":progress.message,
+                        "done":progress.done,
+                    }))
+                }
                 crate::native_engine::tool_loop::EngineEvent::ResourceAlert(alert) => {
                     Some(serde_json::json!({
                         "type":"resource_alert",

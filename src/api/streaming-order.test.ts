@@ -39,6 +39,18 @@ describe.each([['desktop', sendDesktopMessage], ['modular', sendModularMessage]]
     expect(error).not.toHaveBeenCalled();
   });
 
+  it('forwards every local OCR progress frame once', async () => {
+    const progress = { type: 'ocr_progress', phase: 'auto_image', stage: 'recognizing', current: 2, total: 5, page: null, backend: 'cpu', message: 'Local OCR: recognizing text 2/5', done: false };
+    const finish = { ...progress, stage: 'done', current: 0, total: 0, message: 'Local OCR finished', done: true };
+    const body = [progress, finish, { type: 'message_stop' }].map(event => `data: ${JSON.stringify(event)}\n\n`).join('');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(body)));
+    const system = vi.fn(), error = vi.fn();
+    await sendMessage('test', 'hello', null, vi.fn(), vi.fn(), error, undefined, system);
+    await vi.waitFor(() => expect(system).toHaveBeenCalledWith('ocr_progress', progress.message, progress));
+    expect(system.mock.calls.filter(([type]) => type === 'ocr_progress')).toHaveLength(2);
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('forwards request-scoped permission completion before stream termination', async () => {
     const permission = { type: 'tool_permission', request_id: 'approval', tool_use_id: 'write', tool_name: 'Write', input: {} };
     const resolved = { type: 'tool_permission_resolved', request_id: 'approval', tool_use_id: 'write', conversation_id: 'test' };
@@ -112,6 +124,16 @@ describe.each([['desktop', reconnectDesktop], ['modular', reconnectModular]] as 
     reconnect('test', vi.fn(), vi.fn(), error, undefined, system);
     await vi.waitFor(() => expect(system).toHaveBeenCalledWith('compaction_notice', notice.message, notice));
     expect(system.mock.calls.filter(([type]) => type === 'compaction_notice')).toHaveLength(1);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('forwards local OCR progress frames once', async () => {
+    const progress = { type: 'ocr_progress', phase: 'ocr_tool', stage: 'detecting', current: 0, total: 0, page: null, backend: 'directml', message: 'Local OCR: detecting text', done: false };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(`data: ${JSON.stringify(progress)}\n\ndata: {"type":"message_stop"}\n\n`)));
+    const system = vi.fn(), error = vi.fn();
+    reconnect('test', vi.fn(), vi.fn(), error, undefined, system);
+    await vi.waitFor(() => expect(system).toHaveBeenCalledWith('ocr_progress', progress.message, progress));
+    expect(system.mock.calls.filter(([type]) => type === 'ocr_progress')).toHaveLength(1);
     expect(error).not.toHaveBeenCalled();
   });
 

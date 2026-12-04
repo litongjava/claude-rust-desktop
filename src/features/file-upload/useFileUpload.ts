@@ -77,6 +77,8 @@ export function useFileUpload(opts: UseFileUploadOpts) {
           ...f,
           fileId: result.fileId,
           fileType: result.fileType,
+          storedPath: result.storedPath,
+          pdfManifest: result.pdfManifest,
           status: 'done' as const,
           progress: 100,
         } : f));

@@ -71,13 +71,114 @@ pub fn start(
     start_with_runtime_limit(command, description, command_text, timeout, None, guard)
 }
 
+enum MonitorSource {
+    Command {
+        command: Command,
+        guard: Option<crate::services::wsl::Guard>,
+    },
+    Brush {
+        command: String,
+        cwd: PathBuf,
+        env_script: Option<String>,
+    },
+}
+
+enum MonitorRunner {
+    Process {
+        child: tokio::process::Child,
+        tree: Option<crate::services::tool_hooks::ProcessTree>,
+        _guard: Option<crate::services::wsl::Guard>,
+    },
+    Brush {
+        job: Option<std::sync::Arc<super::brush_shell::BrushJob>>,
+        exit_rx: tokio::sync::oneshot::Receiver<i32>,
+    },
+}
+
+impl MonitorRunner {
+    async fn wait(&mut self) -> Option<i32> {
+        match self {
+            Self::Process { child, .. } => child.wait().await.ok().and_then(|s| s.code()),
+            Self::Brush { exit_rx, .. } => exit_rx.await.ok(),
+        }
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<Option<i32>>> {
+        match self {
+            Self::Process { child, .. } => Ok(child.try_wait()?.map(|s| s.code())),
+            Self::Brush { exit_rx, .. } => match exit_rx.try_recv() {
+                Ok(code) => Ok(Some(Some(code))),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => Ok(None),
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => Ok(Some(None)),
+            },
+        }
+    }
+
+    async fn kill_and_cleanup(&mut self, already_exited: bool) {
+        match self {
+            Self::Process { child, tree, .. } => {
+                if !already_exited {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+                drop(tree.take());
+            }
+            Self::Brush { job, .. } => {
+                if let Some(job) = job.take() {
+                    if !already_exited {
+                        job.terminate();
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn start_with_runtime_limit(
-    mut command: Command,
+    command: Command,
     description: &str,
     command_text: &str,
     timeout: Duration,
     max_runtime: Option<Duration>,
     guard: Option<crate::services::wsl::Guard>,
+) -> Result<Value> {
+    start_source_with_runtime_limit(
+        MonitorSource::Command { command, guard },
+        description,
+        command_text,
+        timeout,
+        max_runtime,
+    )
+}
+
+pub(super) fn start_brush_with_runtime_limit(
+    command: String,
+    cwd: PathBuf,
+    env_script: Option<String>,
+    description: &str,
+    command_text: &str,
+    timeout: Duration,
+    max_runtime: Option<Duration>,
+) -> Result<Value> {
+    start_source_with_runtime_limit(
+        MonitorSource::Brush {
+            command,
+            cwd,
+            env_script,
+        },
+        description,
+        command_text,
+        timeout,
+        max_runtime,
+    )
+}
+
+fn start_source_with_runtime_limit(
+    source: MonitorSource,
+    description: &str,
+    command_text: &str,
+    timeout: Duration,
+    max_runtime: Option<Duration>,
 ) -> Result<Value> {
     anyhow::ensure!(
         !timeout.is_zero() && timeout <= MAX_TIMEOUT,
@@ -127,13 +228,6 @@ pub(super) fn start_with_runtime_limit(
         .open(directory.join("events.jsonl"))?;
     std::fs::write(directory.join("heartbeat"), b"running")?;
 
-    command
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    command.process_group(0);
     // A blocked SQLite commit must never consume a launched child's cap.
     super::tasks::execute_for_shell_owner(
         "TaskUpdate",
@@ -142,25 +236,73 @@ pub(super) fn start_with_runtime_limit(
         &completion.session,
     )?;
     let cap_started = max_runtime.map(|_| tokio::time::Instant::now());
-    let mut child = match crate::foreground::launch(|| command.spawn()) {
-        Ok(child) => child,
-        Err(error) => {
-            completion.finish(
-                "failed",
-                json!({"is_error":true,"error":format!("{error:#}")}),
-            );
-            return Err(error).context("Starting monitor command");
+    let (lines, mut output) = mpsc::unbounded_channel();
+    let (mut runner, mut out_reader, mut err_reader) = match source {
+        MonitorSource::Command { mut command, guard } => {
+            command
+                .kill_on_drop(true)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            #[cfg(unix)]
+            command.process_group(0);
+            let mut child = match crate::foreground::launch(|| command.spawn()) {
+                Ok(child) => child,
+                Err(error) => {
+                    completion.finish(
+                        "failed",
+                        json!({"is_error":true,"error":format!("{error:#}")}),
+                    );
+                    return Err(error).context("Starting monitor command");
+                }
+            };
+            let tree = crate::services::tool_hooks::ProcessTree::new(
+                child.id().context("Monitor process ID missing")?,
+            )?;
+            let stdout = child.stdout.take().context("Monitor stdout missing")?;
+            let stderr = child.stderr.take().context("Monitor stderr missing")?;
+            let out_reader = tokio::spawn(read_lines(stdout, stdout_log, Some(lines)));
+            let err_reader = tokio::spawn(read_lines(stderr, stderr_log, None));
+            (
+                MonitorRunner::Process {
+                    child,
+                    tree: Some(tree),
+                    _guard: guard,
+                },
+                out_reader,
+                err_reader,
+            )
+        }
+        MonitorSource::Brush {
+            command,
+            cwd,
+            env_script,
+        } => {
+            let mon = match super::brush_shell::spawn_monitor_thread(command, cwd, env_script) {
+                Ok(mon) => mon,
+                Err(error) => {
+                    completion.finish(
+                        "failed",
+                        json!({"is_error":true,"error":format!("{error:#}")}),
+                    );
+                    return Err(error).context("Starting brush monitor command");
+                }
+            };
+            let out_reader =
+                tokio::task::spawn_blocking(move || read_pipe_lines(mon.stdout, stdout_log, Some(lines)));
+            let err_reader =
+                tokio::task::spawn_blocking(move || read_pipe_lines(mon.stderr, stderr_log, None));
+            (
+                MonitorRunner::Brush {
+                    job: mon.job,
+                    exit_rx: mon.exit_rx,
+                },
+                out_reader,
+                err_reader,
+            )
         }
     };
-    let tree = crate::services::tool_hooks::ProcessTree::new(
-        child.id().context("Monitor process ID missing")?,
-    )?;
-    let stdout = child.stdout.take().context("Monitor stdout missing")?;
-    let stderr = child.stderr.take().context("Monitor stderr missing")?;
     completion.phase = MonitorPhase::Running;
-    let (lines, mut output) = mpsc::unbounded_channel();
-    let mut out_reader = tokio::spawn(read_lines(stdout, stdout_log, Some(lines)));
-    let mut err_reader = tokio::spawn(read_lines(stderr, stderr_log, None));
 
     let runtime = match max_runtime {
         Some(limit) => format!(
@@ -176,8 +318,6 @@ pub(super) fn start_with_runtime_limit(
     #[cfg(all(test, unix))]
     let observer = TEST_OBSERVER.try_with(Clone::clone).ok();
     tokio::spawn(async move {
-        // The WSL lease must outlive the command; dropping it cancels it.
-        let _guard = guard;
         let started = cap_started.unwrap_or_else(tokio::time::Instant::now);
         let overall_deadline = started + max_runtime.unwrap_or(timeout);
         let mut deadline = started + timeout;
@@ -194,7 +334,6 @@ pub(super) fn start_with_runtime_limit(
         let mut stdout_open = true;
         let mut ticker = tokio::time::interval(Duration::from_millis(50));
         let mut heartbeat = tokio::time::Instant::now();
-        let mut tree = Some(tree);
         let mut end = loop {
             let batch_deadline = batch_start.map(|start| start + BATCH);
             tokio::select! {
@@ -210,8 +349,8 @@ pub(super) fn start_with_runtime_limit(
                     }
                     None => stdout_open = false,
                 },
-                status = child.wait() => {
-                    break End::Exited(status.ok().and_then(|status| status.code()));
+                code = runner.wait() => {
+                    break End::Exited(code);
                 }
                 _ = tokio::time::sleep_until(deadline) => {
                     // Without a cap this branch always expires when the timer wins.
@@ -221,8 +360,8 @@ pub(super) fn start_with_runtime_limit(
                     if cancel.exists() {
                         break End::Stopped;
                     }
-                    match child.try_wait() {
-                        Ok(Some(status)) => break End::Exited(status.code()),
+                    match runner.try_wait() {
+                        Ok(Some(code)) => break End::Exited(code),
                         Err(error) => {
                             tracing::warn!(%error, "Monitor process check failed");
                             break End::ProcessCheckFailed;
@@ -279,13 +418,9 @@ pub(super) fn start_with_runtime_limit(
         };
         #[cfg(all(test, unix))]
         observe(&observer, TestObservation::Ending);
-        // Release the process group so descendants cannot keep the pipes open,
-        // then collect whatever the readers saw before EOF.
-        if !matches!(end, End::Exited(_)) {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
-        drop(tree.take());
+        // Release the process group / Job Object so descendants cannot keep
+        // the pipes open, then collect whatever the readers saw before EOF.
+        runner.kill_and_cleanup(matches!(end, End::Exited(_))).await;
         let drained = tokio::time::timeout(Duration::from_secs(2), async {
             let _ = (&mut out_reader).await;
             let _ = (&mut err_reader).await;
@@ -497,6 +632,46 @@ fn batch_text(lines: &[String]) -> String {
 }
 
 /// Reads one pipe line by line into its log, forwarding stdout lines.
+fn read_pipe_lines(
+    reader: std::io::PipeReader,
+    log: PathBuf,
+    sink: Option<mpsc::UnboundedSender<String>>,
+) {
+    use std::io::BufRead as _;
+    let mut reader = std::io::BufReader::new(reader);
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .ok();
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        match reader.read_until(b'\n', &mut buffer) {
+            Ok(0) => break,
+            Ok(_) => {
+                while buffer
+                    .last()
+                    .is_some_and(|byte| matches!(byte, b'\n' | b'\r'))
+                {
+                    buffer.pop();
+                }
+                let line: String = String::from_utf8_lossy(&buffer)
+                    .chars()
+                    .take(MAX_LINE_CHARS)
+                    .collect();
+                if let Some(log) = log.as_mut() {
+                    let _ = writeln!(log, "{line}");
+                }
+                if let Some(sink) = &sink {
+                    let _ = sink.send(line);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 async fn read_lines<R: AsyncRead + Unpin>(
     reader: R,
     log: PathBuf,

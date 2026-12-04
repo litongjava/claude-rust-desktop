@@ -944,6 +944,20 @@
     "settings": "配置文件",
     "saved": "已保存，后续命令和新建终端使用此配置。"
   },
+  "ocr": {
+    "running": "本地 OCR",
+    "stage": {
+      "starting": "正在启动",
+      "orienting": "正在判断页面方向",
+      "rendering": "正在渲染页面",
+      "detecting": "正在检测文字",
+      "classifying": "正在判断文本行方向",
+      "recognizing": "正在识别文字",
+      "cached": "使用缓存结果",
+      "failed": "识别失败",
+      "done": "已完成"
+    }
+  },
   "network": {
     "unreachable": "无法连接服务器。请检查网络连接或服务器是否在运行，然后重试。"
   },

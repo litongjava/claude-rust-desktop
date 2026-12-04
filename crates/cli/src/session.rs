@@ -3615,6 +3615,13 @@ impl Session {
                     EngineEvent::CompactionNotice(message) => {
                         if cli.output_format != OutputFormat::StreamJson { progress.notice(&message); }
                     },
+                    EngineEvent::OcrProgress(ocr) => {
+                        if ocr.done {
+                            progress.set_activity("Working");
+                        } else {
+                            progress.set_activity(&crate::terminal::progress::running_activity(&ocr.message));
+                        }
+                    },
                     EngineEvent::ResourceAlert(alert) => {
                         progress.notice(&format!("● System resource warning: {}", alert.summary()));
                     },
@@ -5043,6 +5050,17 @@ pub(crate) fn event_json_with(event: &EngineEvent, summaries: bool) -> Option<Va
         EngineEvent::CompactionNotice(message) => {
             json!({"type":"compaction_notice","message":message})
         }
+        EngineEvent::OcrProgress(ocr) => json!({
+            "type":"ocr_progress",
+            "phase":ocr.phase,
+            "stage":ocr.stage,
+            "current":ocr.current,
+            "total":ocr.total,
+            "page":ocr.page,
+            "backend":ocr.backend,
+            "message":ocr.message,
+            "done":ocr.done
+        }),
         EngineEvent::ResourceAlert(alert) => json!({
             "type":"resource_alert",
             "kind":alert.kind.as_str(),
@@ -7251,6 +7269,40 @@ mod compaction_cancellation_tests {
         .unwrap();
         assert_eq!(notice["type"], "compaction_notice");
         assert_eq!(notice["message"], "Auto-compacting conversation…");
+    }
+
+    #[test]
+    fn ocr_progress_serializes_every_field() {
+        use deepseek_code_core::native_engine::tool_loop::{EngineEvent, OcrProgressEvent};
+        let progress = OcrProgressEvent {
+            phase: "ocr_tool".into(),
+            stage: "recognizing".into(),
+            current: 2,
+            total: 5,
+            page: Some(1),
+            backend: Some("cpu".into()),
+            message: "Local OCR: recognizing text 2/5".into(),
+            done: false,
+        };
+        let value = super::event_json(&EngineEvent::OcrProgress(progress)).unwrap();
+        assert_eq!(value["type"], "ocr_progress");
+        assert_eq!(value["phase"], "ocr_tool");
+        assert_eq!(value["stage"], "recognizing");
+        assert_eq!(value["current"], 2);
+        assert_eq!(value["total"], 5);
+        assert_eq!(value["page"], 1);
+        assert_eq!(value["backend"], "cpu");
+        assert_eq!(value["message"], "Local OCR: recognizing text 2/5");
+        assert_eq!(value["done"], false);
+
+        let done = OcrProgressEvent::finished("auto_image", "Local OCR finished");
+        let value = super::event_json(&EngineEvent::OcrProgress(done)).unwrap();
+        assert_eq!(value["type"], "ocr_progress");
+        assert_eq!(value["phase"], "auto_image");
+        assert_eq!(value["stage"], "done");
+        assert_eq!(value["done"], true);
+        assert_eq!(value["page"], serde_json::Value::Null);
+        assert_eq!(value["backend"], serde_json::Value::Null);
     }
 
     #[test]

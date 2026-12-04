@@ -1,4 +1,5 @@
 import { contentBlocks, hasUnavailableImages, readImageDataUrl, replaceUserText, type UserContent } from '../utils/userContent';
+import { appendPdfManifestsToMessage } from '../utils/pdfManifest';
 import { useComposerDrop } from '../features/chat/useComposerDrop';
 import PlanApprovalController from '../features/chat/PlanApprovalController';
 import { useCommittedCallback } from '../features/chat/useCommittedCallback';
@@ -83,6 +84,7 @@ import { getCrossModeOverride, setCrossModeOverride, clearCrossModeOverride } fr
 import { useI18n } from '../hooks/useI18n';
 import { trackMessageSent, trackConversationCreated } from '../hooks/useAnalytics';
 import { useTabStore } from '../stores/useTabStore';
+import OcrProgressBanner from './OcrProgressBanner';
 
 import { formatChatError } from '../utils/chatErrors';
 import SkillTag from '../features/chat/SkillTag';
@@ -144,6 +146,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     researchMode, setResearchMode,
     openedResearchMsgId, setOpenedResearchMsgId,
     compactStatus, setCompactStatus,
+    ocrProgressByConversation,
     compactInstruction, setCompactInstruction,
     planMode, setPlanMode,
     crossModeWarning, setCrossModeWarning,
@@ -1429,9 +1432,10 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
       activeId,
       pollTitle: true,
     });
+    const outgoingMessageText = appendPdfManifestsToMessage(userMessageText, uploadedFiles);
     await sendMessage(
       conversationId!,
-      userMessageText,
+      outgoingMessageText,
       attachmentsPayload,
       cb.onDelta,
       cb.onDone,
@@ -1878,6 +1882,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     showProjectsSubmenu, showSkillsSubmenu, t]);
 
   // Shared overlays rendered in both MODE 1 and MODE 2
+  const activeOcrProgress = activeId ? ocrProgressByConversation[activeId] ?? null : null;
   const sharedProjectOverlays = (
     <>
       <VoiceInput isOpen={showVoicePanel} onResult={handleVoiceResult} onClose={closeVoicePanel} />
@@ -1902,8 +1907,11 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
         </div>
         )
       )}
-      {(webSearchToast || resourceAlertToast || compactStatus.message) && (
+      {(webSearchToast || resourceAlertToast || compactStatus.message || (activeOcrProgress && !activeOcrProgress.done)) && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[300] flex flex-col items-center gap-2 max-w-[92vw]">
+          {activeOcrProgress && !activeOcrProgress.done && (
+            <OcrProgressBanner progress={activeOcrProgress} />
+          )}
           {compactStatus.message && (
             <div role={compactStatus.state === 'error' ? 'alert' : 'status'} className="max-w-[92vw] px-4 py-2 bg-deepseek-input border border-deepseek-border rounded-lg shadow-lg text-[13px] text-deepseek-text">
               {compactStatus.message}

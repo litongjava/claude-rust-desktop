@@ -964,13 +964,14 @@ async fn upload_handler(mut multipart: Multipart) -> Result<Json<serde_json::Val
                 .and_then(|e| e.to_str())
                 .unwrap_or("");
 
+            let is_pdf = content_type == "application/pdf" || ext.eq_ignore_ascii_case("pdf");
             let file_type = if content_type.starts_with("image/") {
                 "image"
             } else if content_type.starts_with("video/") {
                 "video"
             } else if content_type.starts_with("audio/") {
                 "audio"
-            } else if content_type == "application/pdf" || ext == "pdf" {
+            } else if is_pdf {
                 "document"
             } else if content_type.starts_with("text/") || matches!(ext, "txt" | "md" | "csv" | "json" | "xml" | "yaml" | "yml") {
                 "text"
@@ -978,21 +979,69 @@ async fn upload_handler(mut multipart: Multipart) -> Result<Json<serde_json::Val
                 "document"
             };
 
-            let dest_path = upload_dir.join(&file_id);
+            let stored_name = if is_pdf {
+                format!("{file_id}.pdf")
+            } else {
+                file_id.clone()
+            };
+            let dest_path = upload_dir.join(&stored_name);
             tokio::fs::write(&dest_path, &data).await.map_err(|e| {
                 tracing::error!(module = "Upload", "Failed to save file: {}", e);
                 StatusCode::INTERNAL_SERVER_ERROR
             })?;
+            let stored_path = dest_path
+                .canonicalize()
+                .unwrap_or_else(|_| dest_path.clone())
+                .to_string_lossy()
+                .into_owned();
+
+            let pdf_manifest = if is_pdf {
+                let pdf_bytes = data.to_vec();
+                let name_for_manifest = file_name.clone();
+                let path_for_manifest = stored_path.clone();
+                tokio::task::spawn_blocking(move || {
+                    deepseek_code_core::ocr::pdf::scan_manifest(&pdf_bytes).ok().map(|manifest| {
+                        let summary = deepseek_code_core::ocr::pdf::format_manifest(
+                            &name_for_manifest,
+                            Some(&path_for_manifest),
+                            &manifest,
+                        );
+                        serde_json::json!({
+                            "totalPages": manifest.total_pages,
+                            "fileSize": manifest.file_size,
+                            "textLayerPages": manifest.text_layer_pages,
+                            "scannedPages": manifest.scanned_pages,
+                            "rotatedPages": manifest.rotated_pages,
+                            "largePages": manifest.large_pages,
+                            "sha256": manifest.sha256,
+                            "previewText": manifest.preview_text,
+                            "summary": summary,
+                        })
+                    })
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
 
             tracing::info!(module = "Upload", "File saved: {} ({} bytes, type: {})", file_name, file_size, file_type);
 
-            return Ok(Json(serde_json::json!({
+            let mut body = serde_json::json!({
                 "fileId": file_id,
                 "fileName": file_name,
                 "fileType": file_type,
                 "mimeType": content_type,
                 "size": file_size,
-            })));
+            });
+            if is_pdf {
+                body["storedPath"] = serde_json::json!(stored_path);
+            }
+            if let Some(manifest) = pdf_manifest {
+                body["pdfManifest"] = manifest;
+            }
+            return Ok(Json(body));
         }
     }
 
@@ -1011,7 +1060,17 @@ async fn upload_get_handler(Path(id): Path<String>) -> Result<Response<Body>, St
     }
 
     let upload_dir = get_upload_dir();
-    let file_path = upload_dir.join(&id);
+    let direct = upload_dir.join(&id);
+    let file_path = if direct.is_file() {
+        direct
+    } else {
+        let with_pdf = upload_dir.join(format!("{id}.pdf"));
+        if with_pdf.is_file() {
+            with_pdf
+        } else {
+            return Err(StatusCode::NOT_FOUND);
+        }
+    };
 
     // Ensure the resolved path is still under the upload directory
     match file_path.canonicalize() {
@@ -1070,12 +1129,15 @@ async fn upload_get_handler(Path(id): Path<String>) -> Result<Response<Body>, St
 }
 
 async fn upload_delete_handler(Path(id): Path<String>) -> Result<Json<serde_json::Value>, StatusCode> {
+    if id.contains("..") || id.contains('/') || id.contains('\\') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let upload_dir = get_upload_dir();
-    let file_path = upload_dir.join(&id);
-
-    if file_path.exists() {
-        tokio::fs::remove_file(&file_path).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        tracing::info!(module = "Upload", "File deleted: {}", id);
+    for candidate in [upload_dir.join(&id), upload_dir.join(format!("{id}.pdf"))] {
+        if candidate.is_file() {
+            tokio::fs::remove_file(&candidate).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            tracing::info!(module = "Upload", "File deleted: {}", id);
+        }
     }
 
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -2265,6 +2327,7 @@ async fn workflow_execute(
             enabled: m.enabled,
             max_tokens: m.max_tokens,
             supports_vision: m.supports_vision,
+            image_mode: m.image_mode.clone(),
                         context_window: m.context_window, supports_text: m.supports_text, api: m.api.clone(), effort: None, fast: false,
             supports_web_search: false,
             reasoning_replay: m.reasoning_replay,
@@ -2279,6 +2342,7 @@ async fn workflow_execute(
         enabled: model_config.enabled,
         max_tokens: model_config.max_tokens,
         supports_vision: model_config.supports_vision,
+        image_mode: model_config.image_mode.clone(),
         context_window: model_config.context_window, supports_text: model_config.supports_text, api: model_config.api.clone(), effort: None, fast: false,
         supports_web_search: false,
         reasoning_replay: model_config.reasoning_replay,
@@ -2356,6 +2420,7 @@ async fn workflow_execute_stream(
             enabled: m.enabled,
             max_tokens: m.max_tokens,
             supports_vision: m.supports_vision,
+            image_mode: m.image_mode.clone(),
                         context_window: m.context_window, supports_text: m.supports_text, api: m.api.clone(), effort: None, fast: false,
             supports_web_search: false,
             reasoning_replay: m.reasoning_replay,
@@ -2370,6 +2435,7 @@ async fn workflow_execute_stream(
         enabled: model_config.enabled,
         max_tokens: model_config.max_tokens,
         supports_vision: model_config.supports_vision,
+        image_mode: model_config.image_mode.clone(),
         context_window: model_config.context_window, supports_text: model_config.supports_text, api: model_config.api.clone(), effort: None, fast: false,
         supports_web_search: false,
         reasoning_replay: model_config.reasoning_replay,

@@ -1055,6 +1055,8 @@ export function warmEngine(conversationId: string): void {
 export interface ProviderModel {
   id: string; name: string; enabled?: boolean;
   contextWindow?: number; maxTokens?: number; inputTypes?: string[];
+  /** null/undefined follows the model capability; otherwise forces the view. */
+  imageMode?: 'preserve' | 'ocr_text' | null;
   api?: string; reasoning?: boolean; thinkingLevelMap?: Record<string, string | null>;
 }
 export type WebSearchStrategy = 'auto' | 'openai_native' | 'anthropic_native' | 'deepseek_native' | 'public' | 'disabled' | 'dashscope' | 'bigmodel';
@@ -1275,6 +1277,8 @@ export function reconnectStream(
             if ((parsed.type === 'request_snapshot' || parsed.type === 'turn_timing') && onSystem) onSystem(parsed.type, '', parsed);
             if (parsed.type === 'compaction_notice') {
               onSystem?.('compaction_notice', parsed.message || '', parsed);
+            } else if (parsed.type === 'ocr_progress') {
+              onSystem?.('ocr_progress', parsed.message || '', parsed);
             } else if (parsed.type === 'resource_alert' && onSystem) {
               onSystem('resource_alert', parsed.summary || '', parsed);
             }
@@ -1370,12 +1374,16 @@ export async function deleteMessagesTail(
 }
 
 // 文件上传相关
+import type { PdfUploadManifest } from './api/upload';
+
 export interface UploadResult {
   fileId: string;
   fileName: string;
   fileType: 'image' | 'document' | 'text';
   mimeType: string;
   size: number;
+  storedPath?: string;
+  pdfManifest?: PdfUploadManifest;
 }
 
 export async function uploadFile(
@@ -1897,6 +1905,8 @@ export async function sendMessageNative(
               onSystem?.('request_snapshot', '', event);
             } else if (event.type === 'compaction_notice') {
               onSystem?.('compaction_notice', event.message || '', event);
+            } else if (event.type === 'ocr_progress') {
+              onSystem?.('ocr_progress', event.message || '', event);
             } else if (event.type === 'resource_alert') {
               onSystem?.('resource_alert', event.summary || '', event);
             } else if (event.type === 'message_start') {
@@ -2392,6 +2402,8 @@ export async function sendMessage(
 
           if (parsed.type === 'compaction_notice') {
             onSystem?.('compaction_notice', parsed.message || '', parsed);
+          } else if (parsed.type === 'ocr_progress') {
+            onSystem?.('ocr_progress', parsed.message || '', parsed);
           } else if (parsed.type === 'resource_alert') {
             onSystem?.('resource_alert', parsed.summary || '', parsed);
             continue;
