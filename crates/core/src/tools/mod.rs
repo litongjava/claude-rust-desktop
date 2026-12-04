@@ -2252,6 +2252,14 @@ pub(crate) async fn tool_bash_async(
             }
         }
         }
+        append_bash_coaching_notes(
+            &input,
+            command,
+            &safe_cwd,
+            cwd,
+            cwd_state.is_some(),
+            &mut result,
+        );
         return Ok(result);
     }
     if resolved.wsl.is_some()
@@ -2725,42 +2733,60 @@ pub(crate) async fn tool_bash_async(
                 }
             }
         }
-        let hint_redundant_cd = input["__hint_redundant_cd"].as_bool().unwrap_or(false);
-        let hint_batch_bash = input["__hint_batch_bash"].as_bool().unwrap_or(false);
-        let hint_serial_bash = input["__hint_serial_bash"].as_bool().unwrap_or(false);
-        let non_root_shell_cwd = cwd_state.is_some() && !same_directory(&safe_cwd, cwd);
-        let redundant_leading_cd = (hint_redundant_cd || non_root_shell_cwd)
-            && has_redundant_leading_cd(&raw_command, &safe_cwd);
-        if redundant_leading_cd || hint_redundant_cd || hint_batch_bash || hint_serial_bash {
-            let mut notes = Vec::new();
-            if redundant_leading_cd {
-                notes.push(format!(
-                    "{REDUNDANT_CD_NOTE_PREFIX}{safe_cwd}; omit redundant leading 'cd'."
-                ));
-            }
-            if hint_redundant_cd && is_pure_shell_read_or_search(&raw_command) {
-                notes.push(format!(
-                    "{SHELL_READ_SEARCH_NOTE_PREFIX} tools in parallel instead of Bash cat/sed/grep."
-                ));
-            }
-            if hint_batch_bash {
-                notes.push(format!(
-                    "{BASH_BATCH_NOTE_PREFIX}; chain related shell commands with && or ; in one Bash call, or use parallel Read/Grep/Glob."
-                ));
-            } else if hint_serial_bash {
-                notes.push(format!(
-                    "{SERIAL_BASH_NOTE_PREFIX}; chain related shell commands in one Bash call with && or ; (or use parallel Read/Grep/Glob)."
-                ));
-            }
-            if !notes.is_empty() {
-                if let Some(object) = result.as_object_mut() {
-                    object
-                        .entry("note".to_owned())
-                        .or_insert_with(|| serde_json::json!(notes.join(" ")));
-                }
+        append_bash_coaching_notes(
+            &input,
+            &raw_command,
+            &safe_cwd,
+            cwd,
+            cwd_state.is_some(),
+            &mut result,
+        );
+        Ok(result)
+    }
+}
+
+fn append_bash_coaching_notes(
+    input: &serde_json::Value,
+    raw_command: &str,
+    safe_cwd: &str,
+    workspace_cwd: &str,
+    has_cwd_state: bool,
+    result: &mut serde_json::Value,
+) {
+    let hint_redundant_cd = input["__hint_redundant_cd"].as_bool().unwrap_or(false);
+    let hint_batch_bash = input["__hint_batch_bash"].as_bool().unwrap_or(false);
+    let hint_serial_bash = input["__hint_serial_bash"].as_bool().unwrap_or(false);
+    let non_root_shell_cwd = has_cwd_state && !same_directory(safe_cwd, workspace_cwd);
+    let redundant_leading_cd = (hint_redundant_cd || non_root_shell_cwd)
+        && has_redundant_leading_cd(raw_command, safe_cwd);
+    if redundant_leading_cd || hint_redundant_cd || hint_batch_bash || hint_serial_bash {
+        let mut notes = Vec::new();
+        if redundant_leading_cd {
+            notes.push(format!(
+                "{REDUNDANT_CD_NOTE_PREFIX}{safe_cwd}; omit redundant leading 'cd'."
+            ));
+        }
+        if hint_redundant_cd && is_pure_shell_read_or_search(raw_command) {
+            notes.push(format!(
+                "{SHELL_READ_SEARCH_NOTE_PREFIX} tools in parallel instead of Bash cat/sed/grep."
+            ));
+        }
+        if hint_batch_bash {
+            notes.push(format!(
+                "{BASH_BATCH_NOTE_PREFIX}; chain related shell commands with && or ; in one Bash call, or use parallel Read/Grep/Glob."
+            ));
+        } else if hint_serial_bash {
+            notes.push(format!(
+                "{SERIAL_BASH_NOTE_PREFIX}; chain related shell commands in one Bash call with && or ; (or use parallel Read/Grep/Glob)."
+            ));
+        }
+        if !notes.is_empty() {
+            if let Some(object) = result.as_object_mut() {
+                object
+                    .entry("note".to_owned())
+                    .or_insert_with(|| serde_json::json!(notes.join(" ")));
             }
         }
-        Ok(result)
     }
 }
 

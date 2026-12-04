@@ -9857,8 +9857,8 @@ impl BashCoachingState {
     }
 }
 
-const STALE_TODO_TURN_THRESHOLD: usize = 4;
-const STALE_TODO_COOLDOWN_TURNS: usize = 4;
+const STALE_TODO_TURN_THRESHOLD: usize = 12;
+const STALE_TODO_COOLDOWN_TURNS: usize = 12;
 const MAX_REMINDER_TODO_ITEMS: usize = 8;
 
 #[derive(Debug, Default)]
