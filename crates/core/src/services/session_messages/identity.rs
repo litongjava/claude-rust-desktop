@@ -317,6 +317,24 @@ impl VerifiedGit {
 // rev-parse resolves symlinks before reporting the top level. Retain the
 // spelling Git actually configured so the writer can verify its live target.
 fn configured_worktree(cwd: &Path, dirs: &GitDirs, deadline: Instant) -> Result<Option<PathBuf>> {
+    // Git honors core.worktree only from these two files. Most repositories
+    // never mention it, so skip the extra processes while preparing a delivery.
+    let mut mentioned = false;
+    for path in [dirs.common.join("config"), dirs.git.join("config.worktree")] {
+        match fs::read(&path) {
+            Ok(bytes) => {
+                mentioned |= bytes
+                    .to_ascii_lowercase()
+                    .windows(b"worktree".len())
+                    .any(|word| word == b"worktree");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if !mentioned {
+        return Ok(None);
+    }
     let mut cmd = session::git_command(
         cwd,
         &[
