@@ -2204,6 +2204,7 @@ pub(crate) async fn tool_bash_async(
                         serde_json::json!(format!("Shell cwd was reset to {cwd}")),
                     );
                     object.insert("cwd".into(), serde_json::json!(cwd));
+                    object.insert("cwd_changed".into(), serde_json::json!(true));
                     if defer_cwd_persist {
                         object.insert(
                             "__cwd_commit".into(),
@@ -2243,6 +2244,9 @@ pub(crate) async fn tool_bash_async(
                 if changed || force_report_cwd {
                     if let Some(object) = result.as_object_mut() {
                         object.insert("cwd".into(), serde_json::json!(moved));
+                        if moved_changed {
+                            object.insert("cwd_changed".into(), serde_json::json!(true));
+                        }
                     }
                 }
             }
@@ -2632,6 +2636,7 @@ pub(crate) async fn tool_bash_async(
                         serde_json::json!(format!("Shell cwd was reset to {cwd}")),
                     );
                     object.insert("cwd".into(), serde_json::json!(cwd));
+                    object.insert("cwd_changed".into(), serde_json::json!(true));
                     if defer_cwd_persist {
                         object.insert(
                             "__cwd_commit".into(),
@@ -2672,6 +2677,9 @@ pub(crate) async fn tool_bash_async(
                 if changed || force_report_cwd {
                     if let Some(object) = result.as_object_mut() {
                         object.insert("cwd".into(), serde_json::json!(moved));
+                        if moved_changed {
+                            object.insert("cwd_changed".into(), serde_json::json!(true));
+                        }
                     }
                 }
             } else if (report_initial || force_report_cwd)

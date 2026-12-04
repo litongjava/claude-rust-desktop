@@ -1351,8 +1351,33 @@ pub(crate) fn notification_text(text: &str) -> Option<String> {
     )
 }
 
-/// Finished background shells: each is queued for the model as a task
-/// notification, as in the reference CLI, and announced once.
+/// Trigger header shown at the start of a background-resumed turn so it is
+/// visually clear which background event started the turn.
+pub(crate) fn wake_header(text: &str) -> Option<String> {
+    use deepseek_code_core::tools::background_shell::{notification_summary, NOTIFICATION_START};
+    if !is_notification(text) {
+        return None;
+    }
+    Some(
+        text.split(NOTIFICATION_START)
+            .filter(|part| !part.trim().is_empty())
+            .map(|part| {
+                let notification = format!("{NOTIFICATION_START}{part}");
+                format!(
+                    "\u{21b3} {}",
+                    safe_output(
+                        notification_summary(&notification).unwrap_or("Background task updated")
+                    )
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+/// Finished background shells: completed/failed tasks are queued for the model
+/// as task notifications, while explicitly cancelled (`TaskStop`) shells only
+/// emit a UI notice without waking a new model turn.
 fn shell_notifications(
     root: &std::path::Path,
     id: &str,
@@ -1360,10 +1385,12 @@ fn shell_notifications(
 ) -> Result<Vec<String>> {
     let mut notices = Vec::new();
     for task in deepseek_code_core::tools::background_shell::collect_finished(root, id)? {
-        binding.selected_session(id)?.enqueue_cli_input(
-            deepseek_code_core::services::input_queue::QueueOrigin::TaskNotification,
-            &task.notification(),
-        )?;
+        if task.status != "cancelled" {
+            binding.selected_session(id)?.enqueue_cli_input(
+                deepseek_code_core::services::input_queue::QueueOrigin::TaskNotification,
+                &task.notification(),
+            )?;
+        }
         notices.push(format!("\u{25cf} {}", task.summary()));
     }
     Ok(notices)
@@ -1408,6 +1435,14 @@ pub(crate) async fn wake_for_notifications(cli: &crate::args::Cli, session: &mut
     // resumed. Leave the notification queued instead of racing its lease.
     if crate::worker_frontend::occupancy(session)?.is_some() {
         return Ok(false);
+    }
+    if input.is_some() {
+        // Release any previous turn's handoff cursor position so the resumed
+        // turn paints its status bar cleanly instead of misaligning on ConPTY.
+        crate::terminal::release_handoff();
+        if let Some(header) = item.content.as_str().and_then(wake_header) {
+            let _ = crate::terminal::print_recorded(&format!("\n{header}"));
+        }
     }
     session.dispatch_input(cli,item,input).await?;
     Ok(true)
@@ -2409,5 +2444,15 @@ mod live_agent_tail_tests {
         let text = history.all().join("\n");
         assert_eq!(text.matches("LIVE_RESULT").count(), 1);
         assert!(!text.contains("OTHER_SESSION"));
+    }
+
+    #[test]
+    fn wake_header_formats_task_notification_summaries_with_arrow_prefix() {
+        let raw = "<task-notification>\n<task-id>abc</task-id>\n<output-file>/tmp/out</output-file>\n<status>failed</status>\n<summary>Background command \"Assemble APK\" failed (exit code 1)</summary>\n</task-notification>";
+        assert_eq!(
+            super::wake_header(raw).as_deref(),
+            Some("↳ Background command \"Assemble APK\" failed (exit code 1)")
+        );
+        assert_eq!(super::wake_header("regular user prompt"), None);
     }
 }

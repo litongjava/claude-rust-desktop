@@ -7346,6 +7346,7 @@ impl ToolLoopExecutor {
             if has_tool_use && !pending_tool_calls.is_empty() {
                 let mut tool_results: Vec<ContentBlock> = Vec::new();
                 let mut redundant_cd_cwd: Option<String> = None;
+                let mut switched_cwd: Option<String> = None;
                 let mut foreground_sleep_detected = false;
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
@@ -7418,6 +7419,11 @@ impl ToolLoopExecutor {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
                                 redundant_cd_cwd = Some(cwd);
                             }
+                            if !is_error {
+                                if let Some(cwd) = extract_switched_cwd(&output_str) {
+                                    switched_cwd = Some(cwd);
+                                }
+                            }
                             if let Some(command) = actual_input["command"].as_str() {
                                 if has_foreground_sleep_command(command) {
                                     foreground_sleep_detected = true;
@@ -7480,6 +7486,13 @@ impl ToolLoopExecutor {
                     .await
                 {
                     tool_results.push(ContentBlock::Text { text: reminder });
+                }
+                if let Some(cwd) = switched_cwd.as_deref() {
+                    if is_deepseek_v4_1_model(&self.provider.model.id) {
+                        tool_results.push(ContentBlock::Text {
+                            text: build_cwd_switch_reminder(cwd),
+                        });
+                    }
                 }
 
                 // All results for one assistant turn belong in a single user message.
@@ -8448,6 +8461,7 @@ impl ToolLoopExecutor {
                 let mut tool_results: Vec<OpenAIMessage> = Vec::new();
                 let mut tool_images = Vec::new();
                 let mut redundant_cd_cwd: Option<String> = None;
+                let mut switched_cwd: Option<String> = None;
                 let mut foreground_sleep_detected = false;
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
@@ -8516,6 +8530,11 @@ impl ToolLoopExecutor {
                         if is_foreground_bash_call(&tc.name, &actual_input) {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
                                 redundant_cd_cwd = Some(cwd);
+                            }
+                            if !is_error {
+                                if let Some(cwd) = extract_switched_cwd(&output_str) {
+                                    switched_cwd = Some(cwd);
+                                }
                             }
                             if let Some(command) = actual_input["command"].as_str() {
                                 if has_foreground_sleep_command(command) {
@@ -8613,6 +8632,18 @@ impl ToolLoopExecutor {
                         reasoning_content: None,
                         provider_content: None,
                     });
+                }
+                if let Some(cwd) = switched_cwd.as_deref() {
+                    if is_deepseek_v4_1_model(&self.provider.model.id) {
+                        conversation_messages.push(OpenAIMessage {
+                            role: "user".into(),
+                            content: OpenAIContent::Text(build_cwd_switch_reminder(cwd)),
+                            tool_calls: None,
+                            tool_call_id: None,
+                            reasoning_content: None,
+                            provider_content: None,
+                        });
+                    }
                 }
                 after_tool_results = true;
                 if self.pending_plan_reset.is_some() {
@@ -10438,6 +10469,37 @@ fn extract_redundant_cd_cwd(raw_output: &str) -> Option<String> {
         .unwrap_or(rest.len());
     let cwd = rest[..end].trim();
     (!cwd.is_empty()).then(|| cwd.to_owned())
+}
+
+fn is_deepseek_v4_1_model(model: &str) -> bool {
+    let bare = model
+        .rsplit_once("::")
+        .map_or(model, |(_, name)| name)
+        .rsplit_once('/')
+        .map_or_else(|| model.rsplit_once("::").map_or(model, |(_, name)| name), |(_, name)| name)
+        .trim()
+        .to_ascii_lowercase();
+    bare.starts_with("deepseek-v4.1")
+}
+
+fn extract_switched_cwd(raw_output: &str) -> Option<String> {
+    let trimmed = raw_output.trim_start();
+    let trimmed = trimmed.strip_prefix("Error:").map_or(trimmed, str::trim_start);
+    let value = serde_json::Deserializer::from_str(trimmed)
+        .into_iter::<Value>()
+        .next()?
+        .ok()?;
+    if value.get("cwd_changed").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let cwd = value.get("cwd").and_then(Value::as_str)?.trim();
+    (!cwd.is_empty()).then(|| cwd.to_owned())
+}
+
+fn build_cwd_switch_reminder(cwd: &str) -> String {
+    format!(
+        "<system-reminder>\nThe current working directory has been switched to: {cwd} and has taken effect for subsequent foreground Bash calls. Do not repeat `cd` into it. Note: background Bash tasks (`run_in_background: true`) still start in the workspace root.\n</system-reminder>"
+    )
 }
 
 fn is_shell_env_assignment(word: &str) -> bool {
@@ -12285,5 +12347,24 @@ mod todo_reminder_tests {
             },
         ];
         assert!(!openai_last_assistant_called_todo_write(&openai_msgs));
+    }
+
+    #[test]
+    fn deepseek_v4_1_cwd_switch_helpers_match_prefix_and_payload() {
+        assert!(is_deepseek_v4_1_model("deepseek-v4.1-flash"));
+        assert!(is_deepseek_v4_1_model("opencode-go::deepseek-v4.1-pro"));
+        assert!(is_deepseek_v4_1_model("provider/DeepSeek-V4.1"));
+        assert!(!is_deepseek_v4_1_model("deepseek-v3"));
+        assert!(!is_deepseek_v4_1_model("claude-sonnet-4"));
+
+        let switched = json!({"cwd": "D:\\repo\\HuLa", "cwd_changed": true, "exit_code": 0}).to_string();
+        assert_eq!(extract_switched_cwd(&switched).as_deref(), Some("D:\\repo\\HuLa"));
+        let unchanged = json!({"cwd": "D:\\repo\\HuLa", "exit_code": 0}).to_string();
+        assert_eq!(extract_switched_cwd(&unchanged), None);
+
+        let reminder = build_cwd_switch_reminder("D:\\repo\\HuLa");
+        assert!(reminder.starts_with("<system-reminder>"));
+        assert!(reminder.contains("D:\\repo\\HuLa"));
+        assert!(reminder.ends_with("</system-reminder>"));
     }
 }

@@ -566,11 +566,19 @@ fn render_with_spans(
         fields.remove("success");
         // A foreground shell reports its directory on first call, change, reset,
         // or after resume/compaction, above stdout.
+        let cwd_changed = fields.remove("cwd_changed") == Some(Value::Bool(true));
         if let Some(cwd) = fields
             .remove("cwd")
             .and_then(|cwd| cwd.as_str().map(str::to_owned))
         {
-            parts.push(format!("cwd: {cwd}"));
+            if cwd_changed {
+                parts.push(format!("cwd changed to: {cwd}"));
+            } else {
+                parts.push(format!("cwd: {cwd}"));
+            }
+        }
+        if let Some(duration_ms) = fields.remove("duration_ms").and_then(|v| v.as_u64()) {
+            parts.push(format!("duration_ms: {duration_ms}"));
         }
         for (key, label) in [
             ("timed_out", "Command timed out"),
@@ -624,7 +632,7 @@ fn render_with_spans(
         let (stdout_label, stderr_label) = if python {
             ("stdout", "stderr")
         } else {
-            ("Output", "Stderr")
+            ("stdout", "Stderr")
         };
         for (index, (key, label)) in [("stdout", stdout_label), ("stderr", stderr_label)]
             .into_iter()
@@ -1058,6 +1066,7 @@ fn command_preview_with_room(
     let duration_ms = duration_ms.filter(|ms| {
         !(json_result && value["duration_ms"].as_u64() == Some(*ms))
             && !base.contains(&format!(r#""duration_ms":{ms}"#))
+            && !base.contains(&format!("duration_ms: {ms}"))
     });
     let summary = command_output_summary::summarize(&streams, duration_ms, &base);
     if summary.is_empty() {
@@ -1133,14 +1142,16 @@ fn project_alias(
     if !managed {
         return;
     }
-    let label = if name == "stdout" {
-        "Output:\n"
+    let body = if name == "stdout" {
+        alias
+            .split_once("stdout:\n")
+            .or_else(|| alias.split_once("Output:\n"))
+            .map_or(alias, |(_, s)| s)
     } else {
-        "Stderr:\n"
-    };
-    let body = match alias.split_once(label) {
-        Some((_, s)) => s,
-        None => alias,
+        alias
+            .split_once("Stderr:\n")
+            .or_else(|| alias.split_once("stderr:\n"))
+            .map_or(alias, |(_, s)| s)
     };
     let body = if name == "stdout" {
         body.split_once("\nStderr:\n").map_or(body, |(s, _)| s)
@@ -1353,9 +1364,25 @@ mod tests {
         assert!(rendered.contains("cwd: /repo/deepseek-code-data-layout"), "{rendered}");
         assert!(
             rendered.find("cwd: /repo/deepseek-code-data-layout")
-                < rendered.find("Output:\na\n"),
+                < rendered.find("stdout:\na\n"),
             "{rendered}"
         );
+
+        let switched = json!({
+            "stdout": "a\n",
+            "stderr": "",
+            "cwd": "/repo/HuLa",
+            "cwd_changed": true,
+            "duration_ms": 19,
+            "exit_code": 0
+        })
+        .to_string();
+        let rendered = render("Bash", &switched, None);
+        assert_eq!(
+            rendered,
+            "cwd changed to: /repo/HuLa\nduration_ms: 19\nstdout:\na\n"
+        );
+        assert!(!rendered.contains("Metadata:"), "{rendered}");
     }
 
     #[test]
@@ -1525,7 +1552,7 @@ mod tests {
             let (body, summary) = result.split_once("\n\nOmitted output:").unwrap();
             let stream = &capture.stdout;
             assert_eq!((stream.bytes, stream.lines), (52_428_888, 819_204));
-            let (_, stdout) = body.split_once("Output:\n").unwrap();
+            let (_, stdout) = body.split_once("stdout:\n").unwrap();
             let (stdout, _) = stdout.rsplit_once("\nSaved tool result (").unwrap();
             let (head, clipped) = stdout.split_once("\n... (output truncated; ").unwrap();
             let (_, tail) = clipped.split_once(" bytes before preview) ...\n").unwrap();
@@ -1707,14 +1734,14 @@ mod tests {
         assert_eq!(render("Bash", &raw, None), "ok\n");
         // Two streams keep their labels so the model can tell them apart.
         let raw = json!({"stdout":"out","stderr":"err","exit_code":0,"success":true,"shell":"bash","shell_path":"/bin/bash"}).to_string();
-        assert_eq!(render("Bash", &raw, None), "Output:\nout\nStderr:\nerr");
+        assert_eq!(render("Bash", &raw, None), "stdout:\nout\nStderr:\nerr");
         let raw = json!({"stdout":"","stderr":"err\n","exit_code":0,"success":true,"shell":"bash","shell_path":"/bin/bash"}).to_string();
         assert_eq!(render("Bash", &raw, None), "Stderr:\nerr\n");
         // A status line keeps the label even for a lone stdout body.
         let raw = json!({"stdout":"ok\n","stderr":"","exit_code":0,"success":true,"stdout_truncated":true,"shell":"bash","shell_path":"/bin/bash"}).to_string();
         assert_eq!(
             render("Bash", &raw, None),
-            "Stdout is incomplete (capture or tool limit)\nOutput:\nok\n"
+            "Stdout is incomplete (capture or tool limit)\nstdout:\nok\n"
         );
         // A silent success must not read as an unfinished task.
         let raw = json!({"stdout":"","stderr":"","exit_code":0,"success":true,"shell":"bash","shell_path":"/bin/bash","pipeline_sigpipe":false,"stdout_truncated":false,"stderr_truncated":false}).to_string();
@@ -1855,7 +1882,7 @@ mod tests {
         let rendered = render("Bash", &raw, None);
         assert_eq!(
             rendered,
-            "Output ended early: a later command in the pipeline closed it\nOutput:\nfirst\n"
+            "Output ended early: a later command in the pipeline closed it\nstdout:\nfirst\n"
         );
         assert!(!rendered.contains("pipeline_sigpipe"), "{rendered}");
         assert!(!rendered.contains("Metadata:"), "{rendered}");
@@ -1873,7 +1900,7 @@ mod tests {
         let raw = json!({"stdout":"ok","exit_code":0,"success":true,"shell":"pwsh","shell_path":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"}).to_string();
         assert_eq!(
             render("Bash", &raw, None),
-            "Shell: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe (requested pwsh)\nOutput:\nok"
+            "Shell: C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe (requested pwsh)\nstdout:\nok"
         );
         // Case and the .exe suffix do not make powershell a fallback.
         let raw = json!({"stdout":"ok","exit_code":0,"success":true,"shell":"PowerShell","shell_path":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.EXE"}).to_string();
@@ -1887,7 +1914,7 @@ mod tests {
         assert!(rendered.starts_with("Metadata: {"), "{rendered}");
         assert!(rendered.contains("\"note\":\"kept\""), "{rendered}");
         assert!(rendered.contains("\"task_id\":\"task-1\""), "{rendered}");
-        assert!(rendered.ends_with("Output:\nok\n"), "{rendered}");
+        assert!(rendered.ends_with("stdout:\nok\n"), "{rendered}");
         assert!(!rendered.contains("shell_path"), "{rendered}");
         assert!(!rendered.contains("exit_code"), "{rendered}");
     }

@@ -433,7 +433,9 @@ async fn prepare_turn(
         }
         let provider = session.launch_provider().await?;
         let executable = crate::worker_executable()?;
-        let display = view.display.insert(open_display(session, &session.workspace, session.selected_session()?, Some(prompt.to_owned()), shutdown).await?);
+        let pinned_prompt = (!crate::background_commands::is_notification(prompt))
+            .then(|| prompt.to_owned());
+        let display = view.display.insert(open_display(session, &session.workspace, session.selected_session()?, pinned_prompt, shutdown).await?);
         if settled.recovered {
             display.notice("Recovered interrupted worker state; previous work was preserved and will not be replayed.");
         }
@@ -558,10 +560,9 @@ async fn open_display(
     let cancel = shutdown.clone();
     let display = WorkerDisplay::start(shutdown, move || {
         let label = status.render_single_line(mode);
-        let mut view = TurnDisplay::new_with_cancel(interactive, mode, &keys, history, Some(&root),
-            Some(label), prompt, Some(Box::new(move |cause| cancel.cancel(cause))))?.with_workspace(&workspace);
+        let mut view = TurnDisplay::new_with_status_bar(interactive, mode, &keys, history, Some(&root),
+            Some(label), Some(status), prompt, Some(Box::new(move |cause| cancel.cancel(cause))))?.with_workspace(&workspace);
         view.set_panel_client(client);
-        view.set_status_bar(status);
         view.restore_session_numbers(&selected)?;
         view.set_execution_context(&root, execution, Some(counts));
         Ok(view)

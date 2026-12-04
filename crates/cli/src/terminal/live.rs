@@ -167,15 +167,17 @@ impl LiveTurn {
         history: Vec<String>,
         tip: Option<String>,
     ) -> Option<Self> {
-        Self::start_with_initial(mode, bindings, history, tip, None, None, None)
+        Self::start_with_initial(mode, bindings, history, tip, None, None, None, None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_with_initial(
         mode: &str,
         bindings: crate::keybindings::Keybindings,
         history: Vec<String>,
         tip: Option<String>,
         model_label: Option<String>,
+        initial_status_bar: Option<super::status_bar::StatusBarData>,
         pinned_prompt: Option<String>,
         on_cancel: Option<CancelAtInput>,
     ) -> Option<Self> {
@@ -213,6 +215,9 @@ impl LiveTurn {
             state.tip = tip;
             if let Some(label) = model_label {
                 state.model_label = label;
+            }
+            if let Some(bar) = initial_status_bar {
+                state.status_bar = Some(bar);
             }
             let scrollback = super::scrollback::Scrollback::take();
             // The welcome banner is outside conversation history. On the first
@@ -5860,6 +5865,31 @@ impl TurnDisplay {
         pinned_prompt: Option<String>,
         on_cancel: Option<CancelAtInput>,
     ) -> anyhow::Result<Self> {
+        Self::new_with_status_bar(
+            interactive,
+            mode,
+            keybindings,
+            history,
+            data_dir,
+            model_label,
+            None,
+            pinned_prompt,
+            on_cancel,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_status_bar(
+        interactive: bool,
+        mode: &str,
+        keybindings: &std::path::Path,
+        history: Vec<String>,
+        data_dir: Option<&std::path::Path>,
+        model_label: Option<String>,
+        initial_status_bar: Option<super::status_bar::StatusBarData>,
+        pinned_prompt: Option<String>,
+        on_cancel: Option<CancelAtInput>,
+    ) -> anyhow::Result<Self> {
         let live = if interactive {
             LiveTurn::start_with_initial(
                 mode,
@@ -5869,6 +5899,7 @@ impl TurnDisplay {
                     .or_else(|| tips_data_dir(keybindings))
                     .and_then(super::tips::next),
                 model_label,
+                initial_status_bar,
                 pinned_prompt,
                 on_cancel,
             )

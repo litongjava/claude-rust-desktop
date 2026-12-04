@@ -107,7 +107,7 @@ pub const STANDALONE_FRONTEND: &str = "Launched using the dcl command and runnin
 
 /// Static shell and tool-batching tips for the session system prompt.
 pub const SESSION_TIPS: &str = r#"Shell & tool-batching tips for this session:
-- Combine sequential shell steps into ONE `Bash` call using `&&` (dependent steps), `;` with `echo '---'` (independent checks), `for` loops, or a self-contained multi-line script (~5–15 lines) when a workflow has variables, predictable fallbacks (missing dir, locked target), and final verification—instead of serial single-command turns. Use `set -euo pipefail` in Bash (or check `$LASTEXITCODE` and `try/catch` in PowerShell), and keep unrelated or high-risk irreversible actions separate.
+- Combine sequential shell steps into ONE `Bash` call using `&&` (dependent steps), `;` with `echo '---'` (independent checks), `for` loops, or a self-contained multi-line script (~5–15 lines) when a workflow has variables, predictable fallbacks (missing dir, locked target), and final verification—instead of serial single-command turns. For repetitive short checks or CLI/UI verifications (e.g. `adb`/`dsb`/`curl`/inspect runs), batch multiple assertions or state queries into one script or single JSON-returning evaluation rather than dozens of 1-command turns. Use `set -euo pipefail` in Bash (or check `$LASTEXITCODE` and `try/catch` in PowerShell), and keep unrelated or high-risk irreversible actions separate.
   Examples (1 call instead of 5–10 separate turns):
   - Multi-target inspection: `for d in svc-a svc-b; do echo "== $d"; git -C "$d" branch --show-current; git -C "$d" status --short | head -20; done; echo '---'; node -v; pnpm -v`
   - Build, install & verify script:
@@ -121,7 +121,28 @@ pub const SESSION_TIPS: &str = r#"Shell & tool-batching tips for this session:
     ```
 - When `.codegraph/codegraph.db` is READY, reach for the `codegraph` CLI first (`codegraph explore "<symbols or question>"`, `codegraph node <name>`, `codegraph callers|callees|impact <symbol>`) for symbol lookup, call chains, and change impact instead of serial `Grep`/`Bash` hops.
 - Keep `Read`/`Grep`/`Glob` for reading and searching source files (batch them in parallel in one turn); do not use `Bash` with `cat`/`sed`/`head`/`tail`/`grep`/`find`/`ls` as a substitute for reading code (use `Bash` only for bulk log aggregation or shell-native pipelines).
-- Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches.
+- Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches. Explicit background tasks (`run_in_background: true`) still start in the workspace root.
+- Foreground `Bash` kills its entire process tree (including auto-spawned helper daemons) when the call ends. Start any long-running service that must survive across calls (e.g. a frontend dev server like `vite`/`pnpm dev`, a backend server, or a local daemon) with `detach: true`, and never poll background jobs with `sleep`.
+- File placement: for project-related files, do NOT write them to the OS temp directory (`/tmp`, `$TEMP`, `AppData\Local\Temp`); write project-related temporary/scratch files under `./temp/`, project-related non-temporary files under `./permanent/`, and documentation under `./docs/` in the current workspace."#;
+
+/// Brush-specific variant of [`SESSION_TIPS`]: uses Windows drive paths (`D:/...`)
+/// instead of MSYS2 `/d/...` paths so examples match brush's actual path syntax.
+pub const SESSION_TIPS_BRUSH: &str = r#"Shell & tool-batching tips for this session:
+- Combine sequential shell steps into ONE `Bash` call using `&&` (dependent steps), `;` with `echo '---'` (independent checks), `for` loops, or a self-contained multi-line script (~5–15 lines) when a workflow has variables, predictable fallbacks (missing dir, locked target), and final verification—instead of serial single-command turns. For repetitive short checks or CLI/UI verifications (e.g. `adb`/`dsb`/`curl`/inspect runs), batch multiple assertions or state queries into one script or single JSON-returning evaluation rather than dozens of 1-command turns. Use `set -euo pipefail` in Bash (or check `$LASTEXITCODE` and `try/catch` in PowerShell), and keep unrelated or high-risk irreversible actions separate.
+  Examples (1 call instead of 5–10 separate turns; in brush use Windows drive paths like `D:/...`, not MSYS2 `/d/...`):
+  - Multi-target inspection: `for d in svc-a svc-b; do echo "== $d"; git -C "$d" branch --show-current; git -C "$d" status --short | head -20; done; echo '---'; node -v; pnpm -v`
+  - Build, install & verify script:
+    ```bash
+    set -euo pipefail
+    src="target/release/app.exe"; dst="D:/bin/app.exe"
+    cargo build --release --locked --bin app
+    mkdir -p "$(dirname "$dst")"
+    cp -f "$src" "$dst" 2>/dev/null || { mv -f "$dst" "$dst.old" && cp -f "$src" "$dst"; }
+    ls -la "$src" "$dst" && "$dst" --version
+    ```
+- When `.codegraph/codegraph.db` is READY, reach for the `codegraph` CLI first (`codegraph explore "<symbols or question>"`, `codegraph node <name>`, `codegraph callers|callees|impact <symbol>`) for symbol lookup, call chains, and change impact instead of serial `Grep`/`Bash` hops.
+- Keep `Read`/`Grep`/`Glob` for reading and searching source files (batch them in parallel in one turn); do not use `Bash` with `cat`/`sed`/`head`/`tail`/`grep`/`find`/`ls` as a substitute for reading code (use `Bash` only for bulk log aggregation or shell-native pipelines).
+- Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches. Explicit background tasks (`run_in_background: true`) still start in the workspace root.
 - Foreground `Bash` kills its entire process tree (including auto-spawned helper daemons) when the call ends. Start any long-running service that must survive across calls (e.g. a frontend dev server like `vite`/`pnpm dev`, a backend server, or a local daemon) with `detach: true`, and never poll background jobs with `sleep`.
 - File placement: for project-related files, do NOT write them to the OS temp directory (`/tmp`, `$TEMP`, `AppData\Local\Temp`); write project-related temporary/scratch files under `./temp/`, project-related non-temporary files under `./permanent/`, and documentation under `./docs/` in the current workspace."#;
 
@@ -595,18 +616,66 @@ pub struct SessionReminders {
 /// Only host-classified rules belong in the system prompt. Never infer provenance
 /// from reminder tags: catalogs, memory, skill bodies and messages can contain them too.
 impl SessionReminders {
+    pub(crate) fn is_brush_shell(&self) -> bool {
+        self.environment
+            .as_deref()
+            .is_some_and(|env| env.lines().any(|line| line.trim() == "- Shell: brush"))
+    }
+
+    pub(crate) fn session_tips(&self) -> &'static str {
+        if self.is_brush_shell() {
+            SESSION_TIPS_BRUSH
+        } else {
+            SESSION_TIPS
+        }
+    }
+
     pub(crate) fn system_rules(&self) -> String {
         [
             self.standalone_frontend.then_some(STANDALONE_FRONTEND),
             self.user_instructions.as_deref(),
             self.project_instructions.as_deref(),
-            Some(SESSION_TIPS),
+            Some(self.session_tips()),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join("\n\n")
     }
+}
+
+fn unwrap_system_reminder(block: &str) -> Option<&str> {
+    let trimmed = block.trim();
+    let inner = trimmed
+        .strip_prefix("<system-reminder>")?
+        .strip_suffix("</system-reminder>")?;
+    Some(inner.trim())
+}
+
+fn merge_memory_reminders(
+    resident_indexes: Vec<String>,
+    profile_memory: Option<String>,
+) -> Vec<String> {
+    let mut merged = Vec::new();
+    let mut extras = Vec::new();
+    for block in resident_indexes.into_iter().chain(profile_memory) {
+        if let Some(inner) = unwrap_system_reminder(&block) {
+            if !inner.is_empty() {
+                merged.push(inner.to_owned());
+            }
+        } else if !block.trim().is_empty() {
+            extras.push(block);
+        }
+    }
+    let mut out = Vec::new();
+    if !merged.is_empty() {
+        out.push(format!(
+            "<system-reminder>\n{}\n</system-reminder>",
+            merged.join("\n\n")
+        ));
+    }
+    out.extend(extras);
+    out
 }
 
 /// Reference data stays in user context, in stable order.
@@ -617,8 +686,10 @@ pub fn first_message_reminders(parts: SessionReminders) -> Vec<String> {
     blocks.extend(parts.available_skills);
     blocks.extend(parts.inline_skills);
     blocks.extend(parts.environment);
-    blocks.extend(parts.resident_indexes);
-    blocks.extend(parts.profile_memory);
+    blocks.extend(merge_memory_reminders(
+        parts.resident_indexes,
+        parts.profile_memory,
+    ));
     blocks.extend(parts.date);
     blocks.extend(parts.git);
     blocks.extend(parts.skills);
@@ -1648,10 +1719,11 @@ mod tests {
             git: Some("<system-reminder>\n# gitStatus\n</system-reminder>".into()),
             skills: Some("<system-reminder>\ninvoked skills\n</system-reminder>".into()),
         };
+        let expected_tips = parts.session_tips();
         let rules = parts.system_rules();
         let blocks = first_message_reminders(parts);
-        assert_eq!(blocks.len(), 10);
-        for rule in [STANDALONE_FRONTEND, "user rules", "project rules", SESSION_TIPS] {
+        assert_eq!(blocks.len(), 9);
+        for rule in [STANDALONE_FRONTEND, "user rules", "project rules", expected_tips] {
             assert_eq!(rules.matches(rule).count(), 1);
             assert!(!blocks.iter().any(|block| block.contains(rule)));
         }
@@ -1669,11 +1741,25 @@ mod tests {
         assert!(blocks[4].contains(" - Project: Demo\n - Primary working directory: "));
         assert!(blocks[4].contains(" - Platform: "));
         assert!(!blocks[4].contains("Today's date"));
+        assert!(blocks[5].starts_with("<system-reminder>\n"));
         assert!(blocks[5].contains("MEMORY.md index marker"));
-        assert!(blocks[6].contains("profile marker"));
-        assert_eq!(blocks[7], date_reminder("2026-11-19"));
-        assert_eq!(blocks[8], "<system-reminder>\n# gitStatus\n</system-reminder>");
-        assert_eq!(blocks[9], "<system-reminder>\ninvoked skills\n</system-reminder>");
+        assert!(blocks[5].contains("profile marker"));
+        assert_eq!(blocks[6], date_reminder("2026-11-19"));
+        assert_eq!(blocks[7], "<system-reminder>\n# gitStatus\n</system-reminder>");
+        assert_eq!(blocks[8], "<system-reminder>\ninvoked skills\n</system-reminder>");
+        // Brush shell selects Windows drive-path examples, while other shells keep POSIX examples.
+        let brush = SessionReminders {
+            environment: Some("<system-reminder>\n# Working environment\n - Shell: brush\n</system-reminder>".into()),
+            ..Default::default()
+        };
+        assert!(brush.system_rules().contains(r#"dst="D:/bin/app.exe""#));
+        assert!(!brush.system_rules().contains(r#"dst="/d/bin/app.exe""#));
+        let bash = SessionReminders {
+            environment: Some("<system-reminder>\n# Working environment\n - Shell: bash\n</system-reminder>".into()),
+            ..Default::default()
+        };
+        assert!(bash.system_rules().contains(r#"dst="/d/bin/app.exe""#));
+        assert!(bash.system_rules().contains("For repetitive short checks or CLI/UI verifications"));
         // The shared base doesn't assume the session has a terminal.
         let system = compose_system_prompt_in(None, PromptProfile::Code);
         assert!(!system.contains(STANDALONE_FRONTEND));

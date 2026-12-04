@@ -3179,19 +3179,20 @@ impl Session {
         let initial_model_label = initial_status_bar
             .as_ref()
             .map(|bar| bar.render_single_line(self.permission_mode()));
-        let mut progress = crate::terminal::live::TurnDisplay::new_with_initial(
+        let pinned_prompt = (!crate::background_commands::is_notification(prompt))
+            .then(|| prompt.to_owned());
+        let mut progress = crate::terminal::live::TurnDisplay::new_with_status_bar(
             interactive_display,
             self.permission_mode(),
             &self.paths.layout().config_file("keybindings.json"),
             crate::repl::prompt_history(self)?,
             Some(&self.paths.data_dir),
             initial_model_label,
-            Some(prompt.to_owned()),
+            initial_status_bar,
+            pinned_prompt,
+            None,
         )?
         .with_workspace(&self.workspace);
-        if let Some(bar) = initial_status_bar {
-            progress.set_status_bar(bar);
-        }
         progress.restore_numbers(self)?;
         progress.set_session_context(self, self.selected_session()?);
         if progress.is_live() {
