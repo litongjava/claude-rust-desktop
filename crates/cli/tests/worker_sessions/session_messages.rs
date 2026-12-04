@@ -306,8 +306,19 @@ async fn messages_cross_real_workers_at_complete_tool_boundaries_on_both_protoco
         if cancel_before_boundary {
             assert!(!messages.iter().any(|message| message["role"] == "tool"));
         } else if format == "openai" {
-            assert_eq!(messages[incoming - 1]["role"], "tool");
-            assert_eq!(messages[incoming - 2]["role"], "tool");
+            // Two single-file reads also earn the batching reminder after the results.
+            let results: Vec<_> = messages[..incoming]
+                .iter()
+                .rev()
+                .skip_while(|m| {
+                    m["content"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with("<system-reminder>\nRead multiple files"))
+                })
+                .take(2)
+                .map(|m| &m["role"])
+                .collect();
+            assert_eq!(results, ["tool", "tool"]);
         } else {
             // Anthropic requests merge the incoming message into the user turn that
             // carries the tool results; the results must still come before it.
