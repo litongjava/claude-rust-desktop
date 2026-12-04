@@ -53,6 +53,19 @@ pub(super) enum MidTurnCompact {
     Cancelled,
 }
 
+/// Keep the admitted instructions and tool call IDs in the next request.
+fn fit_admitted_inputs(rows: &mut [Value], capacity: usize) -> Result<bool> {
+    if TokenCounter::estimate(rows) <= capacity {
+        return Ok(false);
+    }
+    crate::services::compaction::clear_tool_results(rows);
+    anyhow::ensure!(
+        TokenCounter::estimate(rows) <= capacity,
+        "Context overflow: the current turn's admitted inputs exceed the model window"
+    );
+    Ok(true)
+}
+
 impl ToolLoopExecutor {
     pub(super) fn acknowledge_model_inputs(&mut self) -> Result<()> {
         if let Some(ExecutorHistory::Session(shard)) = &self.executor_history {
@@ -572,6 +585,11 @@ impl ToolLoopExecutor {
             .wire_rows;
         window.extend(additions.clone());
 
+        // A whole-turn summary would consume an instruction that has not
+        // reached the main model. Let replay_window cut before that input.
+        if !self.pending_inputs.is_empty() {
+            return Ok(MidTurnCompact::Synced);
+        }
         if microcompact_changed {
             let post_micro_rows = values(window)?;
             let post_micro = (TokenCounter::estimate(&post_micro_rows) as u64)
@@ -1132,22 +1150,30 @@ impl ToolLoopExecutor {
                 .is_some_and(|prefs| prefs.autocompact_off && prefs.autocompact_percent.is_none()),
             _ => false,
         };
-        let estimated = TokenCounter::estimate(&rows);
+        let mut estimated = TokenCounter::estimate(&rows);
+        let mut trimmed = false;
         let host_cut = if let Some(live) = &self.in_flight_window {
             // Protect the newest complete exchange. If only the preceding
             // boundary could be summarized, keep sending it while it fits.
-            let end = self
-                .messages
+            let end = self.messages
                 .iter()
                 .rposition(|row| row["role"] == "assistant")
-                .filter(|at| TokenCounter::estimate(&rows[*at..]) <= capacity)
-                .unwrap_or(self.messages.len());
-            if end <= live.boundary_len && estimated <= capacity {
+                .unwrap_or(live.boundary_len)
+                .max(live.boundary_len);
+            let protected = rows.get_mut(end..).context("Invalid in-flight compaction boundary")?;
+            trimmed = fit_admitted_inputs(protected, capacity)?;
+            if trimmed {
+                for (wire, row) in window[end..].iter_mut().zip(protected) {
+                    *wire = serde_json::from_value(row.clone())?;
+                }
+                estimated = TokenCounter::estimate(&rows);
+            }
+            if end == live.boundary_len && estimated <= capacity {
                 self.ensure_request_fits(
                     &rows,
                     "Only the previously compacted host boundary precedes the protected exchange",
                 )?;
-                return Ok(false);
+                return Ok(trimmed);
             }
             Some(end)
         } else {
@@ -1155,17 +1181,17 @@ impl ToolLoopExecutor {
         };
         if autocompact_off || mid_turn_managed {
             if estimated <= capacity {
-                return Ok(false);
+                return Ok(trimmed);
             }
         } else if estimated <= (limit * 70 / 100).min(capacity)
             && (native || estimated <= threshold)
         {
-            return Ok(false);
+            return Ok(trimmed);
         }
         let started = std::time::Instant::now();
         let mut snapshot = self.compaction_history(..0)?;
         let mut physical_cut = None;
-        let mut microcompact_changed = false;
+        let mut microcompact_changed = trimmed;
         let mut persisted_len = window.len();
         let mut explicit_history = None;
         let mut refreshed_prefix = None;
@@ -1388,12 +1414,7 @@ impl ToolLoopExecutor {
                 let extra_index = persisted_len.saturating_sub(self.messages.len());
                 let end = cut.prefix_len + extra_index;
                 anyhow::ensure!(end <= persisted_len, "Invalid native compaction cut");
-                let mut suffix = rows.split_off(end);
-                if TokenCounter::estimate(&suffix) > capacity {
-                    crate::services::compaction::clear_tool_results(&mut suffix);
-                    anyhow::ensure!(TokenCounter::estimate(&suffix) <= capacity,
-                        "Context overflow: the current turn's admitted inputs exceed the model window");
-                }
+                fit_admitted_inputs(&mut rows[end..], capacity)?;
                 let result = self
                     .generate_auto_compaction(
                         gate,
