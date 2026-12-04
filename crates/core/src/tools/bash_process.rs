@@ -29,7 +29,7 @@ tokio::task_local! {pub(crate) static OBSERVATION: ShellObservation;}
 /// only reaches us when a reader such as `head` closed the pipe early, and it is
 /// the same number for Git Bash on Windows; other shells do not use it.
 fn cut_short_by_reader(shell: &str, code: Option<i32>) -> bool {
-    code == Some(128 + 13) && matches!(shell, "bash" | "zsh" | "sh" | "wsl")
+    code == Some(128 + 13) && matches!(shell, "bash" | "brush" | "zsh" | "sh" | "wsl")
 }
 
 struct Captured {
@@ -641,10 +641,13 @@ fn configure_detached(command: &mut Command, stdout: &Path, stderr: &Path) -> Re
 
 #[cfg(windows)]
 fn detached_flags(breakaway: bool) -> u32 {
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    // Use CREATE_NO_WINDOW instead of DETACHED_PROCESS so console children
+    // (e.g. `dsb server start`, `node.exe`) inherit a hidden console rather
+    // than popping up a visible black console window.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    DETACHED_PROCESS
+    CREATE_NO_WINDOW
         | CREATE_NEW_PROCESS_GROUP
         | if breakaway {
             CREATE_BREAKAWAY_FROM_JOB

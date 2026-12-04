@@ -249,7 +249,7 @@ mod tests {
             .history
             .all()
             .iter()
-            .position(|row| row.contains("Read(fixture.md)"))
+            .position(|row| markdown::plain_rendered(row).contains("Read(fixture.md)"))
             .unwrap();
         assert!(transcript.history.toggle_history(index));
         let expanded = markdown::plain_rendered(&transcript.history.all().join("\n"));

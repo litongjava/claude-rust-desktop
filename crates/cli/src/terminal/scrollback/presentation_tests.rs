@@ -131,7 +131,8 @@ fn presentation_matrix_matches_main_and_the_opt_in_transcript() {
                         if e_ink && matches!(variant, 0 | 2) {
                             expected = expected
                                 .replace("\x1b[38;2;248;248;242m", "\x1b[39m")
-                                .replace("\x1b[38;2;248;248;242;1m", "\x1b[39;1m");
+                                .replace("\x1b[38;2;248;248;242;1m", "\x1b[39;1m")
+                                .replace("\x1b[38;2;96;165;250m", "\x1b[34m");
                         }
                         let (sample, expected) = if compact && name == "TodoWrite" {
                             (&full[..full.len() - 1], expected)

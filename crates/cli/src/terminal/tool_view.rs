@@ -103,7 +103,8 @@ pub(super) fn is_shell_header(line: &Line) -> bool {
         .first()
         .is_some_and(|span| change_view::strip_call_marker(&span.text) == Some(""))
         && line.0.iter().any(|span| {
-            span.text.starts_with("Bash(")
+            matches!(span.text.as_str(), "Bash" | "PowerShell" | "Python")
+                || span.text.starts_with("Bash(")
                 || span.text.starts_with("PowerShell(")
                 || span.text.starts_with("Python(")
         })
@@ -119,7 +120,7 @@ pub(super) fn is_tool_load_header(line: &Line) -> bool {
         && line
             .0
             .iter()
-            .any(|span| span.text.starts_with(TOOL_LOAD_PREFIX))
+            .any(|span| span.text == "ToolLoad" || span.text.starts_with(TOOL_LOAD_PREFIX))
 }
 
 pub(super) fn fit_tool_load_label(label: &str, width: usize) -> Option<String> {
@@ -193,8 +194,15 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
         if let Some(files) = input.get("files").and_then(Value::as_array) {
             let names: Vec<String> = files
                 .iter()
-                .filter_map(|entry| entry.get("file_path").and_then(Value::as_str))
-                .map(|path| printable(&super::display_path::label(path, workspace)))
+                .filter_map(|entry| {
+                    let path = entry.get("file_path").and_then(Value::as_str)?;
+                    let label = printable(&super::display_path::label(path, workspace));
+                    Some(match read_input_range(entry) {
+                        Some((start, Some(end))) => format!("{label}:{start}-{end}"),
+                        Some((start, None)) => format!("{label}:{start}-"),
+                        None => label,
+                    })
+                })
                 .collect();
             if !names.is_empty() {
                 let summary = if names.len() <= 3 {
@@ -204,6 +212,14 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
                 };
                 return format!("Read({summary})");
             }
+        }
+        if let Some(path) = input["file_path"].as_str().or_else(|| input["path"].as_str()) {
+            let display = printable(&super::display_path::label(path, workspace));
+            return match read_input_range(input) {
+                Some((start, Some(end))) => format!("Read({display}:{start}-{end})"),
+                Some((start, None)) => format!("Read({display}:{start}-)"),
+                None => format!("Read({display})"),
+            };
         }
     }
     // Preserve the file name even when its directory is longer than the preview limit.
@@ -670,7 +686,59 @@ fn printable(line: &str) -> String {
         .collect()
 }
 
+pub(super) fn bash_detach_prefix(name: &str, input: &Value) -> &'static str {
+    if name == "Bash" && input["detach"] == true {
+        "detach,"
+    } else {
+        ""
+    }
+}
+
+fn read_input_range(entry: &Value) -> Option<(u64, Option<u64>)> {
+    let offset = entry["offset"].as_u64();
+    let limit = entry["limit"].as_u64();
+    match (offset, limit) {
+        (Some(o), Some(l)) if l > 0 => {
+            let start = o.max(1);
+            Some((start, Some(start.saturating_add(l - 1))))
+        }
+        (None, Some(l)) if l > 0 => Some((1, Some(l))),
+        (Some(o), None) => Some((o.max(1), None)),
+        _ => None,
+    }
+}
+
+fn read_output_range(output: &str) -> Option<(u64, u64)> {
+    let value: Value = serde_json::from_str(output).ok()?;
+    let content = value["content"].as_str()?;
+    let mut first = None;
+    let mut last = None;
+    for line in content.lines() {
+        let Some((prefix, _)) = line.split_once('\t') else {
+            continue;
+        };
+        if let Ok(num) = prefix.trim().parse::<u64>() {
+            if first.is_none() {
+                first = Some(num);
+            }
+            last = Some(num);
+        }
+    }
+    first.zip(last)
+}
+
 fn result_label(name: &str, input: &Value, output: &str, workspace: Option<&std::path::Path>) -> String {
+    if name == "Read" {
+        if let Some(path) = input["file_path"].as_str().or_else(|| input["path"].as_str()) {
+            let display = printable(&super::display_path::label(path, workspace));
+            if let Some((start, end)) = read_output_range(output) {
+                return format!("Read({display}:{start}-{end})");
+            }
+            if let Some((start, Some(end))) = read_input_range(input) {
+                return format!("Read({display}:{start}-{end})");
+            }
+        }
+    }
     if matches!(name, "TaskGet" | "TaskOutput" | "TaskStop") {
         if let Ok(value) = serde_json::from_str::<Value>(output) {
             if let Some(subject) = value["subject"].as_str() {
@@ -778,7 +846,7 @@ pub(super) fn is_message_block(lines: &[Line]) -> bool {
         && lines[0]
             .0
             .iter()
-            .any(|span| span.text.starts_with("SendMessage("))
+            .any(|span| span.text == "SendMessage" || span.text.starts_with("SendMessage("))
         && change_view::disclosure_hint(&lines[0]).is_none()
 }
 
@@ -799,6 +867,16 @@ pub fn expanded(
 
 /// The footer of a block that a click expanded.
 pub const COLLAPSE_HINT: &str = "     (click to collapse)";
+
+pub(super) fn elapsed_collapse_line(elapsed: Option<Duration>) -> Line {
+    match elapsed {
+        Some(elapsed) => change_view::muted(&format!(
+            "  • {:.2}s (click to collapse)",
+            elapsed.as_secs_f64()
+        )),
+        None => change_view::muted(COLLAPSE_HINT),
+    }
+}
 
 /// Expanded inline block, with timing and a clickable collapse footer.
 pub fn expanded_block(
@@ -1295,11 +1373,14 @@ mod tests {
         let lines = text(&finished("Bash", &json!({"command":"ls -la"}), &bash, false, Some(Duration::from_millis(120)), None));
         assert_eq!(lines, ["● Bash(ls -la) (click to expand)"]);
         let full = text(&expanded_block("Bash", &json!({"command":"ls"}), &bash, false, Some(Duration::from_millis(2050)), None));
-        assert_eq!(&full[full.len()-2..], &["  • 2.05s", COLLAPSE_HINT]);
+        assert_eq!(full.last().unwrap(), "  • 2.05s (click to collapse)");
 
-        let read = json!({"content":"1\tx","lines":2,"truncated":false}).to_string();
+        let detached = text(&finished("Bash", &json!({"command":"dsb server start","detach":true}), &bash, false, None, None));
+        assert_eq!(detached, ["● Bash(detach,dsb server start) (click to expand)"]);
+
+        let read = json!({"content":"1\tx\n2\ty","lines":2,"truncated":false}).to_string();
         let lines = text(&finished("Read", &json!({"file_path":"README.md"}), &read, false, None, None));
-        assert_eq!(lines, ["● Read(README.md) (click to preview)"]);
+        assert_eq!(lines, ["● Read(README.md:1-2) (click to preview)"]);
         assert_eq!(
             text(&expanded(
                 "Read",

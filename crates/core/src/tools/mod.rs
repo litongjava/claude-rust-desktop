@@ -293,7 +293,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             summary: Some("Search the web with the provider native search, or its public adapter when configured".into()),
             name: "WebSearch".to_string(),
-            description: "Use the provider's native web search, or its public adapter when configured. Each call returns at most eight results with a title, URL and snippet. allowed_domains keeps matching hosts and blocked_domains drops them; both include subdomains. The query must be non-empty and at most 2,000 characters. If the provider has no native search or has search disabled, the call fails with a settings error; do not report that as a successful search. Use the system prompt date to judge recency.".to_string(),
+            description: "Use the provider's native web search, or its public adapter when configured. Each call returns at most eight results with a title, URL and snippet. allowed_domains keeps matching hosts and blocked_domains drops them; both include subdomains. The query must be non-empty and at most 2,000 characters. If the provider has no native search or has search disabled, the call fails with a settings error; do not report that as a successful search. Use the system prompt date to judge recency. When citing multiple web sources, list each source on its own bullet line (`- [Title](url)`) under a `Sources:` / `来源：` heading instead of joining them on one line.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {

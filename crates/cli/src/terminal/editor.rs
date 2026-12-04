@@ -2878,13 +2878,21 @@ impl PromptEditor {
                         mouse.kind,
                         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
                     ) {
+                        if !history_view.active() && mouse.kind == MouseEventKind::ScrollDown {
+                            continue;
+                        }
                         selection.clear()?;
                         pinned.expanded = false;
+                        let was_active = history_view.active();
                         history_view.refresh(&[], &above.presentation(), width, page);
                         history_view.wheel(
                             mouse.kind == MouseEventKind::ScrollUp,
                             (rows as usize).saturating_sub(lines.len()),
                         )?;
+                        if was_active && !history_view.active() {
+                            repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
+                            screen.invalidated = true;
+                        }
                         continue;
                     }
                     if history_view.active() {
@@ -3159,6 +3167,7 @@ impl PromptEditor {
                         history_view.navigate(key, (rows as usize).saturating_sub(lines.len()))?;
                         if !history_view.active() && (was_active || ctrl_end) {
                             repaint_main_viewport(&above, &mut screen, lines.len(), cols, rows)?;
+                            screen.invalidated = true;
                         }
                         continue;
                     }
@@ -4139,7 +4148,7 @@ mod tests {
         let expanded = crate::terminal::tool_view::plain_terminal_text(&above.all().join("\n"));
         assert_eq!(
             expanded,
-            "● #3 Read(src/main.rs)\n  ⎿  1 line one\n  • 2.05s\n     (click to collapse)"
+            "● #3 Read(src/main.rs)\n  ⎿  1 line one\n  • 2.05s (click to collapse)"
         );
         assert!(above.toggle_history(0));
         assert_eq!(above.all().len(), 1);

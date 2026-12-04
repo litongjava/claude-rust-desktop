@@ -61,13 +61,45 @@ pub fn run_internal_role() -> Option<i32> {
     None
 }
 
+/// Extra cross-platform GNU utilities bundled alongside `uutils/coreutils`.
+const EXTRA_BUNDLED_UTILITIES: &[&str] = &["find", "xargs"];
+
+fn bundled_utility_names() -> Vec<String> {
+    let mut names: Vec<String> = brush_coreutils_builtins::bundled_commands()
+        .into_keys()
+        .collect();
+    for &extra in EXTRA_BUNDLED_UTILITIES {
+        if !names.iter().any(|n| n == extra) {
+            names.push(extra.to_owned());
+        }
+    }
+    names
+}
+
 /// Dispatch a bundled coreutil invocation (`args[0]` is the utility name,
-/// e.g. `"ls"`). Returns the process exit code.
+/// e.g. `"ls"` or `"find"`). Returns the process exit code.
 pub fn run_bundled_coreutil(args: &[OsString]) -> i32 {
     let Some(name) = args.first().and_then(|s| s.to_str()) else {
         eprintln!("brush: missing coreutil name");
         return 2;
     };
+    if name == "find" {
+        let owned: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let deps = findutils::find::StandardDependencies::new();
+        return findutils::find::find_main(&refs, &deps);
+    }
+    if name == "xargs" {
+        let owned: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        return findutils::xargs::xargs_main(&refs);
+    }
     let registry = brush_coreutils_builtins::bundled_commands();
     let Some(entry) = registry.get(name) else {
         eprintln!("brush: unknown bundled coreutil '{name}'");
@@ -124,8 +156,11 @@ fn run_exec_role(args: &[OsString]) -> i32 {
         }
     };
     runtime.block_on(async move {
-        let job = BrushJob::new();
-        let launcher = JobProcessLauncher { job: job.clone() };
+        // `--exec-brush` is spawned as a standalone child process (for `detach: true`
+        // or OS sandbox). Its caller owns any Job Object lifecycle; wrapping children
+        // in a kill-on-close BrushJob here would immediately kill detached daemons
+        // (e.g. `dsb server start`) as soon as the launcher command exits.
+        let launcher = JobProcessLauncher { job: None };
         let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
             .shell_name("brush".to_string())
             .process_launcher(launcher)
@@ -139,7 +174,7 @@ fn run_exec_role(args: &[OsString]) -> i32 {
         let existing = brush_builtins::default_builtins::<BrushExtensions>(
             brush_builtins::BuiltinSet::BashMode,
         );
-        for name in brush_coreutils_builtins::bundled_commands().into_keys() {
+        for name in bundled_utility_names() {
             if !existing.contains_key(&name) {
                 builder = builder.builtin(name, Registration::of::<BundledCoreutil>());
             }
@@ -179,12 +214,17 @@ impl BrushJob {
     pub(crate) fn new() -> Option<Arc<Self>> {
         use windows::Win32::System::JobObjects::{
             CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         };
         unsafe {
             let handle = CreateJobObjectW(None, None).ok()?;
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // Allow background daemons (such as `dsb` or `adb` server) that explicitly
+            // request `CREATE_BREAKAWAY_FROM_JOB` to outlive a foreground command while
+            // still terminating normal descendant trees on cancel/timeout/drop.
+            info.BasicLimitInformation.LimitFlags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             let _ = SetInformationJobObject(
                 handle,
                 JobObjectExtendedLimitInformation,
@@ -535,7 +575,7 @@ pub(crate) fn spawn_monitor_thread(
                         let existing = brush_builtins::default_builtins::<BrushExtensions>(
                             brush_builtins::BuiltinSet::BashMode,
                         );
-                        for name in brush_coreutils_builtins::bundled_commands().into_keys() {
+                        for name in bundled_utility_names() {
                             if !existing.contains_key(&name) {
                                 builder =
                                     builder.builtin(name, Registration::of::<BundledCoreutil>());
@@ -641,7 +681,7 @@ async fn execute_inner(
         let existing = brush_builtins::default_builtins::<BrushExtensions>(
             brush_builtins::BuiltinSet::BashMode,
         );
-        for name in brush_coreutils_builtins::bundled_commands().into_keys() {
+        for name in bundled_utility_names() {
             if !existing.contains_key(&name) {
                 builder = builder.builtin(name, Registration::of::<BundledCoreutil>());
             }
