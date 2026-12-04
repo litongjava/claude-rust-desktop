@@ -41,6 +41,16 @@ impl SessionRepository<'_> {
 }
 
 impl Stores {
+    pub(crate) fn member_router(&self, task: &str) -> Result<super::SessionDb> {
+        let (id, incarnation): (String, String) = self.global().read(|c| {
+            Ok(c.query_row(
+                "SELECT session_id,incarnation FROM deepseek_code_sa_member_sessions WHERE task_id=?1 AND role='router'",
+                [task], |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })?;
+        self.open_recorded(&id, &incarnation)
+    }
+
     pub(crate) fn recorded_task_member(
         &self,
         task: &str,
@@ -62,36 +72,44 @@ impl<D: TaskMembership> TaskMembership for Arc<D> {
         self.as_ref().member_session(id)
     }
 }
+fn current_member(
+    conn: &rusqlite::Connection,
+    id: &str,
+    incarnation: Option<&str>,
+) -> Result<Option<(String, MemberRole)>> {
+    let row = conn.query_row(
+        "SELECT m.task_id,m.role FROM deepseek_code_sa_member_sessions m
+         JOIN deepseek_code_sa_tasks t ON t.task_id=m.task_id
+         JOIN deepseek_code_conversations c ON (c.id,c.incarnation)=(m.session_id,m.incarnation)
+         WHERE m.session_id=?1 AND (?2 IS NULL OR m.incarnation=?2) AND (
+             (m.role='coder' AND t.coder_session_id=m.session_id) OR
+             (m.role='reviewer' AND t.reviewer_session_id=m.session_id) OR
+             (m.role='tester' AND t.tester_session_id=m.session_id AND c.archived=0 AND EXISTS(
+                 SELECT 1 FROM deepseek_code_sa_member_sessions r JOIN deepseek_code_conversations p
+                 ON (p.id,p.incarnation)=(r.session_id,r.incarnation)
+                 WHERE r.task_id=t.task_id AND r.role='router' AND p.id=t.router_session_id AND p.archived=0)))
+         ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 1",
+        rusqlite::params![id, incarnation],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ).optional()?;
+    row.map(|(task, role)| Ok((task, MemberRole::parse(&role)?)))
+        .transpose()
+}
+
 impl TaskMembership for Stores {
     fn member_session(&self, id: &str) -> Result<Option<(String, MemberRole)>> {
-        self.global().read_directory_row(id,|c|{
-            let raw=c.query_row("SELECT m.task_id,m.role FROM deepseek_code_sa_member_sessions m
-                JOIN deepseek_code_conversations v ON (v.id,v.incarnation)=(m.session_id,m.incarnation)
-                JOIN deepseek_code_sa_tasks t ON t.task_id=m.task_id WHERE m.session_id=?1 AND m.role IN ('coder','reviewer')
-                ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
-            Ok(raw.map(|(task,role)|(task,if role=="coder"{MemberRole::Coder}else{MemberRole::Reviewer})))
-        })
+        let incarnation = self
+            .selected
+            .as_ref()
+            .filter(|a| a.session == id)
+            .map(|a| a.incarnation.as_str());
+        self.global()
+            .read_directory_row(id, |c| current_member(c, id, incarnation))
     }
 }
+
 impl TaskMembership for DbManager {
-    fn member_session(&self, session: &str) -> Result<Option<(String, MemberRole)>> {
-        self.with_conn(|conn| {
-        let row: Option<(String, Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT task_id, coder_session_id, reviewer_session_id FROM deepseek_code_sa_tasks WHERE coder_session_id=?1 OR reviewer_session_id=?1 ORDER BY updated_at DESC LIMIT 1",
-                [session],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        Ok(row.and_then(|(task_id, coder, reviewer)| {
-            if coder.as_deref() == Some(session) {
-                Some((task_id, MemberRole::Coder))
-            } else if reviewer.as_deref() == Some(session) {
-                Some((task_id, MemberRole::Reviewer))
-            } else {
-                None
-            }
-        }))
-    })?
+    fn member_session(&self, id: &str) -> Result<Option<(String, MemberRole)>> {
+        self.with_conn(|c| current_member(c, id, None))?
     }
 }

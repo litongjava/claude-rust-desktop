@@ -9,6 +9,10 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+mod test_report;
+pub use test_report::*;
+pub use test_report::TestResult as ReportedTestResult;
+
 macro_rules! text_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         impl $name {
@@ -29,6 +33,10 @@ macro_rules! text_enum {
         }
     };
 }
+
+text_enum!(TestVerdict { Pass => "PASS", Fail => "FAIL" });
+text_enum!(TestStage { Submission => "SUBMISSION", FinalDelivery => "FINAL_DELIVERY" });
+text_enum!(ReportedTestResult { Pass => "PASS", Fail => "FAIL", NotRun => "NOT_RUN" });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -129,6 +137,9 @@ text_enum!(CleanupStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReportKind {
+    TestPlan,
+    TestPatch,
+    Test,
     Review,
     Harness,
     Integration,
@@ -136,6 +147,8 @@ pub enum ReportKind {
     Plan,
 }
 text_enum!(ReportKind {
+    TestPlan => "TEST_PLAN", TestPatch => "TEST_PATCH",
+    Test => "TEST",
     Review => "REVIEW",
     Harness => "HARNESS",
     Integration => "INTEGRATION",
@@ -258,6 +271,7 @@ text_enum!(ApprovalStatus {
 pub enum AgentRole {
     Coder,
     Reviewer,
+    Tester,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -487,6 +501,9 @@ pub struct NonGitTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRecord {
+    /// Sequence of candidate publications while an independent Tester is bound.
+    #[serde(skip)]
+    pub candidate_generation: u64,
     pub task_id: String,
     pub pair_id: String,
     pub router_session_id: String,
@@ -504,6 +521,7 @@ pub struct TaskRecord {
     pub coder: SessionRef,
     #[serde(default)]
     pub reviewer: SessionRef,
+    pub tester: SessionRef,
     #[serde(default)]
     pub cleanup_status: CleanupStatus,
     #[serde(default = "default_policy_version")]
@@ -521,6 +539,14 @@ fn default_policy_version() -> u32 {
 }
 
 impl TaskRecord {
+    pub fn member(&self, role: super::MemberRole) -> &SessionRef {
+        match role {
+            super::MemberRole::Coder => &self.coder,
+            super::MemberRole::Reviewer => &self.reviewer,
+            super::MemberRole::Tester => &self.tester,
+        }
+    }
+
     pub fn has_git_targets(&self) -> bool {
         !self.repositories.is_empty()
     }
@@ -529,6 +555,9 @@ impl TaskRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EventType {
+    TestPlanSubmitted,
+    TestPatchSubmitted,
+    TestSubmitted,
     TaskCreated,
     DiscoveryCompleted,
     PlanSubmitted,
@@ -562,6 +591,7 @@ pub enum EventType {
     CleanupCompleted,
 }
 text_enum!(EventType {
+    TestPlanSubmitted => "TEST_PLAN_SUBMITTED", TestPatchSubmitted => "TEST_PATCH_SUBMITTED", TestSubmitted => "TEST_SUBMITTED",
     TaskCreated => "TASK_CREATED",
     DiscoveryCompleted => "DISCOVERY_COMPLETED",
     PlanSubmitted => "PLAN_SUBMITTED",
@@ -823,6 +853,24 @@ pub struct PlanReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "rule", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Unmet {
+    FinalReportMissing {
+        kind: ReportKind,
+    },
+    FinalJobUnverified {
+        role: String,
+        reason: String,
+    },
+    FinalProducerUnverified {
+        kind: ReportKind,
+    },
+    InvalidTestEvidence {
+        reason: String,
+    },
+    TesterNotPassed,
+    CandidateChanged,
+    FinalEvidence {
+        requirement: String,
+    },
     SpecMismatch {
         expected: u32,
         found: Option<u32>,
@@ -910,6 +958,13 @@ pub enum Unmet {
 impl Unmet {
     pub fn describe(&self) -> String {
         match self {
+            Self::FinalReportMissing {kind} => format!("Submit a current final {kind} report from its reserved member job"),
+            Self::FinalJobUnverified {role,reason} => format!("Verify the {role} job: {reason}"),
+            Self::FinalProducerUnverified {kind} => format!("Resubmit the final {kind} from its current reserved member job"),
+            Self::InvalidTestEvidence {reason} => format!("Correct the final test evidence: {reason}"),
+            Self::TesterNotPassed => "Repair the Tester FAIL and obtain a new final PASS".into(),
+            Self::CandidateChanged => "The candidate changed during verification. Retry completion".into(),
+            Self::FinalEvidence { requirement } => requirement.clone(),
             Self::SpecMismatch { expected, found } => {
                 format!("review spec version {found:?} does not match current version {expected}")
             }
@@ -998,6 +1053,9 @@ impl Unmet {
 /// it explicitly. It is never produced by the model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GateEvidence {
+    /// Authenticated reports in the current generation, keyed by report kind.
+    pub(crate) final_reports: BTreeMap<String, String>,
+    pub(crate) final_evidence_errors: Vec<Unmet>,
     /// Sessions that exist, are not archived, and are readable in the store.
     pub verified_sessions: BTreeSet<String>,
     /// Event types persisted for this task.
@@ -1087,6 +1145,138 @@ mod tests {
             target_branch: Some("develop".into()),
             repository_target_branches: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn tester_report_contract() -> Result<()> {
+        use crate::super_agent::TaskStore;
+        let tmp = tempfile::tempdir()?;
+        let stores = crate::db::session_store::Stores::open(tmp.path())?;
+        stores.create("router", Default::default())?;
+        let store = TaskStore::new(std::sync::Arc::new(stores), tmp.path().into());
+        let task = store.create_task("router", spec(), "create")?;
+        let mut versions = Vec::new();
+        for (id, sha) in [("one", "a".repeat(40)), ("two", "b".repeat(64))] {
+            let path = task.spec.workspace.join(id);
+            let repo = RepoTarget {
+                task_id: task.task_id.clone(),
+                repository_id: id.into(),
+                repo_root: path.clone(),
+                git_common_dir: path.join(".git"),
+                target_path: path.clone(),
+                target_branch: "main".into(),
+                task_branch: "agent/task".into(),
+                worktree_path: path.clone(),
+                working_path: path,
+                base_commit: sha.clone(),
+                submitted_commit: Some(sha.clone()),
+                reviewed_commit: None,
+                integrated_commit: None,
+                integration_status: Default::default(),
+                verification_status: Default::default(),
+                source_state: vec![],
+            };
+            store.save_repo(&repo)?;
+            versions.push(json!({"repository_id":id,"tested_commit_sha":sha}));
+        }
+        let pass = json!({"verdict":"PASS","spec_version":task.spec_version,"round":task.review_round,
+            "stage":"SUBMISSION","plan_id":"plan-1","tested_versions":versions,
+            "acceptance_results":[{"criterion":"AC-001","tests":[{"test_id":"login","command_ref":"cmd",
+            "result":"PASS","evidence_ref":"log"}]}],"defects":[]});
+        let validate = |body: Value| -> Result<TestReport> {
+            let report: TestReport = serde_json::from_value(body)?;
+            report.validate(&store.get_task(&task.task_id)?.unwrap())?;
+            Ok(report)
+        };
+        assert!(store
+            .add_report(
+                "unattested",
+                &task.task_id,
+                ReportKind::Test,
+                task.spec_version,
+                task.review_round,
+                pass.clone(),
+            )
+            .is_err());
+        let typed = validate(pass.clone())?;
+        assert_eq!(typed.verdict, TestVerdict::Pass);
+        assert_eq!(
+            serde_json::to_value(&typed.tested_versions)?,
+            pass["tested_versions"]
+        );
+        assert_eq!(
+            typed,
+            serde_json::from_value(serde_json::to_value(&typed)?)?
+        );
+        let mut fail = pass.clone();
+        fail["verdict"] = json!("FAIL");
+        fail["acceptance_results"][0]["tests"][0]["result"] = json!("FAIL");
+        fail["defects"] = json!([{"criterion":"AC-001","test_id":"login","location":"login.rs",
+            "reproduction":"run login","expected":"reject","observed":"accepted","evidence_ref":"log"}]);
+        assert_eq!(validate(fail.clone())?.verdict, TestVerdict::Fail);
+        fail["defects"][0]["test_id"] = json!("missing");
+        assert!(validate(fail).is_err());
+        for (pointer, value) in [
+            ("/verdict", json!("APPROVED")),
+            ("/spec_version", json!(2)),
+            ("/round", json!(999)),
+            ("/acceptance_results/0/criterion", json!("unknown")),
+            ("/acceptance_results", json!([])),
+            ("/acceptance_results/0/tests/0/result", json!("FAIL")),
+            ("/acceptance_results/0/tests/0/evidence_ref", json!("")),
+            ("/tested_versions/0/tested_commit_sha", json!("abc")),
+            (
+                "/tested_versions/0/tested_commit_sha",
+                json!("c".repeat(40)),
+            ),
+            ("/tested_versions/1/repository_id", json!("one")),
+            ("/tested_versions/0/repository_id", json!("foreign")),
+            ("/tested_versions", json!([versions[0]])),
+            ("/stage", json!("FINAL_DELIVERY")),
+        ] {
+            let mut bad = pass.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(validate(bad).is_err(), "accepted {pointer}");
+        }
+        assert!(store.reports(&task.task_id)?.is_empty());
+        let path = tmp.path().join("assets");
+        let sha = "f".repeat(64);
+        store.save_non_git_target(&NonGitTarget {
+            task_id: task.task_id.clone(),
+            path: path.clone(),
+            snapshot_dir: path.clone(),
+            snapshot_manifest_json: "{}".into(),
+            diff_ref: None,
+            status: NonGitStatus::Prepared,
+            lock_key: "assets".into(),
+            submission: Some(NonGitSubmission {
+                artifact_id: "asset-1".into(),
+                task_id: task.task_id.clone(),
+                source_path: path.clone(),
+                directory: path.clone(),
+                spec_version: task.spec_version,
+                review_round: task.review_round,
+                content_hash: sha.clone(),
+                created_at: "now".into(),
+                platform: "fixture".into(),
+                preserves_mode: false,
+                complete: true,
+                skipped: vec![],
+                skipped_unmapped: false,
+            }),
+        })?;
+        assert!(validate(pass.clone()).is_err());
+        let mut mixed = pass;
+        mixed["tested_versions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "target_id": path, "artifact_id":"asset-1", "content_hash":sha
+            }));
+        validate(mixed.clone())?;
+        mixed["tested_versions"][2]["content_hash"] = json!("a".repeat(64));
+        assert!(validate(mixed).is_err());
+        Ok(())
     }
 
     #[test]

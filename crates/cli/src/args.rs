@@ -316,8 +316,8 @@ impl Cli {
             .map(|(_, option)| option.clone())
             .collect()
     }
-    pub fn parse_with_mode_source() -> Self {
-        Self::try_parse_with_mode_source(std::env::args_os()).unwrap_or_else(|error| error.exit())
+    pub fn parse_with_mode_source() -> Result<Self, clap::Error> {
+        Self::try_parse_with_mode_source(std::env::args_os())
     }
     pub fn normalize(&mut self) {
         // Workers get --full-access with the mode in use, which may be another.
@@ -414,7 +414,7 @@ pub enum PermissionModeArg {
 pub enum RoleArg {
     /// A regular Agent session (default).
     Agent,
-    /// A Super Agent Router that schedules Coder-Reviewer tasks.
+    /// A Super Agent Router that schedules Coder, Tester and Reviewer sessions.
     Router,
 }
 
@@ -1124,7 +1124,9 @@ mod tests {
                 .role,
             Some(super::RoleArg::Agent)
         ));
-        assert!(super::Cli::try_parse_from(["dcl", "--role", "supervisor"]).is_err());
+        for role in ["supervisor", "tester", "coder", "reviewer"] {
+            assert!(super::Cli::try_parse_from(["dcl", "--role", role]).is_err());
+        }
     }
 
     #[test]

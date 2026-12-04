@@ -12,7 +12,7 @@ pub(super) struct InvalidFormat(pub(super) String);
 
 pub(super) const GLOBAL: i32 = 0x4443_4c47; // DCLG
 pub(super) const SESSION: i32 = 0x4443_4c53; // DCLS
-pub(super) const GLOBAL_VERSION: i32 = 21;
+pub(super) const GLOBAL_VERSION: i32 = 22;
 pub(super) const SESSION_VERSION: i32 = 17;
 
 pub(super) fn canonical_uuid(id: &str) -> bool {
@@ -43,6 +43,7 @@ pub(super) fn is_storage_key(key: &str) -> bool {
 thread_local! { static STORE_CALLBACK: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) }; }
 
 pub(super) fn allow_entry() -> Result<()> {
+    super::panel_access::checkpoint()?;
     if let Some(held) = STORE_CALLBACK.get() {
         anyhow::bail!("Cannot enter a store operation from a {held}");
     }
@@ -186,6 +187,7 @@ pub(super) fn open_timed(path: &Path, flags: OpenFlags, timeout_ms: u64) -> Resu
     )
     .with_context(|| format!("opening {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_millis(timeout_ms))?;
+    super::panel_access::bound_connection(&conn)?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL")?;
     Ok(conn)
 }
@@ -354,6 +356,9 @@ pub(super) fn upgrade(path: &Path, kind: i32) -> Result<()> {
             }
             if kind == GLOBAL && version < 21 {
                 migrate_global_to_v21(tx)?;
+            }
+            if kind == GLOBAL && version < 22 {
+                tx.execute_batch(include_str!("global_v22.sql"))?;
             }
             tx.pragma_update(None, "user_version", schema_version(kind))?;
             // Roll back an upgrade that cannot produce the current store layout.
@@ -834,7 +839,12 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
     } else {
         &[]
     };
-    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected == GLOBAL_VERSION {
+    let tester: &[(&str, &str)] = if kind == GLOBAL && expected >= 22 {
+        &[("sa_tasks", "tester_session_id tester_agent_status")]
+    } else {
+        &[]
+    };
+    let inbox: &[(&str, &str)] = if kind == GLOBAL && expected >= 21 {
         &[
             (
                 "session_inbox",
@@ -920,6 +930,7 @@ fn verify_tables(conn: &Connection, kind: i32, expected: i32, journal_mode: &str
         .chain(evidence)
         .chain(parents)
         .chain(inbox)
+        .chain(tester)
         .chain(worker_records)
         .chain(registrations)
         .chain(edits)
@@ -1218,12 +1229,18 @@ impl Permits {
         *free -= 1;
         Some(Self(1))
     }
-    pub(super) fn take(count: usize) -> Self {
+    pub(super) fn take(count: usize) -> Result<Self> {
+        if super::panel_access::active() {
+            let mut free = AVAILABLE.lock().unwrap();
+            anyhow::ensure!(*free >= count, super::panel_access::Busy);
+            *free -= count;
+            return Ok(Self(count));
+        }
         let mut free = RELEASED
             .wait_while(AVAILABLE.lock().unwrap(), |free| *free < count)
             .unwrap();
         *free -= count;
-        Self(count)
+        Ok(Self(count))
     }
 }
 impl Drop for Permits {

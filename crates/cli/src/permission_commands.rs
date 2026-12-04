@@ -7,9 +7,13 @@ use std::collections::HashMap;
 
 /// Saves the session's rules and applies them at once.
 pub fn save_rules(session: &Session, rules: &HashMap<String, PermissionAction>) -> Result<()> {
-    save(&session.store.db, &session.id, rules)?;
-    session.permissions.set_session_rules(&session.id, rules.clone());
-    Ok(())
+    session.permissions.change_policy(&session.id, || {
+        save(&session.store.db, &session.id, rules)?;
+        session
+            .permissions
+            .set_session_rules(&session.id, rules.clone());
+        Ok(())
+    })
 }
 
 pub fn load(session: &Session) -> Result<HashMap<String, PermissionAction>> {
@@ -67,11 +71,13 @@ pub async fn remember_commit(session: &Session, remember: &Remember) -> Result<C
         Remember::Rule(rule) => {
             deepseek_code_core::permissions::patterns::validate(&rule)?;
             Box::new(move || {
-                let mut rules = load_rules(&db, &id)?;
-                rules.insert(rule, PermissionAction::Allow);
-                save(&db, &id, &rules)?;
-                manager.set_session_rules(&id, rules);
-                Ok(())
+                manager.change_policy(&id, || {
+                    let mut rules = load_rules(&db, &id)?;
+                    rules.insert(rule, PermissionAction::Allow);
+                    save(&db, &id, &rules)?;
+                    manager.set_session_rules(&id, rules);
+                    Ok(())
+                })
             })
         }
     })
@@ -178,13 +184,15 @@ pub async fn handle(argument: &str, session: &mut Session) -> Result<()> {
                 "ask" => { rules.insert((*tool).into(), PermissionAction::Confirm); },
                 _ => unreachable!(),
             }
-            save(&session.store.db, &session.id, &rules)?;
+            save_rules(session, &rules)?;
         }
         _ => anyhow::bail!("Usage: /permissions [list|ask|accept-edits|plan|bypass|dont-ask|auto|auto-config show|auto-config set JSON|auto-config off|allow RULE|deny RULE|ask RULE|remove RULE]. Examples: allow Bash(git status *), deny Read(.env), ask Edit(src/**). Enter rules without outer shell quotes."),
     }
-    session
-        .permissions
-        .set_session_rules(&session.id, rules.clone());
+    if words.len() < 2 && !session.permissions.has_router_policy(&session.id) {
+        session
+            .permissions
+            .set_session_rules(&session.id, rules.clone());
+    }
     command_eprintln!("{}", launch_rule_display(session).await?);
     if rules.is_empty() {
         command_eprintln!("  (none)");
@@ -255,7 +263,7 @@ async fn launch_rule_display(session: &Session) -> Result<String> {
 
 pub async fn bash_session(session: &Session, revoke: bool) -> Result<bool> {
     let worker = deepseek_code_core::services::session_worker::bash_session(&session.paths.data_dir, &session.id, revoke).await?;
-    if revoke { session.permissions.set_bash_session_allowed(&session.id, false); }
+    if revoke && worker.is_none() { session.permissions.change_session_grant(&session.id, "Bash", false)?; }
     Ok(worker.unwrap_or_else(|| session.permissions.bash_session_allowed(&session.id)))
 }
 
@@ -266,10 +274,10 @@ pub async fn edit_session(session: &Session, revoke: bool) -> Result<bool> {
         revoke,
     )
     .await?;
-    if revoke {
+    if revoke && worker.is_none() {
         session
             .permissions
-            .set_edit_session_allowed(&session.id, false);
+            .change_session_grant(&session.id, "Edit", false)?;
     }
     Ok(worker.unwrap_or_else(|| session.permissions.edit_session_allowed(&session.id)))
 }

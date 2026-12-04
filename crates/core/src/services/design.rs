@@ -117,7 +117,7 @@ impl Client {
             );
             request = request.json(body);
         }
-        let mut response = request.send().await.context("Design request failed")?;
+        let mut response = crate::foreground::send(request).await.context("Design request failed")?;
         ensure!(
             response.status().is_success(),
             "Design request failed with HTTP {}",

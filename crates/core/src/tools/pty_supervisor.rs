@@ -484,8 +484,7 @@ pub(crate) fn spawn(
                 .map_err(std::io::Error::from)
         });
     }
-    let child = command
-        .spawn()
+    let child = crate::foreground::launch(|| command.spawn())
         .context("Starting the managed PTY supervisor")?;
     let mut handle = SupervisorHandle {
         child,

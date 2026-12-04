@@ -130,6 +130,7 @@ fn role(record: &TaskRecord, event: &NewEvent) -> Result<AgentRole, StateError> 
         return match value.to_ascii_uppercase().as_str() {
             "CODER" => Ok(AgentRole::Coder),
             "REVIEWER" => Ok(AgentRole::Reviewer),
+            "TESTER" if record.tester.session_id.is_some() => Ok(AgentRole::Tester),
             other => Err(payload_error(
                 &event.event_type,
                 format!("unknown agent role {other}"),
@@ -140,6 +141,9 @@ fn role(record: &TaskRecord, event: &NewEvent) -> Result<AgentRole, StateError> 
     let coder = record.coder.session_id.as_deref();
     let reviewer = record.reviewer.session_id.as_deref();
     match (session, coder, reviewer) {
+        (Some(session), _, _) if Some(session) == record.tester.session_id.as_deref() => {
+            Ok(AgentRole::Tester)
+        }
         (Some(session), Some(coder), _) if session == coder => Ok(AgentRole::Coder),
         (Some(session), _, Some(reviewer)) if session == reviewer => Ok(AgentRole::Reviewer),
         _ => Err(payload_error(
@@ -156,6 +160,28 @@ pub fn apply(
     record: &TaskRecord,
     event: &NewEvent,
     policy: &StatePolicy,
+) -> Result<Transition, StateError> {
+    project(record, event, policy, false)
+}
+
+#[derive(Debug)]
+pub struct VerifiedCompletion<'a>(&'a TaskRecord);
+
+impl VerifiedCompletion<'_> {
+    pub(super) fn apply(
+        self,
+        event: &NewEvent,
+        policy: &StatePolicy,
+    ) -> Result<Transition, StateError> {
+        project(self.0, event, policy, true)
+    }
+}
+
+fn project(
+    record: &TaskRecord,
+    event: &NewEvent,
+    policy: &StatePolicy,
+    verified: bool,
 ) -> Result<Transition, StateError> {
     // Completed work may only advance its separate cleanup lifecycle. All
     // other terminal-task events remain rejected.
@@ -392,7 +418,7 @@ pub fn apply(
                         .iter()
                         .any(|repository| repository["tree_changed"].as_bool() == Some(true))
                 });
-            transition.phase = if changed {
+            transition.phase = if changed || record.tester.session_id.is_some() {
                 Phase::FinalReview
             } else {
                 // Content is unchanged and already reviewed. Nothing has been
@@ -413,6 +439,9 @@ pub fn apply(
         }
         EventType::NewTaskProposed
         | EventType::MessageSent
+        | EventType::TestPlanSubmitted
+        | EventType::TestPatchSubmitted
+        | EventType::TestSubmitted
         | EventType::ReviewSubmitted
         | EventType::HarnessSubmitted => {
             if record.status.is_terminal() {
@@ -437,6 +466,7 @@ pub fn apply(
             let previous = match role {
                 AgentRole::Coder => record.coder.agent_status,
                 AgentRole::Reviewer => record.reviewer.agent_status,
+                AgentRole::Tester => record.tester.agent_status,
             };
             if record.status != Status::Recovering
                 && !matches!(previous, AgentStatus::Interrupted | AgentStatus::Stopped)
@@ -513,8 +543,13 @@ pub fn apply(
         EventType::TaskCompleted => {
             require_phase(record, &event_type, &[Phase::Finalizing])?;
             require_status(record, &event_type, &[Status::Running])?;
-            // The store runs `completion_gate` in the same transaction before
-            // it calls this transition.
+            if record.tester.session_id.is_some() && !verified {
+                return Err(invalid(
+                    record,
+                    &event_type,
+                    "Submit completion through the store to verify both final decisions",
+                ));
+            }
             transition.status = Status::Completed;
         }
         EventType::CleanupCompleted => {
@@ -630,13 +665,13 @@ fn nonempty(value: &Option<String>) -> Option<&str> {
 /// cannot obtain itself (existing sessions, persisted trace, verified non-Git
 /// snapshots) arrive through `evidence`; the gate never touches the database
 /// or filesystem.
-pub fn completion_gate(
-    record: &TaskRecord,
+pub fn completion_gate<'a>(
+    record: &'a TaskRecord,
     repos: &[RepoTarget],
     reports: &[Report],
     approvals: &[Approval],
     evidence: &GateEvidence,
-) -> Result<(), Vec<Unmet>> {
+) -> Result<VerifiedCompletion<'a>, Vec<Unmet>> {
     let mut unmet = Vec::new();
     // Historical rounds and superseded specification versions are evidence,
     // not active requirements.
@@ -649,10 +684,84 @@ pub fn completion_gate(
         })
         .collect();
 
+    let independent = record.tester.session_id.is_some();
+    if independent {
+        unmet.extend(evidence.final_evidence_errors.iter().cloned());
+        let mut requirements = Vec::new();
+        if record.phase != Phase::Finalizing
+            || !matches!(record.status, Status::Running | Status::Completed)
+        {
+            requirements
+                .push("Finish delivery and resolve task waits before requesting completion".into());
+        }
+        let members: std::collections::BTreeSet<_> = [
+            Some(&record.router_session_id),
+            record.coder.session_id.as_ref(),
+            record.reviewer.session_id.as_ref(),
+            record.tester.session_id.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if members.len() != 4 {
+            requirements.push("Bind distinct Router, Coder, Reviewer and Tester sessions".into());
+        }
+        for kind in [ReportKind::Review, ReportKind::Harness, ReportKind::Test] {
+            if !round_reports.iter().any(|r| {
+                r.kind == kind && evidence.final_reports.get(kind.as_str()) == Some(&r.report_id)
+            }) {
+                unmet.push(Unmet::FinalReportMissing { kind });
+            }
+        }
+        if let Some(report) = round_reports.iter().find(|r| {
+            r.kind == ReportKind::Test && evidence.final_reports.get("TEST") == Some(&r.report_id)
+        }) {
+            match decode_body::<super::TestReport>(report) {
+                Ok(test) if test.stage != super::model::TestStage::FinalDelivery => {
+                    requirements.push("Run the final delivery test plan".into())
+                }
+                Ok(test) if test.verdict != super::TestVerdict::Pass => {
+                    unmet.push(Unmet::TesterNotPassed)
+                }
+                Ok(test) => {
+                    if let Err(error) = test.validate(record) {
+                        requirements.push(format!("Correct the final test report: {error}"));
+                    }
+                }
+                Err(_) => requirements.push("Submit a valid final test report".into()),
+            }
+        }
+        if !repos.is_empty() && evidence.delivery.is_none() {
+            requirements.push(
+                "Record the current delivery plan and an observation for every repository".into(),
+            );
+        }
+        if !record
+            .tester
+            .session_id
+            .as_ref()
+            .is_some_and(|id| evidence.verified_sessions.contains(id))
+        {
+            unmet.push(Unmet::SessionUnverified {
+                role: AgentRole::Tester,
+            });
+        }
+        unmet.extend(
+            requirements
+                .into_iter()
+                .map(|requirement| Unmet::FinalEvidence { requirement }),
+        );
+    }
     let mut final_reviews: Vec<(&Report, TaskReviewReport)> = Vec::new();
     let mut harness_reports: Vec<(&Report, HarnessAnalysisReport)> = Vec::new();
     let mut implementation_present = false;
     for report in &round_reports {
+        if independent
+            && matches!(report.kind, ReportKind::Review | ReportKind::Harness)
+            && evidence.final_reports.get(report.kind.as_str()) != Some(&report.report_id)
+        {
+            continue;
+        }
         match report.kind {
             ReportKind::Review => match decode_body::<TaskReviewReport>(report) {
                 Ok(body) => {
@@ -670,7 +779,9 @@ pub fn completion_gate(
             ReportKind::Harness => match decode_body::<HarnessAnalysisReport>(report) {
                 Ok(body) => {
                     if bind_report(record, report, body.spec_version, body.round, &mut unmet) {
-                        harness_reports.push((report, body));
+                        if !independent || body.stage == ReviewStage::FinalDelivery {
+                            harness_reports.push((report, body));
+                        }
                     }
                 }
                 Err(_) => unmet.push(Unmet::MalformedReport {
@@ -689,7 +800,11 @@ pub fn completion_gate(
                     kind: ReportKind::Implementation,
                 }),
             },
-            ReportKind::Plan | ReportKind::Integration => {}
+            ReportKind::Plan
+            | ReportKind::Integration
+            | ReportKind::Test
+            | ReportKind::TestPlan
+            | ReportKind::TestPatch => {}
         }
     }
     let final_review = final_reviews.into_iter().max_by(|left, right| {
@@ -746,6 +861,12 @@ pub fn completion_gate(
     }
 
     if let Some((report, body)) = &final_review {
+        if independent && body.reviewed_versions.len() != repos.len() + record.non_git_targets.len()
+        {
+            unmet.push(Unmet::FinalEvidence {
+                requirement: "Review exactly the current set of delivery targets".into(),
+            });
+        }
         // 2. The final task acceptance passed, with evidence for every
         //    acceptance criterion and no fabricated or duplicate results.
         if body.verdict != ReviewVerdict::Approved {
@@ -995,7 +1116,7 @@ pub fn completion_gate(
         }
     }
     if unmet.is_empty() {
-        Ok(())
+        Ok(VerifiedCompletion(record))
     } else {
         Err(unmet)
     }
@@ -1028,6 +1149,7 @@ pub fn apply_to_record(
         match role {
             AgentRole::Coder => record.coder.agent_status = *status,
             AgentRole::Reviewer => record.reviewer.agent_status = *status,
+            AgentRole::Tester => record.tester.agent_status = *status,
         }
     }
     if let Some(cleanup) = transition.cleanup_status {
@@ -1062,6 +1184,7 @@ mod tests {
 
     fn record(phase: Phase, status: Status) -> TaskRecord {
         TaskRecord {
+            candidate_generation: 0,
             task_id: "task-001".into(),
             pair_id: "crp-001".into(),
             router_session_id: "router".into(),
@@ -1078,6 +1201,7 @@ mod tests {
                 previous_session_ids: vec![],
                 agent_status: AgentStatus::Idle,
             },
+            tester: SessionRef::default(),
             reviewer: SessionRef {
                 session_id: Some("reviewer".into()),
                 previous_session_ids: vec![],
@@ -1583,7 +1707,7 @@ mod tests {
         reports: &[Report],
         approvals: &[Approval],
     ) -> Result<(), Vec<Unmet>> {
-        completion_gate(record, repos, reports, approvals, &evidence_for(record))
+        completion_gate(record, repos, reports, approvals, &evidence_for(record)).map(drop)
     }
 
     fn reports_ok() -> Vec<Report> {
@@ -1598,6 +1722,85 @@ mod tests {
                 json!({"spec_version":1,"summary":"done"}),
             ),
         ]
+    }
+
+    #[test]
+    fn tester_gate_vectors() {
+        use crate::super_agent::model::GateDeliveryEvidence;
+        let mut task = record(Phase::Finalizing, Status::Running);
+        task.tester.session_id = Some("tester".into());
+        let oid = "a".repeat(40);
+        let mut target = repo();
+        target.integrated_commit = Some(oid.clone());
+        target.reviewed_commit = Some(oid.clone());
+        task.repositories = vec![target];
+        let mut reports = reports_ok();
+        reports[0].body = serde_json::to_value(approved_review(&oid)).unwrap();
+        reports[1].body["stage"] = json!("FINAL_DELIVERY");
+        reports.push(report(ReportKind::Test, json!({
+            "stage":"FINAL_DELIVERY","spec_version":1,"round":0,"plan_id":"plan","verdict":"PASS",
+            "tested_versions":[{"repository_id":"repo-code","tested_commit_sha":oid}],
+            "acceptance_results":[{"criterion":"AC-001","tests":[{"test_id":"one","result":"PASS","command_ref":"cmd","evidence_ref":"receipt","count":1,"quote":"ok","log_path":"log"}]}],"defects":[]
+        })));
+        let mut evidence = evidence_for(&task);
+        evidence.verified_sessions.insert("tester".into());
+        evidence.delivery = Some(GateDeliveryEvidence {
+            operation_id: "delivery".into(),
+            task_id: task.task_id.clone(),
+            spec_version: 1,
+            review_round: 0,
+            repositories: vec![crate::super_agent::model::GateDeliveryTarget {
+                repository_id: "repo-code".into(),
+                reviewed_commit: oid.clone(),
+                new_oid: oid.clone(),
+                target_ref: "refs/heads/main".into(),
+            }],
+        });
+        for r in &reports {
+            evidence
+                .final_reports
+                .insert(r.kind.to_string(), r.report_id.clone());
+        }
+        let check = |reports: &[Report], evidence: &GateEvidence| {
+            completion_gate(&task, &task.repositories, reports, &[], evidence)
+        };
+        let proof = check(&reports, &evidence).unwrap();
+        let event = event(EventType::TaskCompleted, json!({}));
+        assert!(apply(&task, &event, &Default::default()).is_err());
+        assert_eq!(
+            proof.apply(&event, &Default::default()).unwrap().status,
+            Status::Completed
+        );
+        for (index, key, value) in [
+            (3, "verdict", json!("FAIL")),
+            (3, "stage", json!("SUBMISSION")),
+            (3, "spec_version", json!(2)),
+            (3, "round", json!(1)),
+            (3, "tested_versions", json!([])),
+            (3, "acceptance_results", json!([])),
+            (0, "verdict", json!("CHANGES_REQUESTED")),
+            (0, "verdict", json!("BLOCKED")),
+            (0, "round", json!(1)),
+            (0, "spec_version", json!(2)),
+            (0, "stage", json!("IMPLEMENTATION")),
+            (0, "reviewed_versions", json!([])),
+            (1, "stage", json!("IMPLEMENTATION")),
+        ] {
+            let mut bad = reports.clone();
+            bad[index].body[key] = value;
+            assert!(check(&bad, &evidence).is_err(), "{index} {key}");
+        }
+        for index in [0, 1, 3] {
+            let mut bad = reports.clone();
+            bad[index].spec_version += 1;
+            assert!(check(&bad, &evidence).is_err());
+            let mut bad = evidence.clone();
+            bad.final_reports.remove(reports[index].kind.as_str());
+            assert!(check(&reports, &bad).is_err());
+        }
+        let mut bad = evidence.clone();
+        bad.delivery = None;
+        assert!(check(&reports, &bad).is_err());
     }
 
     #[test]

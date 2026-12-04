@@ -260,10 +260,7 @@ fn client() -> Result<reqwest::Client> {
 }
 
 pub(crate) async fn post_token(url: &str, body: &Value) -> Result<Value> {
-    let response = client()?
-        .post(url)
-        .json(body)
-        .send()
+    let response = crate::foreground::send(client()?.post(url).json(body))
         .await
         .context("OAuth token request failed")?;
     ensure!(
@@ -447,9 +444,7 @@ pub fn apply_fast(body: &mut Value, enabled: bool, model: &str, base_url: &str) 
 pub async fn check_fast_eligibility(key: &str, base_url: &str, model: &str) -> Result<()> {
     apply_fast(&mut json!({}), true, model, base_url)?;
     let request = client()?.get("https://api.anthropic.com/api/claude_code_penguin_mode");
-    let response = authorize(request, key, base_url, false)
-        .await?
-        .send()
+    let response = crate::foreground::send(authorize(request, key, base_url, false).await?)
         .await
         .context("Fast-mode eligibility request failed")?;
     ensure!(

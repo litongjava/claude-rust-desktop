@@ -778,6 +778,7 @@ fn review_and_integration_operations_are_identified_by_evidence_stage() {
 fn delivery_plan_for(fixture: &Fixture, repositories: &[(&str, &str, &str)]) -> DeliveryPlan {
     let task = fixture.task();
     DeliveryPlan {
+        tester_signoffs: None,
         operation_id: "launcher-test-plan".into(),
         task_id: task.task_id.clone(),
         spec_version: task.spec_version,
@@ -1445,4 +1446,326 @@ async fn a_typed_record_without_its_required_version_blocks() {
         serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
         binding
     );
+}
+
+/// Run the production supervisor and drive the member's first native calls in its
+/// actual child process. The control directory is supplied only to that process.
+#[tokio::test]
+async fn tester_launch_and_adoption_keep_member_identity() -> Result<()> {
+    use crate::super_agent::{discovery::*, isolation::*, tester::TesterTurn, AcceptanceCriterion};
+    if let Some(dir) = std::env::var_os(background_sessions::CONTROL_ENV) {
+        return tester_worker(Path::new(&dir)).await;
+    }
+    let mut f = Fixture::new();
+    std::fs::create_dir(f.project.join("tests"))?;
+    std::fs::write(
+        f.project.join("tests/smoke.sh"),
+        r#"set -eu
+test "$(cat file.txt)" = initial
+echo 'PASS pinned file contents'
+"#,
+    )?;
+    git(&f.project, &["add", "tests/smoke.sh"]);
+    git(&f.project, &["commit", "-qm", "add content assertion"]);
+    let mut spec = f.task().spec;
+    spec.acceptance_criteria.push(AcceptanceCriterion {
+        id: "AC".into(),
+        description: "exercise the pinned code".into(),
+    });
+    f.task_id = f.store.create_task(&f.router, spec, "tester-task")?.task_id;
+    let target = TargetPlan {
+        discovery: discover_target(
+            &f.project,
+            &DiscoveryOptions {
+                authorized_roots: vec![f.project.clone()],
+                ..Default::default()
+            },
+        ),
+        target_branch: Some("main".into()),
+    };
+    let env = prepare_environment(
+        &f.task_id,
+        &f.data,
+        &[target],
+        Some(&f.store),
+        "tester-prepare",
+    )?;
+    for mut repo in env.repositories {
+        repo.submitted_commit = Some(repo.base_commit.clone());
+        f.store.save_repo(&repo)?;
+    }
+    let mut launcher = f.launcher();
+    let coder = launcher.launch_coder(&f.task()).await?;
+    let reviewer = launcher.launch_reviewer(&f.task()).await?;
+    assert_eq!(f.child_runs(), 2);
+    f.context.db.fixture_directory(|c| c.execute("UPDATE deepseek_code_sa_tasks SET phase='IMPLEMENTING',status='RUNNING' WHERE task_id=?1",[&f.task_id]))??;
+    let original = std::fs::read_to_string(&f.supervisor)?;
+    let binary = std::env::current_exe()?;
+    let marker = "super_agent::launcher::tests::tester_launch_and_adoption_keep_member_identity";
+    let script = original.replace(
+        "exit 0",
+        &format!("exec '{}' --exact '{marker}' --nocapture", binary.display()),
+    );
+    crate::test_executable::write(&f.supervisor, script)?;
+    let mut model = launcher.provider.model.clone();
+    model.id = "tester-model".into();
+    launcher.provider.provider.models.push(model);
+    launcher.config.agents.tester.model = Some("tester-model".into());
+    launcher.gate = Some(crash_gate("after-spawn"));
+    assert_crash(
+        launcher.launch_tester(&f.task()).await.unwrap_err(),
+        "after-spawn",
+    );
+    let session = f.task().tester.session_id.unwrap();
+    assert_ne!(session, coder.session_id);
+    assert_ne!(session, reviewer.session_id);
+    let mut recovered = f.reopen();
+    recovered.provider = launcher.provider;
+    recovered.config = launcher.config;
+    let adopted = recovered.launch_tester(&f.task()).await?;
+    assert_eq!(adopted.model, "tester-model");
+    assert_eq!(adopted.session_id, session);
+    assert_ne!(adopted.workspace, coder.workspace);
+    assert_ne!(adopted.workspace, reviewer.workspace);
+    assert_eq!(f.child_runs(), 3);
+    let replay = recovered.launch_tester(&f.task()).await?;
+    assert!(!replay.fresh);
+    assert_eq!(replay.job_id, adopted.job_id);
+    assert_eq!(f.jobs_for(&session).len(), 1);
+    assert_eq!(
+        recovered
+            .resume_tester(&f.task(), TesterTurn::Author)
+            .await?
+            .job_id,
+        adopted.job_id
+    );
+    let reports = f.store.reports(&f.task_id)?;
+    assert_eq!(reports.len(), 2, "author job: {:?}", f.jobs_for(&session));
+    let plan = reports
+        .iter()
+        .find(|r| r.kind == crate::super_agent::ReportKind::TestPlan)
+        .unwrap();
+    let turn = TesterTurn::RunSubmission {
+        plan_id: plan.report_id.clone(),
+        patch_id: reports
+            .iter()
+            .find(|r| r.kind == crate::super_agent::ReportKind::TestPatch)
+            .unwrap()
+            .report_id
+            .clone(),
+    };
+    let run = recovered.resume_tester(&f.task(), turn.clone()).await?;
+    assert!(run.resumed);
+    assert_eq!(run.session_id, session);
+    assert_ne!(run.workspace, adopted.workspace);
+    assert_eq!(f.child_runs(), 4);
+    assert_eq!(
+        recovered.resume_tester(&f.task(), turn).await?.job_id,
+        run.job_id
+    );
+    assert_eq!(f.jobs_for(&session).len(), 2);
+    let reports = f.store.reports(&f.task_id)?;
+    let report = reports
+        .iter()
+        .find(|r| r.kind == crate::super_agent::ReportKind::Test)
+        .with_context(|| format!("verification job: {:?}", f.jobs_for(&session)))?;
+    assert_eq!(report.body["verdict"], "PASS");
+    let check = &report.body["acceptance_results"][0]["tests"][0];
+    assert_eq!(check["quote"], "PASS pinned file contents");
+    assert_eq!(check["count"], 1);
+    assert!(
+        std::fs::read_to_string(check["log_path"].as_str().unwrap())?
+            .lines()
+            .any(|line| line == check["quote"].as_str().unwrap())
+    );
+    assert_eq!(f.task().phase, Phase::Implementing);
+    assert!(f
+        .context
+        .db
+        .cleanup_members(&f.task())?
+        .iter()
+        .any(|(id, _)| id == &session));
+    crate::services::session_messages::send(
+        &f.context,
+        &session,
+        &coder.session_id,
+        "test evidence ready",
+    )?;
+    let patch = reports
+        .iter()
+        .find(|r| r.kind == crate::super_agent::ReportKind::TestPatch)
+        .unwrap();
+    let plan = reports
+        .iter()
+        .find(|r| r.kind == crate::super_agent::ReportKind::TestPlan)
+        .unwrap();
+    let final_turn = TesterTurn::RunFinal {
+        plan_id: plan.report_id.clone(),
+        patch_id: patch.report_id.clone(),
+    };
+    assert!(recovered
+        .resume_tester(&f.task(), final_turn.clone())
+        .await
+        .is_err());
+    for mut repo in f.task().repositories {
+        repo.integrated_commit = repo.submitted_commit.clone();
+        f.store.save_repo(&repo)?;
+    }
+    f.context.db.fixture_directory(|c| {
+        c.execute(
+            "UPDATE deepseek_code_sa_tasks SET phase='INTEGRATING' WHERE task_id=?1",
+            [&f.task_id],
+        )
+    })??;
+    let final_run = recovered.resume_tester(&f.task(), final_turn).await?;
+    assert_eq!(final_run.session_id, session);
+    assert_ne!(final_run.job_id, run.job_id);
+    assert_eq!(f.child_runs(), 5);
+    ensure!(
+        f.store
+            .reports(&f.task_id)?
+            .iter()
+            .any(|r| r.kind == crate::super_agent::ReportKind::Test
+                && r.body["stage"] == "FINAL_DELIVERY"
+                && r.body["verdict"] == "PASS"),
+        "final worker output: {:?}",
+        background_sessions::output(&f.data, &final_run.job_id)?
+    );
+    Ok(())
+}
+
+async fn tester_worker(dir: &Path) -> Result<()> {
+    use crate::{
+        native_engine::{
+            engine_core::ReasoningMode, provider_manager::ResolvedProvider,
+            tool_loop::ToolLoopExecutor,
+        },
+        permissions::{rules::PermissionAction, PermissionMode},
+        super_agent::{
+            crp::ToolRuntime,
+            tester::{assignment, TesterTurn},
+        },
+    };
+    let job = background_sessions::read_job(dir)?;
+    let root = dir.ancestors().nth(3).unwrap().to_owned();
+    let db = RuntimePaths::new(root.clone())?.open_database()?;
+    let runtime = ToolRuntime {
+        db: db.clone(),
+        data_dir: root.clone(),
+        session_id: job.session_id.clone(),
+    };
+    let (task, b) = assignment::authority(&runtime)?;
+    let p: ResolvedProvider = ResolvedProvider {
+        provider: serde_json::from_value(
+            json!({"id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1","api_key":"-","api_format":"openai","models":[],"enabled":true}),
+        )?,
+        model: serde_json::from_value(
+            json!({"id":"fixture","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}),
+        )?,
+    };
+    let (tx, _events) = tokio::sync::mpsc::channel(64);
+    let router = db.open_session(&task.router_session_id)?;
+    let parent_policy = crate::runtime::default_permissions();
+    let lease = std::sync::Arc::new(router.acquire_execution()?);
+    parent_policy.own_router_policy(&router, &lease)?;
+    let child_policy = crate::runtime::default_permissions();
+    let mut engine = ToolLoopExecutor::new(
+        p,
+        vec![],
+        None,
+        512,
+        tx,
+        std::env::current_dir()?.display().to_string(),
+        ReasoningMode::Standard,
+    )
+    .with_search_config_path(root.join("config/config.json"))
+    .with_conv_id(job.session_id)
+    .with_permission_manager(child_policy.clone())
+    .with_permission_host(false)
+    .with_durable_super_agent(runtime)?;
+    let defs = engine.tool_definitions()?;
+    let author = b.scope.turn == TesterTurn::Author;
+    assert_eq!(defs.iter().any(|d| d.name == "CrpRunTest"), !author);
+    assert!(defs.iter().any(|d| d.name == "CrpSubmit"));
+    assert!(!defs.iter().any(|d| d.name == "SessionMessages"));
+    let repo = &task.repositories[0];
+    crate::services::session_permission_mode::set(
+        &router,
+        router.id(),
+        &parent_policy,
+        PermissionMode::BypassPermissions,
+    )?;
+    if author {
+        let request = json!({"kind":"test_plan","payload":{"checks":[{"criterion":"AC","test_id":"smoke","target":repo.repository_id,"command":"sh tests/smoke.sh","assertion":"file.txt contains initial"}]}});
+        child_policy.set_launch_rules(
+            &b.session,
+            [("CrpSubmit".to_string(), PermissionAction::Deny)].into(),
+        )?;
+        let (_, local, denied) = engine
+            .execute_tool_call("CrpSubmit", &request, "local-deny")
+            .await;
+        ensure!(denied && local.contains("deny"), "{local}");
+        child_policy.set_launch_rules(&b.session, Default::default())?;
+        let rules = [("CrpSubmit".to_string(), PermissionAction::Deny)].into();
+        parent_policy.change_policy(router.id(), || {
+            parent_policy.set_launch_rules(router.id(), rules)
+        })?;
+        let (_, msg, err) = engine
+            .execute_tool_call("CrpSubmit", &request, "denied")
+            .await;
+        ensure!(err && msg.contains("deny"), "{msg}");
+        let rules = [("CrpSubmit".to_string(), PermissionAction::Confirm)].into();
+        parent_policy.change_policy(router.id(), || {
+            parent_policy.set_launch_rules(router.id(), rules)
+        })?;
+        crate::services::session_permission_mode::set(
+            &router,
+            router.id(),
+            &parent_policy,
+            PermissionMode::AskPermissions,
+        )?;
+        let (_, msg, err) = engine.execute_tool_call("CrpSubmit", &request, "ask").await;
+        ensure!(err && msg.contains("approval host"), "{msg}");
+        assert_eq!(child_policy.get_mode(), PermissionMode::AskPermissions);
+        parent_policy.change_policy(router.id(), || {
+            parent_policy.set_launch_rules(router.id(), Default::default())
+        })?;
+        crate::services::session_permission_mode::set(
+            &router,
+            router.id(),
+            &parent_policy,
+            PermissionMode::BypassPermissions,
+        )?;
+        let (_, msg, err) = engine
+            .execute_tool_call("CrpSubmit", &request, "plan")
+            .await;
+        ensure!(!err, "{msg}");
+        let plan: serde_json::Value = serde_json::from_str(&msg)?;
+        let (_, again, err) = engine
+            .execute_tool_call("CrpSubmit", &request, "plan")
+            .await;
+        ensure!(!err && again == msg, "{again}");
+        let tip = repo.submitted_commit.as_ref().unwrap();
+        let patch = json!({"kind":"test_patch","payload":{"plan_id":plan["report_id"],"repositories":[{"repository_id":repo.repository_id,"base":tip,"tip":tip}]}});
+        let (_, msg, err) = engine.execute_tool_call("CrpSubmit", &patch, "patch").await;
+        ensure!(!err, "{msg}");
+    } else {
+        let (_, msg, err) = engine
+            .execute_tool_call("CrpRunTest", &json!({"test_id":"smoke"}), "run")
+            .await;
+        ensure!(!err, "{msg}");
+        let receipt: serde_json::Value = serde_json::from_str(&msg)?;
+        ensure!(
+            receipt["exit_code"] == 0
+                && receipt["excerpt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .lines()
+                    .any(|s| s == "PASS pinned file contents"),
+            "{receipt}"
+        );
+        let (_,msg,err)=engine.execute_tool_call("CrpSubmit",&json!({"kind":"test","payload":{"verdict":"PASS","receipts":[{"receipt_id":receipt["receipt_id"],"result":"PASS","count":1,"quote":"PASS pinned file contents"}]}}),"report").await;
+        ensure!(!err, "{msg}");
+    }
+    Ok(())
 }

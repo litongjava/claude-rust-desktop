@@ -126,6 +126,9 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 1. 旧代在就绪前停止时重建。`ensure_worker` 对最近有心跳的旧代只等待，不直接调用 `wait_ready`；旧代在等待中变成 `stopped` 时返回 `None`，由持有 startup lock 的调用方创建新代，新代仍走原 `wait_ready`，因此真正的启动失败不会被无限重试掩盖。用例 `ensure_worker_replaces_a_predecessor_that_stops_before_ready` 在 startup lock 出现后等待 1 秒再发布 `stopped`，覆盖“旧代仍在启动”分支；这是时间门控的复现，不是对某次内部读取顺序的证明。把该分支改回旧的直接 `wait_ready` 后，该用例必须报 `session host exited before becoming ready`。
 2. 恢复锁按所有权生命周期释放。`startup.lock` 与 `repair` 中的代际锁用 `fs::unlock_file` 显式释放，而不是只依赖描述符关闭；`flock` 归属打开文件描述，fork 出的子进程持有同一描述符时，仅关闭不会释放锁。用例 `recovery_releases_the_startup_lock_for_a_retained_descriptor` 与 `a_failed_recovery_releases_the_lifetime_locks_it_took` 保留真实描述符副本，旧语义（只在 `Drop` 关闭）下两者都会因 `WouldBlock` 失败。这不覆盖 SIGKILL 或异常退出的边界，那里仍只有描述符关闭兜底。
 3. 完成与下一轮准入交接。`persistent_worker` 只对本宿主已准入且持久记录证明已完成的一轮等待释放事件；真正运行中的一轮立即拒绝，等待超时返回未提交且不排队、不重放。`admission_tests` 共 4 项，其中 2 项使用暂停时钟（旧实现 25 x 10 ms 窗口后仍必须继续等待；超时后不写入、不启动第二轮）；另 2 项是同步状态与身份断言。真实协议路径由 `turns_submitted_right_after_completion_are_admitted` 连续 3 轮覆盖，它不强制收尾窗口，因此不是该竞态的确定性复现。
+4. 收到前台任务发布回复后，客户端在发送启动确认前断开。令 worker 的文件描述符软限制为零，收到取消失败的回复后恢复；再用悬空的 `cancel` 符号链接覆盖持续写失败。检查任务分别以 `cancelled`、`failed` 结束，`active.json` 消失，断开的提示产生零模型请求。用新的 `dcl --resume` 终端提交普通提示并确认完成。Linux 真实进程用例为 `resume_after_ungranted_submit_with_worker_emfile` 和 `resume_after_ungranted_submit_with_unwritable_cancel_marker`。另用 `resume_after_ungranted_submit_with_unwritable_completion` 阻止写入完成记录，检查 supervisor 在旧宿主退出后记录终态，新的 Worker 可继续提交。
+
+前台停止后的出口准入另跑 `cargo test --locked -p deepseek-code-core --lib foreground::tests::`。两个用例分别在独立进程覆盖模型 HTTP 发送和作业启动，验证没有安装前台策略的 worker 可运行、停止后拒绝、重新准入后旧作用域仍拒绝且新作用域可运行。
 
 ## 真实终端的测试方法
 
@@ -265,8 +268,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 3. Bash、Python、PowerShell 的结果默认只留带 `(click to expand)` 的标题。点击显示完整多行命令和输出，收起后恢复一行。
 4. `--resume` 后，修改行的显示和点击效果与上面相同。
 5. 思考内容 `Thought ... (click to expand)` 和较长的用户消息也能展开、收起。
-6. `Ctrl+O` 的详细记录不受影响，也不出现点击提示。
-7. `cargo test --locked -p deepseek-code-cli --bin dcl running_status_tests -- --nocapture --test-threads=1`：本地模拟一段 11 行思考，然后分别启动 1、2、3 个调用，最后一个为 Bash。对比第 2 秒和第 3 秒（出现 Ctrl+B 提示）的渲染行；80×15 的两个调用和 80×24 的三个调用都应各有一个 `⎿  Running…`，紧跟自己的编号标题，不能挂在 `Thought for …` 下。缩到 12 行时只能隐藏整个调用；逆序完成后，相应状态消失，结果只显示一次。
+6. 在工具返回前按 `Ctrl+O` 并保持详细记录打开。详细记录保留打开时的 `○`，调整宽度或按 `[` 打印时仍使用这份记录。调用返回后重新打开，标题应为 `●`。
+7. `cargo test --locked -p deepseek-code-cli --bin dcl running_status_tests -- --nocapture --test-threads=1`：本地模拟一段 11 行思考，然后分别启动 1、2、3 个调用，最后一个为 Bash。对比第 2 秒和第 3 秒（出现 Ctrl+B 提示）的渲染行；80×15 的两个调用和 80×24 的三个调用都应各有一个 `⎿  Running…`，紧跟自己的空心圆编号标题（如 `○ #2 Bash(ls)`），不能挂在 `Thought for …` 下。缩到 12 行时只能隐藏整个调用；逆序完成后，对应标题变为 `●`，仍在运行的调用保持 `○`。失败、拒绝、中断或命令转入后台时也要核对实心圆；两种工具布局中展开、收起和调整宽度后标记均应正确。
 
 8. 白底终端上检查编号 Todo 的复选框和文字、Edit 标题的路径与计数、Python 输出和展开的后台 Bash 日志。六种主题下均应可读，进行中的 Todo 保持粗体，已完成项仍有删除线，diff 保留自己的底色。用多行脚本分别运行 Python、Bash 和 PowerShell，点击折叠标题应先看到含空行和缩进的完整命令，再看到输出；再点标题或收起提示，标题回到一行。自动检查：`cargo test --locked -p deepseek-code-cli --bin dcl terminal::scrollback::transcript_tests`。
 
@@ -326,7 +329,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 `--print` 和 `--output-format json` 直接执行时，回合以执行租约标为“运行中”，并按秒发布已生成的公开文本和工具行（每个回合只有消息行和工具行，不写逐 token 文件）。恢复时必须按租约和 `execution_turns` 判断真实状态，不能只查 worker 任务；部分回答不能显示成已完成的 `Previous turn`。
 
 1. **原进程运行中恢复**：显示 `A turn is still running in another process since …; this terminal only observes its published progress and closing it does not stop that turn.`，随后以与普通会话相同的富文本工具块显示已发布工具（`● #N`、工作区相对路径、默认的结果预览或 compact 设置下的单行标题和 Read 的 `(click to preview)`、点击后的结果和编辑 diff、复制绑定、`Alt+M` 紧凑分组），助手文本经 Markdown 渲染（首行 `●`、续行悬挂缩进）。不得出现 `Previous turn … duration unavailable`，也不得出现旧的 `● Tool  hint` + `✓ Tool · ok` 两行或重复重放。观察只读：不取得执行租约，不提交输入，不回答审批，不执行工具。
-2. **观察期间的新进度**：只有观察开始之后发布的内容才算增量。助手文本按完整行经 Markdown 流提交；没有换行且超过约 200 字符的文本先显示一段并以 `…` 结尾，不能无限缓冲。`output` 为空（仍在执行）的工具只出现在输入框上方的常驻活动提示（如 `Running Bash(...)`），有结果后才一次性提交富文本块；回合结束或中断时仍未完成的工具按历史规则提交 `No result recorded`。
+2. **观察期间的新进度**：只有观察开始之后发布的内容才算增量。助手文本按完整行经 Markdown 流提交；没有换行且超过约 200 字符的文本先显示一段并以 `…` 结尾，不能无限缓冲。`output` 为空（仍在执行）的工具显示在输入框上方的常驻活动提示（如 `○ #2 Bash(...)`），打开的 `Ctrl+O` 详细记录也使用空心圆。有结果后主视图一次性提交实心圆标题的富文本块；回合结束或中断时仍未完成的工具按历史规则提交 `No result recorded`。
 3. **每段独立游标**：一个回合因恢复或压缩包含多个 assistant 段时，每段各自记住已显示位置；重复轮询不重放任何一段。`--resume`/`/resume` 已由 `show_resumed` 渲染的文本和已完成工具通过 `ResumedView` 移交给观察器，后续工具继续按会话中真实的 `#N` 编号，不重复显示。切换到别的会话（`/resume`）会清空状态，空闲会话不显示上一会话的完成信息。
 4. **占用期间输入 `/continue`**：只提示继续观察（`Progress appears here as it is published`），不提交新回合。
 5. **观察中退出终端**：输入 `/exit` 或按 `Ctrl+C`/EOF 只离开只读视图，提示 `Leaving read-only view; the session continues running in another worker.`，原进程继续运行；不得调用 `quit_worker`，不得 cancel 托管 job、停止 shell 或 shutdown worker，也不得向共享 async hook 目录写 `cancel` 文件。服务端请求数、工具执行次数和数据库中的行都不变。只读占用时 prompt 保持正常样式，状态由输入框上方的常驻只读行表达，不再使用 `… ` 或错误的 `Esc exits`。
@@ -420,9 +423,11 @@ cargo test --locked -p deepseek-code-cli --bin dcl resume_tests
 4. 没有任务时输出 `No background tasks.`。`/tasks completed`、`/tasks show ID`、`/tasks attach ID` 文本命令照常可用。
 5. `/tasks show ID` 的全屏详情正文在各主题下都使用 `TerminalDefault`（`ESC[0;39;49m`），恢复终端默认前景色和背景色，不使用 `Body` 的主题前景色。自动回归：`cargo test --locked -p deepseek-code-cli --bin dcl task_detail_lines_use_terminal_default_colors`；真实终端另需捕获正文，确认字符属性为默认前景色、默认背景色。
 
-6. Linux PTY 运行 `cargo test --locked -p deepseek-code-cli --test terminal_pty background_panel:: -- --test-threads=1 --nocapture`。用本地模型启动后台 Bash，在运行中和空闲输入框检查状态栏末尾的 `1 shell · ↓ to manage`。宽度足够时所有字段同处一行，溢出时提示跟在第二行字段之后，极窄时按状态栏规则裁切。多行编辑、补全和历史向下移动优先；只有空草稿已在最新位置时，↓ 才打开与 `/tasks` 相同的面板。新面板默认选中 `Earlier in this session (N)`，详情返回时按任务 ID 恢复选中项。检查列表保留状态列，详情完整显示 `Script:` 并按显示列悬挂缩进，← 返回，Esc/Enter/Space 关闭，x 停止最后一个任务。再用两个独立会话对照：在列表中等待 shell 自然结束，一次直接关闭，一次打开已完成的详情后关闭，两次模型都必须各收到 shell 和 monitor 的完成通知一次。保持 monitor 详情打开直到完成，确认状态、耗时、停止键和返回后的历史数量。真实 SQLite 排他写锁持续超过 busy timeout 时，运行中仍可输入，计数保留最后一次成功快照。单测 `background_panel_` 和 `background_footer_` 覆盖 15–120 列的宽字素、两行状态栏、键提示换行、整页翻动与零计数。Windows ConPTY 需在 Windows 单独验证。
+6. Linux PTY 运行 `cargo test --locked -p deepseek-code-cli --test terminal_pty background_panel:: -- --test-threads=1 --nocapture`。用本地模型启动后台 Bash，在运行中和空闲输入框检查状态栏末尾的 `1 shell · ↓ to manage`。宽度足够时所有字段同处一行，溢出时提示跟在第二行字段之后，极窄时按状态栏规则裁切。多行编辑、补全和历史向下移动优先；只有空草稿已在最新位置时，↓ 才打开与 `/tasks` 相同的面板。新面板默认选中第一行活动任务。选中 `Earlier in this session (N)` 后刷新，选中项仍是历史标题行。详情返回时按任务 ID 恢复选中项。检查列表保留状态列，详情完整显示 `Script:` 并按显示列悬挂缩进，← 返回，Esc/Enter/Space 关闭，x 停止最后一个任务。再用两个独立会话对照：在列表中等待 shell 自然结束，一次直接关闭，一次打开已完成的详情后关闭，两次模型都必须各收到 shell 和 monitor 的完成通知一次。保持 monitor 详情打开直到完成，确认状态、耗时、停止键和返回后的历史数量。真实 SQLite 排他写锁持续超过 busy timeout 时，运行中仍可输入，计数保留最后一次成功快照。单测 `background_panel_` 和 `background_footer_` 覆盖 15–120 列的宽字素、两行状态栏、键提示换行、整页翻动与零计数。Windows ConPTY 需在 Windows 单独验证。
 
 7. 在空闲列表刷新时保持任务库的排他事务，确认方向键移动选中项、Esc 清除面板后再回滚。让托管 shell 的 stdout 和 stderr 都超过 64 KiB，在 1 MiB 以内检查 `/tasks show ID` 和 `/tasks logs ID` 均保留两个流的首尾标记。在 28×40、15×40 的真实终端检查长命令详情的完整标题、相邻两页脚本和底部按键；在紧凑视图也检查首末物理行。对已完成的 shell 和 monitor 用 `TaskUpdate` 改名，重新打开详情后耗时须保持一致。
+
+8. 运行 `cargo test --locked -p deepseek-code-cli --bin dcl closed_panels_release_guards`。持有子会话生命周期锁时连续四次关闭面板，检查一个运行请求、一个等待请求的上限、第三个停止请求的 busy 提示，以及父会话锁可独占。停用面板不能取消子任务。矩阵中的 `held_child_transcript_cancels_foreground_on_sigterm` 和 `held_stop_scan_cancels_only_foreground_on_sigterm` 在真实终端中等到一次取锁重试再发 SIGTERM，核对前台任务取消且无后续模型请求。 慢存储再运行 `cargo test --locked -p deepseek-code-core --lib slow_panel_scan_skips_finished_foreground_state_and_renews_on_progress`，检查 240 条前台历史不会打开状态文件，有进展的扫描可超过两秒。
 
 #### I7. Monitor 自动续期
 
@@ -557,6 +562,18 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- signals::
 ```
 
 `interrupt_signals` 的六个用例分别覆盖 Bash+SIGTERM、Bash+SIGHUP、Codex+SIGTERM、启动中的 Codex 只收到一次 SIGINT，以及两条夹具回归（清理过程中的晚 fork、错误继承 token 的重设）。前三个用例确认取消与进程树清理，第四个用例覆盖“事件处理间隙”：`run_timed_turn` 在函数开始时创建一次 `signals::interrupt_scope()`，信号基线在创建时同步取得；改回每次 `tokio::select!` 新建 `signals::interrupted()` 时，若 Ctrl-C 在 select 结束、事件处理（stream-json 输出、transcript 写入）期间到达，下一次等待会把已经加一的计数当作自己的基线，信号丢失，回合继续。该用例用 `fcntl(F_SETPIPE_SZ, 4096)` 请求 4 KiB 的 dcl stdout 管道容量，再用 `F_GETPIPE_SZ` 读回实际容量并断言其为正、≤ 65536 且小于填充记录的长度（大页宿主机可能把请求向上取整，所以断言针对读回值），接着用 110 KB 的 prompt 让 `tool_start` 记录远超该容量，使 dcl 阻塞在事件处理的同步写入中；在此时只发一次 SIGINT，dcl 必须在 10 秒内以非零状态退出，且假 codex 启动器及其 `sleep 120` 子进程都不存活。夹具进程的环境里带有按运行生成的 token：假 codex 启动器发现自己的 token 不是本轮的准确值就 `exec` 重设（pid 不变），所有后代继承该值，因此调用方环境里的旧 token 不会让整棵进程树变得不可发现。发信号前用例还要求启动器和子进程都出现在按 token 的发现结果里（标记文件本身不能替代该前置条件）。清理按 token 扫描 `/proc/<pid>/environ` 找到进程，先打开 pidfd 再复核 token，只用该描述符发送 SIGKILL，因此扫描之后被复用的 pid 不会被误杀；清理服从单一 2 秒截止（晚 fork 用例用自己的有界预算），只有成功扫描连续为空满 150 ms 才算成功，否则在结果中报告 “cleanup deadline expired before an empty interval was confirmed”，不会因为最后一次扫描恰好为空就当作干净。僵尸（`Z`/`X`）不计入残留，产品断言前有 2 秒回收等待，且该断言先于任何守卫清理执行，否则会掩盖产品回归。dcl 由 `child.wait()` 回收后不再另行 kill。两条夹具回归分别验证：`cleanup_rescans_for_a_child_forked_after_discovery` 在第一次快照之后才释放被门控的启动器，就地用 pidfd 固定已被 token 认证的晚 fork 子进程，之后要求后续扫描发现并停掉它，并以“pidfd 报告进程已消失或 `Z`/`X` 状态”判定它不再运行（孤儿僵尸不算存活）；`the_launcher_replaces_a_wrong_inherited_token` 用每次运行唯一的错误 token 启动，并为该 stale token 单独创建一个守卫，即使启动器的重设回归也不会让 `sleep 120` 逃逸。两条独立夹具在启动任何进程之前都先预检 pidfd 能力。**该用例与上述夹具仅限 Linux 的 x86_64/aarch64 64 位目标**（pidfd 系统调用号 434/424、`/proc` 与 Linux 的单个参数长度上限；指针宽度排除 x32/ILP32 变体），启动夹具前先用自身进程预检 pidfd 能力，缺失时以明确信息失败。把它换回旧的每次新建等待时该用例会失败（旧代码挂起直到超时），用于确认测试覆盖该缺陷。`signals::tests` 另外覆盖平台无关的通知语义：多个等待者同时唤醒、旧信号不唤醒新等待者（新 scope 不继承旧信号）、终止信号在等待者出现前到达仍被记住、Ctrl-C 不触发进程退出、scope 在首次 poll 之前或两次等待之间收到的信号不会丢失、同一 scope 连续两次等待都报告已观察到的中断、计数器回绕（从 `u64::MAX` 起）仍能检测、`rearm()` 之后只等待下一个信号，以及注入的部分注册失败会在第一个错误处停止。worker 观察循环另有两条真实信号用例（Linux）：`worker_frontend::failure_tests::a_sigint_during_a_tick_cancels_the_worker` 在子进程里运行真实的 `observe`，先把 stderr 管道用 `F_SETPIPE_SZ` 请求 4 KiB、断言读回值低于 200000 字节，并 `OBSERVER-NOTICE-` 处停止读取，使观察者阻塞在 tick 的同步输出里（此时不轮询 select），再发一次 SIGINT，放开管道后要求任务目录出现 `cancel`——若把 scope 建在循环内部，这次信号会丢失，用例失败；`a_termination_does_not_make_the_observer_spin` 在 SIGTERM 后确认 `cancel` 出现，并比较 1 秒前后 `/proc/<pid>/stat` 的 utime+stime，确认粘性终止信号不会让循环空转。
+
+对于一直报告 running 的 worker，运行 `cargo test --locked -p deepseek-code-cli --bin dcl termination_bounds_a_worker_that_never_settles`。确认终止请求写入 cancel，前端在首次终止信号的五秒期限后退出，stderr.log 记录超时。若取消本身出错，日志应同时保留原始观察错误和取消错误。
+
+运行 `cargo test --locked -p deepseek-code-cli --bin dcl action_admission_after_handled_stop` 检查显式操作和自动续跑的准入表。Linux 实进程用 `cargo test --locked -p deepseek-code-cli --test worker_sessions -- settled_stop_accepts_explicit print_stop_during_resume_lock --test-threads=1` 验证中断后从编辑器输入 /continue、/restart，以及单次打印在恢复锁上收到中断后模型请求数为零。SDK 用 `cargo test --locked -p deepseek-code-cli --test sessions_misc sdk_os_interrupt_accepts_next_frame_after_old_deadline` 检查上一轮的五秒期限过去后仍可发送下一帧。
+
+Linux 前台 worker 的五秒期限从本次观察首次收到中断、终止或 stdout 写入失败时计算。运行 `cargo test --locked -p deepseek-code-cli --bin dcl -- worker_frontend::failure_tests::termination_matrix:: --nocapture`。SIGTERM、Ctrl+C 后 SIGTERM、SIGTERM 后 Ctrl+C、仅 Ctrl+C、stdout 写入失败后 SIGTERM 分别配合空闲写锁及持锁直到子进程退出，共十种组合。确认协作取消标记及时出现、后续信号不重置期限、原始诊断保留、任务仍为 running。最后两格保持 stderr 管道满，stdout 单独出错只分离视图。
+
+同一命令还运行 Linux 生命周期矩阵。启动格在 supervisor 就绪前停住它，经 40×100 原始 PTY 输入 Ctrl+C 或发 SIGTERM，前端退出后才放行 supervisor，探活并检查未提交任务。观察格把事件文件换成 FIFO，在读取阻塞时按真实 Ctrl+C，也覆盖随后到达的 SIGTERM。通知格填满 stderr 管道，验证 monitor 事件已持久认领后再发信号。最终排空格在同一批次阻塞通知、确认任务已取消，再允许文本写入 /dev/full；检查返回的 stdout 错误类型、ENOSPC 和持久日志中的全部原因。每种情况都在 SQLite 写锁空闲及持有至观察进程退出两种条件下运行，从第一次输入计时，取消标记限 950 ms，退出限 5.6 秒。另用完整 REPL 运行一个真实 worker，保持 stderr 管道填满，在 SIGTERM 后验证取消标记、进程退出时间、日志中的终止原因，并在 worker 确认取消后持锁至退出，验证同一 worker 仍能响应 Ping。若在取消前就锁住实际会话分片，另查 supervisor 对两秒内无法持久化完成状态的 worker 的升级取消记录。普通权限提问中的 Ctrl+C 必须只取消当前回合，回到编辑器后可提交下一条提示。
+
+`monitor_term_held` 分别检查附着调用返回的错误和真实退出判定，在 stderr 管道保持写满时记录到取消标记、退出判定和子进程退出的时间。REPL 用例在编辑器提示、supervisor 启动、worker 就绪和模型收到流式请求后才填满 stderr。需要验证协作完成时，看到取消标记后才放行模型响应。
+
+发布阶段的四格使用真实 REPL 和 worker。独占 `state/locks/publication.lock`，确认 worker 正在等待同一把锁，且该代 worker 已有这条提示的持久记录。分别在此时、前台报告 `Session worker IPC timed out` 后、前台文件描述符软限制降为零时发送 SIGTERM。第三格在 500 ms 后恢复限制。三格都将锁持有到前台退出，核对原记录，释放锁并等待同一 worker 响应 Ping，再确认没有已发布任务、活动标记或模型请求。对照格直接放行，前台接入后记录清除，提示完成且仅产生一次流式回合请求。串行运行本节矩阵时加 `--test-threads=1`。
 
 #### Q1. Linux PTY 断开
 
@@ -1396,6 +1413,12 @@ env -u DEEPSEEK_CODE_BACKGROUND_CONTROL -u DEEPSEEK_CODE_BACKGROUND_JOB \
 - 现有回归：`cargo test --locked -p deepseek-code-core --lib native_engine::tool_loop::delegation`、`cargo test --locked -p deepseek-code-core --test agent_memory delegation::`、`cargo test --locked -p deepseek-code-cli`。
 - 当前无法自动化的部分：`/role` 交互渲染、等待用户输入时的手工恢复、参考文档第 13 节的完整配置项（本轮只读取 `router`、`agents`、`approvals.plan`、`review.maxRounds`、`scheduler` 中已被使用的字段）、Windows 下的工作树与进程行为、真实多仓库与审核/集成流程。
 
+### Super Agent 独立 Tester：状态、设置和验收
+
+- `cargo test --locked -j 2 -p deepseek-code-core --lib tester_status_and_send_projection` 核对当前与失效报告、只读查询和 Router 向 Tester 发送消息。
+- `cargo test --locked -j 2 -p deepseek-code-cli --bin dcl -- tester_status_lines tester_settings_share_the_member_model_configuration role_is_optional_validated_and_defaults_to_no_override` 核对状态、设置和公开角色。
+- Linux 真 PTY：`cargo test --locked -j 2 -p deepseek-code-cli --test super_agent tester_flow:: -- --nocapture`。在同一 Router 中分别于 Tester 即将调度及已经运行时按 Ctrl+C，核对成员作业 ID 保持不变，直至下一次明确输入；恢复后完成原任务。重新打开 Router 后，产品文件提交和旧测试回执均须被拒绝。交付后在 100 列和 60 列终端打开 `/tasks`，检查同一提交、报告引文和日志路径。
+
 ### Super Agent 第 4 阶段：审核请求、Reviewer 查询与报告配对
 
 本轮覆盖提交版本固定、Reviewer 独立工作区、只读会话查询、报告配对和退回重审。集成、Watcher、`/crp` 页面、Desktop 入口和完整端到端仍未实现，不能按完整流程验收。
@@ -1478,6 +1501,8 @@ env -u DEEPSEEK_CODE_BACKGROUND_CONTROL -u DEEPSEEK_CODE_BACKGROUND_JOB \
 ### Linux PTY 模型入口（Codex P3）
 
 `cargo test --locked -p deepseek-code-cli --test terminal_pty pty_worker:: -- --nocapture` 使用本地 OpenAI mock、真实 CLI 持久 worker 与隔离会话库：模型通过 ToolLoad/Bash/TaskInput/TaskGet/TaskStop 运行完整链路，日志输出 `PTY_WORKER`、`PTY_ID`、`PTY_CLEANUP`、`PTY_DB_CALLS`、`PTY_TERMINAL` 作为本次精确身份和清理证据。核心回归保留 `tools::pty_owner::tests` 当前 HEAD 的 38 个独立用例（旧任务草稿写 39；backlog 子进程复跑不重复计数）、`owner_loss` 过滤器实际匹配的 4 项、`tools::pty_supervisor::tests` 3 项；另覆盖 `tools::pty_bash`、`tools::shell_input`、`tools::tasks` 与 `permissions::manager::session_rule_tests`。普通管道运行 `task_input`、`task_input_worker`、`task_input_owner_death`，TaskGet 回归运行 `taskget_backends`、`taskget_background`。按本文必跑命令完成 core/CLI 全套及 Desktop all-targets 编译。
+
+PTY worker 的连续回合按原任务 ID 等待 host 释放准入。提交失败时输出同一 UUID 的 accept、admission、reply 和 release 时间（Unix 微秒）、客户端发起时间、worker 状态和 stderr。未到达的阶段标为 unseen；IPC 超时后不重发。
 
 - Linux Bash `interaction:"pty"` 必须同时 `run_in_background:true`；初始 `rows` 1..500（默认 24）、`cols` 1..1000（默认 80）。使用普通 Bash 构造完成的 program/argv/environment/cwd，保留 shell 配置、session environment、权限、hooks、path scope。当前配置了 sandbox、显式 Bash 进程 timeout 或 Monitor 时明确拒绝；不回退到无 sandbox。TaskGet 的等待 timeout 不终止进程。
 - OwnerGuard 由运行时持有到真实退出；活跃计数沿用 worker 生命周期。真实 tty 检查覆盖 stdin/stdout/stderr、`/dev/tty`、初始 `stty size`，模型 resize 后必须读到 `40 120`，下一 resume turn 继续输入。活跃时拒绝 worker shutdown；TaskStop 后确认任务 cancelled、清理完成和 PID/start tick 对应的进程退出，再关闭 worker。

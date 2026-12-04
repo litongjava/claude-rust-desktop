@@ -2018,6 +2018,7 @@ fn repository_dispatch_for(plan: &DeliveryPlan, target: &DeliveryTargetPlan) -> 
 
 fn synthetic_plan(task: &TaskRecord, repositories: &[(&str, &str, &str)]) -> DeliveryPlan {
     DeliveryPlan {
+        tester_signoffs: None,
         operation_id: format!("synthetic-plan-{}", task.task_id),
         task_id: task.task_id.clone(),
         spec_version: task.spec_version,
@@ -3053,4 +3054,40 @@ fn targeted_revalidation_uses_the_persisted_immutable_plan() {
         }
         other => panic!("a fake single-repository task must be blocked, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn tester_signoffs_bind_every_dispatch_and_observation() -> anyhow::Result<()> {
+    let (_root, store, task) = crate::super_agent::tester::tests::completion_fixture(2).await?;
+    let plan = store.delivery_plans(&task.task_id)?.pop().unwrap();
+    assert!(verify_plan_binding(&store, &task, &plan)?.is_none());
+    let signed = plan.tester_signoffs.as_ref().unwrap();
+    assert!(!signed.receipts.is_empty());
+    let repo = &plan.repositories[1];
+    let observation = store
+        .repository_delivery_observation(&task.task_id, &plan.operation_id, &repo.repository_id)?
+        .unwrap();
+    let mut narrowed = plan.clone();
+    narrowed.repositories.pop();
+    assert!(verify_plan_binding(&store, &task, &narrowed)?.is_some());
+    assert!(store.save_delivery_plan(&narrowed).is_err());
+    let mut dispatch = repository_dispatch_for(&plan, repo);
+    dispatch.coder_session_id = task.coder.session_id.clone().unwrap();
+    let file = store
+        .data_dir()
+        .join("tasks/super-agent")
+        .join(&task.task_id)
+        .join("artifacts")
+        .join(format!(
+            "test-{}.log",
+            signed.receipts.keys().next().unwrap()
+        ));
+    std::fs::write(file, "wrong evidence")?;
+    assert!(verify_plan_binding(&store, &task, &plan)?.is_some());
+    assert!(store.begin_repository_dispatch(&dispatch).is_err());
+    assert!(store
+        .record_repository_delivery_observed(&observation)
+        .is_err());
+    assert!(store.save_delivery_plan(&plan).is_err());
+    Ok(())
 }

@@ -408,11 +408,12 @@ async fn get_page(client: &Client, url: reqwest::Url, auth: Auth, api_key: &str)
     if is_opencode_host(&url) {
         request = request.header("x-opencode-session", format!("dcl-list-{}", uuid::Uuid::new_v4()));
     }
-    let response = match request.send().await {
+    let response = match crate::foreground::send(request).await {
         Ok(response) => response,
         // The transport error repeats the full URL, including a cursor in the
         // query, so only a classified reason is kept.
         Err(error) => {
+            let Some(error) = error.downcast_ref::<reqwest::Error>() else { return Err(error); };
             let reason = if error.is_timeout() {
                 "the request timed out"
             } else if error.is_connect() {

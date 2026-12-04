@@ -515,11 +515,24 @@ pub fn run(paths: &RuntimePaths, action: &ConfigCommands) -> Result<()> {
                     Some(&paths.data_dir),
                     &std::env::current_dir()?,
                 ));
+            value["superAgent"] =
+                serde_json::to_value(deepseek_code_core::super_agent::SuperAgentConfig::load(
+                    &crate::services::context(paths)?,
+                )?)?;
             value[assistant_name::KEY] = json!(assistant_name::load(&paths.data_dir)?);
             redact(&mut value);
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
         ConfigCommands::Set { key, value } => {
+            if let Some(field) = key.strip_prefix("superAgent.agents.") {
+                deepseek_code_core::super_agent::SuperAgentConfig::set_member(
+                    &crate::services::context(paths)?,
+                    field,
+                    value,
+                )?;
+                command_eprintln!("Updated {key}");
+                return Ok(());
+            }
             if key == assistant_name::KEY {
                 assistant_name::set(&paths.data_dir, value)?;
                 eprintln!("Updated {key}");
@@ -719,6 +732,37 @@ fn import_legacy(paths: &RuntimePaths, source: &Path) -> Result<()> {
 mod budget_tests {
     use super::*;
 
+    #[test]
+    fn tester_settings_share_the_member_model_configuration() -> Result<()> {
+        use deepseek_code_core::super_agent::SuperAgentConfig;
+        let tmp = tempfile::tempdir()?;
+        let paths = RuntimePaths::new(tmp.path().join("data"))?;
+        let context = crate::services::context(&paths)?;
+        let set = |key: &str, value: &str| {
+            run(
+                &paths,
+                &ConfigCommands::Set {
+                    key: format!("superAgent.agents.{key}"),
+                    value: value.into(),
+                },
+            )
+        };
+        assert!(SuperAgentConfig::load(&context)?.agents.tester.enabled);
+        set("coder.model", "coder-choice")?;
+        set("reviewer.model", "review-choice")?;
+        set("tester.model", "test-choice")?;
+        set("tester.enabled", "false")?;
+        assert!(set("tester.enabled", "maybe").is_err());
+        let agents = SuperAgentConfig::load(&context)?.agents;
+        assert_eq!(agents.tester.model.as_deref(), Some("test-choice"));
+        assert!(!agents.tester.enabled);
+        set("tester.model", "inherit")?;
+        let agents = SuperAgentConfig::load(&context)?.agents;
+        assert!(agents.tester.model.is_none());
+        assert_eq!(agents.coder.model.as_deref(), Some("coder-choice"));
+        assert_eq!(agents.reviewer.model.as_deref(), Some("review-choice"));
+        Ok(())
+    }
     #[test]
     fn shell_configuration_is_shared_and_does_not_need_a_provider() {
         let root = tempfile::tempdir().unwrap();

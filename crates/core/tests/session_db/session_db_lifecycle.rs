@@ -1483,3 +1483,86 @@ fn round2_pending_shard_path_damage_is_local_to_create_and_delete() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn tester_v21_upgrade_preserves_evidence() -> Result<()> {
+    use deepseek_code_core::super_agent::{AgentStatus, Status, TaskStore};
+
+    const SOURCE: &str = "DROP TRIGGER sa_bind_tester;
+        ALTER TABLE deepseek_code_sa_tasks DROP COLUMN tester_session_id;
+        ALTER TABLE deepseek_code_sa_tasks DROP COLUMN tester_agent_status;
+        PRAGMA user_version=21;";
+
+    let tmp = tempdir()?;
+    drop(Stores::open(tmp.path())?);
+    let db = global(tmp.path());
+    db.execute_batch(SOURCE)?;
+    let spec = serde_json::json!({
+        "title":"upgrade","workspace":tmp.path(),"targets":[],"goal":"preserve evidence"
+    })
+    .to_string();
+    for (id, phase, status) in [
+        ("old", "FINALIZING", "COMPLETED"),
+        ("live", "DISCOVERING", "QUEUED"),
+    ] {
+        db.execute("INSERT INTO deepseek_code_sa_tasks(task_id,router_session_id,pair_id,title,spec_json,phase,status,created_at,updated_at)
+            VALUES(?1,'router',?1,'upgrade',?2,?3,?4,'before','before')", [id, &spec, phase, status])?;
+    }
+    db.execute_batch("INSERT INTO deepseek_code_sa_events(event_id,task_id,pair_id,sequence,event_type,operation_id,timestamp,payload_json,processed)
+        VALUES('done','old','old',1,'TASK_COMPLETED','complete','before','{}',1);
+        INSERT INTO deepseek_code_sa_completion_evidence VALUES('done','reviewer','original-incarnation',42);
+        INSERT INTO deepseek_code_sa_reports VALUES('review','report-op','old','REVIEW',1,0,'{}','before',0);")?;
+    drop(db);
+
+    for _ in 0..2 {
+        let stores = Arc::new(Stores::open(tmp.path())?);
+        let tasks = TaskStore::new(stores, tmp.path().into());
+        for (id, status) in [("old", Status::Completed), ("live", Status::Queued)] {
+            let task = tasks.get_task(id)?.unwrap();
+            assert_eq!(task.status, status);
+            assert_eq!(task.tester.agent_status, AgentStatus::Idle);
+            assert_eq!(task.tester.session_id, None);
+            assert_eq!(task.updated_at, "before");
+        }
+        assert_eq!(tasks.events("old")?.len(), 1);
+        assert!(tasks.events("old")?[0].processed);
+        assert_eq!(tasks.reports("old")?[0].report_id, "review");
+        let db = global(tmp.path());
+        assert_eq!(query::<i64>(&db, "PRAGMA user_version"), 22);
+        assert_eq!(query::<i64>(&db, "SELECT count(*) FROM deepseek_code_sa_completion_evidence
+            WHERE event_id='done' AND session_id='reviewer' AND incarnation='original-incarnation' AND content_revision=42"), 1);
+        assert_eq!(
+            query::<i64>(
+                &db,
+                "SELECT count(*) FROM deepseek_code_sa_member_sessions WHERE role='tester'"
+            ),
+            0
+        );
+    }
+
+    // A malformed v21 source must fail validation before the first schema write.
+    // A name collision during trigger installation must roll back both added columns.
+    for damage in [
+        "ALTER TABLE deepseek_code_session_inbox DROP COLUMN notice_title",
+        "CREATE TRIGGER sa_bind_tester AFTER UPDATE ON deepseek_code_sa_tasks BEGIN SELECT 1; END",
+    ] {
+        let broken = tempdir()?;
+        drop(Stores::open(broken.path())?);
+        let db = global(broken.path());
+        db.execute_batch(SOURCE)?;
+        db.execute_batch(damage)?;
+        drop(db);
+        assert!(Stores::open(broken.path()).is_err());
+        let db = global(broken.path());
+        assert_eq!(query::<i64>(&db, "PRAGMA user_version"), 21);
+        assert_eq!(
+            query::<i64>(
+                &db,
+                "SELECT count(*) FROM pragma_table_info('deepseek_code_sa_tasks')
+            WHERE name IN ('tester_session_id','tester_agent_status')"
+            ),
+            0
+        );
+    }
+    Ok(())
+}

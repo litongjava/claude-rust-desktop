@@ -548,6 +548,19 @@ async fn sdk_toolscript_super_gates_precede_the_approval_host() {
                 .create(root.path(), "fixture-model", "fixture")
                 .unwrap();
             super_agent::role::set(&db, &router, Role::Router).unwrap();
+            let shard = db.open_session(&router).unwrap();
+            let manager = deepseek_code_core::runtime::default_permissions();
+            deepseek_code_core::services::permission_updates::load_settings(
+                &data,
+                root.path(),
+                true,
+            )
+            .unwrap()
+            .apply(&manager, &router, Default::default())
+            .unwrap();
+            manager
+                .own_router_policy(&shard, &Arc::new(shard.acquire_execution().unwrap()))
+                .unwrap();
             let runtime = ToolRuntime {
                 db: db.clone(),
                 data_dir: data.clone(),

@@ -200,6 +200,8 @@ fn auto_mode() -> bool {
 pub(crate) fn carry<R>(
     work: impl FnOnce() -> R + Send + 'static,
 ) -> impl FnOnce() -> R + Send + 'static {
+    let scope = crate::foreground::scope();
+    let work = move || crate::foreground::SCOPE.sync_scope(scope.into(), work);
     let roots = ALLOWED.try_with(Clone::clone).unwrap_or_default();
     let manager = PERMISSIONS.try_with(Clone::clone).unwrap_or_default();
     let exact = EXACT_WRITE.try_with(Clone::clone).unwrap_or_default();

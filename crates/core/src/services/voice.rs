@@ -56,11 +56,11 @@ pub async fn transcribe(context: &ServiceContext<impl crate::db::session_store::
         .timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let response = client
+    let request = client
         .post(config.endpoint)
         .bearer_auth(token)
-        .multipart(form)
-        .send()
+        .multipart(form);
+    let response = crate::foreground::send(request)
         .await
         .context("Audio transcription connection failed")?;
     ensure!(

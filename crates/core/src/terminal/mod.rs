@@ -282,6 +282,10 @@ impl PtyManager {
         }
         let requested = shell.as_deref().map(|name| name.strip_suffix(".exe").unwrap_or(name));
         let resolved = settings.resolve(requested, true)?;
+        anyhow::ensure!(
+            resolved.name != "brush",
+            "brush is an in-process command shell and does not provide an interactive PTY; select bash, pwsh, or wsl for terminalDefault"
+        );
         if let Some(wsl) = &resolved.wsl {
             let cwd_path = cwd.as_ref().map(std::path::PathBuf::from).unwrap_or(std::env::current_dir()?);
             anyhow::ensure!(cwd_path.is_dir(), "Terminal working directory does not exist");

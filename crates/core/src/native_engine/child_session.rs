@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, thiserror::Error)]
+#[error("Child session still has an active execution; stop it before resuming")]
+pub(crate) struct ActiveChildExecution;
+
 /// Prefix of the durable ownership record written for every launched child.
 pub const OWNER_KEY_PREFIX: &str = "child-owner.";
 
@@ -261,7 +265,7 @@ pub(crate) async fn prepare_child_session(
             // Never start a second process for a session that is still executing.
             ensure!(
                 !context.db.select_session(session)?.execution_active(&context.paths.data_dir)?,
-                "Child session still has an active execution; stop it before resuming"
+                ActiveChildExecution
             );
             let stored = child
                 .workspace_path
@@ -544,6 +548,16 @@ pub(crate) fn launch_prepared_child(prepared: PreparedChildLaunch) -> Result<Chi
         owners,
     } = prepared;
     let _owners = owners.hold(&context.db)?;
+    if matches!(
+        &member_binding,
+        Some((_, crate::super_agent::MemberRole::Tester))
+    ) {
+        ownership.job_id = Some(
+            reserved_job_id
+                .clone()
+                .context("Missing reserved Tester job")?,
+        );
+    }
     ownership.status = "starting".into();
     ownership.updated_at = chrono::Utc::now().to_rfc3339();
     ownership.last_error = None;
@@ -552,15 +566,19 @@ pub(crate) fn launch_prepared_child(prepared: PreparedChildLaunch) -> Result<Chi
     if let Some((task_id, member)) = &member_binding {
         let store =
             crate::super_agent::TaskStore::new(context.db.clone(), context.paths.data_dir.clone());
-        match member {
-            crate::super_agent::MemberRole::Coder => {
-                store.set_sessions(task_id, Some(&session_id), None)
-            }
-            crate::super_agent::MemberRole::Reviewer => {
-                store.set_sessions(task_id, None, Some(&session_id))
-            }
+        store
+            .bind_member(task_id, *member, &session_id, owners.child_incarnation())
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        if *member == crate::super_agent::MemberRole::Tester {
+            crate::super_agent::tester::submission::prepare_workspace(
+                &store,
+                task_id,
+                reserved_job_id
+                    .as_deref()
+                    .context("Missing reserved Tester job")?,
+                &workspace,
+            )?;
         }
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     }
 
     let mut invocation = match &invocation {

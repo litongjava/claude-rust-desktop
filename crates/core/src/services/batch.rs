@@ -375,6 +375,7 @@ pub fn start(
         "Repository HEAD changed since planning; generate a new plan"
     );
     let dir = directory(root, id)?;
+    crate::foreground::check()?;
     // Durable one-shot claim prevents two frontends from launching the same plan.
     let _claim = fs::OpenOptions::new()
         .write(true)
@@ -399,7 +400,7 @@ pub fn start(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    match command.spawn() {
+    match crate::foreground::launch(|| command.spawn()) {
         Ok(mut child) => {
             std::thread::spawn(move || {
                 let _ = child.wait();

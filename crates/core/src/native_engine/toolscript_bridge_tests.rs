@@ -1228,3 +1228,284 @@ async fn router_can_load_toolscript_but_nested_edits_hit_the_direct_call_gate() 
     }
     assert!(!project.join("blocked.txt").exists());
 }
+
+#[tokio::test]
+async fn member_permissions_matrix() -> Result<()> {
+    use crate::permissions::rules::PermissionAction::{Allow, Confirm, Deny};
+    use crate::services::permission_updates::{load_settings, Updates};
+    use crate::super_agent::{crp::ToolRuntime, role, Role, TaskSpec};
+    use std::collections::HashMap;
+
+    crate::config::OrchestrationConfig::init_global()?;
+    let temp = tempfile::tempdir()?;
+    let project = temp.path().join("workspace");
+    let data = temp.path().join("data");
+    std::fs::create_dir_all(project.join(".claude"))?;
+    std::fs::write(project.join("file.txt"), "member read")?;
+    let db = crate::runtime::RuntimePaths::new(data.clone())?.open_database()?;
+    let sessions = crate::runtime::SessionStore::new(db.clone());
+    let router = sessions.create(&project, "fixture", "fixture")?;
+    let coder = sessions.create(&project, "fixture", "fixture")?;
+    let reviewer = sessions.create(&project, "fixture", "fixture")?;
+    role::set(&db, &router, Role::Router)?;
+    let runtime = |session: &str| ToolRuntime {
+        db: db.clone(),
+        data_dir: data.clone(),
+        session_id: session.into(),
+    };
+    let store = runtime(&router).store();
+    let task = store.create_task(
+        &router,
+        TaskSpec {
+            title: "Member permissions".into(),
+            workspace: project.clone(),
+            targets: vec![project.display().to_string()],
+            goal: "Read the fixture".into(),
+            requirements: vec![],
+            acceptance_criteria: vec![],
+            constraints: vec![],
+            out_of_scope: vec![],
+            target_branch: None,
+            repository_target_branches: Default::default(),
+        },
+        "create",
+    )?;
+    store.set_sessions(&task.task_id, Some(&coder), Some(&reviewer))?;
+    let policy = crate::runtime::default_permissions();
+    let shard = db.open_session(&router)?;
+    let tester = sessions.create(&project, "fixture", "fixture")?;
+    let child = db.open_session(&tester)?;
+    use crate::super_agent::store::TaskDatabase;
+    db.task_write("register Tester fixture", |tx| {
+        tx.execute(
+            "INSERT INTO deepseek_code_child_owners VALUES(?1,?2,'{}')",
+            [child.incarnation(), shard.incarnation()],
+        )?;
+        Ok(())
+    })?;
+    store.bind_member(
+        &task.task_id,
+        crate::super_agent::MemberRole::Tester,
+        &tester,
+        child.incarnation(),
+    )?;
+    let lease = Arc::new(shard.acquire_execution()?);
+    policy.own_router_policy(&shard, &lease)?;
+    let sdk = Updates::new(policy.clone(), router.clone());
+    let input = json!({"file_path":"file.txt"});
+    let rules = |action| HashMap::from([("Read".to_owned(), action)]);
+    let settings = project.join(".claude/settings.json");
+    use crate::db::session_store::settings::PERMISSIONS;
+    let update = |source: &str, deny: bool| -> Result<()> {
+        let next = if deny { rules(Deny) } else { HashMap::new() };
+        if source == "sdk" {
+            return sdk.apply(&json!([{"type":if deny {"addRules"} else {"removeRules"},
+                "destination":"session","behavior":"deny","rules":[{"toolName":"Read"}]}]));
+        }
+        policy.change_policy(&router, || match source {
+            "cli" => policy.set_launch_rules(&router, next),
+            "project" => {
+                std::fs::write(
+                    &settings,
+                    json!({"permissions":{"deny":if deny {vec!["Read"]} else {vec![]}}})
+                        .to_string(),
+                )?;
+                policy.set_launch_rules(&router, load_settings(&data, &project, true)?.rules)
+            }
+            "saved" => {
+                shard
+                    .repository()
+                    .set_preference(PERMISSIONS, Some(&next))?;
+                policy.set_session_rules(
+                    &router,
+                    shard.repository().preference(PERMISSIONS)?.unwrap(),
+                );
+                Ok(())
+            }
+            _ => unreachable!(),
+        })
+    };
+    let script = r#"try { return await tools.call("Read", {file_path:"file.txt"}) } catch (error) { return error.message }"#;
+    let ordinary = sessions.create(&project, "fixture", "fixture")?;
+    let mut h = harness(&project, PermissionMode::AcceptEdits);
+    h.executor = h
+        .executor
+        .with_conv_id(ordinary.clone())
+        .with_durable_super_agent(runtime(&ordinary))?;
+    let reads = crate::permissions::manager::RouterPolicy::read_count;
+    let start = reads();
+    assert!(
+        !h.executor
+            .execute_tool_call("Read", &input, "ordinary")
+            .await
+            .2
+    );
+    assert!(run(&mut h, script, json!(null), "ordinary-nested")
+        .await?
+        .value
+        .to_string()
+        .contains("member read"));
+    assert_eq!(
+        reads(),
+        start,
+        "ordinary native and ToolScript calls must skip policy storage"
+    );
+    for member in [&coder, &reviewer, &tester] {
+        for source in ["cli", "project", "saved", "sdk"] {
+            for before in [true, false] {
+                update(source, before)?;
+                let mut h = harness(&project, PermissionMode::AcceptEdits);
+                h.executor = h
+                    .executor
+                    .with_conv_id(member.clone())
+                    .with_durable_super_agent(runtime(member))?;
+                h.manager.set_launch_rules(member, rules(Allow))?;
+                if !before {
+                    let (_, text, failed) = h
+                        .executor
+                        .execute_tool_call("Read", &input, "initial")
+                        .await;
+                    assert!(!failed && text.contains("member read"), "{source}: {text}");
+                    update(source, true)?;
+                }
+                let start = reads();
+                let (_, text, failed) =
+                    h.executor.execute_tool_call("Read", &input, "native").await;
+                assert_eq!(reads() - start, 1, "one policy read per native admission");
+                assert!(
+                    failed && text.contains("Explicit tool deny"),
+                    "{source}/{before}: {text}"
+                );
+                let result = run(&mut h, script, json!(null), "nested").await?;
+                assert_eq!(reads() - start, 2, "one policy read per nested admission");
+                assert!(
+                    result.value.to_string().contains("Explicit tool deny"),
+                    "{source}/{before}: {result:?}"
+                );
+                update(source, false)?;
+                assert!(run(&mut h, script, json!(null), "released")
+                    .await?
+                    .value
+                    .to_string()
+                    .contains("member read"));
+            }
+        }
+        // Keep the two layers separate even for an identical pattern.
+        std::fs::write(&settings, r#"{"permissions":{"ask":["Read"]}}"#)?;
+        policy.change_policy(&router, || {
+            policy.set_launch_rules(&router, load_settings(&data, &project, true)?.rules)?;
+            shard
+                .repository()
+                .set_preference(PERMISSIONS, Some(&rules(Allow)))?;
+            policy.set_session_rules(
+                &router,
+                shard.repository().preference(PERMISSIONS)?.unwrap(),
+            );
+            Ok(())
+        })?;
+        let mut h = harness(&project, PermissionMode::AcceptEdits);
+        h.executor = h
+            .executor
+            .with_conv_id(member.clone())
+            .with_durable_super_agent(runtime(member))?;
+        h.manager.set_launch_rules(member, rules(Allow))?;
+        h.executor.refresh_member_policy()?;
+        assert!(matches!(
+            h.executor.check_permission("Read", &input, "ask").await,
+            PermissionResult::RequiresConfirmation(_)
+        ));
+        let mailbox = h.executor.permission_mailbox_handle();
+        let events = h.events.clone();
+        let allow_after_mode_change = async {
+            let request = loop {
+                if let Some(id) = events.lock().unwrap().iter().find_map(|e| match e {
+                    EngineEvent::ToolPermission { request_id, .. } => Some(request_id.clone()),
+                    _ => None,
+                }) {
+                    break id;
+                }
+                tokio::task::yield_now().await;
+            };
+            sdk.apply(&json!([{"type":"setMode","mode":"plan","destination":"session"}]))?;
+            crate::native_engine::permission_response::respond(
+                &mailbox,
+                &request,
+                crate::native_engine::permission_response::PermissionResponse::Text("allow".into()),
+            )
+            .await
+        };
+        let start = reads();
+        let ((_, reason, failed), response) =
+            tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    h.executor.execute_tool_call("Read", &input, "wait"),
+                    allow_after_mode_change
+                )
+            })
+            .await?;
+        response?;
+        assert!(
+            failed && reason.contains("Router permission policy changed"),
+            "{reason}"
+        );
+        assert_eq!(
+            reads() - start,
+            2,
+            "admission and post-approval revalidation"
+        );
+        h.executor.refresh_member_policy()?;
+        assert_eq!(h.manager.get_mode(), PermissionMode::PlanMode);
+        assert!(matches!(
+            h.executor
+                .check_permission("Write", &json!({"file_path":"file.txt"}), "plan")
+                .await,
+            PermissionResult::Denied(_)
+        ));
+        sdk.apply(&json!([{"type":"setMode","mode":"acceptEdits","destination":"session"}]))?;
+        update("project", false)?;
+        update("saved", false)?;
+        h.manager.set_launch_rules(member, rules(Confirm))?;
+        h.executor.refresh_member_policy()?;
+        assert!(matches!(
+            h.executor
+                .check_permission("Read", &input, "local-ask")
+                .await,
+            PermissionResult::RequiresConfirmation(_)
+        ));
+        assert_eq!(h.manager.get_mode(), PermissionMode::AcceptEdits);
+        policy.set_plan_launch_permissions(true, false);
+        crate::services::session_permission_mode::set(
+            &shard,
+            &router,
+            &policy,
+            PermissionMode::BypassPermissions,
+        )?;
+        h.executor.refresh_member_policy()?;
+        assert_eq!(h.manager.get_mode(), PermissionMode::BypassPermissions);
+        assert!(matches!(
+            h.executor
+                .check_permission("Read", &input, "local-ask-in-bypass")
+                .await,
+            PermissionResult::RequiresConfirmation(_)
+        ));
+        sdk.apply(&json!([{"type":"setMode","mode":"acceptEdits","destination":"session"}]))?;
+    }
+    let mut h = harness(&project, PermissionMode::BypassPermissions);
+    h.executor = h
+        .executor
+        .with_conv_id(reviewer.clone())
+        .with_durable_super_agent(runtime(&reviewer))?;
+    h.executor.refresh_member_policy()?;
+    shard.write(|w| w.clear_setting(crate::db::session_store::settings::ROUTER_POLICY))?;
+    let (_, reason, failed) = h
+        .executor
+        .execute_tool_call("Read", &input, "missing")
+        .await;
+    assert!(failed && reason.contains("No policy published"), "{reason}");
+    assert!(run(&mut h, script, json!(null), "missing-nested")
+        .await?
+        .value
+        .to_string()
+        .contains("No policy published"));
+    Ok(())
+}

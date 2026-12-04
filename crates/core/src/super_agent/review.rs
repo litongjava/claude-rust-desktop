@@ -76,10 +76,10 @@ pub fn definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             summary: None,
             name: "ArtifactRead".into(),
-            description: "Read one report body or one stored artifact of the current task (maximum 64 KiB). Paths and cross-task artifacts are rejected.".into(),
+            description: "Read a report or artifact by its filename in the current task. For a large Tester log, pass next_cursor as cursor to read the next 64 KiB.".into(),
             input_schema: json!({
                 "type":"object",
-                "properties":{"artifact_id":{"type":"string"}},
+                "properties":{"artifact_id":{"type":"string"},"cursor":{"type":"string"}},
                 "required":["artifact_id"],
                 "additionalProperties":false
             }),
@@ -154,7 +154,7 @@ fn cursor(input: &Value) -> Result<u64> {
     }
 }
 
-fn redact_text(text: &str) -> String {
+pub(super) fn redact_text(text: &str) -> String {
     let secrets: Vec<String> = [
         "DEEPSEEK_API_KEY",
         "ANTHROPIC_API_KEY",
@@ -380,8 +380,12 @@ fn artifact_read(store: &TaskStore, task: &TaskRecord, input: &Value) -> Result<
         metadata.file_type().is_file() && !metadata.file_type().is_symlink(),
         "Artifact is not a regular file"
     );
+    let test_log = name
+        .strip_prefix("test-")
+        .and_then(|s| s.strip_suffix(".log"))
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
     ensure!(
-        metadata.len() <= MAX_ARTIFACT_BYTES,
+        test_log || metadata.len() <= MAX_ARTIFACT_BYTES,
         "Artifact exceeds the read limit"
     );
     let canonical_directory = directory.canonicalize()?;
@@ -390,6 +394,29 @@ fn artifact_read(store: &TaskStore, task: &TaskRecord, input: &Value) -> Result<
         canonical.parent() == Some(canonical_directory.as_path()),
         "Artifact escaped the task directory"
     );
+    if test_log {
+        use std::io::{Read, Seek, SeekFrom};
+        let offset = cursor(input)?;
+        ensure!(
+            offset <= metadata.len(),
+            "Cursor is beyond the end of the log"
+        );
+        let mut file = std::fs::File::open(&canonical)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut page = Vec::new();
+        file.take(MAX_ARTIFACT_BYTES).read_to_end(&mut page)?;
+        // Stored test logs are already redacted UTF-8. Page on character boundaries.
+        let end = match std::str::from_utf8(&page) {
+            Ok(_) => page.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(e) => return Err(e.into()),
+        };
+        let next = offset + end as u64;
+        return Ok(
+            json!({"artifact_id":artifact_id,"kind":"file","path":canonical,"content":redact_text(std::str::from_utf8(&page[..end])?),
+            "next_cursor":(next < metadata.len()).then(||next.to_string())}),
+        );
+    }
     let bytes = std::fs::read(&canonical)?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     Ok(json!({
@@ -492,7 +519,7 @@ pub fn build_review_request(store: &TaskStore, task: &TaskRecord) -> Result<Valu
         .collect();
     let start_sequence = events.first().map(|event| event.sequence).unwrap_or(0);
     let end_sequence = events.last().map(|event| event.sequence).unwrap_or(0);
-    Ok(json!({
+    let mut request = json!({
         "review_request": {
             "task_id": task.task_id,
             "pair_id": task.pair_id,
@@ -525,7 +552,27 @@ pub fn build_review_request(store: &TaskStore, task: &TaskRecord) -> Result<Valu
                 }
             }
         }
-    }))
+    });
+    if task.tester.session_id.is_some() {
+        let stage = if task.phase == crate::super_agent::Phase::Reviewing {
+            "SUBMISSION"
+        } else {
+            "FINAL_DELIVERY"
+        };
+        if let Some(test) = current
+            .clone()
+            .rev()
+            .find(|r| r.kind == ReportKind::Test && r.body["stage"] == stage)
+        {
+            let plan = current.clone().find(|r| {
+                r.kind == ReportKind::TestPlan
+                    && Some(r.report_id.as_str()) == test.body["test_plan_report_id"].as_str()
+            });
+            request["review_request"]["tester_evidence"] = json!({"report_id":test.report_id,
+                "plan":plan.map(|r|&r.body["plan"]), "checks":test.body["acceptance_results"]});
+        }
+    }
+    Ok(request)
 }
 
 /// Final-delivery review request. It binds the immutable integrated versions

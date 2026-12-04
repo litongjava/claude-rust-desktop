@@ -1034,7 +1034,7 @@ fn super_agent_executor(
         model: serde_json::from_value(json!({"id":"fixture","name":"fixture","enabled":true,"supports_vision":false,"supports_web_search":false})).unwrap(),
     };
     let (tx, _events) = mpsc::channel(16);
-    ToolLoopExecutor::new(
+    let executor = ToolLoopExecutor::new(
         provider,
         vec![],
         Some("base".into()),
@@ -1047,7 +1047,10 @@ fn super_agent_executor(
         crate::data_layout::DataLayout::from_root(&runtime.data_dir).config_file("config.json"),
     )
     .with_conv_id(runtime.session_id.clone())
-    .with_super_agent(role, member, runtime)
+    .bind_super_agent(role, runtime)
+    .unwrap();
+    assert_eq!(executor.super_agent_member, member);
+    executor
 }
 
 pub(crate) fn super_agent_runtime_fixture(
@@ -1144,6 +1147,10 @@ async fn router_tool_visibility_and_execution_guard_are_enforced_at_runtime() {
     coder_runtime.db.create(&router,Default::default()).unwrap();
     crate::super_agent::role::set(&coder_runtime.db, &router, crate::super_agent::Role::Router)
         .unwrap();
+    let owner = coder_runtime.db.open_session(&router).unwrap();
+    crate::runtime::default_permissions()
+        .own_router_policy(&owner, &Arc::new(owner.acquire_execution().unwrap()))
+        .unwrap();
     let store = coder_runtime.store();
     let spec = crate::super_agent::TaskSpec {
         title: "Runtime".into(),
@@ -1166,6 +1173,7 @@ async fn router_tool_visibility_and_execution_guard_are_enforced_at_runtime() {
         Some(crate::super_agent::MemberRole::Coder),
         coder_runtime.clone(),
     );
+    member_executor.refresh_member_policy().unwrap();
     let names: Vec<String> = member_executor
         .tool_definitions()
         .unwrap()
@@ -1337,6 +1345,10 @@ async fn coder_exit_plan_requires_the_current_approval_and_inherits_the_router_m
         crate::permissions::PermissionMode::AcceptEdits,
     )
     .unwrap();
+    let owner = runtime.db.open_session(&router).unwrap();
+    manager
+        .own_router_policy(&owner, &Arc::new(owner.acquire_execution().unwrap()))
+        .unwrap();
     manager.set_mode(crate::permissions::PermissionMode::PlanMode);
     let mut executor = super_agent_executor(
         crate::super_agent::Role::Agent,

@@ -162,17 +162,20 @@ enum Message {
     Watch(WatchRequest),
 }
 
+type InputEvent = (PromptEvent, crate::worker_frontend::ActionOrigin);
+
 struct Request {
     cancelled: Arc<AtomicBool>,
+    on_interrupt: Option<Box<dyn FnOnce() + Send>>,
     prompt: String,
     repl: bool,
     /// Echo typed text as dots (API keys).
     secret: bool,
-    response: oneshot::Sender<io::Result<Option<PromptEvent>>>,
+    response: oneshot::Sender<io::Result<Option<InputEvent>>>,
 }
 
 struct PendingRead {
-    receive: oneshot::Receiver<io::Result<Option<PromptEvent>>>,
+    receive: oneshot::Receiver<io::Result<Option<InputEvent>>>,
     cancelled: Arc<AtomicBool>,
     repl: bool,
 }
@@ -184,7 +187,7 @@ pub struct TerminalInput {
     requests: std::sync::mpsc::Sender<Message>,
     pending: Option<PendingRead>,
     fixture: Option<mpsc::UnboundedReceiver<String>>,
-    queued: std::collections::VecDeque<PromptEvent>,
+    queued: std::collections::VecDeque<InputEvent>,
     effort: Arc<std::sync::Mutex<Option<String>>>,
     status_bar: Arc<std::sync::Mutex<Option<super::status_bar::StatusBarData>>>,
     effort_steps: mpsc::UnboundedReceiver<bool>,
@@ -321,7 +324,17 @@ impl TerminalInput {
                     read_plain(&mut plain, &request.prompt)
                         .map(|value| value.map(PromptEvent::Line))
                 };
-                let _ = request.response.send(result);
+                if result
+                    .as_ref()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::Interrupted)
+                    && !request.cancelled.load(Ordering::Acquire)
+                {
+                    if let Some(publish) = request.on_interrupt {
+                        publish();
+                    }
+                }
+                let origin = crate::worker_frontend::Shutdown::explicit_action();
+                let _ = request.response.send(result.map(|event| event.map(|e| (e, origin))));
             }
         });
         Self {
@@ -504,20 +517,20 @@ impl TerminalInput {
     }
 
     pub fn queue_permission_cycle(&mut self) {
-        self.queued.push_back(PromptEvent::CyclePermission);
+        self.queued.push_back((PromptEvent::CyclePermission, Default::default()));
     }
 
     pub fn queue_prompt(&mut self, prompt: String) {
-        self.queued.push_back(PromptEvent::Line(prompt));
+        self.queued.push_back((PromptEvent::Line(prompt), Default::default()));
     }
     pub fn queue_scheduled(&mut self, prompt: String) {
-        self.queued.push_back(PromptEvent::Scheduled(prompt));
+        self.queued.push_back((PromptEvent::Scheduled(prompt), Default::default()));
     }
 
     /// Takes back waiting prompts the user can see, leaving everything else queued.
     pub fn take_prompts(&mut self, shown: &[String]) -> Vec<String> {
         let mut taken = Vec::new();
-        self.queued.retain(|event| match event {
+        self.queued.retain(|(event, _)| match event {
             PromptEvent::Line(text) if shown.contains(text) => {
                 taken.push(text.clone());
                 false
@@ -598,11 +611,30 @@ impl TerminalInput {
         }
     }
 
-    pub async fn read_prompt(&mut self, prompt: &str) -> io::Result<Option<PromptEvent>> {
+    /// Queued drafts retain their ordinary user provenance for submission,
+    /// but only a fresh editor submission can acknowledge an interrupted turn.
+    pub(crate) async fn frontend_prompt(&mut self, prompt: &str) -> io::Result<Option<InputEvent>> {
         if let Some(queued) = self.queued.pop_front() {
             return Ok(Some(queued));
         }
-        self.read(prompt, true).await
+        self.read_with(prompt, true, false, None).await
+    }
+
+    #[cfg(test)]
+    pub async fn read_prompt(&mut self, prompt: &str) -> io::Result<Option<PromptEvent>> {
+        Ok(self.frontend_prompt(prompt).await?.map(|(event, _)| event))
+    }
+
+    fn take_cancelled_answer(&mut self) -> Option<PendingRead> {
+        let pending = self.pending.take_if(|pending| !pending.repl)?;
+        pending.cancelled.store(true, Ordering::Release);
+        Some(pending)
+    }
+
+    /// A stopped turn no longer owns an answer. The sole input thread finishes
+    /// this read before servicing the next prompt, even without waiting for it.
+    pub(crate) fn abandon_answer(&mut self) {
+        drop(self.take_cancelled_answer());
     }
 
     /// Dismiss only the outstanding answer generation and wait until the sole OS
@@ -613,16 +645,15 @@ impl TerminalInput {
                 "Cannot dismiss an ordinary prompt as an approval",
             ));
         }
-        if let Some(mut pending) = self.pending.take() {
-            pending.cancelled.store(true, Ordering::Release);
-            let _ = (&mut pending.receive).await;
+        if let Some(pending) = self.take_cancelled_answer() {
+            let _ = pending.receive.await;
         }
         Ok(())
     }
 
     /// Like `read_answer`, but typed text is shown as dots.
     pub async fn read_secret(&mut self, prompt: &str) -> io::Result<Option<String>> {
-        match self.read_with(prompt, false, true).await? {
+        match self.read_with(prompt, false, true, None).await?.map(|(event, _)| event) {
             Some(PromptEvent::Line(line)) => Ok(Some(line)),
             None => Ok(None),
             Some(
@@ -634,7 +665,15 @@ impl TerminalInput {
     }
 
     pub async fn read_answer(&mut self, prompt: &str) -> io::Result<Option<String>> {
-        match self.read(prompt, false).await? {
+        self.read_answer_with_interrupt(prompt, None).await
+    }
+
+    pub(crate) async fn read_answer_with_interrupt(
+        &mut self,
+        prompt: &str,
+        on_interrupt: Option<Box<dyn FnOnce() + Send>>,
+    ) -> io::Result<Option<String>> {
+        match self.read_with(prompt, false, false, on_interrupt).await?.map(|(event, _)| event) {
             Some(PromptEvent::Line(line)) => Ok(Some(line)),
             None => Ok(None),
             Some(
@@ -652,24 +691,22 @@ impl TerminalInput {
         self.read_answer("").await.ok().flatten()
     }
 
-    async fn read(&mut self, prompt: &str, repl: bool) -> io::Result<Option<PromptEvent>> {
-        self.read_with(prompt, repl, false).await
-    }
-
     async fn read_with(
         &mut self,
         prompt: &str,
         repl: bool,
         secret: bool,
-    ) -> io::Result<Option<PromptEvent>> {
+        on_interrupt: Option<Box<dyn FnOnce() + Send>>,
+    ) -> io::Result<Option<InputEvent>> {
         if let Some(fixture) = self.fixture.as_mut() {
-            return Ok(fixture.recv().await.map(PromptEvent::Line));
+            return Ok(fixture.recv().await.map(|line| (PromptEvent::Line(line), crate::worker_frontend::Shutdown::explicit_action())));
         }
         if self.pending.is_none() {
             let (response, receive) = oneshot::channel();
             let cancelled = Arc::new(AtomicBool::new(false));
             self.requests
                 .send(Message::Read(Request {
+                    on_interrupt,
                     cancelled: cancelled.clone(),
                     prompt: prompt.into(),
                     repl,
@@ -687,7 +724,7 @@ impl TerminalInput {
         // There is never a second reader racing for stdin or losing its next line.
         let result = tokio::select! {
             result = &mut self.pending.as_mut().unwrap().receive => result,
-            Some(up) = self.effort_steps.recv(), if repl => return Ok(Some(PromptEvent::StepEffort(up))),
+            Some(up) = self.effort_steps.recv(), if repl => return Ok(Some((PromptEvent::StepEffort(up), Default::default()))),
         };
         self.pending = None;
         result.unwrap_or_else(|_| {
@@ -713,7 +750,7 @@ mod recall_tests {
         assert!(input.take_prompts(&["waiting".into()]).is_empty());
         assert_eq!(input.queued.len(), 2);
         assert!(
-            matches!(input.queued.front(), Some(PromptEvent::Line(text)) if text == "/compact")
+            matches!(input.queued.front(), Some((PromptEvent::Line(text), _)) if text == "/compact")
         );
     }
 
@@ -782,6 +819,26 @@ mod tests {
         assert!(!TerminalInput::new().is_fixture());
     }
 
+    #[test]
+    fn a_stopped_turn_releases_only_its_answer_before_the_reader_replies() {
+        for repl in [false, true] {
+            let mut input = TerminalInput::from(mpsc::unbounded_channel().1);
+            let (reply, receive) = oneshot::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            input.pending = Some(PendingRead {
+                receive,
+                cancelled: cancelled.clone(),
+                repl,
+            });
+
+            input.abandon_answer();
+
+            assert_eq!(input.pending.is_some(), repl);
+            assert_eq!(cancelled.load(Ordering::Acquire), !repl);
+            assert_eq!(reply.send(Ok(None)).is_ok(), repl);
+        }
+    }
+
     #[tokio::test]
     async fn effort_shortcuts_keep_the_same_pending_editor_read() {
         let (requests, receive) = std::sync::mpsc::channel();
@@ -822,7 +879,7 @@ mod tests {
         );
         request
             .response
-            .send(Ok(Some(PromptEvent::Line("unchanged draft".into()))))
+            .send(Ok(Some((PromptEvent::Line("unchanged draft".into()), Default::default()))))
             .unwrap();
         assert!(
             matches!(input.read_prompt("prompt").await.unwrap(), Some(PromptEvent::Line(line)) if line == "unchanged draft")
@@ -920,7 +977,7 @@ mod tests {
             // Even an answer already typed in the losing generation is discarded.
             first
                 .response
-                .send(Ok(Some(PromptEvent::Line("stale yes".into()))))
+                .send(Ok(Some((PromptEvent::Line("stale yes".into()), Default::default()))))
                 .unwrap();
             let Message::Read(second) = receive.recv().unwrap() else {
                 panic!()
@@ -928,7 +985,7 @@ mod tests {
             assert!(!second.cancelled.load(Ordering::Acquire));
             second
                 .response
-                .send(Ok(Some(PromptEvent::Line("fresh no".into()))))
+                .send(Ok(Some((PromptEvent::Line("fresh no".into()), Default::default()))))
                 .unwrap();
         });
         assert!(tokio::time::timeout(

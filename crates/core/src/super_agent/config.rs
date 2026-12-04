@@ -45,11 +45,28 @@ pub struct AgentSelection {
     pub model: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TesterSelection {
+    pub enabled: bool,
+    pub model: Option<String>,
+}
+
+impl Default for TesterSelection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            model: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AgentsConfig {
     pub coder: AgentSelection,
     pub reviewer: AgentSelection,
+    pub tester: TesterSelection,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,13 +180,43 @@ impl SuperAgentConfig {
         Ok(config)
     }
 
+    /// Update one member setting without discarding other settings or the legacy effective policy.
+    pub fn set_member(context: &ServiceContext, field: &str, value: &str) -> Result<()> {
+        use crate::services::shell_settings::{document, save_document};
+        let (role, key) = field
+            .split_once('.')
+            .context("Use coder.model, reviewer.model, tester.model or tester.enabled")?;
+        let value = match (role, key) {
+            ("coder" | "reviewer" | "tester", "model") if value == "inherit" => {
+                serde_json::Value::Null
+            }
+            ("coder" | "reviewer" | "tester", "model") => value.into(),
+            ("tester", "enabled") => value
+                .parse::<bool>()
+                .context("Use true or false for tester.enabled")?
+                .into(),
+            _ => bail!("Use coder.model, reviewer.model, tester.model or tester.enabled"),
+        };
+        let path = context.paths.layout().config_file("settings.json");
+        let _lock = crate::services::permission_updates::lock_settings(&path)?;
+        let root = &context.paths.data_dir;
+        let mut settings = document(root)?;
+        if settings[SETTINGS_KEY].is_null() {
+            settings[SETTINGS_KEY] = serde_json::to_value(Self::load(context)?)?;
+        }
+        settings[SETTINGS_KEY]["agents"][role][key] = value;
+        parse(&settings[SETTINGS_KEY])?;
+        save_document(root, &settings)
+    }
+
     pub fn validate(&self) -> Result<()> {
-        for (label, selection) in [
-            ("router", &self.router),
-            ("coder", &self.agents.coder),
-            ("reviewer", &self.agents.reviewer),
+        for (label, model) in [
+            ("router", &self.router.model),
+            ("coder", &self.agents.coder.model),
+            ("reviewer", &self.agents.reviewer.model),
+            ("tester", &self.agents.tester.model),
         ] {
-            if let Some(model) = &selection.model {
+            if let Some(model) = model {
                 anyhow::ensure!(
                     !model.trim().is_empty()
                         && model.len() <= 200
@@ -217,6 +264,7 @@ impl SuperAgentConfig {
         let configured = match role {
             AgentModelRole::Coder => self.agents.coder.model.as_deref(),
             AgentModelRole::Reviewer => self.agents.reviewer.model.as_deref(),
+            AgentModelRole::Tester => self.agents.tester.model.as_deref(),
         };
         let Some(configured) = configured.filter(|value| !value.trim().is_empty()) else {
             return (router_model.clone(), None);
@@ -244,6 +292,7 @@ impl SuperAgentConfig {
 pub enum AgentModelRole {
     Coder,
     Reviewer,
+    Tester,
 }
 
 impl AgentModelRole {
@@ -251,6 +300,7 @@ impl AgentModelRole {
         match self {
             Self::Coder => "coder",
             Self::Reviewer => "reviewer",
+            Self::Tester => "tester",
         }
     }
 }
@@ -364,6 +414,42 @@ mod tests {
             "enabled": true
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn tester_settings_resolution_matrix() {
+        let router = model("router-model", true);
+        let mut provider = provider();
+        let resolve = |config: &SuperAgentConfig, provider: &Provider| {
+            config.resolve_agent_model(AgentModelRole::Tester, &router, provider)
+        };
+        for settings in [
+            json!({}),
+            json!({"agents":{"tester":{}}}),
+            json!({"agents":{"tester":{"model":null}}}),
+        ] {
+            let config = parse(&settings).unwrap();
+            assert!(config.agents.tester.enabled);
+            let (model, warning) = resolve(&config, &provider);
+            assert_eq!(model.id, router.id);
+            assert!(warning.is_none());
+        }
+        let explicit =
+            parse(&json!({"agents":{"tester":{"enabled":false,"model":"coder-model"}}})).unwrap();
+        assert!(!explicit.agents.tester.enabled);
+        let (chosen, warning) = resolve(&explicit, &provider);
+        assert_eq!(chosen.id, "coder-model");
+        assert!(warning.is_none());
+        provider.models[1].enabled = false;
+        for id in ["missing", "coder-model"] {
+            let config = parse(&json!({"agents":{"tester":{"model":id}}})).unwrap();
+            let (chosen, warning) = resolve(&config, &provider);
+            assert_eq!(chosen.id, router.id);
+            let warning = warning.unwrap();
+            assert_eq!(warning.role, AgentModelRole::Tester);
+            assert_eq!(warning.configured, id);
+        }
+        assert!(parse(&json!({"agents":{"tester":{"model":"  "}}})).is_err());
     }
 
     #[test]

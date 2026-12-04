@@ -827,3 +827,100 @@ fn router_operations_require_the_task_creation_incarnation() -> anyhow::Result<(
     );
     Ok(())
 }
+
+#[test]
+fn tester_tool_and_submission_authority_matrix() -> Result<()> {
+    crate::super_agent::tester::tests::authority_matrix()
+}
+
+#[tokio::test]
+async fn tester_status_and_send_projection() -> Result<()> {
+    let (_root, store, task) = crate::super_agent::tester::tests::completion_fixture(1).await?;
+    role::set(store.db(), &task.router_session_id, Role::Router)?;
+    let runtime = ToolRuntime {
+        db: store.db().clone(),
+        data_dir: store.data_dir().into(),
+        session_id: task.router_session_id.clone(),
+    };
+    let input = json!({"task_id":task.task_id});
+    let before = store.events(&task.task_id)?;
+    let shown = execute(&runtime, "CrpShow", input.clone(), "show")?;
+    let listed = execute(&runtime, "CrpList", json!({}), "list")?;
+    let tester = &shown["tester"];
+    assert_eq!(listed["tasks"][0]["tester"], *tester);
+    assert_eq!(tester["stage"], "FINAL_DELIVERY");
+    assert_eq!(tester["state"], "PASS");
+    assert_eq!(tester["report_current"], true);
+    let row = &tester["report"]["acceptance_results"][0]["tests"][0];
+    assert_eq!(row["quote"], "fixture");
+    assert!(PathBuf::from(row["log_path"].as_str().unwrap()).is_file());
+    assert_eq!(store.events(&task.task_id)?, before);
+    let mut stale = task.clone();
+    stale.review_round += 1;
+    let projection = crate::super_agent::status::project(
+        &store,
+        &stale,
+        &Default::default(),
+        &store.reports(&task.task_id)?,
+    )?;
+    assert_eq!(projection.state, "STALE");
+    assert!(!projection.report_current);
+    // Real messages require UUID endpoints. Use the registered sessions of the CRP fixture.
+    let f = Fixture::new();
+    let assigned = f.task();
+    use crate::db::session_store::WorkerDirectory;
+    let tester = f.db.open_session(&f.outsider)?;
+    let pair = f.db.worker_pair(&f.router, tester.id())?;
+    f.db.save_child_owner(
+        &pair,
+        &crate::native_engine::child_session::ChildOwnership {
+            parent_session_id: f.router.clone(),
+            agent_type: "general".into(),
+            description: "Tester".into(),
+            mode: "background".into(),
+            status: "completed".into(),
+            job_id: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            last_error: None,
+        },
+    )?;
+    f.store().bind_member(
+        &assigned.task_id,
+        MemberRole::Tester,
+        tester.id(),
+        tester.incarnation(),
+    )?;
+    let message = execute(
+        &f.runtime,
+        "CrpSend",
+        json!({"task_id":assigned.task_id,"to":"tester","content":"Inspect the log."}),
+        "send-tester",
+    )?;
+    assert_eq!(message["recipient"], tester.id());
+    // A changed candidate remains unsigned through both settings changes.
+    let mut repo = task.repositories[0].clone();
+    repo.integrated_commit = repo.submitted_commit.clone();
+    store.save_repo(&repo)?;
+    let context = runtime.context()?;
+    for (enabled, state) in [("false", "DISABLED"), ("true", "STALE")] {
+        crate::super_agent::SuperAgentConfig::set_member(&context, "tester.enabled", enabled)?;
+        let shown = execute(&runtime, "CrpShow", input.clone(), "read-stale")?;
+        assert_eq!(shown["tester"]["state"], state);
+        let current_sha = &shown["tester"]["pinned_versions"][0]["tested_commit_sha"];
+        assert_eq!(current_sha.as_str(), repo.integrated_commit.as_deref());
+        assert_ne!(
+            *current_sha,
+            shown["tester"]["report"]["tested_versions"][0]["tested_commit_sha"]
+        );
+        assert_eq!(shown["tester"]["report_current"], false);
+        assert!(store
+            .complete_task(
+                &task.task_id,
+                "attempt-stale-completion",
+                &Default::default()
+            )
+            .is_err());
+    }
+    Ok(())
+}

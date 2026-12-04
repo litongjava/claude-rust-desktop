@@ -49,8 +49,7 @@ pub fn report_startup_error(cli: &Cli, error: &anyhow::Error) -> io::Result<()> 
             "is_error": true, "error": format!("{error:#}")
         });
         let mut stdout = io::stdout().lock();
-        serde_json::to_writer(&mut stdout, &result)?;
-        writeln!(stdout)?;
+        crate::terminal_output::write_record(&mut stdout, format_args!("{result}"))?;
         stdout.flush()?;
     }
     Ok(())

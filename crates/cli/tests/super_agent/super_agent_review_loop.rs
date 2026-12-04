@@ -328,6 +328,10 @@ impl DeliveryMode {
 
 #[derive(Default)]
 struct MockState {
+    tester_spec: Option<TaskSpec>,
+    repeat_defect: bool,
+    interrupt_tester: bool,
+    reject_submission: bool,
     requests: Mutex<Vec<Value>>,
     released: Mutex<HashSet<String>>,
     /// Per-turn step counter keyed by the role and the turn's instruction text.
@@ -578,7 +582,9 @@ async fn coder_response(
                     "Bash",
                     json!({
                         "shell":"sh",
-                        "command":"git rev-parse develop && git merge --no-edit develop >/dev/null && git rev-parse HEAD",
+                        "command":if state.tester_spec.is_some() {
+                            "git rev-parse develop && git merge --no-edit develop >/dev/null && git commit -q --allow-empty -m final-candidate && git rev-parse HEAD"
+                        } else { "git rev-parse develop && git merge --no-edit develop >/dev/null && git rev-parse HEAD" },
                         "timeout":60000
                     }),
                 ),
@@ -633,7 +639,8 @@ async fn coder_response(
                     "fix-bash",
                     "Bash",
                     json!({"shell":"sh","command":format!(
-                        "printf '{CORRECTED_CONTENT}\\n' > file.txt && git add file.txt && git commit -q -m 'apply reviewed correction'"
+                        "printf '{}\\n' > file.txt && git add file.txt && git commit -q -m 'apply reviewed correction'",
+                        if state.repeat_defect { "value=3" } else { CORRECTED_CONTENT }
                     ),"timeout":30000}),
                 ),
                 "tool_calls",
@@ -729,6 +736,17 @@ async fn reviewer_response(
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    let accepted = |evidence: &[&str]| {
+        let mut rows = vec![json!({"criterion":"AC-001","passed":true,"evidence":evidence})];
+        if state
+            .tester_spec
+            .as_ref()
+            .is_some_and(|s| s.acceptance_criteria.len() == 2)
+        {
+            rows.push(json!({"criterion":"AC-002","passed":true,"evidence":["file.txt contains one line in the inspected checkout"]}));
+        }
+        rows
+    };
     if finalizing {
         // The post-delivery completion review of the already delivered content.
         // A different prompt and purpose; the delivered OIDs are the reviewed
@@ -759,11 +777,7 @@ async fn reviewer_response(
                     "round": round,
                     "stage": "FINAL_DELIVERY",
                     "reviewed_versions": [{"repository_id": repository, "commit": integrated}],
-                    "acceptance_results": [{
-                        "criterion": "AC-001",
-                        "passed": true,
-                        "evidence": [CORRECTED_CONTENT]
-                    }],
+                    "acceptance_results": accepted(&[CORRECTED_CONTENT]),
                     "issues": [],
                     "verification": ["pwd; cat file.txt; git rev-parse HEAD"],
                     "limitations": []
@@ -808,7 +822,8 @@ async fn reviewer_response(
                     "Bash",
                     json!({
                         "shell":"sh",
-                        "command":"pwd && cat file.txt && cat other.txt && git rev-parse HEAD",
+                        "command":if state.tester_spec.is_some() { "pwd && cat file.txt && sh tests/check.sh && git rev-parse HEAD" }
+                            else { "pwd && cat file.txt && cat other.txt && git rev-parse HEAD" },
                         "timeout":30000
                     }),
                 ),
@@ -823,11 +838,7 @@ async fn reviewer_response(
                     "round": round,
                     "stage": "FINAL_DELIVERY",
                     "reviewed_versions": [{"repository_id": repository, "commit": integrated}],
-                    "acceptance_results": [{
-                        "criterion": "AC-001",
-                        "passed": true,
-                        "evidence": [CORRECTED_CONTENT, "other.txt"]
-                    }],
+                    "acceptance_results": accepted(&[CORRECTED_CONTENT, "other.txt"]),
                     "issues": [],
                     "verification": ["pwd; cat file.txt; cat other.txt; git rev-parse HEAD"],
                     "limitations": []
@@ -953,11 +964,7 @@ async fn reviewer_response(
                         "round": round,
                         "stage": "IMPLEMENTATION",
                         "reviewed_versions": [{"repository_id": repository, "commit": commit}],
-                        "acceptance_results": [{
-                            "criterion": "AC-001",
-                            "passed": true,
-                            "evidence": [CORRECTED_CONTENT]
-                        }],
+                        "acceptance_results": accepted(&[CORRECTED_CONTENT]),
                         "issues": [],
                         "verification": ["cat file.txt"],
                         "limitations": []
@@ -975,8 +982,14 @@ async fn mock_handler(
 ) -> ([(&'static str, &'static str); 1], String) {
     let system = system_text(&body);
     let prompt = current_instruction(&body);
-    let role = if system.contains("/ Reviewer") {
+    let role = if system.contains("Super Agent Router")
+        && prompt.contains("Create the specified acceptance task")
+    {
+        "router"
+    } else if system.contains("/ Reviewer") {
         "reviewer"
+    } else if system.contains("/ Tester") {
+        "tester"
     } else if system.contains("/ Coder") {
         "coder"
     } else {
@@ -1020,7 +1033,7 @@ async fn mock_handler(
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             std::hash::Hash::hash(&prompt, &mut hasher);
             format!(
-                "coder|{}|{:x}",
+                "{role}|{}|{:x}",
                 instruction_round(&prompt),
                 std::hash::Hasher::finish(&hasher)
             )
@@ -1038,6 +1051,7 @@ async fn mock_handler(
     state.record(json!({
         "role": role,
         "step": step,
+        "model": body["model"],
         "stage": stage,
         "prompt": prompt,
         "last_tool_result": last_result,
@@ -1052,7 +1066,52 @@ async fn mock_handler(
     {
         wait_for_release(&state, "delivery-hold").await;
     }
+    if state.tester_spec.is_some() {
+        eprintln!(
+            "mock {role} step {step} {} result {}",
+            prompt.lines().next().unwrap_or(""),
+            last_result
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .take(350)
+                .collect::<String>()
+        );
+    }
+    if state.interrupt_tester {
+        let barrier = if role == "coder" && prompt.contains("was approved") && step == 2 {
+            Some("before-tester")
+        } else if role == "tester" && prompt.contains("Submit test_plan") && step == 3 {
+            Some("running-tester")
+        } else if prompt.starts_with("Hold foreground ") {
+            Some(prompt.trim_start_matches("Hold foreground "))
+        } else {
+            None
+        };
+        if let Some(key) = barrier {
+            state.release(&format!("entered-{key}"));
+            wait_for_release(&state, key).await;
+        }
+    }
+    if state.reject_submission
+        && role == "tester"
+        && prompt.contains("Submit test_plan")
+        && step == 1
+        && !state.released("reopened")
+    {
+        state.release("ready-to-reopen");
+        wait_for_release(&state, "reopened").await;
+    }
     let response = match role {
+        "tester" => tester_flow::member_response(&state, &prompt, step, &tool_results),
+        "router" if state.tester_spec.is_some() && last_result.is_none() => stream(
+            tool_call(
+                "create-test-task",
+                "CrpCreate",
+                json!({"spec":state.tester_spec}),
+            ),
+            "tool_calls",
+        ),
         "coder" => {
             coder_response(
                 &prompt,
@@ -1133,6 +1192,13 @@ impl Fixture {
 
     fn config_with_delivery(enabled: bool) -> SuperAgentConfig {
         SuperAgentConfig {
+            agents: deepseek_code_core::super_agent::config::AgentsConfig {
+                tester: deepseek_code_core::super_agent::config::TesterSelection {
+                    enabled: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
             approvals: ApprovalsConfig {
                 plan: PlanApprovalPolicy::Auto,
             },
@@ -1682,41 +1748,16 @@ async fn run_review_loop(
     run_review_loop_with(blocked, DeliveryMode::Pending).await
 }
 
-async fn run_review_loop_with(
-    blocked: bool,
-    delivery: DeliveryMode,
-) -> (Fixture, ServiceContext, String, Arc<MockState>, Value) {
-    let content_changed = !matches!(
-        delivery,
-        DeliveryMode::CompleteIdentical
-            | DeliveryMode::GateMissingState
-            | DeliveryMode::GateWaitsForExit
-    );
-    let fixture = Fixture::new();
-    let context = open(&fixture.data);
-    let sessions = SessionStore::new(context.db.clone());
-    let router = sessions
-        .create(&fixture.project, "router-model", "fixture")
-        .unwrap();
-    role::set(&context.db, &router, Role::Router).unwrap();
+#[path = "tester_flow.rs"]
+pub(super) mod tester_flow;
 
-    let state = Arc::new(MockState {
-        router_session: router.clone(),
-        blocked_review: blocked,
-        fail_delivery: delivery == DeliveryMode::Failed,
-        hold_finalization_exit: matches!(
-            delivery,
-            DeliveryMode::GateMissingState | DeliveryMode::GateWaitsForExit
-        ),
-        hold_delivery: !matches!(
-            delivery,
-            DeliveryMode::Failed
-                | DeliveryMode::Denied
-                | DeliveryMode::ParentDenied
-                | DeliveryMode::StaleReceipt
-        ),
-        ..Default::default()
-    });
+async fn start_mock(
+    fixture: &Fixture,
+    state: &Arc<MockState>,
+) -> (
+    deepseek_code_core::native_engine::provider_manager::ResolvedProvider,
+    tokio::task::JoinHandle<()>,
+) {
     let handler_state = state.clone();
     let app = axum::Router::new().route(
         "/v1/chat/completions",
@@ -1764,6 +1805,46 @@ async fn run_review_loop_with(
         }))
         .unwrap(),
     };
+    (provider, server)
+}
+
+async fn run_review_loop_with(
+    blocked: bool,
+    delivery: DeliveryMode,
+) -> (Fixture, ServiceContext, String, Arc<MockState>, Value) {
+    let content_changed = !matches!(
+        delivery,
+        DeliveryMode::CompleteIdentical
+            | DeliveryMode::GateMissingState
+            | DeliveryMode::GateWaitsForExit
+    );
+    let fixture = Fixture::new();
+    let context = open(&fixture.data);
+    let sessions = SessionStore::new(context.db.clone());
+    let router = sessions
+        .create(&fixture.project, "router-model", "fixture")
+        .unwrap();
+    role::set(&context.db, &router, Role::Router).unwrap();
+    let router_policy = crate::router_policy(&context.db.open_session(&router).unwrap());
+
+    let state = Arc::new(MockState {
+        router_session: router.clone(),
+        blocked_review: blocked,
+        fail_delivery: delivery == DeliveryMode::Failed,
+        hold_finalization_exit: matches!(
+            delivery,
+            DeliveryMode::GateMissingState | DeliveryMode::GateWaitsForExit
+        ),
+        hold_delivery: !matches!(
+            delivery,
+            DeliveryMode::Failed
+                | DeliveryMode::Denied
+                | DeliveryMode::ParentDenied
+                | DeliveryMode::StaleReceipt
+        ),
+        ..Default::default()
+    });
+    let (provider, server) = start_mock(&fixture, &state).await;
     let store = TaskStore::new(context.db.clone(), fixture.data.clone());
     let created = store
         .create_task(&router, fixture.spec(), "create")
@@ -2647,7 +2728,7 @@ async fn run_review_loop_with(
             deepseek_code_core::services::session_permission_mode::set(
                 &context.db,
                 &router,
-                &deepseek_code_core::runtime::default_permissions(),
+                &router_policy,
                 deepseek_code_core::permissions::PermissionMode::DontAsk,
             )
             .unwrap();
@@ -2957,10 +3038,13 @@ async fn run_review_loop_with(
                 "this scenario must not seed a Coder-specific deny rule"
             );
             assert_eq!(
-                deepseek_code_core::services::session_permission_mode::load(&context.db, &coder)
-                    .unwrap(),
+                deepseek_code_core::permissions::manager::RouterPolicy::read(
+                    &context.db.open_session(&router).unwrap()
+                )
+                .unwrap()
+                .map(|policy| policy.mode),
                 Some(deepseek_code_core::permissions::PermissionMode::DontAsk),
-                "the resumed child did not adopt the live parent mode"
+                "the execution owner must publish the mode that denied delivery"
             );
             // Exact same Coder identity: the original session is resumed and the
             // delivery job is bound to it under the Router. The operation still
@@ -4595,6 +4679,7 @@ mod two_repository_cli {
                 .create(temp.path(), "router-model", "fixture")
                 .unwrap();
             role::set(&context.db, &router, Role::Router).unwrap();
+            crate::router_policy(&context.db.open_session(&router).unwrap());
             let repos = vec![
                 Self::repo(temp.path(), "repo one", "develop", "repo-1", 0, false),
                 // The second target is checked out in a linked worktree whose
@@ -4940,6 +5025,7 @@ mod two_repository_cli {
         fn config() -> deepseek_code_core::super_agent::config::SuperAgentConfig {
             let mut config =
                 deepseek_code_core::super_agent::config::parse(&json!({"agents":{}})).unwrap();
+            config.agents.tester.enabled = false;
             config.delivery.enabled = true;
             config
         }

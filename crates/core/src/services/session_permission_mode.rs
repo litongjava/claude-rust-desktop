@@ -22,7 +22,7 @@ pub fn load(db:&impl SessionAccess,session:&str)->Result<Option<PermissionMode>>
     db.select_session(session)?.saved_mode()
 }
 pub fn set(db:&impl SessionAccess,session:&str,manager:&PermissionManager,mode:PermissionMode)->Result<()> {
-    db.select_session(session)?.commit_mode(manager,mode).context("Saving session permission mode")
+    manager.change_policy(session, || db.select_session(session)?.commit_mode(manager,mode)).context("Saving session permission mode")
 }
 pub fn plan_returns_to_bypass(db:&impl SessionAccess,session:&str,manager:&PermissionManager)->Result<bool>{
     Ok(manager.bypass_available() && manager.get_mode()==PermissionMode::PlanMode && db.select_session(session)?.saved_plan_origin()?)

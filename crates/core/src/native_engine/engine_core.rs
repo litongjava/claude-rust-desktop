@@ -2166,7 +2166,7 @@ impl QueryEngine {
         .with_search_config_path(search_config_path)
         .with_conv_id(conv_id.clone())
         .with_executor_history(history.clone())?
-        .with_durable_super_agent(crate::super_agent::crp::ToolRuntime {
+        .bind_super_agent(super_agent_role, crate::super_agent::crp::ToolRuntime {
             db: self.db_manager.clone(),
             data_dir,
             session_id: conv_id.clone(),
@@ -2304,6 +2304,10 @@ impl QueryEngine {
             option_store.write(|w| w.set_setting(MODEL_REQUEST_OPTIONS, &options))?;
         }
         let event_tx_for_turn = event_tx.clone();
+        if executor.super_agent_role.is_router() {
+            self.permission_manager
+                .own_router_policy(&option_store, &lease)?;
+        }
         let execution_lease = Some(lease);
         // Ownership stays with the executor for its entire task lifetime,
         // including the cleanup after the public MessageStop. The host shares
@@ -2338,7 +2342,7 @@ impl QueryEngine {
         #[cfg(test)]
         let persistence_gate = self.persistence_gate.clone();
 
-        let executor_handle = tokio::spawn(async move {
+        let executor_handle = tokio::spawn(crate::foreground::inherit(async move {
             // Declared before the executor so the executor - and its lease -
             // is dropped before completion is signalled. A mandatory tail job
             // that outlives an abort keeps its own clone and defers both until
@@ -2505,7 +2509,7 @@ impl QueryEngine {
                         Some(title_conv_id.clone()),
                         None,
                     );
-                    tokio::spawn(title_identity.scope(async move {
+                    tokio::spawn(crate::foreground::inherit(title_identity.scope(async move {
                         tracing::info!(module = "EngineCore", "Auto-generating title for conv_id={}", title_conv_id);
                         let source = title_history.clone();
                         let seed = tokio::task::spawn_blocking(move || source.title_seed()).await;
@@ -2612,10 +2616,10 @@ impl QueryEngine {
                                 }
                             }
                         }
-                    }));
+                    })));
                 }
             }
-        });
+        }));
 
         {
             let mut turns = self.active_turns.lock().await;

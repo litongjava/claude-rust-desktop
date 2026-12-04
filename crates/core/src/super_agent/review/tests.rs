@@ -316,6 +316,24 @@ fn artifacts_are_reports_or_regular_task_files_only() {
     let read = execute(&runtime, "ArtifactRead", json!({"artifact_id":"changes.json"})).unwrap();
     assert_eq!(read["kind"], "file");
     assert_eq!(read["content"], "{\"changed\":1}");
+    let name = format!("test-{}.log", uuid::Uuid::new_v4());
+    let log = "x".repeat(65535) + "✓\nlast case passed\n";
+    fixture
+        .store
+        .write_artifact(&task.task_id, &name, log.as_bytes())
+        .unwrap();
+    let page = execute(&runtime, "ArtifactRead", json!({"artifact_id":name})).unwrap();
+    let last = execute(
+        &runtime,
+        "ArtifactRead",
+        json!({"artifact_id":name,"cursor":page["next_cursor"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        page["content"].as_str().unwrap().to_owned() + last["content"].as_str().unwrap(),
+        log
+    );
+    assert!(last["next_cursor"].is_null());
     assert!(execute(&runtime, "ArtifactRead", json!({"artifact_id":"../escape"}))
         .is_err());
     assert!(execute(&runtime, "ArtifactRead", json!({"artifact_id":"missing"}))

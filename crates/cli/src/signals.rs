@@ -12,8 +12,9 @@
 //! Unix interrupt, and the channel is not tied to one signal source.
 use std::cell::Cell;
 use std::future::Future;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tokio::sync::watch;
 
 /// The process-wide listener. Installed once, from inside the runtime.
@@ -68,6 +69,8 @@ pub(crate) async fn capture_turn_interrupt<F: Future>(turn: F) -> (F::Output, Op
         .await
 }
 
+pub(crate) type SignalObserver = dyn Fn(tokio::time::Instant, bool) + Send + Sync;
+
 /// Broadcast state shared by the signal listener and its waiters. Kept free of
 /// OS signals so the notification semantics can be tested on any platform.
 #[derive(Debug)]
@@ -79,7 +82,8 @@ struct SignalState {
     /// Kept alive so the channel never closes while the process runs.
     _receiver: watch::Receiver<u64>,
     /// SIGTERM, SIGHUP and terminal loss stop the process after turn cleanup.
-    terminating: AtomicBool,
+    termination_started: OnceLock<tokio::time::Instant>,
+    observers: Mutex<Vec<Weak<SignalObserver>>>,
 }
 
 impl SignalState {
@@ -88,22 +92,33 @@ impl SignalState {
         Self {
             sender,
             _receiver: receiver,
-            terminating: AtomicBool::new(false),
+            termination_started: OnceLock::new(),
+            observers: Mutex::new(Vec::new()),
         }
     }
 
     /// Publishes one signal. `terminating` also remembers that the process
     /// should exit after cleanup, including when no waiter exists yet.
     fn notify(&self, terminating: bool) {
+        let now = tokio::time::Instant::now();
         if terminating {
-            self.terminating.store(true, Ordering::SeqCst);
+            self.termination_started.get_or_init(|| now);
+        }
+        crate::worker_frontend::Shutdown::process_signal(now, terminating);
+        let observers = {
+            let mut observers = self.observers.lock().unwrap_or_else(|e| e.into_inner());
+            observers.retain(|weak| weak.strong_count() != 0);
+            observers.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+        };
+        for observer in observers {
+            observer(now, terminating);
         }
         self.sender
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
     fn is_terminating(&self) -> bool {
-        self.terminating.load(Ordering::SeqCst)
+        self.termination_started.get().is_some()
     }
 
     /// Resolves on Ctrl-C, SIGTERM or SIGHUP. Every waiter resolves, so a
@@ -256,12 +271,37 @@ fn try_listener() -> Result<&'static Arc<SignalState>, &'static str> {
         .map_err(String::as_str)
 }
 
-#[cfg(unix)]
+// Keep signal delivery independent of app/runtime teardown and blocking display
+// work. Startup does not admit a prompt until each OS receiver is registered.
 fn spawn_listener(state: Arc<SignalState>) -> std::io::Result<()> {
-    use tokio::signal::unix::{signal, SignalKind};
-    let (interrupt, terminate, hangup) = register_signals(|kind| signal(kind))?;
-    spawn_registered(state, interrupt, terminate, hangup);
-    Ok(())
+    let (ready, registration) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new().name("dcl-signals".into()).spawn(move || {
+        let run = || -> std::io::Result<()> {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
+            let _entered = runtime.enter();
+            #[cfg(unix)]
+            {
+                use tokio::signal::unix::signal;
+                let (interrupt, terminate, hangup) = register_signals(signal)?;
+                spawn_registered(state, interrupt, terminate, hangup);
+            }
+            #[cfg(windows)]
+            {
+                let mut interrupt = tokio::signal::windows::ctrl_c()?;
+                tokio::spawn(async move {
+                    while interrupt.recv().await.is_some() {
+                        state.notify(false);
+                    }
+                });
+            }
+            let _ = ready.send(Ok(()));
+            runtime.block_on(std::future::pending())
+        };
+        if let Err(error) = run() {
+            let _ = ready.send(Err(error));
+        }
+    })?;
+    registration.recv().map_err(std::io::Error::other)?
 }
 
 /// Registers all three signals in one place and stops at the first failure, so
@@ -296,29 +336,26 @@ fn spawn_registered(
     });
 }
 
-/// Windows keeps its Ctrl-C behaviour, but publishes every Ctrl-C through the
-/// same channel in a loop, so a later turn can be interrupted again.
-#[cfg(not(unix))]
-fn spawn_listener(state: Arc<SignalState>) -> std::io::Result<()> {
-    spawn_ctrl_c_listener(state);
-    Ok(())
-}
-
-fn spawn_ctrl_c_listener(state: Arc<SignalState>) {
-    tokio::spawn(async move {
-        loop {
-            if tokio::signal::ctrl_c().await.is_err() {
-                return;
-            }
-            state.notify(false);
-        }
-    });
-}
-
 /// Registers the handlers. Call this once, early, while the runtime is up, and
 /// stop startup if it fails.
 pub fn install() -> Result<(), &'static str> {
     try_listener().map(|_| ())
+}
+
+/// A scoped foreground observer latches the arrival time even during an output
+/// write. A later view inherits only process termination, never a prior Ctrl-C.
+pub(crate) fn observe_signals(
+    observer: impl Fn(tokio::time::Instant, bool) + Send + Sync + 'static,
+) -> anyhow::Result<Arc<SignalObserver>> {
+    let state = try_listener().map_err(anyhow::Error::msg)?;
+    let observer: Arc<SignalObserver> = Arc::new(observer);
+    let mut observers = state.observers.lock().unwrap_or_else(|e| e.into_inner());
+    observers.retain(|weak| weak.strong_count() != 0);
+    observers.push(Arc::downgrade(&observer));
+    if let Some(start) = state.termination_started.get() {
+        observer(*start, true);
+    }
+    Ok(observer)
 }
 
 /// Resolves on Ctrl-C, SIGTERM or SIGHUP.
@@ -340,10 +377,17 @@ pub(crate) fn received_signal() -> bool {
 /// True once termination is requested. Safe to check from a terminal reader
 /// thread, which must never install the async listener itself.
 pub fn terminating() -> bool {
+    termination_started().is_some()
+}
+
+pub(crate) fn termination_started() -> Option<tokio::time::Instant> {
     LISTENER
+        .get()?
+        .as_ref()
+        .ok()?
+        .termination_started
         .get()
-        .and_then(|listener| listener.as_ref().ok())
-        .is_some_and(|state| state.is_terminating())
+        .copied()
 }
 
 pub(crate) fn notify_terminal_loss() {
@@ -631,7 +675,8 @@ mod tests {
         Arc::new(SignalState {
             sender,
             _receiver: receiver,
-            terminating: AtomicBool::new(false),
+            termination_started: OnceLock::new(),
+            observers: Mutex::new(Vec::new()),
         })
     }
 

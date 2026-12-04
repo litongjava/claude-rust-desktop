@@ -573,9 +573,11 @@ pub async fn run(
     // The emulator starts where the local cursor is, so its answers to cursor
     // queries match what the local terminal shows.
     let start_row = crate::terminal::cursor_position().map_or(0, |(_, row)| row);
-    let mut child = pty
-        .slave
-        .spawn_command(command)
+    anyhow::ensure!(
+        deepseek_code_core::foreground::scope() == launch.scope,
+        "Remote handoff was interrupted"
+    );
+    let mut child = deepseek_code_core::foreground::launch(|| pty.slave.spawn_command(command))
         .map_err(|error| anyhow::anyhow!("Cannot start the session: {error}"))?;
     drop(pty.slave);
     let mut reader = pty

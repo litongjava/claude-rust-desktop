@@ -452,6 +452,8 @@ CREATE TABLE deepseek_code_sa_tasks (
     coder_agent_status TEXT NOT NULL DEFAULT 'IDLE',
     reviewer_session_id TEXT,
     reviewer_agent_status TEXT NOT NULL DEFAULT 'IDLE',
+    tester_session_id TEXT,
+    tester_agent_status TEXT NOT NULL DEFAULT 'IDLE',
     cleanup_status TEXT NOT NULL DEFAULT 'NOT_STARTED',
     permission_policy_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -660,6 +662,12 @@ CREATE TRIGGER sa_bind_reviewer AFTER UPDATE OF reviewer_session_id ON deepseek_
 WHEN NEW.reviewer_session_id IS NOT OLD.reviewer_session_id BEGIN
     DELETE FROM deepseek_code_sa_member_sessions WHERE task_id=NEW.task_id AND role='reviewer';
     INSERT INTO deepseek_code_sa_member_sessions SELECT NEW.task_id,'reviewer',id,incarnation FROM deepseek_code_conversations WHERE id=NEW.reviewer_session_id;
+END;
+
+CREATE TRIGGER sa_bind_tester AFTER UPDATE OF tester_session_id ON deepseek_code_sa_tasks
+WHEN NEW.tester_session_id IS NOT OLD.tester_session_id BEGIN
+    DELETE FROM deepseek_code_sa_member_sessions WHERE task_id=NEW.task_id AND role='tester';
+    INSERT INTO deepseek_code_sa_member_sessions SELECT NEW.task_id,'tester',id,incarnation FROM deepseek_code_conversations WHERE id=NEW.tester_session_id;
 END;
 
 CREATE TRIGGER sa_bind_router AFTER INSERT ON deepseek_code_sa_tasks BEGIN

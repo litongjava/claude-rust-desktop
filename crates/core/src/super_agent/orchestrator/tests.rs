@@ -40,7 +40,7 @@ fn executable() -> PathBuf {
     if cfg!(windows) {
         PathBuf::from("cmd.exe")
     } else {
-        PathBuf::from("/bin/true")
+        PathBuf::from("true")
     }
 }
 
@@ -134,6 +134,9 @@ impl Fixture {
         let mut config = config;
         if config.get("agents").is_none() {
             config["agents"] = json!({});
+        }
+        if config["agents"]["tester"].is_null() {
+            config["agents"]["tester"] = json!({"enabled":false});
         }
         let config: SuperAgentConfig = crate::super_agent::config::parse(&config).unwrap();
         let mut provider = self.provider();
@@ -266,6 +269,30 @@ async fn manual_plan_approval_launches_then_resumes_the_same_coder_once() {
     .unwrap();
     assert_eq!(answered["status"], "APPROVED");
 
+    // The plan can be durable before its publishing worker releases its execution lease.
+    let writer = fixture
+        .context
+        .db
+        .open_session(&coder)
+        .unwrap()
+        .acquire_execution()
+        .unwrap();
+    for _ in 0..2 {
+        let waiting = orchestrator.tick(&fixture.router).await.unwrap();
+        assert!(
+            waiting.blocked.is_empty() && waiting.launched.is_empty(),
+            "{waiting:?}"
+        );
+        assert!(
+            waiting
+                .waiting
+                .iter()
+                .any(|s| s.contains("previous member turn")),
+            "{waiting:?}"
+        );
+        assert_eq!(fixture.launch_jobs(&task), 1);
+    }
+    drop(writer);
     let fourth = orchestrator.tick(&fixture.router).await.unwrap();
     assert!(
         fourth
@@ -1076,6 +1103,7 @@ fn delivery_identities() -> (
     task.review_round = 1;
     task.coder.session_id = Some("coder-session".into());
     let plan = crate::super_agent::delivery::DeliveryPlan {
+        tester_signoffs: None,
         operation_id: "plan-1".into(),
         task_id: task.task_id.clone(),
         spec_version: task.spec_version,
@@ -1615,6 +1643,7 @@ fn a_malformed_or_unreadable_delivery_job_blocks_without_binding() {
 
 fn repository_plan(task: &TaskRecord, repositories: &[(&str, &str, &str)]) -> DeliveryPlan {
     DeliveryPlan {
+        tester_signoffs: None,
         operation_id: "bound-plan".into(),
         task_id: task.task_id.clone(),
         spec_version: task.spec_version,
@@ -2782,6 +2811,7 @@ mod two_repository_delivery {
         fn config() -> SuperAgentConfig {
             let mut config: SuperAgentConfig =
                 crate::super_agent::config::parse(&json!({"agents":{}})).unwrap();
+            config.agents.tester.enabled = false;
             config.delivery.enabled = true;
             config
         }
@@ -4666,4 +4696,49 @@ async fn router_pass_holds_selected_incarnation_during_launch_effects() {
     }));
     host.tick_watched(&fixture.router).await.unwrap();
     assert!(inspected.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[tokio::test]
+async fn tester_scheduling_and_completion_entry_matrix() -> anyhow::Result<()> {
+    for enabled in [true, false] {
+        let f = Fixture::new();
+        let task = f.task();
+        let host = f.orchestrator(json!({"agents":{"tester":{"enabled":enabled}}}));
+        host.tick(&f.router).await.with_context(|| {
+            format!(
+                "Initial Coder launch events: {:?}",
+                f.store().events(&task.task_id)
+            )
+        })?;
+        transition_to_reviewing(&f, &task.task_id);
+        // The stub executable cannot publish a supervisor exit record.
+        let finish = |role| -> anyhow::Result<()> {
+            let current = f.store().get_task(&task.task_id)?.unwrap();
+            let mut job = host.member_job(&current, role)?.unwrap();
+            job.status = "completed".into();
+            job.finished_ms = Some(crate::services::background_sessions::now());
+            job.exit_code = Some(0);
+            let dir = crate::services::background_sessions::directory(&f.data, &job.id)?;
+            std::fs::write(dir.join("state.json"), serde_json::to_vec(&job)?)?;
+            Ok(())
+        };
+        finish(crate::super_agent::MemberRole::Coder)?;
+        let report = host.tick(&f.router).await?;
+        assert!(report.blocked.is_empty(), "{report:?}");
+        if enabled {
+            finish(crate::super_agent::MemberRole::Tester)?;
+            let report = host.tick(&f.router).await?;
+            assert!(
+                report
+                    .blocked
+                    .iter()
+                    .any(|s| s.contains("runnable test command")),
+                "{report:?}"
+            );
+        }
+        let current = f.store().get_task(&task.task_id)?.unwrap();
+        assert_eq!(current.status == Status::Blocked, enabled);
+        assert_eq!(current.reviewer.session_id.is_some(), !enabled);
+    }
+    Ok(())
 }

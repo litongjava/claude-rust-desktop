@@ -51,7 +51,7 @@ pub fn transcript_of(
     session: &Session,
     id: &str,
 ) -> Result<Vec<crate::terminal::change_view::Line>> {
-    conversation(session, id, true, None, false, None, None)
+    TranscriptSource::new(session, id)?.details()
 }
 
 /// Print the readable /history transcript through the same presenter as Ctrl+O.
@@ -197,6 +197,13 @@ fn resumed_notice(
 /// Save presentation metadata against the final message, so rewind and session
 /// switching cannot accidentally display a different turn's completion status.
 pub fn save_completion(session: &Session) -> Result<()> {
+    save_completion_with(&session.paths.data_dir, || session.selected_session())
+}
+
+pub(crate) fn save_completion_with(
+    root: &std::path::Path,
+    selected: impl FnOnce() -> Result<deepseek_code_core::db::session_store::SessionDb>,
+) -> Result<()> {
     let status = crate::terminal::TURN_COMPLETION
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -204,9 +211,9 @@ pub fn save_completion(session: &Session) -> Result<()> {
     let Some(status) = status else {
         return Ok(());
     };
-    let messages = session.selected_session()?.repository().messages()?;
+    let messages = selected()?.repository().messages()?;
     if let Some(message) = messages.last().filter(|m| m.role == "assistant") {
-        let directory = session.paths.data_dir.join("state/turn-completions");
+        let directory = root.join("state/turn-completions");
         std::fs::create_dir_all(&directory)?;
         let key = hex_message_id(&message.id);
         std::fs::write(directory.join(key), status)?;
@@ -287,12 +294,26 @@ struct TranscriptEntry {
 
 impl TranscriptSource {
     pub(crate) fn new(session: &Session, id: &str) -> Result<Self> {
-        Ok(Self {
-            owner: session.store.db.open_session(id)?,
-            data_dir: session.paths.data_dir.clone(),
-            workspace: session.workspace.clone(),
-            model: session.binding_state().model.clone(),
-        })
+        Ok(Self::from_owner(
+            session.store.db.open_session(id)?,
+            session.paths.data_dir.clone(),
+            session.workspace.clone(),
+            session.binding_state().model.clone(),
+        ))
+    }
+
+    pub(crate) fn from_owner(
+        owner: deepseek_code_core::db::session_store::SessionDb,
+        data_dir: std::path::PathBuf,
+        workspace: std::path::PathBuf,
+        model: String,
+    ) -> Self {
+        Self {
+            owner,
+            data_dir,
+            workspace,
+            model,
+        }
     }
 
     // Release the session transaction before rendering consults the global inbox,
@@ -301,6 +322,7 @@ impl TranscriptSource {
         self.owner.read(|history| {
             let mut entries = Vec::new();
             for message in history.messages()? {
+                deepseek_code_core::db::session_store::panel_access::checkpoint()?;
                 let peer = message.role == "user"
                     && history.message_origin(&message.id)?.as_deref() == Some("peer");
                 let (tools, turn) = if message.role != "user" && !message.is_compact_boundary {
@@ -336,7 +358,20 @@ impl TranscriptSource {
     }
 
     pub(crate) fn details(&self) -> Result<Vec<crate::terminal::change_view::Line>> {
-        read_conversation(self, true, None, false, None, None)
+        let repo = self.owner.repository();
+        let running = if repo.execution_active(&self.data_dir)? {
+            repo.running_turn()?
+        } else {
+            None
+        };
+        read_conversation(
+            self,
+            true,
+            None,
+            running.is_some(),
+            running.as_ref().map(|turn| turn.turn_id.as_str()),
+            None,
+        )
     }
 }
 
@@ -418,6 +453,7 @@ fn compact_conversation(
     // Replay writes in order: today's session list must not rewrite an older footer.
     let mut todos = Vec::new();
     for (index, entry) in rows.iter().enumerate() {
+        deepseek_code_core::db::session_store::panel_access::checkpoint()?;
         let message = &entry.message;
         while let Some(notice) = pending.next_if(|n| n.created_at <= message.created_at) {
             record_incoming(
@@ -547,11 +583,15 @@ fn compact_conversation(
                 .as_deref()
                 .and_then(|input| serde_json::from_str(input).ok())
                 .unwrap_or_default();
-            // A call still executing under the other owner is rendered by
-            // the observer once it has a result; saving it as "No result
-            // recorded" here would claim a completion that never happened.
-            let skip_running = recorded.is_some() && in_running_turn && tool.output.is_none();
-            // Neutral on purpose: the call may have been cut off or may still be running.
+            if in_running_turn && tool.output.is_none() {
+                // The observer owns the live row until the result is published.
+                if detailed {
+                    separate_block(&mut lines);
+                    let label = tool_view::label(&tool.name, &input, Some(&source.workspace));
+                    lines.push(change_view::running_tool_call(&label, number));
+                }
+                continue;
+            }
             if tool.name == "TodoWrite" && !tool.is_error {
                 if let Some(items) = tool
                     .output
@@ -565,7 +605,7 @@ fn compact_conversation(
             let display_output = tool_view::display_receipt(&tool.name, output, Some(owner));
             let output = display_output.as_ref();
             let receipt = tool_view::shell_receipt(&tool.name, output, tool.is_error);
-            if let (Some(recorded), false) = (recorded.as_deref_mut(), skip_running) {
+            if let Some(recorded) = recorded.as_deref_mut() {
                 let short = tool_view::finished(
                     &tool.name,
                     &input,
@@ -841,8 +881,13 @@ fn resumed_answers_keep_markdown_colors_and_flush_tables() {
         .contains("\x1b["));
 }
 
-#[tokio::test]
-async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
+#[cfg(test)]
+async fn pending_read_fixture() -> (
+    tempfile::TempDir,
+    Session,
+    deepseek_code_core::db::turn_repo::TurnTimer,
+    String,
+) {
     use clap::Parser;
     use deepseek_code_core::db::{message_repo, turn_repo};
     let root = tempfile::tempdir().unwrap();
@@ -890,6 +935,44 @@ async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
         })
         .unwrap()
         .unwrap();
+    (root, session, timer, message)
+}
+
+#[tokio::test]
+async fn active_session_preview_marks_only_the_owned_unfinished_call() {
+    let (root, mut session, _timer, _) = pending_read_fixture().await;
+    let owner = session.selected_session().unwrap();
+    let other = session
+        .store
+        .create(root.path(), "fixture", "fixture")
+        .unwrap();
+    session
+        .resume_saved(&session.paths.clone(), &other)
+        .await
+        .unwrap();
+    for compact in [false, true] {
+        let _layout = crate::terminal::presentation::scoped(false, compact);
+        let preview =
+            || crate::terminal::change_view::plain(&transcript_of(&session, owner.id()).unwrap());
+        let lease = owner.acquire_execution().unwrap();
+        let active = preview();
+        assert!(active.contains("○ #2 Read(running.txt)"), "{active}");
+        assert!(active.contains("● #1 Read(completed.txt)"), "{active}");
+        drop(lease);
+        let stored = preview();
+        assert!(
+            stored.contains("● #2 Read(running.txt)") && !stored.contains('○'),
+            "{stored}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
+    use deepseek_code_core::db::message_repo;
+    let (root, session, timer, message) = pending_read_fixture().await;
+    let paths = &session.paths;
+    let id = session.id.clone();
     let turn = timer.record().turn_id.clone();
     let mut recorded = crate::terminal::scrollback::Scrollback::default();
     let mut view = ResumedView {
@@ -1290,6 +1373,9 @@ pub async fn handle(
                 );
             } else {
                 let role = Role::parse(wanted)?;
+                if role.is_router() {
+                    session.activate_router_policy()?;
+                }
                 deepseek_code_core::super_agent::role::set(&session.store.db, &session.id, role)?;
                 command_eprintln!(
                     "Role set to {}. {}",

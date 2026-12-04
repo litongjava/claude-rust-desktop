@@ -195,7 +195,7 @@ pub async fn handle(
                 }
 
                 "list" if command == "/tasks" && argument.trim().is_empty() && crate::terminal::picker::available() => {
-                    tasks_menu(paths, session).await?;
+                    tasks_menu(session)?;
                 }
                 filter @ ("list" | "running" | "completed" | "failed") => {
                     ensure!(
@@ -222,7 +222,13 @@ pub async fn handle(
                     let parked = if filter == "list" && command == "/tasks" {
                         deepseek_code_core::services::session_parking::list(&crate::services::context(paths)?, &session.id).await?
                     } else { Vec::new() };
-                    if jobs.is_empty() && shells.is_empty() && parked.is_empty() {
+                    let mut super_tasks = Vec::new();
+                    if command == "/tasks" {
+                        super_tasks = crate::super_agent_tick::tasks(paths, &session.selected_session()?)?;
+                        super_tasks.retain(|t| filter == "list" || t.status.as_str().eq_ignore_ascii_case(filter));
+                        for task in &super_tasks { command_eprintln!("{}", crate::super_agent_tick::lines(task)); }
+                    }
+                    if super_tasks.is_empty() && jobs.is_empty() && shells.is_empty() && parked.is_empty() {
                         command_eprintln!("No background processes started by this session.");
                     }
                     for job in jobs {
@@ -275,6 +281,12 @@ pub async fn handle(
                         .next()
                         .ok_or_else(|| anyhow::anyhow!("Usage: /tasks show ID"))?;
                     ensure!(parts.next().is_none(), "Usage: /tasks show ID");
+                    if command == "/tasks" && id.starts_with("task-") {
+                        if let Some(task) = crate::super_agent_tick::tasks(paths, &session.selected_session()?)?.iter().find(|t| t.task_id == id) {
+                            command_eprintln!("{}", crate::super_agent_tick::lines(task));
+                            return Ok(Outcome::Handled);
+                        }
+                    }
                     if command == "/tasks" && managed_shell_records(paths, &session.id)?.iter().any(|task| task["id"] == id) {
                         let output = shell_control(paths, &session.id, id, false).await?;
                         command_eprintln!("Shell {id} · {}", output["status"].as_str().unwrap_or("unknown"));
@@ -317,7 +329,7 @@ pub async fn handle(
                             == session.id,
                         "Task belongs to another session"
                     );
-                    crate::worker_frontend::cancel_job(session, id)?;
+                    crate::worker_frontend::cancel_job(session, id).await?;
                     command_eprintln!("Cancellation requested for {id}; /tasks shows the confirmed terminal state.");
                 }
                 _ => anyhow::bail!(
@@ -388,6 +400,7 @@ pub(crate) enum Task {
     Shell(serde_json::Value),
     Monitor(serde_json::Value),
     Job(background_sessions::Job),
+    Super(deepseek_code_core::super_agent::status::TaskStatus),
 }
 
 /// Both explicit output commands accept exactly one task ID.
@@ -401,8 +414,12 @@ pub(crate) fn task_output_id(prompt: &str) -> Option<&str> {
 
 pub(crate) async fn live_tasks(session: &Session, prompt: &str) -> Result<String> {
     let paths = &session.paths;
+    let super_tasks = crate::super_agent_tick::tasks(paths, &session.selected_session()?)?;
     let shells = managed_shell_records(paths, &session.id)?;
     if let Some(id) = task_output_id(prompt) {
+        if let Some(task) = super_tasks.iter().find(|t| t.task_id == id) {
+            return Ok(crate::super_agent_tick::lines(task));
+        }
         if shells.iter().any(|task| task["id"] == id) {
             let output = shell_control(paths, &session.id, id, false).await?;
             return Ok(safe_output(&format!("Shell {id} · {}\n{}\n{}", output["status"].as_str().unwrap_or("unknown"), output["stdout"].as_str().unwrap_or_default(), output["stderr"].as_str().unwrap_or_default())));
@@ -416,51 +433,36 @@ pub(crate) async fn live_tasks(session: &Session, prompt: &str) -> Result<String
         let (output, errors) = background_sessions::output(&paths.data_dir, id)?;
         return Ok(safe_output(&format!("Task {id} · {}\n{output}\n{errors}", job.status)));
     }
-    let mut lines = Vec::new();
+    let mut lines: Vec<_> = super_tasks
+        .iter()
+        .map(crate::super_agent_tick::lines)
+        .collect();
     for shell in shells {
         lines.push(format!("- {} · {}\n  /tasks show {}", shell["subject"].as_str().unwrap_or("Background command"), shell["status"].as_str().unwrap_or("unknown"), shell["id"].as_str().unwrap_or_default()));
     }
-    for job in background_sessions::owned_by_session(&paths.data_dir, &session.selected_session()?)? {
-        if !job.foreground {
+    for job in background_sessions::owned_background(&paths.data_dir, &session.selected_session()?)? {
             lines.push(format!("- {} · {}\n  /tasks show {}", job.title.lines().next().unwrap_or("Agent"), job.status, job.id));
-        }
     }
     if lines.is_empty() { lines.push("No background tasks.".into()); }
     lines.push("/tasks show ID reads the latest output; repeat to refresh. The current request continues.".into());
     Ok(safe_output(&lines.join("\n")))
 }
 
-async fn tasks_menu(paths: &RuntimePaths, session: &Session) -> Result<()> {
+fn tasks_menu(session: &Session) -> Result<()> {
     use crate::terminal::input::editor::Screen;
     let mut panel = panel::Panel::default();
     let mut screen = Screen::default();
-    let owner = session.selected_session()?;
-    if !panel.apply(
-        panel::Request::View(panel::View::List)
-            .execute(paths, session)
-            .await?,
-    ) {
-        command_eprintln!("No background tasks.");
-        return Ok(());
-    }
-    let _mode = crate::terminal::picker::PickerMode::enter()?;
+    let client = panel::Client::new(session, None);
+    let mode = crate::terminal::picker::PickerMode::enter()?;
     let mut reader = crate::terminal::paste_input::Reader::new()?;
-    let result = async {
-        while let Some(request) = panel.read(&mut screen, &mut reader, paths, &owner)? {
-            let response = request.execute(paths, session).await?;
-            if let panel::Response::Transcript(lines) = &response {
-                screen.suspend()?;
-                crate::terminal::transcript_pager::view(lines)?;
-                panel.back_to_list();
-            } else if !panel.apply(response) {
-                break;
-            }
-        }
-        Ok(())
-    }
-    .await;
+    let result = panel.read(&mut screen, &mut reader, &client);
     screen.suspend()?;
-    result
+    drop(reader);
+    drop(mode);
+    if !result? {
+        command_eprintln!("No background tasks.");
+    }
+    Ok(())
 }
 
 /// Current and earlier work are both scoped to the selected session.
@@ -470,38 +472,17 @@ fn session_tasks(
 ) -> Result<Vec<Task>> {
     let mut tasks = managed_tasks(paths, owner.id())?;
     tasks.extend(
-        background_sessions::owned_by_session(&paths.data_dir, owner)?
+        background_sessions::owned_background(&paths.data_dir, owner)?
             .into_iter()
-            .filter(|job| !job.foreground)
             .map(Task::Job),
+    );
+    tasks.extend(
+        crate::super_agent_tick::tasks(paths, owner)?
+            .into_iter()
+            .map(Task::Super),
     );
     tasks.sort_by_key(|task| (!task.active(), std::cmp::Reverse(task.started_ms())));
     Ok(tasks)
-}
-
-async fn stop_task(paths: &RuntimePaths, session: &Session, task: &Task) -> Result<()> {
-    let id = match task {
-        Task::Shell(shell) | Task::Monitor(shell) => {
-            let id = shell["id"].as_str().unwrap_or_default().to_owned();
-            shell_control(paths, &session.id, &id, true).await?;
-            id
-        }
-        Task::Job(job) => {
-            crate::worker_frontend::cancel_job(session, &job.id)?;
-            job.id.clone()
-        }
-    };
-    // Allow the owner to publish its terminal status before returning to the list.
-    for _ in 0..40 {
-        let gone = !session_tasks(paths, &session.selected_session()?)?
-            .iter()
-            .any(|task| task.active() && task.id() == id);
-        if gone {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    Ok(())
 }
 
 /// Longer titles are cut so the status column stays next to them on a wide
@@ -515,9 +496,23 @@ fn task_rows(tasks: &[Task], width: usize) -> (String, Vec<crate::terminal::pick
     let shells = count(|task| matches!(task, Task::Shell(_) | Task::Monitor(_)));
     let jobs = count(|task| matches!(task, Task::Job(_)));
     let mut parts = Vec::new();
+    let routed = tasks
+        .iter()
+        .filter(|task| matches!(task, Task::Super(_)) && task.active())
+        .count();
+    if routed > 0 {
+        parts.push(format!(
+            "{routed} Super Agent {}",
+            if routed == 1 { "task" } else { "tasks" }
+        ));
+    }
     if shells > 0 { parts.push(format!("{} active {}", shells, if shells == 1 { "shell" } else { "shells" })); }
     if jobs > 0 { parts.push(format!("{} active {}", jobs, if jobs == 1 { "task" } else { "tasks" })); }
-    let subtitle = if parts.is_empty() { "No active tasks".to_owned() } else { parts.join(", ") };
+    let subtitle = if parts.is_empty() {
+        "No active tasks".to_owned()
+    } else {
+        parts.join(", ")
+    };
     // The picker reserves three cells for its cursor. Keep the status visible
     // even when one title is much wider than every other one.
     let status_width = tasks
@@ -566,6 +561,7 @@ impl Task {
                 record["id"].as_str().unwrap_or_default()
             }
             Task::Job(job) => &job.id,
+            Task::Super(task) => &task.task_id,
         }
     }
 
@@ -574,20 +570,27 @@ impl Task {
             Task::Job(job) => {
                 matches!(job.status.as_str(), "starting" | "running" | "unresponsive")
             }
+            Task::Super(task) => !task.status.is_terminal(),
             _ => self.status() == "running",
         }
+    }
+
+    fn stoppable(&self) -> bool {
+        self.active() && !matches!(self, Task::Super(_))
     }
 
     fn started_ms(&self) -> u64 {
         match self {
             Task::Shell(shell) | Task::Monitor(shell) => shell["metadata"]["started_ms"].as_u64().unwrap_or(0),
             Task::Job(job) => job.started_ms,
+            Task::Super(_) => u64::MAX,
         }
     }
     fn status(&self) -> &str {
         match self {
             Task::Shell(shell) | Task::Monitor(shell) => shell["status"].as_str().unwrap_or("unknown"),
             Task::Job(job) => &job.status,
+            Task::Super(task) => task.tester.state,
         }
     }
     fn title(&self) -> String {
@@ -595,6 +598,10 @@ impl Task {
             Task::Shell(shell) => safe_output(shell["metadata"]["command"].as_str().or_else(|| shell["subject"].as_str()).unwrap_or("Background shell")),
             Task::Monitor(monitor) => safe_output(monitor["subject"].as_str().unwrap_or("Monitor")),
             Task::Job(job) => safe_output(&job.title),
+            Task::Super(task) => safe_output(&format!(
+                "{} · Tester {} · {}",
+                task.task_id, task.tester.stage, task.title
+            )),
         }
     }
 }
@@ -908,7 +915,7 @@ pub(crate) fn background_counts(paths: &RuntimePaths, session: &str) -> Result<(
         match task {
             Task::Shell(_) => counts.0 += 1,
             Task::Monitor(_) => counts.1 += 1,
-            Task::Job(_) => {}
+            Task::Job(_) | Task::Super(_) => {}
         }
     }
     Ok(counts)
@@ -1346,13 +1353,14 @@ pub(crate) fn notification_text(text: &str) -> Option<String> {
 
 /// Finished background shells: each is queued for the model as a task
 /// notification, as in the reference CLI, and announced once.
-fn shell_notifications(session: &Session) -> Result<Vec<String>> {
+fn shell_notifications(
+    root: &std::path::Path,
+    id: &str,
+    binding: &deepseek_code_core::native_engine::session_binding::ActiveBinding,
+) -> Result<Vec<String>> {
     let mut notices = Vec::new();
-    for task in deepseek_code_core::tools::background_shell::collect_finished(
-        &session.paths.data_dir,
-        &session.id,
-    )? {
-        session.selected_session()?.enqueue_cli_input(
+    for task in deepseek_code_core::tools::background_shell::collect_finished(root, id)? {
+        binding.selected_session(id)?.enqueue_cli_input(
             deepseek_code_core::services::input_queue::QueueOrigin::TaskNotification,
             &task.notification(),
         )?;
@@ -1363,12 +1371,14 @@ fn shell_notifications(session: &Session) -> Result<Vec<String>> {
 
 /// Monitor events: each is queued for the model as a task notification and
 /// announced once.
-fn monitor_notifications(session: &Session) -> Result<Vec<String>> {
+fn monitor_notifications(
+    root: &std::path::Path,
+    id: &str,
+    binding: &deepseek_code_core::native_engine::session_binding::ActiveBinding,
+) -> Result<Vec<String>> {
     let mut notices = Vec::new();
-    for event in
-        deepseek_code_core::tools::monitor::collect_events(&session.paths.data_dir, &session.id)?
-    {
-        session.selected_session()?.enqueue_cli_input(
+    for event in deepseek_code_core::tools::monitor::collect_events(root, id)? {
+        binding.selected_session(id)?.enqueue_cli_input(
             deepseek_code_core::services::input_queue::QueueOrigin::TaskNotification,
             &event.notification(),
         )?;
@@ -1404,24 +1414,39 @@ pub(crate) async fn wake_for_notifications(cli: &crate::args::Cli, session: &mut
 }
 
 pub fn collect_completed(session: &Session) -> Result<Vec<String>> {
+    collect_completed_for(
+        &session.paths,
+        &session.store,
+        &session.id,
+        &session.binding,
+        &session.replayed_peer_notices,
+    )
+}
+
+pub(crate) fn collect_completed_for(
+    paths: &RuntimePaths,
+    store: &deepseek_code_core::runtime::SessionStore,
+    id: &str,
+    binding: &deepseek_code_core::native_engine::session_binding::ActiveBinding,
+    replayed_peer_notices: &std::sync::Mutex<std::collections::HashSet<String>>,
+) -> Result<Vec<String>> {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WORKER_WARNING: AtomicBool = AtomicBool::new(false);
     static SHELL_WARNING: AtomicBool = AtomicBool::new(false);
     static MESSAGE_WARNING: AtomicBool = AtomicBool::new(false);
     static MONITOR_WARNING: AtomicBool = AtomicBool::new(false);
     let mut notices = Vec::new();
-    let context = deepseek_code_core::services::ServiceContext {
-        paths: session.paths.clone(),
-        db: session.store.db.clone(),
+    let context = ServiceContext {
+        paths: paths.clone(),
+        db: store.db.clone(),
         credentials: std::sync::Arc::new(deepseek_code_core::services::EnvironmentCredentials),
     };
     for (source, warning, result) in [
         (
             "messages",
             &MESSAGE_WARNING,
-            context.peer_notices(&session.id).map(|notices| {
-                let mut replayed = session
-                    .replayed_peer_notices
+            context.peer_notices(id).map(|notices| {
+                let mut replayed = replayed_peer_notices
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 notices
@@ -1434,15 +1459,19 @@ pub fn collect_completed(session: &Session) -> Result<Vec<String>> {
         (
             "workers",
             &WORKER_WARNING,
-            background_sessions::collect_completed(
-                &session.store,
-                &session.paths.data_dir,
-                &session.id,
-            )
-            .map(|notices| notices.into_iter().map(|text| safe_output(&text)).collect()),
+            background_sessions::collect_completed(store, &paths.data_dir, id)
+                .map(|notices| notices.into_iter().map(|text| safe_output(&text)).collect()),
         ),
-        ("shells", &SHELL_WARNING, shell_notifications(session)),
-        ("monitors", &MONITOR_WARNING, monitor_notifications(session)),
+        (
+            "shells",
+            &SHELL_WARNING,
+            shell_notifications(&paths.data_dir, id, binding),
+        ),
+        (
+            "monitors",
+            &MONITOR_WARNING,
+            monitor_notifications(&paths.data_dir, id, binding),
+        ),
     ] {
         match result {
             Ok(mut messages) => notices.append(&mut messages),
@@ -1710,7 +1739,7 @@ mod worker_config_tests {
                 id: id.to_owned(),
                 from_detail,
             }
-            .execute(&paths, &session)
+            .execute(&session)
             .await
             .unwrap();
             match reply {
@@ -2067,6 +2096,45 @@ mod agent_row_tests {
     }
 
     #[test]
+    fn child_call_without_a_receipt_is_hollow_only_while_its_turn_is_owned() {
+        use deepseek_code_core::db::{
+            message_repo::ToolCallRow,
+            turn_repo::{TurnStatus, TurnTimer},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_owned()).unwrap();
+        let context = crate::services::context(&paths).unwrap();
+        let child = context.db.create("child", Default::default()).unwrap();
+        let lease = child.acquire_execution().unwrap();
+        let mut timer = TurnTimer::in_session(child.clone()).unwrap();
+        let message = timer.ensure_segment().unwrap();
+        child
+            .write(|history| {
+                history.stream_tools(
+                    &message,
+                    "",
+                    &[ToolCallRow {
+                        id: "read".into(),
+                        message_id: message.clone(),
+                        name: "Read".into(),
+                        input: Some(r#"{"file_path":"pending.txt"}"#.into()),
+                        output: None,
+                        is_error: false,
+                        sort_order: 0,
+                    }],
+                    &Default::default(),
+                )
+            })
+            .unwrap();
+        let panel = || agent_execution(&context, &child.address());
+        assert!(panel().contains("○ #1 Read(pending.txt)"));
+        timer.finish(TurnStatus::Cancelled).unwrap();
+        drop(lease);
+        assert!(panel().contains("● #1 Read(pending.txt)"));
+    }
+
+    #[test]
     fn compact_child_panel_presents_only_peer_origin_as_incoming_mail() {
         let _settings = crate::terminal::presentation::scoped(false, true);
         let tmp = tempfile::tempdir().unwrap();
@@ -2260,6 +2328,22 @@ pub(crate) fn agent_transcript(
                     transcript.user(&message.text);
                 }
                 if message.role == "assistant" {
+                    let executing = message
+                        .tools
+                        .iter()
+                        .any(|(_, _, output, _)| output.is_none())
+                        && child
+                            .read(|r| r.message_turn(&message.id))
+                            .ok()
+                            .flatten()
+                            .is_some_and(|turn| {
+                                turn.status
+                                    == deepseek_code_core::db::turn_repo::TurnStatus::Running
+                            })
+                        && child
+                            .repository()
+                            .execution_active(child.scoped_stores().data_dir())
+                            .unwrap_or(false);
                     for (name, input, output, failed) in &message.tools {
                         let input = input
                             .as_ref()
@@ -2268,7 +2352,11 @@ pub(crate) fn agent_transcript(
                         transcript.tool(
                             name,
                             &input,
-                            output.as_deref().unwrap_or_default(),
+                            if executing {
+                                output.as_deref()
+                            } else {
+                                Some(output.as_deref().unwrap_or_default())
+                            },
                             *failed,
                         );
                     }
