@@ -348,6 +348,7 @@ impl TerminalInput {
                     )
                     .map(|value| value.map(PromptEvent::Line))
                 } else if terminal {
+                    editor.recall_lines(crate::terminal::sent_lines());
                     editor.readline_until(&request.prompt, &request.cancelled)
                 } else {
                     read_plain(&mut plain, &request.prompt)
@@ -542,6 +543,7 @@ impl TerminalInput {
     }
 
     pub fn set_history(&self, history: Vec<String>) {
+        crate::terminal::set_sent_lines(history.clone());
         let _ = self.requests.send(Message::History(history));
     }
 

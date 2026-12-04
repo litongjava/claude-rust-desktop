@@ -60,9 +60,10 @@ pub(crate) fn turn_footer(
     let mut lines: Vec<_> = pinned_rows(todos, width, usize::MAX)
         .into_iter()
         .map(|(text, style)| match style {
-            TextStyle::Accent | TextStyle::Selected => change_view::heading(&text),
+            TextStyle::Accent => change_view::heading(&text),
             TextStyle::Muted => change_view::muted(&text),
-            _ => change_view::body(&text),
+            // The terminal's own foreground, readable on any background.
+            _ => change_view::styled(&text, change_view::Style::TerminalDefault),
         })
         .collect();
     lines.push(change_view::muted(status));
@@ -88,6 +89,15 @@ mod tests {
         );
         assert_eq!(from_write(&input, r#"{"todos":[]}"#), Some(vec![]));
         assert_eq!(from_write(&json!({}), "ok"), None);
+    }
+
+    #[test]
+    fn unfinished_items_use_the_terminal_foreground() {
+        let todos = ["completed", "in_progress", "pending"].map(|status| (status.into(), status.into()));
+        let lines = turn_footer(&todos, 80, "done");
+        for line in &lines[2..4] {
+            assert!(line.0.iter().all(|span| matches!(span.style, change_view::Style::TerminalDefault)));
+        }
     }
 
     #[test]

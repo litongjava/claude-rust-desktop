@@ -540,6 +540,20 @@ provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions�
 
 1. `cargo test --locked -p deepseek-code-core --lib tools::database` 和 `cargo test --locked -p deepseek-code-cli --bins every_builtin_tool_has_one_group`：三个工具默认只开按需加载，连接列表不含密码，`/tools` 中归入 `Databases`。
 2. 手工检查 MySQL 和 PostgreSQL：用一次性本地服务和只读账号执行 `save`、`query`、`list`、`delete`；再测缺少客户端、密码错误和超时。查询输出与进程参数中都不应出现密码。
+3. SQLite 一次执行多条语句：`cargo test --locked -p deepseek-code-core --lib sqlite_tool_runs_every_statement`。语句按顺序执行，`max_rows` 由所有结果集共用；中途失败时报告是第几条、前面的语句是否已生效，缺少 `COMMIT` 的事务会回滚并报错。
+
+### H4. SSH 工具
+
+1. `cargo test --locked -p deepseek-code-core --lib tools::ssh`：连接与数据库连接可以同名，列表不含密码；密码不进入 `ssh` 的参数；以 `-` 开头的主机被拒绝，以 `-` 开头的命令不会被本机 `ssh` 当成选项；非零退出、超时和超长输出都保留已有内容。
+2. 手工检查（单元测试不启动 SSH 服务）：在一次性容器里运行 `sshd`，分别用密码和密钥连接执行带引号、管道和 `exit 3` 的命令；再测密码错误。`ps` 里不应出现密码，终端里的标签应为 `SSH(连接名,命令)`。测完用 `ssh-keygen -R` 删除容器的主机记录。Windows 上还要确认密码登录可用。
+
+### H5. `dc-grep` 的 grep 写法
+
+`cargo test --locked -p deepseek-code-core --lib brush_dc_builtins`：接受 `-r`、`-rn`、`-C3`、`-E`、`-F`、`-w`、`-e`、`--include`、`--exclude`、`--exclude-dir`；多个 `--glob` 同时生效；`a\|b` 没有字面匹配时按“或”再查一次。不支持的选项（如 `-v`）仍然报错。
+
+### H6. 运行中的输入
+
+`cargo test --locked -p deepseek-code-cli --bins -- tab_queue_and_enter_steer several_queued_messages unfinished_items_use`。手工在真实终端里确认：任务运行时按上键能取回当前这条消息；运行中发送的斜杠命令和引导消息，在任务结束后的输入框里也能用上键取回；等待中的消息下方显示 `⎿  Queued · ctrl+x ctrl+s to send now`。
 
 ### P. 外部代理（Codex / Claude Code / dcl）
 

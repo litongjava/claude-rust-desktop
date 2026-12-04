@@ -1221,12 +1221,22 @@ impl State {
         }
         self.restore_draft();
     }
+    /// Makes a sent line available to Up, here and at the prompt after the turn.
+    fn remember(&mut self, text: &str) {
+        crate::terminal::remember_line(text);
+        if self.history.last().is_none_or(|last| last != text) {
+            self.history.push(text.to_owned());
+        }
+        self.history_index = self.history.len();
+        self.history_draft = String::new();
+    }
     fn queue_message(&mut self, actions: &async_mpsc::UnboundedSender<Action>) -> bool {
         if self.answer.is_some() || self.draft.characters.iter().all(|ch| ch.is_whitespace()) {
             return false;
         }
         let text = self.draft.take();
         self.undo.clear();
+        self.remember(&text);
         self.queued.push(text.clone());
         let _ = actions.send(Action::Queue(text));
         true
@@ -1278,9 +1288,7 @@ impl State {
         if text.trim().is_empty() {
             return None;
         }
-        self.history.push(text.clone());
-        self.history_index = self.history.len();
-        self.history_draft = String::new();
+        self.remember(&text);
         if let Some(question) = text.trim().strip_prefix("/btw ") {
             if question.trim().is_empty() {
                 return Some("Usage: /btw QUESTION".into());
@@ -1419,7 +1427,7 @@ fn queued_rows(queued: &[String], width: usize) -> Vec<String> {
         &format!("{} {}", crate::terminal::prompt_glyph(), terminal_text(text).replace('\n', " ")),
         width,
     )));
-    rows.push("  ctrl+x ctrl+s to send now".into());
+    rows.push(clip("  \u{23bf}  Queued \u{b7} ctrl+x ctrl+s to send now", width));
     rows
 }
 
@@ -5026,9 +5034,10 @@ mod tests {
 
     #[test]
     fn several_queued_messages_stay_visible_with_a_running_call() {
-        let rows = queued_rows(&["first\nline".into(), "second".into(), "third".into()], 40);
+        let rows = queued_rows(&["first\nline".into(), "second".into(), "third".into()], 60);
         let plain = rows.join("\n");
         assert!(plain.contains("first line") && plain.contains("second") && plain.contains("third"));
+        assert_eq!(rows.last().unwrap(), "  \u{23bf}  Queued \u{b7} ctrl+x ctrl+s to send now");
         // Three rows of a running shell call plus the queue fit a 32-row terminal.
         assert!(3 + rows.len() <= content_budget(32));
     }
@@ -5075,6 +5084,8 @@ mod tests {
         state.draft.insert("steer now");
         state.submit(&send);
         assert!(matches!(receive.try_recv().unwrap(), Action::Submit(text) if text == "steer now"));
+        assert_eq!(state.history, ["later message", "steer now"]);
+        assert_eq!(state.history_index, 2);
         assert!(!state.queue_message(&send));
     }
 

@@ -805,6 +805,13 @@ fn record_incoming(
     lines.extend(message);
 }
 
+/// What Up recalls during a turn: the lines shared with the prompt, or the
+/// saved prompts when this process has no prompt of its own.
+pub fn recalled_lines(session: &Session) -> Result<Vec<String>> {
+    let lines = crate::terminal::sent_lines();
+    if lines.is_empty() { prompt_history(session) } else { Ok(lines) }
+}
+
 /// User-typed prompts for this session only, in chronological order, for
 /// up-arrow history recall and search. Excludes compaction summaries, task
 /// notifications, peer messages, and generated prompts.

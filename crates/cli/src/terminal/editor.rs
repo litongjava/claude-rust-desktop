@@ -199,6 +199,8 @@ pub struct PromptEditor {
     /// One Markdown stream per observed assistant segment, in arrival order.
     observed_text: Vec<ObservedMarkdown>,
     history: Vec<String>,
+    /// The last line sent at this prompt was a slash command.
+    after_command: bool,
     pending_draft: String,
     pending_cursor: Option<usize>,
     pending_paste: Option<(usize, usize)>,
@@ -253,6 +255,7 @@ impl Default for PromptEditor {
             observation_todos_collapsed: false,
             observed_text: Vec::new(),
             history: Vec::new(),
+            after_command: false,
             pending_draft: String::new(),
             pending_cursor: None,
             pending_paste: None,
@@ -1952,7 +1955,12 @@ impl PromptEditor {
         self.transcript_printed = false;
     }
     pub fn set_history(&mut self, history: Vec<String>) {
+        self.after_command = history.last().is_some_and(|line| line.trim_start().starts_with('/'));
         self.history = history;
+    }
+    /// Adds what was sent during the last turn to the lines Up recalls.
+    pub fn recall_lines(&mut self, lines: Vec<String>) {
+        self.history = lines;
     }
     pub fn readline(&mut self, prompt: &str) -> io::Result<Option<super::PromptEvent>> {
         self.readline_until(prompt, &std::sync::atomic::AtomicBool::new(false))
@@ -2002,10 +2010,7 @@ impl PromptEditor {
         screen.top = crate::terminal::take_handoff();
         screen.align_transcript = !above.has_welcome()
             && !above.all().is_empty()
-            && !self
-                .history
-                .last()
-                .is_some_and(|line| line.trim_start().starts_with('/'));
+            && !self.after_command;
         let mut command_overlay = CommandOverlay::default();
         let mut selection = crate::terminal::mouse_selection::Selection::default();
         let mut pinned = crate::terminal::pinned_prompt::PinnedPrompt {
@@ -3542,6 +3547,10 @@ impl PromptEditor {
                                 )?;
                             } else {
                                 screen.finish(&text, &prompt, &mut above)?;
+                            }
+                            crate::terminal::remember_line(&text);
+                            if !text.trim().is_empty() {
+                                self.after_command = text.trim_start().starts_with('/');
                             }
                             if !text.trim().is_empty() && self.history.last() != Some(&text) {
                                 self.history.push(text.clone());

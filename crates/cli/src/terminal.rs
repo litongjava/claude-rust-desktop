@@ -19,6 +19,23 @@ pub static KILLED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new(
 /// A draft for the next prompt, such as the message a rewind went back before.
 pub static NEXT_DRAFT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// Lines sent in the current session, recalled with Up. The prompt and the
+/// input during a turn share them, so a line sent in one is found in the other.
+static SENT_LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+pub fn sent_lines() -> Vec<String> {
+    SENT_LINES.lock().unwrap_or_else(|error| error.into_inner()).clone()
+}
+pub fn set_sent_lines(lines: Vec<String>) {
+    *SENT_LINES.lock().unwrap_or_else(|error| error.into_inner()) = lines;
+}
+pub fn remember_line(text: &str) {
+    let mut lines = SENT_LINES.lock().unwrap_or_else(|error| error.into_inner());
+    if !text.trim().is_empty() && lines.last().is_none_or(|last| last != text) {
+        lines.push(text.to_owned());
+    }
+}
+
 pub fn stash() -> std::sync::MutexGuard<'static, (Option<String>, bool)> {
     STASH.lock().unwrap_or_else(|error| error.into_inner())
 }

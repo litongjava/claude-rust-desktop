@@ -2492,6 +2492,10 @@ impl Session {
         // Frontends record original human input before skill expansion/worker handoff.
         // A worker receives synthesized context and must never re-label it as user intent.
         if let (true, TurnOrigin::User(raw)) = (frontend, origin) {
+            // A prompt from the command line was not typed at the prompt.
+            if input.is_some() && !crate::terminal::sent_lines().iter().any(|line| line == raw) {
+                crate::terminal::remember_line(raw);
+            }
             deepseek_code_core::services::permission_authority::record_user(
                 &self.store.db,
                 &self.id,
@@ -3185,7 +3189,7 @@ impl Session {
             interactive_display,
             self.permission_mode(),
             &self.paths.layout().config_file("keybindings.json"),
-            crate::repl::prompt_history(self)?,
+            crate::repl::recalled_lines(self)?,
             Some(&self.paths.data_dir),
             initial_model_label,
             initial_status_bar,

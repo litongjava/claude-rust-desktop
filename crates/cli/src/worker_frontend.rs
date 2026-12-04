@@ -550,7 +550,7 @@ async fn open_display(
     let status = crate::session_commands::status_bar(session).await;
     let mode = session.permission_mode();
     let keys = session.paths.layout().config_file("keybindings.json");
-    let history = crate::repl::prompt_history(session)?;
+    let history = crate::repl::recalled_lines(session)?;
     let root = session.paths.data_dir.clone();
     let workspace = workspace.to_owned();
     let selected = session.selected_session()?;
