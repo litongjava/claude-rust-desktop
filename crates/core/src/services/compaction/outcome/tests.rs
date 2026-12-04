@@ -59,6 +59,10 @@ const FLAG_ONLY: &[(&[&str], &str)] = &[
         "Session directories, mailbox receipts and coordination documents describe other objects.",
     ),
     (
+        &["OcrImage"],
+        "Recognized text is quoted from an image; failures set the error flag.",
+    ),
+    (
         &["ImageGenerate"],
         "The success receipt describes a saved image; generation failures are stored separately.",
     ),
