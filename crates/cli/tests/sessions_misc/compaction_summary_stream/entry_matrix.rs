@@ -248,7 +248,7 @@ async fn run_case(case: Case) {
             let mut expected = vec![];
             for step in 0..10 {
                 if matches!(step, 1 | 5) {
-                    expected.extend(std::iter::repeat_n("native", budget));
+                    expected.push("native");
                     expected.extend(std::iter::repeat_n("summary", budget));
                 } else if step == 9 {
                     expected.push("native");
@@ -280,12 +280,12 @@ async fn run_case(case: Case) {
             }
         }
         Case::Overflow { cooldown, .. } => {
-            assert_eq!(native.len(), budget, "{case:?} {order:?} {diagnostic}");
+            assert_eq!(native.len(), 1, "{case:?} {order:?} {diagnostic}");
             assert!(!result.status.success(), "{diagnostic}");
             assert_eq!(summary.len(), budget, "{case:?} {order:?}");
             assert_eq!(calls.main, 1 + usize::from(cooldown));
             let mut expected = vec!["main"];
-            expected.extend(std::iter::repeat_n("native", budget));
+            expected.push("native");
             expected.extend(std::iter::repeat_n("summary", budget));
             if cooldown {
                 expected.push("main");
@@ -297,7 +297,7 @@ async fn run_case(case: Case) {
             }
         }
         Case::Snapshot(entry) => {
-            assert_eq!(native.len(), budget, "{case:?} {order:?} {diagnostic}");
+            assert_eq!(native.len(), 1, "{case:?} {order:?} {diagnostic}");
             assert!(result.status.success(), "{case:?} {diagnostic}");
             assert_eq!(boundaries, 1);
             assert_eq!(

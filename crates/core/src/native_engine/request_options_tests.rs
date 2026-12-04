@@ -275,7 +275,7 @@ async fn summary_fragments_merges_and_truncation_recovery_keep_session_headers()
             &format!("http://{}", listener.local_addr().unwrap()),
             api,
         );
-        p.model.context_window = Some(1_000_000);
+        p.model.context_window = Some(76_800); // 64k input after output and protocol reserves
         p.model.max_tokens = Some(4096);
         let app = Router::new().fallback(post(move |headers: HeaderMap, Json(body): Json<Value>| {
             let captured = captured.clone();

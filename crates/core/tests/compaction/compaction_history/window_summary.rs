@@ -319,7 +319,7 @@ async fn leased_history_keeps_unsaved_results_across_local_compaction_cooldown(
             )
         })??;
     }
-    f.provider.models[0].context_window = Some((fill_window(&f)? + 23_000) as u32);
+    f.provider.models[0].context_window = Some((fill_window(&f)? + 26_000) as u32);
 
     // Make four calls so request five crosses the retry boundary with a live
     // suffix. None of these steps has an assistant segment to flush.

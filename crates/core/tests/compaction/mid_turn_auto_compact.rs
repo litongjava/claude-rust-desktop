@@ -162,14 +162,14 @@ async fn run_with_failure(
     let main_step_clone = main_step.clone();
     let file_path = big_file.to_string_lossy().into_owned();
 
-    let native_attempts = Arc::new(AtomicUsize::new(0));
+    let summary_attempts = Arc::new(AtomicUsize::new(0));
     let last_attempt = Arc::new(Mutex::new(None::<std::time::Instant>));
     let app = Router::new().fallback(post(
         move |uri: axum::http::Uri, headers: HeaderMap, Json(body): Json<Value>| {
             let recorded = recorded_clone.clone();
             let main_step = main_step_clone.clone();
             let file_path = file_path.clone();
-            let native_attempts = native_attempts.clone();
+            let summary_attempts = summary_attempts.clone();
             let last_attempt = last_attempt.clone();
             async move {
                 let path = uri.path().to_owned();
@@ -182,27 +182,15 @@ async fn run_with_failure(
                 recorded.lock().unwrap().push((path.clone(), headers, body));
 
                 if path.ends_with("/responses/compact") {
-                    let attempt = native_attempts.fetch_add(1, Ordering::SeqCst);
-                    let now = std::time::Instant::now();
-                    let previous = last_attempt.lock().unwrap().replace(now);
-                    if failure == Failure::RetryTwice && attempt == 1 {
-                        assert!(now.duration_since(previous.unwrap()) >= std::time::Duration::from_secs(1));
-                    }
                     let status = match failure {
                         Failure::None | Failure::GitBoundary | Failure::PlainBoundary => None,
-                        Failure::RetryTwice if attempt >= 2 => None,
                         Failure::SoftLimit if main_step.load(Ordering::SeqCst) >= 9 => None,
                         Failure::BadRequest => Some(StatusCode::BAD_REQUEST),
                         Failure::Unauthorized => Some(StatusCode::UNAUTHORIZED),
                         _ => Some(StatusCode::TOO_MANY_REQUESTS),
                     };
                     if let Some(status) = status {
-                        let wait = match failure {
-                            Failure::RetryTwice if attempt == 0 => "1",
-                            Failure::Cancel => "60",
-                            _ => "0",
-                        };
-                        return (status, [("retry-after", wait)], "fixture failure").into_response();
+                        return (status, [("retry-after", "0")], "native failure").into_response();
                     }
                     return (
                         StatusCode::OK,
@@ -219,6 +207,16 @@ async fn run_with_failure(
                 }
 
                 if is_compact {
+                    let attempt = summary_attempts.fetch_add(1, Ordering::SeqCst);
+                    let now = std::time::Instant::now();
+                    let previous = last_attempt.lock().unwrap().replace(now);
+                    if failure == Failure::RetryTwice && attempt == 1 {
+                        assert!(now.duration_since(previous.unwrap()) >= std::time::Duration::from_secs(1));
+                    }
+                    if failure == Failure::Cancel || (failure == Failure::RetryTwice && attempt < 2) {
+                        let wait = if failure == Failure::Cancel { "60" } else if attempt == 0 { "1" } else { "0" };
+                        return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", wait)], "summary failure").into_response();
+                    }
                     if matches!(failure, Failure::SoftLimit | Failure::HardLimit | Failure::HardDuringCooldown) {
                         return (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "0")], "unavailable").into_response();
                     }
@@ -873,7 +871,7 @@ async fn check_failure(
         assert!(calls[main_indexes[3]].2["input"]
             .to_string()
             .contains("BULKY_EVIDENCE_MARKER"));
-        let budget = 2 * attempts();
+        let budget = 1 + attempts();
         assert_eq!(
             main_indexes,
             [
@@ -909,8 +907,8 @@ async fn check_failure(
         assert!(events.iter().any(|e| matches!(e, EngineEvent::MessageStop { full_text, .. } if full_text.contains("FINAL_ANSWER"))));
         let final_body = calls.last().unwrap().2.to_string();
         let expected = match failure {
-            Failure::RetryTwice | Failure::SoftLimit => "opaque-mid-turn-summary",
-            Failure::Fallback | Failure::BadRequest => "MID_TURN_SUMMARY",
+            Failure::SoftLimit => "opaque-mid-turn-summary",
+            Failure::RetryTwice | Failure::Fallback | Failure::BadRequest => "MID_TURN_SUMMARY",
             _ => "BULKY_EVIDENCE_MARKER",
         };
         assert!(final_body.contains(expected));
@@ -923,13 +921,13 @@ fn attempts() -> usize {
 }
 
 #[tokio::test]
-async fn native_429_twice_honors_retry_after_and_commits_once() {
-    check_failure(Failure::RetryTwice, 1, 3, 0, 2).await;
+async fn native_fallback_honors_summary_retry_after_twice_and_commits_once() {
+    check_failure(Failure::RetryTwice, 1, 1, 3, 2).await;
 }
 
 #[tokio::test]
 async fn exhausted_native_budget_uses_one_summary() {
-    check_failure(Failure::Fallback, 1, attempts(), 1, 2).await;
+    check_failure(Failure::Fallback, 1, 1, 1, 2).await;
 }
 
 #[tokio::test]
@@ -937,7 +935,7 @@ async fn soft_limit_skips_three_steps_then_recovers_after_eight_tool_steps() {
     check_failure(
         Failure::SoftLimit,
         1,
-        2 * attempts() + 1,
+        3,
         2 * attempts(),
         10,
     )
@@ -946,17 +944,17 @@ async fn soft_limit_skips_three_steps_then_recovers_after_eight_tool_steps() {
 
 #[tokio::test]
 async fn hard_limit_reports_both_failures_and_resumes_from_saved_tool_results() {
-    check_failure(Failure::HardLimit, 0, attempts(), attempts(), 2).await;
+    check_failure(Failure::HardLimit, 0, 1, attempts(), 2).await;
 }
 
 #[tokio::test]
 async fn hard_capacity_stops_during_cooldown_without_another_attempt() {
-    check_failure(Failure::HardDuringCooldown, 0, attempts(), attempts(), 3).await;
+    check_failure(Failure::HardDuringCooldown, 0, 1, attempts(), 3).await;
 }
 
 #[tokio::test]
-async fn closing_turn_during_native_backoff_releases_executor() {
-    check_failure(Failure::Cancel, 0, 1, 0, 1).await;
+async fn closing_turn_during_fallback_backoff_releases_executor() {
+    check_failure(Failure::Cancel, 0, 1, 1, 1).await;
 }
 
 #[tokio::test]
@@ -994,7 +992,7 @@ async fn autocompact_off_disables_mid_turn_auto_compact() {
 }
 
 #[tokio::test]
-async fn anthropic_mid_turn_microcompact_clears_old_tool_results_before_llm_compact() {
+async fn anthropic_mid_turn_microcompact_clears_old_tool_results_after_summary_failure() {
     deepseek_code_core::config::OrchestrationConfig::init_global().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let big_file = dir.path().join("big.txt");
@@ -1008,7 +1006,7 @@ async fn anthropic_mid_turn_microcompact_clears_old_tool_results_before_llm_comp
     let store = SessionStore::new(paths.open_database().unwrap());
     let id = store.create(dir.path(), "fixture-model", "fixture").unwrap();
     // 50% of 48,000 = 24,000 tokens threshold. After 11 reads, slot 0 is older than KEEP_RECENT (10),
-    // so microcompact clears slot 0 and drops total well below 24,000 — avoiding an LLM compaction!
+    // so microcompact clears slot 0 and drops total well below 24,000 after summary generation fails.
     store
         .db
         .open_session(&id)
@@ -1040,7 +1038,11 @@ async fn anthropic_mid_turn_microcompact_clears_old_tool_results_before_llm_comp
         let big_path = big_path.clone();
         let small_path = small_path.clone();
         async move {
+            let summary = headers.get("x-dcl-request-kind").is_some_and(|v| v == "compaction");
             recorded.lock().unwrap().push((headers, body));
+            if summary {
+                return (StatusCode::BAD_REQUEST, "summary refused").into_response();
+            }
             let s = step.fetch_add(1, Ordering::SeqCst);
             if s == 0 {
                 // Batch 11 reads in one assistant turn: 1 big + 10 small.
@@ -1130,20 +1132,18 @@ async fn anthropic_mid_turn_microcompact_clears_old_tool_results_before_llm_comp
     server.abort();
     let _ = server.await;
     let calls = recorded.lock().unwrap();
-    // Microcompact cleared slot 0 and stayed below threshold -> only 2 main requests, NO LLM compaction call!
-    assert_eq!(calls.len(), 2);
-    assert!(calls.iter().all(|(headers, _)| {
-        headers
-            .get("x-dcl-request-kind")
-            .and_then(|v| v.to_str().ok())
-            != Some("compaction")
-    }));
-    let second_body = calls[1].1.to_string();
+    assert_eq!(calls.len(), 3);
+    let kinds: Vec<_> = calls.iter().map(|(headers, _)| {
+        headers.get("x-dcl-request-kind").and_then(|v| v.to_str().ok())
+    }).collect();
+    assert_eq!(kinds, [Some("turn"), Some("compaction"), Some("turn")]);
+    assert!(calls[1].1.to_string().contains("OLD_LARGE_RESULT_TOKEN"));
+    let second_body = calls[2].1.to_string();
     assert!(second_body.contains("[Old tool result content cleared to save context]"));
     assert!(!second_body.contains("OLD_LARGE_RESULT_TOKEN"));
     assert!(events.iter().any(|e| matches!(
         e,
-        EngineEvent::CompactionNotice(msg) if msg.contains("Cleared older tool results")
+        EngineEvent::CompactionNotice(msg) if msg.contains("cleared older tool results as fallback")
     )));
     assert!(!events
         .iter()

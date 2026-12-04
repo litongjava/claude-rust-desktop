@@ -55,17 +55,13 @@ async fn fixture(mode: u8) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
     // ImageGenerate is not a default core tool; this fixture drives it directly.
-    deepseek_code_core::services::customization::save(
-        &paths.data_dir,
-        &deepseek_code_core::services::customization::Customization {
-            tool_loading: std::collections::BTreeMap::from([(
-                "ImageGenerate".to_owned(),
-                deepseek_code_core::services::customization::ToolLoading { enabled: true, on_demand: true },
-            )]),
-            ..Default::default()
-        },
-        &[],
-    )
+    use deepseek_code_core::services::customization::{self, Customization, ToolLoading};
+    let mut settings = Customization::default();
+    settings.tool_loading.insert("ImageGenerate".into(), ToolLoading { enabled: true, on_demand: true });
+    if mode == 5 {
+        settings.tool_loading.insert("ListDir".into(), ToolLoading { enabled: false, on_demand: true });
+    }
+    customization::save(&paths.data_dir, &settings, &[])
     .unwrap();
     let store = SessionStore::new(paths.open_database().unwrap());
     let id = store.create(dir.path(), "gpt-6-astra", "gateway").unwrap();
@@ -198,7 +194,7 @@ async fn fixture(mode: u8) -> Fixture {
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let provider: Provider = serde_json::from_value(json!({"id":"gateway","name":"gateway","builtin_id":"openai","api_format":"openai","base_url":format!("http://{}/tools/codex/v1",listener.local_addr().unwrap()),"api_key":"gateway-key","enabled":true,"models":[{"id":"gpt-6-astra","name":"model","api":"openai-responses","enabled":true,"supports_web_search":false,"max_tokens":8192,"context_window":if matches!(mode,3|7) {16000} else if mode == 8 {PRESSURE_WINDOW} else {256000}}]})).unwrap();
+    let provider: Provider = serde_json::from_value(json!({"id":"gateway","name":"gateway","builtin_id":"openai","api_format":"openai","base_url":format!("http://{}/tools/codex/v1",listener.local_addr().unwrap()),"api_key":"gateway-key","enabled":true,"models":[{"id":"gpt-6-astra","name":"model","api":"openai-responses","enabled":true,"supports_web_search":false,"max_tokens":if mode == 8 {21_376} else {8192},"context_window":if matches!(mode,3|7) {16000} else if mode == 8 {PRESSURE_WINDOW} else {256000}}]})).unwrap();
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -218,19 +214,15 @@ async fn fixture(mode: u8) -> Fixture {
 }
 
 // With the host context restored by 543b9515, this cut exceeds the single
-// replay budget. Consume the native retries and both fragments
+// replay budget. Consume the one native request and both fragments
 // before interpreting any remaining POST as a main request.
 fn assert_pressure_fragments<'a>(
     calls: &'a [Value],
-    attempts: usize,
     included: &[&str],
     excluded: &[&str],
 ) -> &'a [Value] {
-    let (native, calls) = calls.split_at(attempts);
-    for post in native {
-        assert!(post.get("stream").is_none());
-        assert_eq!(post, &native[0]);
-    }
+    let (native, calls) = calls.split_first().expect("one native compact request");
+    assert!(native.get("stream").is_none());
 
     let (fragments, remaining) = calls.split_at(2);
     let mut cut = String::new();
@@ -239,7 +231,7 @@ fn assert_pressure_fragments<'a>(
         assert!(text.starts_with("Summarize this consecutive fragment"));
         cut.push_str(text.split_once("\n\nConversation fragment:\n").unwrap().1);
     }
-    let native_input = native[0]["input"].to_string();
+    let native_input = native["input"].to_string();
     for marker in included {
         assert!(
             native_input.contains(marker),
@@ -327,9 +319,8 @@ async fn pressure_fallback_summarizes_only_the_cut_and_preserves_explicit_input(
         let boundaries = compaction::count(&store.db, &id).unwrap().proven();
         assert_eq!(boundaries, u64::from(!in_flight));
         let calls = seen.lock().unwrap();
-        let attempts = deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1;
         let after_fragments =
-            assert_pressure_fragments(&calls, attempts, &[&prefix], &["KEEP_CURRENT_INPUT"]);
+            assert_pressure_fragments(&calls, &[&prefix], &["KEEP_CURRENT_INPUT"]);
         let [merge, final_summary, after_summary @ ..] = after_fragments else {
             panic!("expected merge and final summary");
         };
@@ -345,7 +336,6 @@ async fn pressure_fallback_summarizes_only_the_cut_and_preserves_explicit_input(
                 // replies match the first compaction, so merge and final are cached.
                 assert_pressure_fragments(
                     rest,
-                    attempts,
                     &["HOST_SNAPSHOT_SUMMARY", steer, "HOST_READ_ZERO"],
                     &["Tests remain pending", "HOST_READ_ONE"],
                 )
@@ -469,9 +459,8 @@ async fn protected_exchange_must_fit_with_the_host_boundary_and_request_overhead
     assert_eq!(reads, ["Read"]);
     eprintln!("protected exchange stopped locally: {error}");
     let calls = seen.lock().unwrap();
-    let attempts = deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1;
     let [merge, final_summary, main] =
-        assert_pressure_fragments(&calls, attempts, &[&prefix], &["PROTECTED_STEER"])
+        assert_pressure_fragments(&calls, &[&prefix], &["PROTECTED_STEER"])
     else {
         panic!("expected one main request after the host boundary was installed");
     };
@@ -866,7 +855,7 @@ async fn failure_and_cancellation_never_commit_opaque_state() {
         assert_eq!(store.history(&id).unwrap(), before);
         assert_eq!(
             seen.lock().unwrap().len(),
-            2 * (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
+            1 + (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
         );
         assert_eq!(opaque_state_count(&store, &id), 0);
         assert!(data.join("global.db").is_file());
@@ -946,7 +935,7 @@ async fn an_error_response_slower_than_200ms_would_misjudge_the_old_window() {
     assert_eq!(store.history(&id).unwrap(), before);
     assert_eq!(
         seen.lock().unwrap().len(),
-        2 * (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
+        1 + (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
     );
     assert_eq!(opaque_state_count(&store, &id), 0);
     assert!(data.join("global.db").is_file());
