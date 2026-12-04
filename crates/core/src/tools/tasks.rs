@@ -2554,7 +2554,7 @@ mod tests {
         set_job_status(root.path(), &id, "completed");
         let error = execute_for_session_async(
             "TaskGet",
-            json!({"task_id":id,"cursor":cursor}),
+            json!({"block":true,"task_id":id,"cursor":cursor}),
             root.path(),
             &session,
         )
@@ -2566,7 +2566,7 @@ mod tests {
         );
         let completed = execute_for_session_async(
             "TaskGet",
-            json!({"task_id":id,"max_output_bytes":6}),
+            json!({"block":true,"task_id":id,"max_output_bytes":6}),
             root.path(),
             &session,
         )

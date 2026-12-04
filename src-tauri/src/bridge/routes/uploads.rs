@@ -15,6 +15,10 @@ pub fn routes() -> Router<AppState> {
             "/api/upload",
             post(super::super::upload_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES)),
         )
+        .route(
+            "/api/uploads/local-ref",
+            post(super::super::upload_local_ref_handler),
+        )
         .route("/api/uploads/{id}/raw", get(super::super::upload_get_handler))
         .route("/api/uploads/{id}", delete(super::super::upload_delete_handler))
 }

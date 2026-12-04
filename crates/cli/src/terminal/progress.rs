@@ -672,7 +672,14 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
     } else if name == "Python" {
         python_preview(input)
     } else if matches!(name.as_str(), "Bash" | "PowerShell") {
-        input["command"].as_str().map(single_line)
+        input["command"].as_str().map(|cmd| {
+            let cmd = single_line(cmd);
+            if name == "Bash" && input["detach"] == true {
+                format!("detach,{cmd}")
+            } else {
+                cmd
+            }
+        })
     } else {
         ["file_path", "path", "pattern", "agent_type", "operation", "prompt"]
             .iter()

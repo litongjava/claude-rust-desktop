@@ -662,8 +662,10 @@ async fn refused_package_toggle(enabled: bool) {
         .unwrap();
     plugins::enable(&context, "busy-plugin", enabled).unwrap();
     let mut owner = fixture.terminal().await;
+    // Start the MCP owner before opening the other PTY. A setup model turn
+    // would also make the panel replay a transcript while accepting input.
+    repl(&mut owner, "/mcp state w", b"w  user").await;
     let mut panel = fixture.terminal().await;
-    repl(&mut owner, "initialize worker", b"worker result").await;
     if enabled {
         command(&mut panel, "/plugins", b"busy-plugin").await;
         panel.send(b"\x1b[B");

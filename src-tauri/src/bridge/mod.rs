@@ -1143,6 +1143,160 @@ async fn upload_delete_handler(Path(id): Path<String>) -> Result<Json<serde_json
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+#[derive(Debug, Deserialize)]
+struct LocalRefRequest {
+    path: String,
+}
+
+/// Zero-copy attachment inspection for Tauri Desktop native `dialog.open`.
+/// Authorizes read-only `Read` access to the exact selected file without
+/// copying it into `<data>/uploads/`.
+async fn upload_local_ref_handler(
+    Json(req): Json<LocalRefRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let raw_path = req.path.trim();
+    if raw_path.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "file path is required" })),
+        ));
+    }
+    let canonical =
+        deepseek_code_core::tools::allow_user_selected_file(std::path::Path::new(raw_path))
+            .map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("Cannot access selected file: {e}") })),
+                )
+            })?;
+    let meta = tokio::fs::metadata(&canonical).await.map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("Cannot read file metadata: {e}") })),
+        )
+    })?;
+    let file_size = meta.len();
+    let file_name = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("unnamed")
+        .to_string();
+    let ext = canonical
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime_type = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "html" => "text/html",
+        "css" => "text/css",
+        "js" | "jsx" => "text/javascript",
+        "ts" | "tsx" => "text/typescript",
+        "csv" => "text/csv",
+        "yaml" | "yml" => "text/yaml",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "avi" => "video/x-msvideo",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        _ => "application/octet-stream",
+    };
+    let is_pdf = ext == "pdf";
+    let is_image = mime_type.starts_with("image/");
+    let is_text = mime_type.starts_with("text/")
+        || matches!(
+            ext.as_str(),
+            "rs" | "py" | "java" | "cpp" | "c" | "h" | "cs" | "go" | "rb" | "php" | "swift"
+                | "kt" | "scala" | "scss" | "less" | "sql" | "sh" | "bash" | "vue" | "svelte"
+                | "lua" | "r" | "m" | "pl" | "ex" | "exs" | "toml" | "ini" | "cfg"
+        );
+    let file_type = if is_image {
+        "image"
+    } else if mime_type.starts_with("video/") {
+        "video"
+    } else if mime_type.starts_with("audio/") {
+        "audio"
+    } else if is_pdf {
+        "document"
+    } else if is_text {
+        "text"
+    } else {
+        "document"
+    };
+    let stored_path = canonical.to_string_lossy().into_owned();
+    let file_id = format!("local:{}", uuid::Uuid::new_v4());
+
+    let mut body = serde_json::json!({
+        "fileId": file_id,
+        "fileName": file_name,
+        "fileType": file_type,
+        "mimeType": mime_type,
+        "size": file_size,
+        "storedPath": stored_path,
+    });
+
+    if is_pdf && file_size <= 100 * 1024 * 1024 {
+        let path_for_read = canonical.clone();
+        let name_for_manifest = file_name.clone();
+        let path_for_manifest = stored_path.clone();
+        if let Ok(Some(manifest)) = tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(&path_for_read).ok()?;
+            let manifest = deepseek_code_core::ocr::pdf::scan_manifest(&bytes).ok()?;
+            let summary = deepseek_code_core::ocr::pdf::format_manifest(
+                &name_for_manifest,
+                Some(&path_for_manifest),
+                &manifest,
+            );
+            Some(serde_json::json!({
+                "totalPages": manifest.total_pages,
+                "fileSize": manifest.file_size,
+                "textLayerPages": manifest.text_layer_pages,
+                "scannedPages": manifest.scanned_pages,
+                "rotatedPages": manifest.rotated_pages,
+                "largePages": manifest.large_pages,
+                "sha256": manifest.sha256,
+                "previewText": manifest.preview_text,
+                "summary": summary,
+            }))
+        })
+        .await
+        {
+            body["pdfManifest"] = manifest;
+        }
+    } else if is_image && file_size <= 5 * 1024 * 1024 {
+        if let Ok(bytes) = tokio::fs::read(&canonical).await {
+            use base64::Engine;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            body["dataUrl"] = serde_json::json!(format!("data:{mime_type};base64,{encoded}"));
+        }
+    } else if is_text && file_size <= 5 * 1024 * 1024 {
+        if let Ok(text) = tokio::fs::read_to_string(&canonical).await {
+            let lines = text.lines().count().max(1);
+            body["lineCount"] = serde_json::json!(lines);
+        }
+    }
+
+    tracing::info!(
+        module = "Upload",
+        "Registered zero-copy local file ref: {} ({} bytes, type: {})",
+        file_name,
+        file_size,
+        file_type
+    );
+    Ok(Json(body))
+}
+
 async fn config_get(State(state): State<AppState>) -> Json<serde_json::Value> {
     let config_manager = state.config_manager.clone();
     let manager: tokio::sync::MutexGuard<'_, Option<ConfigManager>> = config_manager.lock().await;

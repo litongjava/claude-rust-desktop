@@ -128,7 +128,8 @@ pub(super) fn expanded(
     let header = match input["command"].as_str() {
         Some(command) if matches!(name, "Bash" | "PowerShell") => {
             format!(
-                "{name}({})",
+                "{name}({}{})",
+                bash_detach_prefix(name, input),
                 crate::terminal::progress::single_line(command)
             )
         }
@@ -177,12 +178,6 @@ pub(super) fn expanded_block(
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
     let mut lines = expanded(name, input, output, failed, workspace);
-    if let Some(elapsed) = elapsed {
-        lines.push(change_view::muted(&format!(
-            "  • {:.2}s",
-            elapsed.as_secs_f64()
-        )));
-    }
-    lines.push(change_view::muted(COLLAPSE_HINT));
+    lines.push(elapsed_collapse_line(elapsed));
     lines
 }

@@ -193,12 +193,47 @@ fn resolve_read_target(input: &Value, cwd: &str) -> Result<ResolvedTarget> {
     }
     let path = if super::screenshot_file::readable(Path::new(file_path))
         || is_readable_upload_pdf(Path::new(file_path))
+        || is_user_selected_file(Path::new(file_path))
     {
         Path::new(file_path).canonicalize()?
     } else {
         PathBuf::from(super::resolve_read_path(file_path, cwd)?)
     };
     Ok(ResolvedTarget::File(path))
+}
+
+fn user_selected_files() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
+    static ALLOWED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    ALLOWED.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Grants process-scoped read-only `Read` access to a specific file explicitly
+/// selected by the user through the native OS file dialog, without copying the
+/// file or expanding writable workspace roots.
+pub fn allow_user_selected_file(path: &Path) -> Result<PathBuf> {
+    let canonical = path.canonicalize()?;
+    anyhow::ensure!(
+        canonical.is_file(),
+        "{} is not a regular file",
+        canonical.display()
+    );
+    let mut guard = user_selected_files()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.insert(canonical.clone());
+    Ok(canonical)
+}
+
+fn is_user_selected_file(path: &Path) -> bool {
+    let Ok(canonical) = path.canonicalize() else {
+        return false;
+    };
+    canonical.is_file()
+        && user_selected_files()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&canonical)
 }
 
 /// Allows read-only `Read` access to PDF files uploaded into `<data>/uploads/`
@@ -1655,5 +1690,21 @@ mod tests {
         assert!(!is_direct_pdf_in_dir(&uploads, &nested_pdf));
         assert!(!is_direct_pdf_in_dir(&uploads, &txt_file));
         assert!(!is_direct_pdf_in_dir(&uploads, &outside_pdf));
+    }
+
+    #[test]
+    fn user_selected_file_allowlist_grants_read_only_access_to_exact_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("selected.pdf");
+        let sibling = dir.path().join("sibling.pdf");
+        std::fs::write(&selected, b"%PDF-1.7\n").unwrap();
+        std::fs::write(&sibling, b"%PDF-1.7\n").unwrap();
+
+        assert!(!is_user_selected_file(&selected));
+        let canonical = allow_user_selected_file(&selected).unwrap();
+        assert!(is_user_selected_file(&selected));
+        assert!(is_user_selected_file(&canonical));
+        assert!(!is_user_selected_file(&sibling));
+        assert!(allow_user_selected_file(dir.path()).is_err());
     }
 }

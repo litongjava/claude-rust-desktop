@@ -911,7 +911,7 @@ impl DeliveryOwner {
 
     pub(crate) fn poll_peer_context(&mut self, limit: usize) -> Result<Vec<DeliveredInput>> {
         self.session.check_directory()?;
-        self.poll_inputs(true, limit, true)
+        self.poll_inputs(true, limit, true, TURN_POLL_WAIT)
     }
 
     /// Start at most one durable generation per acknowledged user delivery.
@@ -1229,7 +1229,16 @@ impl DeliveryOwner {
     /// while completing a live claim gets a fresh bounded wait at each writer.
     /// An ack-only retry injects content only if this same live owner committed it.
     pub(crate) fn poll_turn(&mut self, peers: bool, limit: usize) -> Result<Vec<DeliveredInput>> {
-        self.poll_inputs(peers, limit, false)
+        self.poll_inputs(peers, limit, false, TURN_POLL_WAIT)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poll_peers_with_discovery_wait(
+        &mut self,
+        limit: usize,
+        discovery_wait: Duration,
+    ) -> Result<Vec<DeliveredInput>> {
+        self.poll_inputs(true, limit, false, discovery_wait)
     }
 
     fn poll_inputs(
@@ -1237,6 +1246,7 @@ impl DeliveryOwner {
         peers: bool,
         limit: usize,
         validate_recipient: bool,
+        discovery_wait: Duration,
     ) -> Result<Vec<DeliveredInput>> {
         use crate::db::message_repo;
         if !peers {
@@ -1251,7 +1261,7 @@ impl DeliveryOwner {
         } else {
             None
         };
-        let mut budget = PeerPollBudget::new(TURN_POLL_WAIT);
+        let mut budget = PeerPollBudget::new(discovery_wait);
         if validate_recipient && peer_batch.as_ref().is_some_and(|batch| batch.len() == 0) {
             match budget.prepare(|end| {
                 self.session

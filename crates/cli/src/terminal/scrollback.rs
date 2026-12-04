@@ -350,7 +350,10 @@ impl Scrollback {
     pub(crate) fn block(&mut self, short: Vec<Line>, full: Vec<Line>) -> (usize, Vec<String>) {
         let lines = collapsed(&short);
         let plain = change_view::plain(&short);
-        let whole = plain.trim_start().starts_with("Thought") || plain.contains("Updated ");
+        let trimmed = plain.trim_start();
+        let whole = trimmed.starts_with("Thought")
+            || trimmed.starts_with("● Thought")
+            || plain.contains("Updated ");
         self.blocks.push(Block {
             call: None,
             copy: None,

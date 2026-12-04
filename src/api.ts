@@ -1379,11 +1379,21 @@ import type { PdfUploadManifest } from './api/upload';
 export interface UploadResult {
   fileId: string;
   fileName: string;
-  fileType: 'image' | 'document' | 'text';
+  fileType: 'image' | 'document' | 'text' | 'video' | 'audio';
   mimeType: string;
   size: number;
   storedPath?: string;
   pdfManifest?: PdfUploadManifest;
+  dataUrl?: string;
+  lineCount?: number;
+}
+
+export async function attachLocalFile(path: string): Promise<UploadResult> {
+  const res = await request('/uploads/local-ref', {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  });
+  return res.json();
 }
 
 export async function uploadFile(

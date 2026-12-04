@@ -40,4 +40,18 @@ describe('appendPdfManifestsToMessage', () => {
     ]);
     expect(out).toContain('Read(file_path="C:/data/uploads/id-1.pdf", pages="1-5")');
   });
+
+  it('appends a zero-copy local Read reference for non-PDF local files picked via native dialog', () => {
+    const out = appendPdfManifestsToMessage('帮我看下这份日志', [
+      {
+        fileId: 'local:123',
+        fileName: 'server.log',
+        fileType: 'text',
+        mimeType: 'text/plain',
+        storedPath: 'D:/logs/server.log',
+      },
+    ]);
+    expect(out).toContain('Attached local file: server.log');
+    expect(out).toContain('Read(file_path="D:/logs/server.log")');
+  });
 });

@@ -1306,26 +1306,31 @@ mod database_cache_tests {
     fn slow_initialization_does_not_block_other_directories() {
         let root = tempfile::tempdir().unwrap();
         let data_a = root.path().join("a");
-        std::fs::create_dir_all(&data_a).unwrap();
-        // Hold the write lock so opening directory A stays busy for a while.
-        let blocker = std::fs::File::create(data_a.join(".session-bootstrap")).unwrap();
+        let paths = RuntimePaths::new(data_a.clone()).unwrap();
+        let bootstrap = paths.layout().bootstrap();
+        std::fs::create_dir_all(bootstrap.parent().unwrap()).unwrap();
+        let blocker = std::fs::File::create(bootstrap).unwrap();
         blocker.lock().unwrap();
-        let began = Instant::now();
-        let slow = {
-            let data_a = data_a.clone();
-            std::thread::spawn(move || RuntimePaths::new(data_a).unwrap().open_database())
-        };
-        std::thread::sleep(Duration::from_millis(200));
+        let data_a = data_a.canonicalize().unwrap();
+        let slow = std::thread::spawn(move || paths.open_database());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !crate::db::session_store::root_initialization_in_progress(&data_a) {
+            assert!(
+                Instant::now() < deadline,
+                "A never reached its bootstrap lock"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
         let other = RuntimePaths::new(root.path().join("b")).unwrap();
-        let started = Instant::now();
-        other.open_database().unwrap();
-        let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_secs(1),
-            "opening another directory took {elapsed:?} while A was initializing"
-        );
-        std::thread::sleep(Duration::from_secs(2).saturating_sub(began.elapsed()));
+        let (done, completed) = std::sync::mpsc::channel();
+        let fast = std::thread::spawn(move || done.send(other.open_database()));
+        // A stays locked until B opens. The receive timeout detects a deadlock.
+        let opened = completed.recv_timeout(Duration::from_secs(30));
+        assert!(!slow.is_finished());
         blocker.unlock().unwrap();
+        opened.expect("B waited for A to finish").unwrap();
+        fast.join().unwrap().unwrap();
         assert!(slow.join().unwrap().is_ok());
     }
 

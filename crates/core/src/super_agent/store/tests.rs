@@ -2210,6 +2210,26 @@ async fn tester_completion_entry_matrix() -> AnyResult<()> {
         }
         return Ok(());
     }
+    // A sibling harness thread can fork while this matrix holds a workspace
+    // lock. Its child retains that lock until exec, even after our guard drops.
+    #[cfg(unix)]
+    if std::env::var_os("DC_TEST_COMPLETION_MATRIX_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "super_agent::store::tests::tester_completion_entry_matrix",
+                "--nocapture",
+            ])
+            .env("DC_TEST_COMPLETION_MATRIX_CHILD", "1")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
     for entry in ["complete", "apply", "process", "pending"] {
         let (_root, store, task) = crate::super_agent::tester::tests::completion_fixture(2).await?;
         assert_ready(&store, &task);
