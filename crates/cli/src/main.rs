@@ -173,6 +173,10 @@ fn main() -> std::process::ExitCode {
 }
 
 fn cli_main(parse_cli: fn() -> Cli) -> std::process::ExitCode {
+    if let Some(code) = deepseek_code_core::tools::brush_shell::run_internal_role() {
+        return std::process::ExitCode::from(code.clamp(0, 255) as u8);
+    }
+    deepseek_code_core::tools::brush_shell::enable_bundled_coreutils();
     terminal_output::capture_terminals();
     // Internal managed-PTY roles are separate execs of this executable and must
     // run before the Tokio runtime, argument parsing or any database handle

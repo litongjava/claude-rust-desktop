@@ -145,6 +145,7 @@ fn setting_description(key: &str) -> &'static str {
         "tool-display" => {
             "default shows result previews \u{b7} compact shows clickable tool headers"
         }
+        "shell" => "tool and terminal shell (git-bash, brush, pwsh, wsl)",
         _ => "",
     }
 }
@@ -209,6 +210,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("tui", "Terminal renderer", display.tui.clone()),
         ("search", "Web search", crate::interactive_config::search_status(&saved.deepseek_search)),
         ("fetch-proxy", "Web fetch proxy", crate::interactive_config::fetch_proxy_status(&saved.web_fetch)),
+        ("shell", "Shell", crate::interactive_config::shell_status(&paths.data_dir)),
         ("statusline", "Status line", "configure \u{203a}".into()),
     ];
     let rows: Vec<TableRow> = settings
@@ -272,6 +274,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
                 "model" => "/model".to_owned(),
                 "search" => "/search-config".to_owned(),
                 "fetch-proxy" => "/config fetch-proxy".to_owned(),
+                "shell" => "/config shell".to_owned(),
                 _ => format!("/{key}"),
             };
             Box::pin(crate::interactive_config::handle(&command, paths, session, input)).await.map(|_| ())
@@ -314,6 +317,12 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
                 notice = Some(format!(
                     "{label}: {}",
                     crate::interactive_config::fetch_proxy_status(&paths.read_config()?.web_fetch)
+                ))
+            }
+            "shell" => {
+                notice = Some(format!(
+                    "{label}: {}",
+                    crate::interactive_config::shell_status(&paths.data_dir)
                 ))
             }
             _ => {}

@@ -29,22 +29,44 @@ pub async fn run(session: &Session, command: &str) -> Result<()> {
     anyhow::ensure!(!command.is_empty(), "Type a command after !, e.g. !git status");
     let settings = deepseek_code_core::services::shell_settings::load(&session.paths.data_dir)?;
     let shell = settings.resolve(None, true)?;
-    let (mut child, _guard) = shell.command(command, &session.workspace).await?;
-    child
-        .current_dir(&session.workspace)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let child = child.spawn().with_context(|| format!("Cannot start {}", shell.program))?;
-    let output = tokio::select! {
-        output = child.wait_with_output() => output?,
-        _ = crate::signals::interrupted() => anyhow::bail!("Command interrupted"),
+    let (stdout_raw, stderr_raw, success, exit_code) = if shell.name == "brush" {
+        let out = tokio::select! {
+            out = deepseek_code_core::tools::brush_shell::execute(
+                command,
+                &session.workspace,
+                std::time::Duration::from_secs(600),
+                None,
+            ) => out?,
+            _ = crate::signals::interrupted() => anyhow::bail!("Command interrupted"),
+        };
+        (
+            out.stdout,
+            out.stderr,
+            !out.timed_out && (out.exit_code == 0 || out.exit_code == 141),
+            out.exit_code,
+        )
+    } else {
+        let (mut child, _guard) = shell.command(command, &session.workspace).await?;
+        child
+            .current_dir(&session.workspace)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let child = child.spawn().with_context(|| format!("Cannot start {}", shell.program))?;
+        let output = tokio::select! {
+            output = child.wait_with_output() => output?,
+            _ = crate::signals::interrupted() => anyhow::bail!("Command interrupted"),
+        };
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            output.status.success(),
+            output.status.code().unwrap_or(-1),
+        )
     };
-    let stdout =
-        crate::terminal::tool_view::plain_terminal_text(&String::from_utf8_lossy(&output.stdout));
-    let stderr =
-        crate::terminal::tool_view::plain_terminal_text(&String::from_utf8_lossy(&output.stderr));
+    let stdout = crate::terminal::tool_view::plain_terminal_text(&stdout_raw);
+    let stderr = crate::terminal::tool_view::plain_terminal_text(&stderr_raw);
     let color = std::env::var_os("NO_COLOR").is_none();
     let mut text = String::new();
     let mut first = true;
@@ -55,11 +77,8 @@ pub async fn run(session: &Session, command: &str) -> Result<()> {
     if first {
         text.push_str("  \u{23bf}  (No output)\n");
     }
-    if !output.status.success() {
-        text.push_str(&format!(
-            "     Exit code {}\n",
-            output.status.code().unwrap_or(-1)
-        ));
+    if !success {
+        text.push_str(&format!("     Exit code {exit_code}\n"));
     }
     crate::terminal::release_handoff();
     let mut history = crate::terminal::scrollback::Scrollback::take();

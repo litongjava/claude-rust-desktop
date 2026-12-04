@@ -11,6 +11,7 @@ use tokio::process::Command;
 use tokio::sync::RwLock;
 
 pub(crate) mod base64_collapse;
+pub mod brush_shell;
 mod lsp;
 pub mod managed_work;
 mod notebook;
@@ -1979,6 +1980,163 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
         }
         result
     };
+    let brush_needs_subprocess = shell_type == "brush"
+        && (detach
+            || input
+                .get("__sandbox")
+                .is_some_and(|policy| policy.is_object()));
+    if shell_type == "brush" && !brush_needs_subprocess {
+        anyhow::ensure!(
+            pty_size.is_none(),
+            "PTY interaction is unavailable with brush; select git-bash or pwsh"
+        );
+        anyhow::ensure!(
+            Path::new(cwd).is_dir(),
+            "Shell working directory does not exist: {cwd}"
+        );
+        if background {
+            let env_script = background_shell::session_environment()?;
+            let description = input["description"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(command);
+            if let Some(timeout_ms) = input
+                .get("__monitor_timeout_ms")
+                .and_then(serde_json::Value::as_u64)
+            {
+                let result = monitor::start_brush_with_runtime_limit(
+                    command.to_owned(),
+                    PathBuf::from(cwd),
+                    env_script,
+                    description,
+                    command,
+                    std::time::Duration::from_millis(timeout_ms),
+                    input["max_runtime_ms"]
+                        .as_u64()
+                        .map(std::time::Duration::from_millis),
+                )?;
+                return Ok(annotate(result));
+            }
+            let result = background_shell::start_brush(
+                PathBuf::from(cwd),
+                input
+                    .get("timeout")
+                    .filter(|value| !value.is_null())
+                    .map(|_| timeout),
+                env_script,
+                display_shell,
+                description,
+                command,
+                interaction,
+            )?;
+            return Ok(annotate(result));
+        }
+        let cwd_state = input["__cwd_state"].as_str().map(PathBuf::from);
+        let defer_cwd_persist = input["__cwd_defer_persist"].as_bool().unwrap_or(false);
+        let saved_cwd = |state: &PathBuf| {
+            fs::read_to_string(state)
+                .ok()
+                .map(|text| text.trim_start_matches('\u{feff}').trim().to_owned())
+        };
+        let batch_start_cwd = input["__cwd_start"]
+            .as_str()
+            .map(str::trim)
+            .filter(|saved| {
+                !saved.is_empty()
+                    && Path::new(saved).is_dir()
+                    && is_path_allowed(Path::new(saved), cwd)
+            })
+            .map(str::to_owned);
+        let saved_before = cwd_state.as_ref().and_then(saved_cwd);
+        let report_initial = cwd_state.is_some()
+            && !saved_before
+                .as_deref()
+                .is_some_and(|saved| Path::new(saved).is_dir() && is_path_allowed(Path::new(saved), cwd));
+        let safe_cwd = match batch_start_cwd.as_deref().or(saved_before.as_deref()) {
+            Some(saved) if Path::new(saved).is_dir() && is_path_allowed(Path::new(saved), cwd) => {
+                saved.to_owned()
+            }
+            _ => cwd.to_owned(),
+        };
+        let env_script = background_shell::session_environment()?;
+        let out = brush_shell::execute(
+            command,
+            Path::new(&safe_cwd),
+            timeout,
+            env_script.as_deref(),
+        )
+        .await?;
+        let success = !out.timed_out && (out.exit_code == 0 || out.exit_code == 141);
+        let mut result = annotate(serde_json::json!({
+            "stdout": out.stdout,
+            "stderr": out.stderr,
+            "exit_code": out.exit_code,
+            "success": success,
+            "timed_out": out.timed_out,
+            "shell": display_shell,
+            "stdout_truncated": out.stdout_truncated,
+            "stderr_truncated": out.stderr_truncated,
+            "duration_ms": out.duration_ms,
+        }));
+        let force_report_cwd = input["__report_cwd"].as_bool().unwrap_or(false);
+        if let Some(state) = &cwd_state {
+            let moved = out.working_dir.to_string_lossy().into_owned();
+            let reset = !is_path_allowed(Path::new(&moved), cwd);
+            if reset {
+                if !defer_cwd_persist {
+                    let _ = fs::remove_file(state);
+                }
+                if let Some(object) = result.as_object_mut() {
+                    object.insert(
+                        "note".into(),
+                        serde_json::json!(format!("Shell cwd was reset to {cwd}")),
+                    );
+                    object.insert("cwd".into(), serde_json::json!(cwd));
+                    if defer_cwd_persist {
+                        object.insert(
+                            "__cwd_commit".into(),
+                            serde_json::json!({
+                                "state": state.to_string_lossy(),
+                                "reset": true,
+                                "changed": true,
+                                "success": success,
+                            }),
+                        );
+                    }
+                }
+            } else {
+                let moved_changed = !same_directory(&moved, &safe_cwd);
+                let changed = report_initial || moved_changed;
+                if !defer_cwd_persist {
+                    if changed || !state.exists() {
+                        if let Some(parent) = state.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let _ = fs::write(state, format!("{moved}\n"));
+                    }
+                } else if moved_changed || !state.exists() {
+                    if let Some(object) = result.as_object_mut() {
+                        object.insert(
+                            "__cwd_commit".into(),
+                            serde_json::json!({
+                                "state": state.to_string_lossy(),
+                                "cwd": moved,
+                                "reset": false,
+                                "changed": moved_changed,
+                                "success": success,
+                            }),
+                        );
+                    }
+                }
+                if changed || force_report_cwd {
+                    if let Some(object) = result.as_object_mut() {
+                        object.insert("cwd".into(), serde_json::json!(moved));
+                    }
+                }
+            }
+        }
+        return Ok(result);
+    }
     if resolved.wsl.is_some()
         && input
             .get("__sandbox")
@@ -1986,25 +2144,52 @@ async fn tool_bash_async(input: serde_json::Value, cwd: &str) -> Result<serde_js
     {
         return Err(anyhow!("The configured sandbox cannot isolate WSL commands; select a supported shell or change the sandbox configuration explicitly"));
     }
+    let (shell_exe, brush_role_arg) = if brush_needs_subprocess {
+        anyhow::ensure!(
+            brush_shell::internal_role_enabled(),
+            "This binary does not support brush subprocess roles; pass shell: \"git-bash\" or \"pwsh\""
+        );
+        let exe = std::env::current_exe()
+            .map_err(|e| anyhow!("Cannot locate current executable for brush subprocess: {e}"))?;
+        (
+            exe.to_string_lossy().into_owned(),
+            Some(brush_shell::EXEC_ROLE_FLAG),
+        )
+    } else {
+        (shell.clone(), None)
+    };
     let mut cmd = match input.get("__sandbox").filter(|policy| policy.is_object()) {
         Some(policy) if input["dangerouslyDisableSandbox"] == true => {
             anyhow::ensure!(policy["allow_unsandboxed"] != false, "Running commands outside the sandbox is disabled by sandbox.allowUnsandboxedCommands");
-            Command::new(&shell)
+            let mut cmd = Command::new(&shell_exe);
+            if let Some(role) = brush_role_arg {
+                cmd.arg(role);
+            }
+            cmd
         }
         Some(policy) => {
-            let (program, args) = sandbox::wrap(policy, &shell)?;
+            let (program, args) = sandbox::wrap(policy, &shell_exe)?;
             let mut cmd = Command::new(program);
             cmd.args(args);
+            if let Some(role) = brush_role_arg {
+                cmd.arg(role);
+            }
             cmd
         }
         // Android: run the shell inside the installed Ubuntu environment.
         None if !cfg!(windows) && matches!(shell_type.to_lowercase().as_str(), "bash" | "sh") => {
             match linux_env::active() {
                 Some(env) => env.bash_command(cwd),
-                None => Command::new(&shell),
+                None => Command::new(&shell_exe),
             }
         }
-        None => Command::new(&shell),
+        None => {
+            let mut cmd = Command::new(&shell_exe);
+            if let Some(role) = brush_role_arg {
+                cmd.arg(role);
+            }
+            cmd
+        }
     };
     // Dropping a cancelled/expired turn must also stop its shell command.
     cmd.kill_on_drop(true);

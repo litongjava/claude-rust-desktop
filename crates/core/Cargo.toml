@@ -70,6 +70,9 @@ ignore = "0.4"
 lopdf = { version = "0.42", default-features = false }
 pdf-extract = "0.12.1"
 globset = "0.4"
+brush-core = "0.6"
+brush-builtins = "0.3"
+brush-coreutils-builtins = { version = "0.2", features = ["coreutils.all"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

@@ -758,6 +758,131 @@ pub(crate) fn start(
     Ok(result)
 }
 
+/// Start a managed background `brush` task inside a dedicated internal OS thread
+/// with its own OS Job Object / process-tree cleanup, without spawning a child
+/// `dcl --dcl-brush-exec` process.
+pub(crate) fn start_brush(
+    cwd: PathBuf,
+    timeout: Option<Duration>,
+    env_script: Option<String>,
+    shell: &str,
+    description: &str,
+    command_text: &str,
+    interaction: Interaction,
+) -> Result<Value> {
+    let (root, session) = CONTEXT
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .context("Background Bash requires an owning engine session")?;
+    if interaction == Interaction::StdinPipe && !cfg!(unix) {
+        anyhow::bail!("Bash interaction:\"pipe\" needs a POSIX stdin pipe; interactive stdin is not implemented on this platform yet (Windows named pipes arrive with the PTY increment)");
+    }
+    let mut metadata = json!({"managed_shell":true,"command":command_text,"started_ms":chrono::Utc::now().timestamp_millis()});
+    if interaction == Interaction::StdinPipe {
+        metadata["interaction"] = json!("pipe");
+    }
+    let task = super::tasks::execute_for_shell_owner(
+        "TaskCreate",
+        json!({"subject":description,"metadata":metadata}),
+        &root,
+        &session,
+    )?;
+    let id = task["id"].as_str().context("Task ID missing")?.to_string();
+    let directory = root.join("tasks/shell").join(&session).join(&id);
+    let StartedShell {
+        lease,
+        stdin_pipe,
+        keepalive,
+    } = initialize_start(&root, &session, &id, &directory, interaction)?;
+    let stdout = directory.join("stdout.log");
+    let stderr = directory.join("stderr.log");
+    let logs = (stdout.clone(), stderr.clone());
+    let bg = super::brush_shell::spawn_background_thread(
+        command_text.to_owned(),
+        cwd,
+        timeout,
+        env_script,
+        logs,
+        stdin_pipe,
+    )?;
+    let shell = shell.to_string();
+    let task_directory = directory.clone();
+    ACTIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    let mut completion = Completion {
+        root,
+        session,
+        id: id.clone(),
+        done: false,
+    };
+    tokio::spawn(async move {
+        let _lease = lease;
+        let mut keepalive = keepalive;
+        let eof_marker = task_directory.join("stdin-eof");
+        let cancel_marker = task_directory.join("cancel");
+        let heartbeat_path = task_directory.join("heartbeat");
+        let supervise = async {
+            let mut heartbeat = std::time::Instant::now();
+            loop {
+                if cancel_marker.exists() {
+                    break;
+                }
+                if keepalive.is_some() && eof_marker.exists() {
+                    drop(keepalive.take());
+                }
+                if heartbeat.elapsed() >= Duration::from_secs(1) {
+                    let _ = std::fs::write(&heartbeat_path, b"running");
+                    heartbeat = std::time::Instant::now();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let super::brush_shell::BackgroundBrush { job, rx } = bg;
+        let result = tokio::select! {
+            result = rx => result,
+            _ = supervise => {
+                if let Some(job) = &job {
+                    job.terminate();
+                }
+                completion.finish("cancelled", json!({"is_error":true,"cancelled":true}));
+                return;
+            }
+        };
+        let output = match result {
+            Ok(Ok(out)) => {
+                let success = !out.timed_out && (out.exit_code == 0 || out.exit_code == 141);
+                json!({
+                    "stdout": out.stdout,
+                    "stderr": out.stderr,
+                    "exit_code": out.exit_code,
+                    "success": success,
+                    "timed_out": out.timed_out,
+                    "shell": shell,
+                    "stdout_truncated": out.stdout_truncated,
+                    "stderr_truncated": out.stderr_truncated,
+                    "duration_ms": out.duration_ms,
+                })
+            }
+            Ok(Err(error)) => json!({"is_error":true,"error":format!("{error:#}")}),
+            Err(_) => json!({"is_error":true,"error":"brush background thread exited unexpectedly"}),
+        };
+        let status = if output["success"] == true {
+            "completed"
+        } else {
+            "failed"
+        };
+        completion.finish(status, output);
+    });
+    let mut result = json!({"task_id":id,"subject":description,"status":"running","stdout_file":stdout,"stderr_file":stderr,"message":format!("Background command \"{description}\" started. Continue other work or end your turn (call no more tools) — you will be automatically notified with its task ID and `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep`, `Start-Sleep`, `timeout /t` or a sleep loop to wait; the completion notification wakes you. Then read `<output-file>` with Read, Grep or a pipeline. Use the Monitor tool for live line-by-line filtering, and TaskStop to cancel this task.")});
+    if interaction == Interaction::StdinPipe {
+        result["interaction"] = json!("pipe");
+        result["stdin_available"] = json!(true);
+        result["stdin_pipe"] = json!(directory.join("stdin.pipe"));
+        result["message"] = json!(format!("Background command \"{description}\" is running with a writable stdin pipe. Use TaskInput with task_id to write UTF-8 data (eof:true closes stdin), TaskGet (load with ToolLoad, names: [\"TaskGet\"]) to read output, and TaskStop to stop it. You will be notified when it finishes."));
+    }
+    Ok(result)
+}
+
 /// Create the task's stdin FIFO and open both ends the shell and the owner need.
 ///
 /// The write+read handle is opened first so the read-only open cannot block and

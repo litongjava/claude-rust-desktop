@@ -2017,6 +2017,221 @@ pub(crate) fn set_language(paths: &RuntimePaths, value: &str) -> Result<String> 
     ))
 }
 
+pub(crate) fn shell_status(data_dir: &std::path::Path) -> String {
+    let Ok(settings) = deepseek_code_core::services::shell_settings::load(data_dir) else {
+        return "invalid".into();
+    };
+    match settings.tool_default.as_str() {
+        "brush" => "brush (built-in)".into(),
+        "wsl" => match settings.wsl.distribution.as_deref() {
+            Some(distro) => format!("wsl ({distro})"),
+            None => "wsl (no distribution)".into(),
+        },
+        "bash" => match settings.resolve(None, false) {
+            Ok(resolved) if resolved.program.to_ascii_lowercase().contains("git") => {
+                "git-bash".into()
+            }
+            Ok(_) => "bash".into(),
+            Err(_) => "git-bash (not found)".into(),
+        },
+        other => other.to_owned(),
+    }
+}
+
+pub(crate) async fn configure_shell(
+    argument: &str,
+    paths: &RuntimePaths,
+    input: &mut TerminalInput,
+) -> Result<()> {
+    use deepseek_code_core::services::shell_settings;
+    let argument = argument.trim();
+    if !argument.is_empty() {
+        let mut parts = argument.split_whitespace();
+        let first = parts.next().unwrap_or_default();
+        if first == "show" {
+            let info = shell_settings::inspect(&paths.data_dir)?;
+            command_eprintln!("{}", serde_json::to_string_pretty(&info)?);
+            return Ok(());
+        }
+        if first == "set" {
+            let field = parts
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("Usage: /config shell set <field> <value>"))?;
+            let rest = argument
+                .split_once(field)
+                .map(|(_, tail)| tail.trim())
+                .unwrap_or_default();
+            if cfg!(windows) && matches!(field, "toolDefault" | "terminalDefault") && rest == "bash" {
+                bail!("On Windows, use 'git-bash' or 'brush' instead of generic 'bash'");
+            }
+            shell_settings::set(&paths.data_dir, field, rest)?;
+            command_eprintln!(
+                "Shell updated ({field}): {}; applies to the next command",
+                shell_status(&paths.data_dir)
+            );
+            return Ok(());
+        }
+        if cfg!(windows) && first == "bash" {
+            bail!("On Windows, use 'git-bash' or 'brush' instead of generic 'bash'");
+        }
+        shell_settings::set(&paths.data_dir, "toolDefault", first)?;
+        command_eprintln!(
+            "Shell: {}; applies to the next command",
+            shell_status(&paths.data_dir)
+        );
+        return Ok(());
+    }
+
+    let current = shell_settings::load(&paths.data_dir)?;
+    let candidates: &[(&str, &str)] = if cfg!(windows) {
+        &[
+            ("brush", "built-in Rust POSIX/Bash shell (brush-core)"),
+            ("git-bash", "Git for Windows Bash"),
+            ("pwsh", "PowerShell 7"),
+            ("powershell", "Windows PowerShell 5.1"),
+            ("cmd", "Windows Command Prompt (cmd.exe)"),
+            ("wsl", "Windows Subsystem for Linux distribution"),
+        ]
+    } else {
+        &[
+            ("brush", "built-in Rust POSIX/Bash shell (brush-core)"),
+            ("bash", "System Bash"),
+            ("zsh", "Zsh"),
+            ("fish", "Fish"),
+            ("sh", "POSIX sh"),
+        ]
+    };
+    let current_key = if cfg!(windows) && current.tool_default == "bash" {
+        "git-bash"
+    } else {
+        current.tool_default.as_str()
+    };
+    let answer = if !input.is_fixture() && crate::terminal::picker::available() {
+        use crate::terminal::picker::{Entry, Picker};
+        let entries: Vec<Entry> = candidates
+            .iter()
+            .map(|(name, desc)| Entry {
+                title: (*name).to_owned(),
+                detail: (*desc).to_owned(),
+            })
+            .collect();
+        let selected = candidates
+            .iter()
+            .position(|(name, _)| *name == current_key)
+            .unwrap_or(0);
+        let subtitle = format!("Current: {}", shell_status(&paths.data_dir));
+        let picker = Picker {
+            heading: "Select default tool shell",
+            subtitle: Some(&subtitle),
+            entries: &entries,
+            search: false,
+            hint: "↑/↓ to move · Enter to select · Esc to cancel",
+            selected,
+        };
+        match picker.run()? {
+            Some(index) => candidates[index].0.to_owned(),
+            None => {
+                command_eprintln!("Shell unchanged: {}", shell_status(&paths.data_dir));
+                return Ok(());
+            }
+        }
+    } else {
+        let names: Vec<&str> = candidates.iter().map(|(name, _)| *name).collect();
+        command_eprintln!(
+            "Shell: {} (toolDefault={}, terminalDefault={})",
+            shell_status(&paths.data_dir),
+            current.tool_default,
+            current.terminal_default
+        );
+        command_eprintln!("Available shells: {}", names.join(" | "));
+        ask(
+            input,
+            if cfg!(windows) {
+                "Default tool shell (blank keeps current, or enter e.g. brush / git-bash / wsl)"
+            } else {
+                "Default tool shell (blank keeps current, or enter e.g. brush / bash)"
+            },
+        )
+        .await?
+    };
+    let answer = answer.trim();
+    if answer.is_empty() {
+        command_eprintln!("Shell unchanged: {}", shell_status(&paths.data_dir));
+        return Ok(());
+    }
+    if cfg!(windows) && answer == "bash" {
+        bail!("On Windows, use 'git-bash' or 'brush' instead of generic 'bash'");
+    }
+    if answer == "wsl" {
+        let distros = deepseek_code_core::services::wsl::distributions()
+            .await
+            .unwrap_or_default();
+        let distro = if !input.is_fixture()
+            && crate::terminal::picker::available()
+            && !distros.is_empty()
+        {
+            use crate::terminal::picker::{Entry, Picker};
+            let entries: Vec<Entry> = distros
+                .iter()
+                .map(|name| Entry {
+                    title: name.clone(),
+                    detail: "WSL distribution".into(),
+                })
+                .collect();
+            let selected = current
+                .wsl
+                .distribution
+                .as_deref()
+                .and_then(|cur| distros.iter().position(|d| d == cur))
+                .unwrap_or(0);
+            let picker = Picker {
+                heading: "Select WSL distribution",
+                subtitle: None,
+                entries: &entries,
+                search: entries.len() > 8,
+                hint: "↑/↓ to move · Enter to select · Esc to cancel",
+                selected,
+            };
+            match picker.run()? {
+                Some(index) => distros[index].clone(),
+                None => {
+                    command_eprintln!("Shell unchanged: {}", shell_status(&paths.data_dir));
+                    return Ok(());
+                }
+            }
+        } else {
+            if !distros.is_empty() {
+                command_eprintln!("Installed WSL distributions: {}", distros.join(", "));
+            }
+            let default_distro = current
+                .wsl
+                .distribution
+                .as_deref()
+                .or_else(|| distros.first().map(String::as_str))
+                .unwrap_or("");
+            let prompt = if default_distro.is_empty() {
+                "WSL distribution name".to_owned()
+            } else {
+                format!("WSL distribution name [{default_distro}]")
+            };
+            let picked = ask(input, &prompt).await?;
+            if picked.trim().is_empty() {
+                default_distro.to_owned()
+            } else {
+                picked.trim().to_owned()
+            }
+        };
+        ensure!(!distro.is_empty(), "WSL distribution is required");
+        shell_settings::set(&paths.data_dir, "wsl.distribution", &distro)?;
+    }
+    shell_settings::set(&paths.data_dir, "toolDefault", answer)?;
+    command_eprintln!(
+        "Saved shell: {}; applies to the next command",
+        shell_status(&paths.data_dir)
+    );
+    Ok(())
+}
+
 pub(crate) async fn fetch_proxy(
     argument: &str,
     paths: &RuntimePaths,
@@ -4269,6 +4484,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shell_config_switches_to_brush_and_back_to_bash() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
+        let mut session = config_test_session(&paths).await;
+        let mut input = answers(&[]);
+
+        handle("/config shell brush", &paths, &mut session, &mut input)
+            .await
+            .unwrap();
+        let loaded = deepseek_code_core::services::shell_settings::load(&paths.data_dir).unwrap();
+        assert_eq!(loaded.tool_default, "brush");
+        assert_eq!(shell_status(&paths.data_dir), "brush (built-in)");
+
+        let mut prompt = answers(&["git-bash"]);
+        handle("/config shell", &paths, &mut session, &mut prompt)
+            .await
+            .unwrap();
+        let loaded = deepseek_code_core::services::shell_settings::load(&paths.data_dir).unwrap();
+        assert_eq!(loaded.tool_default, "bash");
+
+        handle("/config shell brush", &paths, &mut session, &mut input)
+            .await
+            .unwrap();
+        if cfg!(windows) {
+            assert!(handle("/config shell bash", &paths, &mut session, &mut input)
+                .await
+                .is_err());
+        }
+        handle("/config shell git-bash", &paths, &mut session, &mut input)
+            .await
+            .unwrap();
+        let loaded = deepseek_code_core::services::shell_settings::load(&paths.data_dir).unwrap();
+        assert_eq!(loaded.tool_default, "bash");
+        session.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn assistant_name_quick_and_menu_forms_share_the_saved_name() {
         let dir = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(dir.path().to_path_buf()).unwrap();
@@ -4453,7 +4705,7 @@ async fn settings_menu(
                 presentation.color_scheme(),
                 presentation.tool_display()
             );
-            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | language | permissions | theme | color | color-scheme | tool-display | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
+            command_eprintln!("Settings | {}\nProvider: {} | Model: {}\nSearch: {} | WebFetch proxy: {} | Shell: {}\nPermissions: {} | Theme: {} | Color: {} | Focus: {} | Renderer: {}\nprovider | model | language | permissions | theme | color | color-scheme | tool-display | focus | output-style | statusline | tui | effort | autocompact | compact-reminder | search | fetch-proxy | shell\nChoose a setting, or enter done to return.", paths.data_dir.display(), session.binding_state().provider_id, session.binding_state().model, search_status(&saved.deepseek_search), fetch_proxy_status(&saved.web_fetch), shell_status(&paths.data_dir), session.permission_mode(), display.theme, display.color, display.focus, display.tui);
             command_eprintln!("Assistant name: {}\n{} [NAME|clear]", assistant_name::load(&paths.data_dir)?, assistant_name::KEY);
             command_eprintln!("Memory prompt switches: {}\nmemory [global|project|team|session|profile [on|off]]", memory_status(paths, &session.id, None)?);
             ask(input, "Setting").await?
@@ -4484,6 +4736,7 @@ async fn settings_menu(
                 "compact-reminder",
                 "search",
                 "fetch-proxy",
+                "shell",
                 assistant_name::KEY,
                 "memory",
             ]
@@ -4491,7 +4744,7 @@ async fn settings_menu(
             "Unknown setting"
         );
         let value = if value.trim().is_empty()
-            && !matches!(setting, "provider" | "model" | "search" | "fetch-proxy" | "memory" | assistant_name::KEY)
+            && !matches!(setting, "provider" | "model" | "search" | "fetch-proxy" | "shell" | "memory" | assistant_name::KEY)
         {
             ask(
                 input,
@@ -4533,6 +4786,8 @@ async fn settings_menu(
             search_config(&value, paths, input).await?;
         } else if setting == "fetch-proxy" {
             fetch_proxy(&value, paths, input).await?;
+        } else if setting == "shell" {
+            configure_shell(&value, paths, input).await?;
         } else if setting == "statusline" {
             crate::statusline_commands::handle(&value, session, input).await?;
         } else if setting == "permissions" {
