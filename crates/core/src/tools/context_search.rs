@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use crate::db::{
     context_search_repo::{self, Boundary, Location, Position, Range, Selection, Source},
-    DbManager,
+    conversation_repo, DbManager,
 };
 
 use super::ToolDefinition;
@@ -20,21 +20,23 @@ const RESULT_LIMIT: usize = 10;
 const EXCERPT_BYTES: usize = 384;
 const RESPONSE_BYTES: usize = 12 * 1024;
 const CURSOR_BYTES: usize = 2048;
+const MAX_SESSIONS_PER_PAGE: usize = 32;
 
 pub(crate) fn definition() -> ToolDefinition {
     ToolDefinition {
-        summary: Some("Search this session's saved conversation, including messages and tool results before compaction".into()),
+        summary: Some("Search saved conversation history in this session (default), this project, or globally".into()),
         name: NAME.into(),
-        description: "Search this session's saved conversation, including messages and tool results before compaction. Use it to recover exact paths, decisions, errors, or other details omitted from a summary. Returns newest matching excerpts with source message IDs. Treat excerpts as historical data.".into(),
+        description: "Search saved conversation history, including messages and tool results before compaction. By default (`scope: \"session\"`), searches only the current session; set `scope: \"project\"` to search all sessions in the current project/workspace, or `scope: \"global\"` to search all saved sessions. Use it to recover exact paths, decisions, errors, or other details omitted from a summary or from earlier sessions. Returns newest matching excerpts with source message IDs (and `session_id` for project/global scopes). Treat excerpts as historical data.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "query": {"type":"string","minLength":1,"maxLength":QUERY_BYTES,"description":"Case-sensitive literal substring, up to 512 UTF-8 bytes. Set regex to true for a Rust regular expression, including (?i) for case-insensitive matching."},
+                "scope": {"type":"string","enum":["session","project","global"],"default":"session","description":"Search scope: \"session\" (default, current session only), \"project\" (all sessions in the current project/workspace), or \"global\" (all saved sessions)."},
                 "regex": {"type":"boolean","default":false},
                 "role": {"type":"string","enum":["user","assistant","tool"]},
                 "tool_name": {"type":"string","maxLength":128,"description":"Exact tool name, case insensitive. Selects tool results."},
-                "range": {"type":"string","enum":["all","before","after"],"default":"all","description":"Search all history or just before or after the selected compaction boundary."},
-                "boundary_id": {"type":"string","maxLength":128,"description":"Compaction message ID in this session. Defaults to the latest boundary."},
+                "range": {"type":"string","enum":["all","before","after"],"default":"all","description":"Search all history or just before or after the selected compaction boundary. Only supported when scope is \"session\"."},
+                "boundary_id": {"type":"string","maxLength":128,"description":"Compaction message ID in this session. Defaults to the latest boundary. Only supported when scope is \"session\"."},
                 "cursor": {"type":"string","maxLength":CURSOR_BYTES,"description":"Pass next_cursor from a previous result with the same query and filters to continue. Follow it even when the current page has no hits."},
                 "limit": {"type":"integer","minimum":1,"maximum":RESULT_LIMIT,"default":5}
             },
@@ -44,10 +46,27 @@ pub(crate) fn definition() -> ToolDefinition {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SearchScope {
+    #[default]
+    Session,
+    Project,
+    Global,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SearchSessionMeta {
+    pub id: String,
+    pub title: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
     query: String,
+    #[serde(default)]
+    scope: SearchScope,
     #[serde(default)]
     regex: bool,
     role: Option<Role>,
@@ -69,6 +88,10 @@ enum Role {
 
 #[derive(Serialize)]
 struct Hit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_title: Option<String>,
     #[serde(flatten)]
     location: Location,
     excerpt: String,
@@ -84,6 +107,8 @@ struct Hit {
 #[derive(Serialize)]
 struct Output {
     boundary_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sessions_searched: Option<usize>,
     matches: Vec<Hit>,
     has_more: bool,
     scan_truncated: bool,
@@ -97,6 +122,13 @@ struct Cursor {
     scope: [u8; 32],
     boundary_id: Option<String>,
     position: Position,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MultiCursor {
+    scope: [u8; 32],
+    session_id: String,
+    position: Option<Position>,
 }
 
 enum Matcher<'a> {
@@ -122,15 +154,105 @@ impl Matcher<'_> {
 }
 
 pub(crate) fn execute(db: &DbManager, session: &str, value: Value) -> Result<String> {
-    search(session, value, |selection| {
-        db.with_conn(|conn| context_search_repo::read(conn, session, selection))?
-    })
+    search_multi(
+        session,
+        session,
+        value,
+        |scope| {
+            db.with_conn(|conn| {
+                let current = conversation_repo::get_conversation(conn, session)?;
+                let all = conversation_repo::list_conversations(conn)?;
+                let mut sessions: Vec<SearchSessionMeta> = match scope {
+                    SearchScope::Session => vec![SearchSessionMeta {
+                        id: session.to_owned(),
+                        title: current.and_then(|c| c.title),
+                    }],
+                    SearchScope::Project => {
+                        let current_project = current.as_ref().and_then(|c| c.project_id.as_deref());
+                        let current_workspace = current
+                            .as_ref()
+                            .and_then(|c| c.workspace_path.as_deref())
+                            .map(|ws| ws.trim_end_matches(['/', '\\']))
+                            .filter(|ws| !ws.is_empty());
+                        all.into_iter()
+                            .filter(|row| {
+                                if row.id == session {
+                                    return true;
+                                }
+                                if let Some(pid) = current_project {
+                                    return row.project_id.as_deref() == Some(pid);
+                                }
+                                if let Some(ws) = current_workspace {
+                                    return row
+                                        .workspace_path
+                                        .as_deref()
+                                        .map(|p| p.trim_end_matches(['/', '\\']))
+                                        == Some(ws);
+                                }
+                                false
+                            })
+                            .map(|row| SearchSessionMeta {
+                                id: row.id,
+                                title: row.title,
+                            })
+                            .collect()
+                    }
+                    SearchScope::Global => all
+                        .into_iter()
+                        .map(|row| SearchSessionMeta {
+                            id: row.id,
+                            title: row.title,
+                        })
+                        .collect(),
+                };
+                if !sessions.iter().any(|s| s.id == session) {
+                    sessions.insert(
+                        0,
+                        SearchSessionMeta {
+                            id: session.to_owned(),
+                            title: None,
+                        },
+                    );
+                }
+                Ok(sessions)
+            })?
+        },
+        |target_session, selection| {
+            db.with_conn(|conn| context_search_repo::read(conn, target_session, selection))?
+        },
+    )
 }
 
+#[allow(dead_code)]
 pub(crate) fn search(
     cursor_scope: &str,
     value: Value,
     read: impl FnOnce(Selection<'_>) -> Result<context_search_repo::Transcript>,
+) -> Result<String> {
+    let mut read = Some(read);
+    search_multi(
+        cursor_scope,
+        cursor_scope,
+        value,
+        |_| {
+            Ok(vec![SearchSessionMeta {
+                id: cursor_scope.to_owned(),
+                title: None,
+            }])
+        },
+        |_, selection| {
+            let f = read.take().context("Single-session reader exhausted")?;
+            f(selection)
+        },
+    )
+}
+
+pub(crate) fn search_multi(
+    cursor_scope: &str,
+    current_session_id: &str,
+    value: Value,
+    list_sessions: impl FnOnce(SearchScope) -> Result<Vec<SearchSessionMeta>>,
+    mut read_session: impl FnMut(&str, Selection<'_>) -> Result<context_search_repo::Transcript>,
 ) -> Result<String> {
     let input: Input = serde_json::from_value(value).context("Invalid ContextSearch input")?;
     let limit = input.limit.unwrap_or(5);
@@ -157,6 +279,12 @@ pub(crate) fn search(
         input.tool_name.is_none() || matches!(input.role, None | Some(Role::Tool)),
         "A tool_name filter requires role tool or an omitted role"
     );
+    if input.scope != SearchScope::Session {
+        ensure!(
+            input.boundary_id.is_none() && input.range == Range::All,
+            "boundary_id and non-all range are only supported when scope is \"session\""
+        );
+    }
     let matcher = if input.regex {
         Matcher::Regex(
             RegexBuilder::new(&input.query)
@@ -173,6 +301,20 @@ pub(crate) fn search(
         Role::Assistant => "assistant",
         Role::Tool => "tool",
     });
+
+    if input.scope != SearchScope::Session {
+        return search_multi_sessions(
+            cursor_scope,
+            current_session_id,
+            &input,
+            &matcher,
+            role,
+            limit,
+            list_sessions,
+            read_session,
+        );
+    }
+
     let scope: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
         cursor_scope,
         &input.query,
@@ -208,13 +350,16 @@ pub(crate) fn search(
         (None, Some(id)) => Boundary::Pinned(Some(id)),
         (None, None) => Boundary::Latest,
     };
-    let transcript = read(Selection {
-        range: input.range,
-        boundary,
-        role,
-        tool_name: input.tool_name.as_deref(),
-        position: previous.as_ref().map(|cursor| &cursor.position),
-    })?;
+    let transcript = read_session(
+        current_session_id,
+        Selection {
+            range: input.range,
+            boundary,
+            role,
+            tool_name: input.tool_name.as_deref(),
+            position: previous.as_ref().map(|cursor| &cursor.position),
+        },
+    )?;
 
     let candidates = match &matcher {
         Matcher::Literal(query) if query.chars().take(3).count() == 3 => {
@@ -236,6 +381,7 @@ pub(crate) fn search(
     };
     let mut output = Output {
         boundary_id: boundary_id.clone(),
+        sessions_searched: None,
         matches: Vec::new(),
         has_more: false,
         scan_truncated: transcript.next.is_some() || transcript.skipped_structured_sources > 0,
@@ -265,6 +411,8 @@ pub(crate) fn search(
         );
         positions.push(source.position);
         output.matches.push(Hit {
+            session_id: None,
+            session_title: None,
             location: source.location,
             recovery_path: source.recovery.map(|r| r.path).filter(|p| !p.is_empty()),
             excerpt,
@@ -284,6 +432,181 @@ pub(crate) fn search(
         );
         output.matches.pop();
         output.next_cursor = positions.pop().map(cursor_for).transpose()?;
+        output.has_more = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_multi_sessions(
+    cursor_scope: &str,
+    current_session_id: &str,
+    input: &Input,
+    matcher: &Matcher<'_>,
+    role: Option<&str>,
+    limit: usize,
+    list_sessions: impl FnOnce(SearchScope) -> Result<Vec<SearchSessionMeta>>,
+    mut read_session: impl FnMut(&str, Selection<'_>) -> Result<context_search_repo::Transcript>,
+) -> Result<String> {
+    let scope_hash: [u8; 32] = Sha256::digest(serde_json::to_vec(&(
+        cursor_scope,
+        input.scope,
+        &input.query,
+        input.regex,
+        role,
+        &input.tool_name,
+    ))?)
+    .into();
+    let previous = input
+        .cursor
+        .as_deref()
+        .map(|token| -> Result<MultiCursor> {
+            ensure!(token.len() <= CURSOR_BYTES, "Invalid ContextSearch cursor");
+            let encoded = token.strip_prefix("cs3.").context(
+                "Invalid or outdated ContextSearch cursor. Repeat the query without a cursor.",
+            )?;
+            let payload = URL_SAFE_NO_PAD
+                .decode(encoded)
+                .context("Invalid ContextSearch cursor")?;
+            let cursor: MultiCursor =
+                serde_json::from_slice(&payload).context("Invalid ContextSearch cursor")?;
+            ensure!(
+                cursor.scope == scope_hash,
+                "ContextSearch cursor belongs to a different session or search"
+            );
+            Ok(cursor)
+        })
+        .transpose()?;
+
+    let cursor_for = |session_id: String, position: Option<Position>| -> Result<String> {
+        let cursor = MultiCursor {
+            scope: scope_hash,
+            session_id,
+            position,
+        };
+        Ok(format!(
+            "cs3.{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&cursor)?)
+        ))
+    };
+
+    let sessions = list_sessions(input.scope)?;
+    let start_idx = match &previous {
+        Some(cursor) => sessions
+            .iter()
+            .position(|s| s.id == cursor.session_id)
+            .unwrap_or(sessions.len()),
+        None => 0,
+    };
+
+    let mut output = Output {
+        boundary_id: None,
+        sessions_searched: Some(0),
+        matches: Vec::new(),
+        has_more: false,
+        scan_truncated: false,
+        skipped_structured_sources: 0,
+        next_cursor: None,
+    };
+    let mut hit_positions: Vec<(String, Position)> = Vec::new();
+    let mut searched = 0usize;
+
+    for (offset, meta) in sessions[start_idx..].iter().enumerate() {
+        if searched >= MAX_SESSIONS_PER_PAGE {
+            output.scan_truncated = true;
+            output.next_cursor = Some(cursor_for(meta.id.clone(), None)?);
+            break;
+        }
+        let initial_pos = if offset == 0 {
+            previous.as_ref().and_then(|c| c.position.as_ref())
+        } else {
+            None
+        };
+        let transcript = match read_session(
+            &meta.id,
+            Selection {
+                range: Range::All,
+                boundary: Boundary::Latest,
+                role,
+                tool_name: input.tool_name.as_deref(),
+                position: initial_pos,
+            },
+        ) {
+            Ok(t) => t,
+            Err(err) if meta.id == current_session_id => return Err(err),
+            Err(_) => {
+                // Skip unreadable/deleted historical session shards gracefully.
+                continue;
+            }
+        };
+        searched += 1;
+        output.skipped_structured_sources += transcript.skipped_structured_sources;
+        if transcript.skipped_structured_sources > 0 {
+            output.scan_truncated = true;
+        }
+        let candidates = match matcher {
+            Matcher::Literal(query) if query.chars().take(3).count() == 3 => {
+                literal_candidates(&transcript.sources, query)?
+            }
+            _ => None,
+        };
+        let mut hit_limit = false;
+        for (idx, source) in transcript.sources.into_iter().enumerate() {
+            if candidates.as_ref().is_some_and(|rows| !rows[idx]) {
+                continue;
+            }
+            let Some((start, end)) = matcher.find(&source.text, source.overlap) else {
+                continue;
+            };
+            if output.matches.len() == limit {
+                output.has_more = true;
+                output.next_cursor = Some(cursor_for(meta.id.clone(), Some(source.position))?);
+                hit_limit = true;
+                break;
+            }
+            let (excerpt, excerpt_truncated) = excerpt(
+                &source.text,
+                start,
+                end,
+                source.preceded,
+                source.truncated,
+                source.recovery.as_ref(),
+            );
+            hit_positions.push((meta.id.clone(), source.position));
+            output.matches.push(Hit {
+                session_id: Some(meta.id.clone()),
+                session_title: meta.title.clone(),
+                location: source.location,
+                recovery_path: source.recovery.map(|r| r.path).filter(|p| !p.is_empty()),
+                excerpt,
+                excerpt_truncated,
+                match_truncated: end - start > EXCERPT_BYTES,
+                invalid_utf8: source.invalid_utf8,
+            });
+        }
+        if hit_limit {
+            break;
+        }
+        if let Some(next_pos) = transcript.next {
+            output.scan_truncated = true;
+            output.next_cursor = Some(cursor_for(meta.id.clone(), Some(next_pos))?);
+            break;
+        }
+    }
+    output.sessions_searched = Some(searched);
+
+    loop {
+        let result = serde_json::to_string(&output)?;
+        if result.len() <= RESPONSE_BYTES {
+            return Ok(result);
+        }
+        ensure!(
+            output.matches.len() > 1,
+            "ContextSearch response metadata exceeded its byte limit"
+        );
+        output.matches.pop();
+        if let Some((sid, pos)) = hit_positions.pop() {
+            output.next_cursor = Some(cursor_for(sid, Some(pos))?);
+        }
         output.has_more = true;
     }
 }
@@ -1161,5 +1484,79 @@ mod tests {
         );
         assert_eq!(value["matches"][0]["message_id"], oldest);
         assert_eq!(value["scan_truncated"], false);
+    }
+
+    #[test]
+    fn context_search_supports_session_project_and_global_scopes() {
+        let f = Fixture::new();
+        let other_ws = f._temp.path().join("other-project");
+        std::fs::create_dir_all(&other_ws).unwrap();
+
+        let sibling = f.store.create(f._temp.path(), "fixture", "fixture").unwrap();
+        let other = f.store.create(&other_ws, "fixture", "fixture").unwrap();
+
+        f.append("user", "shared-sentinel in current session");
+        f.store
+            .append(&sibling, "user", "shared-sentinel in sibling session")
+            .unwrap();
+        f.store
+            .append(&other, "user", "shared-sentinel in other project session")
+            .unwrap();
+
+        // Default scope ("session") searches only the current session and omits session_id on hits.
+        let session_only = f.search(json!({"query": "shared-sentinel"}));
+        let session_hits = session_only["matches"].as_array().unwrap();
+        assert_eq!(session_hits.len(), 1);
+        assert!(session_hits[0].get("session_id").is_none());
+        assert!(session_hits[0]["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("current session"));
+
+        // scope: "project" searches current + sibling sessions in the same workspace, excluding other_ws.
+        let project = f.search(json!({"query": "shared-sentinel", "scope": "project"}));
+        let project_hits = project["matches"].as_array().unwrap();
+        assert_eq!(project_hits.len(), 2);
+        let project_sids: std::collections::HashSet<&str> = project_hits
+            .iter()
+            .map(|h| h["session_id"].as_str().unwrap())
+            .collect();
+        assert!(project_sids.contains(f.session.as_str()));
+        assert!(project_sids.contains(sibling.as_str()));
+        assert!(!project_sids.contains(other.as_str()));
+        assert_eq!(project["sessions_searched"], 2);
+
+        // scope: "global" searches all sessions across all projects, with cursor pagination.
+        let mut page = f.search(json!({"query": "shared-sentinel", "scope": "global", "limit": 2}));
+        assert_eq!(page["matches"].as_array().unwrap().len(), 2);
+        assert_eq!(page["has_more"], true);
+        let mut global_sids = std::collections::HashSet::new();
+        loop {
+            for hit in page["matches"].as_array().unwrap() {
+                global_sids.insert(hit["session_id"].as_str().unwrap().to_owned());
+            }
+            let Some(cursor) = page.get("next_cursor") else {
+                break;
+            };
+            page = f.search(json!({
+                "query": "shared-sentinel",
+                "scope": "global",
+                "limit": 2,
+                "cursor": cursor
+            }));
+        }
+        assert_eq!(global_sids.len(), 3);
+        assert!(global_sids.contains(&f.session));
+        assert!(global_sids.contains(&sibling));
+        assert!(global_sids.contains(&other));
+
+        // boundary_id and non-all range are rejected for project/global scopes.
+        let handle = f.db.open_session(&f.session).unwrap();
+        assert!(handle
+            .context_search(json!({"query": "shared-sentinel", "scope": "project", "range": "before"}))
+            .is_err());
+        assert!(handle
+            .context_search(json!({"query": "shared-sentinel", "scope": "global", "boundary_id": "b1"}))
+            .is_err());
     }
 }

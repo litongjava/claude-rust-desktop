@@ -207,9 +207,93 @@ fn stream_occurrence_id(message: &str, provider_id: &str) -> String {
 
 impl SessionDb {
     pub fn context_search(&self, input: Value) -> Result<String> {
-        crate::tools::context_search::search(&self.incarnation, input, |selection| {
-            self.read(|r| crate::db::context_search_repo::read_snapshot(r.0, &self.id, selection))
-        })
+        let stores = self.scoped_stores();
+        crate::tools::context_search::search_multi(
+            &self.incarnation,
+            &self.id,
+            input,
+            |scope| {
+                use crate::db::session_store::directory::{self, DirectoryFilter};
+                use crate::tools::context_search::{SearchScope, SearchSessionMeta};
+                let current = stores.global().read(|c| directory::one(c, &self.id))?;
+                let entries = match scope {
+                    SearchScope::Session => current.into_iter().collect(),
+                    SearchScope::Project => {
+                        let project_id = current
+                            .as_ref()
+                            .and_then(|e| e.conversation.project_id.clone());
+                        let workspace = current
+                            .as_ref()
+                            .and_then(|e| e.conversation.workspace_path.clone())
+                            .map(|ws| ws.trim_end_matches(['/', '\\']).to_owned())
+                            .filter(|ws| !ws.is_empty());
+                        if let Some(pid) = project_id.as_deref() {
+                            stores.global().read(|c| {
+                                directory::list(
+                                    c,
+                                    DirectoryFilter {
+                                        project: Some(pid),
+                                        nonempty: true,
+                                        ..Default::default()
+                                    },
+                                )
+                            })?
+                        } else if let Some(ws) = workspace.as_deref() {
+                            stores.global().read(|c| {
+                                directory::list(
+                                    c,
+                                    DirectoryFilter {
+                                        workspace: Some(ws),
+                                        nonempty: true,
+                                        ..Default::default()
+                                    },
+                                )
+                            })?
+                        } else {
+                            current.into_iter().collect()
+                        }
+                    }
+                    SearchScope::Global => stores.global().read(|c| {
+                        directory::list(
+                            c,
+                            DirectoryFilter {
+                                nonempty: true,
+                                ..Default::default()
+                            },
+                        )
+                    })?,
+                };
+                let mut sessions: Vec<SearchSessionMeta> = entries
+                    .into_iter()
+                    .map(|e| SearchSessionMeta {
+                        id: e.conversation.id,
+                        title: e.conversation.title,
+                    })
+                    .collect();
+                if !sessions.iter().any(|s| s.id == self.id) {
+                    sessions.insert(
+                        0,
+                        SearchSessionMeta {
+                            id: self.id.clone(),
+                            title: None,
+                        },
+                    );
+                }
+                Ok(sessions)
+            },
+            |session_id, selection| {
+                if session_id == self.id {
+                    self.read(|r| {
+                        crate::db::context_search_repo::read_snapshot(r.0, &self.id, selection)
+                    })
+                } else {
+                    let other = stores.open_session(session_id)?;
+                    other.read(|r| {
+                        crate::db::context_search_repo::read_snapshot(r.0, session_id, selection)
+                    })
+                }
+            },
+        )
     }
     pub fn id(&self) -> &str {
         &self.id

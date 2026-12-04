@@ -7351,6 +7351,7 @@ impl ToolLoopExecutor {
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
                 let mut standalone_grep_calls = 0usize;
+                let mut single_file_read_calls = 0usize;
                 let mut called_todo_write = false;
                 if pending_tool_calls
                     .iter()
@@ -7415,6 +7416,9 @@ impl ToolLoopExecutor {
                         if !is_error && tc.name == "TodoWrite" {
                             called_todo_write = true;
                         }
+                        if is_single_file_read_call(&tc.name, &actual_input) {
+                            single_file_read_calls += 1;
+                        }
                         if is_foreground_bash_call(&tc.name, &actual_input) {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
                                 redundant_cd_cwd = Some(cwd);
@@ -7478,6 +7482,7 @@ impl ToolLoopExecutor {
                     wrapped_powershell_calls,
                     standalone_grep_calls,
                     grep_available,
+                    single_file_read_calls,
                 ) {
                     tool_results.push(ContentBlock::Text { text: reminder });
                 }
@@ -8466,6 +8471,7 @@ impl ToolLoopExecutor {
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
                 let mut standalone_grep_calls = 0usize;
+                let mut single_file_read_calls = 0usize;
                 let mut called_todo_write = false;
                 if pending_tool_calls
                     .iter()
@@ -8526,6 +8532,9 @@ impl ToolLoopExecutor {
                         };
                         if !is_error && tc.name == "TodoWrite" {
                             called_todo_write = true;
+                        }
+                        if is_single_file_read_call(&tc.name, &actual_input) {
+                            single_file_read_calls += 1;
                         }
                         if is_foreground_bash_call(&tc.name, &actual_input) {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
@@ -8610,6 +8619,7 @@ impl ToolLoopExecutor {
                     wrapped_powershell_calls,
                     standalone_grep_calls,
                     grep_available,
+                    single_file_read_calls,
                 ) {
                     conversation_messages.push(OpenAIMessage {
                         role: "user".into(),
@@ -9749,6 +9759,9 @@ You are invoking `powershell`/`pwsh` inside Git Bash. Pass `shell: \"powershell\
 const STANDALONE_GREP_COACHING_TEXT: &str = "\
 Prefer the dedicated `Grep` tool over standalone `Bash` `grep` calls: `Grep` runs in parallel in one turn, respects `.gitignore` automatically (much faster), and supports `glob` (e.g. `\"*.ts *.vue *.json\"`, space-separated), `output_mode`, and `head_limit`.";
 
+const MULTI_SINGLE_READ_COACHING_TEXT: &str = "\
+Read multiple files in a single `Read` call using `files` instead of issuing multiple single-file `Read` calls, e.g. `Read({\"files\":[{\"file_path\":\"a.ts\",\"offset\":1,\"limit\":120},{\"file_path\":\"b.ts\"}]})`.";
+
 #[derive(Debug, Default)]
 struct BashCoachingState {
     redundant_cd_cooldown: usize,
@@ -9759,6 +9772,8 @@ struct BashCoachingState {
     wrapped_powershell_cooldown: usize,
     standalone_grep_count: usize,
     standalone_grep_cooldown: usize,
+    consecutive_single_read_turns: usize,
+    multi_single_read_cooldown: usize,
 }
 
 impl BashCoachingState {
@@ -9771,6 +9786,8 @@ impl BashCoachingState {
         self.wrapped_powershell_cooldown = 0;
         self.standalone_grep_count = 0;
         self.standalone_grep_cooldown = 0;
+        self.consecutive_single_read_turns = 0;
+        self.multi_single_read_cooldown = 0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -9783,6 +9800,7 @@ impl BashCoachingState {
         wrapped_powershell_calls: usize,
         standalone_grep_calls: usize,
         grep_tool_available: bool,
+        single_file_read_calls: usize,
     ) -> Option<String> {
         let mut notices = Vec::new();
 
@@ -9844,6 +9862,29 @@ impl BashCoachingState {
         } else if effective_grep_calls > 0 && self.standalone_grep_count >= 2 {
             notices.push(STANDALONE_GREP_COACHING_TEXT.to_owned());
             self.standalone_grep_cooldown = BASH_COACHING_COOLDOWN_TURNS;
+        }
+
+        let multi_single_read_triggered = if single_file_read_calls >= 2 {
+            self.consecutive_single_read_turns = 0;
+            true
+        } else if single_file_read_calls == 1 {
+            self.consecutive_single_read_turns =
+                self.consecutive_single_read_turns.saturating_add(1);
+            if self.consecutive_single_read_turns >= 3 {
+                self.consecutive_single_read_turns = 0;
+                true
+            } else {
+                false
+            }
+        } else {
+            self.consecutive_single_read_turns = 0;
+            false
+        };
+        if self.multi_single_read_cooldown > 0 {
+            self.multi_single_read_cooldown -= 1;
+        } else if multi_single_read_triggered {
+            notices.push(MULTI_SINGLE_READ_COACHING_TEXT.to_owned());
+            self.multi_single_read_cooldown = BASH_COACHING_COOLDOWN_TURNS;
         }
 
         if notices.is_empty() {
@@ -10444,6 +10485,23 @@ fn has_wrapped_powershell_command(input: &Value, command: &str) -> bool {
         }
     }
     false
+}
+
+fn is_single_file_read_call(name: &str, input: &Value) -> bool {
+    if name != "Read" {
+        return false;
+    }
+    if input
+        .get("files")
+        .and_then(Value::as_array)
+        .is_some_and(|files| !files.is_empty())
+    {
+        return false;
+    }
+    input
+        .get("file_path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty())
 }
 
 fn format_redundant_cd_coaching(cwd: &str) -> String {
@@ -11337,9 +11395,10 @@ mod shell_state_input_tests {
 mod bash_coaching_tests {
     use super::{
         extract_redundant_cd_cwd, format_redundant_cd_coaching, has_foreground_sleep_command,
-        has_wrapped_powershell_command, is_foreground_bash_call, is_standalone_grep_command,
-        is_standalone_inline_python_command, BashCoachingState, BASH_COACHING_COOLDOWN_TURNS,
-        FOREGROUND_SLEEP_COACHING_TEXT, INLINE_PYTHON_COACHING_TEXT, STANDALONE_GREP_COACHING_TEXT,
+        has_wrapped_powershell_command, is_foreground_bash_call, is_single_file_read_call,
+        is_standalone_grep_command, is_standalone_inline_python_command, BashCoachingState,
+        BASH_COACHING_COOLDOWN_TURNS, FOREGROUND_SLEEP_COACHING_TEXT, INLINE_PYTHON_COACHING_TEXT,
+        MULTI_SINGLE_READ_COACHING_TEXT, STANDALONE_GREP_COACHING_TEXT,
         WRAPPED_POWERSHELL_COACHING_TEXT,
     };
     use serde_json::json;
@@ -11379,7 +11438,7 @@ mod bash_coaching_tests {
 
         let mut state = BashCoachingState::default();
         let reminder = state
-            .build_turn_reminder(Some("/workspace/app"), false, 0, false, 0, 0, false)
+            .build_turn_reminder(Some("/workspace/app"), false, 0, false, 0, 0, false, 0)
             .expect("redundant cd reminder");
         assert_eq!(
             reminder,
@@ -11471,22 +11530,22 @@ mod bash_coaching_tests {
         // Unavailable Python tool never triggers (even across repeated calls)
         let mut unavailable_state = BashCoachingState::default();
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false),
+            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false, 0),
             None
         );
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false),
+            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false, 0),
             None
         );
 
         // Available Python tool: 1st occurrence does not trigger; 2nd triggers; then 4-turn cooldown
         let mut state = BashCoachingState::default();
         assert_eq!(
-            state.build_turn_reminder(None, false, 1, true, 0, 0, false),
+            state.build_turn_reminder(None, false, 1, true, 0, 0, false, 0),
             None
         );
         let second = state
-            .build_turn_reminder(None, false, 1, true, 0, 0, false)
+            .build_turn_reminder(None, false, 1, true, 0, 0, false, 0)
             .expect("inline python reminder on 2nd occurrence");
         assert_eq!(
             second,
@@ -11494,12 +11553,12 @@ mod bash_coaching_tests {
         );
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(None, false, 1, true, 0, 0, false),
+                state.build_turn_reminder(None, false, 1, true, 0, 0, false, 0),
                 None
             );
         }
         assert!(state
-            .build_turn_reminder(None, false, 1, true, 0, 0, false)
+            .build_turn_reminder(None, false, 1, true, 0, 0, false, 0)
             .is_some());
     }
 
@@ -11543,11 +11602,11 @@ mod bash_coaching_tests {
         // 1st occurrence does not trigger; 2nd triggers; then 4-turn cooldown
         let mut state = BashCoachingState::default();
         assert_eq!(
-            state.build_turn_reminder(None, false, 0, false, 1, 0, false),
+            state.build_turn_reminder(None, false, 0, false, 1, 0, false, 0),
             None
         );
         let second = state
-            .build_turn_reminder(None, false, 0, false, 1, 0, false)
+            .build_turn_reminder(None, false, 0, false, 1, 0, false, 0)
             .expect("wrapped powershell reminder on 2nd occurrence");
         assert_eq!(
             second,
@@ -11555,12 +11614,12 @@ mod bash_coaching_tests {
         );
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(None, false, 0, false, 1, 0, false),
+                state.build_turn_reminder(None, false, 0, false, 1, 0, false, 0),
                 None
             );
         }
         assert!(state
-            .build_turn_reminder(None, false, 0, false, 1, 0, false)
+            .build_turn_reminder(None, false, 0, false, 1, 0, false, 0)
             .is_some());
     }
 
@@ -11614,22 +11673,22 @@ mod bash_coaching_tests {
         // Unavailable Grep tool never triggers (even across repeated calls)
         let mut unavailable_state = BashCoachingState::default();
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false),
+            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false, 0),
             None
         );
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false),
+            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false, 0),
             None
         );
 
         // Available Grep tool: 1st occurrence does not trigger; 2nd triggers; then 4-turn cooldown
         let mut state = BashCoachingState::default();
         assert_eq!(
-            state.build_turn_reminder(None, false, 0, false, 0, 1, true),
+            state.build_turn_reminder(None, false, 0, false, 0, 1, true, 0),
             None
         );
         let second = state
-            .build_turn_reminder(None, false, 0, false, 0, 1, true)
+            .build_turn_reminder(None, false, 0, false, 0, 1, true, 0)
             .expect("standalone grep reminder on 2nd occurrence");
         assert_eq!(
             second,
@@ -11637,12 +11696,12 @@ mod bash_coaching_tests {
         );
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(None, false, 0, false, 0, 1, true),
+                state.build_turn_reminder(None, false, 0, false, 0, 1, true, 0),
                 None
             );
         }
         assert!(state
-            .build_turn_reminder(None, false, 0, false, 0, 1, true)
+            .build_turn_reminder(None, false, 0, false, 0, 1, true, 0)
             .is_some());
     }
 
@@ -11653,7 +11712,7 @@ mod bash_coaching_tests {
 
         // Both triggers in the same turn merge into one <system-reminder>.
         let combined = state
-            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false)
+            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0)
             .expect("combined reminder");
         let expected = format!(
             "<system-reminder>\n{}\n\n{}\n</system-reminder>",
@@ -11667,36 +11726,97 @@ mod bash_coaching_tests {
         // Next 4 turns are cooled down for both categories.
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false),
+                state.build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0),
                 None
             );
         }
 
         // Turn 5: only redundant_cd triggers -> arms only redundant_cd cooldown.
         let cd_only = state
-            .build_turn_reminder(Some("/repo"), false, 0, false, 0, 0, false)
+            .build_turn_reminder(Some("/repo"), false, 0, false, 0, 0, false, 0)
             .expect("cd reminder after cooldown");
         assert!(cd_only.contains("ALREADY in `/repo`"));
         assert!(!cd_only.contains("Do NOT poll with foreground `sleep`"));
 
         // Next turn: redundant_cd is suppressed, but foreground_sleep fires independently.
         let sleep_only = state
-            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false)
+            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0)
             .expect("independent sleep reminder");
         assert!(!sleep_only.contains("ALREADY in `/repo`"));
         assert!(sleep_only.contains(FOREGROUND_SLEEP_COACHING_TEXT));
 
         // Reset (e.g. on compaction) clears all cooldowns immediately.
         state.reset();
-        let all_five = state
-            .build_turn_reminder(Some("/repo"), true, 2, true, 2, 2, true)
-            .expect("all five notices merged");
-        assert!(all_five.contains("ALREADY in `/repo`"));
-        assert!(all_five.contains(FOREGROUND_SLEEP_COACHING_TEXT));
-        assert!(all_five.contains(INLINE_PYTHON_COACHING_TEXT));
-        assert!(all_five.contains(WRAPPED_POWERSHELL_COACHING_TEXT));
-        assert!(all_five.contains(STANDALONE_GREP_COACHING_TEXT));
-        assert_eq!(all_five.matches("<system-reminder>").count(), 1);
+        let all_six = state
+            .build_turn_reminder(Some("/repo"), true, 2, true, 2, 2, true, 2)
+            .expect("all six notices merged");
+        assert!(all_six.contains("ALREADY in `/repo`"));
+        assert!(all_six.contains(FOREGROUND_SLEEP_COACHING_TEXT));
+        assert!(all_six.contains(INLINE_PYTHON_COACHING_TEXT));
+        assert!(all_six.contains(WRAPPED_POWERSHELL_COACHING_TEXT));
+        assert!(all_six.contains(STANDALONE_GREP_COACHING_TEXT));
+        assert!(all_six.contains(MULTI_SINGLE_READ_COACHING_TEXT));
+        assert_eq!(all_six.matches("<system-reminder>").count(), 1);
+    }
+
+    #[test]
+    fn multi_single_read_coaching_triggers_for_parallel_and_consecutive_single_reads() {
+        assert!(is_single_file_read_call(
+            "Read",
+            &json!({"file_path": "src/a.ts", "offset": 1, "limit": 100})
+        ));
+        assert!(!is_single_file_read_call(
+            "Read",
+            &json!({"files": [{"file_path": "src/a.ts"}, {"file_path": "src/b.ts"}]})
+        ));
+        assert!(!is_single_file_read_call("Bash", &json!({"command": "ls"})));
+
+        // Parallel single-file Read calls in one turn (>= 2) trigger immediately with cooldown.
+        let mut state = BashCoachingState::default();
+        let reminder = state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 2)
+            .expect("reminder for >=2 single-file Read calls in one turn");
+        assert_eq!(
+            reminder,
+            format!("<system-reminder>\n{MULTI_SINGLE_READ_COACHING_TEXT}\n</system-reminder>")
+        );
+        for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
+            assert_eq!(
+                state.build_turn_reminder(None, false, 0, false, 0, 0, false, 3),
+                None
+            );
+        }
+        assert!(state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 2)
+            .is_some());
+
+        // Consecutive single-file Read turns trigger on the 3rd consecutive turn, and reset on non-Read turn.
+        let mut streak_state = BashCoachingState::default();
+        assert_eq!(
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            None
+        );
+        assert_eq!(
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            None
+        );
+        // Break streak with 0 single-file Read calls
+        assert_eq!(
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0),
+            None
+        );
+        assert_eq!(
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            None
+        );
+        assert_eq!(
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            None
+        );
+        let third = streak_state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 1)
+            .expect("reminder on 3rd consecutive single-file Read turn");
+        assert!(third.contains(MULTI_SINGLE_READ_COACHING_TEXT));
     }
 }
 
