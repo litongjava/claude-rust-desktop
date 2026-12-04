@@ -659,8 +659,10 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
     // reaches two senders, whichever poll that is.
     let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let in_this_poll = lookups.clone();
+    let senders: HashSet<_> = messages.iter().map(|(_, path)| path.clone()).collect();
     install_lookup(&owner, move |cwd, end| {
-        if !saw_short_deadline.load(Ordering::Relaxed) {
+        // The recipient's own checkout is verified too, but only once.
+        if senders.contains(cwd) && !saw_short_deadline.load(Ordering::Relaxed) {
             let delay = Duration::from_millis(1400);
             let remaining = end.saturating_duration_since(Instant::now());
             if in_this_poll.fetch_add(1, Ordering::Relaxed) > 0 {
