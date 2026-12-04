@@ -577,8 +577,8 @@ async fn pty_slash_menu_typing_does_not_flash_underlying_rule_or_leak_rows() {
         |_| {},
     )
     .await;
-    // The 5-row overlay sits right above the composer's reserved blank row.
-    let menu_bottom = ROWS as usize - 5;
+    // The overlay uses the reserved blank row and ends at the top input border.
+    let menu_bottom = ROWS as usize - 4;
     let menu_top = menu_bottom - 5;
     pty.send(b"\x1b");
     let idle_with_history = pty
@@ -587,7 +587,7 @@ async fn pty_slash_menu_typing_does_not_flash_underlying_rule_or_leak_rows() {
             "idle prompt after Esc cancellation",
             |rows| {
                 rows[0].contains("prompt behind menu")
-                    && rows[menu_bottom - 2].contains("Interrupted")
+                    && rows[menu_bottom - 3].contains("Interrupted")
                     && !rows[ROWS as usize - 7..ROWS as usize - 4]
                         .iter()
                         .any(|row| row.contains("… ("))

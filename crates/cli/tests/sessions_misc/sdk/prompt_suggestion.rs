@@ -54,7 +54,7 @@ async fn reply(
         48
     };
     let load_tool =
-        api == "responses" && requests.is_empty() && raw.contains("LOAD_LISTDIR_FIXTURE");
+        api == "responses" && requests.is_empty() && raw.contains("LOAD_LISTAGENTS_FIXTURE");
     requests.push((suggestion, raw));
     let text = if suggestion {
         "run the checks"
@@ -98,7 +98,7 @@ async fn reply(
                 .map(|v| format!("data: {v}\n\n"))
                 .collect()
         }
-        _ if load_tool => responses_tool_call("load", "ToolLoad", json!({"names":["ListDir"]})),
+        _ if load_tool => responses_tool_call("load", "ToolLoad", json!({"names":["ListAgents"]})),
         _ if tool => responses_tool_call("ignored", "Write", json!({})),
         _ => responses_text_with_usage(
             text,
@@ -340,7 +340,7 @@ async fn final_tool_round_reuses_the_full_history_and_loaded_tools() {
         &["--resume", &session, "--permission-mode", "bypass"],
     );
     initialize(&mut client, true).await;
-    client.send(user("LOAD_LISTDIR_FIXTURE")).await;
+    client.send(user("LOAD_LISTAGENTS_FIXTURE")).await;
     assert_eq!(client.result().await["is_error"], false);
     assert_eq!(
         client.frame("prompt_suggestion").await["suggestion"],
@@ -352,8 +352,8 @@ async fn final_tool_round_reuses_the_full_history_and_loaded_tools() {
     assert_eq!(requests.len(), 3);
     let initial: Value = serde_json::from_str(&requests[0].1).unwrap();
     let last: Value = serde_json::from_str(&requests[1].1).unwrap();
-    assert!(!responses_tool_names(&initial).contains(&"ListDir".to_owned()));
-    assert!(responses_tool_names(&last).contains(&"ListDir".to_owned()));
+    assert!(!responses_tool_names(&initial).contains(&"ListAgents".to_owned()));
+    assert!(responses_tool_names(&last).contains(&"ListAgents".to_owned()));
     assert!(requests[2].1.contains(&long));
     assert!(last["input"]
         .as_array()
@@ -512,7 +512,7 @@ async fn tty_worker_releases_foreground_before_suggestion_finishes() {
 }
 
 #[tokio::test]
-async fn retry_preserves_an_eligible_anthropic_or_responses_suggestion() {
+async fn eligible_suggestions_respect_anthropic_and_responses_attempt_budgets() {
     for api in ["anthropic", "responses"] {
         let gate = Arc::new(tokio::sync::Notify::new());
         let endpoint = Endpoint::with_gate(api, Some(gate.clone())).await;
@@ -523,9 +523,16 @@ async fn retry_preserves_an_eligible_anthropic_or_responses_suggestion() {
         assert_eq!(client.result().await["is_error"], false);
         wait_for_posts(&endpoint, 2).await;
         gate.notify_one();
-        assert!(client.finish().await.0.success());
+        let (status, _, transcript) = client.finish_with_transcript().await;
+        assert!(status.success(), "{api}: {transcript}");
         let requests = endpoint.requests.lock().unwrap();
-        assert_eq!(requests.len(), 3, "{api}");
-        assert!(requests[1].0 && requests[2] == requests[1]);
+        assert!(requests[1].0);
+        if api == "anthropic" {
+            assert_eq!(requests.len(), 3);
+            assert_eq!(requests[2], requests[1], "retry changed the cached prefix");
+        } else {
+            assert_eq!(requests.len(), 2, "Responses suggestions have one attempt");
+            assert!(!transcript.contains("prompt_suggestion"));
+        }
     }
 }
