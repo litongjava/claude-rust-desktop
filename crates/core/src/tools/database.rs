@@ -218,7 +218,7 @@ Use `action: \"save\"` with `{name, path}` to store a reusable profile; `list` a
                 },
                 "sql": {
                     "type": "string",
-                    "description": "SQL statement to execute (required for action=\"query\")."
+                    "description": "One or more SQL statements separated by semicolons, run in order (required for action=\"query\"). Use BEGIN and COMMIT to apply them together."
                 },
                 "skip_column_names": {
                     "type": "boolean",
@@ -230,7 +230,7 @@ Use `action: \"save\"` with `{name, path}` to store a reusable profile; `list` a
                     "minimum": 1,
                     "maximum": MAX_SQLITE_MAX_ROWS,
                     "default": DEFAULT_SQLITE_MAX_ROWS,
-                    "description": "Maximum rows to return for SELECT queries (default 200, max 2000)."
+                    "description": "Maximum rows to return per call, across all result sets (default 200, max 2000)."
                 },
                 "filter": {
                     "type": "string",
@@ -828,6 +828,101 @@ fn format_sqlite_value(val: ValueRef<'_>) -> String {
     }
 }
 
+#[derive(Default)]
+struct SqliteOutcome {
+    statements: usize,
+    /// Set once a statement without a result set has run.
+    rows_affected: Option<usize>,
+    result_sets: Vec<String>,
+    row_count: usize,
+    truncated: bool,
+}
+
+/// Runs the statements in order, each in its own transaction unless the SQL opens one.
+/// `max_rows` covers all result sets together.
+fn run_sqlite_statements(
+    conn: &Connection,
+    sql: &str,
+    skip_col_names: bool,
+    max_rows: usize,
+) -> Result<SqliteOutcome> {
+    let mut outcome = SqliteOutcome::default();
+    let mut batch = rusqlite::Batch::new(conn, sql);
+    loop {
+        let more = batch
+            .next()
+            .map_err(anyhow::Error::from)
+            .and_then(|stmt| match stmt {
+                Some(stmt) => {
+                    run_sqlite_statement(conn, stmt, skip_col_names, max_rows, &mut outcome)
+                        .map(|()| true)
+                }
+                None => Ok(false),
+            });
+        match more {
+            Ok(true) => outcome.statements += 1,
+            Ok(false) => break,
+            Err(error) if outcome.statements == 0 => return Err(error),
+            Err(error) => {
+                let earlier = if conn.is_autocommit() {
+                    "the statements before it were applied"
+                } else {
+                    "the open transaction was rolled back"
+                };
+                bail!(
+                    "Statement {} failed; {earlier}: {error}",
+                    outcome.statements + 1
+                );
+            }
+        }
+    }
+    if outcome.statements == 0 {
+        bail!("`sql` contains no statement");
+    }
+    if !conn.is_autocommit() {
+        bail!("The SQL opened a transaction without COMMIT, so it was rolled back; include COMMIT in the same call");
+    }
+    Ok(outcome)
+}
+
+fn run_sqlite_statement(
+    conn: &Connection,
+    mut stmt: rusqlite::Statement<'_>,
+    skip_col_names: bool,
+    max_rows: usize,
+    outcome: &mut SqliteOutcome,
+) -> Result<()> {
+    let col_count = stmt.column_count();
+    if col_count == 0 {
+        // SQLite keeps the previous count after a statement that changes no rows.
+        let total = || conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0));
+        let before = total()?;
+        let changed = stmt.execute([])?;
+        let changed = if total()? == before { 0 } else { changed };
+        *outcome.rows_affected.get_or_insert(0) += changed;
+        return Ok(());
+    }
+    let mut lines: Vec<String> = Vec::new();
+    if !skip_col_names {
+        lines.push(stmt.column_names().join("\t"));
+    }
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if outcome.row_count >= max_rows {
+            outcome.truncated = true;
+            break;
+        }
+        let mut cells = Vec::with_capacity(col_count);
+        for i in 0..col_count {
+            cells.push(format_sqlite_value(row.get_ref(i)?));
+        }
+        lines.push(cells.join("\t"));
+        outcome.row_count += 1;
+    }
+    outcome.result_sets.push(lines.join("\n"));
+    Ok(())
+}
+
 fn execute_sqlite_with_store(store_path: &Path, input: Value, cwd: &str) -> Result<Value> {
     let action = optional_non_empty(&input, "action").unwrap_or("query");
     match action {
@@ -905,48 +1000,28 @@ fn execute_sqlite_with_store(store_path: &Path, input: Value, cwd: &str) -> Resu
                 .with_context(|| format!("Opening SQLite database {}", db_path.display()))?;
             conn.busy_timeout(Duration::from_secs(5))?;
 
-            let mut stmt = conn.prepare(sql)?;
-            let col_count = stmt.column_count();
-            if col_count == 0 {
-                let affected = stmt.execute([])?;
-                return Ok(json!({
-                    "engine": "sqlite",
-                    "path": db_path.to_string_lossy(),
-                    "rows_affected": affected
-                }));
-            }
-
-            let mut lines: Vec<String> = Vec::new();
-            if !skip_col_names {
-                let headers: Vec<String> = (0..col_count)
-                    .map(|i| stmt.column_name(i).unwrap_or("").to_owned())
-                    .collect();
-                lines.push(headers.join("\t"));
-            }
-            let mut rows = stmt.query([])?;
-            let mut row_count = 0usize;
-            let mut truncated = false;
-            while let Some(row) = rows.next()? {
-                if row_count >= max_rows {
-                    truncated = true;
-                    break;
-                }
-                let mut cells = Vec::with_capacity(col_count);
-                for i in 0..col_count {
-                    cells.push(format_sqlite_value(row.get_ref(i)?));
-                }
-                lines.push(cells.join("\t"));
-                row_count += 1;
-            }
-            let joined = apply_line_filter(&lines.join("\n"), optional_non_empty(&input, "filter"));
-            let (stdout, bytes_truncated) = truncate_utf8(&joined, MAX_OUTPUT_BYTES);
-            Ok(json!({
+            let outcome = run_sqlite_statements(&conn, sql, skip_col_names, max_rows)?;
+            let mut resp = json!({
                 "engine": "sqlite",
                 "path": db_path.to_string_lossy(),
-                "row_count": row_count,
-                "truncated": truncated || bytes_truncated,
-                "stdout": stdout
-            }))
+            });
+            if outcome.statements > 1 {
+                resp["statements"] = json!(outcome.statements);
+            }
+            if let Some(affected) = outcome.rows_affected {
+                resp["rows_affected"] = json!(affected);
+            }
+            if !outcome.result_sets.is_empty() {
+                let joined = apply_line_filter(
+                    &outcome.result_sets.join("\n\n"),
+                    optional_non_empty(&input, "filter"),
+                );
+                let (stdout, bytes_truncated) = truncate_utf8(&joined, MAX_OUTPUT_BYTES);
+                resp["row_count"] = json!(outcome.row_count);
+                resp["truncated"] = json!(outcome.truncated || bytes_truncated);
+                resp["stdout"] = json!(stdout);
+            }
+            Ok(resp)
         }
         other => bail!("Unknown SQLite action `{other}` (expected query, save, list, delete)"),
     }
@@ -1073,5 +1148,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!(no_hdr["stdout"], "2\tbeta");
+    }
+
+    #[test]
+    fn sqlite_tool_runs_every_statement_in_one_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("db_connections.sqlite");
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let run = |sql: &str, max_rows: usize| {
+            let input = json!({"path": "app.sqlite", "sql": sql, "max_rows": max_rows});
+            execute_sqlite_with_store(&store, input, &cwd)
+        };
+
+        let all = run(
+            "CREATE TABLE t(v); INSERT INTO t VALUES (1),(2); CREATE TABLE u(v);
+             INSERT INTO t VALUES ('a;b'); -- done
+             SELECT v FROM t; SELECT count(*) AS n FROM t; -- end",
+            200,
+        )
+        .unwrap();
+        assert_eq!(all["statements"], 6);
+        assert_eq!(all["rows_affected"], 3);
+        assert_eq!(all["row_count"], 4);
+        assert_eq!(all["stdout"], "v\n1\n2\na;b\n\nn\n3");
+        assert_eq!(all["truncated"], false);
+
+        // The row limit is shared, and later writes still run after it is reached.
+        let limited = run("SELECT v FROM t; SELECT v FROM t; DELETE FROM t", 2).unwrap();
+        assert_eq!(limited["row_count"], 2);
+        assert_eq!(limited["truncated"], true);
+        assert_eq!(limited["rows_affected"], 3);
+
+        let error = run("INSERT INTO t VALUES (1); INSERT INTO missing VALUES (2)", 200)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("Statement 2 failed; the statements before it were applied"),
+            "{error}"
+        );
+        let error = run("BEGIN; INSERT INTO t VALUES (2); SELECT nope FROM t; COMMIT", 200)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("Statement 3 failed; the open transaction was rolled back"),
+            "{error}"
+        );
+        let error = run("BEGIN; INSERT INTO t VALUES (3)", 200).unwrap_err();
+        assert!(error.to_string().contains("without COMMIT"), "{error}");
+        assert!(run("-- nothing", 200).is_err());
+        run("BEGIN; INSERT INTO t VALUES (4); COMMIT;", 200).unwrap();
+        let rows = run("SELECT v FROM t ORDER BY v", 200).unwrap();
+        assert_eq!(rows["stdout"], "v\n1\n4");
+        assert!(rows.get("statements").is_none() && rows.get("rows_affected").is_none());
     }
 }
