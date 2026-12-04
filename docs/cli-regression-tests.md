@@ -854,6 +854,12 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 - 同一 Worker 连续提交五轮：增加服务和项目技能，修改同名工具定义及技能正文，切换为按需加载，再禁用两者。核对实际请求中的 `tools`、最新用户消息的差异提醒以及保持不变的第一条用户消息，并检查 Worker 的终端通知事件。
 - 手工补充：保持交互终端打开，在同一数据目录的第二个终端用 `dcl mcp add/remove/enable/disable` 改动本地测试服务；也可从会话安装。每次只在下一轮检查变更及简短通知，不需重启会话。用编辑器的原子保存方式修改数据目录技能、项目 `.claude/commands`，切换内置技能状态；核对斜杠列表、实际调用内容及模型可见性。项目 `.mcp.json` 不是独立 CLI 自动执行的服务清单，需先按原流程导入。
 
+### N2. 可选的本机 Codex Node REPL
+
+- `python -m unittest discover -s integrations/codex-node-repl -p 'test_*.py'`：检查 Store、macOS 应用包与 Linux 发行包的路径选择，缺组件时拒绝，显式 Sky 开关和子进程环境边界。
+- `cargo test --locked -p deepseek-code-core --lib node_repl_does_not_grant_read_only_capability_from_server_hints`：即使服务器声明 JS 只读，也不能据此授予 Plan/Auto 只读能力。保留普通 MCP 的既有行为。
+- [安装与分平台验收](codex-node-repl.md)：在未注册的隔离目录验证普通一轮；注册后用 ToolLoad、`6 * 7` 和受控 PNG 检查**下一次模型请求**。有真正桌面权限的系统才另测指定窗口截图和视觉识别；不以合成图片、目录夹具或 WSL 代替。
+
 ### O. 内置 skill-creator
 
 1. 首次运行 `dcl skills list` 只列出一个内置 skill-creator。过期的 `skills/bundled` 整树替换；另存于 `skills/<名称>` 的用户技能和状态文件应保留。

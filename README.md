@@ -30,7 +30,7 @@ The app uses Tauri 2.0's Rust backend to handle file system access, process mana
 - Voice input support
 
 ### Tooling and Extensions
-- MCP (Model Context Protocol) server integration -- connect external tools that the AI can invoke
+- MCP (Model Context Protocol) server integration -- connect external tools that the AI can invoke, including the [optional local Codex Node REPL and platform support](docs/codex-node-repl.md)
 - Multi-agent orchestration -- coordinate multiple AI agents working on subtasks in parallel
 - Skills system -- user-extensible plugin modules for specialized capabilities
 - Slash commands for quick actions within the chat input
