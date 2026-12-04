@@ -179,6 +179,9 @@ fn run_exec_role(args: &[OsString]) -> i32 {
                 builder = builder.builtin(name, Registration::of::<BundledCoreutil>());
             }
         }
+        for name in DC_TOOL_BUILTINS {
+            builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
+        }
         let mut shell = match builder.build().await {
             Ok(s) => s,
             Err(err) => {
@@ -390,6 +393,318 @@ impl<SE: brush_core::ShellExtensions> Builtin<SE> for BundledCoreutil {
     }
 }
 
+/// Read-only in-process builtins (`dc-glob`, `dc-grep`, `dc-read`) that invoke
+/// the engine's native `Glob`/`Grep`/`Read` implementations directly inside
+/// `brush` so models can chain them with shell pipes and `&&`.
+struct DcToolBuiltin {
+    args: Vec<String>,
+}
+
+const DC_GLOB_USAGE: &str = "Usage: dc-glob <pattern> [pattern...] [--path <dir>]";
+const DC_GREP_USAGE: &str = "Usage: dc-grep <pattern> [path] [--glob <glob>] [--type <type>] [--mode content|files_with_matches|count] [-l] [-c] [-i] [-n|--no-line-number] [-o] [-C <n>] [-A <n>] [-B <n>] [--limit <n>] [--offset <n>] [--multiline]";
+const DC_READ_USAGE: &str =
+    "Usage: dc-read <file_path> [--offset <n>] [--limit <n>] [--pages <range>] [--allow-large] [--raw]";
+
+const DC_TOOL_BUILTINS: [&str; 3] = ["dc-glob", "dc-grep", "dc-read"];
+
+impl ParseArgs for DcToolBuiltin {
+    fn content(
+        name: &str,
+        _content_type: ContentType,
+        _options: &ContentOptions,
+    ) -> std::result::Result<String, brush_core::Error> {
+        let usage = match name {
+            "dc-glob" => DC_GLOB_USAGE,
+            "dc-grep" => DC_GREP_USAGE,
+            "dc-read" => DC_READ_USAGE,
+            _ => "built-in read-only tool",
+        };
+        Ok(usage.to_owned())
+    }
+
+    fn parse(invocation: Invocation<'_>) -> std::result::Result<Self, UsageError> {
+        Ok(Self {
+            args: invocation.args().iter().map(ToString::to_string).collect(),
+        })
+    }
+}
+
+fn take_opt_value(args: &[String], index: &mut usize, flag: &str) -> Result<String> {
+    if let Some((_, val)) = args[*index].split_once('=') {
+        return Ok(val.to_owned());
+    }
+    let next = *index + 1;
+    let Some(val) = args.get(next) else {
+        return Err(anyhow!("missing value for {flag}"));
+    };
+    *index = next;
+    Ok(val.clone())
+}
+
+fn parse_usize_opt(args: &[String], index: &mut usize, flag: &str) -> Result<usize> {
+    let raw = take_opt_value(args, index, flag)?;
+    raw.parse::<usize>()
+        .map_err(|_| anyhow!("invalid integer for {flag}: {raw}"))
+}
+
+fn run_dc_glob(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        return Ok((format!("{DC_GLOB_USAGE}\n"), String::new(), 0));
+    }
+    let mut patterns = Vec::new();
+    let mut path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            patterns.extend(args[i + 1..].iter().cloned());
+            break;
+        } else if arg == "--path" || arg == "-p" || arg.starts_with("--path=") {
+            path = Some(take_opt_value(args, &mut i, "--path")?);
+        } else if arg.starts_with('-') {
+            return Err(anyhow!("unknown option: {arg}\n{DC_GLOB_USAGE}"));
+        } else {
+            patterns.push(arg.to_owned());
+        }
+        i += 1;
+    }
+    if patterns.is_empty() {
+        return Err(anyhow!("pattern required\n{DC_GLOB_USAGE}"));
+    }
+    let mut input = serde_json::Map::new();
+    if patterns.len() == 1 {
+        input.insert("pattern".into(), serde_json::json!(patterns[0]));
+    } else {
+        input.insert("patterns".into(), serde_json::json!(patterns));
+    }
+    if let Some(dir) = path {
+        input.insert("path".into(), serde_json::json!(dir));
+    }
+    let result = super::search::glob(serde_json::Value::Object(input), cwd)?;
+    let mut stdout = String::new();
+    if let Some(files) = result.get("files").and_then(serde_json::Value::as_array) {
+        for file in files.iter().filter_map(serde_json::Value::as_str) {
+            stdout.push_str(file);
+            stdout.push('\n');
+        }
+    }
+    let mut stderr = String::new();
+    if result.get("truncated").and_then(serde_json::Value::as_bool) == Some(true) {
+        if let Some(count) = result.get("count").and_then(serde_json::Value::as_u64) {
+            stderr.push_str(&format!(
+                "dc-glob: truncated to first {count} matches; narrow the pattern or --path\n"
+            ));
+        }
+    }
+    Ok((stdout, stderr, 0))
+}
+
+fn run_dc_grep(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        return Ok((format!("{DC_GREP_USAGE}\n"), String::new(), 0));
+    }
+    let mut positional = Vec::new();
+    let mut input = serde_json::Map::new();
+    input.insert("output_mode".into(), serde_json::json!("content"));
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            positional.extend(args[i + 1..].iter().cloned());
+            break;
+        } else if arg == "--glob" || arg == "-g" || arg.starts_with("--glob=") {
+            input.insert(
+                "glob".into(),
+                serde_json::json!(take_opt_value(args, &mut i, "--glob")?),
+            );
+        } else if arg == "--type" || arg == "-t" || arg.starts_with("--type=") {
+            input.insert(
+                "type".into(),
+                serde_json::json!(take_opt_value(args, &mut i, "--type")?),
+            );
+        } else if arg == "--mode" || arg.starts_with("--mode=") {
+            input.insert(
+                "output_mode".into(),
+                serde_json::json!(take_opt_value(args, &mut i, "--mode")?),
+            );
+        } else if arg == "-l" || arg == "--files-with-matches" {
+            input.insert("output_mode".into(), serde_json::json!("files_with_matches"));
+        } else if arg == "-c" || arg == "--count" {
+            input.insert("output_mode".into(), serde_json::json!("count"));
+        } else if arg == "-i" || arg == "--ignore-case" {
+            input.insert("-i".into(), serde_json::json!(true));
+        } else if arg == "-n" || arg == "--line-number" {
+            input.insert("-n".into(), serde_json::json!(true));
+        } else if arg == "--no-line-number" {
+            input.insert("-n".into(), serde_json::json!(false));
+        } else if arg == "-o" || arg == "--only-matching" {
+            input.insert("-o".into(), serde_json::json!(true));
+        } else if arg == "--multiline" || arg == "-U" {
+            input.insert("multiline".into(), serde_json::json!(true));
+        } else if arg == "-C" || arg == "--context" || arg.starts_with("--context=") {
+            input.insert(
+                "-C".into(),
+                serde_json::json!(parse_usize_opt(args, &mut i, "-C")?),
+            );
+        } else if arg == "-A" || arg == "--after-context" || arg.starts_with("--after-context=") {
+            input.insert(
+                "-A".into(),
+                serde_json::json!(parse_usize_opt(args, &mut i, "-A")?),
+            );
+        } else if arg == "-B" || arg == "--before-context" || arg.starts_with("--before-context=") {
+            input.insert(
+                "-B".into(),
+                serde_json::json!(parse_usize_opt(args, &mut i, "-B")?),
+            );
+        } else if arg == "--limit" || arg == "--head-limit" || arg.starts_with("--limit=") {
+            input.insert(
+                "head_limit".into(),
+                serde_json::json!(parse_usize_opt(args, &mut i, "--limit")?),
+            );
+        } else if arg == "--offset" || arg.starts_with("--offset=") {
+            input.insert(
+                "offset".into(),
+                serde_json::json!(parse_usize_opt(args, &mut i, "--offset")?),
+            );
+        } else if arg.starts_with('-') {
+            return Err(anyhow!("unknown option: {arg}\n{DC_GREP_USAGE}"));
+        } else {
+            positional.push(arg.to_owned());
+        }
+        i += 1;
+    }
+    let Some(pattern) = positional.first() else {
+        return Err(anyhow!("pattern required\n{DC_GREP_USAGE}"));
+    };
+    input.insert("pattern".into(), serde_json::json!(pattern));
+    if let Some(path) = positional.get(1) {
+        input.insert("path".into(), serde_json::json!(path));
+    }
+    if positional.len() > 2 {
+        return Err(anyhow!("too many positional arguments\n{DC_GREP_USAGE}"));
+    }
+    let result = super::search::grep(serde_json::Value::Object(input), cwd)?;
+    let count = result
+        .get("count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    if count == 0 {
+        return Ok((String::new(), String::new(), 1));
+    }
+    let mut stdout = result
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if !stdout.is_empty() && !stdout.ends_with('\n') {
+        stdout.push('\n');
+    }
+    Ok((stdout, String::new(), 0))
+}
+
+fn run_dc_read(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+        return Ok((format!("{DC_READ_USAGE}\n"), String::new(), 0));
+    }
+    let mut file_path: Option<String> = None;
+    let mut input = serde_json::Map::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            if let Some(path) = args.get(i + 1) {
+                file_path = Some(path.clone());
+            }
+            break;
+        } else if arg == "--offset" || arg.starts_with("--offset=") {
+            input.insert(
+                "offset".into(),
+                serde_json::json!(parse_usize_opt(args, &mut i, "--offset")?),
+            );
+        } else if arg == "--limit" || arg.starts_with("--limit=") {
+            input.insert(
+                "limit".into(),
+                serde_json::json!(parse_usize_opt(args, &mut i, "--limit")?),
+            );
+        } else if arg == "--pages" || arg.starts_with("--pages=") {
+            input.insert(
+                "pages".into(),
+                serde_json::json!(take_opt_value(args, &mut i, "--pages")?),
+            );
+        } else if arg == "--allow-large" {
+            input.insert("allow_large".into(), serde_json::json!(true));
+        } else if arg == "--raw" {
+            input.insert("raw".into(), serde_json::json!(true));
+        } else if arg.starts_with('-') {
+            return Err(anyhow!("unknown option: {arg}\n{DC_READ_USAGE}"));
+        } else if file_path.is_none() {
+            file_path = Some(arg.to_owned());
+        } else {
+            return Err(anyhow!("unexpected extra argument: {arg}\n{DC_READ_USAGE}"));
+        }
+        i += 1;
+    }
+    let Some(path) = file_path else {
+        return Err(anyhow!("file_path required\n{DC_READ_USAGE}"));
+    };
+    input.insert("file_path".into(), serde_json::json!(path));
+    let result = super::read::execute(serde_json::Value::Object(input), cwd)?;
+    if result.get("__image").is_some() {
+        return Err(anyhow!(
+            "image files cannot be rendered as shell stdout; use the native Read tool instead"
+        ));
+    }
+    let mut stdout = result
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if !stdout.is_empty() && !stdout.ends_with('\n') {
+        stdout.push('\n');
+    }
+    let mut stderr = String::new();
+    if let Some(warning) = result.get("warning").and_then(serde_json::Value::as_str) {
+        stderr.push_str(warning);
+        if !stderr.ends_with('\n') {
+            stderr.push('\n');
+        }
+    }
+    Ok((stdout, stderr, 0))
+}
+
+impl<SE: brush_core::ShellExtensions> Builtin<SE> for DcToolBuiltin {
+    type Error = brush_core::Error;
+
+    async fn execute(
+        self,
+        context: ExecutionContext<'_, SE>,
+    ) -> std::result::Result<ExecutionResult, Self::Error> {
+        let name = context.command_name.clone();
+        let cwd = context.shell.working_dir().to_string_lossy().into_owned();
+        let outcome = match name.as_str() {
+            "dc-glob" => run_dc_glob(&self.args, &cwd),
+            "dc-grep" => run_dc_grep(&self.args, &cwd),
+            "dc-read" => run_dc_read(&self.args, &cwd),
+            _ => Err(anyhow!("unknown built-in tool: {name}")),
+        };
+        match outcome {
+            Ok((stdout, stderr, code)) => {
+                if !stdout.is_empty() {
+                    let _ = context.stdout().write_all(stdout.as_bytes());
+                }
+                if !stderr.is_empty() {
+                    let _ = context.stderr().write_all(stderr.as_bytes());
+                }
+                Ok(ExecutionResult::new(code.clamp(0, 255) as u8))
+            }
+            Err(error) => {
+                let _ = writeln!(context.stderr(), "{name}: {error}");
+                Ok(ExecutionResult::new(1))
+            }
+        }
+    }
+}
+
 const CAPTURE_LIMIT: usize = 1024 * 1024;
 const CAPTURE_MARKER: &[u8] = b"\n... (capture truncated; middle omitted) ...\n";
 
@@ -449,7 +764,7 @@ pub async fn execute(
     let cwd = cwd.to_path_buf();
     let env_script = env_script.map(str::to_owned);
     let job = BrushJob::new();
-    tokio::spawn(async move {
+    tokio::spawn(super::path_scope::carry_future(async move {
         execute_inner(
             &command,
             &cwd,
@@ -460,7 +775,7 @@ pub async fn execute(
             job,
         )
         .await
-    })
+    }))
     .await
     .map_err(|e| anyhow!("brush task failed: {e}"))?
 }
@@ -582,6 +897,9 @@ pub(crate) fn spawn_monitor_thread(
                             }
                         }
                     }
+                    for name in DC_TOOL_BUILTINS {
+                        builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
+                    }
                     let mut shell = match builder.build().await {
                         Ok(s) => s,
                         Err(err) => {
@@ -686,6 +1004,9 @@ async fn execute_inner(
                 builder = builder.builtin(name, Registration::of::<BundledCoreutil>());
             }
         }
+    }
+    for name in DC_TOOL_BUILTINS {
+        builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
     }
 
     let mut shell = builder
@@ -831,5 +1152,41 @@ mod tests {
         assert!(out.stderr.contains("bg_err"));
         assert!(std::fs::read_to_string(&out_log).unwrap().contains("bg_hello"));
         assert!(std::fs::read_to_string(&err_log).unwrap().contains("bg_err"));
+    }
+
+    #[tokio::test]
+    async fn brush_dc_builtins_chain_glob_grep_and_read_with_live_cwd() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("pkg");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("alpha.rs"), "fn alpha() {}\nlet marker = 42;\n").unwrap();
+        std::fs::write(sub.join("beta.txt"), "hello world\n").unwrap();
+
+        let script = r#"
+cd pkg
+dc-glob "*.rs"
+echo "---"
+dc-grep -i "MARKER" --glob "*.rs"
+echo "---"
+dc-read alpha.rs --offset 2 --limit 1
+"#;
+        let out = execute(script, dir.path(), Duration::from_secs(10), None)
+            .await
+            .unwrap();
+        assert_eq!(out.exit_code, 0, "stderr={}", out.stderr);
+        assert!(out.stdout.contains("alpha.rs"), "stdout={}", out.stdout);
+        assert!(out.stdout.contains("let marker = 42;"), "stdout={}", out.stdout);
+        assert!(out.stdout.contains("2\tlet marker = 42;"), "stdout={}", out.stdout);
+
+        // No match exits 1 (standard grep convention for `&&` / `||` chaining).
+        let miss = execute(
+            "dc-grep 'NEVER_MATCHES_12345' pkg",
+            dir.path(),
+            Duration::from_secs(10),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(miss.exit_code, 1, "stdout={} stderr={}", miss.stdout, miss.stderr);
     }
 }

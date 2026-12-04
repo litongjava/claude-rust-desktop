@@ -57,10 +57,17 @@
 - 新增 `TurnDisplay::new_with_status_bar()`，将初始 `StatusBarData` 直接传入 `LiveTurn::start_with_initial()` 并在首帧绘制前写入 `state.status_bar`，彻底消除首帧竞态。
 - 对 `<task-notification>` 唤醒的 Turn 传 `pinned_prompt = None`，保留用户原始 prompt。
 
-## 6. 回归验证命令
+## 6. Brush 内置只读工具命令（`dc-glob` / `dc-grep` / `dc-read`）
+
+**为什么采用 `brush` 内置命令而非 `ToolScript` 编排**
+- **Token 更省**：无需额外常驻 Tool schema（仅在 `Bash` 的 `brush` 说明里加一行），且输出可直接通过 shell 管道 `|` / `head` / `awk` 过滤后再进上下文。
+- **性能更优**：`brush` 运行在 Rust 进程内，通过 `brush_core::builtins::Builtin` 直接调用 `search::glob` / `search::grep` / `read::execute`，零子进程 spawn、零脚本引擎启动、零 IPC 序列化，并实时感知同一脚本内 `cd` 后的 `cwd`。
+- **安全边界清晰**：只暴露纯只读三件套（命名避开 POSIX `read` 与 GNU `grep`），透传 `path_scope::carry_future` 权限与白名单；写文件（`Edit`/`Write`/`ApplyPatch`）和引擎控制工具保留原生路径以维持文件级审批、Diff 预览与变更统计；图片文件仍提示改用原生 `Read` 工具。
+
+## 7. 回归验证命令
 
 ```bash
-cargo test --locked -p deepseek-code-core --lib -- model_tool_output first_message_reminders deepseek_v4_1_cwd_switch_helpers changed_shell_directory_is_reported_above_stdout
+cargo test --locked -p deepseek-code-core --lib -- brush_shell::tests shell_tool_description model_tool_output first_message_reminders deepseek_v4_1_cwd_switch_helpers changed_shell_directory_is_reported_above_stdout
 cargo test --locked -p deepseek-code-cli --bin dcl -- background_commands::tests wake_header_formats_task_notification_summaries_with_arrow_prefix status_bar
 git diff --check
 ```

@@ -223,6 +223,43 @@ pub(crate) fn carry<R>(
     }
 }
 
+/// Runs an async future on another task while preserving the calling task's
+/// trusted roots and permission context.
+pub(crate) fn carry_future<F>(future: F) -> impl Future<Output = F::Output>
+where
+    F: Future,
+{
+    let scope = crate::foreground::scope();
+    let roots = ALLOWED.try_with(Clone::clone).unwrap_or_default();
+    let manager = PERMISSIONS.try_with(Clone::clone).unwrap_or_default();
+    let exact = EXACT_WRITE.try_with(Clone::clone).unwrap_or_default();
+    let fetch = EXACT_FETCH.try_with(Clone::clone).unwrap_or_default();
+    let session = EDIT_SESSION.try_with(Clone::clone).unwrap_or_default();
+    let patch = PATCH_APPROVAL
+        .try_with(|approved| *approved)
+        .unwrap_or_default();
+    async move {
+        crate::foreground::SCOPE
+            .scope(
+                scope.into(),
+                PERMISSIONS.scope(
+                    manager,
+                    EDIT_SESSION.scope(
+                        session,
+                        PATCH_APPROVAL.scope(
+                            patch,
+                            ALLOWED.scope(
+                                roots,
+                                EXACT_FETCH.scope(fetch, EXACT_WRITE.scope(exact, future)),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            .await
+    }
+}
+
 /// Trusted execution context, never derived from model-supplied tool arguments.
 /// Read the live mode so changing out of bypass takes effect immediately.
 pub(super) fn bypass_permissions() -> bool {
