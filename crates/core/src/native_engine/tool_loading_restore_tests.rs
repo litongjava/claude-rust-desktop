@@ -78,7 +78,7 @@ fn a_resumed_session_keeps_the_loaded_tool_order() {
     let session = store.create(dir.path(), "fixture", "fixture").unwrap();
 
     store.append(&session, "user", "Load both").unwrap();
-    for (name, suffix) in [("Monitor", "mon"), ("ListDir", "dir")] {
+    for (name, suffix) in [("Monitor", "mon"), ("ListAgents", "agents")] {
         let assistant = uuid::Uuid::new_v4().to_string();
         record_call(
             &store,
@@ -96,7 +96,7 @@ fn a_resumed_session_keeps_the_loaded_tool_order() {
     );
     from_messages.restore_loaded_tools();
     let sent = request_names(&from_messages);
-    assert_eq!(&sent[sent.len() - 2..], ["Monitor", "ListDir"], "{sent:?}");
+    assert_eq!(&sent[sent.len() - 2..], ["Monitor", "ListAgents"], "{sent:?}");
 
     // The durable rows restore the same order even when the submitted display
     // history is empty.
@@ -106,7 +106,7 @@ fn a_resumed_session_keeps_the_loaded_tool_order() {
         .unwrap();
     from_rows.restore_persisted_loaded_tools().unwrap();
     let sent = request_names(&from_rows);
-    assert_eq!(&sent[sent.len() - 2..], ["Monitor", "ListDir"], "{sent:?}");
+    assert_eq!(&sent[sent.len() - 2..], ["Monitor", "ListAgents"], "{sent:?}");
 }
 
 #[test]
@@ -116,11 +116,11 @@ fn a_persisted_search_still_counts_after_a_restart_and_only_in_that_session() {
     let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
     let store = SessionStore::new(Arc::new(paths.open_stores().unwrap()));
     let session = store.create(dir.path(), "fixture", "fixture").unwrap();
-    let marker = json!({"success":true,"loaded_tools":["ListDir"],"tools":[]}).to_string();
+    let marker = json!({"success":true,"loaded_tools":["brief"],"tools":[]}).to_string();
     let assistant = uuid::Uuid::new_v4().to_string();
 
     store
-        .append(&session, "user", "List the fixture files")
+        .append(&session, "user", "Summarize the sample")
         .unwrap();
     store.append(&session, "assistant", "").unwrap();
     record_call(
@@ -134,7 +134,7 @@ fn a_persisted_search_still_counts_after_a_restart_and_only_in_that_session() {
         store.model_history(&session, &ApiFormat::OpenAI).unwrap(),
     );
     resumed.restore_loaded_tools();
-    assert!(request_names(&resumed).contains(&"ListDir".to_owned()));
+    assert!(request_names(&resumed).contains(&"brief".to_owned()));
 
     // The Anthropic history shape restores it the same way.
     let mut anthropic = restore_executor(
@@ -144,19 +144,19 @@ fn a_persisted_search_still_counts_after_a_restart_and_only_in_that_session() {
             .unwrap(),
     );
     anthropic.restore_loaded_tools();
-    assert!(request_names(&anthropic).contains(&"ListDir".to_owned()));
+    assert!(request_names(&anthropic).contains(&"brief".to_owned()));
 
     // A different session shares nothing with it.
     let other = store.create(dir.path(), "fixture", "fixture").unwrap();
     store
-        .append(&other, "user", "List the fixture files")
+        .append(&other, "user", "Summarize the sample")
         .unwrap();
     let mut fresh = restore_executor(
         &paths,
         store.model_history(&other, &ApiFormat::OpenAI).unwrap(),
     );
     fresh.restore_loaded_tools();
-    assert!(!request_names(&fresh).contains(&"ListDir".to_owned()));
+    assert!(!request_names(&fresh).contains(&"brief".to_owned()));
 
     // A failed search in the past grants nothing.
     let failed_session = store.create(dir.path(), "fixture", "fixture").unwrap();
@@ -178,7 +178,7 @@ fn a_persisted_search_still_counts_after_a_restart_and_only_in_that_session() {
             .unwrap(),
     );
     rejected.restore_loaded_tools();
-    assert!(!request_names(&rejected).contains(&"ListDir".to_owned()));
+    assert!(!request_names(&rejected).contains(&"brief".to_owned()));
 
     // Compression can drop the record; the search then simply runs again.
     let summarized: Vec<Value> = store
@@ -189,23 +189,24 @@ fn a_persisted_search_still_counts_after_a_restart_and_only_in_that_session() {
         .collect();
     let mut compacted = restore_executor(&paths, summarized);
     compacted.restore_loaded_tools();
-    assert!(!request_names(&compacted).contains(&"ListDir".to_owned()));
+    assert!(!request_names(&compacted).contains(&"brief".to_owned()));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let (_, output, failed) = compacted
-            .execute_tool_call("ToolLoad", &json!({"names":["ListDir"]}), "search-3")
+            .execute_tool_call("ToolLoad", &json!({"names":["brief"]}), "search-3")
             .await;
         assert!(!failed, "{output}");
         let value: Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(value["loaded_tools"], json!(["ListDir"]));
+        assert_eq!(value["loaded_tools"], json!(["brief"]));
         // The stored result carries the real schema, not a placeholder.
         assert!(value["tools"][0]["input_schema"].is_object(), "{output}");
         // And it becomes callable from the next request on.
         compacted.exposed_tools = Some(request_names(&compacted).into_iter().collect());
         let (_, output, failed) = compacted
-            .execute_tool_call("ListDir", &json!({"path":"."}), "list")
+            .execute_tool_call("brief", &json!({"operation":"code_summary","code":"example"}), "summary")
             .await;
         assert!(!failed, "{output}");
+        assert!(output.contains("Code file with 1 lines"), "{output}");
     });
 }
 

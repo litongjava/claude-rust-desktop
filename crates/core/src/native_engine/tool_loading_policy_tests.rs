@@ -39,7 +39,9 @@ async fn provider_loop_case(format: &'static str, scenario: &'static str) {
     use axum::{http::header, response::IntoResponse, routing::post, Json, Router};
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("execution-marker.txt"), "fixture").unwrap();
-    if scenario == "hot" {
+    if scenario == "search" || scenario.starts_with("restore") {
+        write_switches(root.path(), &[("ListDir", false, true)]);
+    } else if scenario == "hot" {
         write_switches(root.path(), &[("ListDir", true, false)]);
     } else if scenario == "permission" {
         write_switches(root.path(), &[("Write", false, true)]);
@@ -771,21 +773,21 @@ fn a_damaged_settings_file_fails_instead_of_reopening_every_tool() {
 fn a_restricted_agent_still_receives_its_granted_tools() {
     let root = tempfile::tempdir().unwrap();
     let mut executor =
-        executor(root.path()).with_allowed_tools(Some(vec!["Read".into(), "ListDir".into()]));
-    // ListDir is on demand by default; a restricted agent has no ToolLoad,
+        executor(root.path()).with_allowed_tools(Some(vec!["Read".into(), "ListAgents".into()]));
+    // ListAgents is on demand by default; a restricted agent has no ToolLoad,
     // so its granted tools have to arrive directly.
     let names = request_names(&executor);
     assert!(has(&names, "Read"), "{names:?}");
-    assert!(has(&names, "ListDir"), "{names:?}");
+    assert!(has(&names, "ListAgents"), "{names:?}");
     assert!(
         !has(&names, "Bash"),
         "the allow list is never widened: {names:?}"
     );
     let mut allowed = std::collections::HashSet::new();
     allowed.insert("Read".to_owned());
-    allowed.insert("ListDir".to_owned());
+    allowed.insert("ListAgents".to_owned());
     executor.exposed_tools = Some(allowed);
-    assert!(executor.loading_violation("ListDir").is_none());
+    assert!(executor.loading_violation("ListAgents").is_none());
     assert!(
         executor.loading_violation("Bash").is_some(),
         "not granted, not exposed"

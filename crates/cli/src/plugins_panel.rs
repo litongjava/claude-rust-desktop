@@ -1033,7 +1033,6 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "Grep",
             "LSP",
             "ListDir",
-            "MultiEdit",
             "NotebookEdit",
             "Read",
             "Write",
