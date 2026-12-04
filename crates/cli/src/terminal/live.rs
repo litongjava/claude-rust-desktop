@@ -718,7 +718,7 @@ impl State {
                     .into()
             }
         } else if let Some(tip) = &self.tip {
-            format!("  Tip: {tip}")
+            format!("  \u{23bf}  Tip: {tip}")
         } else {
             deepseek_code_core::config::ui_language::text(
                 "Tab to queue message · Enter to steer message",
@@ -4519,7 +4519,7 @@ mod tests {
         state.tip = Some("Use Ctrl+O to inspect this conversation".into());
         assert_eq!(
             state.input_hint(),
-            "  Tip: Use Ctrl+O to inspect this conversation"
+            "  \u{23bf}  Tip: Use Ctrl+O to inspect this conversation"
         );
         let (answer, _) = oneshot::channel();
         state.answer = Some(answer);

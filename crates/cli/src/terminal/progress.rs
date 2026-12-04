@@ -302,7 +302,7 @@ impl TurnProgress {
             crate::terminal::style::activity(),
         );
         let tip = styled(
-            &clipped(&format!("  └ {tip}"), width.saturating_sub(1)),
+            &clipped(&format!("  \u{23bf}  {tip}"), width.saturating_sub(1)),
             self.color,
             crate::terminal::style::muted_ansi(),
         );
@@ -919,7 +919,7 @@ mod tests {
     fn activity_layout_separates_prompt_status_tip_and_input_area() {
         let lines = activity_frame(
             "Sketching".into(),
-            "  └ Tip: /help".into(),
+            "  \u{23bf}  Tip: /help".into(),
             "plan",
             60,
             24,
@@ -928,7 +928,7 @@ mod tests {
         assert_eq!(lines.len(), 8);
         assert_eq!(lines[0], "");
         assert_eq!(lines[1], "Sketching");
-        assert!(lines[2].starts_with("  └ Tip:"));
+        assert!(lines[2].starts_with("  \u{23bf}  Tip:"));
         assert_eq!(lines[3], "");
         assert_eq!(lines[4], lines[6]);
         assert_eq!(lines[5], "› ");

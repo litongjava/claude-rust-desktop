@@ -2509,9 +2509,9 @@ impl PromptEditor {
             }
             if show_tip {
                 let tips = [
-                    "Tip: Type / to browse available commands.",
-                    "Tip: Use /color and /rename to tell multiple sessions apart.",
-                    "Tip: Use /btw to ask a side question while the model works.",
+                    "  \u{23bf}  Tip: Type / to browse available commands.",
+                    "  \u{23bf}  Tip: Use /color and /rename to tell multiple sessions apart.",
+                    "  \u{23bf}  Tip: Use /btw to ask a side question while the model works.",
                 ];
                 lines.push((
                     clipped(tips[self.history.len() % tips.len()], width),
@@ -4833,7 +4833,7 @@ mod tests {
         // Idle frame with a Tip above the input box (matching the live turn bottom 4 rows).
         let idle_lines = vec![
             (
-                "Tip: Type / to browse available commands.".to_owned(),
+                "  \u{23bf}  Tip: Type / to browse available commands.".to_owned(),
                 TextStyle::Muted,
             ),
             (String::new(), TextStyle::Plain),
@@ -4849,7 +4849,7 @@ mod tests {
             .unwrap();
         terminal.process(&draw_out);
         let before: Vec<_> = terminal.screen().rows(0, 80).collect();
-        assert_eq!(before[18], "Tip: Type / to browse available commands.");
+        assert_eq!(before[18], "  \u{23bf}  Tip: Type / to browse available commands.");
         assert_eq!(before[20], rule);
         assert_eq!(before[21], "❯ hello");
         assert_eq!(before[22], rule);
@@ -4961,7 +4961,7 @@ mod tests {
                 TextStyle::Muted,
             ),
             (
-                "Tip: Type / to browse available commands.".to_owned(),
+                "  \u{23bf}  Tip: Type / to browse available commands.".to_owned(),
                 TextStyle::Muted,
             ),
             (String::new(), TextStyle::Plain),

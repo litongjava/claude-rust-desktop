@@ -221,7 +221,7 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- submit_handoff idle_tip_ab
 cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_stability:: -- --nocapture
 ```
 
-1. 36×100 真实 PTY/ConPTY 首轮打开时，Tip 位于输入框上方而不是 footer 下方；底部的上边框、输入行、下边框、footer 固定占据最后 4 行（`rows - 4 .. rows`）。
+1. 36×100 真实 PTY/ConPTY 首轮打开时，Tip 位于输入框上方而不是 footer 下方，并以 `  ⎿  Tip:` 开头（空闲和运行中相同）；底部的上边框、输入行、下边框、footer 固定占据最后 4 行（`rows - 4 .. rows`）。
 2. 首轮按 `Enter` 提交后（模型响应门控延迟期间），不擦除底部输入框，不产生一行下移；工作态状态行直接出现在输入框上方，且带有初始模型标签。
 3. 首轮流式回复完成并交棒回空闲态、以及第二轮提交并在请求门控期按 `Esc` 取消期间，底部输入框边框与 footer 始终停留在同一组屏幕行，且请求期 `Esc` 可正常中断并返回空闲态。
 4. 满屏状态下提交与接管不会把旧输入框/旧 footer 滚进 transcript。
@@ -560,7 +560,7 @@ provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions�
 
 ### H6. 运行中的输入
 
-`cargo test --locked -p deepseek-code-cli --bins -- tab_queue_and_enter_steer several_queued_messages unfinished_items_use`。手工在真实终端里确认：任务运行时按上键能取回当前这条消息；运行中发送的斜杠命令和引导消息，在任务结束后的输入框里也能用上键取回；等待中的消息下方显示 `⎿  Queued · ctrl+x ctrl+s to send now`。
+`cargo test --locked -p deepseek-code-cli --bins -- tab_queue_and_enter_steer several_queued_messages title_and_unfinished_items_use`。手工在真实终端里确认：任务运行时按上键能取回当前这条消息；运行中发送的斜杠命令和引导消息，在任务结束后的输入框里也能用上键取回；等待中的消息下方显示 `⎿  Queued · ctrl+x ctrl+s to send now`。
 
 ### P. 外部代理（Codex / Claude Code / dcl）
 
