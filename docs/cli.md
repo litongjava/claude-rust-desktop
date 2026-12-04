@@ -63,7 +63,15 @@ dcl mcp list
 dcl mcp add my-server node -- server.mjs
 dcl skills list
 dcl skills execute <skill-id> '任务说明'
+# 内置只读工作区工具（支持在 Bash/brush/Git Bash/PowerShell 管道中直接用 dc-glob/dc-grep/dc-read 串联）
+dcl tool glob 'src/**/*.ts'
+dcl tool grep 'HeaderBar' src --glob '*.vue'
+dcl tool read README.md --offset 1 --limit 80
+# 直接运行内置 Rust brush POSIX/Bash shell（detach/沙箱独立子进程也使用该公开子命令）
+dcl brush -o pipefail -c 'dc-glob "docs/*.md" | head -5'
 ```
+
+更多关于 `brush` 提示词、Bash 模型输出格式（`cwd changed to:` / `duration_ms` / `stdout`）、`TaskStop` 取消不唤醒新 Turn、后台唤醒触发头与状态栏修复以及 `dcl tool` / `dcl brush` 的设计原因见 [Session 执行与 Shell 交互设计](session-execution-and-shell-ux.md)。
 
 默认数据目录为 `~/.deepseek-code`，与 Desktop 共用，可用 `--info` 查看。`--data-dir` 或 `DEEPSEEK_CODE_DATA_DIR` 可选择隔离目录。两端使用相同的 `config.json`、`deepseek_code.db` 和 MCP 配置。CLI 创建的会话是绑定项目的 Code 会话，沿用项目目录校验和 Code 提示词；恢复会话时使用原项目，传入冲突的 `--path` 会报错。
 
