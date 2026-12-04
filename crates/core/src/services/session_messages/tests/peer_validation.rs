@@ -654,31 +654,28 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
     let owner = Consumer::attach(&ctx.paths.data_dir, &recipient)?.unwrap();
     let clipped = Arc::new(AtomicBool::new(false));
     let saw_short_deadline = clipped.clone();
-    // A slow machine can spend the 250 ms discovery clock on the first delivery
-    // and leave the second sender to the next poll. Keep Git slow until one poll
-    // reaches two senders, whichever poll that is.
-    let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let in_this_poll = lookups.clone();
     let senders: HashSet<_> = messages.iter().map(|(_, path)| path.clone()).collect();
     install_lookup(&owner, move |cwd, end| {
-        // The recipient's own checkout is verified too, but only once.
-        if senders.contains(cwd) && !saw_short_deadline.load(Ordering::Relaxed) {
-            let delay = Duration::from_millis(1400);
-            let remaining = end.saturating_duration_since(Instant::now());
-            if in_this_poll.fetch_add(1, Ordering::Relaxed) > 0 {
-                // A fresh lookup gets 2 s. Only the balance of the shared 2.5 s
-                // allowance can reach a second sender in the same poll.
-                assert!(remaining < delay, "{remaining:?}");
-                saw_short_deadline.store(true, Ordering::Relaxed);
+        let remaining = end.saturating_duration_since(Instant::now());
+        let delay = if senders.contains(cwd) {
+            // The first sender is prepared right after the recipient, before any
+            // delivery work. A fresh lookup would get 2 s instead of the balance
+            // of the shared 2.5 s allowance.
+            if !saw_short_deadline.swap(true, Ordering::Relaxed) {
+                assert!(remaining <= Duration::from_millis(1500), "{remaining:?}");
             }
-            std::thread::sleep(delay.min(remaining));
-        }
+            Duration::from_millis(700)
+        } else {
+            Duration::from_millis(1000)
+        };
+        std::thread::sleep(delay.min(remaining));
+        // Use the production runner with the original deadline, including the
+        // part already spent waiting on simulated Git latency.
         GitDirs::lookup(cwd, end)
     });
 
     let mut delivered = HashSet::new();
     for poll in 1..=10 {
-        lookups.store(0, Ordering::Relaxed);
         let start = Instant::now();
         let inputs = owner
             .delivery
