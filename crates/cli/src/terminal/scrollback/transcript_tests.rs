@@ -144,7 +144,8 @@ fn collapsed_python_foregrounds_in_all_six_themes() {
     assert_palette(&short[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT, MUTED]);
     assert_palette(&full[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT]);
     assert_palette(&full[1], &[DEFAULT]);
-    for row in &full[2..full.len() - 1] {
+    assert_palette(&full[2], &[MUTED]);
+    for row in &full[3..full.len() - 1] {
         assert_palette(row, &[DEFAULT, DEFAULT]);
     }
     assert_palette(full.last().unwrap(), &[MUTED]);
@@ -234,7 +235,7 @@ fn shell_header_click_shows_every_command_line_before_output_and_collapses() {
         }
         history.reflow(200);
         let actual = tool_view::plain_terminal_text(&history.all().join("\n"));
-        assert_eq!(actual, format!("● #72 {label}{prefix}\n\n    second  line\n    last_line())\n  ⎿  first output\n     2\n     3\n     4\n     last output\n{}", tool_view::COLLAPSE_HINT));
+        assert_eq!(actual, format!("● #72 {label}{prefix}\n\n    second  line\n    last_line())\n  ────────────────────────────────────────\n  ⎿  first output\n     2\n     3\n     4\n     last output\n{}", tool_view::COLLAPSE_HINT));
         assert!(history.toggle_history(0));
         assert_eq!(history.all(), collapsed);
     }

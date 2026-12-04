@@ -4148,7 +4148,7 @@ mod tests {
         let expanded = crate::terminal::tool_view::plain_terminal_text(&above.all().join("\n"));
         assert_eq!(
             expanded,
-            "● #3 Read(src/main.rs)\n  ⎿  1 line one\n  • 2.05s (click to collapse)"
+            "● #3 Read(src/main.rs)\n  ────────────────────────────────────────\n  ⎿  1 line one\n  • 2.05s (click to collapse)"
         );
         assert!(above.toggle_history(0));
         assert_eq!(above.all().len(), 1);

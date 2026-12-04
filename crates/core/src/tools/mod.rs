@@ -118,7 +118,24 @@ pub fn run_internal_pty_role() -> anyhow::Result<Option<i32>> {
 }
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn is_unfiltered_recursive_grep(command: &str) -> bool {
+    if command.contains("--exclude-dir") {
+        return false;
+    }
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let has_grep = tokens
+        .iter()
+        .any(|t| matches!(*t, "grep" | "egrep" | "fgrep"));
+    if !has_grep {
+        return false;
+    }
+    tokens.iter().any(|t| {
+        *t == "--recursive"
+            || (t.starts_with('-') && !t.starts_with("--") && t.chars().skip(1).any(|c| matches!(c, 'r' | 'R')))
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
@@ -2153,9 +2170,17 @@ pub(crate) async fn tool_bash_async(
         )
         .await?;
         let success = !out.timed_out && (out.exit_code == 0 || out.exit_code == 141);
+        let stderr = if out.timed_out && is_unfiltered_recursive_grep(command) {
+            format!(
+                "{} Hint: recursive grep scans ignored build artifacts (target/, node_modules/); use the built-in Grep tool or rg instead.",
+                out.stderr
+            )
+        } else {
+            out.stderr
+        };
         let mut result = annotate(serde_json::json!({
             "stdout": out.stdout,
-            "stderr": out.stderr,
+            "stderr": stderr,
             "exit_code": out.exit_code,
             "success": success,
             "timed_out": out.timed_out,
@@ -2165,6 +2190,7 @@ pub(crate) async fn tool_bash_async(
             "duration_ms": out.duration_ms,
         }));
         let force_report_cwd = input["__report_cwd"].as_bool().unwrap_or(false);
+        if !out.timed_out {
         if let Some(state) = &cwd_state {
             let moved = out.working_dir.to_string_lossy().into_owned();
             let reset = !is_path_allowed(Path::new(&moved), cwd);
@@ -2220,6 +2246,7 @@ pub(crate) async fn tool_bash_async(
                     }
                 }
             }
+        }
         }
         return Ok(result);
     }

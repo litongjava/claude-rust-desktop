@@ -103,8 +103,14 @@ fn presentation_matrix_matches_main_and_the_opt_in_transcript() {
                     assert_eq!(closed, format!("{header} (click to {hint})"));
                     match name {
                         "Python" => {
-                            assert!(opened
-                                .starts_with("● #72 Python(验证 | print(1)\nprint(2))\n  ⎿  one"))
+                            assert!(opened.starts_with(
+                                "● #72 Python(验证 | print(1)\nprint(2))\n  ────────────────────────────────────────\n  ⎿  one"
+                            ))
+                        }
+                        "Read" => {
+                            assert!(opened.starts_with(
+                                "● #102 Read(src/memory.rs)\n  ────────────────────────────────────────\n  ⎿  one"
+                            ))
                         }
                         "Bash" => {
                             assert!(opened.starts_with("● #80 Bash(set -eu\ndcl --version)\n"))

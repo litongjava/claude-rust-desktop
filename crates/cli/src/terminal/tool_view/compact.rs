@@ -237,6 +237,7 @@ fn expanded_result(
     if let Some(cwd) = reported_cwd(name, output) {
         lines.push(change_view::muted(&format!("  cwd: {cwd}")));
     }
+    lines.push(change_view::muted(OUTPUT_DIVIDER));
     let diff = change_view::details(name, output, failed);
     let text = diff
         .or_else(|| note)

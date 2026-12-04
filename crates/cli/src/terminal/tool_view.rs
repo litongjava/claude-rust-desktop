@@ -868,6 +868,10 @@ pub fn expanded(
 /// The footer of a block that a click expanded.
 pub const COLLAPSE_HINT: &str = "     (click to collapse)";
 
+/// Muted horizontal rule placed above a tool's expanded output to separate it
+/// visually from a multi-line command or header.
+pub(super) const OUTPUT_DIVIDER: &str = "  ────────────────────────────────────────";
+
 pub(super) fn elapsed_collapse_line(elapsed: Option<Duration>) -> Line {
     match elapsed {
         Some(elapsed) => change_view::muted(&format!(
@@ -1388,8 +1392,8 @@ mod tests {
                 &read,
                 false,
                 None
-            ))[1],
-            "  ⎿  1 x"
+            ))[1..3],
+            [OUTPUT_DIVIDER, "  ⎿  1 x"]
         );
 
         let lines = text(&expanded(
@@ -1399,7 +1403,8 @@ mod tests {
             true,
             None,
         ));
-        assert_eq!(lines[1], "  \u{23bf}  Bash is not available in plan mode");
+        assert_eq!(lines[1], OUTPUT_DIVIDER);
+        assert_eq!(lines[2], "  \u{23bf}  Bash is not available in plan mode");
     }
 
     #[test]
@@ -1435,10 +1440,11 @@ mod tests {
         let collapsed = text(&finished("Bash", &input, &output, true, None, None));
         let full = text(&expanded("Bash", &input, &output, true, None));
         assert_eq!(collapsed, ["● Bash(fly logs) (click to expand)"]);
-        assert_eq!(full[1], "  \u{23bf}  2026-10-31 app sin [info]");
-        assert_eq!(full[2], "     链接 正常 [text]");
-        assert_eq!(full[3], "     failed");
-        assert_eq!(full[4], "     Exit code 2");
+        assert_eq!(full[1], OUTPUT_DIVIDER);
+        assert_eq!(full[2], "  \u{23bf}  2026-10-31 app sin [info]");
+        assert_eq!(full[3], "     链接 正常 [text]");
+        assert_eq!(full[4], "     failed");
+        assert_eq!(full[5], "     Exit code 2");
     }
 
     #[test]
@@ -1487,7 +1493,8 @@ mod tests {
             None,
             None,
         ));
-        assert_eq!(lines[1], "  \u{23bf}  Rejected: keep it");
+        assert_eq!(lines[1], OUTPUT_DIVIDER);
+        assert_eq!(lines[2], "  \u{23bf}  Rejected: keep it");
         let stopped = Decision {
             allowed: false,
             grant: None,
@@ -1690,8 +1697,8 @@ pub fn thought(text: &str, seconds: Option<u64>) -> (Vec<Line>, Vec<Line>) {
     let count = text.lines().count();
     let unit = if count == 1 { "line" } else { "lines" };
     let title = match seconds {
-        Some(seconds) => format!("Thought for {seconds}s {count} {unit}"),
-        None => format!("Thought {count} {unit}"),
+        Some(seconds) => format!("● Thought for {seconds}s {count} {unit}"),
+        None => format!("● Thought {count} {unit}"),
     };
     let readable = |text: &str| change_view::styled(text, change_view::Style::TerminalDefault);
     let short = vec![readable(&format!("{title} (click to expand)"))];
