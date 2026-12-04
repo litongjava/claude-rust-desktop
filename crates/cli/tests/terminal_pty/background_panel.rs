@@ -369,15 +369,14 @@ async fn down_and_tasks_share_the_full_script_and_navigation() {
             && rows.iter().rev().take(5).any(|r| r.trim() == "❯")
     })
     .await;
-    // Stopping a managed shell wakes a notification turn. Its empty live input
-    // also has no shell count; wait for the idle editor before issuing quit.
-    screen(&mut tty, "completion notification handled", |rows| {
+    // A shell the user stopped is only announced; it does not wake the model.
+    screen(&mut tty, "stop notice", |rows| {
         rows.iter()
-            .position(|r| r.contains("PANEL_STOP_HANDLED"))
-            .is_some_and(|i| rows[i + 1..].iter().any(|r| r.contains(" · done ")))
+            .any(|r| r.contains("Background command \"Panel shell\" was stopped"))
             && rows.iter().rev().take(5).any(|r| r.trim() == "❯")
     })
     .await;
+    assert!(!String::from_utf8_lossy(&tty.transcript).contains("PANEL_STOP_HANDLED"));
     submit_idle(&mut tty, "exit").await;
     tty.wait_success().await;
     server.abort();
