@@ -405,7 +405,7 @@ struct DcToolBuiltin {
 }
 
 const DC_GLOB_USAGE: &str = "Usage: dc-glob <pattern> [pattern...] [--path <dir>]";
-const DC_GREP_USAGE: &str = "Usage: dc-grep <pattern> [path] [--glob <glob>] [--type <type>] [--mode content|files_with_matches|count] [-l] [-c] [-i] [-n|--no-line-number] [-o] [-C <n>] [-A <n>] [-B <n>] [--limit <n>] [--offset <n>] [--multiline]";
+const DC_GREP_USAGE: &str = "Usage: dc-grep <pattern> [path...] [--glob <glob>] [--type <type>] [--mode content|files_with_matches|count] [-l] [-c] [-i] [-n|--no-line-number] [-o] [-C <n>] [-A <n>] [-B <n>] [--limit <n>] [--offset <n>] [--multiline]";
 const DC_READ_USAGE: &str =
     "Usage: dc-read <file_path> [--offset <n>] [--limit <n>] [--pages <range>] [--allow-large] [--raw]";
 
@@ -674,29 +674,61 @@ fn run_dc_grep(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
         return Err(anyhow!("pattern required\n{DC_GREP_USAGE}"));
     };
     input.insert("pattern".into(), serde_json::json!(pattern));
-    if let Some(path) = positional.get(1) {
-        input.insert("path".into(), serde_json::json!(path));
+    let paths: Vec<Option<&str>> = if positional.len() <= 1 {
+        vec![None]
+    } else {
+        positional[1..].iter().map(|p| Some(p.as_str())).collect()
+    };
+
+    let mut remaining_limit = if paths.len() > 1 && !input.contains_key("offset") {
+        input.get("head_limit").and_then(serde_json::Value::as_u64)
+    } else {
+        None
+    };
+    let mut total_count = 0u64;
+    let mut combined_stdout = String::new();
+
+    for path in paths {
+        if remaining_limit == Some(0) {
+            break;
+        }
+        let mut per_path = input.clone();
+        if let Some(p) = path {
+            per_path.insert("path".into(), serde_json::json!(p));
+        }
+        if let Some(limit) = remaining_limit {
+            per_path.insert("head_limit".into(), serde_json::json!(limit));
+        }
+        let result = super::search::grep(serde_json::Value::Object(per_path), cwd)?;
+        let count = result
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        total_count = total_count.saturating_add(count);
+        if count > 0 {
+            let content = result
+                .get("content")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if !content.is_empty() {
+                if !combined_stdout.is_empty() && !combined_stdout.ends_with('\n') {
+                    combined_stdout.push('\n');
+                }
+                combined_stdout.push_str(content);
+                if !combined_stdout.ends_with('\n') {
+                    combined_stdout.push('\n');
+                }
+            }
+            if let Some(limit) = remaining_limit.as_mut() {
+                *limit = limit.saturating_sub(count);
+            }
+        }
     }
-    if positional.len() > 2 {
-        return Err(anyhow!("too many positional arguments\n{DC_GREP_USAGE}"));
-    }
-    let result = super::search::grep(serde_json::Value::Object(input), cwd)?;
-    let count = result
-        .get("count")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    if count == 0 {
+
+    if total_count == 0 {
         return Ok((String::new(), String::new(), 1));
     }
-    let mut stdout = result
-        .get("content")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    if !stdout.is_empty() && !stdout.ends_with('\n') {
-        stdout.push('\n');
-    }
-    Ok((stdout, String::new(), 0))
+    Ok((combined_stdout, String::new(), 0))
 }
 
 fn run_dc_read(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
@@ -1285,5 +1317,34 @@ dc-read alpha.rs --offset 2 --limit 1
         .await
         .unwrap();
         assert_eq!(miss.exit_code, 1, "stdout={} stderr={}", miss.stdout, miss.stderr);
+
+        // Multiple positional paths (file + directory) are supported.
+        let other = dir.path().join("vite.config.ts");
+        std::fs::write(&other, "export default { marker: 'from-vite' };\n").unwrap();
+        let multi = execute(
+            "dc-grep -i 'marker' vite.config.ts pkg",
+            dir.path(),
+            Duration::from_secs(10),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(multi.exit_code, 0, "stderr={}", multi.stderr);
+        assert!(multi.stdout.contains("from-vite"), "stdout={}", multi.stdout);
+        assert!(multi.stdout.contains("let marker = 42;"), "stdout={}", multi.stdout);
+
+        let multi_miss = execute(
+            "dc-grep 'NEVER_MATCHES_12345' vite.config.ts pkg",
+            dir.path(),
+            Duration::from_secs(10),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            multi_miss.exit_code, 1,
+            "stdout={} stderr={}",
+            multi_miss.stdout, multi_miss.stderr
+        );
     }
 }
