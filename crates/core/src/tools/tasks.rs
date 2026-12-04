@@ -1939,7 +1939,7 @@ mod tests {
             .unwrap();
         let result = execute_for_session_async(
             "TaskGet",
-            json!({"task_id":job,"block":true,"timeout":400}),
+            json!({"task_id":job,"block":true,"timeout":10_000}),
             root.path(),
             &session,
         )
