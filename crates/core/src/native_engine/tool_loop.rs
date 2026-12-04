@@ -4204,30 +4204,28 @@ impl ToolLoopExecutor {
         })
     }
 
-    /// Whether the dedicated `Python` tool is currently enabled or loadable
-    /// via `ToolLoad` in this executor.
-    fn python_tool_available_or_loadable(&self) -> bool {
-        if !self.builtin_names().contains("Python") || !self.tool_is_allowed("Python") {
+    /// Whether a built-in tool is currently enabled or loadable via `ToolLoad`.
+    fn tool_available_or_loadable(&self, name: &str) -> bool {
+        if !self.builtin_names().contains(name) || !self.tool_is_allowed(name) {
             return false;
         }
         let Ok(customization) = self.customization() else {
             return false;
         };
-        let loading = customization.loading("Python");
+        let loading = customization.loading(name);
         loading.enabled || loading.on_demand
+    }
+
+    /// Whether the dedicated `Python` tool is currently enabled or loadable
+    /// via `ToolLoad` in this executor.
+    fn python_tool_available_or_loadable(&self) -> bool {
+        self.tool_available_or_loadable("Python")
     }
 
     /// Whether the dedicated `Grep` tool is currently enabled or loadable
     /// via `ToolLoad` in this executor.
     fn grep_tool_available_or_loadable(&self) -> bool {
-        if !self.builtin_names().contains("Grep") || !self.tool_is_allowed("Grep") {
-            return false;
-        }
-        let Ok(customization) = self.customization() else {
-            return false;
-        };
-        let loading = customization.loading("Grep");
-        loading.enabled || loading.on_demand
+        self.tool_available_or_loadable("Grep")
     }
 
     /// Whether `TodoWrite` is currently enabled or loadable via `ToolLoad`.
@@ -7351,7 +7349,9 @@ impl ToolLoopExecutor {
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
                 let mut standalone_grep_calls = 0usize;
+                let mut db_cli_tool: Option<&'static str> = None;
                 let mut single_file_read_calls = 0usize;
+                let mut single_hunk_edit_targets: Vec<String> = Vec::new();
                 let mut called_todo_write = false;
                 if pending_tool_calls
                     .iter()
@@ -7419,6 +7419,9 @@ impl ToolLoopExecutor {
                         if is_single_file_read_call(&tc.name, &actual_input) {
                             single_file_read_calls += 1;
                         }
+                        if let Some(target) = single_hunk_edit_target(&tc.name, &actual_input) {
+                            single_hunk_edit_targets.push(target);
+                        }
                         if is_foreground_bash_call(&tc.name, &actual_input) {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
                                 redundant_cd_cwd = Some(cwd);
@@ -7440,6 +7443,9 @@ impl ToolLoopExecutor {
                                 }
                                 if is_standalone_grep_command(command) {
                                     standalone_grep_calls += 1;
+                                }
+                                if db_cli_tool.is_none() {
+                                    db_cli_tool = detect_standalone_db_cli_tool(command);
                                 }
                             }
                         }
@@ -7474,6 +7480,8 @@ impl ToolLoopExecutor {
                     inline_python_calls > 0 && self.python_tool_available_or_loadable();
                 let grep_available =
                     standalone_grep_calls > 0 && self.grep_tool_available_or_loadable();
+                let db_cli_tool =
+                    db_cli_tool.filter(|tool| self.tool_available_or_loadable(tool));
                 if let Some(reminder) = self.bash_coaching.build_turn_reminder(
                     redundant_cd_cwd.as_deref(),
                     foreground_sleep_detected,
@@ -7483,6 +7491,8 @@ impl ToolLoopExecutor {
                     standalone_grep_calls,
                     grep_available,
                     single_file_read_calls,
+                    &single_hunk_edit_targets,
+                    db_cli_tool,
                 ) {
                     tool_results.push(ContentBlock::Text { text: reminder });
                 }
@@ -8471,7 +8481,9 @@ impl ToolLoopExecutor {
                 let mut inline_python_calls = 0usize;
                 let mut wrapped_powershell_calls = 0usize;
                 let mut standalone_grep_calls = 0usize;
+                let mut db_cli_tool: Option<&'static str> = None;
                 let mut single_file_read_calls = 0usize;
+                let mut single_hunk_edit_targets: Vec<String> = Vec::new();
                 let mut called_todo_write = false;
                 if pending_tool_calls
                     .iter()
@@ -8536,6 +8548,9 @@ impl ToolLoopExecutor {
                         if is_single_file_read_call(&tc.name, &actual_input) {
                             single_file_read_calls += 1;
                         }
+                        if let Some(target) = single_hunk_edit_target(&tc.name, &actual_input) {
+                            single_hunk_edit_targets.push(target);
+                        }
                         if is_foreground_bash_call(&tc.name, &actual_input) {
                             if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
                                 redundant_cd_cwd = Some(cwd);
@@ -8557,6 +8572,9 @@ impl ToolLoopExecutor {
                                 }
                                 if is_standalone_grep_command(command) {
                                     standalone_grep_calls += 1;
+                                }
+                                if db_cli_tool.is_none() {
+                                    db_cli_tool = detect_standalone_db_cli_tool(command);
                                 }
                             }
                         }
@@ -8611,6 +8629,8 @@ impl ToolLoopExecutor {
                     inline_python_calls > 0 && self.python_tool_available_or_loadable();
                 let grep_available =
                     standalone_grep_calls > 0 && self.grep_tool_available_or_loadable();
+                let db_cli_tool =
+                    db_cli_tool.filter(|tool| self.tool_available_or_loadable(tool));
                 if let Some(reminder) = self.bash_coaching.build_turn_reminder(
                     redundant_cd_cwd.as_deref(),
                     foreground_sleep_detected,
@@ -8620,6 +8640,8 @@ impl ToolLoopExecutor {
                     standalone_grep_calls,
                     grep_available,
                     single_file_read_calls,
+                    &single_hunk_edit_targets,
+                    db_cli_tool,
                 ) {
                     conversation_messages.push(OpenAIMessage {
                         role: "user".into(),
@@ -9762,6 +9784,9 @@ Prefer the dedicated `Grep` tool over standalone `Bash` `grep` calls: `Grep` run
 const MULTI_SINGLE_READ_COACHING_TEXT: &str = "\
 Read multiple files in a single `Read` call using `files` instead of issuing multiple single-file `Read` calls, e.g. `Read({\"files\":[{\"file_path\":\"a.ts\",\"offset\":1,\"limit\":120},{\"file_path\":\"b.ts\"}]})`.";
 
+const MULTI_SAME_FILE_EDIT_COACHING_TEXT: &str = "\
+Combine multiple changes to the same file into a single `Edit` call using `edits` instead of issuing separate `Edit` calls, e.g. `Edit({\"file_path\":\"a.vue\",\"edits\":[{\"old_string\":\"...\",\"new_string\":\"...\"},{\"old_string\":\"...\",\"new_string\":\"...\"}]})`.";
+
 #[derive(Debug, Default)]
 struct BashCoachingState {
     redundant_cd_cooldown: usize,
@@ -9774,6 +9799,9 @@ struct BashCoachingState {
     standalone_grep_cooldown: usize,
     consecutive_single_read_turns: usize,
     multi_single_read_cooldown: usize,
+    last_single_edit_target: Option<String>,
+    multi_same_file_edit_cooldown: usize,
+    db_cli_cooldown: usize,
 }
 
 impl BashCoachingState {
@@ -9788,6 +9816,9 @@ impl BashCoachingState {
         self.standalone_grep_cooldown = 0;
         self.consecutive_single_read_turns = 0;
         self.multi_single_read_cooldown = 0;
+        self.last_single_edit_target = None;
+        self.multi_same_file_edit_cooldown = 0;
+        self.db_cli_cooldown = 0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -9801,6 +9832,8 @@ impl BashCoachingState {
         standalone_grep_calls: usize,
         grep_tool_available: bool,
         single_file_read_calls: usize,
+        single_hunk_edit_targets: &[String],
+        db_cli_tool: Option<&str>,
     ) -> Option<String> {
         let mut notices = Vec::new();
 
@@ -9885,6 +9918,36 @@ impl BashCoachingState {
         } else if multi_single_read_triggered {
             notices.push(MULTI_SINGLE_READ_COACHING_TEXT.to_owned());
             self.multi_single_read_cooldown = BASH_COACHING_COOLDOWN_TURNS;
+        }
+
+        let mut seen_edit_targets = std::collections::HashSet::new();
+        let duplicate_in_turn = single_hunk_edit_targets
+            .iter()
+            .any(|target| !seen_edit_targets.insert(target.as_str()));
+        let repeated_across_turns = !duplicate_in_turn
+            && single_hunk_edit_targets.len() == 1
+            && self
+                .last_single_edit_target
+                .as_deref()
+                .is_some_and(|prev| prev == single_hunk_edit_targets[0]);
+        let multi_same_file_edit_triggered = duplicate_in_turn || repeated_across_turns;
+        if single_hunk_edit_targets.len() == 1 && !multi_same_file_edit_triggered {
+            self.last_single_edit_target = Some(single_hunk_edit_targets[0].clone());
+        } else {
+            self.last_single_edit_target = None;
+        }
+        if self.multi_same_file_edit_cooldown > 0 {
+            self.multi_same_file_edit_cooldown -= 1;
+        } else if multi_same_file_edit_triggered {
+            notices.push(MULTI_SAME_FILE_EDIT_COACHING_TEXT.to_owned());
+            self.multi_same_file_edit_cooldown = BASH_COACHING_COOLDOWN_TURNS;
+        }
+
+        if self.db_cli_cooldown > 0 {
+            self.db_cli_cooldown -= 1;
+        } else if let Some(tool_name) = db_cli_tool {
+            notices.push(format_db_cli_coaching(tool_name));
+            self.db_cli_cooldown = BASH_COACHING_COOLDOWN_TURNS;
         }
 
         if notices.is_empty() {
@@ -10502,6 +10565,236 @@ fn is_single_file_read_call(name: &str, input: &Value) -> bool {
         .get("file_path")
         .and_then(Value::as_str)
         .is_some_and(|path| !path.trim().is_empty())
+}
+
+fn single_hunk_edit_target(name: &str, input: &Value) -> Option<String> {
+    if name != "Edit" {
+        return None;
+    }
+    if input
+        .get("edits")
+        .and_then(Value::as_array)
+        .is_some_and(|edits| !edits.is_empty())
+    {
+        return None;
+    }
+    let path = input
+        .get("file_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+    let normalized = path.replace('\\', "/");
+    #[cfg(windows)]
+    let normalized = normalized.to_ascii_lowercase();
+    Some(normalized)
+}
+
+fn format_db_cli_coaching(tool_name: &str) -> String {
+    match tool_name {
+        "SQLite" => "\
+Prefer the dedicated `SQLite` tool over invoking `sqlite3` in `Bash`: load it with `ToolLoad({\"names\":[\"SQLite\"]})`, then run queries directly with `SQLite({\"path\":\"...\",\"sql\":\"...\"})` (or save a reusable profile with `action: \"save\"` and query by `name`). Supports `skip_column_names` and `filter`."
+            .to_owned(),
+        _ => format!(
+            "Prefer the dedicated `{tool_name}` tool over invoking the database CLI in `Bash`: load it with `ToolLoad({{\"names\":[\"{tool_name}\"]}})`, save the connection profile once with `action: \"save\"` (avoids repeating host/user/password and CLI warning noise), then query with `{tool_name}({{\"name\":\"<profile>\",\"sql\":\"...\"}})`. Supports `filter` for line filtering."
+        ),
+    }
+}
+
+/// Detects a foreground `mysql`, `psql`, or `sqlite3` CLI call in `Bash` with 0 or 1 top-level
+/// pipe (e.g. `mysql ... 2>&1 | grep -v Warning`). Multi-pipe commands (`>= 2` pipes) return `None`.
+fn detect_standalone_db_cli_tool(command: &str) -> Option<&'static str> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Split on top-level single `|` (ignoring `||`, quotes, and comments).
+    let mut pipe_stages: Vec<&str> = Vec::new();
+    let mut stage_start = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if in_single {
+            if b == b'\'' {
+                in_single = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_double {
+            if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_double = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\\' => escaped = true,
+            b'\'' => in_single = true,
+            b'"' => in_double = true,
+            b'\n' => {
+                // Multi-line scripts are not standalone DB CLI calls.
+                if trimmed[i + 1..].lines().any(|l| {
+                    let t = l.trim();
+                    !t.is_empty() && !t.starts_with('#')
+                }) {
+                    return None;
+                }
+                break;
+            }
+            b'|' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'|' {
+                    // `||` chaining disqualifies standalone DB CLI.
+                    return None;
+                }
+                pipe_stages.push(&trimmed[stage_start..i]);
+                stage_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    pipe_stages.push(&trimmed[stage_start..]);
+    // Allow 0 or 1 pipe; skip multi-pipe (`>= 2` pipes).
+    if pipe_stages.len() > 2 {
+        return None;
+    }
+
+    let first_stage = pipe_stages[0].trim();
+    // Parse `first_stage` into `;`/`&&` segments while treating `2>&1` / `>&2` redirections as ordinary words.
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut current_seg: Vec<String> = Vec::new();
+    let mut current_word = String::new();
+    let mut in_word = false;
+    let mut s_single = false;
+    let mut s_double = false;
+    let mut s_escaped = false;
+    let mut chars = first_stage.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if s_escaped {
+            current_word.push(ch);
+            in_word = true;
+            s_escaped = false;
+            continue;
+        }
+        if s_single {
+            if ch == '\'' {
+                s_single = false;
+            } else {
+                current_word.push(ch);
+            }
+            continue;
+        }
+        if s_double {
+            if ch == '\\' {
+                s_escaped = true;
+            } else if ch == '"' {
+                s_double = false;
+            } else {
+                current_word.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\\' => {
+                s_escaped = true;
+                in_word = true;
+            }
+            '\'' => {
+                s_single = true;
+                in_word = true;
+            }
+            '"' => {
+                s_double = true;
+                in_word = true;
+            }
+            ';' => {
+                if in_word {
+                    current_seg.push(std::mem::take(&mut current_word));
+                    in_word = false;
+                }
+                if !current_seg.is_empty() {
+                    segments.push(std::mem::take(&mut current_seg));
+                }
+            }
+            '&' => {
+                if chars.peek().is_some_and(|&next| next == '&') {
+                    chars.next();
+                    if in_word {
+                        current_seg.push(std::mem::take(&mut current_word));
+                        in_word = false;
+                    }
+                    if !current_seg.is_empty() {
+                        segments.push(std::mem::take(&mut current_seg));
+                    }
+                } else if current_word.ends_with('>') || chars.peek().is_some_and(|&next| next == '>') {
+                    current_word.push(ch);
+                    in_word = true;
+                } else {
+                    return None;
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    current_seg.push(std::mem::take(&mut current_word));
+                    in_word = false;
+                }
+            }
+            _ => {
+                current_word.push(ch);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        current_seg.push(current_word);
+    }
+    if !current_seg.is_empty() {
+        segments.push(current_seg);
+    }
+
+    let mut non_cd = segments.iter().skip_while(|seg| {
+        seg.iter()
+            .find(|word| !is_shell_env_assignment(word))
+            .is_some_and(|cmd| cmd == "cd")
+    });
+    let db_seg = non_cd.next()?;
+    if non_cd.next().is_some() {
+        return None;
+    }
+    let mut iter = db_seg.iter().peekable();
+    while let Some(word) = iter.peek() {
+        if is_shell_env_assignment(word)
+            || matches!(word.as_str(), "env" | "command" | "exec")
+        {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let cmd = iter.next()?;
+    let base = cmd
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(cmd.as_str())
+        .to_ascii_lowercase();
+    let stem = base.strip_suffix(".exe").unwrap_or(base.as_str());
+    match stem {
+        "mysql" => Some("MySQL"),
+        "psql" => Some("Postgres"),
+        "sqlite3" | "sqlite" => Some("SQLite"),
+        _ => None,
+    }
 }
 
 fn format_redundant_cd_coaching(cwd: &str) -> String {
@@ -11394,10 +11687,12 @@ mod shell_state_input_tests {
 #[cfg(test)]
 mod bash_coaching_tests {
     use super::{
-        extract_redundant_cd_cwd, format_redundant_cd_coaching, has_foreground_sleep_command,
+        detect_standalone_db_cli_tool, extract_redundant_cd_cwd, format_db_cli_coaching,
+        format_redundant_cd_coaching, has_foreground_sleep_command,
         has_wrapped_powershell_command, is_foreground_bash_call, is_single_file_read_call,
-        is_standalone_grep_command, is_standalone_inline_python_command, BashCoachingState,
-        BASH_COACHING_COOLDOWN_TURNS, FOREGROUND_SLEEP_COACHING_TEXT, INLINE_PYTHON_COACHING_TEXT,
+        is_standalone_grep_command, is_standalone_inline_python_command, single_hunk_edit_target,
+        BashCoachingState, BASH_COACHING_COOLDOWN_TURNS, FOREGROUND_SLEEP_COACHING_TEXT,
+        INLINE_PYTHON_COACHING_TEXT, MULTI_SAME_FILE_EDIT_COACHING_TEXT,
         MULTI_SINGLE_READ_COACHING_TEXT, STANDALONE_GREP_COACHING_TEXT,
         WRAPPED_POWERSHELL_COACHING_TEXT,
     };
@@ -11438,7 +11733,7 @@ mod bash_coaching_tests {
 
         let mut state = BashCoachingState::default();
         let reminder = state
-            .build_turn_reminder(Some("/workspace/app"), false, 0, false, 0, 0, false, 0)
+            .build_turn_reminder(Some("/workspace/app"), false, 0, false, 0, 0, false, 0, &[], None)
             .expect("redundant cd reminder");
         assert_eq!(
             reminder,
@@ -11530,22 +11825,22 @@ mod bash_coaching_tests {
         // Unavailable Python tool never triggers (even across repeated calls)
         let mut unavailable_state = BashCoachingState::default();
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false, 0),
+            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false, 0, &[], None),
             None
         );
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false, 0),
+            unavailable_state.build_turn_reminder(None, false, 1, false, 0, 0, false, 0, &[], None),
             None
         );
 
         // Available Python tool: 1st occurrence does not trigger; 2nd triggers; then 4-turn cooldown
         let mut state = BashCoachingState::default();
         assert_eq!(
-            state.build_turn_reminder(None, false, 1, true, 0, 0, false, 0),
+            state.build_turn_reminder(None, false, 1, true, 0, 0, false, 0, &[], None),
             None
         );
         let second = state
-            .build_turn_reminder(None, false, 1, true, 0, 0, false, 0)
+            .build_turn_reminder(None, false, 1, true, 0, 0, false, 0, &[], None)
             .expect("inline python reminder on 2nd occurrence");
         assert_eq!(
             second,
@@ -11553,12 +11848,12 @@ mod bash_coaching_tests {
         );
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(None, false, 1, true, 0, 0, false, 0),
+                state.build_turn_reminder(None, false, 1, true, 0, 0, false, 0, &[], None),
                 None
             );
         }
         assert!(state
-            .build_turn_reminder(None, false, 1, true, 0, 0, false, 0)
+            .build_turn_reminder(None, false, 1, true, 0, 0, false, 0, &[], None)
             .is_some());
     }
 
@@ -11602,11 +11897,11 @@ mod bash_coaching_tests {
         // 1st occurrence does not trigger; 2nd triggers; then 4-turn cooldown
         let mut state = BashCoachingState::default();
         assert_eq!(
-            state.build_turn_reminder(None, false, 0, false, 1, 0, false, 0),
+            state.build_turn_reminder(None, false, 0, false, 1, 0, false, 0, &[], None),
             None
         );
         let second = state
-            .build_turn_reminder(None, false, 0, false, 1, 0, false, 0)
+            .build_turn_reminder(None, false, 0, false, 1, 0, false, 0, &[], None)
             .expect("wrapped powershell reminder on 2nd occurrence");
         assert_eq!(
             second,
@@ -11614,12 +11909,12 @@ mod bash_coaching_tests {
         );
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(None, false, 0, false, 1, 0, false, 0),
+                state.build_turn_reminder(None, false, 0, false, 1, 0, false, 0, &[], None),
                 None
             );
         }
         assert!(state
-            .build_turn_reminder(None, false, 0, false, 1, 0, false, 0)
+            .build_turn_reminder(None, false, 0, false, 1, 0, false, 0, &[], None)
             .is_some());
     }
 
@@ -11673,22 +11968,22 @@ mod bash_coaching_tests {
         // Unavailable Grep tool never triggers (even across repeated calls)
         let mut unavailable_state = BashCoachingState::default();
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false, 0),
+            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false, 0, &[], None),
             None
         );
         assert_eq!(
-            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false, 0),
+            unavailable_state.build_turn_reminder(None, false, 0, false, 0, 1, false, 0, &[], None),
             None
         );
 
         // Available Grep tool: 1st occurrence does not trigger; 2nd triggers; then 4-turn cooldown
         let mut state = BashCoachingState::default();
         assert_eq!(
-            state.build_turn_reminder(None, false, 0, false, 0, 1, true, 0),
+            state.build_turn_reminder(None, false, 0, false, 0, 1, true, 0, &[], None),
             None
         );
         let second = state
-            .build_turn_reminder(None, false, 0, false, 0, 1, true, 0)
+            .build_turn_reminder(None, false, 0, false, 0, 1, true, 0, &[], None)
             .expect("standalone grep reminder on 2nd occurrence");
         assert_eq!(
             second,
@@ -11696,12 +11991,12 @@ mod bash_coaching_tests {
         );
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(None, false, 0, false, 0, 1, true, 0),
+                state.build_turn_reminder(None, false, 0, false, 0, 1, true, 0, &[], None),
                 None
             );
         }
         assert!(state
-            .build_turn_reminder(None, false, 0, false, 0, 1, true, 0)
+            .build_turn_reminder(None, false, 0, false, 0, 1, true, 0, &[], None)
             .is_some());
     }
 
@@ -11712,7 +12007,7 @@ mod bash_coaching_tests {
 
         // Both triggers in the same turn merge into one <system-reminder>.
         let combined = state
-            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0)
+            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0, &[], None)
             .expect("combined reminder");
         let expected = format!(
             "<system-reminder>\n{}\n\n{}\n</system-reminder>",
@@ -11726,37 +12021,51 @@ mod bash_coaching_tests {
         // Next 4 turns are cooled down for both categories.
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0),
+                state.build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0, &[], None),
                 None
             );
         }
 
         // Turn 5: only redundant_cd triggers -> arms only redundant_cd cooldown.
         let cd_only = state
-            .build_turn_reminder(Some("/repo"), false, 0, false, 0, 0, false, 0)
+            .build_turn_reminder(Some("/repo"), false, 0, false, 0, 0, false, 0, &[], None)
             .expect("cd reminder after cooldown");
         assert!(cd_only.contains("ALREADY in `/repo`"));
         assert!(!cd_only.contains("Do NOT poll with foreground `sleep`"));
 
         // Next turn: redundant_cd is suppressed, but foreground_sleep fires independently.
         let sleep_only = state
-            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0)
+            .build_turn_reminder(Some("/repo"), true, 0, false, 0, 0, false, 0, &[], None)
             .expect("independent sleep reminder");
         assert!(!sleep_only.contains("ALREADY in `/repo`"));
         assert!(sleep_only.contains(FOREGROUND_SLEEP_COACHING_TEXT));
 
         // Reset (e.g. on compaction) clears all cooldowns immediately.
         state.reset();
-        let all_six = state
-            .build_turn_reminder(Some("/repo"), true, 2, true, 2, 2, true, 2)
-            .expect("all six notices merged");
-        assert!(all_six.contains("ALREADY in `/repo`"));
-        assert!(all_six.contains(FOREGROUND_SLEEP_COACHING_TEXT));
-        assert!(all_six.contains(INLINE_PYTHON_COACHING_TEXT));
-        assert!(all_six.contains(WRAPPED_POWERSHELL_COACHING_TEXT));
-        assert!(all_six.contains(STANDALONE_GREP_COACHING_TEXT));
-        assert!(all_six.contains(MULTI_SINGLE_READ_COACHING_TEXT));
-        assert_eq!(all_six.matches("<system-reminder>").count(), 1);
+        let dup_edits = vec!["src/a.vue".to_owned(), "src/a.vue".to_owned()];
+        let all_eight = state
+            .build_turn_reminder(
+                Some("/repo"),
+                true,
+                2,
+                true,
+                2,
+                2,
+                true,
+                2,
+                &dup_edits,
+                Some("MySQL"),
+            )
+            .expect("all eight notices merged");
+        assert!(all_eight.contains("ALREADY in `/repo`"));
+        assert!(all_eight.contains(FOREGROUND_SLEEP_COACHING_TEXT));
+        assert!(all_eight.contains(INLINE_PYTHON_COACHING_TEXT));
+        assert!(all_eight.contains(WRAPPED_POWERSHELL_COACHING_TEXT));
+        assert!(all_eight.contains(STANDALONE_GREP_COACHING_TEXT));
+        assert!(all_eight.contains(MULTI_SINGLE_READ_COACHING_TEXT));
+        assert!(all_eight.contains(MULTI_SAME_FILE_EDIT_COACHING_TEXT));
+        assert!(all_eight.contains(&format_db_cli_coaching("MySQL")));
+        assert_eq!(all_eight.matches("<system-reminder>").count(), 1);
     }
 
     #[test]
@@ -11774,7 +12083,7 @@ mod bash_coaching_tests {
         // Parallel single-file Read calls in one turn (>= 2) trigger immediately with cooldown.
         let mut state = BashCoachingState::default();
         let reminder = state
-            .build_turn_reminder(None, false, 0, false, 0, 0, false, 2)
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 2, &[], None)
             .expect("reminder for >=2 single-file Read calls in one turn");
         assert_eq!(
             reminder,
@@ -11782,41 +12091,173 @@ mod bash_coaching_tests {
         );
         for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
             assert_eq!(
-                state.build_turn_reminder(None, false, 0, false, 0, 0, false, 3),
+                state.build_turn_reminder(None, false, 0, false, 0, 0, false, 3, &[], None),
                 None
             );
         }
         assert!(state
-            .build_turn_reminder(None, false, 0, false, 0, 0, false, 2)
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 2, &[], None)
             .is_some());
 
         // Consecutive single-file Read turns trigger on the 3rd consecutive turn, and reset on non-Read turn.
         let mut streak_state = BashCoachingState::default();
         assert_eq!(
-            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1, &[], None),
             None
         );
         assert_eq!(
-            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1, &[], None),
             None
         );
         // Break streak with 0 single-file Read calls
         assert_eq!(
-            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0),
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None),
             None
         );
         assert_eq!(
-            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1, &[], None),
             None
         );
         assert_eq!(
-            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1),
+            streak_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 1, &[], None),
             None
         );
         let third = streak_state
-            .build_turn_reminder(None, false, 0, false, 0, 0, false, 1)
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 1, &[], None)
             .expect("reminder on 3rd consecutive single-file Read turn");
         assert!(third.contains(MULTI_SINGLE_READ_COACHING_TEXT));
+    }
+
+    #[test]
+    fn multi_same_file_edit_coaching_triggers_for_same_turn_and_consecutive_turns() {
+        assert!(single_hunk_edit_target(
+            "Edit",
+            &json!({"file_path": "src/NoticeList.vue", "old_string": "a", "new_string": "b"})
+        )
+        .is_some());
+        assert!(single_hunk_edit_target(
+            "Edit",
+            &json!({"file_path": "src/NoticeList.vue", "edits": [{"old_string": "a", "new_string": "b"}]})
+        )
+        .is_none());
+        assert!(single_hunk_edit_target("Write", &json!({"file_path": "src/a.vue"})).is_none());
+
+        // Multiple single-hunk Edit calls to the same file in one turn trigger immediately.
+        let mut state = BashCoachingState::default();
+        let same_file = vec![
+            "src/noticelist.vue".to_owned(),
+            "src/noticelist.vue".to_owned(),
+        ];
+        let reminder = state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &same_file, None)
+            .expect("reminder for multiple single-hunk Edit calls to same file");
+        assert_eq!(
+            reminder,
+            format!("<system-reminder>\n{MULTI_SAME_FILE_EDIT_COACHING_TEXT}\n</system-reminder>")
+        );
+        for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
+            assert_eq!(
+                state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &same_file, None),
+                None
+            );
+        }
+        assert!(state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &same_file, None)
+            .is_some());
+
+        // Parallel single-hunk edits to DIFFERENT files do not trigger.
+        let mut diff_state = BashCoachingState::default();
+        let diff_files = vec!["src/a.vue".to_owned(), "src/b.vue".to_owned()];
+        assert_eq!(
+            diff_state.build_turn_reminder(
+                None,
+                false,
+                0,
+                false,
+                0,
+                0,
+                false,
+                0,
+                &diff_files,
+                None
+            ),
+            None
+        );
+
+        // Consecutive turns editing the exact same file trigger on the 2nd turn.
+        let one_file = vec!["src/noticelist.vue".to_owned()];
+        assert_eq!(
+            diff_state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &one_file, None),
+            None
+        );
+        let second_turn = diff_state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &one_file, None)
+            .expect("reminder on 2nd consecutive single-hunk Edit to same file");
+        assert!(second_turn.contains(MULTI_SAME_FILE_EDIT_COACHING_TEXT));
+    }
+
+    #[test]
+    fn db_cli_coaching_triggers_on_zero_or_single_pipe_and_skips_multi_pipe() {
+        // Zero pipes
+        assert_eq!(
+            detect_standalone_db_cli_tool("mysql -h 127.0.0.1 -u root -e \"SELECT 1\""),
+            Some("MySQL")
+        );
+        assert_eq!(
+            detect_standalone_db_cli_tool("PGPASSWORD=secret psql -h localhost -U postgres -c 'SELECT 1'"),
+            Some("Postgres")
+        );
+        assert_eq!(
+            detect_standalone_db_cli_tool("cd temp && sqlite3 app.db \"SELECT * FROM users\""),
+            Some("SQLite")
+        );
+
+        // Single pipe (including quoted Windows path + `2>&1 | grep -v Warning`) triggers!
+        assert_eq!(
+            detect_standalone_db_cli_tool(
+                "\"D:/Program Files/MySQL/MySQL Server 8.4/bin/mysql\" -h 192.168.31.97 -P 13306 -u luohuo_im_01 -pPASS -N -e \"SELECT id FROM im_announcements LIMIT 3;\" 2>&1 | grep -v Warning"
+            ),
+            Some("MySQL")
+        );
+        assert_eq!(
+            detect_standalone_db_cli_tool("psql -U pg -c 'SELECT 1' | head -20"),
+            Some("Postgres")
+        );
+
+        // Multi-pipe (>= 2 pipes) does NOT trigger!
+        assert_eq!(
+            detect_standalone_db_cli_tool(
+                "mysql -h 127.0.0.1 -e 'SELECT 1' 2>&1 | grep -v Warning | wc -l"
+            ),
+            None
+        );
+        assert_eq!(
+            detect_standalone_db_cli_tool("sqlite3 app.db 'SELECT 1' | awk '{print $1}' | sort"),
+            None
+        );
+
+        // Non-standalone / quoted / unrelated commands do NOT trigger
+        assert_eq!(detect_standalone_db_cli_tool("echo \"mysql -h 127.0.0.1\""), None);
+        assert_eq!(
+            detect_standalone_db_cli_tool("mysql -e 'SELECT 1' && echo done"),
+            None
+        );
+
+        // Cooldown enforcement
+        let mut state = BashCoachingState::default();
+        let first = state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], Some("MySQL"))
+            .expect("first DB CLI reminder");
+        assert!(first.contains("ToolLoad({\"names\":[\"MySQL\"]})"));
+        for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
+            assert_eq!(
+                state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], Some("MySQL")),
+                None
+            );
+        }
+        assert!(state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], Some("Postgres"))
+            .is_some());
     }
 }
 

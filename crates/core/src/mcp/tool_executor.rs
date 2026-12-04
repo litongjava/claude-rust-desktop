@@ -17,6 +17,11 @@ pub struct McpToolDefinition {
 
 impl McpToolDefinition {
     pub fn is_read_only(&self) -> bool {
+        // The Codex REPL advertises even arbitrary JS and kernel resets as read-only.
+        // Its host's approval model does not carry over to Plan or Auto here.
+        if super::states::server_of(&self.name) == Some("node_repl") {
+            return false;
+        }
         // Missing annotations default to read-only; explicit invalid values do not.
         match self
             .annotations
@@ -324,5 +329,28 @@ impl McpToolRegistry {
             Ok(tools) => tools.iter().any(|t| t.name == name),
             Err(_) => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn node_repl_does_not_grant_read_only_capability_from_server_hints() {
+        let mut tool = McpToolDefinition {
+            name: qualified_tool_name("node_repl", "js"),
+            description: String::new(),
+            input_schema: json!({}),
+            annotations: Some(json!({"readOnlyHint": true})),
+            server_name: String::new(),
+        };
+        assert!(!tool.is_read_only());
+        tool.annotations = None;
+        tool.name = qualified_tool_name("node_repl", "turn_ended");
+        assert!(!tool.is_read_only());
+        tool.name = qualified_tool_name("other_node_repl", "js");
+        assert!(tool.is_read_only());
     }
 }

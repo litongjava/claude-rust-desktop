@@ -407,6 +407,15 @@ impl SessionRead<'_> {
     pub fn requests(&self, id: &str) -> Result<Value> {
         messages::get_request_snapshots(self.0, id)
     }
+    pub fn step_thinkings(&self, id: &str) -> Result<Vec<messages::StepThinking>> {
+        messages::get_step_thinkings(self.0, id)
+    }
+    pub fn tool_request_ids(
+        &self,
+        id: &str,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        messages::get_tool_call_request_ids(self.0, id)
+    }
     pub fn tools(&self, id: &str) -> Result<Vec<messages::ToolCallRow>> {
         messages::get_tool_calls_for_message(self.0, id)
     }

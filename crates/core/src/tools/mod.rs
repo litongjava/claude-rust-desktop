@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 
 pub(crate) mod base64_collapse;
 pub mod brush_shell;
+pub(crate) mod database;
 mod lsp;
 pub mod managed_work;
 mod notebook;
@@ -212,7 +213,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             summary: Some("Replace one or more exact strings in a workspace file".into()),
             name: "Edit".to_string(),
-            description: "Change a file by replacing one or more exact strings. For a single change, pass old_string and new_string (and optional replace_all). For two or more non-adjacent changes to the same file, pass edits as an ordered array of {old_string, new_string, replace_all?} in one call instead of sequential Edit calls; edits run in order and are applied atomically (one failure writes nothing). Batch edits to independent files in parallel in one turn. Read the file first in this conversation and leave it unchanged since, or the call is refused. Each old_string must match exactly once, indentation included, unless replace_all is true. LF and CRLF compare as equal, and replacements keep the file's existing line-ending style. Exclude the line-number prefix that Read adds; match only the file text.".to_string(),
+            description: "Change a file by replacing one or more exact strings. For a single change, pass old_string and new_string (and optional replace_all). For two or more non-adjacent changes to the same file, pass edits as an ordered array in one call instead of sequential Edit calls — e.g. `{\"file_path\":\"a.vue\",\"edits\":[{\"old_string\":\"...\",\"new_string\":\"...\"},{\"old_string\":\"...\",\"new_string\":\"...\"}]}`; edits run in order and are applied atomically (one failure writes nothing). Batch edits to independent files in parallel in one turn. Read the file first in this conversation and leave it unchanged since, or the call is refused. Each old_string must match exactly once, indentation included, unless replace_all is true. LF and CRLF compare as equal, and replacements keep the file's existing line-ending style. Exclude the line-number prefix that Read adds; match only the file text.".to_string(),
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -280,6 +281,9 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
             }),
         },
         python::definition(),
+        database::mysql_definition(),
+        database::postgres_definition(),
+        database::sqlite_definition(),
         ToolDefinition {
             summary: Some("List the contents of a directory".into()),
             name: "ListDir".to_string(),
@@ -514,6 +518,15 @@ pub fn execute_tool(name: &str, input: serde_json::Value, cwd: &str) -> Result<s
     if name == "Python" {
         return python::execute_blocking(input, cwd);
     }
+    if name == database::MYSQL_NAME {
+        return database::execute_mysql_blocking(input);
+    }
+    if name == database::POSTGRES_NAME {
+        return database::execute_postgres_blocking(input);
+    }
+    if name == database::SQLITE_NAME {
+        return database::execute_sqlite(input, cwd);
+    }
     tool_dispatch!(name, input, cwd,
         Bash => tool_bash(input, cwd),
         WebFetch => tool_web_fetch_blocking(input),
@@ -535,6 +548,15 @@ pub async fn execute_tool_async(
     }
     if name == "Python" {
         return python::execute(input, cwd).await;
+    }
+    if name == database::MYSQL_NAME {
+        return database::execute_mysql(input).await;
+    }
+    if name == database::POSTGRES_NAME {
+        return database::execute_postgres(input).await;
+    }
+    if name == database::SQLITE_NAME {
+        return database::execute_sqlite(input, cwd);
     }
     if name == "computer_use" {
         return tool_computer_use_async(input).await;
