@@ -51,21 +51,33 @@ struct Fixture {
 }
 
 async fn fixture(mode: u8) -> Fixture {
+    fixture_with_steer(mode, None).await
+}
+
+async fn fixture_with_steer(mode: u8, steer: Option<String>) -> Fixture {
     deepseek_code_core::config::OrchestrationConfig::init_global().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
     // ImageGenerate is not a default core tool; this fixture drives it directly.
-    deepseek_code_core::services::customization::save(
-        &paths.data_dir,
-        &deepseek_code_core::services::customization::Customization {
-            tool_loading: std::collections::BTreeMap::from([(
-                "ImageGenerate".to_owned(),
-                deepseek_code_core::services::customization::ToolLoading { enabled: true, on_demand: true },
-            )]),
-            ..Default::default()
+    use deepseek_code_core::services::customization::{self, Customization, ToolLoading};
+    let mut settings = Customization::default();
+    settings.tool_loading.insert(
+        "ImageGenerate".into(),
+        ToolLoading {
+            enabled: true,
+            on_demand: true,
         },
-        &[],
-    )
+    );
+    if mode == 5 {
+        settings.tool_loading.insert(
+            "ListDir".into(),
+            ToolLoading {
+                enabled: false,
+                on_demand: true,
+            },
+        );
+    }
+    customization::save(&paths.data_dir, &settings, &[])
     .unwrap();
     let store = SessionStore::new(paths.open_database().unwrap());
     let id = store.create(dir.path(), "gpt-6-astra", "gateway").unwrap();
@@ -106,6 +118,9 @@ async fn fixture(mode: u8) -> Fixture {
         }
     }));
     let captured = seen.clone();
+    let queue_db = store.db.clone();
+    let queue_session = id.clone();
+    let durable_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let read_fixture = dir.path().join("host-evidence.txt");
     let app = app.route("/tools/codex/v1/responses", post(move |headers: HeaderMap, Json(body): Json<Value>| {
         let over_budget = if mode == 8 && headers["x-dcl-request-kind"] == "turn" {
@@ -122,7 +137,10 @@ async fn fixture(mode: u8) -> Fixture {
             let input = body["input"].to_string();
             let summary = headers.get("x-dcl-request-kind").is_some_and(|kind| kind == "compaction");
             let host_window = input.contains("HOST_SNAPSHOT_SUMMARY");
-            let next_read = if host_window && !summary {
+            let next_read = if input.contains("DURABLE_READS") && !summary {
+                let index = durable_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                (index < 2).then_some(index)
+            } else if host_window && !summary {
                 let last_output = body["input"].as_array().unwrap().iter().rev()
                     .find(|row| row["type"] == "function_call_output");
                 match last_output.map(|row| row["call_id"].as_str()) {
@@ -137,6 +155,11 @@ async fn fixture(mode: u8) -> Fixture {
         } else {
             (false, None)
         };
+        if let (Some(1), Some(text)) = (next_read, &steer) {
+            use deepseek_code_core::services::input_queue::{enqueue, QueueMode, QueueOrigin};
+            enqueue(&queue_db, &queue_session, "second-read-steer", json!(text),
+                QueueMode::Steer, QueueOrigin::User).unwrap();
+        }
         let read_fixture = read_fixture.clone();
         let step = captured.lock().unwrap().len();
         let first = step == 0;
@@ -171,7 +194,7 @@ async fn fixture(mode: u8) -> Fixture {
             let read = next_read.is_some();
             let reply = if host_summary { "HOST_SNAPSHOT_SUMMARY" } else { "done" };
             let output = if let Some(index) = next_read {
-                json!([call(&format!("host-read-{index}"), "Read", json!({"file_path":read_fixture, "offset":index + 1, "limit":1}))])
+                json!([call(&format!("host-read-{index}"), "Read", json!({"file_path":read_fixture, "offset":index + 1, "limit":1, "allow_large":true}))])
             } else if mode == 5 {
                 match step {
                     1 => json!([call("search-1", "ToolLoad", json!({"names":["ListDir"]}))]),
@@ -198,7 +221,7 @@ async fn fixture(mode: u8) -> Fixture {
         }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let provider: Provider = serde_json::from_value(json!({"id":"gateway","name":"gateway","builtin_id":"openai","api_format":"openai","base_url":format!("http://{}/tools/codex/v1",listener.local_addr().unwrap()),"api_key":"gateway-key","enabled":true,"models":[{"id":"gpt-6-astra","name":"model","api":"openai-responses","enabled":true,"supports_web_search":false,"max_tokens":8192,"context_window":if matches!(mode,3|7) {16000} else if mode == 8 {PRESSURE_WINDOW} else {256000}}]})).unwrap();
+    let provider: Provider = serde_json::from_value(json!({"id":"gateway","name":"gateway","builtin_id":"openai","api_format":"openai","base_url":format!("http://{}/tools/codex/v1",listener.local_addr().unwrap()),"api_key":"gateway-key","enabled":true,"models":[{"id":"gpt-6-astra","name":"model","api":"openai-responses","enabled":true,"supports_web_search":false,"max_tokens":if mode == 8 {21_376} else {8192},"context_window":if matches!(mode,3|7) {16000} else if mode == 8 {PRESSURE_WINDOW} else {256000}}]})).unwrap();
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
@@ -218,19 +241,15 @@ async fn fixture(mode: u8) -> Fixture {
 }
 
 // With the host context restored by 543b9515, this cut exceeds the single
-// replay budget. Consume the native retries and both fragments
+// replay budget. Consume the one native request and both fragments
 // before interpreting any remaining POST as a main request.
 fn assert_pressure_fragments<'a>(
     calls: &'a [Value],
-    attempts: usize,
     included: &[&str],
     excluded: &[&str],
 ) -> &'a [Value] {
-    let (native, calls) = calls.split_at(attempts);
-    for post in native {
-        assert!(post.get("stream").is_none());
-        assert_eq!(post, &native[0]);
-    }
+    let (native, calls) = calls.split_first().expect("one native compact request");
+    assert!(native.get("stream").is_none());
 
     let (fragments, remaining) = calls.split_at(2);
     let mut cut = String::new();
@@ -239,7 +258,7 @@ fn assert_pressure_fragments<'a>(
         assert!(text.starts_with("Summarize this consecutive fragment"));
         cut.push_str(text.split_once("\n\nConversation fragment:\n").unwrap().1);
     }
-    let native_input = native[0]["input"].to_string();
+    let native_input = native["input"].to_string();
     for marker in included {
         assert!(
             native_input.contains(marker),
@@ -327,9 +346,8 @@ async fn pressure_fallback_summarizes_only_the_cut_and_preserves_explicit_input(
         let boundaries = compaction::count(&store.db, &id).unwrap().proven();
         assert_eq!(boundaries, u64::from(!in_flight));
         let calls = seen.lock().unwrap();
-        let attempts = deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1;
         let after_fragments =
-            assert_pressure_fragments(&calls, attempts, &[&prefix], &["KEEP_CURRENT_INPUT"]);
+            assert_pressure_fragments(&calls, &[&prefix], &["KEEP_CURRENT_INPUT"]);
         let [merge, final_summary, after_summary @ ..] = after_fragments else {
             panic!("expected merge and final summary");
         };
@@ -345,7 +363,6 @@ async fn pressure_fallback_summarizes_only_the_cut_and_preserves_explicit_input(
                 // replies match the first compaction, so merge and final are cached.
                 assert_pressure_fragments(
                     rest,
-                    attempts,
                     &["HOST_SNAPSHOT_SUMMARY", steer, "HOST_READ_ZERO"],
                     &["Tests remain pending", "HOST_READ_ONE"],
                 )
@@ -405,6 +422,183 @@ async fn pressure_fallback_summarizes_only_the_cut_and_preserves_explicit_input(
             steer.len(), calls.len());
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn host_pressure_replaces_large_tool_output_and_delivers_the_short_steer() {
+    use deepseek_code_core::native_engine::tool_loop::EngineEvent;
+    let steer = "KEEP_PENDING_INSTRUCTION";
+    let Fixture {
+        dir,
+        store,
+        id,
+        engine,
+        seen,
+        server,
+        ..
+    } = fixture_with_steer(8, Some(steer.into())).await;
+    let large = "removable evidence! ".repeat(25_000);
+    std::fs::write(
+        dir.path().join("host-evidence.txt"),
+        format!("first line\n{large}\n"),
+    )
+    .unwrap();
+    let request = serde_json::from_value(json!({
+        "conversation_id":id, "messages":[{"role":"user","content":format!("HOST_ORIGINAL {}", "a".repeat(185_000))}],
+        "provider_id":"gateway", "model":"gpt-6-astra", "workspace_path":dir.path(),
+        "max_tokens":PRESSURE_OUTPUT, "max_turns":5
+    })).unwrap();
+    let mut rx = engine.send_message(request).await.unwrap();
+    let mut done = false;
+    while let Some(event) = rx.recv().await {
+        assert!(!matches!(event, EngineEvent::Error(_)), "{event:?}");
+        done |=
+            matches!(event, EngineEvent::MessageStop { ref full_text, .. } if full_text == "done");
+    }
+    assert!(done);
+    let calls = seen.lock().unwrap();
+    let (last, earlier) = calls.split_last().unwrap();
+    let main = last["input"].to_string();
+    assert!(main.contains(steer));
+    assert!(
+        main.contains(compaction::microcompact::CLEARED_TOOL_RESULT),
+        "missing placeholder in {}",
+        main.chars().take(2000).collect::<String>()
+    );
+    assert!(earlier.iter().all(|post| !post.to_string().contains(steer)));
+    assert_eq!(compaction::count(&store.db, &id).unwrap().proven(), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn durable_pressure_replaces_large_tool_output_but_stops_for_oversized_input() {
+    use deepseek_code_core::native_engine::tool_loop::EngineEvent;
+    for oversized in [false, true] {
+        let marker = "KEEP_PENDING_INSTRUCTION";
+        let steer = if oversized {
+            format!("{marker}{}", "s".repeat(340_000 - marker.len()))
+        } else {
+            marker.into()
+        };
+        let Fixture {
+            dir,
+            store,
+            id,
+            engine,
+            seen,
+            server,
+            ..
+        } = fixture_with_steer(8, Some(steer)).await;
+        store.append_prompt(&id, "DURABLE_READS", "typed").unwrap();
+        let large = "removable evidence! ".repeat(25_000);
+        std::fs::write(
+            dir.path().join("host-evidence.txt"),
+            format!("first line\n{large}\n"),
+        )
+        .unwrap();
+        let mut turn = store.db.start_turn_timer(&id).unwrap();
+        let assistant = turn.ensure_segment().unwrap();
+        let request = serde_json::from_value(json!({
+            "conversation_id":id, "messages":store.model_history(&id, &ApiFormat::OpenAI).unwrap(),
+            "assistant_message_id":assistant, "provider_id":"gateway", "model":"gpt-6-astra",
+            "workspace_path":dir.path(), "max_tokens":PRESSURE_OUTPUT, "max_turns":5
+        }))
+        .unwrap();
+        let mut rx = engine
+            .send_message_with_history(request, false)
+            .await
+            .unwrap();
+        let mut error = None;
+        let mut done = false;
+        while let Some(event) = rx.recv().await {
+            match event {
+                EngineEvent::Error(message) => error = Some(message),
+                EngineEvent::MessageStop { full_text, .. } => done = full_text == "done",
+                _ => {}
+            }
+        }
+        let calls = seen.lock().unwrap();
+        if oversized {
+            assert!(
+                error
+                    .as_deref()
+                    .is_some_and(|s| s.contains("current turn's admitted inputs exceed")),
+                "{error:?}"
+            );
+            assert_eq!(calls.len(), 2, "only the two main Read calls may run");
+            assert!(calls.iter().all(|post| !post.to_string().contains(marker)));
+            assert_eq!(compaction::count(&store.db, &id).unwrap().proven(), 0);
+        } else {
+            assert!(done && error.is_none(), "{error:?}");
+            let (last, earlier) = calls.split_last().unwrap();
+            assert!(!earlier.is_empty());
+            assert!(earlier
+                .iter()
+                .all(|post| !post.to_string().contains(marker)));
+            let main = last["input"].to_string();
+            assert!(main.contains(marker));
+            assert!(
+                main.contains(compaction::microcompact::CLEARED_TOOL_RESULT),
+                "missing placeholder in {}",
+                main.chars().take(2000).collect::<String>()
+            );
+            assert_eq!(compaction::count(&store.db, &id).unwrap().proven(), 1);
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn oversized_steer_after_host_compaction_stops_before_another_summary() {
+    use deepseek_code_core::native_engine::tool_loop::EngineEvent;
+    let marker = "NEW_PENDING_INSTRUCTION";
+    let steer = format!("{marker}{}", "s".repeat(340_000 - marker.len()));
+    let Fixture {
+        dir,
+        store,
+        id,
+        engine,
+        seen,
+        server,
+        ..
+    } = fixture_with_steer(8, Some(steer)).await;
+    std::fs::write(
+        dir.path().join("host-evidence.txt"),
+        "FIRST_READ\nSECOND_READ\n",
+    )
+    .unwrap();
+    let prefix = format!("HOST_ORIGINAL {}", "a".repeat(185_000));
+    let request = serde_json::from_value(json!({
+        "conversation_id": id, "messages":[{"role":"user","content":prefix}],
+        "provider_id":"gateway", "model":"gpt-6-astra", "workspace_path":dir.path(),
+        "max_tokens":PRESSURE_OUTPUT, "max_turns":5
+    }))
+    .unwrap();
+    let mut rx = engine.send_message(request).await.unwrap();
+    let mut error = None;
+    let mut outputs = Vec::new();
+    while let Some(event) = rx.recv().await {
+        match event {
+            EngineEvent::Error(message) => error = Some(message),
+            EngineEvent::ToolUseDone { output, .. } => outputs.push(output),
+            _ => {}
+        }
+    }
+    assert_eq!(outputs.len(), 2);
+    assert!(outputs[1].contains("SECOND_READ"));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|s| s.contains("current turn's admitted inputs exceed the model window")),
+        "{error:?}"
+    );
+    let calls = seen.lock().unwrap();
+    assert!(calls.last().unwrap()["input"]
+        .to_string()
+        .contains("FIRST_READ"));
+    assert!(calls.iter().all(|call| !call.to_string().contains(marker)));
+    assert_eq!(compaction::count(&store.db, &id).unwrap().proven(), 0);
+    server.abort();
 }
 
 #[tokio::test]
@@ -469,9 +663,8 @@ async fn protected_exchange_must_fit_with_the_host_boundary_and_request_overhead
     assert_eq!(reads, ["Read"]);
     eprintln!("protected exchange stopped locally: {error}");
     let calls = seen.lock().unwrap();
-    let attempts = deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1;
     let [merge, final_summary, main] =
-        assert_pressure_fragments(&calls, attempts, &[&prefix], &["PROTECTED_STEER"])
+        assert_pressure_fragments(&calls, &[&prefix], &["PROTECTED_STEER"])
     else {
         panic!("expected one main request after the host boundary was installed");
     };
@@ -866,7 +1059,7 @@ async fn failure_and_cancellation_never_commit_opaque_state() {
         assert_eq!(store.history(&id).unwrap(), before);
         assert_eq!(
             seen.lock().unwrap().len(),
-            2 * (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
+            1 + (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
         );
         assert_eq!(opaque_state_count(&store, &id), 0);
         assert!(data.join("global.db").is_file());
@@ -946,7 +1139,7 @@ async fn an_error_response_slower_than_200ms_would_misjudge_the_old_window() {
     assert_eq!(store.history(&id).unwrap(), before);
     assert_eq!(
         seen.lock().unwrap().len(),
-        2 * (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
+        1 + (deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1)
     );
     assert_eq!(opaque_state_count(&store, &id), 0);
     assert!(data.join("global.db").is_file());

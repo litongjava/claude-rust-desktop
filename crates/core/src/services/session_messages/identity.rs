@@ -295,12 +295,95 @@ impl ProjectBinding {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedGit {
+    key: GitKey,
+    configured_worktree: Option<PathBuf>,
+}
+
+impl VerifiedGit {
+    fn matches(&self, current: &GitKey) -> bool {
+        self.key == *current && self.worktree_is_current()
+    }
+
+    fn worktree_is_current(&self) -> bool {
+        self.configured_worktree.as_ref().is_none_or(|path| {
+            path.canonicalize()
+                .is_ok_and(|target| target == self.key.dirs.top)
+        })
+    }
+}
+
+// rev-parse resolves symlinks before reporting the top level. Retain the
+// spelling Git actually configured so the writer can verify its live target.
+fn configured_worktree(cwd: &Path, dirs: &GitDirs, deadline: Instant) -> Result<Option<PathBuf>> {
+    // Git honors core.worktree only from these two files and what they include.
+    // Most repositories mention neither, so skip the extra processes while
+    // preparing a delivery.
+    let mut mentioned = false;
+    for path in [dirs.common.join("config"), dirs.git.join("config.worktree")] {
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                mentioned |= text.contains("worktree") || text.contains("[include");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if !mentioned {
+        return Ok(None);
+    }
+    let mut cmd = session::git_command(
+        cwd,
+        &[
+            "config",
+            "--null",
+            "--path",
+            "--default",
+            "",
+            "--get",
+            "core.worktree",
+        ],
+    );
+    git_environment(Some(&mut cmd))?;
+    let output = git_output(&mut cmd, deadline)?;
+    let bytes = output
+        .strip_suffix(&[0])
+        .context("Invalid core.worktree response")?;
+    let path = std::str::from_utf8(bytes)?;
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if dirs.git != dirs.common {
+        // Without worktreeConfig Git applies the shared core.worktree only
+        // to the main checkout, even though git config reports it here too.
+        let mut extension = session::git_command(
+            cwd,
+            &[
+                "config",
+                "--local",
+                "--bool",
+                "--default",
+                "false",
+                "--get",
+                "extensions.worktreeConfig",
+            ],
+        );
+        git_environment(Some(&mut extension))?;
+        if git_output(&mut extension, deadline)? == b"false\n" {
+            return Ok(None);
+        }
+    }
+    Ok(Some(dirs.git.join(path)))
+}
+
 pub(crate) struct PeerProject {
     pub(super) source: String,
     binding: ProjectBinding,
     // Linkage checked by Git during preparation. A retarget while waiting for
     // the writer invalidates the evidence without launching another process.
-    git_keys: Vec<(PathBuf, GitKey)>,
+    git_keys: Vec<(PathBuf, VerifiedGit)>,
 }
 
 impl PeerProject {
@@ -310,16 +393,16 @@ impl PeerProject {
             "Message project changed during authorization"
         );
         let source = self.binding.validate_source(|cwd| {
-            let (_, key) = self
+            let (_, verified) = self
                 .git_keys
                 .iter()
                 .find(|(path, _)| path == cwd)
                 .context("Missing verified Git identity")?;
             ensure!(
-                GitKey::read(cwd)? == *key,
+                verified.matches(&GitKey::read(cwd)?),
                 "Git worktree identity changed during authorization"
             );
-            Ok(key.dirs.clone())
+            Ok(verified.key.dirs.clone())
         })?;
         ensure!(
             source == self.source,
@@ -331,7 +414,7 @@ impl PeerProject {
 
 pub(crate) struct Resolver {
     lookup: Box<dyn Fn(&Path, Instant) -> Result<GitDirs> + Send + Sync>,
-    verified: VecDeque<(PathBuf, GitKey)>,
+    verified: VecDeque<(PathBuf, VerifiedGit)>,
 }
 
 impl Default for Resolver {
@@ -350,11 +433,11 @@ impl Resolver {
         }
     }
 
-    fn resolve_git(&mut self, path: &Path, prepare_until: Option<Instant>) -> Result<GitKey> {
+    fn resolve_git(&mut self, path: &Path, prepare_until: Option<Instant>) -> Result<VerifiedGit> {
         let before = GitKey::read(path);
         if let Some(index) = self.verified.iter().position(|(cwd, _)| cwd == path) {
             let (cwd, cached) = self.verified.remove(index).expect("existing cache entry");
-            if before.as_ref().is_ok_and(|key| key == &cached) {
+            if before.as_ref().is_ok_and(|key| cached.matches(key)) {
                 self.verified.push_back((cwd, cached.clone()));
                 return Ok(cached);
             }
@@ -363,7 +446,7 @@ impl Resolver {
             .as_ref()
             .is_err_and(|e| e.is::<GitDirectoryOverride>())
         {
-            return before;
+            return Err(before.unwrap_err());
         }
         let now = Instant::now();
         let call_deadline = now + GIT_LOOKUP_TIMEOUT;
@@ -372,18 +455,27 @@ impl Resolver {
             return Err(GitLookupTimeout.into());
         }
         let actual = (self.lookup)(path, deadline)?;
+        let configured_worktree = configured_worktree(path, &actual, deadline)?;
         let key = GitKey::read(path)?;
         ensure!(
             before? == key && actual == key.dirs,
             "Git worktree identity changed during lookup"
         );
-        if key.standard_layout && key.discovery_env.iter().all(Option::is_none) {
+        let verified = VerifiedGit {
+            key,
+            configured_worktree,
+        };
+        ensure!(
+            verified.worktree_is_current(),
+            "Git worktree identity changed during lookup"
+        );
+        if verified.key.standard_layout && verified.key.discovery_env.iter().all(Option::is_none) {
             if self.verified.len() == CACHE_CAPACITY {
                 self.verified.pop_front();
             }
-            self.verified.push_back((path.into(), key.clone()));
+            self.verified.push_back((path.into(), verified.clone()));
         }
-        Ok(key)
+        Ok(verified)
     }
 
     pub(crate) fn project(
@@ -395,9 +487,9 @@ impl Resolver {
         let binding = ProjectBinding::read(conn, id)?;
         let mut git_keys = Vec::new();
         let source = binding.validate_source(|cwd| {
-            let key = self.resolve_git(cwd, prepare_until)?;
-            let dirs = key.dirs.clone();
-            git_keys.push((cwd.to_owned(), key));
+            let verified = self.resolve_git(cwd, prepare_until)?;
+            let dirs = verified.key.dirs.clone();
+            git_keys.push((cwd.to_owned(), verified));
             Ok(dirs)
         })?;
         Ok(PeerProject {
@@ -479,8 +571,8 @@ mod tests {
         fs::create_dir(&tree)?;
         fs::write(tree.join(".git"), &link)?;
         let after = resolver.resolve_git(&tree, None)?;
-        assert_eq!(before.dirs, after.dirs);
-        assert_ne!(before.root_id, after.root_id);
+        assert_eq!(before.key.dirs, after.key.dirs);
+        assert_ne!(before.key.root_id, after.key.root_id);
         assert_eq!(lookups.load(Ordering::Relaxed), 2);
         Ok(())
     }

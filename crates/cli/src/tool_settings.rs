@@ -161,12 +161,36 @@ mod tests {
     #[test]
     fn switches_are_independent_and_both_can_be_off() {
         let (_root, paths) = fixture();
-        set(&paths, "ListDir", Switch::Enabled, true).unwrap();
-        assert_eq!(customization::load(&paths.data_dir).unwrap().loading("ListDir"), ToolLoading { enabled: true, on_demand: true });
-        set(&paths, "ListDir", Switch::OnDemand, false).unwrap();
-        assert_eq!(customization::load(&paths.data_dir).unwrap().loading("ListDir"), ToolLoading { enabled: true, on_demand: false });
-        set(&paths, "ListDir", Switch::Enabled, false).unwrap();
-        assert_eq!(customization::load(&paths.data_dir).unwrap().loading("ListDir"), ToolLoading { enabled: false, on_demand: false });
+        set(&paths, "Monitor", Switch::Enabled, true).unwrap();
+        assert_eq!(
+            customization::load(&paths.data_dir)
+                .unwrap()
+                .loading("Monitor"),
+            ToolLoading {
+                enabled: true,
+                on_demand: true
+            }
+        );
+        set(&paths, "Monitor", Switch::OnDemand, false).unwrap();
+        assert_eq!(
+            customization::load(&paths.data_dir)
+                .unwrap()
+                .loading("Monitor"),
+            ToolLoading {
+                enabled: true,
+                on_demand: false
+            }
+        );
+        set(&paths, "Monitor", Switch::Enabled, false).unwrap();
+        assert_eq!(
+            customization::load(&paths.data_dir)
+                .unwrap()
+                .loading("Monitor"),
+            ToolLoading {
+                enabled: false,
+                on_demand: false
+            }
+        );
     }
 
     #[test]
@@ -201,15 +225,15 @@ mod tests {
     }
 
     #[test]
-    fn core_tools_default_resident_and_the_rest_are_on_demand() {
+    fn rows_distinguish_resident_on_demand_and_disabled_defaults() {
         let (_root, paths) = fixture();
         let rows = rows(&paths).unwrap();
         let core: Vec<&Row> = rows.iter().filter(|row| row.core).collect();
         assert_eq!(core.len(), customization::CORE_TOOLS.len());
         assert!(core.iter().all(|row| row.enabled && row.on_demand));
         let list_dir = rows.iter().find(|row| row.name == "ListDir").unwrap();
-        assert!(!list_dir.core && !list_dir.enabled && list_dir.on_demand);
+        assert!(!list_dir.core && !list_dir.enabled && !list_dir.on_demand);
         let monitor = rows.iter().find(|row| row.name == "Monitor").unwrap();
-        assert!(!monitor.core && monitor.on_demand);
+        assert!(!monitor.core && !monitor.enabled && monitor.on_demand);
     }
 }

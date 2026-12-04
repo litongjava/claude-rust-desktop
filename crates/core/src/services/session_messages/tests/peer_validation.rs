@@ -413,6 +413,49 @@ fn a_local_worktree_redirect_blocks_prepared_claims_and_new_enqueues() -> Result
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn retargeting_a_configured_worktree_alias_blocks_the_prepared_claim() -> Result<()> {
+    use crate::worktree::session::git;
+    use std::os::unix::fs::symlink;
+    let (temp, ctx, store, sender, recipient) = fixture();
+    let from = bind_managed_worktree(&ctx, &store, &sender);
+    let to = bind_managed_worktree(&ctx, &store, &recipient);
+    let alias = temp.path().join("checkout-parent");
+    symlink(to.parent().unwrap(), &alias)?;
+    let configured = alias.join(to.file_name().unwrap());
+    git(&to, &["config", "extensions.worktreeConfig", "true"])?;
+    git(
+        &to,
+        &[
+            "config",
+            "--worktree",
+            "core.worktree",
+            configured.to_str().unwrap(),
+        ],
+    )?;
+    let other = temp.path().join("replacement");
+    fs::create_dir_all(other.join(to.file_name().unwrap()))?;
+    let message = send(&ctx, &sender, &recipient, "prepared recipient")?;
+    let owner = Consumer::attach(&ctx.paths.data_dir, &recipient)?.unwrap();
+    let changed = Arc::new(AtomicBool::new(false));
+    let observed = changed.clone();
+    install_lookup(&owner, move |cwd, deadline| {
+        let dirs = GitDirs::lookup(cwd, deadline)?;
+        if cwd == from {
+            fs::remove_file(&alias)?;
+            symlink(&other, &alias)?;
+            observed.store(true, Ordering::SeqCst);
+        }
+        Ok(dirs)
+    });
+    let delivered = owner.target.drain(1)?;
+    assert!(changed.load(Ordering::SeqCst));
+    assert!(delivered.is_empty());
+    assert_blocked(&ctx, &store, &recipient, &message);
+    Ok(())
+}
+
 #[test]
 fn a_managed_project_subdirectory_is_bound_to_its_saved_checkout_root() -> Result<()> {
     use crate::worktree::session::{git, prepare};
@@ -611,36 +654,43 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
     let owner = Consumer::attach(&ctx.paths.data_dir, &recipient)?.unwrap();
     let clipped = Arc::new(AtomicBool::new(false));
     let saw_short_deadline = clipped.clone();
+    let first_sender = messages[0].1.clone();
+    let second_sender = messages[1].1.clone();
     install_lookup(&owner, move |cwd, end| {
-        let delay = Duration::from_millis(700);
         let remaining = end.saturating_duration_since(Instant::now());
-        if remaining < delay {
+        assert!(remaining <= Duration::from_secs(2), "{remaining:?}");
+        if cwd == first_sender {
+            let dirs = GitDirs::lookup(cwd, end)?;
+            std::thread::sleep(Duration::from_millis(1400));
+            return Ok(dirs);
+        } else if cwd == second_sender && !saw_short_deadline.load(Ordering::Relaxed) {
+            // A fresh lookup gets 2 s. Only the balance can reach this sender.
+            assert!(
+                remaining <= Duration::from_millis(2500 - 1400),
+                "{remaining:?}"
+            );
             saw_short_deadline.store(true, Ordering::Relaxed);
+            std::thread::sleep(remaining);
         }
-        std::thread::sleep(delay.min(remaining));
-        // Use the production runner with the original deadline, including the
-        // part already spent waiting on simulated Git latency.
         GitDirs::lookup(cwd, end)
     });
 
     let mut delivered = HashSet::new();
     for poll in 1..=10 {
-        let start = Instant::now();
-        let inputs = owner
-            .delivery
-            .lock()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .poll_turn(true, 8)?;
-        let wall = start.elapsed();
-        eprintln!(
-            "engine poll {poll}: elapsed={wall:?} delivered={}",
-            inputs.len()
-        );
+        let inputs = {
+            let mut delivery = owner.delivery.lock().unwrap();
+            let delivery = delivery.as_mut().unwrap();
+            if poll == 1 {
+                // The separate discovery clock includes SQLite claim and history writes.
+                // Give them time to finish so this poll reaches both Git preflights.
+                delivery
+                    .poll_peers_with_discovery_wait(8, crate::db::session_store::WRITE_DEADLINE)?
+            } else {
+                delivery.poll_turn(true, 8)?
+            }
+        };
         if poll == 1 {
-            assert!(wall < Duration::from_millis(3500), "{wall:?}");
-            assert!((1..8).contains(&inputs.len()));
+            assert_eq!(inputs.len(), 1);
             assert!(
                 clipped.load(Ordering::Relaxed),
                 "no lookup received the partial remaining budget"

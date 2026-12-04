@@ -391,7 +391,9 @@ async fn typed_stream_body_timeout_survives_the_retry_layer() {
             "retries",
             "contentStarted",
             "cause",
-            "serverRequestId"
+            "serverRequestId",
+            "targetUrl",
+            "proxyUrl",
         ]
         .into_iter()
         .collect()

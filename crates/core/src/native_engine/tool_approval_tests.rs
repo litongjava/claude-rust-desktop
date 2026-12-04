@@ -1449,6 +1449,11 @@ fn patch_executor(
         crate::data_layout::DataLayout::from_root(&data).config_file("config.json"),
     );
     executor.conv_id = Some("patch-session".into());
+    for target in ["a.txt", "secret.txt"] {
+        if root.join(target).is_file() {
+            executor.record_seen_file(target);
+        }
+    }
     (executor, rx, manager)
 }
 

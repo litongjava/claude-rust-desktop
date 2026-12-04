@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
+    io::Read,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     os::unix::fs::MetadataExt,
     sync::{Arc, Mutex, OnceLock},
@@ -159,6 +160,9 @@ fn children(pid: i32, deadline: Instant) -> io::Result<Vec<i32>> {
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Members(HashMap<i32, u64>);
 
+#[cfg(test)]
+thread_local! { static FULL_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Members {
     fn refresh(&mut self, deadline: Instant) {
         self.0.retain(|&pid, born| {
@@ -198,38 +202,73 @@ impl Members {
     }
 
     fn scan(&mut self, scope: &Scope<'_>, deadline: Instant) -> io::Result<bool> {
+        #[cfg(test)]
+        FULL_SCANS.with(|n| n.set(n.get() + 1));
         let mut found_token = false;
         let uid = unsafe { libc::geteuid() };
         let mut group_members = Vec::new();
+        // procfs reports zero file sizes. Reuse space for ordinary environments
+        // instead of growing a fresh buffer with multiple small reads per PID.
+        let mut env = Vec::with_capacity(8192);
         for entry in fs::read_dir("/proc")? {
             check_deadline(deadline)?;
             let entry = entry?;
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
                 continue;
             };
-            let path = entry.path();
-            if !fs::metadata(&path).is_ok_and(|m| m.uid() == uid) {
-                continue;
-            }
-            let Ok(s) = stat(pid) else { continue };
-            if scope.launcher() == Some(s.group) {
-                group_members.push((pid, s.birth));
-            }
-            // Disappearing PIDs, zombies and processes with restricted environ
-            // access are normal in a system-wide scan. Keep known tree members.
-            let env = match fs::read(path.join("environ")) {
-                Ok(env) => env,
+            // Pin this proc directory across both reads. If the PID is recycled,
+            // lookups through this fd fail instead of sampling its replacement.
+            let directory = match fs::File::open(entry.path()) {
+                Ok(dir) => dir,
                 Err(e)
                     if matches!(
-                        e.raw_os_error(),
-                        Some(libc::ENOENT | libc::ESRCH | libc::EACCES | libc::EPERM | libc::EIO)
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
                     ) =>
                 {
                     continue
                 }
                 Err(e) => return Err(e),
             };
-            if env.split(|&b| b == 0).any(|entry| scope.matches(entry)) {
+            if !directory.metadata().is_ok_and(|m| m.uid() == uid) {
+                continue;
+            }
+            let pinned =
+                std::path::PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+            env.clear();
+            let token = match fs::File::open(pinned.join("environ"))
+                .and_then(|mut f| f.read_to_end(&mut env))
+            {
+                Ok(_) => env.split(|&b| b == 0).any(|entry| scope.matches(entry)),
+                Err(e)
+                    if matches!(
+                        e.raw_os_error(),
+                        Some(libc::ENOENT | libc::ESRCH | libc::EACCES | libc::EPERM | libc::EIO)
+                    ) =>
+                {
+                    false
+                }
+                Err(e) => return Err(e),
+            };
+            // Most visible processes have neither our token nor our process
+            // group. Fetch their full stat record only for a potential match.
+            if !token
+                && !scope
+                    .launcher()
+                    .is_some_and(|group| unsafe { libc::getpgid(pid) } == group)
+            {
+                continue;
+            }
+            let Some(s) = fs::read(pinned.join("stat"))
+                .ok()
+                .and_then(|bytes| parse_stat(&bytes))
+            else {
+                continue;
+            };
+            if scope.launcher() == Some(s.group) {
+                group_members.push((pid, s.birth));
+            }
+            if token {
                 found_token = true;
                 self.0.insert(pid, s.birth);
             }
@@ -297,6 +336,9 @@ impl Members {
                     format!("pidfd: {error}, cannot verify MCP environment token for PID {pid}"),
                 ));
             }
+            // Numeric kill cannot compare the start time atomically. This check
+            // leaves only the gap before the syscall, which cannot be closed
+            // without a pidfd.
             if stat(pid)?.birth != birth {
                 return Ok(true);
             }
@@ -396,11 +438,17 @@ fn drain(
     let mut delay = POLL;
     let mut termed = HashSet::new();
     let mut previously_empty = false;
+    let mut scan_required = true;
     let mut last_error = io::Error::from_raw_os_error(libc::ETIMEDOUT);
     while Instant::now() < deadline {
+        let scanned = scan_required;
         let result = (|| -> io::Result<bool> {
             members.refresh(deadline);
-            let found_token = members.scan(&scope, deadline)?;
+            // The first scan seeds the candidate set with detached token and
+            // group members. While any known member is still draining, follow
+            // its children without walking every unrelated process again.
+            scan_required = true; // retry discovery if this pass is inconclusive
+            let found_token = scanned && members.scan(&scope, deadline)?;
             if let Scope::Worker { .. } = scope {
                 // The supervisor also owns untagged adopted children, including
                 // the engine if supervision returned on an error.
@@ -428,7 +476,11 @@ fn drain(
                     }
                 }
             }
-            Ok(reap(deadline)? && stopped && !found_token)
+            let reaped = reap(deadline)?;
+            scan_required = stopped;
+            // A cached empty set cannot rule out a fork that already detached.
+            // Both empty confirmations therefore require fresh discovery.
+            Ok(scanned && stopped && reaped && !found_token)
         })();
         let empty = match result {
             Ok(empty) => empty,
@@ -444,6 +496,9 @@ fn drain(
             return Ok(());
         }
         previously_empty = empty;
+        if !scanned && scan_required {
+            continue; // confirm the newly empty candidate set immediately
+        }
         std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
         delay = (delay * 2).min(Duration::from_millis(200));
     }
@@ -826,7 +881,9 @@ mod tests {
         })
         .await
         .unwrap();
+        FULL_SCANS.with(|n| n.set(0));
         server.tree.stop(&mut server.child).unwrap();
+        let scans = FULL_SCANS.with(|n| n.get());
         assert_eq!(
             fs::read_to_string(tmp.path().join("signal"))
                 .unwrap()
@@ -844,6 +901,10 @@ mod tests {
         assert!(unrelated.try_wait().unwrap().is_none());
         unrelated.kill().unwrap();
         unrelated.wait().unwrap();
+        assert!(
+            scans <= 3,
+            "{scans} full scans during TERM grace and empty confirmation"
+        );
     }
 
     #[tokio::test]

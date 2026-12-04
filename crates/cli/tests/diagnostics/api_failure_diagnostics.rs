@@ -1523,11 +1523,7 @@ async fn stream_timeout_uses_idle_configuration_for_all_model_transports() {
             "{name}: content must not be replayed: {text}"
         );
         assert!(text.contains("stage=stream"), "{name}: {text}");
-        // Only the Chat/direct paths share one budget with the body, so only
-        // they can report the observed status.
-        if transport != Transport::BuiltinResponses {
-            assert!(text.contains("http=200"), "{name}: {text}");
-        }
+        assert!(text.contains("http=200"), "{name}: {text}");
         assert_eq!(
             text_deltas(&output).matches("partial answer").count(),
             1,
@@ -1535,10 +1531,8 @@ async fn stream_timeout_uses_idle_configuration_for_all_model_transports() {
         );
         let failure = persisted_failure(&project.data(), SESSION_MARKER);
         assert_eq!(failure["stage"], "stream", "{name}: {failure}");
-        if transport != Transport::BuiltinResponses {
-            assert_eq!(failure["http"], 200, "{name}: {failure}");
-            assert_eq!(failure["attempts"], 1, "{name}: {failure}");
-        }
+        assert_eq!(failure["http"], 200, "{name}: {failure}");
+        assert_eq!(failure["attempts"], 1, "{name}: {failure}");
         note(
             &format!("{name}/post-content"),
             started,
@@ -1558,23 +1552,15 @@ async fn stream_timeout_uses_idle_configuration_for_all_model_transports() {
         let output = execute(transport.command(&project, SESSION_MARKER)).await;
         let text = combined_output(&output);
         assert_eq!(output.status.code(), Some(1), "{name}: {text}");
-        // Chat and the direct clients retry a body that produced nothing; the
-        // other built-in protocols keep A's send-only policy.
-        let expected = if transport == Transport::BuiltinResponses {
-            1
-        } else {
-            3
-        };
+        // All four transports share the pre-content retry budget.
         assert_eq!(
             fixture.count(),
-            expected,
+            3,
             "{name}: unexpected number of POSTs: {text}"
         );
         let failure = persisted_failure(&project.data(), SESSION_MARKER);
         assert_eq!(failure["stage"], "stream", "{name}: {failure}");
-        if transport != Transport::BuiltinResponses {
-            assert_eq!(failure["http"], 200, "{name}: {failure}");
-        }
+        assert_eq!(failure["http"], 200, "{name}: {failure}");
         assert!(
             text_deltas(&output).is_empty(),
             "{name}: no text may be produced: {text}"
@@ -1587,9 +1573,9 @@ async fn stream_timeout_uses_idle_configuration_for_all_model_transports() {
         );
     }
 
-    // 4. With a retry budget, Chat and direct Anthropic recover from an empty
+    // 4. With a retry budget, each transport recovers from an empty
     // pre-content body; the second attempt answers.
-    for transport in [Transport::BuiltinChat, Transport::Anthropic] {
+    for transport in transports {
         let name = transport.label();
         let project = Project::new();
         project.with_http_policy(IDLE, 2, 20);
@@ -1619,26 +1605,7 @@ async fn stream_timeout_uses_idle_configuration_for_all_model_transports() {
         );
     }
 
-    // 5. Built-in Responses keeps A's send-only policy: a silent body is not
-    // retried even though a successful reply is waiting.
-    {
-        let project = Project::new();
-        project.with_http_policy(IDLE, 2, 20);
-        let fixture = fixture(vec![
-            Reply::HeadersThenSilence,
-            Reply::Script {
-                steps: Transport::BuiltinResponses.healthy(2, 50),
-            },
-        ])
-        .await;
-        Transport::BuiltinResponses.configure(&project, &fixture.base);
-        let output = execute(Transport::BuiltinResponses.command(&project, SESSION_MARKER)).await;
-        let text = combined_output(&output);
-        assert_eq!(output.status.code(), Some(1), "{text}");
-        assert_eq!(fixture.count(), 1, "Responses must not replay: {text}");
-    }
-
-    // 6. Cancelling during the observed backoff sends nothing else. The job
+    // 5. Cancelling during the observed backoff sends nothing else. The job
     // control directory is the same fixture `/tasks cancel` writes, so the case
     // is portable and no external signal utility is required.
     {

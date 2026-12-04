@@ -100,6 +100,17 @@ async fn prompt_picker_panels_and_focus_share_one_owner() {
         .unwrap();
     deepseek_code_core::services::plugins::enable(&context, "owner-plugin", true).unwrap();
 
+    // Keep the plugin selected when the first panel toggle switches this
+    // workspace from inherited servers to an explicit mode selection.
+    deepseek_code_core::modes::set_mode_mcp_enabled(
+        &paths.data_dir,
+        &workspace,
+        "plugin:owner-plugin:child",
+        true,
+        &[],
+    )
+    .unwrap();
+
     let mut launch = Terminal::command(
         portable_pty::CommandBuilder::new(test_cli_executable()),
         &workspace,
@@ -130,7 +141,7 @@ async fn prompt_picker_panels_and_focus_share_one_owner() {
 
     // The worker fetches the prompt before the first chat turn in this terminal.
     let mut definitions: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-    definitions["mcpServers"]["later"] = definition("later", true);
+    definitions["mcpServers"]["later"] = definition("later", false);
     fs::write(&config, definitions.to_string()).unwrap();
     repl(&mut tty, "/mcp__aaa__probe", b"worker result").await;
     let host = worker::current(&paths.data_dir, &session).unwrap().unwrap();
@@ -145,7 +156,8 @@ async fn prompt_picker_panels_and_focus_share_one_owner() {
             .to_string()
             .contains("expanded owner probe")));
     repl(&mut tty, "/doctor errors", b"No problems found").await;
-    repl(&mut tty, "/mcp state later", b"later  user").await;
+    repl(&mut tty, "/mcp state later", b"later  off").await;
+    repl(&mut tty, "/mcp state later user", b"later  user").await;
     assert_eq!(starts(&log, "aaa").last().unwrap().1, worker_pid);
 
     command(&mut tty, "/mcp", b"Manage MCP servers").await;
@@ -286,9 +298,12 @@ impl OwnerFixture {
                         let held = held.clone();
                         let release = release.clone();
                         async move {
-                            if body["messages"].as_array().unwrap().last().unwrap()["content"]
-                                .to_string()
-                                .contains("hold owner turn")
+                            let last = body["messages"].as_array().unwrap().last().unwrap();
+                            if body["stream"] == true
+                                && last["role"] == "user"
+                                && last["content"].as_str().is_some_and(|text| {
+                                    prompt_text(text).starts_with("hold owner turn")
+                                })
                             {
                                 held.notify_one();
                                 release.notified().await;
@@ -647,8 +662,10 @@ async fn refused_package_toggle(enabled: bool) {
         .unwrap();
     plugins::enable(&context, "busy-plugin", enabled).unwrap();
     let mut owner = fixture.terminal().await;
+    // Start the MCP owner before opening the other PTY. A setup model turn
+    // would also make the panel replay a transcript while accepting input.
+    repl(&mut owner, "/mcp state w", b"w  user").await;
     let mut panel = fixture.terminal().await;
-    repl(&mut owner, "initialize worker", b"worker result").await;
     if enabled {
         command(&mut panel, "/plugins", b"busy-plugin").await;
         panel.send(b"\x1b[B");
@@ -873,20 +890,40 @@ async fn malformed_hot_edit_keeps_provider_tools_in_both_focus_modes() {
 
 #[tokio::test]
 async fn two_frontends_and_a_frontend_crash_preserve_the_same_worker() {
+    async fn transfer(
+        fixture: &OwnerFixture,
+        owner: &mut Terminal,
+        peer: &mut Terminal,
+        title: &str,
+    ) {
+        peer.clear_output();
+        owner
+            .submit(&format!("hold owner turn: {title}"), false)
+            .await;
+        tokio::time::timeout(Duration::from_secs(10), fixture.held.notified())
+            .await
+            .unwrap();
+        peer.wait_output(b"Read-only", true).await;
+        fixture.release.notify_one();
+        owner.wait_output(b"worker result", true).await;
+        wait_for_editor_after(owner, b"worker result").await;
+        peer.wait_output(b"The other turn finished; input is enabled.", true)
+            .await;
+    }
     let fixture = OwnerFixture::new().await;
     let mut first = fixture.terminal().await;
     let mut second = fixture.terminal().await;
     repl(&mut first, "/mcp state w", b"w  user").await;
     repl(&mut second, "/mcp state w", b"w  user").await;
     assert_eq!(fixture.starts().len(), 1);
-    repl(&mut second, "first worker transfer", b"worker result").await;
+    transfer(&fixture, &mut second, &mut first, "first worker transfer").await;
     let engine = fixture.worker().child_pid.unwrap();
     repl(&mut first, "/focus on", b"focus updated").await;
-    repl(&mut first, "focused local turn", b"worker result").await;
+    transfer(&fixture, &mut first, &mut second, "focused local turn").await;
     repl(&mut second, "/mcp state w", b"w  user").await;
     assert_eq!(fixture.starts().last().unwrap().1, engine);
     repl(&mut second, "/focus off", b"focus updated").await;
-    repl(&mut second, "second worker transfer", b"worker result").await;
+    transfer(&fixture, &mut second, &mut first, "second worker transfer").await;
     repl(&mut first, "/mcp state w", b"w  user").await;
     let children = fixture.starts();
     assert_eq!(children.len(), 1);

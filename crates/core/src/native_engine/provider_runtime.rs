@@ -1021,7 +1021,7 @@ fn provider_decoder(
                 // Raw eligibility is decided before normalization can drop data.
                 if !super::stream_retry::empty_prelude_value(&value) { barrier = true; }
                 for chunk in state.convert(&api, value)? {
-                    barrier = true;
+                    barrier |= !super::stream_retry::empty_prelude_value(&chunk);
                     yield format!("data: {}\n\n", chunk);
                 }
                 // A finish_reason or response.completed is as terminal as [DONE].

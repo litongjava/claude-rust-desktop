@@ -685,8 +685,8 @@ async fn standalone_interrupt_reports_only_a_committed_boundary() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            output.status.success(),
-            committed,
+            output.status.code(),
+            Some(1),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );

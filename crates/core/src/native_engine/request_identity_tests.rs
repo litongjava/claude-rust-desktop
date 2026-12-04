@@ -317,6 +317,7 @@ fn request_kind_maps_purposes_without_forwarding_opaque_text() {
 #[test]
 fn request_identity_covers_every_model_provider_post() {
     const ALLOWLIST: &[(&str, &str)] = &[
+        ("core/src/foreground.rs", "loopback admission test fixture"),
         ("core/src/memory/mod.rs", "memory backend API"),
         ("core/src/scheduler/mod.rs", "scheduled webhook delivery"),
         ("core/src/computer_use/http_bridge.rs", "local computer bridge"),

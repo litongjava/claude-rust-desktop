@@ -5,7 +5,7 @@ use serde_json::json;
 // producer's own failure is fully represented by the stored flag.
 const FLAG_ONLY: &[(&[&str], &str)] = &[
     (
-        &["Read", "Write", "Edit", "NotebookEdit"],
+        &["Read", "Write", "NotebookEdit"],
         "File contents and edit receipts are data; the call records its failure separately.",
     ),
     (
@@ -187,6 +187,10 @@ fn outcome_fields_belong_to_their_producers() {
         let result = read(name, false, &fields);
         assert!(result.failed);
         assert_eq!(result.exit_code, Some(17));
+    }
+    for name in ["Edit", "MultiEdit"] {
+        assert!(read(name, false, &json!({"success":false,"replacements":0})).failed);
+        assert!(!read(name, false, &json!({"success":true})).failed);
     }
     for name in ["TaskCreate", "TaskUpdate", "TaskStop", "KillShell"] {
         let result = read(name, false, &fields);

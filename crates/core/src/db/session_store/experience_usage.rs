@@ -76,7 +76,7 @@ fn snapshot(
     // of its assistant message, which may span several requests. Forked requests
     // reference the original session; the copy is not another physical read.
     let mut stmt = conn.prepare(
-        "SELECT t.input, octet_length(t.output), r.ended_at_ms, m.created_at
+        "SELECT t.input, length(CAST(t.output AS BLOB)), r.ended_at_ms, m.created_at
          FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id
          LEFT JOIN deepseek_code_model_requests r ON r.id=t.request_id
          WHERE t.name='Read' AND t.is_error=0 AND t.output IS NOT NULL AND r.origin_session IS NULL",

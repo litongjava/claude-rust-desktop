@@ -134,7 +134,7 @@ async fn scenario(case: Scenario) {
     let paths = RuntimePaths::new(fixture.path().join("data")).unwrap();
     let store = SessionStore::new(paths.open_database().unwrap());
     let session = store.create(fixture.path(), model, provider).unwrap();
-    // The quote-heavy transcript reproduces the 16-fragment plan at the incident threshold.
+    // The quote-heavy transcript crosses the automatic threshold and requires fragment recovery.
     let original = format!(
         "{PREFIX}{}{}",
         "evidence\"".repeat(150_000),
@@ -215,7 +215,11 @@ async fn scenario(case: Scenario) {
         .shard_sql(&session, |db| get_messages_by_conversation(db, &session))
         .unwrap()
         .unwrap();
-    let threshold = format!("threshold {}", window * 80 / 100);
+    let threshold = deepseek_code_core::db::session_store::settings::default_autocompact_tokens(
+        u64::from(window),
+    )
+    .unwrap();
+    let threshold = format!("threshold {threshold}");
     assert!(
         events.iter().any(|event| {
             event["type"] == "compaction_notice"
@@ -271,8 +275,8 @@ async fn scenario(case: Scenario) {
         assert_eq!(result["subtype"], "error_during_execution");
         let error = result["error"].as_str().unwrap();
         for detail in [
-            "fragment 1/16",
-            "0 of 7 recovery generations",
+            "fragment 1/2",
+            "0 of 8 recovery generations",
             "original history retained",
             "Invalid provider SSE JSON",
             "trailing characters at line 2 column 1",
@@ -454,8 +458,7 @@ async fn manual_native_compaction(sdk: bool, outcome: ProviderOutcome) {
                 requests.fetch_add(1, Ordering::SeqCst)
             } else {
                 assert!(uri.path().ends_with("/responses"));
-                fallbacks.fetch_add(1, Ordering::SeqCst);
-                0
+                fallbacks.fetch_add(1, Ordering::SeqCst)
             };
             async move {
                 if outcome == ProviderOutcome::Fallback {
@@ -471,6 +474,9 @@ async fn manual_native_compaction(sdk: bool, outcome: ProviderOutcome) {
                         "busy",
                     )
                         .into_response();
+                }
+                if !is_native {
+                    return summary_response();
                 }
                 Json(json!({"object":"response.compaction","output":[
                     {"type":"compaction","id":"compact-test","encrypted_content":"fixture-context"}
@@ -549,18 +555,22 @@ async fn manual_native_compaction(sdk: bool, outcome: ProviderOutcome) {
             diagnostic.contains("429") && diagnostic.contains("summary compaction failed"),
             "{diagnostic}"
         );
-        assert_eq!(native.load(Ordering::SeqCst), attempts);
+        assert_eq!(native.load(Ordering::SeqCst), 1);
         assert_eq!(summary.load(Ordering::SeqCst), attempts);
         assert_eq!(store.history(&id).unwrap(), before);
     } else {
         assert_eq!(
             native.load(Ordering::SeqCst),
-            1 + usize::from(retry),
+            1,
             "{diagnostic}"
         );
         assert_eq!(
             summary.load(Ordering::SeqCst),
-            usize::from(outcome == ProviderOutcome::Fallback)
+            if retry {
+                2
+            } else {
+                usize::from(outcome == ProviderOutcome::Fallback)
+            }
         );
         assert_eq!(store.history(&id).unwrap().len(), before.len() + 1);
     }
@@ -682,8 +692,7 @@ async fn manual_fallback_replays_the_same_twelve_read_results_as_native() {
     );
     let requests = requests.lock().unwrap();
     let (summary, native) = requests.split_last().unwrap();
-    let budget = deepseek_code_core::config::OrchestrationConfig::max_retries() as usize + 1;
-    assert_eq!(native.len(), budget);
+    assert_eq!(native.len(), 1);
     assert!(!summary.0);
     let (instruction, history) = summary.1.as_array().unwrap().split_last().unwrap();
     assert!(instruction.to_string().contains("review-focus"));

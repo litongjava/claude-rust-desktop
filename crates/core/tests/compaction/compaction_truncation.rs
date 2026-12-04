@@ -116,6 +116,19 @@ struct Config {
 }
 
 impl Config {
+    // Advertise a model whose safe input budget is 64k after the 10% context
+    // reserve, output cap and 1024-token protocol margin. This fixes fragment
+    // boundaries for recovery scenarios independently of a global size cap.
+    fn fragmented(
+        format: &'static str,
+        max_tokens: u32,
+        behavior: Behavior,
+        history: History,
+    ) -> Self {
+        let window = ((64_000 + max_tokens + 1024) * 10).div_ceil(9);
+        Self::new(format, window, max_tokens, behavior, history)
+    }
+
     fn new(
         format: &'static str,
         window: u32,
@@ -796,9 +809,8 @@ async fn fragment_requests_start_at_the_configured_budget_and_keep_the_target() 
 #[tokio::test]
 async fn truncation_at_the_model_cap_splits_by_tokens_and_merges_in_order() {
     for format in ["openai", "anthropic"] {
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            128_000,
             4096,
             Behavior::TruncateAbove(60_000),
             History::Marked,
@@ -889,9 +901,8 @@ async fn truncation_at_the_model_cap_splits_by_tokens_and_merges_in_order() {
 #[tokio::test]
 async fn a_truncated_merge_splits_at_the_configured_budget_and_reports_its_own_stage() {
     for format in ["openai", "anthropic"] {
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            128_000,
             16_384,
             Behavior::TruncateMergeOnce,
             History::Unique(30_000),
@@ -983,9 +994,8 @@ async fn a_truncated_merge_splits_at_the_configured_budget_and_reports_its_own_s
 #[tokio::test]
 async fn a_persistently_truncated_merge_stops_at_the_depth_limit_and_reuses_fragments() {
     for format in ["openai", "anthropic"] {
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            128_000,
             16_384,
             Behavior::TruncateMergeSwitch,
             History::Unique(30_000),
@@ -1155,9 +1165,8 @@ async fn a_failing_fragment_keeps_the_others_and_spends_only_its_own_allowance()
     for format in ["openai", "anthropic"] {
         // The first planned fragment carries a block that truncates at every
         // depth, so it exhausts its own allowance; the notes behind it finish.
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            128_000,
             8192,
             Behavior::TruncateContaining("ALPHA"),
             History::Poisoned {
@@ -1828,10 +1837,9 @@ async fn local_summary_recovery_handles_truncation() {
 async fn a_very_long_history_is_split_at_the_single_request_ceiling() {
     // About 850k tokens of history: the earlier planner sent this as one
     // request whose length target the model could not reach. Every request now
-    // stays within the 64K single-request ceiling and the compaction finishes.
-    let fixture = start(Config::new(
+    // stays within the fixture model's 64K input budget and the compaction finishes.
+    let fixture = start(Config::fragmented(
         "openai",
-        1_000_000,
         16_384,
         Behavior::TruncateAbove(100_000),
         History::Unique(250_000),
@@ -1875,12 +1883,11 @@ async fn a_very_long_history_is_split_at_the_single_request_ceiling() {
 #[tokio::test]
 async fn a_recovery_merge_above_the_single_request_ceiling_is_never_sent() {
     for format in ["openai", "anthropic"] {
-        // The 1M window accepts a ~79k-token merge, but the single-request
+        // The model window can hold a ~79k-token merge, but its safe input
         // ceiling does not: the two child summaries are the widest the result
         // limit accepts. The merge must be refused before it is sent.
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            1_000_000,
             16_384,
             Behavior::WideSummaryAbove(40_000),
             History::Poisoned {
@@ -1951,9 +1958,8 @@ async fn a_large_history_isolates_one_failed_fragment_and_reuses_the_rest() {
     // About 800k tokens in thirteen fragments: the first carries a block that
     // truncates at every depth and spends only its own allowance, while the
     // other twelve complete and are cached.
-    let fixture = start(Config::new(
+    let fixture = start(Config::fragmented(
         "openai",
-        128_000,
         8192,
         Behavior::TruncateContaining("ALPHA"),
         History::Poisoned {
@@ -2027,9 +2033,8 @@ async fn long_summaries_form_smaller_groups_and_pass_a_single_one_through() {
     // Six fragments answer with ~10.7k-token summaries, so only five fit one
     // merge request. The sixth is passed to the next layer instead of being
     // merged alone, which would waste a request.
-    let fixture = start(Config::new(
+    let fixture = start(Config::fragmented(
         "openai",
-        1_000_000,
         16_384,
         Behavior::LongSummaryAlways,
         History::Unique(110_000),
@@ -2233,9 +2238,8 @@ async fn an_empty_answer_at_the_configured_budget_is_retried_once_before_splitti
     // re-requested once at that same budget; only when that also fails does
     // the branch split, still at the configured budget.
     for format in ["openai", "anthropic"] {
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            128_000,
             16_384,
             Behavior::EmptyAbove(40_000),
             History::Marked,
@@ -2299,9 +2303,8 @@ async fn an_empty_summary_is_recovered_by_the_same_budget_retry() {
     // The first answer is empty at the configured budget and the retry
     // succeeds: the branch never splits, and the summary is installed.
     for format in ["openai", "anthropic"] {
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            128_000,
             16_384,
             Behavior::EmptyOnceAbove(40_000),
             History::Marked,
@@ -2483,9 +2486,8 @@ async fn an_oversized_fragment_splits_at_the_configured_budget_without_retrying(
     // so the branch splits at the configured budget instead of retrying the
     // same request or escalating.
     for format in ["openai", "anthropic"] {
-        let fixture = start(Config::new(
+        let fixture = start(Config::fragmented(
             format,
-            128_000,
             16_384,
             Behavior::OversizedAbove(40_000),
             History::Marked,

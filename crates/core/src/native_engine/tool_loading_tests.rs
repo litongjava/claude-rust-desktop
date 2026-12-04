@@ -89,31 +89,13 @@ fn the_request_carries_only_the_core_tools_by_default() {
     let executor = executor(temp.path());
     let names = names(&executor);
     let reminder = loadable_reminder(&executor).expect("on-demand tools");
-    for name in [
-        "Bash",
-        "Read",
-        "Write",
-        "Edit",
-        "MultiEdit",
-        "Grep",
-        "Glob",
-        "Skill",
-        "ToolLoad",
-        "AskUserQuestion",
-        "EnterPlanMode",
-        "ExitPlanMode",
-        "TaskGet",
-        "TaskStop",
-        "TodoRead",
-        "TodoWrite",
-        "WebFetch",
-        "WebSearch",
-    ] {
-        assert!(
-            names.contains(&name.to_owned()),
-            "{name} missing: {names:?}"
-        );
-    }
+    let mut expected: Vec<_> = crate::services::customization::CORE_TOOLS
+        .iter()
+        .copied()
+        .filter(|name| *name != "CompactContext") // requires interactive context usage
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(names, expected);
     for name in ["TodoRead", "TodoWrite"] {
         assert!(!reminder.contains(name), "resident {name} in {reminder}");
     }
@@ -123,12 +105,11 @@ fn the_request_carries_only_the_core_tools_by_default() {
         "NotebookEdit",
         "computer_use",
         "ContextSearch",
-        "Agent",
         "Workflow",
     ] {
         assert!(
             !names.contains(&name.to_owned()),
-            "{name} stays on demand: {names:?}"
+            "{name} unexpectedly resident: {names:?}"
         );
     }
 }
@@ -285,6 +266,7 @@ fn enabling_a_tool_adds_it_to_the_request_without_changing_the_other_switch() {
 #[tokio::test]
 async fn tool_load_loads_the_real_definition_and_the_tool_runs_after_the_next_request() {
     let temp = tempfile::tempdir().unwrap();
+    write_switches(temp.path(), &[("ListDir", false, true)]);
     std::fs::write(temp.path().join("sample.txt"), "haystack").unwrap();
     let mut executor = executor(temp.path());
     let exposed: std::collections::HashSet<String> = names(&executor).into_iter().collect();
@@ -402,10 +384,10 @@ fn only_a_paired_tool_load_result_restores_the_tools_of_this_session() {
 
     // The Anthropic shape read the same way.
     let anthropic = vec![
-        json!({"role":"assistant","content":[{"type":"tool_use","id":"a1","name":"ToolLoad","input":{"names":["ListDir"]}}]}),
-        json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"a1","content":loaded(&["ListDir"]).to_string()}]}),
+        json!({"role":"assistant","content":[{"type":"tool_use","id":"a1","name":"ToolLoad","input":{"names":["ListAgents"]}}]}),
+        json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"a1","content":loaded(&["ListAgents"]).to_string()}]}),
     ];
-    assert!(restore(anthropic).contains(&"ListDir".to_owned()));
+    assert!(restore(anthropic).contains(&"ListAgents".to_owned()));
 
     // An error result never loads, even with the right pairing.
     let errored = vec![
@@ -451,7 +433,7 @@ async fn removed_git_tools_cannot_be_restored_configured_or_called() {
     let removed = ["git_status", "git_diff", "git_log", "git_add", "git_commit", "smart_project_scan"];
     // A stored successful ToolLoad result still names them, alongside a real
     // tool that must keep restoring.
-    let stored = ["git_status", "git_add", "ListDir"];
+    let stored = ["git_status", "git_add", "ListAgents"];
     let mut restored = executor(temp.path());
     restored.messages = vec![
         json!({"role":"assistant","content":"","tool_calls":[{"id":"old","type":"function","function":{"name":"ToolLoad","arguments":"{\"names\":[\"git_status\",\"git_add\"]}"}}]}),
@@ -462,7 +444,7 @@ async fn removed_git_tools_cannot_be_restored_configured_or_called() {
     for name in removed {
         assert!(!sent.contains(&name.to_owned()), "{name} was restored: {sent:?}");
     }
-    assert!(sent.contains(&"ListDir".to_owned()), "{sent:?}");
+    assert!(sent.contains(&"ListAgents".to_owned()), "{sent:?}");
 
     // An old settings file that enables them is equally inert.
     write_switches(
@@ -931,17 +913,17 @@ async fn tool_load_returns_the_description_override() {
     let temp = tempfile::tempdir().unwrap();
     let mut customization = crate::services::customization::Customization::default();
     customization.tool_descriptions.insert(
-        "ListDir".to_owned(),
+        "ListAgents".to_owned(),
         "Find archived recordings in a folder".to_owned(),
     );
     crate::services::customization::save(temp.path(), &customization, &[]).unwrap();
     let mut executor = executor(temp.path());
     let (_, output, failed) = executor
-        .execute_tool_call("ToolLoad", &json!({"names":["ListDir"]}), "search")
+        .execute_tool_call("ToolLoad", &json!({"names":["ListAgents"]}), "search")
         .await;
     assert!(!failed, "{output}");
     let value: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(value["loaded_tools"], json!(["ListDir"]), "{output}");
+    assert_eq!(value["loaded_tools"], json!(["ListAgents"]), "{output}");
     assert_eq!(
         value["tools"][0]["description"],
         "Find archived recordings in a folder"
@@ -953,18 +935,21 @@ fn the_loadable_reminder_shows_custom_text_uncut_and_the_whole_description_other
     let temp = tempfile::tempdir().unwrap();
     let mut customization = crate::services::customization::Customization::default();
     let custom = format!(
-        "Run directory listings for the project and {}.\nSecond line.",
+        "List agents for the project and {}.\nSecond line.",
         "keep every word ".repeat(10)
     );
     customization
         .tool_summaries
-        .insert("ListDir".to_owned(), custom.clone());
+        .insert("ListAgents".to_owned(), custom.clone());
     crate::services::customization::save(temp.path(), &customization, &[]).unwrap();
     let mut executor = executor(temp.path());
     let reminder = loadable_reminder(&executor).unwrap();
-    let line = reminder.lines().find(|line| line.starts_with("- ListDir:")).unwrap();
+    let line = reminder
+        .lines()
+        .find(|line| line.starts_with("- ListAgents:"))
+        .unwrap();
     let one_line = custom.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(line, format!("- ListDir: {one_line}"));
+    assert_eq!(line, format!("- ListAgents: {one_line}"));
     // A tool without any custom text keeps its complete description.
     let full = format!("First sentence. {}\nSecond line.", "keep every word ".repeat(10));
     executor.mcp_states = std::collections::BTreeMap::from([("fixture".to_owned(), McpState::OnDemand)]);
@@ -1023,24 +1008,28 @@ async fn tool_load_loads_a_tool_named_in_the_first_message_reminder() {
     let temp = tempfile::tempdir().unwrap();
     let mut executor = executor(temp.path());
     let reminder = loadable_reminder(&executor).expect("built-in tools are listed");
-    // ListDir is on demand by default, so the reminder names it.
-    assert!(reminder.contains("- ListDir:"), "{reminder}");
+    // ListAgents is on demand by default, so the reminder names it.
+    assert!(reminder.contains("- ListAgents:"), "{reminder}");
     for absent in ["# Tool directory", "MCP tools available on demand"] {
         assert!(!reminder.contains(absent), "{reminder}");
     }
 
     let (_, output, failed) = executor
-        .execute_tool_call("ToolLoad", &json!({"names":["ListDir"]}), "from-reminder")
+        .execute_tool_call(
+            "ToolLoad",
+            &json!({"names":["ListAgents"]}),
+            "from-reminder",
+        )
         .await;
     assert!(!failed, "{output}");
     let value: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(value["loaded_tools"], json!(["ListDir"]), "{output}");
-    assert!(names(&executor).contains(&"ListDir".to_owned()));
+    assert_eq!(value["loaded_tools"], json!(["ListAgents"]), "{output}");
+    assert!(names(&executor).contains(&"ListAgents".to_owned()));
 }
 
 /// Loading a tool appends it after the resident tools in load order, so the
-/// cached request prefix never moves. Loading WebFetch then ListDir must not
-/// fall back to the alphabetical ListDir, WebFetch.
+/// cached request prefix never moves. Loading Monitor then ListAgents must not
+/// fall back to the alphabetical ListAgents, Monitor.
 #[tokio::test]
 async fn loaded_tools_are_appended_after_the_resident_prefix_in_load_order() {
     let temp = tempfile::tempdir().unwrap();
@@ -1050,7 +1039,7 @@ async fn loaded_tools_are_appended_after_the_resident_prefix_in_load_order() {
     let resident_prefix = serde_json::to_string(&resident).unwrap();
     executor.exposed_tools = Some(resident_names.iter().cloned().collect());
 
-    for (name, id) in [("Monitor", "load-mon"), ("ListDir", "load-dir")] {
+    for (name, id) in [("Monitor", "load-mon"), ("ListAgents", "load-agents")] {
         let (_, output, failed) = executor
             .execute_tool_call("ToolLoad", &json!({"names":[name]}), id)
             .await;
@@ -1066,7 +1055,7 @@ async fn loaded_tools_are_appended_after_the_resident_prefix_in_load_order() {
     );
     assert_eq!(
         &after_names[resident_names.len()..],
-        ["Monitor", "ListDir"],
+        ["Monitor", "ListAgents"],
         "loaded tools follow the order they were loaded: {after_names:?}"
     );
     assert_eq!(
@@ -1185,7 +1174,7 @@ fn on_demand_mcp_tools_are_listed_with_builtins_first() {
         .expect("the second on-demand tool is listed");
     assert_eq!(line, format!("- mcp__gh__noisy: {} A second line stays on the same line", "x".repeat(200)), "{prompt}");
     // Built-ins come before the MCP block.
-    let builtin = prompt.find("- ListDir:").unwrap();
+    let builtin = prompt.find("- ListAgents:").unwrap();
     let mcp = prompt.find("- mcp__gh__create_issue:").unwrap();
     assert!(builtin < mcp, "{prompt}");
 
@@ -1335,15 +1324,15 @@ fn on_demand_mcp_tool_not_loaded_is_refused() {
 fn a_restricted_agent_without_discovery_still_receives_its_granted_tools() {
     let temp = tempfile::tempdir().unwrap();
     let mut executor = executor(temp.path());
-    executor.allowed_tools = Some(vec!["TodoRead".into(), "ListDir".into()]);
+    executor.allowed_tools = Some(vec!["TodoRead".into(), "ListAgents".into()]);
     let visible = names(&executor);
-    assert!(visible.contains(&"ListDir".to_owned()), "{visible:?}");
+    assert!(visible.contains(&"ListAgents".to_owned()), "{visible:?}");
     assert!(visible.contains(&"TodoRead".to_owned()), "{visible:?}");
     assert!(!visible.contains(&"TodoWrite".to_owned()), "{visible:?}");
 
     // With ToolLoad granted the agent keeps the normal on-demand rule.
-    executor.allowed_tools = Some(vec!["Read".into(), "ListDir".into(), "ToolLoad".into()]);
-    assert!(!names(&executor).contains(&"ListDir".to_owned()));
+    executor.allowed_tools = Some(vec!["Read".into(), "ListAgents".into(), "ToolLoad".into()]);
+    assert!(!names(&executor).contains(&"ListAgents".to_owned()));
 }
 
 #[test]
@@ -1596,8 +1585,8 @@ async fn a_restored_search_reaches_the_first_responses_request() {
     // The stored history a resumed session would load: a real assistant search
     // and its matching successful result.
     let history = vec![
-        json!({"role":"assistant","content":"","tool_calls":[{"id":"s1","type":"function","function":{"name":"ToolLoad","arguments":"{\"names\":[\"ListDir\"]}"}}]}),
-        json!({"role":"tool","tool_call_id":"s1","content":json!({"success":true,"loaded_tools":["ListDir"],"tools":[]}).to_string()}),
+        json!({"role":"assistant","content":"","tool_calls":[{"id":"s1","type":"function","function":{"name":"ToolLoad","arguments":"{\"names\":[\"ListAgents\"]}"}}]}),
+        json!({"role":"tool","tool_call_id":"s1","content":json!({"success":true,"loaded_tools":["ListAgents"],"tools":[]}).to_string()}),
         json!({"role":"user","content":"Continue"}),
     ];
     let mut executor = ToolLoopExecutor::new(
@@ -1620,7 +1609,7 @@ async fn a_restored_search_reaches_the_first_responses_request() {
     server.abort();
     let requests = captured.lock().await;
     let names = request_tool_names(&requests[0], "responses");
-    assert!(names.contains(&"ListDir".to_owned()), "{names:?}");
+    assert!(names.contains(&"ListAgents".to_owned()), "{names:?}");
 }
 
 /// A settings change saved between the request and the response takes effect
@@ -1724,6 +1713,7 @@ async fn every_transport_adds_loaded_tools_to_the_next_request() {
     let _ = crate::config::OrchestrationConfig::init_global();
     for format in ["anthropic", "openai", "responses"] {
         let root = tempfile::tempdir().unwrap();
+        write_switches(root.path(), &[("ListDir", false, true)]);
         std::fs::write(root.path().join("needle.txt"), "inside").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2774,6 +2764,7 @@ async fn every_attempt_of_a_request_shares_one_tool_schema_and_estimation() {
     let _ = crate::config::OrchestrationConfig::init_global();
     for format in ["anthropic", "openai", "responses"] {
         let root = tempfile::tempdir().unwrap();
+        write_switches(root.path(), &[("ListDir", false, true)]);
         std::fs::write(root.path().join("needle.txt"), "inside").unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2964,7 +2955,7 @@ async fn tool_load_loads_multiple_exact_names_and_handles_already_loaded_names()
     let root = tempfile::tempdir().unwrap();
     let mut executor = executor(root.path());
     let wanted = [
-        "ListDir",
+        "ListAgents",
         "Monitor",
         "NotebookEdit",
         "TaskCreate",
@@ -2973,7 +2964,7 @@ async fn tool_load_loads_multiple_exact_names_and_handles_already_loaded_names()
     let (_, output, failed) = executor
         .execute_tool_call(
             "ToolLoad",
-            &json!({"names":wanted.into_iter().chain(["ListDir", "Read"]).collect::<Vec<_>>()}),
+            &json!({"names":wanted.into_iter().chain(["ListAgents", "Read"]).collect::<Vec<_>>()}),
             "load",
         )
         .await;
@@ -2984,11 +2975,15 @@ async fn tool_load_loads_multiple_exact_names_and_handles_already_loaded_names()
     assert_eq!(result["tools"].as_array().unwrap().len(), wanted.len());
     assert!(!result["tools"][0]["input_schema"].is_null());
     let (_, output, failed) = executor
-        .execute_tool_call("ToolLoad", &json!({"names":["ListDir", "Read"]}), "repeat")
+        .execute_tool_call(
+            "ToolLoad",
+            &json!({"names":["ListAgents", "Read"]}),
+            "repeat",
+        )
         .await;
     assert!(!failed, "{output}");
     let result: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(result["already_available"], json!(["ListDir", "Read"]));
+    assert_eq!(result["already_available"], json!(["ListAgents", "Read"]));
     assert_eq!(result["loaded_tools"], json!([]));
     assert_eq!(result["tools"], json!([]));
 }
@@ -2999,12 +2994,12 @@ async fn tool_load_reports_unknown_and_unavailable_names_without_loading_a_parti
     write_switches(root.path(), &[("WebSearch", false, false)]);
     let mut executor = executor(root.path()).with_allowed_tools(Some(vec![
         "ToolLoad".into(),
-        "ListDir".into(),
+        "ListAgents".into(),
         "WebSearch".into(),
     ]));
     let input = json!({"names":[
-        "ListDir", "WebSearch", "WebFetch", "listdir", "NoSuchTool",
-        "select:ListDir", "web fetch", "ListDir,WebFetch", "git_status",
+        "ListAgents", "WebSearch", "WebFetch", "listagents", "NoSuchTool",
+        "select:ListAgents", "web fetch", "ListAgents,WebFetch", "git_status",
     ]});
     let (_, output, failed) = executor.execute_tool_call("ToolLoad", &input, "load").await;
     assert!(failed, "{output}");
@@ -3012,11 +3007,11 @@ async fn tool_load_reports_unknown_and_unavailable_names_without_loading_a_parti
     assert_eq!(
         result["unknown"],
         json!([
-            "listdir",
+            "listagents",
             "NoSuchTool",
-            "select:ListDir",
+            "select:ListAgents",
             "web fetch",
-            "ListDir,WebFetch",
+            "ListAgents,WebFetch",
             "git_status",
         ])
     );
@@ -3031,7 +3026,7 @@ async fn tool_load_reports_unknown_and_unavailable_names_without_loading_a_parti
     assert!(result["content"]
         .as_str()
         .unwrap()
-        .contains("Unknown tools: listdir"));
+        .contains("Unknown tools: listagents"));
     assert!(executor.loaded_tools.is_empty());
 }
 

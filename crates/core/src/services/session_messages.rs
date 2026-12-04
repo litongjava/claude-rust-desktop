@@ -1949,11 +1949,29 @@ mod tests {
 
     #[test]
     fn managed_worktree_peers_share_source_identity_and_inbox() {
+        assert_managed_peer_delivery(false);
+    }
+
+    #[test]
+    fn linked_peer_receives_messages_with_an_explicit_main_worktree() {
+        assert_managed_peer_delivery(true);
+    }
+
+    fn assert_managed_peer_delivery(explicit_main: bool) {
         let (_temp, context, store, sender, recipient) = fixture();
         let source = store
             .workspace(&sender, &context.paths.data_dir.join("data/workspaces"))
             .unwrap();
         bind_managed_worktree(&context, &store, &recipient);
+        if explicit_main {
+            // The linked checkout reports this shared setting through git config
+            // while rev-parse resolves its own top level.
+            crate::worktree::session::git(
+                &source,
+                &["config", "--local", "core.worktree", source.to_str().unwrap()],
+            )
+            .unwrap();
+        }
         assert_ne!(
             store
                 .workspace(&recipient, &context.paths.data_dir.join("data/workspaces"))

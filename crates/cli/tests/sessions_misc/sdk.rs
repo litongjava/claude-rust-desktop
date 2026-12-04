@@ -270,9 +270,13 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
                 }
             } else if matches!(state.mode, Mode::ToolLoad) {
                 if count == 1 {
-                    ("search-1", "ToolLoad", json!({"names":["ListDir"]}))
+                    ("search-1", "ToolLoad", json!({"names":["brief"]}))
                 } else {
-                    ("list-1", "ListDir", json!({"path":"."}))
+                    (
+                        "summary-1",
+                        "brief",
+                        json!({"operation":"code_summary","code":"first\nsecond"}),
+                    )
                 }
             } else if matches!(state.mode, Mode::Question) {
                 (
@@ -358,9 +362,13 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
                 json!({"tool_calls":[{"index":0,"id":if count==1 {"agent-1"}else{"write-1"},"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
             } else if matches!(state.mode, Mode::ToolLoad) {
                 let (id, name, args) = if count == 1 {
-                    ("search-1", "ToolLoad", json!({"names":["ListDir"]}))
+                    ("search-1", "ToolLoad", json!({"names":["brief"]}))
                 } else {
-                    ("list-1", "ListDir", json!({"path":"."}))
+                    (
+                        "summary-1",
+                        "brief",
+                        json!({"operation":"code_summary","code":"first\nsecond"}),
+                    )
                 };
                 json!({"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
             } else if matches!(state.mode, Mode::Question) {
@@ -552,8 +560,8 @@ impl ResponsesServer {
                         seen.len()
                     };
                     let stream = match step {
-                        1 => responses_tool_call("search-1", "ToolLoad", json!({"names":["ListDir"]})),
-                        2 => responses_tool_call("list-1", "ListDir", json!({"path":"."})),
+                        1 => responses_tool_call("search-1", "ToolLoad", json!({"names":["brief"]})),
+                        2 => responses_tool_call("summary-1", "brief", json!({"operation":"code_summary","code":"first\nsecond"})),
                         _ => responses_text(&format!("reply-{step}")),
                     };
                     ([("content-type", "text/event-stream")], stream).into_response()
@@ -2836,7 +2844,7 @@ async fn sdk_cli_requests_default_core_tools_and_loads_an_on_demand_one() {
             client.frame("control_response").await["response"]["subtype"],
             "success"
         );
-        client.send(user("List the fixture files")).await;
+        client.send(user("Summarize the fixture code")).await;
         let init = client.frame("system").await;
         assert_eq!(init["subtype"], "init");
         let advertised = init["tools"].as_array().unwrap();
@@ -2867,26 +2875,11 @@ async fn sdk_cli_requests_default_core_tools_and_loads_an_on_demand_one() {
         let first = request_tool_names(&requests[0], anthropic);
         // Exactly the built-in defaults, each once. MCP tools keep their own
         // loading rules and are not part of the switches.
-        let mut core = vec![
-            "Bash",
-            "Read",
-            "Write",
-            "Edit",
-            "MultiEdit",
-            "Grep",
-            "Glob",
-            "Skill",
-            "ToolLoad",
-            "AskUserQuestion",
-            "EnterPlanMode",
-            "ExitPlanMode",
-            "TaskGet",
-            "TaskStop",
-            "TodoRead",
-            "TodoWrite",
-            "WebFetch",
-            "WebSearch",
-        ];
+        let mut core: Vec<_> = deepseek_code_core::services::customization::CORE_TOOLS
+            .iter()
+            .copied()
+            .filter(|name| *name != "CompactContext") // requires an interactive terminal
+            .collect();
         let seen: Vec<String> = first
             .iter()
             .filter(|name| !name.starts_with("mcp__") && !matches!(name.as_str(), "ListMcpResources" | "ReadMcpResource"))
@@ -2898,7 +2891,7 @@ async fn sdk_cli_requests_default_core_tools_and_loads_an_on_demand_one() {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), first.len(), "duplicate tool: {first:?}");
-        for name in ["ListDir", "Agent", "Workflow"] {
+        for name in ["brief", "ListDir", "Workflow"] {
             assert!(!first.contains(&name.to_owned()), "{name}: {first:?}");
         }
         // Retired model-facing tools: plan_mode is gone, and TaskOutput was
@@ -2908,10 +2901,10 @@ async fn sdk_cli_requests_default_core_tools_and_loads_an_on_demand_one() {
         }
         let second = request_tool_names(&requests[1], anthropic);
         let mut expected = first;
-        expected.push("ListDir".into());
+        expected.push("brief".into());
         assert_eq!(second, expected);
-        // The loaded tool really ran on the fixture directory.
-        assert!(requests[2].to_string().contains("fixture.txt"));
+        // The result contains the line count computed by the loaded tool.
+        assert!(requests[2].to_string().contains("Code file with 2 lines"));
         drop(requests);
         assert!(client.finish().await.0.success());
     }
@@ -2930,7 +2923,7 @@ async fn sdk_cli_resumes_a_searched_tool_after_the_process_restarts() {
             client.frame("control_response").await["response"]["subtype"],
             "success"
         );
-        client.send(user("List the fixture files")).await;
+        client.send(user("Summarize the fixture code")).await;
         let result = client.result().await;
         assert_eq!(result["is_error"], false, "{result}");
         let session = result["session_id"].as_str().unwrap().to_owned();
@@ -2945,7 +2938,7 @@ async fn sdk_cli_resumes_a_searched_tool_after_the_process_restarts() {
         assert_eq!(result["is_error"], false, "{result}");
         let requests = resumed.fixture.requests.lock().unwrap();
         let names = request_tool_names(&requests[0], anthropic);
-        assert!(names.contains(&"ListDir".to_owned()), "restored: {names:?}");
+        assert!(names.contains(&"brief".to_owned()), "restored: {names:?}");
         drop(requests);
         assert!(client.finish().await.0.success());
         resumed.task.abort();
@@ -2953,12 +2946,12 @@ async fn sdk_cli_resumes_a_searched_tool_after_the_process_restarts() {
         // A new session in the same data directory starts from the defaults.
         let fresh = Server::start(anthropic, Mode::ToolLoad).await;
         let mut client = Client::start(root.path(), &fresh, &["--permission-mode", "bypass"]);
-        client.send(user("List the fixture files")).await;
+        client.send(user("Summarize the fixture code")).await;
         let result = client.result().await;
         assert_eq!(result["is_error"], false, "{result}");
         let requests = fresh.fixture.requests.lock().unwrap();
         let names = request_tool_names(&requests[0], anthropic);
-        assert!(!names.contains(&"ListDir".to_owned()), "isolated: {names:?}");
+        assert!(!names.contains(&"brief".to_owned()), "isolated: {names:?}");
         drop(requests);
         assert!(client.finish().await.0.success());
         fresh.task.abort();
@@ -2987,7 +2980,7 @@ async fn sdk_cli_resumes_a_searched_tool_in_the_responses_protocol() {
         client.frame("control_response").await["response"]["subtype"],
         "success"
     );
-    client.send(user("List the fixture files")).await;
+    client.send(user("Summarize the fixture code")).await;
     let result = client.result().await;
     assert_eq!(result["is_error"], false, "{result}");
     let session = result["session_id"].as_str().unwrap().to_owned();
@@ -2995,8 +2988,8 @@ async fn sdk_cli_resumes_a_searched_tool_in_the_responses_protocol() {
     {
         let requests = server.requests.lock().unwrap();
         assert_eq!(requests.len(), 3, "{requests:#?}");
-        assert!(!responses_tool_names(&requests[0]).contains(&"ListDir".to_owned()));
-        assert!(responses_tool_names(&requests[1]).contains(&"ListDir".to_owned()));
+        assert!(!responses_tool_names(&requests[0]).contains(&"brief".to_owned()));
+        assert!(responses_tool_names(&requests[1]).contains(&"brief".to_owned()));
     }
     server.task.abort();
 
@@ -3011,7 +3004,7 @@ async fn sdk_cli_resumes_a_searched_tool_in_the_responses_protocol() {
     let requests = resumed.requests.lock().unwrap();
     assert!(!requests.is_empty(), "the resumed process sent no request");
     let names = responses_tool_names(&requests[0]);
-    assert!(names.contains(&"ListDir".to_owned()), "restored: {names:?}");
+    assert!(names.contains(&"brief".to_owned()), "restored: {names:?}");
     drop(requests);
     assert!(client.finish().await.0.success());
 }
@@ -3027,7 +3020,7 @@ async fn sdk_cli_rejects_a_tool_with_both_switches_off() {
         deepseek_code_core::services::customization::save(
             &data,
             &deepseek_code_core::services::customization::Customization {
-                tool_loading: [("ListDir".to_owned(), deepseek_code_core::services::customization::ToolLoading { enabled: false, on_demand: false })]
+                tool_loading: [("brief".to_owned(), deepseek_code_core::services::customization::ToolLoading { enabled: false, on_demand: false })]
                     .into_iter()
                     .collect(),
                 ..Default::default()
@@ -3041,11 +3034,11 @@ async fn sdk_cli_rejects_a_tool_with_both_switches_off() {
             client.frame("control_response").await["response"]["subtype"],
             "success"
         );
-        client.send(user("List the fixture files")).await;
+        client.send(user("Summarize the fixture code")).await;
         let result = client.result().await;
         assert_eq!(result["is_error"], false, "{result}");
         let requests = server.fixture.requests.lock().unwrap();
-        assert!(!request_tool_names(&requests[1], anthropic).contains(&"ListDir".to_owned()));
+        assert!(!request_tool_names(&requests[1], anthropic).contains(&"brief".to_owned()));
         // The explicitly named tool is reported with its reason, not a generic miss.
         assert!(
             requests[1].to_string().contains("disabled by tool settings"),
