@@ -654,24 +654,29 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
     let owner = Consumer::attach(&ctx.paths.data_dir, &recipient)?.unwrap();
     let clipped = Arc::new(AtomicBool::new(false));
     let saw_short_deadline = clipped.clone();
-    let first_sender = messages[0].1.clone();
-    let second_sender = messages[1].1.clone();
+    // A slow machine can spend the 250 ms discovery clock on the first delivery
+    // and leave the second sender to the next poll. Keep Git slow until one poll
+    // reaches two senders, whichever poll that is.
+    let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let in_this_poll = lookups.clone();
     install_lookup(&owner, move |cwd, end| {
-        if cwd == first_sender {
-            // Spend more than half the shared 2.5 s allowance on the first sender.
-            std::thread::sleep(Duration::from_millis(1400));
-        } else if cwd == second_sender && !saw_short_deadline.load(Ordering::Relaxed) {
-            // A fresh lookup gets 2 s. Only the balance can reach this sender.
+        if !saw_short_deadline.load(Ordering::Relaxed) {
+            let delay = Duration::from_millis(1400);
             let remaining = end.saturating_duration_since(Instant::now());
-            assert!(remaining < Duration::from_millis(1400), "{remaining:?}");
-            saw_short_deadline.store(true, Ordering::Relaxed);
-            std::thread::sleep(remaining);
+            if in_this_poll.fetch_add(1, Ordering::Relaxed) > 0 {
+                // A fresh lookup gets 2 s. Only the balance of the shared 2.5 s
+                // allowance can reach a second sender in the same poll.
+                assert!(remaining < delay, "{remaining:?}");
+                saw_short_deadline.store(true, Ordering::Relaxed);
+            }
+            std::thread::sleep(delay.min(remaining));
         }
         GitDirs::lookup(cwd, end)
     });
 
     let mut delivered = HashSet::new();
     for poll in 1..=10 {
+        lookups.store(0, Ordering::Relaxed);
         let start = Instant::now();
         let inputs = owner
             .delivery
@@ -688,10 +693,6 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
         if poll == 1 {
             assert!(wall < Duration::from_millis(3500), "{wall:?}");
             assert!((1..8).contains(&inputs.len()));
-            assert!(
-                clipped.load(Ordering::Relaxed),
-                "no lookup received the partial remaining budget"
-            );
         }
         for input in inputs {
             assert!(
@@ -731,6 +732,10 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
             break;
         }
     }
+    assert!(
+        clipped.load(Ordering::Relaxed),
+        "no lookup received the partial remaining budget"
+    );
     assert_eq!(delivered.len(), 9);
     assert!(owner.target.drain(8)?.is_empty());
     assert_eq!(store.history(&recipient)?.len(), 9);
