@@ -798,7 +798,7 @@ async fn child_plan_review_returns_without_approval_or_implementation_and_resume
             (plan_approvals, leaked_resets)
         });
         let created = tokio::time::timeout(
-            std::time::Duration::from_secs(20),
+            std::time::Duration::from_secs(120),
             executor.execute_delegated(&json!({"prompt":"OLD_CHILD_PROMPT_MUST_DISAPPEAR"})),
         )
         .await

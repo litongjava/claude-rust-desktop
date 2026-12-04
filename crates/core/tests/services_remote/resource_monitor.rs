@@ -89,21 +89,21 @@ fn anthropic_text_sse(text: &str) -> String {
     .collect()
 }
 
-/// Returns a healthy CPU sample for the first `healthy_calls` invocations and a
-/// breaching one afterwards. `healthy_calls = 0` models sustained pressure.
+/// Reports a breach on every sample, or only once the first model request has
+/// arrived, so preparing a slow first request cannot run into the breach.
 #[derive(Clone)]
 struct ScriptedSampler {
     calls: Arc<AtomicUsize>,
-    healthy_calls: usize,
+    requests: Option<Arc<AtomicUsize>>,
 }
 
 impl ScriptedSampler {
-    fn new(healthy_calls: usize) -> (Self, Arc<AtomicUsize>) {
+    fn new(requests: Option<Arc<AtomicUsize>>) -> (Self, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         (
             Self {
                 calls: calls.clone(),
-                healthy_calls,
+                requests,
             },
             calls,
         )
@@ -112,8 +112,12 @@ impl ScriptedSampler {
 
 impl SystemSampler for ScriptedSampler {
     fn sample(&mut self, _disk_targets: &[(String, PathBuf)]) -> ResourceSample {
-        let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let cpu_percent = if call > self.healthy_calls { 99.0 } else { 5.0 };
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let healthy = self
+            .requests
+            .as_ref()
+            .is_some_and(|requests| requests.load(Ordering::SeqCst) == 0);
+        let cpu_percent = if healthy { 5.0 } else { 99.0 };
         ResourceSample {
             cpu_percent: Some(cpu_percent),
             ..ResourceSample::default()
@@ -166,9 +170,8 @@ fn monitor_config(cooldown_secs: u64) -> ResourceMonitorConfig {
 
 struct Scenario {
     protocol: Protocol,
-    healthy_calls: usize,
-    /// When set, breach for this many samples and then stay healthy instead of
-    /// using `healthy_calls`.
+    healthy_until_request: bool,
+    /// When set, breach for this many samples and then stay healthy instead.
     initial_spike_calls: Option<usize>,
     tool_steps: usize,
     /// Delay the first response so a monitor tick is guaranteed to land between
@@ -307,7 +310,8 @@ async fn run(scenario: Scenario) -> Outcome {
                 (Box::new(sampler), calls)
             }
             None => {
-                let (sampler, calls) = ScriptedSampler::new(scenario.healthy_calls);
+                let (sampler, calls) =
+                    ScriptedSampler::new(scenario.healthy_until_request.then(|| step.clone()));
                 (Box::new(sampler), calls)
             }
         };
@@ -405,7 +409,7 @@ fn resource_alerts(
 async fn openai_mid_turn_injects_resource_alert() {
     let outcome = run(Scenario {
         protocol: Protocol::OpenAiChat,
-        healthy_calls: 1,
+        healthy_until_request: true,
         initial_spike_calls: None,
         tool_steps: 1,
         first_response_delay: Duration::from_millis(2600),
@@ -434,7 +438,7 @@ async fn openai_mid_turn_injects_resource_alert() {
 async fn anthropic_mid_turn_injects_resource_alert() {
     let outcome = run(Scenario {
         protocol: Protocol::Anthropic,
-        healthy_calls: 1,
+        healthy_until_request: true,
         initial_spike_calls: None,
         tool_steps: 1,
         first_response_delay: Duration::from_millis(2600),
@@ -462,7 +466,7 @@ async fn anthropic_mid_turn_injects_resource_alert() {
 async fn cooldown_suppresses_alerts_across_iterations() {
     let outcome = run(Scenario {
         protocol: Protocol::OpenAiChat,
-        healthy_calls: 0,
+        healthy_until_request: false,
         initial_spike_calls: None,
         tool_steps: 2,
         first_response_delay: Duration::ZERO,
@@ -497,7 +501,7 @@ async fn cooldown_suppresses_alerts_across_iterations() {
 async fn idle_spike_that_recovers_before_turn_is_not_injected() {
     let outcome = run(Scenario {
         protocol: Protocol::OpenAiChat,
-        healthy_calls: 0,
+        healthy_until_request: false,
         initial_spike_calls: Some(1),
         tool_steps: 1,
         first_response_delay: Duration::ZERO,
@@ -546,7 +550,7 @@ async fn idle_session_buffers_alerts_without_waking_or_queueing_input() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let (sampler, samples) = ScriptedSampler::new(0);
+    let (sampler, samples) = ScriptedSampler::new(None);
     let monitor = ResourceMonitor::start_with_sampler(
         monitor_config(300),
         dir.path().to_path_buf(),
