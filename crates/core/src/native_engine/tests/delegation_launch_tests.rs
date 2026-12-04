@@ -47,7 +47,7 @@ fn background_child_launch_does_not_repeat_the_agent_role() {
     // session. Passing the prompt again as `--append-system-prompt` would send
     // it twice, so the launch must not carry that flag. The launch itself needs
     // a matching `dcl` binary, so this guards the argument assembly in source.
-    let source = include_str!("delegation.rs");
+    let source = include_str!("../delegation.rs");
     assert!(
         !source.contains("--append-system-prompt"),
         "the bound definition already reaches the resumed child as its Agent role"

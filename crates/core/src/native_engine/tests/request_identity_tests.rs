@@ -346,7 +346,7 @@ fn request_identity_covers_every_model_provider_post() {
             "core/src/native_engine/auto_permissions.rs",
             "classifier transport without session request identity",
         ),
-        ("core/src/native_engine/stream_retry_tests.rs", "transport fixture"),
+        ("core/src/native_engine/tests/stream_retry_tests.rs", "transport fixture"),
         ("core/src/native_engine/request_recording/tests.rs", "transport fixture"),
         ("core/src/tools/image_generation.rs", "provider image API, reviewed separately"),
         ("core/src/research/mod.rs", "provider research adapter, reviewed separately"),

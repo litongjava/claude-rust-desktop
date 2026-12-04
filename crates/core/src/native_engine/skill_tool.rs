@@ -1,6 +1,6 @@
 //! Model-invoked skills execute inside the existing event/permission loop.
 #[cfg(test)]
-#[path = "bundled_skill_tests.rs"]
+#[path = "tests/bundled_skill_tests.rs"]
 mod bundled_skill_tests;
 use super::{EngineEvent, ToolLoopExecutor};
 use crate::{

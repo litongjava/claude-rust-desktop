@@ -198,5 +198,5 @@ pub fn prompt_cache_lifetime(provider: &ResolvedProvider) -> std::time::Duration
 }
 
 #[cfg(test)]
-#[path = "request_options_tests.rs"]
+#[path = "tests/request_options_tests.rs"]
 mod tests;

@@ -248,5 +248,5 @@ fn request_kind(purpose: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "request_identity_tests.rs"]
+#[path = "tests/request_identity_tests.rs"]
 mod tests;

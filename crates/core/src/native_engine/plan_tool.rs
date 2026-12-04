@@ -2,10 +2,10 @@ use super::*;
 use crate::{permissions::PermissionMode, services::plans};
 use anyhow::Context;
 #[cfg(test)]
-#[path = "plan_approval_tests.rs"]
+#[path = "tests/plan_approval_tests.rs"]
 mod approval_tests;
 #[cfg(test)]
-#[path = "structured_plan_approval_tests.rs"]
+#[path = "tests/structured_plan_approval_tests.rs"]
 mod structured_approval_tests;
 
 /// Semantic Bash intents are recorded for review; they never become blanket rules.

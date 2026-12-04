@@ -16,7 +16,7 @@
 | 直接附上一份纯扫描 PDF | 单列为后续阶段：附件准入、排队、发送和恢复都接通后才开放。不能只把原有的拒绝提示删掉。 |
 | 想知道界面布局、按钮颜色、图表关系，或精确还原代码缩进 | OCR 不是视觉理解，也不是代码转录保证。不把这些能力作为验收承诺；需要时用原图或源文件。第一版不做表格结构、手写、自动纠偏和全文档版式重建。 |
 
-图片策略建议只有两档：默认 `preserve`（不改现有发图行为）；用户可为某个 provider/model 显式选 `ocr_text`。**不按 `supports_vision == false` 自动替换**：本仓的[请求体测试](../crates/core/src/native_engine/multimodal_tests.rs#L87-L126)特意用 `false` 的旧模型元数据，仍断言实际发出了图片。能力未知也走 `preserve`。在 `ocr_text` 下失败，应说明未识别或未安装，不得偷偷把原图改发给远端。扫描 PDF 回退单独开关，不能因为用户装过模型就改变所有历史消息。
+图片策略建议只有两档：默认 `preserve`（不改现有发图行为）；用户可为某个 provider/model 显式选 `ocr_text`。**不按 `supports_vision == false` 自动替换**：本仓的[请求体测试](../crates/core/src/native_engine/tests/multimodal_tests.rs#L87-L126)特意用 `false` 的旧模型元数据，仍断言实际发出了图片。能力未知也走 `preserve`。在 `ocr_text` 下失败，应说明未识别或未安装，不得偷偷把原图改发给远端。扫描 PDF 回退单独开关，不能因为用户装过模型就改变所有历史消息。
 
 **已实现的策略细节**（`crates/core/src/ocr/policy.rs`）：存储值为 `imageMode`，`preserve`/`ocr_text` 显式优先；缺省时仅当“`supports_vision == false` **且** 模型 ID 属于已知纯文本家族”才用 OCR，其他未知模型仍发原图。`provider_manager::default_supports_vision` 是唯一判定来源，`normalize_model_vision` 只把“未知模型上遗留的 `false`”修回 `true`，纯文本家族保持 `false`。
 

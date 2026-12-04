@@ -3021,11 +3021,11 @@ impl QueryEngine {
 }
 
 #[cfg(test)]
-#[path = "scoped_answer_tests.rs"]
+#[path = "tests/scoped_answer_tests.rs"]
 mod scoped_answer_tests;
 
 #[cfg(test)]
-#[path = "executor_lifetime_tests.rs"]
+#[path = "tests/executor_lifetime_tests.rs"]
 mod executor_lifetime_tests;
 
 pub type NativeEngine = QueryEngine;

@@ -57,4 +57,4 @@ These ideas are adapted into the runtime Markdown files. Original instructions f
 
 ## Validation
 
-Prompt unit tests (`crates/core/src/prompt/mod.rs`) and protocol request tests (`crates/core/src/native_engine/code_prompt_tests.rs`) cover the default system prompt, memory-switch composition, Anthropic cache blocks, mid-system tail movement, first-message reminder ordering, and per-session freezing of environment, date, loadable tools, skills, and experience. The ordinary provider request snapshots can be used to inspect the resulting combined prompt without a separate paid inference call.
+Prompt unit tests (`crates/core/src/prompt/mod.rs`) and protocol request tests (`crates/core/src/native_engine/tests/code_prompt_tests.rs`) cover the default system prompt, memory-switch composition, Anthropic cache blocks, mid-system tail movement, first-message reminder ordering, and per-session freezing of environment, date, loadable tools, skills, and experience. The ordinary provider request snapshots can be used to inspect the resulting combined prompt without a separate paid inference call.

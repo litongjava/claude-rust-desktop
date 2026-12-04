@@ -329,5 +329,5 @@ impl ContextCapture {
 }
 
 #[cfg(test)]
-#[path = "request_context_tests.rs"]
+#[path = "tests/request_context_tests.rs"]
 mod tests;

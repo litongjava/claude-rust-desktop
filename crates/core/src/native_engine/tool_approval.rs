@@ -785,5 +785,5 @@ fn validate_workspace_path(path: &str, cwd: &str, additional: &[std::path::PathB
 }
 
 #[cfg(test)]
-#[path = "tool_approval_tests.rs"]
+#[path = "tests/tool_approval_tests.rs"]
 mod tests;

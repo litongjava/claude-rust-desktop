@@ -1,6 +1,6 @@
 use crate::db::session_store::ExecutorHistory;
 #[cfg(test)]
-#[path = "auto_permission_tests.rs"]
+#[path = "tests/auto_permission_tests.rs"]
 mod auto_permission_tests;
 #[path = "deep_research.rs"]
 mod deep_research;
@@ -11,12 +11,12 @@ mod memory_maintenance;
 #[path = "history_replay.rs"]
 mod history_replay;
 #[cfg(test)]
-#[path = "hook_lifecycle_tests.rs"]
+#[path = "tests/hook_lifecycle_tests.rs"]
 mod hook_lifecycle_tests;
 #[path = "http_fetch.rs"]
 mod http_fetch;
 #[cfg(test)]
-#[path = "permission_denied_tests.rs"]
+#[path = "tests/permission_denied_tests.rs"]
 mod permission_denied_tests;
 #[path = "pinned_shell.rs"]
 mod pinned_shell;
@@ -33,7 +33,7 @@ mod tool_approval;
 #[path = "toolscript_bridge.rs"]
 mod toolscript_bridge;
 #[cfg(all(test, not(target_os = "android")))]
-#[path = "toolscript_bridge_tests.rs"]
+#[path = "tests/toolscript_bridge_tests.rs"]
 mod toolscript_bridge_tests;
 
 use super::mcp_output::McpOutput;
@@ -68,74 +68,74 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::time::{timeout, Duration};
 
 #[cfg(test)]
-#[path = "search_integration_tests.rs"]
+#[path = "tests/search_integration_tests.rs"]
 mod search_integration_tests;
 
 #[cfg(test)]
-#[path = "web_fetch_tests.rs"]
+#[path = "tests/web_fetch_tests.rs"]
 mod web_fetch_tests;
 
 #[cfg(test)]
-#[path = "code_prompt_tests.rs"]
+#[path = "tests/code_prompt_tests.rs"]
 mod code_prompt_tests;
 
 #[cfg(test)]
-#[path = "tool_hooks_tests.rs"]
+#[path = "tests/tool_hooks_tests.rs"]
 mod tool_hooks_tests;
 
 #[cfg(test)]
-#[path = "builtin_failure_tests.rs"]
+#[path = "tests/builtin_failure_tests.rs"]
 mod builtin_failure_tests;
 #[cfg(test)]
-#[path = "parallel_tool_tests.rs"]
+#[path = "tests/parallel_tool_tests.rs"]
 mod parallel_tool_tests;
 
 #[cfg(test)]
-#[path = "turn_budget_tests.rs"]
+#[path = "tests/turn_budget_tests.rs"]
 mod turn_budget_tests;
 
 #[cfg(test)]
-#[path = "tool_name_delta_tests.rs"]
+#[path = "tests/tool_name_delta_tests.rs"]
 mod tool_name_delta_tests;
 
 #[cfg(test)]
-#[path = "resumed_stream_tests.rs"]
+#[path = "tests/resumed_stream_tests.rs"]
 mod resumed_stream_tests;
 
 #[cfg(test)]
-#[path = "occurrence_identity_tests.rs"]
+#[path = "tests/occurrence_identity_tests.rs"]
 mod occurrence_identity_tests;
 
 #[cfg(test)]
-#[path = "responses_occurrence_tests.rs"]
+#[path = "tests/responses_occurrence_tests.rs"]
 mod responses_occurrence_tests;
 
 #[cfg(test)]
-#[path = "reused_id_hooks_tests.rs"]
+#[path = "tests/reused_id_hooks_tests.rs"]
 mod reused_id_hooks_tests;
 
 #[cfg(test)]
-#[path = "durable_input_tests.rs"]
+#[path = "tests/durable_input_tests.rs"]
 mod durable_input_tests;
 #[cfg(test)]
-#[path = "goal_proposal_tests.rs"]
+#[path = "tests/goal_proposal_tests.rs"]
 mod goal_proposal_tests;
 
 #[cfg(test)]
-#[path = "tool_loading_policy_tests.rs"]
+#[path = "tests/tool_loading_policy_tests.rs"]
 mod tool_loading_policy_tests;
 #[cfg(test)]
-#[path = "tool_loading_tests.rs"]
+#[path = "tests/tool_loading_tests.rs"]
 mod tool_loading_tests;
 
 #[cfg(test)]
-#[path = "tool_loading_restore_tests.rs"]
+#[path = "tests/tool_loading_restore_tests.rs"]
 mod tool_loading_restore_tests;
 
 #[path = "multimodal.rs"]
 pub(super) mod multimodal;
 #[cfg(test)]
-#[path = "multimodal_tests.rs"]
+#[path = "tests/multimodal_tests.rs"]
 mod multimodal_tests;
 #[path = "project_memory_context.rs"]
 mod project_memory_context;

@@ -1278,7 +1278,7 @@ fn shell_matches(requested: &str, shell_path: &str) -> bool {
 }
 
 #[cfg(test)]
-#[path = "model_projection_tests.rs"]
+#[path = "tests/model_projection_tests.rs"]
 mod projection_tests;
 
 #[cfg(test)]

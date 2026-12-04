@@ -2022,31 +2022,31 @@ impl Drop for ChildSessionTasks {
 }
 
 #[cfg(test)]
-#[path = "delegation_task_cleanup_tests.rs"]
+#[path = "tests/delegation_task_cleanup_tests.rs"]
 mod task_cleanup_tests;
 
 #[cfg(test)]
-#[path = "delegation_workspace_tests.rs"]
+#[path = "tests/delegation_workspace_tests.rs"]
 mod workspace_tests;
 
 #[cfg(test)]
-#[path = "delegation_resume_tests.rs"]
+#[path = "tests/delegation_resume_tests.rs"]
 mod resume_tests;
 
 #[cfg(test)]
-#[path = "delegation_launch_tests.rs"]
+#[path = "tests/delegation_launch_tests.rs"]
 mod launch_tests;
 
 #[cfg(test)]
-#[path = "team_spawn_tests.rs"]
+#[path = "tests/team_spawn_tests.rs"]
 mod team_spawn_tests;
 
 #[cfg(test)]
-#[path = "sdk_agent_fields_tests.rs"]
+#[path = "tests/sdk_agent_fields_tests.rs"]
 mod sdk_agent_fields_tests;
 
 #[cfg(test)]
-#[path = "delegation_fork_tests.rs"]
+#[path = "tests/delegation_fork_tests.rs"]
 mod fork_tests;
 
 #[cfg(test)]

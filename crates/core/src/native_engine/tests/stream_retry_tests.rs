@@ -13,7 +13,7 @@ use std::sync::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-#[path = "../../tests/support/manual_clock.rs"]
+#[path = "../../../tests/support/manual_clock.rs"]
 mod manual_clock;
 
 const ANTHROPIC_EMPTY: &str = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"empty\",\"content\":[],\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";

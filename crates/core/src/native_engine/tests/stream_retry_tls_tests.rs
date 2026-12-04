@@ -13,9 +13,9 @@ use std::{
     },
 };
 
-const CERT: &[u8] = include_bytes!("../../tests/fixtures/tls/localhost.der");
-const EXPIRED_CERT: &[u8] = include_bytes!("../../tests/fixtures/tls/expired.der");
-const KEY: &[u8] = include_bytes!("../../tests/fixtures/tls/localhost-key.der");
+const CERT: &[u8] = include_bytes!("../../../tests/fixtures/tls/localhost.der");
+const EXPIRED_CERT: &[u8] = include_bytes!("../../../tests/fixtures/tls/expired.der");
+const KEY: &[u8] = include_bytes!("../../../tests/fixtures/tls/localhost-key.der");
 const CONTENT: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"once\"}}]}\n\n";
 
 struct TlsFixture {
