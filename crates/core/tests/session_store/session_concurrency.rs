@@ -372,17 +372,11 @@ fn a_failed_create_leaves_no_partial_project_or_session() {
     })
     .unwrap()
     .unwrap();
-    let started = std::time::Instant::now();
     let error = store.create(temp.path(), "fixture", "fixture").unwrap_err();
-    let elapsed = started.elapsed();
     assert!(!deepseek_code_core::db::is_contention(&error), "{error:#}");
     assert!(
         format!("{error:#}").contains("fixture create failure"),
         "{error:#}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(1),
-        "a non-contention error must surface immediately, not after {elapsed:?}"
     );
     for (sql, table) in [
         (
@@ -404,6 +398,24 @@ fn a_failed_create_leaves_no_partial_project_or_session() {
     db.directory_sql(|conn| conn.execute_batch("DROP TRIGGER reject_conversation"))
         .unwrap()
         .unwrap();
+    // Inject the same constraint error once at the publish commit. A retry
+    // would succeed and mask the error, regardless of how long shard setup took.
+    let failure = std::sync::Mutex::new(Some(error));
+    let once = db.with_fault_hook(move |phase| {
+        if phase == deepseek_code_core::db::session_store::Phase::BeforePublishCommit {
+            if let Some(error) = failure.lock().unwrap().take() {
+                return Err(error);
+            }
+        }
+        Ok(())
+    });
+    let error = SessionStore::new(Arc::new(once))
+        .create(temp.path(), "fixture", "fixture")
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("fixture create failure"),
+        "{error:#}"
+    );
     let id = store.create(temp.path(), "fixture", "fixture").unwrap();
     assert_eq!(
         count(&db, "SELECT COUNT(*) FROM deepseek_code_conversations WHERE id=?1", &id),
