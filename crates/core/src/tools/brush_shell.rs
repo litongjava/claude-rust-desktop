@@ -405,7 +405,7 @@ struct DcToolBuiltin {
 }
 
 const DC_GLOB_USAGE: &str = "Usage: dc-glob <pattern> [pattern...] [--path <dir>]";
-const DC_GREP_USAGE: &str = "Usage: dc-grep <pattern> [path...] [--glob <glob>] [--type <type>] [--mode content|files_with_matches|count] [-l] [-c] [-i] [-n|--no-line-number] [-o] [-C <n>] [-A <n>] [-B <n>] [--limit <n>] [--offset <n>] [--multiline]";
+const DC_GREP_USAGE: &str = "Usage: dc-grep <pattern> [path...] [--glob <glob>] [--type <type>] [--mode content|files_with_matches|count] [-l] [-c] [-i] [-n|--no-line-number] [-o] [-C <n>] [-A <n>] [-B <n>] [--limit <n>] [--offset <n>] [--multiline] [-E] [-F] [-w] [-e <pattern>] [--include <glob>] [--exclude <glob>] [--exclude-dir <dir>]";
 const DC_READ_USAGE: &str =
     "Usage: dc-read <file_path> [--offset <n>] [--limit <n>] [--pages <range>] [--allow-large] [--raw]";
 
@@ -596,11 +596,55 @@ fn run_dc_glob(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
     Ok((stdout, stderr, 0))
 }
 
+/// Splits grep-style clusters such as `-rn` and `-C3` into single options.
+fn split_grep_flags(args: &[String]) -> Vec<String> {
+    let mut split = Vec::with_capacity(args.len());
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--" {
+            split.push(arg.clone());
+            split.extend(rest.cloned());
+            break;
+        }
+        let flags = arg.strip_prefix('-').unwrap_or_default();
+        let digits = flags.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let letters = &flags[..flags.len() - digits.len()];
+        let takes_number = letters.ends_with(['A', 'B', 'C']);
+        let known = letters.chars().all(|c| "rRnilcoEFHIPswUeABCgt".contains(c));
+        if letters.is_empty()
+            || !known
+            || flags.len() < 2
+            || !digits.chars().all(|c| c.is_ascii_digit())
+            || (!digits.is_empty() && !takes_number)
+        {
+            split.push(arg.clone());
+            continue;
+        }
+        split.extend(letters.chars().map(|flag| format!("-{flag}")));
+        if !digits.is_empty() {
+            split.push(digits.to_owned());
+        }
+    }
+    split
+}
+
+/// The pattern with grep's basic `\|` read as alternation, or `None` when it
+/// has none or an alternative would be empty and match every line.
+fn basic_alternation(pattern: &str) -> Option<String> {
+    let parts: Vec<&str> = pattern.split("\\|").collect();
+    (parts.len() > 1 && parts.iter().all(|part| !part.is_empty() && !part.ends_with('\\')))
+        .then(|| parts.join("|"))
+}
+
 fn run_dc_grep(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
         return Ok((format!("{DC_GREP_USAGE}\n"), String::new(), 0));
     }
+    let args = &split_grep_flags(args)[..];
     let mut positional = Vec::new();
+    let mut globs: Vec<String> = Vec::new();
+    let mut patterns: Vec<String> = Vec::new();
+    let (mut extended, mut fixed, mut word) = (false, false, false);
     let mut input = serde_json::Map::new();
     input.insert("output_mode".into(), serde_json::json!("content"));
     let mut i = 0;
@@ -610,10 +654,29 @@ fn run_dc_grep(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
             positional.extend(args[i + 1..].iter().cloned());
             break;
         } else if arg == "--glob" || arg == "-g" || arg.starts_with("--glob=") {
-            input.insert(
-                "glob".into(),
-                serde_json::json!(take_opt_value(args, &mut i, "--glob")?),
-            );
+            globs.push(take_opt_value(args, &mut i, "--glob")?);
+        } else if arg == "--include" || arg.starts_with("--include=") {
+            globs.push(take_opt_value(args, &mut i, "--include")?);
+        } else if arg == "--exclude" || arg.starts_with("--exclude=") {
+            globs.push(format!("!{}", take_opt_value(args, &mut i, "--exclude")?));
+        } else if arg == "--exclude-dir" || arg.starts_with("--exclude-dir=") {
+            let dir = take_opt_value(args, &mut i, "--exclude-dir")?;
+            globs.push(format!("!{}/", dir.trim_end_matches('/')));
+        } else if arg == "-e" || arg == "--regexp" || arg.starts_with("--regexp=") {
+            patterns.push(take_opt_value(args, &mut i, "-e")?);
+        } else if matches!(arg, "-E" | "-P" | "--extended-regexp" | "--perl-regexp") {
+            extended = true;
+        } else if matches!(arg, "-F" | "--fixed-strings") {
+            fixed = true;
+        } else if matches!(arg, "-w" | "--word-regexp") {
+            word = true;
+        } else if matches!(
+            arg,
+            "-r" | "-R" | "--recursive" | "-H" | "--with-filename" | "-I" | "-s" | "--no-messages"
+        ) || arg.starts_with("--color")
+        {
+            // Already how dc-grep works: it walks directories, names files and
+            // skips binary and unreadable ones.
         } else if arg == "--type" || arg == "-t" || arg.starts_with("--type=") {
             input.insert(
                 "type".into(),
@@ -670,14 +733,52 @@ fn run_dc_grep(args: &[String], cwd: &str) -> Result<(String, String, i32)> {
         }
         i += 1;
     }
-    let Some(pattern) = positional.first() else {
-        return Err(anyhow!("pattern required\n{DC_GREP_USAGE}"));
+    if patterns.is_empty() {
+        if positional.is_empty() {
+            return Err(anyhow!("pattern required\n{DC_GREP_USAGE}"));
+        }
+        patterns.push(positional.remove(0));
+    }
+    if !globs.is_empty() {
+        input.insert("glob".into(), serde_json::json!(globs.join(" ")));
+    }
+    let build = |patterns: Vec<String>| {
+        let joined = patterns.join("|");
+        if word {
+            format!(r"\b(?:{joined})\b")
+        } else {
+            joined
+        }
     };
-    input.insert("pattern".into(), serde_json::json!(pattern));
-    let paths: Vec<Option<&str>> = if positional.len() <= 1 {
+    let written = if fixed {
+        patterns.iter().map(|pattern| regex::escape(pattern)).collect()
+    } else {
+        patterns.clone()
+    };
+    input.insert("pattern".into(), serde_json::json!(build(written)));
+    let found = dc_grep_paths(&input, &positional, cwd)?;
+    if found.2 != 0 && !extended && !fixed {
+        // `a\|b` is a literal bar in this regex syntax but an alternation in
+        // plain grep. Without a literal match, the second reading is meant.
+        let basic: Vec<_> = patterns.iter().map(|pattern| basic_alternation(pattern)).collect();
+        if basic.iter().any(Option::is_some) {
+            let basic = basic.into_iter().zip(patterns).map(|(new, old)| new.unwrap_or(old));
+            input.insert("pattern".into(), serde_json::json!(build(basic.collect())));
+            return dc_grep_paths(&input, &positional, cwd);
+        }
+    }
+    Ok(found)
+}
+
+fn dc_grep_paths(
+    input: &serde_json::Map<String, serde_json::Value>,
+    paths: &[String],
+    cwd: &str,
+) -> Result<(String, String, i32)> {
+    let paths: Vec<Option<&str>> = if paths.is_empty() {
         vec![None]
     } else {
-        positional[1..].iter().map(|p| Some(p.as_str())).collect()
+        paths.iter().map(|path| Some(path.as_str())).collect()
     };
 
     let mut remaining_limit = if paths.len() > 1 && !input.contains_key("offset") {
@@ -1317,6 +1418,33 @@ dc-read alpha.rs --offset 2 --limit 1
         .await
         .unwrap();
         assert_eq!(miss.exit_code, 1, "stdout={} stderr={}", miss.stdout, miss.stderr);
+
+        // Options and patterns written for plain grep.
+        std::fs::write(sub.join("gamma.ts"), "notice\na||b\n").unwrap();
+        for (command, expected) in [
+            (r#"dc-grep -rn "marker\|notice" pkg --glob "*.rs" --glob "*.ts""#, &["marker", "notice"][..]),
+            (r#"dc-grep -r "hello" . --include="*.txt" -l"#, &["beta.txt"]),
+            (r#"dc-grep -rE -C1 "mark(er|et)" pkg"#, &["fn alpha", "marker"]),
+            (r#"dc-grep -F "a||b" pkg"#, &["a||b"]),
+            (r#"dc-grep "a\|\|b" pkg"#, &["a||b"]),
+            (r#"dc-grep -e hello -e notice pkg"#, &["hello", "notice"]),
+        ] {
+            let out = execute(command, dir.path(), Duration::from_secs(10), None).await.unwrap();
+            assert_eq!(out.exit_code, 0, "{command}: {}", out.stderr);
+            for text in expected {
+                assert!(out.stdout.contains(text), "{command}: {}", out.stdout);
+            }
+        }
+        for command in [
+            r#"dc-grep -rw "mark" pkg"#,
+            r#"dc-grep -r "hello" . --exclude-dir=pkg"#,
+            r#"dc-grep "x\|\|y" pkg"#,
+        ] {
+            let out = execute(command, dir.path(), Duration::from_secs(10), None).await.unwrap();
+            assert_eq!((out.exit_code, out.stdout.as_str()), (1, ""), "{command}: {}", out.stderr);
+        }
+        let unknown = execute("dc-grep -v x pkg", dir.path(), Duration::from_secs(10), None).await.unwrap();
+        assert!(unknown.stderr.contains("unknown option: -v"), "{}", unknown.stderr);
 
         // Multiple positional paths (file + directory) are supported.
         let other = dir.path().join("vite.config.ts");
