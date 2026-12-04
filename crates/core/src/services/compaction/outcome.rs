@@ -298,7 +298,7 @@ fn contract(name: &str) -> Option<Contract> {
         "TaskList" => task_list,
         "TodoRead" => |fields, _| todos(fields, &Value::Null),
         "TodoWrite" => todos,
-        "ToolLoad" | "TeamDelete" | "ApplyPatch" | "MultiEdit" => success,
+        "ToolLoad" | "TeamDelete" | "ApplyPatch" | "Edit" => success,
         "TeamSpawn" => team_members,
         _ => return None,
     })
