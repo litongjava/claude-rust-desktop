@@ -114,6 +114,8 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             | ("conpty.rs", "start")
             | ("sandbox.rs", "bridge_executable")
             | ("dcd-server.rs", "default_web_dir")
+            // Runs the shell command under the internal brush role.
+            | ("mod.rs", "tool_bash_async")
             // Starts the session worker; no prompt or directive is passed.
             | ("mcp_owner.rs", "mcp_call")
             // Locates the worker host; test builds may point it at a wrapper.
