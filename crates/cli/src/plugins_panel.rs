@@ -1034,6 +1034,7 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "LSP",
             "ListDir",
             "NotebookEdit",
+            "OcrImage",
             "Read",
             "Write",
         ],
@@ -1877,10 +1878,12 @@ mod tests {
             .flat_map(|(_, names)| names.iter().map(|name| (*name).to_owned()))
             .collect();
         assert_eq!(total, grouped.len(), "a tool is listed in two groups");
-        let catalog: std::collections::BTreeSet<String> = builtin_tool_catalog()
+        let mut catalog: std::collections::BTreeSet<String> = builtin_tool_catalog()
             .into_iter()
             .map(|tool| tool.name)
             .collect();
+        // Listed only where their executables are installed.
+        catalog.extend(["ClaudeCode", "Codex", "DeepSeekCode"].map(str::to_owned));
         assert_eq!(
             catalog, grouped,
             "classify new tools in TOOL_GROUPS or drop removed ones"
