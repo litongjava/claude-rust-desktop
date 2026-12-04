@@ -614,13 +614,18 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
     let first_sender = messages[0].1.clone();
     let second_sender = messages[1].1.clone();
     install_lookup(&owner, move |cwd, end| {
+        let remaining = end.saturating_duration_since(Instant::now());
+        assert!(remaining <= Duration::from_secs(2), "{remaining:?}");
         if cwd == first_sender {
-            // Spend more than half the shared 2.5 s allowance on the first sender.
+            let dirs = GitDirs::lookup(cwd, end)?;
             std::thread::sleep(Duration::from_millis(1400));
+            return Ok(dirs);
         } else if cwd == second_sender && !saw_short_deadline.load(Ordering::Relaxed) {
             // A fresh lookup gets 2 s. Only the balance can reach this sender.
-            let remaining = end.saturating_duration_since(Instant::now());
-            assert!(remaining < Duration::from_millis(1400), "{remaining:?}");
+            assert!(
+                remaining <= Duration::from_millis(2500 - 1400),
+                "{remaining:?}"
+            );
             saw_short_deadline.store(true, Ordering::Relaxed);
             std::thread::sleep(remaining);
         }
@@ -629,22 +634,20 @@ fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() ->
 
     let mut delivered = HashSet::new();
     for poll in 1..=10 {
-        let start = Instant::now();
-        let inputs = owner
-            .delivery
-            .lock()
-            .unwrap()
-            .as_mut()
-            .unwrap()
-            .poll_turn(true, 8)?;
-        let wall = start.elapsed();
-        eprintln!(
-            "engine poll {poll}: elapsed={wall:?} delivered={}",
-            inputs.len()
-        );
+        let inputs = {
+            let mut delivery = owner.delivery.lock().unwrap();
+            let delivery = delivery.as_mut().unwrap();
+            if poll == 1 {
+                // The separate discovery clock includes SQLite claim and history writes.
+                // Give them time to finish so this poll reaches both Git preflights.
+                delivery
+                    .poll_peers_with_discovery_wait(8, crate::db::session_store::WRITE_DEADLINE)?
+            } else {
+                delivery.poll_turn(true, 8)?
+            }
+        };
         if poll == 1 {
-            assert!(wall < Duration::from_millis(3500), "{wall:?}");
-            assert!((1..8).contains(&inputs.len()));
+            assert_eq!(inputs.len(), 1);
             assert!(
                 clipped.load(Ordering::Relaxed),
                 "no lookup received the partial remaining budget"
