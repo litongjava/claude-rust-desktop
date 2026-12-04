@@ -582,6 +582,20 @@ fn fit_tool_load_with_prefix(prefix: &str, label: &str, width: usize) -> Option<
     Some(format!("{prefix}{fitted}"))
 }
 
+/// The activity line only shows free-form text when it starts with `Running`;
+/// other values fall back to the spinner verb. OCR stages are free-form, so
+/// they need this prefix to replace the verb instead of disappearing.
+pub fn running_activity(message: &str) -> String {
+    let message = message.trim();
+    if message.is_empty() {
+        "Working".into()
+    } else if message.starts_with("Running") {
+        message.to_owned()
+    } else {
+        format!("Running {message}")
+    }
+}
+
 fn status_activity(activity: &str, width: usize) -> String {
     if let Some(label) = activity.strip_prefix("Working: ") {
         if let Some(fitted) = fit_tool_load_with_prefix("* Working: ", label, width)
@@ -658,7 +672,14 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
     } else if name == "Python" {
         python_preview(input)
     } else if matches!(name.as_str(), "Bash" | "PowerShell") {
-        input["command"].as_str().map(single_line)
+        input["command"].as_str().map(|cmd| {
+            let cmd = single_line(cmd);
+            if name == "Bash" && input["detach"] == true {
+                format!("detach,{cmd}")
+            } else {
+                cmd
+            }
+        })
     } else {
         ["file_path", "path", "pattern", "agent_type", "operation", "prompt"]
             .iter()
@@ -781,6 +802,19 @@ fn clipped(text: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ocr_activity_is_prefixed_so_the_status_line_shows_it() {
+        assert_eq!(
+            super::running_activity("Local OCR: detecting text 1/2"),
+            "Running Local OCR: detecting text 1/2"
+        );
+        assert_eq!(
+            super::running_activity("Running local OCR"),
+            "Running local OCR"
+        );
+        assert_eq!(super::running_activity("  "), "Working");
+    }
+
     #[test]
     fn tool_load_fallback_activity_shows_the_requested_names() {
         let mut progress = super::TurnProgress::new(false);

@@ -43,6 +43,7 @@ pub mod analytics;
 pub mod slash_commands;
 pub use deepseek_code_foundation::cost_tracker;
 pub mod native_engine;
+pub mod ocr;
 #[cfg(feature = "desktop")]
 pub mod upload;
 pub mod project_instructions;

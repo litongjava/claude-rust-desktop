@@ -167,7 +167,7 @@ pub(in crate::terminal) fn expanded_shell_header(
         "Python" => input["code"].as_str(),
         _ => None,
     }?;
-    let mut label = format!("{name}(");
+    let mut label = format!("{name}({}", bash_detach_prefix(name, input));
     if name == "Python" {
         for value in ["description", "save_name"]
             .iter()
@@ -237,6 +237,7 @@ fn expanded_result(
     if let Some(cwd) = reported_cwd(name, output) {
         lines.push(change_view::muted(&format!("  cwd: {cwd}")));
     }
+    lines.push(change_view::muted(OUTPUT_DIVIDER));
     let diff = change_view::details(name, output, failed);
     let text = diff
         .or_else(|| note)
@@ -293,13 +294,7 @@ pub(super) fn expanded_block(
     if is_message_block(&lines) {
         return lines;
     }
-    if let Some(elapsed) = elapsed {
-        lines.push(change_view::muted(&format!(
-            "  • {:.2}s",
-            elapsed.as_secs_f64()
-        )));
-    }
-    lines.push(change_view::muted(COLLAPSE_HINT));
+    lines.push(elapsed_collapse_line(elapsed));
     lines
 }
 

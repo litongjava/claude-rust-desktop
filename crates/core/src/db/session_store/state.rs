@@ -331,16 +331,39 @@ fn stamp(metadata: std::fs::Metadata) -> Result<(String, String)> {
         metadata.len().to_string(),
     ))
 }
-impl SessionDb {
-    /// Capture evidence for exactly the bytes returned to the caller.
-    pub fn read_tracked_file(&self, path: &Path) -> Result<Vec<u8>> {
-        self.render_tracked_file(path, Ok)
+
+/// One captured Read: the canonical path, the metadata stamp and the SHA-256
+/// of exactly the bytes handed to the renderer. Plain data, so committing it
+/// never holds a database guard or file handle across an await.
+#[derive(Debug, Clone)]
+pub(crate) struct FileReadStamp {
+    pub(crate) path: PathBuf,
+    modified_ns: String,
+    size: String,
+    digest: Vec<u8>,
+}
+
+impl FileReadStamp {
+    /// Hex SHA-256 of the captured bytes, for the PDF cache key and worker.
+    pub(crate) fn sha256_hex(&self) -> String {
+        use std::fmt::Write;
+        self.digest.iter().fold(String::new(), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
     }
-    pub(crate) fn render_tracked_file<T>(
-        &self,
-        path: &Path,
-        render: impl FnOnce(Vec<u8>) -> Result<T>,
-    ) -> Result<T> {
+}
+impl SessionDb {
+    /// Evidence for exactly the bytes returned to the caller. A Read commits
+    /// this only after its result is successful; see [`Self::commit_file_read`].
+    pub fn read_tracked_file(&self, path: &Path) -> Result<Vec<u8>> {
+        let (bytes, stamp) = self.capture_tracked_file(path)?;
+        self.commit_file_read(&stamp)?;
+        Ok(bytes)
+    }
+    /// Reads and stamps a file without recording the Read yet. The caller
+    /// commits the stamp only after the tool result is successful.
+    pub(crate) fn capture_tracked_file(&self, path: &Path) -> Result<(Vec<u8>, FileReadStamp)> {
         use std::io::Read;
         layout::allow_entry()?;
         let path = path.canonicalize()?;
@@ -352,13 +375,36 @@ impl SessionDb {
             before == stamp(file.metadata()?)? && before == stamp(path.metadata()?)?,
             "File changed during read"
         );
-        let digest = Sha256::digest(&bytes);
-        let result = render(bytes)?;
+        let digest = Sha256::digest(&bytes).to_vec();
+        Ok((
+            bytes,
+            FileReadStamp {
+                path,
+                modified_ns: before.0,
+                size: before.1,
+                digest,
+            },
+        ))
+    }
+    /// Records one successful Read. No guard or file handle spans a caller's
+    /// await: this is a single synchronous write.
+    pub(crate) fn commit_file_read(&self, stamp: &FileReadStamp) -> Result<()> {
+        layout::allow_entry()?;
         self.write_named("record file read",|w|{
             w.0.execute("INSERT INTO deepseek_code_file_read_stamps(path,modified_ns,size,digest) VALUES(?1,?2,?3,?4) ON CONFLICT(path) DO UPDATE SET modified_ns=excluded.modified_ns,size=excluded.size,digest=excluded.digest WHERE modified_ns<>excluded.modified_ns OR size<>excluded.size OR digest IS NOT excluded.digest",
-                params![path.as_os_str().as_encoded_bytes(),before.0,before.1,&digest[..]])?;
+                params![stamp.path.as_os_str().as_encoded_bytes(),stamp.modified_ns,stamp.size,&stamp.digest[..]])?;
             Ok(())
         })?;
+        Ok(())
+    }
+    pub(crate) fn render_tracked_file<T>(
+        &self,
+        path: &Path,
+        render: impl FnOnce(Vec<u8>) -> Result<T>,
+    ) -> Result<T> {
+        let (bytes, stamp) = self.capture_tracked_file(path)?;
+        let result = render(bytes)?;
+        self.commit_file_read(&stamp)?;
         Ok(result)
     }
     pub fn check_file_write(&self, path: &Path) -> Result<()> {

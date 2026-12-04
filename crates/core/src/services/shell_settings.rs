@@ -98,11 +98,18 @@ pub(crate) fn save_document(root: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn normalize_shell_name(value: &str) -> &str {
+    match value.trim() {
+        "git-bash" | "gitbash" => "bash",
+        other => other,
+    }
+}
+
 pub fn set(root: &Path, field: &str, value: &str) -> Result<()> {
     let mut settings = load(root)?;
     match field {
-        "toolDefault" => settings.tool_default = value.into(),
-        "terminalDefault" => settings.terminal_default = value.into(),
+        "toolDefault" => settings.tool_default = normalize_shell_name(value).into(),
+        "terminalDefault" => settings.terminal_default = normalize_shell_name(value).into(),
         "bashPath" => settings.bash_path = (!value.is_empty()).then(|| value.into()),
         "wsl.distribution" => settings.wsl.distribution = (!value.is_empty()).then(|| value.into()),
         "wsl.bashPath" => settings.wsl.bash_path = value.into(),
@@ -114,7 +121,7 @@ pub fn set(root: &Path, field: &str, value: &str) -> Result<()> {
 fn valid_shell(name: &str) -> bool {
     matches!(
         name,
-        "bash" | "sh" | "zsh" | "fish" | "cmd" | "powershell" | "pwsh" | "wsl"
+        "bash" | "brush" | "sh" | "zsh" | "fish" | "cmd" | "powershell" | "pwsh" | "wsl"
     )
 }
 
@@ -216,6 +223,7 @@ impl ShellSettings {
         ensure!(valid_shell(selected), "Unsupported shell: {selected}");
         let (program, source) = match selected {
             "bash" => self.bash(environment)?,
+            "brush" => ("brush".into(), "builtin"),
             "cmd" if cfg!(windows) => (
                 std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()),
                 "detected",

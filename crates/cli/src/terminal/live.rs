@@ -1437,9 +1437,55 @@ fn running_lines(
 ) -> (Vec<String>, Option<std::ops::Range<usize>>) {
     if super::presentation::current().compact {
         let mut rows = Vec::new();
+        let mut expanded_range = None;
         for (index, call) in state.running.iter().enumerate() {
             if state.shell_commands.contains_key(&call.id) {
-                rows.push(compact_running_header(call, width, color));
+                if state.inspected_shell.as_deref() == Some(call.id.as_str()) {
+                    let first = rows.len();
+                    if let Some(cmd_lines) = state.shell_commands.get(&call.id) {
+                        for line in cmd_lines {
+                            for wrapped in super::markdown::wrap_styled(
+                                &change_view::render(line, usize::MAX, color),
+                                "",
+                                "",
+                                width.max(1),
+                            ) {
+                                rows.push(wrapped);
+                            }
+                        }
+                    } else {
+                        rows.push(change_view::render(&call.header, width, color));
+                    }
+                    if let Some((root, session)) = &state.shell_context {
+                        if let Ok(output) =
+                            deepseek_code_core::tools::background_shell::foreground_call_output(
+                                root, session, &call.id,
+                            )
+                        {
+                            let output = terminal_text(&output);
+                            let out_lines: Vec<_> = output
+                                .trim_end()
+                                .lines()
+                                .map(|row| format!("  {}", clip(row, width.saturating_sub(2))))
+                                .collect();
+                            let out_room = room.saturating_sub(rows.len() + 1).min(budget.max(4));
+                            rows.extend(
+                                out_lines
+                                    .iter()
+                                    .skip(out_lines.len().saturating_sub(out_room))
+                                    .cloned(),
+                            );
+                        }
+                    }
+                    rows.push(change_view::render(
+                        &change_view::muted("  (click to collapse)"),
+                        width,
+                        color,
+                    ));
+                    expanded_range = Some(first..rows.len());
+                } else {
+                    rows.push(compact_running_header(call, width, color));
+                }
             } else if call.shell {
                 if index != 0 || !first_header_logged {
                     rows.push(change_view::render(&call.header, width, color));
@@ -1447,8 +1493,12 @@ fn running_lines(
                 rows.push(change_view::render(&change_view::running(""), width, color));
             }
         }
-        rows.drain(..rows.len().saturating_sub(room));
-        return (rows, None);
+        let drop_n = rows.len().saturating_sub(room);
+        rows.drain(..drop_n);
+        let expanded_range = expanded_range.and_then(|r| {
+            (r.end > drop_n).then(|| r.start.saturating_sub(drop_n)..r.end - drop_n)
+        });
+        return (rows, expanded_range);
     }
     let mut rows = Vec::new();
     let mut shell = None;
@@ -1989,8 +2039,15 @@ impl Frame {
             return Ok(false);
         }
         let size = crate::terminal::size();
+        let was_active = self.history_view.active();
         self.refresh_history(state, size.0.saturating_sub(1) as usize, size.1);
-        self.history_view.navigate(key, (size.1 as usize).saturating_sub(self.composer_height))
+        let handled = self.history_view.navigate(key, (size.1 as usize).saturating_sub(self.composer_height))?;
+        if was_active && !self.history_view.active() {
+            let top = self.top.unwrap_or(0);
+            self.pending = self.scrollback.repaint(top, size.1, size.0);
+            self.lines.clear();
+        }
+        Ok(handled)
     }
 
     /// Writes the queued transcript lines from the frame's first row, after
@@ -2671,6 +2728,23 @@ impl Frame {
             Some((_, column)) => column,
             None => draft_column.min(width),
         };
+        // Before the primary screen scrolls up, restore any rows overlaid by the
+        // pinned prompt so real transcript rows (never stale `❯ <prompt>` copies)
+        // enter the terminal scrollback buffer.
+        if self.pinned.height > 0 && !self.scrollback.has_welcome() {
+            let cur_top = self.top.unwrap_or(0) as usize;
+            let log_rows: usize = self.logs.iter().map(|(_, h)| *h).sum();
+            let will_scroll = cur_top + log_rows + lines.len() > rows;
+            if will_scroll {
+                let bg = self.scrollback.screen(self.top.unwrap_or(0), size.1);
+                let mut restore = String::new();
+                for row in 0..self.pinned.height.min(size.1 as usize) {
+                    let text = bg.get(row).map(String::as_str).unwrap_or_default();
+                    restore.push_str(&format!("\x1b[{};1H\x1b[0m{text}\x1b[K", row + 1));
+                }
+                self.pending.insert_str(0, &restore);
+            }
+        }
         let Some(out) = self.place(lines, content_rows, input_row, cursor_column, size, &mut || {
             crate::terminal::cursor_position().map_or(0, |(_, row)| row as usize)
         }) else {
@@ -2820,7 +2894,6 @@ fn run(
     let mut subagents: Option<super::subagents::Panel> = None;
     let mut agent_context = None;
     let mut agent_preview = String::new();
-    let mut last_shell_page = None;
     let mut copy_click = super::mouse_selection::CopyClick::default();
     let mut copy_feedback_at: Option<Instant> = None;
     let mut selection_copy: Option<(usize, bool)> = None;
@@ -3131,8 +3204,8 @@ fn run(
                     state.agent_center_command = None;
                     state.mcp_menu = None;
                     state.task_panel = None;
-                    if state.status_page.take().is_some() || state.inspected_shell.take().is_some()
-                    {
+                    state.inspected_shell = None;
+                    if state.status_page.take().is_some() {
                         execute!(
                             crate::terminal_output::stderr(),
                             terminal::LeaveAlternateScreen
@@ -3290,22 +3363,6 @@ fn run(
                 };
                 super::shortcuts::show(super::shortcuts::Context::Running, &background, &mut || input_reader.next(Duration::from_millis(25)))?;
                 screen.draw(state)?;
-                continue;
-            }
-            if state.inspected_shell.is_some() {
-                if matches!(&event,Event::Key(k) if matches!(k.code,KeyCode::Esc | KeyCode::Char('q')))
-                    || matches!(&event,Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) && m.row==0)
-                {
-                    state.inspected_shell = None;
-                    execute!(
-                        crate::terminal_output::stderr(),
-                        terminal::LeaveAlternateScreen
-                    )?;
-                    screen.lines.clear();
-                } else {
-                    state.inspection_scroll = inspection_scroll(state.inspection_scroll, &event);
-                }
-                dirty = true;
                 continue;
             }
             if state.status_page.is_some() || state.agent_detail.is_some() {
@@ -3683,10 +3740,19 @@ fn run(
                         }
                     }
                     if matches!(mouse.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
+                        if !screen.history_view.active() && mouse.kind == MouseEventKind::ScrollDown {
+                            continue;
+                        }
                         selection.clear()?;
                         screen.pinned.expanded = false;
+                        let was_history = screen.history_view.active();
                         screen.refresh_history(state, screen.size.0.saturating_sub(1) as usize, screen.size.1);
                         screen.history_view.wheel(mouse.kind == MouseEventKind::ScrollUp, (screen.size.1 as usize).saturating_sub(screen.composer_height))?;
+                        if was_history && !screen.history_view.active() {
+                            let top = screen.top.unwrap_or(0);
+                            screen.pending = screen.scrollback.repaint(top, screen.size.1, screen.size.0);
+                            screen.lines.clear();
+                        }
                         screen.draw(state)?;
                         continue;
                     }
@@ -3872,26 +3938,28 @@ fn run(
                         && !state.shell_commands.is_empty()
                     {
                         let width = screen.size.0.saturating_sub(1) as usize;
-                        if let Some(row) = mouse
-                            .row
-                            .checked_sub(screen.top.unwrap_or(0))
-                            .and_then(|i| screen.lines.get(i as usize))
-                        {
-                            let plain = super::markdown::plain_rendered(row);
-                            if let Some(call) = state.running.iter().find(|c| {
-                                state.shell_commands.contains_key(&c.id)
-                                    && plain.trim()
-                                        == compact_running_header(c, width, false).trim()
-                            }) {
-                                last_shell_page = None;
-                                state.inspected_shell = Some(call.id.clone());
-                                state.inspection_scroll = 0;
-                                execute!(
-                                    crate::terminal_output::stderr(),
-                                    terminal::EnterAlternateScreen
-                                )?;
-                                dirty = true;
+                        if let Some(rel_row) = mouse.row.checked_sub(screen.top.unwrap_or(0)) {
+                            if state.inspected_shell.is_some()
+                                && screen
+                                    .shell_rows
+                                    .as_ref()
+                                    .is_some_and(|rows| rows.contains(&(rel_row as usize)))
+                            {
+                                state.inspected_shell = None;
+                                screen.draw(state)?;
                                 continue;
+                            }
+                            if let Some(row) = screen.lines.get(rel_row as usize) {
+                                let plain = super::markdown::plain_rendered(row);
+                                if let Some(call) = state.running.iter().find(|c| {
+                                    state.shell_commands.contains_key(&c.id)
+                                        && plain.trim()
+                                            == compact_running_header(c, width, false).trim()
+                                }) {
+                                    state.inspected_shell = Some(call.id.clone());
+                                    screen.draw(state)?;
+                                    continue;
+                                }
                             }
                         }
                     }
@@ -4023,29 +4091,10 @@ fn run(
             dirty = true;
         }
         if let Some(id) = &state.inspected_shell {
-            if !dirty {
-                continue;
+            if !state.running.iter().any(|c| &c.id == id) {
+                state.inspected_shell = None;
+                dirty = true;
             }
-            if let Some(text) = inspected_command(state, id) {
-                let page = (text, state.inspection_scroll, crate::terminal::size());
-                if last_shell_page.as_ref() != Some(&page) {
-                    draw_sanitized_inspection(
-                        "Running command · ↑/↓ scroll · click to collapse · Esc to close",
-                        &page.0,
-                        false,
-                        state.inspection_scroll,
-                    )?;
-                    last_shell_page = Some(page);
-                }
-                continue;
-            }
-            state.inspected_shell = None;
-            execute!(
-                crate::terminal_output::stderr(),
-                terminal::LeaveAlternateScreen
-            )?;
-            screen.lines.clear();
-            dirty = true;
         }
         if dirty && !selection.retained() {
             if let Some(view) = &mut subagents {

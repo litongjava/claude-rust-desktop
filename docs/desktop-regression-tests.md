@@ -269,3 +269,60 @@ npm run test:run -- src/components/ToolPermissionPrompt.test.tsx
 6. 删除一个条目：下一轮出现一次 `Removed experience: <name>`。
 
 本机（macOS）只执行了 core/CLI 自动化；Desktop WebView、Windows 与真实 Tauri 窗口的上述步骤尚未在本轮验证。
+
+## 模型图片能力与本地 OCR（2026-11-28）
+
+自动检查：
+
+```bash
+npx tsc --noEmit
+npm run test:run -- src/__tests__/ProviderSettings.test.tsx src/utils/modelCapabilities.test.ts
+cargo test --locked -p deepseek-code-core --lib provider_manager::
+cargo test --locked -p deepseek-code-core --lib ocr::
+cargo test --locked -p deepseek-code-ocr-worker
+cargo check --locked -p deepseek-code-desktop --all-targets
+```
+
+在真实 Desktop/WebView 中：
+
+1. 打开设置 → 模型设置，添加一个内置供应商：仅目录中标记为纯文本的模型显示 Text、不勾选 Image；其余模型默认勾选 Image。手动输入未知模型 ID 时默认勾选 Image。
+2. 每个模型有“图片处理”：自动（纯文本模型用本地 OCR）/ 总是发送原图 / 总是发送 OCR 文字。保存后重新打开设置保持选择；旧配置中模型遗留的 `supports_vision:false` 不再阻止发图。
+3. 用纯文本模型（例如 `deepseek-v4-pro`）在自动模式下粘贴含 `Error E0425` 的截图并发送：请求只带 OCR 文字说明块，不含 base64 图片；回复能读到 `E0425`。切到视觉模型发送同一图片，请求带原图，且不启动 `dc-ocr-worker.exe`。
+4. 把模型显式设为“总是发送原图”时，纯文本模型也收到原图（由服务端报错），不做静默替换；显式“总是发送 OCR 文字”时视觉模型也只收到文字。
+5. 删除 OCR 包（`ocr/` 目录与 `dc-ocr-worker.exe`）后重试：界面/回复明确说明本地 OCR 不可用，原图未被发送，应用不崩溃；`Read` 图片和文字 PDF 仍正常。
+6. 忙时发送（queue/steer）与重放：OCR 替换只影响发送副本；会话重开后原始图片仍在，删除源文件后历史图片仍可重放。
+7. 安装包安装到干净目录：`dc-ocr-worker.exe`、`ocr/models/`、`ocr/runtime/onnxruntime.dll` 就位后无需环境变量即可识别；当前安装包尚未打入这些文件，需单独验证。
+
+### 原图路径与按需 `OcrImage`（2026-11-29）
+
+1. 纯文本模型自动 OCR 后，请求副本中的文字块应包含“Original image saved locally: …”与“Recognition can be inaccurate…”；原图文件位于 `<data dir>/data/pasted-images`（与 CLI 粘贴图同目录，`<data dir>` 默认 `~/.deepseek-code` 并遵循 `DEEPSEEK_CODE_DATA_DIR`，或 `DC_OCR_CACHE_DIR`），同名文件只保留一份。
+2. 在同一个会话中让模型 `ToolLoad(names:["OcrImage"])`，再调用 `OcrImage(path, region, scale:2)`：只返回该区域文字；`region` 坐标以原图像素为准，`quad` 也在原图像素坐标系；越界起点或零宽高返回明确错误，越界路径（非工作区、非缓存目录）被拒绝。
+3. 关闭并重开 Desktop 后，缓存路径仍可被 `OcrImage` 读取；删除缓存文件后返回可读错误，不影响其他工具。
+4. 视觉模型（`preserve`）请求中不出现 `OcrImage` 的自动调用，也不生成缓存文件。
+
+## 实时 OCR 进度条（2026-11-29）
+
+自动检查：
+
+```bash
+npx tsc --noEmit
+npm run test:run
+cargo test --locked -p deepseek-code-cli --bin dcl ocr_progress_serializes_every_field
+cargo check --locked -p deepseek-code-desktop --all-targets
+```
+
+在真实 Desktop/WebView 中：
+
+1. 用纯文本模型（自动或“总是发送 OCR 文字”）粘贴一张大截图发送：底部出现“本地 OCR”横幅，阶段文案随 `detecting`/`recognizing` 变化，计数为 `current/total`，右侧显示实际后端（如 `CPU`、`DirectML`）。识别结束后横幅立即消失，模型回复照常出现。
+2. 让模型 `ToolLoad` 后调用 `OcrImage`：同一横幅显示 `ocr_tool` 阶段；工具报错（例如路径不存在）时横幅也消失，错误作为工具结果返回。
+3. 只发送纯文字消息：整个过程不出现 OCR 横幅，Bridge SSE 中没有 `ocr_progress` 事件。
+4. 识别进行中切到另一个会话：该会话不显示前一个会话的横幅；切回后若原请求仍在运行，横幅恢复显示。请求完成、出错或中断后再次切换，不残留进度条。
+5. 强制结束 OCR worker（任务管理器中结束 `dc-ocr-worker.exe`）后发送图片：横幅在失败后消失，聊天显示 OCR 失败说明，应用不崩溃。
+6. 至少检查英文与中文界面：横幅阶段文案来自 `ocr.stage.*`，不得出现原始键名；同时运行 `src/locales/languages.test.ts` 确认新增键在所有语言中齐全。
+
+## 扫描 PDF 混合 OCR（2026-11-30）
+
+1. 在 Desktop 中让模型 `Read` 一个含扫描页的 PDF：底部「本地 OCR」横幅显示 `PDF page N: …` 与 `current/total`，后端标签正确；文字层页不产生横幅。
+2. 超过批次上限（Low 3 / Standard 5 / Accelerated 8 个未缓存扫描页）时，工具结果出现 `(OCR deferred)` 与 `deferred_ocr_pages`，模型按提示继续读取下一页段后秒回缓存页。
+3. 识别过程中切换会话再切回：该会话的 PDF 进度仍然显示，其他会话不显示；取消/结束请求后横幅消失。
+4. 删除 `ocr-package/runtime/pdfium.dll` 后读取扫描 PDF：文字层页保留，扫描页显示 `(OCR failed)` 安装提示，应用不崩溃；普通截图 OCR 仍正常。

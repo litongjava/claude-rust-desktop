@@ -169,6 +169,14 @@ async fn default_transcript_matches_main_in_all_four_views() {
         "idle_ctrl_o":super::super::transcript_pager::golden_rows(&idle,&[]),
         "resume":crate::repl::golden_resumed_rows(&session),
     });
+    if std::env::var_os("DCL_UPDATE_GOLDEN").is_some() {
+        std::fs::write(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/src/terminal/live/default-transcript.json"),
+            serde_json::to_string_pretty(&result).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
     let expected: Value = serde_json::from_str(include_str!("default-transcript.json")).unwrap();
     for view in [
         "running",

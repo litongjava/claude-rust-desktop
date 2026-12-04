@@ -4,6 +4,7 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+const UNDERLINE: (&str, &str) = ("\x1b[4m", "\x1b[24m");
 const BOLD: (&str, &str) = ("\x1b[1m", "\x1b[22m");
 const ITALIC: (&str, &str) = ("\x1b[3m", "\x1b[23m");
 const CODE: (&str, &str) = ("\x1b[38;2;175;135;255m", "\x1b[39m");
@@ -153,7 +154,21 @@ impl MarkdownStream {
             }
             events.push(event);
             if depth == 0 {
-                let mut rows = self.render_events(std::mem::take(&mut events));
+                let raw_block = &source[start..range.end];
+                let mut rows = if let Some(expanded) = format_inline_sources_block(raw_block) {
+                    let mut out = Vec::new();
+                    for (idx, item) in expanded.into_iter().enumerate() {
+                        if idx > 0 {
+                            out.push(String::new());
+                        }
+                        let sub_events: Vec<_> = Parser::new_ext(&item, options).collect();
+                        out.extend(self.render_events(sub_events));
+                    }
+                    out
+                } else {
+                    self.render_events(std::mem::take(&mut events))
+                };
+                events.clear();
                 if last_end > 0 && source[..start].ends_with("\n\n") {
                     rows.insert(0, String::new());
                 }
@@ -269,14 +284,26 @@ impl MarkdownStream {
                         if line.is_empty() && quotes > 0 {
                             line.push_str(&"▎ ".repeat(quotes));
                         }
-                        let mut text = text.to_string();
+                        let mut text = if self.color {
+                            underline_paths(&text)
+                        } else {
+                            text.to_string()
+                        };
                         for style in styles.iter().rev() {
                             text = self.paint(*style, &text);
                         }
                         line.push_str(&text);
                     }
                 }
-                Event::Code(text) => line.push_str(&self.paint(CODE, &display_text(&text))),
+                Event::Code(text) => {
+                    let display = display_text(&text);
+                    let content = if self.color {
+                        underline_paths(&display)
+                    } else {
+                        display
+                    };
+                    line.push_str(&self.paint(CODE, &content));
+                }
                 Event::SoftBreak | Event::HardBreak => {
                     rows.push(std::mem::take(&mut line));
                 }
@@ -571,6 +598,196 @@ pub fn hanging_indent(rendered: &str) -> usize {
     leading + marker
 }
 
+/// If a single paragraph is an inline citation list such as
+/// `来源：[A](url1)、[B](url2)`, expand it into a heading plus bulleted items
+/// separated by blank lines so long URLs remain readable in the terminal.
+fn format_inline_sources_block(raw: &str) -> Option<Vec<String>> {
+    let trimmed = raw.trim();
+    if trimmed.contains('\n') {
+        return None;
+    }
+    let prefixes = [
+        "来源：",
+        "来源:",
+        "参考来源：",
+        "参考来源:",
+        "资料来源：",
+        "资料来源:",
+        "Sources:",
+        "Sources：",
+    ];
+    let (prefix, rest) = prefixes
+        .iter()
+        .find_map(|p| trimmed.strip_prefix(p).map(|r| (*p, r.trim())))?;
+    if !rest.contains("](http") {
+        return None;
+    }
+    // Split on separators outside markdown `[label](url)` spans.
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_bracket = 0usize;
+    let mut in_paren = 0usize;
+    for ch in rest.chars() {
+        match ch {
+            '[' => {
+                in_bracket += 1;
+                current.push(ch);
+            }
+            ']' => {
+                in_bracket = in_bracket.saturating_sub(1);
+                current.push(ch);
+            }
+            '(' if in_bracket == 0 => {
+                in_paren += 1;
+                current.push(ch);
+            }
+            ')' if in_bracket == 0 => {
+                in_paren = in_paren.saturating_sub(1);
+                current.push(ch);
+            }
+            '、' | '；' | ';' | '，' | ',' if in_bracket == 0 && in_paren == 0 => {
+                let item = current.trim();
+                if !item.is_empty() {
+                    items.push(item.to_owned());
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        items.push(tail.to_owned());
+    }
+    if items.len() < 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len() + 1);
+    out.push(prefix.to_owned());
+    for item in items {
+        out.push(format!("- {item}"));
+    }
+    Some(out)
+}
+
+/// Underline relative and absolute file paths (with optional `:line` / `:start-end`
+/// or `#L...` suffixes) in rendered TUI text using SGR underline (`\x1b[4m...\x1b[24m`).
+fn underline_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let ws_len = rest
+            .char_indices()
+            .find(|(_, ch)| !ch.is_whitespace())
+            .map_or(rest.len(), |(i, _)| i);
+        if ws_len > 0 {
+            out.push_str(&rest[..ws_len]);
+            rest = &rest[ws_len..];
+            continue;
+        }
+        let tok_len = rest
+            .char_indices()
+            .find(|(_, ch)| ch.is_whitespace())
+            .map_or(rest.len(), |(i, _)| i);
+        let token = &rest[..tok_len];
+        rest = &rest[tok_len..];
+
+        let lead_trim = token
+            .char_indices()
+            .find(|(_, ch)| !matches!(ch, '(' | '[' | '{' | '<' | '\'' | '"' | '`' | '（' | '【' | '《'))
+            .map_or(token.len(), |(i, _)| i);
+        let lead = &token[..lead_trim];
+        let body = &token[lead_trim..];
+        let trail_start = body
+            .char_indices()
+            .rev()
+            .find(|(_, ch)| {
+                !matches!(
+                    ch,
+                    ')' | ']' | '}' | '>' | '\'' | '"' | '`' | ',' | ';' | '.' | ':' | '!' | '?'
+                        | '）' | '】' | '》' | '，' | '。' | '、' | '；' | '：'
+                )
+            })
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
+        let core = &body[..trail_start];
+        let trail = &body[trail_start..];
+
+        out.push_str(lead);
+        if looks_like_file_path(core) {
+            out.push_str(UNDERLINE.0);
+            out.push_str(core);
+            out.push_str(UNDERLINE.1);
+        } else {
+            out.push_str(core);
+        }
+        out.push_str(trail);
+    }
+    out
+}
+
+fn looks_like_file_path(token: &str) -> bool {
+    if token.len() < 3 || token.contains("://") {
+        return false;
+    }
+    let bytes = token.as_bytes();
+    // Windows drive-letter absolute path: `D:/...` or `C:\...`
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+    {
+        return true;
+    }
+    if !token.contains('/') && !token.contains('\\') {
+        return false;
+    }
+    // Strip optional `:line`, `:start-end`, or `#L...` suffix for extension checks.
+    let path_part = token
+        .split_once('#')
+        .map_or(token, |(p, _)| p);
+    let path_part = match path_part.rsplit_once(':') {
+        Some((prefix, suffix))
+            if !suffix.is_empty()
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'-' || b == b':') =>
+        {
+            prefix
+        }
+        _ => path_part,
+    };
+    let sep_count = path_part.bytes().filter(|&b| b == b'/' || b == b'\\').count();
+    let last_seg = path_part
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    let has_ext = last_seg
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && !ext.is_empty()
+                && ext.len() <= 10
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+    if path_part.starts_with("./")
+        || path_part.starts_with("../")
+        || path_part.starts_with("~/")
+        || path_part.starts_with(".\\")
+        || path_part.starts_with("..\\")
+    {
+        return !last_seg.is_empty();
+    }
+    if path_part.starts_with('/') {
+        return sep_count >= 2 || has_ext;
+    }
+    // Relative path without leading `./`: require ASCII path chars and either
+    // a file extension (`cli/ocr.md`, `src/main.rs:10-20`) or 2+ separators (`crates/cli/src`).
+    let ascii_path = path_part.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'/' | b'\\' | b'.' | b'-' | b'_' | b'@')
+    });
+    ascii_path && (has_ext || sep_count >= 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,5 +964,39 @@ mod tests {
         assert_eq!(hanging_indent("- item"), 2);
         assert_eq!(hanging_indent("  12. \x1b[1mstep\x1b[22m"), 6);
         assert_eq!(hanging_indent("plain"), 0);
+    }
+
+    #[test]
+    fn inline_sources_paragraph_expands_into_bulleted_list() {
+        let input = "来源：[TradingKey 12/3 收盘综述](https://example.com/a)、[财联社/新浪 12/3](https://example.com/b)";
+        let output = plain(&[input]);
+        assert_eq!(
+            output,
+            vec![
+                "来源：",
+                "",
+                "- TradingKey 12/3 收盘综述 (https://example.com/a)",
+                "",
+                "- 财联社/新浪 12/3 (https://example.com/b)",
+            ]
+        );
+    }
+
+    #[test]
+    fn underlines_relative_and_absolute_paths_but_not_urls_or_dates() {
+        let mut stream = MarkdownStream::new(true);
+        stream.line("See D:/code/project/project-harven/deepseek-code-docs/cli/ocr.md and `crates/cli/src/terminal/editor.rs:2879-2901` (12/3, Windows/macOS, https://example.com/a/b.md).");
+        let rendered = stream.finish().join("\n");
+        assert!(
+            rendered.contains("\x1b[4mD:/code/project/project-harven/deepseek-code-docs/cli/ocr.md\x1b[24m"),
+            "{rendered:?}"
+        );
+        assert!(
+            rendered.contains("\x1b[4mcrates/cli/src/terminal/editor.rs:2879-2901\x1b[24m"),
+            "{rendered:?}"
+        );
+        assert!(!rendered.contains("\x1b[4m12/3"), "{rendered:?}");
+        assert!(!rendered.contains("\x1b[4mWindows/macOS"), "{rendered:?}");
+        assert!(!rendered.contains("\x1b[4mhttps://example.com"), "{rendered:?}");
     }
 }

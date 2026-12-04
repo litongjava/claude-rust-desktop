@@ -144,6 +144,7 @@ impl DeepSeekSearchConfig {
             enabled: true,
             max_tokens: Some(2048),
             supports_vision: Some(true),
+            image_mode: None,
             supports_web_search: true,
             context_window: None,
             supports_text: true,

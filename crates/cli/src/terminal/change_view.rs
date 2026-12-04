@@ -11,6 +11,8 @@ pub enum Style {
     Muted,
     Success,
     Failure,
+    /// Tool name in a call header (blue).
+    ToolName,
     /// A completed todo: muted and struck through.
     Done,
     Current,
@@ -172,6 +174,7 @@ fn codes(style: Style, theme: u8) -> &'static str {
             Style::Muted => "90",
             Style::Success => "32",
             Style::Failure => "31",
+            Style::ToolName => "34",
             Style::Done => "90;9",
             Style::Current | Style::CurrentTodo => "1",
             Style::Removed | Style::RemovedGutter => "31",
@@ -203,6 +206,7 @@ fn codes(style: Style, theme: u8) -> &'static str {
             Style::Muted => "38;2;102;102;102",
             Style::Success => "38;2;32;128;64",
             Style::Failure => "38;2;176;32;32",
+            Style::ToolName => "38;2;24;90;188",
             Style::Done => "38;2;102;102;102;9",
             Style::Current | Style::CurrentTodo => "38;2;32;32;32;1",
             Style::Removed => "38;2;32;32;32;48;2;255;224;224",
@@ -220,6 +224,8 @@ fn codes(style: Style, theme: u8) -> &'static str {
         Style::Muted => "38;2;153;153;153",
         Style::Success => "38;2;78;186;101",
         Style::Failure => "38;2;255;107;128",
+        Style::ToolName if super::presentation::current().e_ink => "34",
+        Style::ToolName => "38;2;96;165;250",
         Style::Done => "38;2;153;153;153;9",
         Style::CurrentTodo if super::presentation::current().e_ink => "39;1",
         Style::Current | Style::CurrentTodo => "38;2;248;248;242;1",
@@ -256,7 +262,13 @@ pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u
         } else if cells == 0 {
             printable = printable.trim_start();
         }
-        let fitted = if tool_load {
+        let fitted = if tool_load && printable.starts_with('(') {
+            super::tool_view::fit_tool_load_label(
+                &format!("ToolLoad{printable}"),
+                remaining + "ToolLoad".len(),
+            )
+            .and_then(|s| s.strip_prefix("ToolLoad").map(str::to_owned))
+        } else if tool_load {
             super::tool_view::fit_tool_load_label(printable, remaining)
         } else if hint.is_some() && !is_hint && printable.width() > remaining {
             let ending = if printable.ends_with(')') {
@@ -362,6 +374,7 @@ pub(super) fn mark_running(line: &mut Line) {
         .filter(|span| span.text == FINISHED_MARKER)
     {
         marker.text = RUNNING_MARKER.into();
+        marker.style = Style::TerminalDefault;
     }
 }
 
@@ -375,11 +388,23 @@ pub(crate) fn running_tool_call(label: &str, number: Option<usize>) -> Line {
 }
 
 /// The header of a finished tool call: `● Bash(ls -la) · 0.1s`.
-pub fn tool_call(label: &str, detail: &str, _failed: bool) -> Line {
-    let mut spans = vec![
-        span(FINISHED_MARKER, Style::TerminalDefault),
-        span(label, Style::TerminalDefault),
-    ];
+pub fn tool_call(label: &str, detail: &str, failed: bool) -> Line {
+    let marker_style = if failed {
+        Style::Failure
+    } else {
+        Style::Success
+    };
+    let mut spans = vec![span(FINISHED_MARKER, marker_style)];
+    if let Some((name, rest)) = label.split_once('(') {
+        if !name.is_empty() {
+            spans.push(span(name, Style::ToolName));
+            spans.push(span(format!("({rest}"), Style::TerminalDefault));
+        } else {
+            spans.push(span(label, Style::TerminalDefault));
+        }
+    } else {
+        spans.push(span(label, Style::ToolName));
+    }
     if !detail.is_empty() {
         spans.push(span(format!(" \u{b7} {detail}"), Style::TerminalDefault));
     }
@@ -473,9 +498,10 @@ pub fn change_in_workspace(
             let display = super::display_path::label(path, workspace);
             result.push(Line(vec![
                 span("\u{25cf} ", Style::Success),
+                span(verb, Style::ToolName),
                 span(
                     format!(
-                        "{verb} {display} (+{} -{})",
+                        " {display} (+{} -{})",
                         file_change["added"].as_u64().unwrap_or(0),
                         file_change["removed"].as_u64().unwrap_or(0)
                     ),
@@ -510,9 +536,10 @@ pub fn change_in_workspace(
     // As in the reference CLI: `● Updated src/a.rs (+7 -0)`, the diff below.
     let mut result = vec![Line(vec![
         span("\u{25cf} ", Style::Success),
+        span("Updated", Style::ToolName),
         span(
             format!(
-                "Updated {display_path} (+{} -{})",
+                " {display_path} (+{} -{})",
                 change["added"].as_u64().unwrap_or(0),
                 change["removed"].as_u64().unwrap_or(0)
             ),

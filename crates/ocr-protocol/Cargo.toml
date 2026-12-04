@@ -1,0 +1,10 @@
+[package]
+name = "deepseek-code-ocr-protocol"
+version.workspace = true
+edition.workspace = true
+description = "Framing and message types shared by the OCR service and its worker"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

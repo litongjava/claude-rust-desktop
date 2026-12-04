@@ -61,8 +61,23 @@ describe('provider web search settings', () => {
     })));
   });
 
-  it('uses fetched capabilities instead of the old text-only default', async () => {
-    vi.mocked(getProviders).mockResolvedValue([{ ...provider, models: [{ id: 'gpt-4o', name: 'Custom label', enabled: false, inputTypes: ['text'], contextWindow: 8192 }] }]);
+  it('keeps a known text-only model out of images and saves an explicit OCR mode', async () => {
+    const user = userEvent.setup();
+    render(<ProviderSettings />);
+    await screen.findByLabelText('联网搜索');
+    await user.click(screen.getByRole('button', { name: '添加模型' }));
+    const id = screen.getByLabelText('模型 ID');
+    await user.clear(id);
+    await user.type(id, 'deepseek-v4-pro');
+    expect(screen.getByLabelText('Image')).not.toBeChecked();
+    await user.selectOptions(screen.getByLabelText(/图片处理/), 'ocr_text');
+    await user.click(screen.getAllByRole('button', { name: '保存' })[0]);
+    await waitFor(() => expect(updateProvider).toHaveBeenCalledWith('gateway', expect.objectContaining({
+      models: [expect.objectContaining({ id: 'deepseek-v4-pro', inputTypes: ['text'], imageMode: 'ocr_text' })],
+    })));
+  });
+
+  it('uses fetched capabilities instead of the old text-only default', async () => {    vi.mocked(getProviders).mockResolvedValue([{ ...provider, models: [{ id: 'gpt-4o', name: 'Custom label', enabled: false, inputTypes: ['text'], contextWindow: 8192 }] }]);
     vi.mocked(fetchProviderModels).mockResolvedValue([{ id: 'gpt-4o', name: 'GPT-4o', enabled: true, contextWindow: 256000, inputTypes: ['text', 'image'] }]);
     const user = userEvent.setup();
     render(<ProviderSettings />);

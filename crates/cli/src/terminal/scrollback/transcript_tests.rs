@@ -14,6 +14,22 @@ const MUTED: Palette = [
     "90",
 ];
 const BODY: Palette = ["39", "38;2;32;32;32", "39", "38;2;32;32;32", "39", "39"];
+const SUCCESS: Palette = [
+    "38;2;78;186;101",
+    "38;2;32;128;64",
+    "38;2;78;186;101",
+    "38;2;32;128;64",
+    "32",
+    "32",
+];
+const TOOL_NAME_EINK: Palette = [
+    "34",
+    "38;2;24;90;188",
+    "34",
+    "38;2;24;90;188",
+    "34",
+    "34",
+];
 
 // Check every emitted style, including compound and indexed foregrounds, without
 // changing the global theme while other tests render.
@@ -57,7 +73,7 @@ fn todo_foregrounds_in_all_six_themes() {
         change_view::plain(&short),
         "● #35 Update Todos (click to expand)"
     );
-    assert_palette(&short[0], &[DEFAULT, MUTED, DEFAULT, MUTED]);
+    assert_palette(&short[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, MUTED]);
     assert_eq!(
         change_view::plain(&rows[..4]),
         "● #35 Update Todos\n  ⎿  ☐ item one\n     ☐ item two\n     ☒ item three"
@@ -78,7 +94,7 @@ fn todo_foregrounds_in_all_six_themes() {
         "90;9",
         "90;9",
     ];
-    assert_palette(&rows[0], &[DEFAULT, MUTED, DEFAULT]);
+    assert_palette(&rows[0], &[SUCCESS, MUTED, TOOL_NAME_EINK]);
     for (row, style) in rows[1..].iter().zip([BODY, current, done]) {
         assert_palette(row, &[MUTED, style, style]);
     }
@@ -108,7 +124,7 @@ fn edit_header_foregrounds_in_all_six_themes() {
             change_view::plain(&short[..1]),
             format!("● #50 Updated {path} (+12 -1) (click to expand)")
         );
-        assert_palette(&short[0], &[success, MUTED, BODY, MUTED]);
+        assert_palette(&short[0], &[success, MUTED, TOOL_NAME_EINK, BODY, MUTED]);
     }
 }
 
@@ -125,10 +141,11 @@ fn collapsed_python_foregrounds_in_all_six_themes() {
         change_view::plain(&short),
         "● #72 Python(验证全屏任务详情使用终端默认颜色 | import importlib.util) (click to expand)"
     );
-    assert_palette(&short[0], &[DEFAULT, MUTED, DEFAULT, MUTED]);
-    assert_palette(&full[0], &[DEFAULT, MUTED, DEFAULT]);
+    assert_palette(&short[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT, MUTED]);
+    assert_palette(&full[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT]);
     assert_palette(&full[1], &[DEFAULT]);
-    for row in &full[2..full.len() - 1] {
+    assert_palette(&full[2], &[MUTED]);
+    for row in &full[3..full.len() - 1] {
         assert_palette(row, &[DEFAULT, DEFAULT]);
     }
     assert_palette(full.last().unwrap(), &[MUTED]);
@@ -173,7 +190,7 @@ fn expanded_background_foregrounds_in_all_six_themes() {
     assert!(status.ends_with("(click to collapse)"));
     let output = change_view::plain(&rows[3..]);
     assert!(output.contains("  dcl 3.1.0\n  last output"), "{output}");
-    assert_palette(&rows[0], &[DEFAULT, MUTED, DEFAULT]);
+    assert_palette(&rows[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT]);
     assert_palette(&rows[1], &[DEFAULT]);
     assert_palette(&rows[2], &[MUTED]);
     for row in &rows[3..] {
@@ -218,7 +235,7 @@ fn shell_header_click_shows_every_command_line_before_output_and_collapses() {
         }
         history.reflow(200);
         let actual = tool_view::plain_terminal_text(&history.all().join("\n"));
-        assert_eq!(actual, format!("● #72 {label}{prefix}\n\n    second  line\n    last_line())\n  ⎿  first output\n     2\n     3\n     4\n     last output\n{}", tool_view::COLLAPSE_HINT));
+        assert_eq!(actual, format!("● #72 {label}{prefix}\n\n    second  line\n    last_line())\n  ────────────────────────────────────────\n  ⎿  first output\n     2\n     3\n     4\n     last output\n{}", tool_view::COLLAPSE_HINT));
         assert!(history.toggle_history(0));
         assert_eq!(history.all(), collapsed);
     }
@@ -246,7 +263,7 @@ fn send_message_keeps_full_content_visible_in_normal_and_compact_history() {
     let expected = format!("● #88 SendMessage(分层系统提示词,queued)\n  ⎿  Use exact filenames global-memory.md, local-memory.md.\n     \n     {long}\n     最后一行");
     assert_eq!(change_view::plain(&short), expected);
     assert_eq!(change_view::plain(&full), expected);
-    assert_palette(&short[0], &[DEFAULT, MUTED, DEFAULT]);
+    assert_palette(&short[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT]);
     assert_palette(&short[1], &[DEFAULT, DEFAULT]);
     let mut history = history_for("SendMessage", short, full);
     history.reflow(37);
@@ -495,7 +512,7 @@ fn other_tools_start_with_one_header_and_click_discloses_their_result() {
         "● #50 Updated a.rs (+1 -0) (click to expand)"
     );
     assert!(history.toggle_history(0));
-    assert!(history.all().join("\n").contains("changed content"));
+    assert!(tool_view::plain_terminal_text(&history.all().join("\n")).contains("changed content"));
 }
 
 #[test]

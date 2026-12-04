@@ -292,6 +292,13 @@ impl HistoryView {
     fn pin_tail_while_following(&mut self) {
         if self.follow_tail && self.top.is_some() {
             self.pin_tail(self.page);
+        } else if self.top.is_some() {
+            let max_top = self.all.len().saturating_sub(self.content_page(self.page));
+            if let Some(top) = &mut self.top {
+                if *top > max_top {
+                    *top = max_top;
+                }
+            }
         }
     }
     pub(super) fn active(&self) -> bool {

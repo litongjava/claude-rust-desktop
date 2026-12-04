@@ -645,6 +645,7 @@ impl PermissionManager {
                 | "ListDir"
                 | "Grep"
                 | "Glob"
+                | "OcrImage"
                 | "WebFetch"
                 | "WebSearch"
                 | "TodoRead"

@@ -228,7 +228,7 @@ export {
 
 // Re-export from upload.ts
 export {
-  uploadFile, deleteAttachment, getAttachmentUrl, getUpload, deleteUpload,
+  uploadFile, attachLocalFile, deleteAttachment, getAttachmentUrl, getUpload, deleteUpload,
 } from './upload';
 export type { UploadResult } from './upload';
 

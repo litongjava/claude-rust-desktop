@@ -925,6 +925,20 @@
     "settings": "설정",
     "saved": "저장되었습니다. 새 명령과 터미널에 적용됩니다."
   },
+  "ocr": {
+    "running": "로컬 OCR",
+    "stage": {
+      "starting": "시작 중",
+      "orienting": "페이지 방향 확인 중",
+      "rendering": "페이지 렌더링 중",
+      "detecting": "텍스트 감지 중",
+      "classifying": "줄 방향 확인 중",
+      "recognizing": "텍스트 인식 중",
+      "cached": "캐시된 결과 사용",
+      "failed": "실패",
+      "done": "완료"
+    }
+  },
   "network": {
     "unreachable": "서버에 연결할 수 없습니다. 네트워크 연결이나 서버 실행 여부를 확인한 후 다시 시도하세요."
   },

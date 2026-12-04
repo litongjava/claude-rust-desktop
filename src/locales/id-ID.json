@@ -925,6 +925,20 @@
     "settings": "konfigurasi",
     "saved": "Tersimpan. Perintah dan terminal baru menggunakan pengaturan ini."
   },
+  "ocr": {
+    "running": "OCR lokal",
+    "stage": {
+      "starting": "Memulai",
+      "orienting": "Memeriksa orientasi halaman",
+      "rendering": "Merender halaman",
+      "detecting": "Mendeteksi teks",
+      "classifying": "Memeriksa orientasi baris",
+      "recognizing": "Mengenali teks",
+      "cached": "Menggunakan hasil cache",
+      "failed": "Gagal",
+      "done": "Selesai"
+    }
+  },
   "network": {
     "unreachable": "Tidak dapat terhubung ke server. Periksa koneksi jaringan atau apakah server sedang berjalan, lalu coba lagi."
   },

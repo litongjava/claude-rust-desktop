@@ -925,6 +925,20 @@
     "settings": "Konfiguration",
     "saved": "Gespeichert. Neue Befehle und Terminals verwenden diese Einstellungen."
   },
+  "ocr": {
+    "running": "Lokale OCR",
+    "stage": {
+      "starting": "Wird gestartet",
+      "orienting": "Seitenausrichtung wird geprüft",
+      "rendering": "Seite wird gerendert",
+      "detecting": "Text wird gefunden",
+      "classifying": "Zeilenausrichtung wird geprüft",
+      "recognizing": "Text wird erkannt",
+      "cached": "Gespeichertes Ergebnis wird verwendet",
+      "failed": "Fehlgeschlagen",
+      "done": "Abgeschlossen"
+    }
+  },
   "network": {
     "unreachable": "Der Server ist nicht erreichbar. Prüfen Sie die Netzwerkverbindung oder ob der Server läuft, und versuchen Sie es erneut."
   },

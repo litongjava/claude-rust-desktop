@@ -24,10 +24,10 @@ describe('automatic model capabilities', () => {
     }
     expect(inferModelCapabilities({ id: 'gateway-alias', name: 'GPT-4o' }).inputTypes).toEqual(['text', 'image']);
     expect(inferModelCapabilities({ id: 'claude-sonnet-4-5', name: '' }).contextWindow).toBe(1000000);
-    expect(inferModelCapabilities({ id: 'gpt-4', name: '' }).inputTypes).toEqual(['text', 'image']);
+    expect(inferModelCapabilities({ id: 'gpt-4', name: '' }).inputTypes).toEqual(['text']);
   });
 
-  it('defaults every model to images and does not mistake parameter counts for tokens', () => {
+  it('defaults unknown models to images and does not mistake parameter counts for tokens', () => {
     expect(inferModelCapabilities({ id: 'custom-vl-72b-256k', name: 'Custom' })).toMatchObject({ contextWindow: 256000, inputTypes: ['text', 'image'] });
     expect(inferModelCapabilities({ id: 'unknown', name: 'Custom Vision (1.5M)' }).contextWindow).toBe(1500000);
     expect(inferModelCapabilities({ id: 'custom-72b', name: 'Custom' })).toEqual({ contextWindow: undefined, maxTokens: undefined, inputTypes: ['text', 'image'] });

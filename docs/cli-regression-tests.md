@@ -175,7 +175,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 在独立数据目录启动 CLI，使用本地模拟提供商检查请求，而不是根据模型回答的名字判断。首次请求的内置提示词以 `You are deepseek code,` 开头；打开 `/config`，输入完整键 `assistant_name`，应只剩 **Assistant name**。选中后输入 `星河 助手`，下一轮应以 `You are 星河 助手,` 开头。追加提示词时保留该名称和追加文本；完整替换时只使用用户提供的提示词，不额外添加身份段。用 `/config assistant_name` 查看，`/config assistant_name clear` 清除，再打开面板应显示默认名；其他设置保留。
 
-### I50：父轮次转入后台后的子代理树
+### I56：父轮次转入后台后的子代理树
 
 - `cargo test --locked -p deepseek-code-cli --bin dcl -- idle_panel_`：同一父会话下的前台、后台子代理各占一行；没有独立后台任务的前台子代理也按子会话身份区分，重复的启动事件不增加行，失去执行租约后移除对应行。
 - 在真实终端用本地模拟模型一次返回两个 `Agent` 调用（同类型，描述分别为 A、B），分别阻塞两个子请求。两个后台调用、或先后台后前台时，应同时看到 A、B；依次放行后应只剩 B、再无子行。混合模式下另起一轮，在两个请求均阻塞时按 Ctrl+B 返回输入框，重复检查这三个状态。
@@ -2136,3 +2136,181 @@ cargo test --locked -p deepseek-code-cli --test sessions_misc sdk:: -- --test-th
 ```
 
 `background_wakeup` 的打印用例验证两轮 `result`、4 次模型请求及通知中不含日志正文；`--output-format json` 用例在唤醒后只输出一个可解析的 JSON 文档，其 `result` 是唤醒轮的结果；SDK 用例在首个 `result` 后关闭 stdin 并等待第二个 `result`；`--max-turns 2` 用例证明初始回合耗尽预算后，已完成的托管任务不会再启动通知轮；detach 用例用一个只有测试稍后写入 `release` 才退出的服务证明非托管服务不拖延进程退出。
+
+### I50. 图片能力默认值、旧 `supports_vision:false` 与本地 OCR 图片替换
+
+改动范围：`crates/core/src/native_engine/provider_manager.rs`、`crates/core/src/config/mod.rs`、`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/ocr/`、`crates/ocr-protocol/`、`crates/ocr-worker/`、`crates/cli/src/config.rs`、`src-tauri/src/bridge/routes/providers.rs`。
+
+1. 所有模型默认接受图片；只有已知纯文本家族（`deepseek`、`qwen3`、`gpt-3.5`、`gpt-4` 原始预览版等，且不带 `-vl`/`vision` 标记）在新建时为 `supports_vision:false`。未知模型保持 `true`，由服务端拒绝不支持的输入。
+2. 旧 `providers.json` / `config.json` 中未知模型遗留的 `false` 在加载时修正为 `true`；已知纯文本家族保持 `false`。`supports_vision:false` 本身不再改变请求：元数据为 `false` 的未知 fixture 仍发送原图。
+3. 图片处理模式存为 `imageMode`：`preserve` 发原图；`ocr_text` 只发本地 OCR 文字；未设置时仅“已知纯文本家族 + `supports_vision:false`”使用 OCR。OCR 只替换本次请求副本，保存的消息、工具输出和 `Read` 图片字节不变；缺失 OCR 包时返回明确失败说明，不偷偷改发原图。
+4. `dcl` 不依赖 Desktop/Bridge：OCR worker 通过 stdin/stdout 调用，模型或 DLL 缺失时报告 `unavailable`，正常文字/图片会话继续。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib provider_manager::
+cargo test --locked -p deepseek-code-core --lib ocr::
+cargo test --locked -p deepseek-code-core --lib multimodal_tests
+cargo test --locked -p deepseek-code-core --lib parallel_tool_tests
+cargo test --locked -p deepseek-code-cli project_templates_default_to_known_vision_capabilities
+cargo test --locked -p deepseek-code-ocr-worker
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
+cargo check --locked -p deepseek-code-cli --all-targets
+cargo check --locked -p deepseek-code-desktop --all-targets
+```
+
+手工检查：
+
+1. 用一份写有 `supports_vision:false` 的旧 `providers.json` 启动 `dcl`，在 `/config` 中确认未知模型显示支持图片；`deepseek-*` 等仍显示纯文本。
+2. 选一个 `supports_vision:false` 的已知纯文本模型并在设置中保持“自动”，粘贴一张含 `Error E0425` 的截图；请求体只含 OCR 文字块，不含 base64 图片。切到 `preserve` 后恢复原图；切到视觉模型不启动 worker。
+3. 删除 `dc-ocr-worker.exe` 或模型目录后再试：回答说明本机 OCR 不可用，原图未被发送，`dcl` 不崩溃；恢复文件后同一会话可继续识别。
+
+### I51. 原图留存与按需 `OcrImage` 工具
+
+改动范围：`crates/core/src/ocr/`、`crates/core/src/tools/ocr.rs`、`crates/ocr-protocol/`、`crates/ocr-worker/`、`crates/core/src/permissions/manager.rs`。
+
+1. 图片被 OCR 替换前，原始字节按 SHA-256 写入本地缓存，位置与 CLI 粘贴图相同（默认 `<data dir>/data/pasted-images`，`<data dir>` 默认 `~/.deepseek-code` 并遵循 `DEEPSEEK_CODE_DATA_DIR`，`DC_OCR_CACHE_DIR` 可覆盖），同一图片只写一次；文字块与失败块都带该路径，文字块含“识别可能不准，需核对标识符/路径/数字/代码”的提示。
+2. `OcrImage` 是延迟加载工具：默认不在请求里，模型先 `ToolLoad(names:["OcrImage"])`；它读取工作区/`Read` 允许路径，也接受 OCR 缓存目录中的路径，其他越界路径仍拒绝。
+3. `region` 以原图像素裁剪：起点越界或宽高为 0 返回 `unsupported_input`，右/下越界夹取；`scale` 在参考缩放/补边之后应用（1～4），检测输入始终 ≤4 MP，放不下时降到最大可用倍数并回带实际 `scale`；响应 `width`/`height` 是原图尺寸，`Line.quad` 是原图像素坐标。
+4. 识别宽度按长宽比保留：1900×20 的终端行需要约 4560 像素宽；固定 1024 压缩会丢字符。测试用真实截图或宽图覆盖。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib tools::ocr
+cargo test --locked -p deepseek-code-core --lib ocr::
+cargo test --locked -p deepseek-code-ocr-worker
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline --test ocr_tool
+cargo check --locked -p deepseek-code-core --all-targets
+```
+
+`DC_OCR_TEST_IMAGE` 可选，默认使用内置 `crates/core/tests/fixtures/ocr-e0425.png`（含 `E0425` 与 `did you mean` 两行文本）。
+
+手工检查：
+
+1. 纯文本模型自动 OCR 后，检查文字块包含原图路径与准确率提示；`ToolLoad(["OcrImage"])` 后按路径 + 区域 + `scale:2` 重读，结果只包含该区域的行，且 `quad` 坐标落在原图范围内。
+2. 重启 `dcl` 后同一路径仍可读；删除缓存目录后该路径报“无法读取”，但不影响其他工具。
+3. 把同一条 OCR 文字发给视觉模型不会出现该工具，也不需要它。
+
+### I52. 硬件自适应、EP 协商与空闲回收（步骤 1A）
+
+改动范围：`crates/core/src/ocr/hardware.rs`、`crates/core/src/ocr/mod.rs`、`crates/ocr-worker/src/ep.rs`、`crates/ocr-worker/src/{main,model,rec}.rs`、`crates/ocr-protocol/src/lib.rs`。
+
+1. `classify_hardware` 对 2 核 4 GB、4 核 8 GB、可用内存 <2 GB、6 核 16 GB、24 核 32 GB、带 NVIDIA GPU / Intel NPU 分别得到 Low/Low/Low/Standard/Accelerated/Accelerated；`DC_OCR_TIER` 强制档位后数值一致。
+2. worker `--backend auto` 在只有 `DirectML.dll`、没有 DML 导出符号的机器上先报 stderr 诊断再回退 `cpu`，响应 `backend` 为 `"cpu"`；显式 `--backend directml` 相同。
+3. `--rec-batch`/`--max-det-pixels` 越界值被 clamp 到 1～6 / 1～4 MP；非法 `--backend` 拒绝启动。
+4. `DC_OCR_IDLE_TIMEOUT_MS=150` 时，空闲 600 ms 内 worker 被回收（`is_worker_running` 为 false），下一次识别（不同缓存键）自动重建并成功。
+5. 硬件探测不产生子进程；注册表/系统调用失败时 GPU/NPU 列表为空且启动不受影响。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib ocr::hardware
+cargo test --locked -p deepseek-code-ocr-worker
+cargo test --locked -p deepseek-code-ocr-protocol
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
+```
+
+手工检查：
+
+1. `cargo test --locked -p deepseek-code-core --lib ocr::hardware::tests::report_this_machine -- --nocapture` 打印本机 CPU/内存/GPU/NPU/EP 与档位预算。
+2. 用 `DC_OCR_TIER=low` 启动 `dcl` 并粘贴截图，确认仍能识别（低档只降低并发与检测上限）。
+3. 在无独显机器上确认 stderr 只有 CPU 一行，不会反复尝试加速器。
+
+### I53. 模块化 OCR 流水线、方向模型与进度帧（步骤 1B）
+
+改动范围：`crates/ocr-protocol/src/lib.rs`、`crates/ocr-worker/src/{classify,cls,doc_ori,geometry,model,rec,main}.rs`、`crates/core/src/ocr/mod.rs`、`crates/core/src/tools/ocr.rs`、`scripts/prepare-ocr-package.mjs`。
+
+1. 显式 `rotate: 90` 能转正顺时针 90° 侧置的截图（测试图 `tests/fixtures/ocr-e0425-sideways.png` 预旋转为逆时针 90°），识别出 `E0425`，响应 `applied_rotation=90`，`pipeline_stages` 含 `rotate` 与 `rec`。
+2. `rotate` 仅接受 0/90/180/270；45、360、450 返回 `unsupported_input`。`rotate: 0` 抑制 `auto_rotate`。
+3. 进度帧在最终响应之前出现：`detecting` 与 `recognizing` 至少各一帧，`OcrService::recognize_with_progress` 能收到；缓存命中时收到一个 `cached` 帧。
+4. 缺少可选方向模型时 `use_doc_ori`/`use_cls` 平滑跳过，`pipeline_stages` 不含对应阶段；截图识别结果与不带这两个开关时一致。
+5. 装入 `PP-LCNet_x1_0_doc_ori.onnx` 后旋转一个 90° 侧置页面，`auto_rotate` 能自动转正；置信度低于 0.90 时不旋转。
+6. 装入 `PP-LCNet_x0_25_textline_ori.onnx` 或 `ch_ppocr_mobile_v2.0_cls.onnx` 后，倒置文本行在 `use_cls` 下被翻转后识别。
+7. `scripts/prepare-ocr-package.mjs` 在源目录存在可选模型/EP DLL 时一并复制，缺失时仍成功（仅 4 个必选件参与校验）。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-ocr-protocol -p deepseek-code-ocr-worker
+cargo test --locked -p deepseek-code-core --lib "ocr::"
+cargo test --locked -p deepseek-code-core --lib "tools::ocr"
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline --test ocr_tool
+```
+
+手工检查：在 `OcrImage` 调用中传 `{"rotate": 90}`，确认返回 `applied_rotation` 与 `pipeline_stages`；传 `{"auto_rotate": true}` 且未安装方向模型时仍能正常识别。
+
+### I54. 全链路实时 OCR 进度（步骤 1C）
+
+改动范围：`crates/core/src/native_engine/tool_loop.rs`、`crates/core/src/ocr/policy.rs`、`crates/core/src/tools/ocr.rs`、`crates/cli/src/{session,worker_frontend}.rs`、`src-tauri/src/bridge/routes/chat.rs`、`src/api.ts`、`src/api/chat.ts`、`src/api/conversations.ts`、`src/features/streaming/createStreamCallbacks.ts`、`src/stores/useChatStore.ts`、`src/components/{OcrProgressBanner,MainContent}.tsx`、`src/locales/*.json`。
+
+1. 无图片对话零噪音：`convert_openai_messages_with_progress` / `convert_anthropic_messages_with_progress` 在图片数为 0 或 OCR 包缺失时不产生任何 `OcrProgressEvent`；`tools::ocr` 在没有任务通道时保持静默。
+2. 自动 OCR（`auto_image`）：有 N 张去重图片时第一条为 `starting`，中间帧带 `image i/N`、`current/total` 与 `backend`，无论成功或失败最后一条必为 `done: true`。
+3. `OcrImage`（`ocr_tool`）：`with_event_sender` 注入的通道收到 `starting`、worker 阶段帧和收尾 `done`；工具提前返回或 panic 时 `Drop` 仍补发 `done`。
+4. CLI：`event_json` 输出 `{"type":"ocr_progress","phase","stage","current","total","page","backend","message","done"}`；交互式状态行随阶段更新，`done` 后恢复 `Working`，notice 列表在连续帧下保持为空。
+5. Desktop SSE：Bridge 原样转发，`src/api.ts`、`src/api/chat.ts`、`src/api/conversations.ts` 均以 `onSystem('ocr_progress', message, parsed)` 透传一次。
+6. 前端清理：`done: true`、`onDone`、`onError`、切换会话和 `resetChat` 都会清空 `ocrProgress`；其它会话的 `done` 不得清除当前会话的进度条。
+7. Banner：显示阶段文案、`current/total` 与进度条、`CPU`/`DirectML`/`CUDA`/`OpenVINO NPU` 等后端标签；`done` 或空态不渲染；18 种语言字典必须与 `en` 键完整对齐。
+
+自动回归：
+
+```bash
+cargo test --locked -p deepseek-code-ocr-protocol -p deepseek-code-ocr-worker
+cargo test --locked -p deepseek-code-core --lib "ocr::"
+cargo test --locked -p deepseek-code-core --lib "tools::ocr"
+cargo test --locked -p deepseek-code-cli --bin dcl ocr_progress_serializes_every_field
+DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+cargo test --locked -p deepseek-code-core --test ocr_worker_pipeline
+npx vitest run src/components/OcrProgressBanner.test.tsx src/features/streaming/ocrProgress.test.ts src/api/streaming-order.test.ts
+npx tsc --noEmit
+```
+
+手工检查：用文本模型（`ocr_text` 模式）粘贴一张大截图，CLI 状态行应依次出现检测/识别与 `current/total`，Desktop 底部出现带后端标签的进度条，识别结束或请求失败后进度条立即消失；只发纯文字消息时两端都不出现任何 OCR 提示。
+
+### I55. 扫描 PDF 混合 OCR（步骤 2 / M3）
+
+改动范围：`crates/ocr-protocol/src/lib.rs`、`crates/ocr-worker/src/{main,pdf}.rs`、`crates/ocr-worker/tests/fixtures/pdfium_shim.rs`、`crates/ocr-worker/Cargo.toml`、`crates/core/src/ocr/{mod,pdf}.rs`、`crates/core/src/tools/read.rs`、`crates/core/src/db/session_store/state.rs`、`crates/core/src/native_engine/tool_loop.rs`、`scripts/prepare-ocr-package.mjs`、`Cargo.lock`。
+
+1. 协议兼容与 capability 标记：旧图片请求不出现 `pdf_path`/`page`/`dpi` 键；旧版错误 JSON 可解码（`capability: None`）；仅 `PdfRuntime` 初始库获取失败（含缓存复发与不支持的 32 位/未钉扎目标）附加 `capability: "pdfium"`；宿主仅对 `ocr_pdf_page` + 完整响应 + `unavailable` + `capability == "pdfium"` 复用 worker，普通图片/未标记 `unavailable`/EOF/超时/错 ID 仍销毁 worker。
+2. worker 与 ABI 钉扎：仅启用已钉扎的 64 位桌面目标（Windows x64 钉扎非 V8 `bblanchon/pdfium-binaries` `chromium/8179` `pdfium-win-x64.tgz`，archive SHA-256 `836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6`）；32 位/未钉扎目标在 `Library::new` 前 fail-closed；离线校验同目录归档 SHA 与唯一常规库成员 SHA；`FPDFBitmap_FillRect` 返回 `c_int` 且校验 `!= 0`；文档/页/位图均由 RAII Guard 按 `bitmap → page → document → file` 顺序释放；`render_size` 在取整后用整数乘法保证 `w * h <= min(8 MP, max_det * 2)` 且单边 `<= 3200`。
+3. 宿主分类、快照与 `v2` 缓存：所有引擎 `Read` 经 `execute_bound_async` 走单次 `spawn_blocking`；失败 PDF Read 不提交 `FileReadStamp`；`lopdf` 单次解析 + `pdf_extract::output_doc_page` 逐页独立抽取 + `catch_unwind` 隔离，单页故障不丢后续页；最近祖先 `/Resources` 继承与最大剩余深度 Form 递归；渲染传私有快照路径且与 `display_path` 分离；缓存使用 `p0003_dpi150_v2.json` 并忽略旧 `v1`；终态 `done: true` 进度通过 `reserve_owned` 保证在满通道与取消下必达。
+
+分环境验证配方（逐项记录实际匹配用例数、跳过项、PID 序列与前提条件，不得以 `node --check` 或 ABI shim 替代真实 PDFium 验收）：
+
+1. **宿主与协议单元测试（离线，无外置依赖）**：
+   ```bash
+   cargo test --offline --locked -p deepseek-code-ocr-protocol
+   cargo test --offline --locked -p deepseek-code-core --lib "ocr::"
+   cargo test --offline --locked -p deepseek-code-core --lib "tools::read"
+   cargo test --offline --locked -p deepseek-code-core --lib "tools::ocr"
+   ```
+2. **Worker 与独立 `cdylib` ABI shim 测试（离线，依赖本机 `rustc`）**：
+   ```bash
+   cargo test --offline --locked -p deepseek-code-ocr-worker
+   ```
+   确认 `abi_shim_verifies_unicode_callbacks_stride_bgr_fill_failure_nulls_and_unwind`、`archive_proof_verifies_member_and_rejects_corrupt_different_or_duplicate`、`pdf_runtime_caches_initial_load_failure_with_pdfium_capability`、`pdf_dispatch_rejects_non_empty_payload_before_progress_or_render` 与 `render_size_enforces_exact_integer_pixel_budget_after_rounding` 均实际执行且通过（无 skip）。
+3. **真实图片 worker + 显式缺失 PDFium 复用验证（需先 `cargo build --offline --locked -p deepseek-code-ocr-worker` 并设置本地 ONNX 模型与 `onnxruntime.dll`）**：
+   ```bash
+   DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+   DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> DC_OCR_TEST_IMAGE=<sample.png> \
+   cargo test --offline --locked -p deepseek-code-core --lib "real_worker_keeps_same_pid_across_missing_pdfium_and_uncached_image_b" -- --nocapture
+   DC_OCR_TEST_WORKER=<dc-ocr-worker.exe> DC_OCR_TEST_MODEL_DIR=<models> \
+   DC_OCR_TEST_ORT_DLL=<onnxruntime.dll> \
+   cargo test --offline --locked -p deepseek-code-core --test ocr_worker_pipeline -- --nocapture
+   ```
+   确认同一非空 worker PID 在图片 A、两次缺失 PDFium 请求及未缓存图片 B 之后保持一致，且图片 B 触发实际 worker 进度事件。
+4. **打包脚本语法检查与真实归档打包（区分对待）**：
+   - 语法检查（不等同于打包验收）：`node --check scripts/prepare-ocr-package.mjs`
+   - 真实打包验收（需具备 `chromium/8179` `pdfium-win-x64.tgz` 与匹配的 `pdfium.dll`）：运行 `node scripts/prepare-ocr-package.mjs --from <dir>`，分别核对日志中的 `archive_sha256` 与 `member_sha256`。
+5. **真实 PDFium 与 Desktop 手工验收（缺本地已校验归档时标记 `Unverified`）**：
+   - 在已放入已校验 `pdfium.dll` + `pdfium-win-x64.tgz` 的环境中，读取含中文路径、`/Rotate 270` 扫描页、文字层页与 A3 宽幅页的真实 PDF，确认扫描页 `(OCR)` 方向正确、文字层零 OCR 耗时、中途 Ctrl+C 取消后句柄立即释放且再次读取从 `v2` 缓存秒回；Desktop 窗口中确认 OCR 进度条在完成或取消后可靠消失。

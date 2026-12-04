@@ -79,6 +79,7 @@ pub use runtime::ResumedWorkspace;
 pub mod settings;
 mod state;
 pub(crate) use state::message_origin;
+pub(crate) use state::FileReadStamp;
 pub(crate) mod suggestions;
 mod usage;
 mod experience_usage;

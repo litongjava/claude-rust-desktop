@@ -34,15 +34,17 @@ pub(super) fn save(directory: &Path, encoded: &str) -> Result<(String, &'static 
 
 /// Only unchanged files emitted by the screenshot tool receive the Read exception.
 pub(crate) fn readable(path: &Path) -> bool {
+    screenshots_directory().is_some_and(|directory| verified(&directory, path).unwrap_or(false))
+}
+
+fn screenshots_directory() -> Option<std::path::PathBuf> {
+    #[cfg(test)]
+    if let Some(directory) = test_hooks::screenshots_directory() {
+        return Some(directory);
+    }
     crate::runtime::resolve_default_data_dir()
         .ok()
-        .is_some_and(|root| {
-            verified(
-                &crate::data_layout::DataLayout::from_root(&root).screenshots(),
-                path,
-            )
-            .unwrap_or(false)
-        })
+        .map(|root| crate::data_layout::DataLayout::from_root(&root).screenshots())
 }
 
 fn verified(directory: &Path, path: &Path) -> Result<bool> {
@@ -51,6 +53,8 @@ fn verified(directory: &Path, path: &Path) -> Result<bool> {
     if canonical.parent() != Some(root.as_path()) || !canonical.is_file() {
         return Ok(false);
     }
+    #[cfg(test)]
+    test_hooks::record_verification(&canonical);
     let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(
         root.join(".generated").join(canonical.file_name().unwrap()),
     )?)?;
@@ -60,6 +64,48 @@ fn verified(directory: &Path, path: &Path) -> Result<bool> {
     let bytes = std::fs::read(&canonical)?;
     Ok(receipt["sha256"]
         == STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref()))
+}
+
+/// Test-only seams: a private screenshots directory and a per-path count of
+/// receipt verifications, so a Read test can prove the resolver checks a
+/// generated screenshot exactly once.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static SCREENSHOTS: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static VERIFICATIONS: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+    pub(crate) fn set_screenshots_directory(directory: Option<PathBuf>) {
+        *SCREENSHOTS.lock().unwrap() = directory;
+    }
+
+    pub(crate) fn screenshots_directory() -> Option<PathBuf> {
+        SCREENSHOTS.lock().unwrap().clone()
+    }
+
+    pub(crate) fn record_verification(path: &Path) {
+        let mut guard = VERIFICATIONS.lock().unwrap();
+        let map = guard.get_or_insert_with(HashMap::new);
+        *map.entry(path.to_path_buf()).or_insert(0) += 1;
+    }
+
+    pub(crate) fn verification_count(path: &Path) -> usize {
+        let guard = VERIFICATIONS.lock().unwrap();
+        guard
+            .as_ref()
+            .and_then(|map| map.get(path))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn reset_verifications() {
+        if let Some(map) = VERIFICATIONS.lock().unwrap().as_mut() {
+            map.clear();
+        }
+    }
 }
 
 #[cfg(test)]

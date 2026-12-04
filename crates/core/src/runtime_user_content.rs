@@ -198,12 +198,19 @@ pub(crate) fn attachment_text(block: &Value) -> Result<String> {
         .to_ascii_lowercase();
     let text = if mime == "application/pdf" || ext == "pdf" {
         ensure!(bytes.starts_with(b"%PDF-"), "Attachment is not a valid PDF");
-        let text = pdf_extract::extract_text_from_mem(&bytes).context("Cannot extract PDF text")?;
-        ensure!(
-            !text.trim().is_empty(),
-            "PDF has no extractable text; attach page images instead"
-        );
-        text
+        let manifest = crate::ocr::pdf::scan_manifest(&bytes)
+            .context("Cannot inspect PDF attachment")?;
+        if manifest.scanned_pages.is_empty() {
+            let extracted =
+                pdf_extract::extract_text_from_mem(&bytes).context("Cannot extract PDF text")?;
+            if !extracted.trim().is_empty() {
+                extracted
+            } else {
+                crate::ocr::pdf::format_manifest(name, None, &manifest)
+            }
+        } else {
+            crate::ocr::pdf::format_manifest(name, None, &manifest)
+        }
     } else {
         ensure!(
             mime.starts_with("text/")
@@ -408,5 +415,48 @@ mod image_file_tests {
         assert_eq!(block["source"]["media_type"], "image/webp");
         assert!(normalize_user_content(&serde_json::json!([block])).is_ok());
         assert!(image_block_from_file(&dir.path().join("notes.txt")).is_err());
+    }
+
+    #[test]
+    fn scanned_pdf_attachment_returns_manifest_instead_of_failing() {
+        use lopdf::dictionary;
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let content_id = doc.add_object(lopdf::Stream::new(dictionary! {}, Vec::new()));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let block = json!({
+            "type": "attachment",
+            "fileName": "scan.pdf",
+            "size": bytes.len(),
+            "source": {
+                "type": "base64",
+                "media_type": "application/pdf",
+                "data": base64::engine::general_purpose::STANDARD.encode(&bytes)
+            }
+        });
+        let text = attachment_text(&block).unwrap();
+        assert!(text.contains("Attached PDF manifest: scan.pdf"), "{text}");
+        assert!(text.contains("Scanned pages needing OCR (1): 1"), "{text}");
     }
 }

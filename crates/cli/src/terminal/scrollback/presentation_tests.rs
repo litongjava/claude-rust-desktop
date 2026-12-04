@@ -103,8 +103,14 @@ fn presentation_matrix_matches_main_and_the_opt_in_transcript() {
                     assert_eq!(closed, format!("{header} (click to {hint})"));
                     match name {
                         "Python" => {
-                            assert!(opened
-                                .starts_with("● #72 Python(验证 | print(1)\nprint(2))\n  ⎿  one"))
+                            assert!(opened.starts_with(
+                                "● #72 Python(验证 | print(1)\nprint(2))\n  ────────────────────────────────────────\n  ⎿  one"
+                            ))
+                        }
+                        "Read" => {
+                            assert!(opened.starts_with(
+                                "● #102 Read(src/memory.rs)\n  ────────────────────────────────────────\n  ⎿  one"
+                            ))
                         }
                         "Bash" => {
                             assert!(opened.starts_with("● #80 Bash(set -eu\ndcl --version)\n"))
@@ -131,7 +137,8 @@ fn presentation_matrix_matches_main_and_the_opt_in_transcript() {
                         if e_ink && matches!(variant, 0 | 2) {
                             expected = expected
                                 .replace("\x1b[38;2;248;248;242m", "\x1b[39m")
-                                .replace("\x1b[38;2;248;248;242;1m", "\x1b[39;1m");
+                                .replace("\x1b[38;2;248;248;242;1m", "\x1b[39;1m")
+                                .replace("\x1b[38;2;96;165;250m", "\x1b[34m");
                         }
                         let (sample, expected) = if compact && name == "TodoWrite" {
                             (&full[..full.len() - 1], expected)

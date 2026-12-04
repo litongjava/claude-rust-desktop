@@ -208,6 +208,12 @@ pub(crate) fn default_context_window(model: &str) -> Option<u32> {
     }
 }
 
+/// Send images by default; only model families known to be text-only opt out.
+#[allow(dead_code)]
+pub(crate) fn default_supports_vision(model: &str) -> bool {
+    deepseek_code_core::native_engine::provider_manager::default_supports_vision(model)
+}
+
 pub(crate) fn provider_template(model: &str) -> ProviderConfig {
     let model = ApiConfig::resolve_model_alias(model);
     let metadata = ApiConfig::get_provider_metadata(&model);
@@ -233,6 +239,7 @@ pub(crate) fn provider_template(model: &str) -> ProviderConfig {
             enabled: true,
             max_tokens: Some(max_tokens),
             supports_vision: None,
+            image_mode: None,
             supports_tools: true,
             supports_streaming: true,
             context_window,
@@ -821,6 +828,18 @@ mod budget_tests {
         assert_eq!(default_context_window("gpt-4o"), None);
         assert_eq!(default_context_window("kimi-k3.1-pro"), Some(1_048_576));
         assert_eq!(provider_template("kimi-k3.1-pro").models[0].supports_vision, None);
+    }
+
+    #[test]
+    fn provider_templates_follow_known_vision_capabilities() {
+        // Unknown IDs keep image input; known text-only families opt out.
+        for model in ["gpt-6-astra", "custom-model", "claude-opus-4-8"] {
+            assert!(default_supports_vision(model));
+        }
+        for model in ["deepseek-flash", "deepseek-v4-pro", "qwen3-coder"] {
+            assert!(!default_supports_vision(model));
+        }
+        assert!(default_supports_vision("qwen3-vl-235b"));
     }
 }
 

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { subscribeWithSelector } from 'zustand/middleware';
+import type { PdfUploadManifest } from '../api/upload';
 
 export interface ActiveTask {
   id?: string;
@@ -31,6 +32,9 @@ export interface PendingFile {
   ghRef?: string;
   lineCount?: number;
   previewUrl?: string;
+  dataUrl?: string;
+  storedPath?: string;
+  pdfManifest?: PdfUploadManifest;
 }
 
 interface AskUserQuestion {
