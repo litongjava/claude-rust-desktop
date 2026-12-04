@@ -944,7 +944,10 @@ fn the_loadable_reminder_shows_custom_text_uncut_and_the_whole_description_other
     crate::services::customization::save(temp.path(), &customization, &[]).unwrap();
     let mut executor = executor(temp.path());
     let reminder = loadable_reminder(&executor).unwrap();
-    let line = reminder.lines().find(|line| line.starts_with("- ListAgents:")).unwrap();
+    let line = reminder
+        .lines()
+        .find(|line| line.starts_with("- ListAgents:"))
+        .unwrap();
     let one_line = custom.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(line, format!("- ListAgents: {one_line}"));
     // A tool without any custom text keeps its complete description.
@@ -1012,7 +1015,11 @@ async fn tool_load_loads_a_tool_named_in_the_first_message_reminder() {
     }
 
     let (_, output, failed) = executor
-        .execute_tool_call("ToolLoad", &json!({"names":["ListAgents"]}), "from-reminder")
+        .execute_tool_call(
+            "ToolLoad",
+            &json!({"names":["ListAgents"]}),
+            "from-reminder",
+        )
         .await;
     assert!(!failed, "{output}");
     let value: Value = serde_json::from_str(&output).unwrap();
@@ -2968,7 +2975,11 @@ async fn tool_load_loads_multiple_exact_names_and_handles_already_loaded_names()
     assert_eq!(result["tools"].as_array().unwrap().len(), wanted.len());
     assert!(!result["tools"][0]["input_schema"].is_null());
     let (_, output, failed) = executor
-        .execute_tool_call("ToolLoad", &json!({"names":["ListAgents", "Read"]}), "repeat")
+        .execute_tool_call(
+            "ToolLoad",
+            &json!({"names":["ListAgents", "Read"]}),
+            "repeat",
+        )
         .await;
     assert!(!failed, "{output}");
     let result: Value = serde_json::from_str(&output).unwrap();

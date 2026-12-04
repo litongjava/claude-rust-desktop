@@ -215,7 +215,10 @@ async fn scenario(case: Scenario) {
         .shard_sql(&session, |db| get_messages_by_conversation(db, &session))
         .unwrap()
         .unwrap();
-    let threshold = deepseek_code_core::db::session_store::settings::default_autocompact_tokens(u64::from(window)).unwrap();
+    let threshold = deepseek_code_core::db::session_store::settings::default_autocompact_tokens(
+        u64::from(window),
+    )
+    .unwrap();
     let threshold = format!("threshold {threshold}");
     assert!(
         events.iter().any(|event| {
@@ -563,7 +566,11 @@ async fn manual_native_compaction(sdk: bool, outcome: ProviderOutcome) {
         );
         assert_eq!(
             summary.load(Ordering::SeqCst),
-            if retry { 2 } else { usize::from(outcome == ProviderOutcome::Fallback) }
+            if retry {
+                2
+            } else {
+                usize::from(outcome == ProviderOutcome::Fallback)
+            }
         );
         assert_eq!(store.history(&id).unwrap().len(), before.len() + 1);
     }

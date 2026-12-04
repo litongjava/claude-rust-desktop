@@ -96,7 +96,11 @@ fn a_resumed_session_keeps_the_loaded_tool_order() {
     );
     from_messages.restore_loaded_tools();
     let sent = request_names(&from_messages);
-    assert_eq!(&sent[sent.len() - 2..], ["Monitor", "ListAgents"], "{sent:?}");
+    assert_eq!(
+        &sent[sent.len() - 2..],
+        ["Monitor", "ListAgents"],
+        "{sent:?}"
+    );
 
     // The durable rows restore the same order even when the submitted display
     // history is empty.
@@ -106,7 +110,11 @@ fn a_resumed_session_keeps_the_loaded_tool_order() {
         .unwrap();
     from_rows.restore_persisted_loaded_tools().unwrap();
     let sent = request_names(&from_rows);
-    assert_eq!(&sent[sent.len() - 2..], ["Monitor", "ListAgents"], "{sent:?}");
+    assert_eq!(
+        &sent[sent.len() - 2..],
+        ["Monitor", "ListAgents"],
+        "{sent:?}"
+    );
 }
 
 #[test]
@@ -203,7 +211,11 @@ fn a_persisted_search_still_counts_after_a_restart_and_only_in_that_session() {
         // And it becomes callable from the next request on.
         compacted.exposed_tools = Some(request_names(&compacted).into_iter().collect());
         let (_, output, failed) = compacted
-            .execute_tool_call("brief", &json!({"operation":"code_summary","code":"example"}), "summary")
+            .execute_tool_call(
+                "brief",
+                &json!({"operation":"code_summary","code":"example"}),
+                "summary",
+            )
             .await;
         assert!(!failed, "{output}");
         assert!(output.contains("Code file with 1 lines"), "{output}");

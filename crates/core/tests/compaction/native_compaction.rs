@@ -57,9 +57,21 @@ async fn fixture(mode: u8) -> Fixture {
     // ImageGenerate is not a default core tool; this fixture drives it directly.
     use deepseek_code_core::services::customization::{self, Customization, ToolLoading};
     let mut settings = Customization::default();
-    settings.tool_loading.insert("ImageGenerate".into(), ToolLoading { enabled: true, on_demand: true });
+    settings.tool_loading.insert(
+        "ImageGenerate".into(),
+        ToolLoading {
+            enabled: true,
+            on_demand: true,
+        },
+    );
     if mode == 5 {
-        settings.tool_loading.insert("ListDir".into(), ToolLoading { enabled: false, on_demand: true });
+        settings.tool_loading.insert(
+            "ListDir".into(),
+            ToolLoading {
+                enabled: false,
+                on_demand: true,
+            },
+        );
     }
     customization::save(&paths.data_dir, &settings, &[])
     .unwrap();

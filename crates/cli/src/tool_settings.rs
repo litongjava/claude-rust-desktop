@@ -162,11 +162,35 @@ mod tests {
     fn switches_are_independent_and_both_can_be_off() {
         let (_root, paths) = fixture();
         set(&paths, "Monitor", Switch::Enabled, true).unwrap();
-        assert_eq!(customization::load(&paths.data_dir).unwrap().loading("Monitor"), ToolLoading { enabled: true, on_demand: true });
+        assert_eq!(
+            customization::load(&paths.data_dir)
+                .unwrap()
+                .loading("Monitor"),
+            ToolLoading {
+                enabled: true,
+                on_demand: true
+            }
+        );
         set(&paths, "Monitor", Switch::OnDemand, false).unwrap();
-        assert_eq!(customization::load(&paths.data_dir).unwrap().loading("Monitor"), ToolLoading { enabled: true, on_demand: false });
+        assert_eq!(
+            customization::load(&paths.data_dir)
+                .unwrap()
+                .loading("Monitor"),
+            ToolLoading {
+                enabled: true,
+                on_demand: false
+            }
+        );
         set(&paths, "Monitor", Switch::Enabled, false).unwrap();
-        assert_eq!(customization::load(&paths.data_dir).unwrap().loading("Monitor"), ToolLoading { enabled: false, on_demand: false });
+        assert_eq!(
+            customization::load(&paths.data_dir)
+                .unwrap()
+                .loading("Monitor"),
+            ToolLoading {
+                enabled: false,
+                on_demand: false
+            }
+        );
     }
 
     #[test]

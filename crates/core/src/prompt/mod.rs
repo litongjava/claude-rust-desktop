@@ -1328,13 +1328,21 @@ mod tests {
     fn memory_guidance_never_names_retired_remote_tools() {
         for profile in [super::PromptProfile::Desktop, super::PromptProfile::Code] {
             let prompt = super::compose_system_prompt(None, profile);
-            let guidance = prompt.split_once("<memory_guidance>").unwrap().1
-                .split_once("</memory_guidance>").unwrap().0;
+            let guidance = prompt
+                .split_once("<memory_guidance>")
+                .unwrap()
+                .1
+                .split_once("</memory_guidance>")
+                .unwrap()
+                .0;
             for retired in ["memory_search", "memory_ingest"] {
                 assert!(!prompt.contains(retired), "{profile:?} contains {retired}");
             }
             for retired in ["HTTP", "http://", "https://"] {
-                assert!(!guidance.contains(retired), "{profile:?} contains {retired}");
+                assert!(
+                    !guidance.contains(retired),
+                    "{profile:?} contains {retired}"
+                );
             }
         }
     }

@@ -119,7 +119,12 @@ impl Config {
     // Advertise a model whose safe input budget is 64k after the 10% context
     // reserve, output cap and 1024-token protocol margin. This fixes fragment
     // boundaries for recovery scenarios independently of a global size cap.
-    fn fragmented(format: &'static str, max_tokens: u32, behavior: Behavior, history: History) -> Self {
+    fn fragmented(
+        format: &'static str,
+        max_tokens: u32,
+        behavior: Behavior,
+        history: History,
+    ) -> Self {
         let window = ((64_000 + max_tokens + 1024) * 10).div_ceil(9);
         Self::new(format, window, max_tokens, behavior, history)
     }

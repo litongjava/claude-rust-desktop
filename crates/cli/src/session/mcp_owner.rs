@@ -135,7 +135,10 @@ pub(crate) async fn local_operation(
         if let McpOp::State { server, .. } = op {
             let stored = deepseek_code_core::mcp::states::load(&paths.data_dir);
             let text = crate::mcp_states::state_listing(&servers, &stored, server.as_deref())?;
-            return Ok(McpResult::State { text, failure: None });
+            return Ok(McpResult::State {
+                text,
+                failure: None,
+            });
         }
         return Ok(McpResult::Servers {
             servers,

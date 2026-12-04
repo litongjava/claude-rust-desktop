@@ -1133,9 +1133,14 @@ async fn anthropic_mid_turn_microcompact_clears_old_tool_results_after_summary_f
     let _ = server.await;
     let calls = recorded.lock().unwrap();
     assert_eq!(calls.len(), 3);
-    let kinds: Vec<_> = calls.iter().map(|(headers, _)| {
-        headers.get("x-dcl-request-kind").and_then(|v| v.to_str().ok())
-    }).collect();
+    let kinds: Vec<_> = calls
+        .iter()
+        .map(|(headers, _)| {
+            headers
+                .get("x-dcl-request-kind")
+                .and_then(|v| v.to_str().ok())
+        })
+        .collect();
     assert_eq!(kinds, [Some("turn"), Some("compaction"), Some("turn")]);
     assert!(calls[1].1.to_string().contains("OLD_LARGE_RESULT_TOKEN"));
     let second_body = calls[2].1.to_string();

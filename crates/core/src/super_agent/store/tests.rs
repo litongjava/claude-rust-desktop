@@ -2553,8 +2553,8 @@ async fn tester_completion_entry_matrix() -> AnyResult<()> {
         ])?;
         retry_member_lock(|| store.validate_cleanup_evidence(&task.task_id))?;
         std::fs::write(log, b"changed after completion")?;
-        let error = retry_member_lock(|| store.validate_cleanup_evidence(&task.task_id))
-            .unwrap_err();
+        let error =
+            retry_member_lock(|| store.validate_cleanup_evidence(&task.task_id)).unwrap_err();
         assert!(error.to_string().contains("Test log changed"), "{error:#}");
     }
     // The single-file adapter has no incarnation/transcript fence. Its ordinary

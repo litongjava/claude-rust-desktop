@@ -103,8 +103,13 @@ async fn prompt_picker_panels_and_focus_share_one_owner() {
     // Keep the plugin selected when the first panel toggle switches this
     // workspace from inherited servers to an explicit mode selection.
     deepseek_code_core::modes::set_mode_mcp_enabled(
-        &paths.data_dir, &workspace, "plugin:owner-plugin:child", true, &[],
-    ).unwrap();
+        &paths.data_dir,
+        &workspace,
+        "plugin:owner-plugin:child",
+        true,
+        &[],
+    )
+    .unwrap();
 
     let mut launch = Terminal::command(
         portable_pty::CommandBuilder::new(test_cli_executable()),
@@ -294,7 +299,8 @@ impl OwnerFixture {
                         let release = release.clone();
                         async move {
                             let last = body["messages"].as_array().unwrap().last().unwrap();
-                            if body["stream"] == true && last["role"] == "user"
+                            if body["stream"] == true
+                                && last["role"] == "user"
                                 && last["content"].as_str().is_some_and(|text| {
                                     prompt_text(text).starts_with("hold owner turn")
                                 })
@@ -882,15 +888,25 @@ async fn malformed_hot_edit_keeps_provider_tools_in_both_focus_modes() {
 
 #[tokio::test]
 async fn two_frontends_and_a_frontend_crash_preserve_the_same_worker() {
-    async fn transfer(fixture: &OwnerFixture, owner: &mut Terminal, peer: &mut Terminal, title: &str) {
+    async fn transfer(
+        fixture: &OwnerFixture,
+        owner: &mut Terminal,
+        peer: &mut Terminal,
+        title: &str,
+    ) {
         peer.clear_output();
-        owner.submit(&format!("hold owner turn: {title}"), false).await;
-        tokio::time::timeout(Duration::from_secs(10), fixture.held.notified()).await.unwrap();
+        owner
+            .submit(&format!("hold owner turn: {title}"), false)
+            .await;
+        tokio::time::timeout(Duration::from_secs(10), fixture.held.notified())
+            .await
+            .unwrap();
         peer.wait_output(b"Read-only", true).await;
         fixture.release.notify_one();
         owner.wait_output(b"worker result", true).await;
         wait_for_editor_after(owner, b"worker result").await;
-        peer.wait_output(b"The other turn finished; input is enabled.", true).await;
+        peer.wait_output(b"The other turn finished; input is enabled.", true)
+            .await;
     }
     let fixture = OwnerFixture::new().await;
     let mut first = fixture.terminal().await;

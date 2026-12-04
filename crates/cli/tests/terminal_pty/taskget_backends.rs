@@ -367,7 +367,8 @@ async fn check_workflow_model_selection(parent: &str, bare_budget: u32, context_
     let last_agent = Arc::new(tokio::sync::Notify::new());
     let (fixture, state) = start_cli_fixture(post(move |state, body| {
         binding_workflow_response(last_agent.clone(), state, body)
-    })).await;
+    }))
+    .await;
     let session = uuid::Uuid::new_v4().to_string();
     let output = run_cli_with_options(&fixture, &session, parent, &["--max-tokens", "211"]).await;
     assert_turn_results(&output, &state);

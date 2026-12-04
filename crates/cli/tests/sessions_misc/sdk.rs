@@ -272,7 +272,11 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
                 if count == 1 {
                     ("search-1", "ToolLoad", json!({"names":["brief"]}))
                 } else {
-                    ("summary-1", "brief", json!({"operation":"code_summary","code":"first\nsecond"}))
+                    (
+                        "summary-1",
+                        "brief",
+                        json!({"operation":"code_summary","code":"first\nsecond"}),
+                    )
                 }
             } else if matches!(state.mode, Mode::Question) {
                 (
@@ -360,7 +364,11 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
                 let (id, name, args) = if count == 1 {
                     ("search-1", "ToolLoad", json!({"names":["brief"]}))
                 } else {
-                    ("summary-1", "brief", json!({"operation":"code_summary","code":"first\nsecond"}))
+                    (
+                        "summary-1",
+                        "brief",
+                        json!({"operation":"code_summary","code":"first\nsecond"}),
+                    )
                 };
                 json!({"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]})
             } else if matches!(state.mode, Mode::Question) {
