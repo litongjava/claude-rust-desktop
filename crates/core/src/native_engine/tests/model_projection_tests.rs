@@ -455,6 +455,7 @@ fn base64_model_boundary_consumers_use_model_rows() {
     for relative in [
         "native_engine/engine_core.rs",
         "native_engine/tool_loop.rs",
+        "native_engine/tool_loop",
         "native_engine/model_tool_output.rs",
         "native_engine/provider_runtime.rs",
         "native_engine/provider_runtime",
