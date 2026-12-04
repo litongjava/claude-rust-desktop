@@ -64,7 +64,7 @@ fn bypasses<'a>(file: &str, source: &'a str) -> Vec<&'a str> {
             ("remote_host.rs", "run") => &["&launch.arguments)"],
             ("batch.rs", "supervisor_command") => &[],
             // The binary re-enters itself as a shell, never as a prompt.
-            ("mod.rs", "tool_bash_async") if body.contains("brush_shell::EXEC_ROLE_FLAG") => {
+            ("mod.rs", "tool_bash_async") if body.contains("brush_shell::BRUSH_SUBCOMMAND") => {
                 continue
             }
             _ if self_exe.is_match(body) => &[],
@@ -121,6 +121,8 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             // Internal brush roles run shell commands and bundled utilities.
             | ("mod.rs", "tool_bash_async")
             | ("brush_shell.rs", "execute")
+            // PATH shims that re-enter the read-only `tool` subcommand.
+            | ("brush_shell.rs", "ensure_non_brush_tool_shims")
             // Locates the packaged OCR worker and models beside the binary.
             | ("mod.rs", "discover")
             // Starts the session worker; no prompt or directive is passed.
