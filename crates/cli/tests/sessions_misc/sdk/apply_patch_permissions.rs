@@ -24,6 +24,10 @@ fn asked_session(root: &Path, confirm: &[&str]) -> String {
     store
         .create_with_id(root, "fixture-model", "cli-runtime", &id)
         .unwrap();
+    let shard = store.db.open_session(&id).unwrap();
+    for target in ["a.txt", "secret.txt"] {
+        shard.read_tracked_file(&root.join(target)).unwrap();
+    }
     let rules = Value::Object(
         confirm
             .iter()
