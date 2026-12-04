@@ -413,6 +413,49 @@ fn a_local_worktree_redirect_blocks_prepared_claims_and_new_enqueues() -> Result
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn retargeting_a_configured_worktree_alias_blocks_the_prepared_claim() -> Result<()> {
+    use crate::worktree::session::git;
+    use std::os::unix::fs::symlink;
+    let (temp, ctx, store, sender, recipient) = fixture();
+    let from = bind_managed_worktree(&ctx, &store, &sender);
+    let to = bind_managed_worktree(&ctx, &store, &recipient);
+    let alias = temp.path().join("checkout-parent");
+    symlink(to.parent().unwrap(), &alias)?;
+    let configured = alias.join(to.file_name().unwrap());
+    git(&to, &["config", "extensions.worktreeConfig", "true"])?;
+    git(
+        &to,
+        &[
+            "config",
+            "--worktree",
+            "core.worktree",
+            configured.to_str().unwrap(),
+        ],
+    )?;
+    let other = temp.path().join("replacement");
+    fs::create_dir_all(other.join(to.file_name().unwrap()))?;
+    let message = send(&ctx, &sender, &recipient, "prepared recipient")?;
+    let owner = Consumer::attach(&ctx.paths.data_dir, &recipient)?.unwrap();
+    let changed = Arc::new(AtomicBool::new(false));
+    let observed = changed.clone();
+    install_lookup(&owner, move |cwd, deadline| {
+        let dirs = GitDirs::lookup(cwd, deadline)?;
+        if cwd == from {
+            fs::remove_file(&alias)?;
+            symlink(&other, &alias)?;
+            observed.store(true, Ordering::SeqCst);
+        }
+        Ok(dirs)
+    });
+    let delivered = owner.target.drain(1)?;
+    assert!(changed.load(Ordering::SeqCst));
+    assert!(delivered.is_empty());
+    assert_blocked(&ctx, &store, &recipient, &message);
+    Ok(())
+}
+
 #[test]
 fn a_managed_project_subdirectory_is_bound_to_its_saved_checkout_root() -> Result<()> {
     use crate::worktree::session::{git, prepare};
