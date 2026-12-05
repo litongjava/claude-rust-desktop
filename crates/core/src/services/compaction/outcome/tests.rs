@@ -63,6 +63,10 @@ const FLAG_ONLY: &[(&[&str], &str)] = &[
         "Session directories, mailbox receipts and coordination documents describe other objects.",
     ),
     (
+        &["ImNotify"],
+        "The receipt says a chat message was handed to its channel, not what anyone did with it.",
+    ),
+    (
         &["OcrImage"],
         "Recognized text is quoted from an image; failures set the error flag.",
     ),
