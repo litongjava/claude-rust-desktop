@@ -633,11 +633,15 @@ impl AgentPort for CliAgentPort {
             .filter(|s| !s.is_empty())
             .unwrap_or("IM Session")
             .to_string();
+        let model_key = match &self.default_model.0 {
+            Some(p) if !p.is_empty() => Some(format!("{p}::{}", self.default_model.1)),
+            _ => Some(self.default_model.1.clone()),
+        };
         let db = self.db.clone();
         let id_c = id.clone();
         let title_c = title_str.clone();
         tokio::task::spawn_blocking(move || {
-            db.create_conversation(&id_c, Some(title_c), None, false, WorkspaceMode::Code)
+            db.create_conversation(&id_c, Some(title_c), model_key, false, WorkspaceMode::Code)
         })
         .await
         .map_err(|e| ImError::Other(e.into()))?
@@ -731,8 +735,7 @@ impl AgentPort for CliAgentPort {
         }
 
         println!(
-            "[IM -> Agent] session={} text={}",
-            &session_id[..session_id.len().min(6)],
+            "[IM -> Agent] session={session_id} text={}",
             content.chars().take(80).collect::<String>()
         );
 
@@ -767,6 +770,7 @@ impl AgentPort for CliAgentPort {
             .map_err(ImError::Other)?;
 
         let pending_tools = self.pending_tools.clone();
+        let sid_log = session_id.to_string();
         let stream = async_stream::stream! {
             while let Some(ev) = engine_rx.recv().await {
                 match ev {
@@ -780,9 +784,11 @@ impl AgentPort for CliAgentPort {
                         yield AgentTurnEvent::ThinkingDelta(delta);
                     }
                     EngineEvent::ToolUseStart { tool_use_id, tool_name, display_title, .. } => {
+                        println!("[IM Tool Start] session={sid_log} tool={tool_name}");
                         yield AgentTurnEvent::ToolStarted { tool_use_id, tool_name, display_title };
                     }
                     EngineEvent::ToolUseDone { tool_use_id, tool_name, is_error, .. } => {
+                        println!("[IM Tool Done]  session={sid_log} tool={tool_name} is_error={is_error}");
                         yield AgentTurnEvent::ToolFinished { tool_use_id, tool_name, is_error };
                     }
                     EngineEvent::ToolPermission { request_id, tool_use_id, tool_name, input } => {

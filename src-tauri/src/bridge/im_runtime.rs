@@ -143,11 +143,16 @@ impl AgentPort for NativeAgentPort {
             .filter(|s| !s.is_empty())
             .unwrap_or("IM 会话")
             .to_string();
+        let (provider_id, model_id) = self.resolve_default_model(&id).await;
+        let model_key = match provider_id {
+            Some(p) if !p.is_empty() => Some(format!("{p}::{model_id}")),
+            _ => Some(model_id),
+        };
         let db = self.db.clone();
         let id_c = id.clone();
         let title_c = title_str.clone();
         tokio::task::spawn_blocking(move || {
-            db.create_conversation(&id_c, Some(title_c), None, false, WorkspaceMode::Code)
+            db.create_conversation(&id_c, Some(title_c), model_key, false, WorkspaceMode::Code)
         })
         .await
         .map_err(|e| ImError::Other(e.into()))?

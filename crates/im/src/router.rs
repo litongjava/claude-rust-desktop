@@ -204,7 +204,7 @@ impl SessionRouter {
                     .unwrap_or_else(|| "(默认)".to_string());
                 format!(
                     "当前绑定会话：{}\n工作区：{}",
-                    short_id(&b.session_id),
+                    b.session_id,
                     ws
                 )
             }
