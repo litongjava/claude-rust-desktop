@@ -595,6 +595,8 @@ pub enum Commands {
         #[arg(short, long)]
         prompt: Option<String>,
     },
+    /// Serve the Agent Client Protocol (ACP) over stdio for editors and remote clients.
+    Acp,
     /// Execute one coding task with the shared tool loop.
     Query {
         #[arg(short, long)]

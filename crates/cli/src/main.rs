@@ -7,6 +7,7 @@ mod linux_terminal;
 #[macro_use]
 mod terminal_output;
 mod request_attempts;
+mod acp;
 mod signals;
 mod session_export;
 // Local command output shares the terminal's display-only history.
@@ -853,6 +854,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             )
             .await;
         }
+        Some(Commands::Acp) => return acp::run().await,
         Some(Commands::InitEnv { target, dry_run }) => {
             let workspace = cli.path.clone().map_or_else(std::env::current_dir, Ok)?;
             return env_init::run(&paths, &workspace, target, *dry_run).await;
