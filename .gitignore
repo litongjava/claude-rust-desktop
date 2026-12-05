@@ -89,3 +89,6 @@ opencode.json.backup.*
 # Local agent notes and collaboration artifacts
 /.agents/experience/dsb-zeroomega-profile-not-loaded.md
 /deepseek-code-collaboration/
+
+# CodeGraph index
+.codegraph/
