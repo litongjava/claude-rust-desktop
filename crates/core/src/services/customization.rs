@@ -216,7 +216,7 @@ pub fn load(data_dir: &Path) -> Result<Customization> {
 /// The settings as they apply in `workspace`, limited by its active mode.
 pub fn load_for_workspace(data_dir: &Path, workspace: &Path) -> Result<Customization> {
     let mode = crate::modes::active_mode_for_workspace(data_dir, Some(workspace));
-    Ok(load(data_dir)?.with_mode_tools(&mode.tools))
+    Ok(load(data_dir)?.with_mode(&mode))
 }
 
 fn write(data_dir: &Path, customization: &Customization, builtin: &[String]) -> Result<()> {
@@ -300,6 +300,24 @@ impl Customization {
     /// "off by default" intent but is still discoverable through ToolLoad.
     pub fn is_disabled(&self, name: &str) -> bool {
         self.disabled_tools.iter().any(|disabled| disabled == name)
+    }
+
+    /// Applies a mode: its tool list, and no MCP resource tools when it enables
+    /// no MCP server.
+    pub fn with_mode(self, mode: &crate::modes::ModeConfig) -> Self {
+        let mut custom = self.with_mode_tools(&mode.tools);
+        if mode
+            .mcp_servers
+            .selected_items()
+            .is_some_and(|servers| servers.is_empty())
+        {
+            for name in ["ListMcpResources", "ReadMcpResource"] {
+                if !custom.is_disabled(name) {
+                    custom.disabled_tools.push(name.to_owned());
+                }
+            }
+        }
+        custom
     }
 
     /// Limits the tools to the ones a mode selected. The user's own tools that
@@ -849,6 +867,13 @@ mod tests {
             (loading.enabled, loading.on_demand)
         };
         assert_eq!(base.clone().with_mode_tools(&ResourceFilter::All), base);
+        // A mode without MCP servers also drops the MCP resource tools.
+        let store = crate::modes::ModesStore::default();
+        for (id, hidden) in [("code", false), ("bash", true), ("pi", true)] {
+            let custom = base.clone().with_mode(store.get(id).unwrap());
+            assert_eq!(custom.is_disabled("ListMcpResources"), hidden, "{id}");
+            assert_eq!(custom.is_disabled("ReadMcpResource"), hidden, "{id}");
+        }
 
         let pi = pick(&["Bash", "Read", "Edit", "Write", "Mine"]);
         assert!(pi.loading("Bash").enabled && pi.loading("Edit").enabled);

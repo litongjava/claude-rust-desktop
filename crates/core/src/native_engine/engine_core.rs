@@ -1390,7 +1390,7 @@ impl QueryEngine {
             Some(&workspace),
         );
         let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?
-            .with_mode_tools(&mode.tools)
+            .with_mode(&mode)
             .with_edit_profile(edit_tool_profile);
         let memory = match crate::services::memory_files::config(&plugin_context) {
             Ok(config) => config,
