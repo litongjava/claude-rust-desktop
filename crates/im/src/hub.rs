@@ -452,6 +452,7 @@ impl ImHub {
         };
 
         let mut accumulated = String::new();
+        let mut completed = false;
         let mut live_receipt = None;
         let mut last_edit = Instant::now() - STREAM_EDIT_MIN_INTERVAL;
         // Mid-turn intermediate progress budget (bounded on quota-limited channels like WeChat).
@@ -571,6 +572,7 @@ impl ImHub {
                     let _ = ch.send(&target, OutboundMessage::text(text)).await;
                 }
                 AgentTurnEvent::TurnCompleted { full_text, .. } => {
+                    completed = true;
                     if !flushed_any_intermediate && !full_text.trim().is_empty() {
                         accumulated = full_text;
                     }
@@ -594,6 +596,14 @@ impl ImHub {
         }
 
         let effective_limit = caps.max_text_chars.min(max_reply_chars);
+        if completed && caps.stream_mode == StreamMode::None {
+            if let Some(messages) = ch.format_final_reply(&final_text, effective_limit) {
+                for msg in messages {
+                    self.send_and_cache(&ch, &target, msg).await?;
+                }
+                return Ok(());
+            }
+        }
         if final_text.chars().count() > effective_limit {
             if caps.supports_media_send {
                 // Overflow long reply to a `.md` attachment (same strategy as dsh-wechat)

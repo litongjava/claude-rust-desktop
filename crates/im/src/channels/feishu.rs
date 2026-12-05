@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 mod long_connection;
+mod markdown;
 #[cfg(test)]
 mod login_tests;
 #[cfg(test)]
@@ -256,7 +257,7 @@ impl ImChannel for FeishuChannel {
 
     fn capabilities(&self) -> ChannelCapabilities {
         ChannelCapabilities {
-            // The CLI consumes message events and sends text, not editable cards.
+            // The CLI sends completed replies and doesn't subscribe to card actions.
             stream_mode: if self.long_connection { StreamMode::None } else { StreamMode::CardPatch },
             buttons: if self.long_connection { ButtonMode::None } else { ButtonMode::NativeCallback },
             supports_typing: false,
@@ -267,6 +268,10 @@ impl ImChannel for FeishuChannel {
             max_file_bytes: 30 * 1024 * 1024,
             reply_window_quota: None,
         }
+    }
+
+    fn format_final_reply(&self, text: &str, limit: usize) -> Option<Vec<OutboundMessage>> {
+        self.long_connection.then(|| markdown::split_reply(text, limit))
     }
 
     async fn status(&self) -> ChannelStatus {
@@ -342,6 +347,11 @@ impl ImChannel for FeishuChannel {
                     { "tag": "action", "actions": actions },
                 ],
             });
+            ("interactive", card.to_string())
+        } else if msg.markdown {
+            let card = json!({"schema": "2.0", "body": {"elements": [
+                {"tag": "markdown", "content": msg.text}
+            ]}});
             ("interactive", card.to_string())
         } else {
             ("text", json!({ "text": msg.text }).to_string())
