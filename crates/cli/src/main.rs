@@ -2032,6 +2032,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         // No hook wake, cron, loop, wakeup, agent question or
                         // desktop input may start a turn while another owner
                         // holds the session.
+                        idle_compaction.cancel_or_drain(&session, &paths, input.as_ref());
                         session.hold_automatic_wake();
                     }
                     if observing && !observe_announced {
@@ -2122,7 +2123,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                     observing_now,
                                     result.activity.as_deref(),
                                     running_since.as_deref(),
-                                );
+                                )
+                                .or_else(|| {
+                                    idle_compaction
+                                        .is_running()
+                                        .then(|| idle_compaction::STATUS_LABEL.into())
+                                });
                                 if status != last_observation_status {
                                     if let Some(reader) = input.as_ref() {
                                         reader.set_observation_status(status.clone());
@@ -2219,15 +2225,23 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     for notice in notices {
                         input.as_ref().expect("interactive reader").notice(notice);
                     }
-                    // Nothing else is waiting: use the prompt cache once more
-                    // before it expires.
+                    // Nothing else is waiting: compact in the background while
+                    // the prompt stays responsive, before the prompt cache expires.
                     if last_occupancy_error.is_empty() && !observing && !session.waiting_for_continue() && !composer.is_pending() {
                         match idle_compaction.due(&session).await {
-                            Ok(Some(request)) if input.as_mut().expect("interactive reader").yield_prompt().await? => {
-                                if let Err(error) = idle_compaction.run(request, &session, input.as_mut().expect("interactive reader")).await {
-                                    command_eprintln!("Idle compaction: {error:#}");
+                            Ok(Some(request)) => {
+                                match idle_compaction.start(request, &session) {
+                                    Ok(()) => {
+                                        if last_observation_status.is_none() {
+                                            if let Some(reader) = input.as_ref() {
+                                                reader.set_observation_status(Some(idle_compaction::STATUS_LABEL.into()));
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        input.as_ref().expect("interactive reader").notice(format!("Idle compaction: {error:#}"));
+                                    }
                                 }
-                                continue 'repl;
                             }
                             Ok(_) => {}
                             Err(error) => {
@@ -2237,6 +2251,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
                                     last_config_error = text;
                                 }
                             }
+                        }
+                    }
+                },
+                Some(finished) = idle_compaction.finished() => {
+                    idle_compaction.deliver_finished(finished, &session, &paths, input.as_ref());
+                    if let Some(status) = last_observation_status.as_ref() {
+                        if let Some(reader) = input.as_ref() {
+                            reader.set_observation_status(Some(status.clone()));
                         }
                     }
                 },
@@ -2286,10 +2308,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         command_eprintln!("Prompt discarded.");
                         continue 'repl;
                     }
+                    idle_compaction.abort_if_running();
                     observing_exit |= leaving_observing_session(&session, observe_announced, observe_state);
                     break 'repl;
                 },
                 _ = crate::signals::termination() => {
+                    idle_compaction.abort_if_running();
                     observing_exit |= leaving_observing_session(&session, observe_announced, observe_state);
                     break 'repl
                 },
@@ -2299,6 +2323,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
             let submission = prompt_submission(scheduled, read_only_missing, &mut composer, line);
             use terminal::prompt::Input;
+            if matches!(&submission, Input::Prompt(p) | Input::Command(p) if !p.trim().is_empty()) {
+                idle_compaction.cancel_or_drain(&session, &paths, input.as_ref());
+            }
             if !read_only_missing && matches!(&submission, Input::Prompt(p) | Input::Command(p) if !p.trim().is_empty())
                 && worker_frontend::Shutdown::dispatch(action).is_err()
             {

@@ -30,7 +30,7 @@ pub struct Span {
     pub text: String,
     pub style: Style,
     syntax: Option<Syntax>,
-    compaction_rule: bool,
+    compaction_rule: Option<crate::compaction::CompactionKind>,
 }
 #[derive(Clone, Debug)]
 pub struct Line(pub Vec<Span>);
@@ -39,7 +39,7 @@ fn span(text: impl Into<String>, style: Style) -> Span {
         text: text.into(),
         style,
         syntax: None,
-        compaction_rule: false,
+        compaction_rule: None,
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -327,14 +327,25 @@ pub fn heading(text: &str) -> Line {
 }
 /// A dedicated full-width row that can be re-centered on resize.
 pub(crate) fn compaction_rule(width: usize) -> Line {
-    let mut rule = span(crate::compaction::rule_line(width), Style::TerminalDefault);
-    rule.compaction_rule = true;
+    compaction_rule_for(width, crate::compaction::CompactionKind::Standard)
+}
+
+pub(crate) fn compaction_rule_for(width: usize, kind: crate::compaction::CompactionKind) -> Line {
+    let mut rule = span(
+        crate::compaction::rule_line_for(width, kind),
+        Style::TerminalDefault,
+    );
+    rule.compaction_rule = Some(kind);
     Line(vec![rule])
 }
 
 impl Line {
     pub(crate) fn is_compaction_rule(&self) -> bool {
-        self.0.first().is_some_and(|span| span.compaction_rule)
+        self.compaction_rule_kind().is_some()
+    }
+
+    pub(crate) fn compaction_rule_kind(&self) -> Option<crate::compaction::CompactionKind> {
+        self.0.first().and_then(|span| span.compaction_rule)
     }
 }
 

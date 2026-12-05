@@ -91,10 +91,12 @@ fn execute_multi(
     let mut total_bytes = 0usize;
     let mut succeeded = 0usize;
 
+    let forward_slashes = super::uses_brush_shell();
     for entry in entries {
         let file_path = entry["file_path"]
             .as_str()
             .ok_or_else(|| anyhow!("each files entry requires file_path"))?;
+        let display_path = super::format_tool_path(file_path, forward_slashes);
         let mut item = entry.clone();
         if top_allow_large && item.get("allow_large").is_none() {
             item["allow_large"] = json!(true);
@@ -107,15 +109,15 @@ fn execute_multi(
         match outcome {
             Ok(val) if val.get("image").is_some() => {
                 let msg = format!(
-                    "Image file '{file_path}' must be read individually with file_path."
+                    "Image file '{display_path}' must be read individually with file_path."
                 );
-                sections.push(format!("=== {file_path} (error) ===\n{msg}"));
-                results.push(json!({"file_path": file_path, "ok": false, "error": msg}));
+                sections.push(format!("=== {display_path} (error) ===\n{msg}"));
+                results.push(json!({"file_path": display_path, "ok": false, "error": msg}));
             }
             Ok(val) if val["is_error"].as_bool() == Some(true) => {
                 let msg = val["content"].as_str().unwrap_or("Read error").to_owned();
-                sections.push(format!("=== {file_path} (error) ===\n{msg}"));
-                results.push(json!({"file_path": file_path, "ok": false, "error": msg}));
+                sections.push(format!("=== {display_path} (error) ===\n{msg}"));
+                results.push(json!({"file_path": display_path, "ok": false, "error": msg}));
             }
             Ok(val) => {
                 let content = val["content"].as_str().unwrap_or_default();
@@ -128,9 +130,9 @@ fn execute_multi(
                     );
                 }
                 succeeded += 1;
-                sections.push(format!("=== {file_path} ===\n{content}"));
+                sections.push(format!("=== {display_path} ===\n{content}"));
                 let mut row = json!({
-                    "file_path": file_path,
+                    "file_path": display_path,
                     "ok": true,
                     "content": content,
                 });
@@ -144,8 +146,8 @@ fn execute_multi(
             }
             Err(error) => {
                 let msg = error.to_string();
-                sections.push(format!("=== {file_path} (error) ===\n{msg}"));
-                results.push(json!({"file_path": file_path, "ok": false, "error": msg}));
+                sections.push(format!("=== {display_path} (error) ===\n{msg}"));
+                results.push(json!({"file_path": display_path, "ok": false, "error": msg}));
             }
         }
     }
@@ -597,10 +599,10 @@ fn image(path: &Path, extension: &str, bytes: &[u8]) -> Result<Value> {
         MAX_IMAGE_BYTES / 1024 / 1024
     );
     let Some(media_type) = crate::runtime::image_media_type_from_bytes(bytes) else {
+        let display_path = super::format_path(path, super::uses_brush_shell());
         return Ok(json!({
             "content": format!(
-                "{} is named .{extension} but its bytes are not a supported PNG, JPEG, GIF, or WebP image; inspect it with Bash `file`.",
-                path.display()
+                "{display_path} is named .{extension} but its bytes are not a supported PNG, JPEG, GIF, or WebP image; inspect it with Bash `file`."
             ),
             "is_error": true,
         }));
@@ -610,9 +612,10 @@ fn image(path: &Path, extension: &str, bytes: &[u8]) -> Result<Value> {
     } else {
         format!("; the .{extension} extension does not match its bytes")
     };
+    let display_path = super::format_path(path, super::uses_brush_shell());
     use base64::Engine;
     Ok(json!({
-        "content": format!("Image file {} ({media_type}, {} bytes{note})", path.display(), bytes.len()),
+        "content": format!("Image file {display_path} ({media_type}, {} bytes{note})", bytes.len()),
         "image": {"media_type": media_type, "data": base64::engine::general_purpose::STANDARD.encode(&bytes)}
     }))
 }
@@ -621,11 +624,9 @@ fn image(path: &Path, extension: &str, bytes: &[u8]) -> Result<Value> {
 /// range rules with the mixed reader, never launches OCR, and names a page
 /// whose text layer failed instead of returning a shorter document.
 fn pdf(path: &Path, pages: Option<&str>, bytes: &[u8]) -> Result<Value> {
+    let display_path = super::format_path(path, super::uses_brush_shell());
     let structure = crate::ocr::pdf::load_structure(bytes).ok_or_else(|| {
-        anyhow!(
-            "Cannot read {}: the PDF structure cannot be parsed",
-            path.display()
-        )
+        anyhow!("Cannot read {display_path}: the PDF structure cannot be parsed")
     })?;
     let total = structure.document.get_pages().len();
     if total == 0 {

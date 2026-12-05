@@ -37,14 +37,13 @@ struct Row {
 /// Wraps each line at `width` cells; continuation rows keep the line's style.
 fn default_rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
     let mut rows = Vec::new();
-    let columns = width.saturating_add(1);
     let width = width.max(1);
     for line in lines {
-        if line.is_compaction_rule() {
-            // Other pager rows reserve one cell for wrapping. A rule owns its row.
-            let rule = change_view::compaction_rule(columns);
+        if let Some(kind) = line.compaction_rule_kind() {
+            // Keep one cell of margin so wide/CJK terminals never wrap the rule.
+            let rule = change_view::compaction_rule_for(width, kind);
             rows.push(Row {
-                styled: change_view::render(&rule, columns, color),
+                styled: change_view::render(&rule, width, color),
                 plain: change_view::plain(std::slice::from_ref(&rule)),
             });
             continue;
@@ -889,11 +888,12 @@ mod tests {
     #[test]
     fn compaction_rule_resizes_to_one_complete_terminal_row() {
         let lines = [change_view::compaction_rule(100)];
-        for columns in [1, 9, 20, 24, 100] {
-            let resized = transcript_rows(&lines, &[], columns - 1, true);
+        for columns in [2, 9, 20, 24, 100] {
+            let safe = columns - 1;
+            let resized = transcript_rows(&lines, &[], safe, true);
             assert_eq!(resized.len(), 1);
-            assert_eq!(resized[0].plain.width(), columns);
-            assert_eq!(resized[0].plain, crate::compaction::rule_line(columns));
+            assert_eq!(resized[0].plain.width(), safe);
+            assert_eq!(resized[0].plain, crate::compaction::rule_line(safe));
         }
     }
 

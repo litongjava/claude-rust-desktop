@@ -195,9 +195,33 @@ pub(crate) fn completion_report(report: &CompactionResult) -> String {
     completion_details(report).join("\n")
 }
 
-/// ` Conversation compacted ` centred in `─` across `width` display columns.
-pub(crate) fn rule_line(width: usize) -> String {
-    let label = [" Conversation compacted ", " Compacted "]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CompactionKind {
+    #[default]
+    Standard,
+    Idle,
+}
+
+impl CompactionKind {
+    fn labels(self) -> [&'static str; 2] {
+        match self {
+            Self::Standard => [" Conversation compacted ", " Compacted "],
+            Self::Idle => [" Idle conversation compacted ", " Idle compacted "],
+        }
+    }
+}
+
+/// Safe display width for a compaction rule so it never touches the final
+/// terminal column and triggers unintended line wrapping.
+pub(crate) fn rule_width(columns: usize) -> usize {
+    columns.saturating_sub(1).max(1)
+}
+
+/// Centred compaction rule using ASCII `-` across `width` display columns so
+/// East Asian ambiguous-width terminals (e.g. Windows CJK consoles) never wrap.
+pub(crate) fn rule_line_for(width: usize, kind: CompactionKind) -> String {
+    let label = kind
+        .labels()
         .into_iter()
         .find(|label| label.width() <= width)
         .unwrap_or("");
@@ -205,9 +229,15 @@ pub(crate) fn rule_line(width: usize) -> String {
     let left = remaining / 2;
     format!(
         "{}{label}{}",
-        "─".repeat(left),
-        "─".repeat(remaining - left)
+        "-".repeat(left),
+        "-".repeat(remaining - left)
     )
+}
+
+/// ` Conversation compacted ` centred in `-` across `width` display columns.
+#[cfg(test)]
+pub(crate) fn rule_line(width: usize) -> String {
+    rule_line_for(width, CompactionKind::Standard)
 }
 
 pub(crate) fn terminal_width() -> usize {
@@ -233,9 +263,18 @@ pub(crate) fn boundary_rows(
     summary: &str,
     columns: usize,
 ) -> Vec<crate::terminal::change_view::Line> {
+    boundary_rows_with_kind(report, summary, columns, CompactionKind::Standard)
+}
+
+pub(crate) fn boundary_rows_with_kind(
+    report: Option<&CompactionResult>,
+    summary: &str,
+    columns: usize,
+    kind: CompactionKind,
+) -> Vec<crate::terminal::change_view::Line> {
     use crate::terminal::{change_view, markdown::wrap_styled};
-    let width = columns.saturating_sub(1).max(1);
-    let mut rows = vec![change_view::compaction_rule(columns)];
+    let width = rule_width(columns);
+    let mut rows = vec![change_view::compaction_rule_for(width, kind)];
     let default_row =
         |text: String| change_view::styled(&text, change_view::Style::TerminalDefault);
     let details = report.map_or_else(|| vec![TRANSCRIPT_NOTICE.into()], completion_details);
@@ -269,10 +308,19 @@ pub(crate) fn boundary_rows(
 }
 
 pub(crate) fn compact_output(report: &CompactionResult, width: usize) -> String {
-    crate::terminal::change_view::plain(&boundary_rows(
+    compact_output_with_kind(report, width, CompactionKind::Standard)
+}
+
+pub(crate) fn compact_output_with_kind(
+    report: &CompactionResult,
+    width: usize,
+    kind: CompactionKind,
+) -> String {
+    crate::terminal::change_view::plain(&boundary_rows_with_kind(
         Some(report),
         report.summary.as_deref().unwrap_or_default(),
         width,
+        kind,
     ))
 }
 
@@ -319,14 +367,22 @@ mod tests {
     fn rule_line_centres_the_label_in_the_requested_width() {
         assert_eq!(
             super::rule_line(40),
-            format!("{} Conversation compacted {}", "─".repeat(8), "─".repeat(8))
+            format!("{} Conversation compacted {}", "-".repeat(8), "-".repeat(8))
         );
         assert_eq!(
             super::rule_line(100),
             format!(
                 "{} Conversation compacted {}",
-                "─".repeat(38),
-                "─".repeat(38)
+                "-".repeat(38),
+                "-".repeat(38)
+            )
+        );
+        assert_eq!(
+            super::rule_line_for(40, super::CompactionKind::Idle),
+            format!(
+                "{} Idle conversation compacted {}",
+                "-".repeat(5),
+                "-".repeat(6)
             )
         );
     }
@@ -337,7 +393,7 @@ mod tests {
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
             [
-                super::rule_line(100).as_str(),
+                super::rule_line(99).as_str(),
                 "  \u{23bf}  The original transcript remains in /history.",
                 "     2 messages summarized;  context 298.4k → ~15.9k (2.1k summary) · took 1m 5s",
                 "     Summary saved to:",
@@ -346,6 +402,15 @@ mod tests {
                 "## Summary",
                 "Details",
             ]
+        );
+        let idle = super::compact_output_with_kind(
+            &report(Some("/tmp/a b/2026.md"), None),
+            100,
+            super::CompactionKind::Idle,
+        );
+        assert_eq!(
+            idle.lines().next().unwrap(),
+            super::rule_line_for(99, super::CompactionKind::Idle)
         );
     }
 

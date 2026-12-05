@@ -147,9 +147,10 @@ pub fn glob(input: Value, cwd: &str) -> Result<Value> {
     sort_by_mtime(&mut files);
     let total = files.len();
     files.truncate(GLOB_LIMIT);
+    let forward_slashes = super::uses_brush_shell();
     let files: Vec<String> = files
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|p| super::format_path(p, forward_slashes))
         .collect();
     let mut content = if files.is_empty() {
         "No files found".to_owned()
@@ -226,6 +227,7 @@ pub fn grep(input: Value, cwd: &str) -> Result<Value> {
                 .map_err(|error| anyhow!("Unknown file type {kind}: {error}"))?,
         );
     }
+    let forward_slashes = super::uses_brush_shell();
     let mut hits: Vec<(PathBuf, Vec<String>, usize)> = Vec::new();
     for entry in builder.build().filter_map(|e| e.ok()) {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -243,6 +245,7 @@ pub fn grep(input: Value, cwd: &str) -> Result<Value> {
             &content,
             entry.path().strip_prefix(cwd).unwrap_or(entry.path()),
             &options,
+            forward_slashes,
         );
         if count > 0 {
             hits.push((entry.path().to_path_buf(), lines, count));
@@ -257,18 +260,17 @@ pub fn grep(input: Value, cwd: &str) -> Result<Value> {
     let output: Vec<String> = match options.mode.as_str() {
         "files_with_matches" => paths
             .iter()
-            .map(|p| {
-                p.strip_prefix(cwd)
-                    .unwrap_or(p)
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            .map(|p| super::format_path(p.strip_prefix(cwd).unwrap_or(p), forward_slashes))
             .collect(),
         "count" => paths
             .iter()
             .map(|p| {
                 let hit = hits.iter().find(|h| &h.0 == p).unwrap();
-                format!("{}:{}", p.strip_prefix(cwd).unwrap_or(p).display(), hit.2)
+                format!(
+                    "{}:{}",
+                    super::format_path(p.strip_prefix(cwd).unwrap_or(p), forward_slashes),
+                    hit.2
+                )
             })
             .collect(),
         _ => paths
@@ -318,8 +320,9 @@ fn search_file(
     content: &str,
     path: &Path,
     options: &Options,
+    forward_slashes: bool,
 ) -> (Vec<String>, usize) {
-    let file = path.display();
+    let file = super::format_path(path, forward_slashes);
     let starts: Vec<usize> = std::iter::once(0)
         .chain(content.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
@@ -536,5 +539,34 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn forward_slash_formatting_converts_windows_separators() {
+        let win_path = r"D:\code\project\HuLaSpark\test\BUG-001.md";
+        assert_eq!(
+            super::super::format_tool_path(win_path, true),
+            "D:/code/project/HuLaSpark/test/BUG-001.md"
+        );
+        assert_eq!(super::super::format_tool_path(win_path, false), win_path);
+
+        let regex = regex::Regex::new("needle").unwrap();
+        let opts = Options {
+            mode: "content".into(),
+            before: 0,
+            after: 0,
+            line_numbers: true,
+            only_matching: false,
+            multiline: false,
+        };
+        let (lines, count) = search_file(
+            &regex,
+            "first\nneedle here\n",
+            Path::new(r"src\sub\file.rs"),
+            &opts,
+            true,
+        );
+        assert_eq!(count, 1);
+        assert_eq!(lines, vec!["src/sub/file.rs:2:needle here"]);
     }
 }

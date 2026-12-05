@@ -167,7 +167,12 @@ const INLINE_PYTHON_COACHING_TEXT: &str = "\
 Prefer the dedicated `Python` tool over `Bash` heredocs (`python - <<'EOF'`) or `python -c` for inline Python snippets and data inspection. If `Python` is on-demand, load it first with `ToolLoad({\"names\":[\"Python\"]})`.";
 
 const WRAPPED_POWERSHELL_COACHING_TEXT: &str = "\
-You are invoking `powershell`/`pwsh` inside Git Bash. Pass `shell: \"powershell\"` (or `\"pwsh\"`) directly on the `Bash` tool instead of wrapping `powershell -Command \"...\"`, so you can write native multi-line PowerShell without `\\$`/`\\\"` escaping.";
+You are invoking `powershell`/`pwsh` inside the Bash shell. Pass `shell: \"powershell\"` (or `\"pwsh\"`) directly on the `Bash` tool and write native PowerShell in `command` without a `powershell -NoProfile -Command` wrapper or Unix pipes:\n\
+- Bad:  `shell: \"bash\"` with `powershell -NoProfile -Command \"Get-Process\" 2>&1 | head -40`\n\
+- Good: `shell: \"powershell\"` with `Get-Process | Select-Object -First 40`";
+
+const NESTED_POWERSHELL_COACHING_TEXT: &str = "\
+`shell` is already set to `\"powershell\"`/`\"pwsh\"`, so `command` runs directly in PowerShell. Do NOT wrap it in `powershell -NoProfile -Command \"...\"` or pipe to Unix `head`: strip the outer `powershell ... -Command` wrapper and use native PowerShell (e.g. `Get-Process | Select-Object -First 40`).";
 
 const STANDALONE_GREP_COACHING_TEXT: &str = "\
 Prefer the dedicated `Grep` tool over standalone `Bash` `grep` calls: `Grep` runs in parallel in one turn, respects `.gitignore` automatically (much faster), and supports `glob` (e.g. `\"*.ts *.vue *.json\"`, space-separated), `output_mode`, and `head_limit`.";
@@ -186,6 +191,8 @@ pub(super) struct BashCoachingState {
     inline_python_cooldown: usize,
     wrapped_powershell_count: usize,
     wrapped_powershell_cooldown: usize,
+    nested_powershell_pending: bool,
+    nested_powershell_cooldown: usize,
     standalone_grep_count: usize,
     standalone_grep_cooldown: usize,
     consecutive_single_read_turns: usize,
@@ -203,6 +210,8 @@ impl BashCoachingState {
         self.inline_python_cooldown = 0;
         self.wrapped_powershell_count = 0;
         self.wrapped_powershell_cooldown = 0;
+        self.nested_powershell_pending = false;
+        self.nested_powershell_cooldown = 0;
         self.standalone_grep_count = 0;
         self.standalone_grep_cooldown = 0;
         self.consecutive_single_read_turns = 0;
@@ -210,6 +219,10 @@ impl BashCoachingState {
         self.last_single_edit_target = None;
         self.multi_same_file_edit_cooldown = 0;
         self.db_cli_cooldown = 0;
+    }
+
+    pub(super) fn observe_nested_powershell(&mut self) {
+        self.nested_powershell_pending = true;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -269,6 +282,15 @@ impl BashCoachingState {
         } else if wrapped_powershell_calls > 0 && self.wrapped_powershell_count >= 2 {
             notices.push(WRAPPED_POWERSHELL_COACHING_TEXT.to_owned());
             self.wrapped_powershell_cooldown = BASH_COACHING_COOLDOWN_TURNS;
+        }
+
+        let nested_powershell_detected =
+            std::mem::take(&mut self.nested_powershell_pending);
+        if self.nested_powershell_cooldown > 0 {
+            self.nested_powershell_cooldown -= 1;
+        } else if nested_powershell_detected {
+            notices.push(NESTED_POWERSHELL_COACHING_TEXT.to_owned());
+            self.nested_powershell_cooldown = BASH_COACHING_COOLDOWN_TURNS;
         }
 
         let effective_grep_calls = if grep_tool_available {
@@ -466,12 +488,13 @@ mod bash_coaching_tests {
     use super::{
         detect_standalone_db_cli_tool, extract_redundant_cd_cwd, format_db_cli_coaching,
         format_redundant_cd_coaching, has_foreground_sleep_command,
-        has_wrapped_powershell_command, is_foreground_bash_call, is_single_file_read_call,
+        has_nested_powershell_command, has_wrapped_powershell_command, is_foreground_bash_call,
+        is_single_file_read_call,
         is_standalone_grep_command, is_standalone_inline_python_command, single_hunk_edit_target,
         BashCoachingState, BASH_COACHING_COOLDOWN_TURNS, FOREGROUND_SLEEP_COACHING_TEXT,
         INLINE_PYTHON_COACHING_TEXT, MULTI_SAME_FILE_EDIT_COACHING_TEXT,
         MULTI_SINGLE_READ_COACHING_TEXT, STANDALONE_GREP_COACHING_TEXT,
-        WRAPPED_POWERSHELL_COACHING_TEXT,
+        NESTED_POWERSHELL_COACHING_TEXT, WRAPPED_POWERSHELL_COACHING_TEXT,
     };
     use serde_json::json;
 
@@ -692,6 +715,51 @@ mod bash_coaching_tests {
         }
         assert!(state
             .build_turn_reminder(None, false, 0, false, 1, 0, false, 0, &[], None)
+            .is_some());
+    }
+
+    #[test]
+    fn nested_powershell_coaching_triggers_immediately_when_shell_is_powershell() {
+        let bash_input = json!({"command": "placeholder"});
+        let ps_input = json!({"shell": "powershell", "command": "placeholder"});
+        let pwsh_input = json!({"shell": "pwsh", "command": "placeholder"});
+
+        assert!(has_nested_powershell_command(
+            &ps_input,
+            "powershell -NoProfile -Command \"Get-Process\" 2>&1 | head -40"
+        ));
+        assert!(has_nested_powershell_command(
+            &pwsh_input,
+            "pwsh -c 'Get-Date'"
+        ));
+        assert!(!has_nested_powershell_command(
+            &ps_input,
+            "Get-Process | Select-Object -First 40"
+        ));
+        assert!(!has_nested_powershell_command(
+            &bash_input,
+            "powershell -NoProfile -Command \"Get-Process\""
+        ));
+
+        let mut state = BashCoachingState::default();
+        state.observe_nested_powershell();
+        let first = state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None)
+            .expect("nested powershell reminder should trigger on first occurrence");
+        assert_eq!(
+            first,
+            format!("<system-reminder>\n{NESTED_POWERSHELL_COACHING_TEXT}\n</system-reminder>")
+        );
+        for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
+            state.observe_nested_powershell();
+            assert_eq!(
+                state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None),
+                None
+            );
+        }
+        state.observe_nested_powershell();
+        assert!(state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None)
             .is_some());
     }
 

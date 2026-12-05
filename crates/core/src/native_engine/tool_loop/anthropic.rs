@@ -776,6 +776,9 @@ impl ToolLoopExecutor {
                                 if has_wrapped_powershell_command(&actual_input, command) {
                                     wrapped_powershell_calls += 1;
                                 }
+                                if has_nested_powershell_command(&actual_input, command) {
+                                    self.bash_coaching.observe_nested_powershell();
+                                }
                                 if is_standalone_grep_command(command) {
                                     standalone_grep_calls += 1;
                                 }

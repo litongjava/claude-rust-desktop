@@ -409,13 +409,7 @@ pub(super) fn is_standalone_grep_command(command: &str) -> bool {
     }
 }
 
-pub(super) fn has_wrapped_powershell_command(input: &Value, command: &str) -> bool {
-    if let Some(shell) = input.get("shell").and_then(Value::as_str) {
-        let lower = shell.trim().to_ascii_lowercase();
-        if !lower.is_empty() && !matches!(lower.as_str(), "bash" | "sh") {
-            return false;
-        }
-    }
+fn command_has_powershell_wrapper(command: &str) -> bool {
     for segment in split_shell_segments(command) {
         let mut iter = segment.iter().peekable();
         while let Some(word) = iter.peek() {
@@ -454,6 +448,27 @@ pub(super) fn has_wrapped_powershell_command(input: &Value, command: &str) -> bo
         }
     }
     false
+}
+
+pub(super) fn has_wrapped_powershell_command(input: &Value, command: &str) -> bool {
+    if let Some(shell) = input.get("shell").and_then(Value::as_str) {
+        let lower = shell.trim().to_ascii_lowercase();
+        if !lower.is_empty() && !matches!(lower.as_str(), "bash" | "sh") {
+            return false;
+        }
+    }
+    command_has_powershell_wrapper(command)
+}
+
+pub(super) fn has_nested_powershell_command(input: &Value, command: &str) -> bool {
+    let Some(shell) = input.get("shell").and_then(Value::as_str) else {
+        return false;
+    };
+    let lower = shell.trim().to_ascii_lowercase();
+    if !matches!(lower.as_str(), "powershell" | "pwsh") {
+        return false;
+    }
+    command_has_powershell_wrapper(command)
 }
 
 /// Detects a foreground `mysql`, `psql`, `sqlite3` or `ssh` CLI call in `Bash` with 0 or 1 top-level

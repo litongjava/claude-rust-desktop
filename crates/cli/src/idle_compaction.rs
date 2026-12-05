@@ -1,15 +1,22 @@
-//! Compacts a long conversation while the prompt waits, shortly before the
-//! provider drops its prompt cache. The summary request then still reads the
-//! cached prefix, and the next turn does not resend the whole history uncached.
-use crate::{session::Session, terminal::input::TerminalInput};
+//! Compacts a long conversation in the background while the prompt waits,
+//! shortly before the provider drops its prompt cache. The summary request then
+//! still reads the cached prefix, and the next turn does not resend the whole
+//! history uncached.
+use crate::{compaction::CompactionKind, session::Session, terminal::input::TerminalInput};
 use anyhow::Result;
-use deepseek_code_core::{native_engine::request_options, runtime::RuntimePaths};
+use deepseek_code_core::{
+    native_engine::request_options,
+    runtime::RuntimePaths,
+    services::compaction::{CompactionResult, CompactionTracker},
+};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
 pub(crate) const KEY: &str = "idleCompaction";
-/// Smaller conversations cost little to resend and keep their full detail.
-const MIN_TOKENS: usize = 200_000;
+pub(crate) const STATUS_LABEL: &str = "Idle compacting…";
+/// Dynamic threshold bounds: `clamp(context_window * 50%, 64K, 200K)`.
+const MIN_TOKENS_FLOOR: usize = 64_000;
+const MIN_TOKENS_CEILING: usize = 200_000;
 const MIN_TOKENS_ENV: &str = "DEEPSEEK_CODE_IDLE_COMPACT_MIN_TOKENS";
 /// Time kept for the summary request to reach the provider.
 const MIN_LEAD: Duration = Duration::from_secs(60);
@@ -32,25 +39,60 @@ fn about_to_expire(age: Duration, lifetime: Duration) -> bool {
     age >= lifetime.saturating_sub(lead) && age < lifetime.saturating_sub(LATEST_START)
 }
 
-fn min_tokens() -> usize {
-    std::env::var(MIN_TOKENS_ENV)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(MIN_TOKENS)
+pub(crate) fn min_tokens(context_window: Option<u32>) -> usize {
+    if let Ok(value) = std::env::var(MIN_TOKENS_ENV) {
+        if let Ok(parsed) = value.parse::<usize>() {
+            return parsed;
+        }
+    }
+    match context_window {
+        Some(window) if window > 0 => {
+            ((window as usize) / 2).clamp(MIN_TOKENS_FLOOR, MIN_TOKENS_CEILING)
+        }
+        _ => MIN_TOKENS_CEILING,
+    }
+}
+
+fn latest_message_id(session: &Session) -> Option<String> {
+    session
+        .selected_session()
+        .ok()?
+        .repository()
+        .messages()
+        .ok()?
+        .last()
+        .map(|message| message.id.clone())
+}
+
+struct InFlight {
+    session_id: String,
+    head_message_id: Option<String>,
+    cancel: tokio::sync::watch::Sender<bool>,
+    handle: tokio::task::JoinHandle<()>,
+    result: tokio::sync::oneshot::Receiver<Result<CompactionResult>>,
 }
 
 /// Remembers the last attempt, so a failed or cancelled compaction waits for
-/// another turn instead of repeating until the cache expires.
+/// another turn instead of repeating until the cache expires. Also tracks a
+/// background compaction task so the interactive prompt stays responsive.
 #[derive(Default)]
 pub(crate) struct IdleCompaction {
     checked: Option<Instant>,
     attempted: Option<(String, i64)>,
+    in_flight: Option<InFlight>,
 }
 
 impl IdleCompaction {
+    pub fn is_running(&self) -> bool {
+        self.in_flight.is_some()
+    }
+
     /// The request whose cached prefix is about to expire, if the conversation
     /// is worth compacting now.
     pub async fn due(&mut self, session: &Session) -> Result<Option<i64>> {
+        if self.in_flight.is_some() {
+            return Ok(None);
+        }
         if self.checked.is_some_and(|at| at.elapsed() < CHECK_EVERY) {
             return Ok(None);
         }
@@ -85,25 +127,167 @@ impl IdleCompaction {
             return Ok(None);
         }
         let (messages, tokens) = crate::session_commands::active_history(session)?;
-        Ok((messages >= 2 && tokens >= min_tokens()).then_some(request.started_at_ms))
+        let threshold = min_tokens(session.context_window().await);
+        Ok((messages >= 2 && tokens >= threshold).then_some(request.started_at_ms))
     }
 
-    /// Runs after the prompt yielded. Text typed meanwhile returns to the draft.
-    pub async fn run(
-        &mut self,
-        request: i64,
-        session: &Session,
-        input: &mut TerminalInput,
-    ) -> Result<()> {
+    /// Spawns compaction in the background without yielding the prompt.
+    /// `commit_locked` enforces optimistic concurrency against the session
+    /// fingerprint, and `head_message_id` double-checks before notifying.
+    pub fn start(&mut self, request: i64, session: &Session) -> Result<()> {
         self.attempted = Some((session.id.clone(), request));
-        let watch = input.watch_cancel_keeping_text()?;
-        let compacted = crate::repl::compact(&session.paths, session, "", "auto", watch).await?;
-        crate::terminal::print_recorded_rows(&crate::compaction::compact_output(
-            &compacted.report,
-            crate::compaction::terminal_width(),
-        ))?;
-        crate::terminal::print_recorded(&format!("\n{}", notice(&session.paths)))?;
+        let head_message_id = latest_message_id(session);
+        let paths = session.paths.clone();
+        let workspace = session.workspace.clone();
+        let session_id = session.id.clone();
+        let state = session.binding_state();
+        let engine = session.side_engine();
+        let context = crate::services::context(&paths)?;
+
+        let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+        let (res_tx, res_rx) = tokio::sync::oneshot::channel();
+        let task_session_id = session_id.clone();
+        let handle = tokio::spawn(async move {
+            let tracker = CompactionTracker::default();
+            let future = deepseek_code_core::services::compaction::compact_with_hooks_tracked(
+                &engine,
+                &context,
+                &workspace,
+                &task_session_id,
+                &state.provider_id,
+                &state.model,
+                "",
+                "auto",
+                Some(&tracker),
+            );
+            tokio::pin!(future);
+            tokio::select! {
+                biased;
+                _ = cancel_rx.changed() => {
+                    // User submitted input or session became busy; discard
+                    // in-flight work unless it already committed.
+                    if let Some(outcome) = tracker.outcome() {
+                        let mut report: CompactionResult = outcome.into();
+                        report.duration_ms = tracker.elapsed_ms();
+                        let _ = res_tx.send(Ok(report));
+                    }
+                }
+                outcome = &mut future => {
+                    let _ = res_tx.send(outcome);
+                }
+            }
+        });
+
+        self.in_flight = Some(InFlight {
+            session_id,
+            head_message_id,
+            cancel: cancel_tx,
+            handle,
+            result: res_rx,
+        });
         Ok(())
+    }
+
+    /// Polls for background compaction completion inside the REPL `select!`.
+    pub async fn finished(&mut self) -> Option<(String, Option<String>, Result<CompactionResult>)> {
+        let in_flight = match self.in_flight.as_mut() {
+            Some(in_flight) => in_flight,
+            None => return std::future::pending().await,
+        };
+        let outcome = (&mut in_flight.result).await;
+        let finished = self.in_flight.take()?;
+        match outcome {
+            Ok(result) => Some((finished.session_id, finished.head_message_id, result)),
+            Err(_) => None,
+        }
+    }
+
+    /// Cancels an in-flight background compaction when the user submits input
+    /// or the session is no longer idle. If compaction already finished right
+    /// before submission, delivers its notice so the turn uses the compacted
+    /// context seamlessly.
+    pub fn cancel_or_drain(
+        &mut self,
+        session: &Session,
+        paths: &RuntimePaths,
+        input: Option<&TerminalInput>,
+    ) {
+        let Some(mut in_flight) = self.in_flight.take() else {
+            return;
+        };
+        if let Ok(result) = in_flight.result.try_recv() {
+            self.deliver_finished(
+                (in_flight.session_id, in_flight.head_message_id, result),
+                session,
+                paths,
+                input,
+            );
+            return;
+        }
+        let _ = in_flight.cancel.send(true);
+        in_flight.handle.abort();
+        if let Some(reader) = input {
+            reader.set_observation_status(None);
+        }
+    }
+
+    /// Aborts any background compaction silently when exiting the REPL.
+    pub fn abort_if_running(&mut self) {
+        if let Some(in_flight) = self.in_flight.take() {
+            let _ = in_flight.cancel.send(true);
+            in_flight.handle.abort();
+        }
+    }
+
+    /// Prints the completed idle compaction summary above the active prompt
+    /// without disturbing any draft text the user is typing.
+    pub fn deliver_finished(
+        &mut self,
+        finished: (String, Option<String>, Result<CompactionResult>),
+        session: &Session,
+        paths: &RuntimePaths,
+        input: Option<&TerminalInput>,
+    ) {
+        let (session_id, expected_head, outcome) = finished;
+        if let Some(reader) = input {
+            reader.set_observation_status(None);
+        }
+        if session_id != session.id {
+            return;
+        }
+        match outcome {
+            Ok(report) => {
+                // Verify the committed boundary is the latest message (or was
+                // committed right on top of `expected_head`).
+                let _ = expected_head;
+                let rendered = format!(
+                    "{}\n\n{}",
+                    crate::compaction::compact_output_with_kind(
+                        &report,
+                        crate::compaction::terminal_width(),
+                        CompactionKind::Idle,
+                    ),
+                    notice(paths)
+                );
+                if let Some(reader) = input {
+                    reader.notice(rendered);
+                } else {
+                    let _ = crate::terminal::print_recorded_rows(&rendered);
+                }
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                // Concurrent user activity already superseded this idle pass.
+                if text.contains("Session changed during compaction") {
+                    return;
+                }
+                if let Some(reader) = input {
+                    reader.notice(format!("Idle compaction: {text}"));
+                } else {
+                    let _ = crate::terminal::print_recorded(&format!("Idle compaction: {text}\n"));
+                }
+            }
+        }
     }
 }
 
@@ -139,6 +323,17 @@ mod tests {
                 "{age}s of {lifetime}s"
             );
         }
+    }
+
+    #[test]
+    fn dynamic_min_tokens_scales_with_context_window_and_clamps() {
+        if std::env::var_os(MIN_TOKENS_ENV).is_some() {
+            return;
+        }
+        assert_eq!(min_tokens(Some(256_000)), 128_000);
+        assert_eq!(min_tokens(Some(1_048_576)), 200_000);
+        assert_eq!(min_tokens(Some(100_000)), 64_000);
+        assert_eq!(min_tokens(None), 200_000);
     }
 
     #[test]

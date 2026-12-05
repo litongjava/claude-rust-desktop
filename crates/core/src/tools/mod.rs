@@ -517,6 +517,28 @@ fn directory_input(
     Ok(input)
 }
 
+/// Returns `true` when the active default shell resolves to `brush`, so
+/// file-oriented tools (`Glob`, `Grep`, `Read`) return forward-slash paths
+/// that can be pasted directly into `brush` commands without backslash escaping.
+pub(crate) fn uses_brush_shell() -> bool {
+    background_shell::shell_settings()
+        .ok()
+        .and_then(|settings| settings.resolve(None, false).ok())
+        .is_some_and(|resolved| resolved.name == "brush")
+}
+
+pub(crate) fn format_tool_path(path: &str, forward_slashes: bool) -> String {
+    if forward_slashes {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
+pub(crate) fn format_path(path: &Path, forward_slashes: bool) -> String {
+    format_tool_path(&path.to_string_lossy(), forward_slashes)
+}
+
 pub fn execute_tool(name: &str, input: serde_json::Value, cwd: &str) -> Result<serde_json::Value> {
     let input = directory_input(name, input, cwd)?;
     // A monitor keeps running after this call, so it needs an async runtime

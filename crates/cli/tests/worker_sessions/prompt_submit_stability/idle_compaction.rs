@@ -57,16 +57,19 @@ async fn idle_after_turn(enabled: bool, age: Duration) -> (Model, PtySession, te
         &data,
         &[("DEEPSEEK_CODE_IDLE_COMPACT_MIN_TOKENS", "1")],
     );
-    let idle = |rows: &[String]| {
-        is_horizontal_rule(&rows[ROWS as usize - 4]) && rows[ROWS as usize - 3].contains('❯')
+    let prompt_row = |rows: &[String]| {
+        rows.iter()
+            .rposition(|row| row.contains('❯'))
+            .filter(|&idx| idx > 0 && is_horizontal_rule(&rows[idx - 1]))
     };
+    let idle = |rows: &[String]| prompt_row(rows).is_some();
     pty.wait_for(Duration::from_secs(20), "idle prompt", idle, |_| {})
         .await;
     pty.send(b"hello");
     pty.wait_for(
         Duration::from_secs(5),
         "draft",
-        |rows| rows[ROWS as usize - 3].contains("hello"),
+        |rows| prompt_row(rows).is_some_and(|idx| rows[idx].contains("hello")),
         |_| {},
     )
     .await;
@@ -141,10 +144,11 @@ async fn a_waiting_prompt_compacts_once_and_keeps_text_typed_meanwhile() {
                 .map(|row| row.trim())
                 .collect::<Vec<_>>()
                 .join(" ");
-            screen.contains("● Compacted while idle, before the prompt cache expired")
+            screen.contains("Idle conversation compacted")
+                && screen.contains("● Compacted while idle, before the prompt cache expired")
                 && screen.contains("\"idleCompaction\": false in")
                 && rows.iter().any(|row| row.contains("IDLE_SUMMARY"))
-                && rows[ROWS as usize - 3].contains("next step")
+                && rows.iter().any(|row| row.contains('❯') && row.contains("next step"))
         },
         |_| {},
     )

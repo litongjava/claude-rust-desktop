@@ -861,7 +861,7 @@ impl CompactionActivityGuard {
         if uuid::Uuid::parse_str(session).is_err() {
             return Self { path: None };
         }
-        let dir = data_dir.join("cache/compactions").join(session);
+        let dir = data_dir.join("cache").join("compactions").join(session);
         if std::fs::create_dir_all(&dir).is_err() {
             return Self { path: None };
         }
@@ -888,7 +888,8 @@ pub fn active_compaction_notice(data_dir: &std::path::Path, session: &str) -> Op
         return None;
     }
     let path = data_dir
-        .join("cache/compactions")
+        .join("cache")
+        .join("compactions")
         .join(session)
         .join("active.txt");
     let text = std::fs::read_to_string(path).ok()?;
