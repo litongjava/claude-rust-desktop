@@ -46,6 +46,10 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INTERNAL_ERROR: i64 = -32603;
 /// Reasoning efforts a turn may pick, by Codex name; `none` turns thinking off.
 const EFFORTS: [&str; 6] = ["none", "low", "medium", "high", "xhigh", "max"];
+/// The most text a saved reasoning or tool output item replays. A long turn
+/// can store hundreds of kilobytes of thinking, which remote clients relay to
+/// a phone in one history page; the full text stays in the session.
+const HISTORY_TEXT_LIMIT: usize = 8 * 1024;
 
 type RpcResult = Result<Value, (i64, String)>;
 
@@ -1543,7 +1547,62 @@ fn history_turns(messages: &[Value]) -> Vec<Value> {
             }
         }
     }
+    for turn in &mut turns {
+        for item in turn["items"].as_array_mut().unwrap() {
+            clip_item(item);
+        }
+    }
     turns
+}
+
+/// Shortens the long texts of a replayed item: reasoning and tool output.
+fn clip_item(item: &mut Value) {
+    let fields: &[&[&str]] = match item["type"].as_str() {
+        Some("reasoning") => &[&["content", "0"]],
+        Some("commandExecution") => &[&["aggregatedOutput"]],
+        Some("dynamicToolCall") => &[&["output"], &["contentItems", "0", "text"]],
+        Some("mcpToolCall") => &[&["result", "content", "0", "text"], &["error", "message"]],
+        _ => &[],
+    };
+    for path in fields {
+        let found = path
+            .iter()
+            .try_fold(&mut *item, |value, key| match key.parse::<usize>() {
+                Ok(index) => value.get_mut(index),
+                Err(_) => value.get_mut(*key),
+            });
+        if let Some(value) = found {
+            if let Some(clipped) = value
+                .as_str()
+                .and_then(|text| clip(text, HISTORY_TEXT_LIMIT))
+            {
+                *value = json!(clipped);
+            }
+        }
+    }
+}
+
+/// The start and end of a text longer than `limit` bytes, with the size of
+/// the omitted middle; `None` when it fits.
+fn clip(text: &str, limit: usize) -> Option<String> {
+    if text.len() <= limit {
+        return None;
+    }
+    let half = limit / 2;
+    let mut head = half;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - half;
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    let omitted = text[head..tail].chars().count();
+    Some(format!(
+        "{}\n\n[… {omitted} characters omitted …]\n\n{}",
+        &text[..head],
+        &text[tail..]
+    ))
 }
 
 fn mcp_name(name: &str) -> Option<(&str, &str)> {
@@ -2043,6 +2102,49 @@ mod tests {
         let (method, params) = projector.approval("f", "WebFetch", &json!({"url":"u"}));
         assert_eq!(method, "item/commandExecution/requestApproval");
         assert!(params["command"].as_str().unwrap().starts_with("WebFetch "));
+    }
+
+    #[test]
+    fn long_replayed_texts_keep_their_start_and_end() {
+        assert_eq!(clip("short", 16), None);
+        // Multi-byte characters are never split.
+        let clipped = clip(&"字".repeat(10), 8).unwrap();
+        assert!(
+            clipped.starts_with("字\n\n[… 8 characters omitted …]"),
+            "{clipped}"
+        );
+        assert!(clipped.ends_with("…]\n\n字"), "{clipped}");
+
+        let thinking = format!("first{}last", "x".repeat(100_000));
+        let output = format!("top{}bottom", "y".repeat(100_000));
+        let shell = json!({"exit_code":0,"stdout":output,"stderr":""}).to_string();
+        let messages = json!([
+            {"id":"u1","role":"user","content":"go"},
+            {"id":"a1","role":"assistant","content":"ok","thinking":thinking,
+             "tool_calls":[
+                {"id":"b1","name":"Bash","input":{"command":"cat big"},"result":shell,"status":"done"},
+                {"id":"r1","name":"Read","input":{"file_path":"big"},"result":output,"status":"done"},
+                {"id":"m1","name":"mcp__srv__tool","input":{},"result":output,"status":"done"}]}
+        ]);
+        let turns = history_turns(messages.as_array().unwrap());
+        let items = turns[0]["items"].as_array().unwrap();
+        let texts = [
+            &items[1]["content"][0],
+            &items[2]["aggregatedOutput"],
+            &items[3]["output"],
+            &items[3]["contentItems"][0]["text"],
+            &items[4]["result"]["content"][0]["text"],
+        ];
+        for text in texts {
+            let text = text.as_str().unwrap();
+            assert!(text.len() < HISTORY_TEXT_LIMIT + 100, "{}", text.len());
+            assert!(text.contains("characters omitted"));
+        }
+        assert!(texts[0].as_str().unwrap().starts_with("first"));
+        assert!(texts[0].as_str().unwrap().ends_with("last"));
+        assert!(texts[1].as_str().unwrap().ends_with("bottom"));
+        // Short texts stay as they are.
+        assert_eq!(items[5]["text"], "ok");
     }
 
     #[test]
