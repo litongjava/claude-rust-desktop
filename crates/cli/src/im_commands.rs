@@ -52,6 +52,17 @@ fn resolve_im_dir(paths: &RuntimePaths) -> PathBuf {
 }
 
 pub async fn run(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
+    let result = run_command(paths, action).await;
+    if matches!(action, ImCommands::Login { .. }) {
+        return result.map_err(|err| anyhow::anyhow!("{err:#}\n{}", t(
+            "After correcting the error, retry login. If you already have configured accounts, you can still run `dcl im run` to listen for them.",
+            "请修正错误后重新登录。如已有其他配置好的账号，仍可运行 `dcl im run` 监听这些账号的消息。"
+        )));
+    }
+    result
+}
+
+async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
     let im_dir = resolve_im_dir(paths);
     let state = Arc::new(ImStateStore::open(im_dir.join("state.json"))?);
     let media_dir = im_dir.join("media");
@@ -72,32 +83,29 @@ pub async fn run(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
                     login_wechat(state.clone(), media_dir.clone(), name.clone()).await?;
                 }
                 "feishu" | "lark" => {
-                    let id = app_id
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .ok_or_else(|| anyhow::anyhow!("--app-id is required for {ch}"))?
-                        .trim()
-                        .to_string();
-                    let secret = app_secret
-                        .as_deref()
-                        .filter(|s| !s.trim().is_empty())
-                        .ok_or_else(|| anyhow::anyhow!("--app-secret is required for {ch}"))?
-                        .trim()
-                        .to_string();
-                    let data = serde_json::to_value(FeishuAccount {
-                        app_id: id.clone(),
-                        app_secret: secret,
+                    let required = |value: &Option<String>, flag: &str| {
+                        value.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+                            .ok_or_else(|| anyhow::anyhow!("{ch}: {} {flag}", t("missing", "缺少参数")))
+                    };
+                    let account = FeishuAccount {
+                        app_id: required(app_id, "--app-id")?,
+                        app_secret: required(app_secret, "--app-secret")?,
                         verification_token: None,
+                    };
+                    let channel = if ch == "lark" {
+                        FeishuChannel::lark(state.clone())?
+                    } else {
+                        FeishuChannel::feishu(state.clone())?
+                    };
+                    channel.login(account, name.as_deref()).await.map_err(|err| {
+                        let hint = if matches!(err, ImError::AuthRequired(_)) {
+                            t("Login failed. Check the App ID and App Secret for this platform.",
+                              "登录失败，请核对该平台上同一应用的 App ID 和 App Secret。")
+                        } else {
+                            t("Login failed.", "登录失败。")
+                        };
+                        anyhow::Error::new(err).context(format!("{ch}: {hint}"))
                     })?;
-                    state
-                        .save_account(AccountRecord {
-                            channel_id: ch.clone(),
-                            account_id: id.clone(),
-                            display_name: Some(id),
-                            data,
-                            updated_at: Utc::now(),
-                        })
-                        .await?;
                 }
                 "dingtalk" => {
                     let key = app_id
@@ -167,7 +175,15 @@ pub async fn run(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
                 ),
             }
             println!();
-            print_status(&state, &media_dir, false).await
+            print_status(&state, &media_dir, false).await?;
+            println!(
+                "{}",
+                t(
+                    "Run `dcl im run` to start listening for messages in this terminal.",
+                    "运行 `dcl im run` 即可在当前终端开始监听消息。"
+                )
+            );
+            Ok(())
         }
         ImCommands::Rename {
             channel,
@@ -231,8 +247,8 @@ pub async fn run(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
 async fn print_status(state: &Arc<ImStateStore>, media_dir: &Path, json_out: bool) -> Result<()> {
     let channels: Vec<(&str, Box<dyn ImChannel>)> = vec![
         ("wechat", Box::new(WeChatChannel::new(state.clone(), media_dir.to_path_buf())?)),
-        ("feishu", Box::new(FeishuChannel::feishu(state.clone())?)),
-        ("lark", Box::new(FeishuChannel::lark(state.clone())?)),
+        ("feishu", Box::new(FeishuChannel::feishu(state.clone())?.with_long_connection())),
+        ("lark", Box::new(FeishuChannel::lark(state.clone())?.with_long_connection())),
         ("dingtalk", Box::new(DingTalkChannel::new(state.clone())?)),
         ("telegram", Box::new(TelegramChannel::new(state.clone())?)),
     ];
@@ -383,14 +399,12 @@ async fn login_wechat(
                         account_id,
                         effective_name.as_deref().unwrap_or("-")
                     );
-                    println!("运行 `dcl im run` 即可在终端启动监听并回复微信消息（或启动 Desktop / dcd-server）。");
                 } else {
                     println!(
                         "✅ WeChat login succeeded! account_id={} user={}",
                         account_id,
                         effective_name.as_deref().unwrap_or("-")
                     );
-                    println!("Run `dcl im run` to start receiving and replying to WeChat messages (or start Desktop / dcd-server).");
                 }
                 return Ok(());
             }
@@ -482,8 +496,8 @@ async fn run_daemon(
 
     let hub = ImHub::new(agent, state.clone(), media_dir.clone());
     hub.register_channel(Arc::new(WeChatChannel::new(state.clone(), media_dir.clone())?)).await;
-    hub.register_channel(Arc::new(FeishuChannel::feishu(state.clone())?)).await;
-    hub.register_channel(Arc::new(FeishuChannel::lark(state.clone())?)).await;
+    hub.register_channel(Arc::new(FeishuChannel::feishu(state.clone())?.with_long_connection())).await;
+    hub.register_channel(Arc::new(FeishuChannel::lark(state.clone())?.with_long_connection())).await;
     hub.register_channel(Arc::new(DingTalkChannel::new(state.clone())?)).await;
     hub.register_channel(Arc::new(TelegramChannel::new(state.clone())?)).await;
 

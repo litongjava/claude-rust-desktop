@@ -7,7 +7,7 @@ use crate::channel::{
     AuthState, ButtonMode, ChannelCapabilities, ChannelStatus, ChatTarget, DeliveryReceipt,
     ImChannel, InboundEvent, InboundMessage, OutboundMessage, StreamMode,
 };
-use crate::state::ImStateStore;
+use crate::state::{AccountRecord, ImStateStore};
 use crate::{ImError, ImResult};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -18,6 +18,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
+
+mod long_connection;
+#[cfg(test)]
+mod login_tests;
+#[cfg(test)]
+mod reply_tests;
 
 pub const FEISHU_API_BASE: &str = "https://open.feishu.cn/open-apis";
 pub const LARK_API_BASE: &str = "https://open.larksuite.com/open-apis";
@@ -38,11 +44,12 @@ struct CachedToken {
 pub struct FeishuChannel {
     channel_id: &'static str,
     display_name: &'static str,
-    api_base: &'static str,
+    api_base: String,
     client: reqwest::Client,
     state: Arc<ImStateStore>,
     tokens: Mutex<HashMap<String, CachedToken>>,
     auth_state: RwLock<AuthState>,
+    long_connection: bool,
 }
 
 impl FeishuChannel {
@@ -57,7 +64,7 @@ impl FeishuChannel {
     fn new(
         channel_id: &'static str,
         display_name: &'static str,
-        api_base: &'static str,
+        api_base: &str,
         state: Arc<ImStateStore>,
     ) -> ImResult<Self> {
         let client = reqwest::Client::builder()
@@ -67,12 +74,19 @@ impl FeishuChannel {
         Ok(Self {
             channel_id,
             display_name,
-            api_base,
+            api_base: api_base.to_owned(),
             client,
             state,
             tokens: Mutex::new(HashMap::new()),
             auth_state: RwLock::new(AuthState::Disconnected { reason: None }),
+            long_connection: false,
         })
+    }
+
+    /// Receive events over an outbound WebSocket instead of the Desktop webhook.
+    pub fn with_long_connection(mut self) -> Self {
+        self.long_connection = true;
+        self
     }
 
     async fn load_account(&self, account_id: &str) -> ImResult<FeishuAccount> {
@@ -93,8 +107,34 @@ impl FeishuChannel {
                 return Ok(cached.token.clone());
             }
         }
+        let cached = self.request_token(account).await?;
+        let token = cached.token.clone();
+        self.tokens.lock().await.insert(account.app_id.clone(), cached);
+        Ok(token)
+    }
+
+    /// Verify the supplied secret with the platform before replacing any saved account.
+    pub async fn login(&self, account: FeishuAccount, name: Option<&str>) -> ImResult<()> {
+        // A token cached for an earlier secret of the same app cannot validate this login.
+        let token = self.request_token(&account).await?;
+        let id = &account.app_id;
+        let name = name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(id);
+        self.state
+            .save_account(AccountRecord {
+                channel_id: self.channel_id.into(),
+                account_id: id.clone(),
+                display_name: Some(name.into()),
+                data: serde_json::to_value(&account).map_err(anyhow::Error::from)?,
+                updated_at: Utc::now(),
+            })
+            .await?;
+        self.tokens.lock().await.insert(id.clone(), token);
+        Ok(())
+    }
+
+    async fn request_token(&self, account: &FeishuAccount) -> ImResult<CachedToken> {
         let url = format!("{}/auth/v3/tenant_access_token/internal", self.api_base);
-        let resp: Value = self
+        let response = self
             .client
             .post(&url)
             .json(&json!({
@@ -103,32 +143,36 @@ impl FeishuChannel {
             }))
             .send()
             .await
-            .map_err(|e| ImError::Transport(format!("{} token request failed: {e}", self.channel_id)))?
+            .map_err(|e| ImError::Transport(format!("{} token request failed: {e}", self.channel_id)))?;
+        let status = response.status();
+        let resp: Value = response
             .json()
             .await
             .map_err(|e| ImError::Protocol(format!("{} token decode failed: {e}", self.channel_id)))?;
 
-        let code = resp["code"].as_i64().unwrap_or(-1);
+        let code = resp["code"].as_i64().ok_or_else(|| {
+            ImError::Protocol(format!("{} token response missing code (HTTP {status})", self.channel_id))
+        })?;
         if code != 0 {
             return Err(ImError::AuthRequired(format!(
                 "{} token rejected (code={code}): {}",
                 self.channel_id,
-                resp["msg"].as_str().unwrap_or("unknown")
+                resp["msg"].as_str().unwrap_or("unknown").replace(&account.app_secret, "[redacted]")
             )));
+        }
+        if !status.is_success() {
+            return Err(ImError::Transport(format!("{} token request: HTTP {status}", self.channel_id)));
         }
         let token = resp["tenant_access_token"]
             .as_str()
+            .filter(|token| !token.trim().is_empty())
             .ok_or_else(|| ImError::Protocol("missing tenant_access_token".into()))?
             .to_string();
         let expire_secs = resp["expire"].as_u64().unwrap_or(7200).saturating_sub(120);
-        self.tokens.lock().await.insert(
-            account.app_id.clone(),
-            CachedToken {
-                token: token.clone(),
-                expires_at: Instant::now() + Duration::from_secs(expire_secs),
-            },
-        );
-        Ok(token)
+        Ok(CachedToken {
+            token,
+            expires_at: Instant::now() + Duration::from_secs(expire_secs),
+        })
     }
 
     /// Parse a Feishu/Lark `im.message.receive_v1` webhook event payload into a normalized [`InboundMessage`].
@@ -212,10 +256,11 @@ impl ImChannel for FeishuChannel {
 
     fn capabilities(&self) -> ChannelCapabilities {
         ChannelCapabilities {
-            stream_mode: StreamMode::CardPatch,
-            buttons: ButtonMode::NativeCallback,
+            // The CLI consumes message events and sends text, not editable cards.
+            stream_mode: if self.long_connection { StreamMode::None } else { StreamMode::CardPatch },
+            buttons: if self.long_connection { ButtonMode::None } else { ButtonMode::NativeCallback },
             supports_typing: false,
-            supports_media_send: true,
+            supports_media_send: !self.long_connection,
             supports_quote: true,
             supports_qr_login: false,
             max_text_chars: 30_000,
@@ -249,6 +294,9 @@ impl ImChannel for FeishuChannel {
                 self.channel_id
             )));
         };
+        if self.long_connection {
+            return self.start_long_connections(accounts, tx, cancel).await;
+        }
         let acc = self.load_account(&first.account_id).await?;
         // Validate credentials by fetching tenant_access_token on startup.
         let _ = self.tenant_access_token(&acc).await?;
