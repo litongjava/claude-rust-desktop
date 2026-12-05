@@ -1,0 +1,121 @@
+{
+  "baseline": "64124534e5dcd7f030b5d109810a96a86eec6ca6",
+  "repository": "/home/dev/code/deepseek-code",
+  "inspection_date": "2026-11-13",
+  "method": "CodeGraph exploration and targeted read-only source inspection; hashes are reproducibility evidence, not runtime tests",
+  "files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "ad31f47decf68ca022aa26b13a18dfdac05993b2e8b35255d2847aa88c12e3f3"
+    },
+    {
+      "path": "crates/cli/Cargo.toml",
+      "sha256": "6998d5f9afcebb8724e36a5471884f098bbe018fbeb77a3b37508f528c5f6cef"
+    },
+    {
+      "path": "crates/cli/src/args.rs",
+      "sha256": "e2e327ba719b6368924030ce1bba862503b6efe4517da575a3e5ed170232300e"
+    },
+    {
+      "path": "crates/cli/src/main.rs",
+      "sha256": "37b7eb6211feec3ac51e8e259627d97091675925107757d8b91beb21924efb24"
+    },
+    {
+      "path": "crates/cli/src/session.rs",
+      "sha256": "69460ac65480bf64016304062cb8275eae4248a4ac5704cc1ca49147250e2b31"
+    },
+    {
+      "path": "crates/cli/src/persistent_worker.rs",
+      "sha256": "934cc1dff90d0530c8107e8952a3d33159d15413b648e89d59ceab22e87dbbe6"
+    },
+    {
+      "path": "crates/cli/src/worker_frontend.rs",
+      "sha256": "c0088d29aab701c94bb8c9cca8c8bf66ed496beea4bcb483385ca7f2ca8cf605"
+    },
+    {
+      "path": "crates/core/src/runtime.rs",
+      "sha256": "d26931b32aaedb9e512dc1503f435e259a9a34e547f84ab091cb412267499091"
+    },
+    {
+      "path": "crates/core/src/db/mod.rs",
+      "sha256": "39a1e3f397567dbac1c7afdaaa680264b3a3559ef9abbae3e7009228b59cc49e"
+    },
+    {
+      "path": "crates/core/src/services/session_messages.rs",
+      "sha256": "629a6bdd612bc8e9538f349dfae22bde3d676e8248882d20e64f483fe1a74275"
+    },
+    {
+      "path": "crates/core/src/services/session_worker.rs",
+      "sha256": "e7754fd8daa54827c9ce5c8c4cbfc2746df901739c87d24a7904b9211212717f"
+    },
+    {
+      "path": "crates/core/src/services/session_worker/recovery.rs",
+      "sha256": "17156ce4b196d5dd1286a2bf7a33bac0b3d0421e8f01e8d3fa07b92c3ce2f18e"
+    },
+    {
+      "path": "crates/core/src/services/input_queue.rs",
+      "sha256": "5eea36a3e40b6a3163dc356c36bea3d6f3e0f43f27a93836bd5c239d92a38240"
+    },
+    {
+      "path": "crates/core/src/services/lifecycle.rs",
+      "sha256": "0f22cd301fa4559fc3dc0873bde7fce7a7631b059ec17cb52995583360c8ab07"
+    },
+    {
+      "path": "crates/core/src/im_integration/mod.rs",
+      "sha256": "ac732597f54a275b6464d690bbad66c4aec3924ede491c29fa14ecc5bbc308d3"
+    },
+    {
+      "path": "crates/core/src/im_integration/message_router.rs",
+      "sha256": "c381b9907df268f97e0d17f190277242ca625e1df3f5a619f67a099dc27ec624"
+    },
+    {
+      "path": "crates/core/src/im_integration/adapters/telegram_adapter.rs",
+      "sha256": "fe1bcea7c1873e042621248de44d99228e1040333cd8449431106e85d58216f0"
+    },
+    {
+      "path": "src-tauri/src/main.rs",
+      "sha256": "841b0b54ff12d10e9d0fc13f7f8e89ceb9bc6f08ef2a0b5919ec0eabbe56e74e"
+    },
+    {
+      "path": "src-tauri/src/bin/dcd-server.rs",
+      "sha256": "13367a55431c1014fdc3393747dcc242e406145d72ba5cfd28acfeced0a36d56"
+    },
+    {
+      "path": "src-tauri/src/bridge/server_mode.rs",
+      "sha256": "84f57ce080c6225d33ef3a17061a3e606d62187445ddb2284adc4059b0a8144a"
+    },
+    {
+      "path": "src-tauri/src/bridge/routes/chat.rs",
+      "sha256": "47b833c747e501f4c4200a21e3fc2beb25e2f21f392d9907122095e8f11964a1"
+    },
+    {
+      "path": "src-tauri/src/bridge/routes/input_queue.rs",
+      "sha256": "e65021674d52d78aae50e192c16952d1398a19c35f3fe25f69fc428d1b9bd122"
+    },
+    {
+      "path": "src-tauri/src/bridge/routes/im.rs",
+      "sha256": "ab4a603e24375728bcb8e29640b68dbb1f8f1985ee3940ccce0376fa47e961a7"
+    },
+    {
+      "path": "src-tauri/src/commands/feishu_chat.rs",
+      "sha256": "d59a4961f4336c06c6887a4f8459fddb9f2a28aa5105c040f242aebe6699b86f"
+    },
+    {
+      "path": "docs/cli-remaining-work.md",
+      "sha256": "5196fde2528a1f0ea09d3df21501583e84a2c190110d141f48cc5f07b8bdeaf6"
+    },
+    {
+      "path": "docs/cli-regression-tests.md",
+      "sha256": "53883da616b62bd6b613c8b5bdadc28a1b147616594e172d1c7c843279ae63ac"
+    },
+    {
+      "path": "docs/desktop-regression-tests.md",
+      "sha256": "9da7abc49b1106ae147084312b4fb0e3c2100693622da54af4740838576c7052"
+    }
+  ],
+  "related_design": {
+    "path": "/home/dev/code/dev-support/deepseek-code/local-coordination-design-20261113/design.md",
+    "sha256": "f83c9950840269f014af5e85cf0bbb6b52de33b1c37293fc1e7549a7a4940442",
+    "status": "proposal; not implemented dependency"
+  }
+}

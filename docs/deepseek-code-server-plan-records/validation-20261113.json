@@ -1,0 +1,293 @@
+{
+  "scope": "Document static validation only; no product behavior or native platform acceptance",
+  "invocation": [
+    "/usr/bin/python3",
+    "/tmp/deepseek-app-server-plan-20261113/validate_plan.py"
+  ],
+  "checked_at_utc": "2026-11-14T09:50:27.184426+00:00",
+  "baseline": "64124534e5dcd7f030b5d109810a96a86eec6ca6",
+  "passed": true,
+  "check_count": 11,
+  "checks": [
+    {
+      "name": "source_baseline",
+      "passed": true,
+      "detail": {
+        "expected": "64124534e5dcd7f030b5d109810a96a86eec6ca6",
+        "actual": "64124534e5dcd7f030b5d109810a96a86eec6ca6"
+      }
+    },
+    {
+      "name": "source_hashes",
+      "passed": true,
+      "detail": {
+        "count": 27,
+        "changed": []
+      }
+    },
+    {
+      "name": "related_design_hash",
+      "passed": true,
+      "detail": "/home/dev/code/dev-support/deepseek-code/local-coordination-design-20261113/design.md"
+    },
+    {
+      "name": "sixteen_sections",
+      "passed": true,
+      "detail": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16"
+      ]
+    },
+    {
+      "name": "requirement_evidence_mapping",
+      "passed": true,
+      "detail": [
+        "R1",
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6",
+        "R7",
+        "R8"
+      ]
+    },
+    {
+      "name": "twenty_future_acceptance_scenarios",
+      "passed": true,
+      "detail": [
+        "AC01",
+        "AC02",
+        "AC03",
+        "AC04",
+        "AC05",
+        "AC06",
+        "AC07",
+        "AC08",
+        "AC09",
+        "AC10",
+        "AC11",
+        "AC12",
+        "AC13",
+        "AC14",
+        "AC15",
+        "AC16",
+        "AC17",
+        "AC18",
+        "AC19",
+        "AC20"
+      ]
+    },
+    {
+      "name": "fences_and_json_examples",
+      "passed": true,
+      "detail": {
+        "json_examples": 3,
+        "errors": [],
+        "scope": "JSON syntax and Markdown fences only; Mermaid rendering and RPC are not executed"
+      }
+    },
+    {
+      "name": "local_links",
+      "passed": true,
+      "detail": [
+        {
+          "source": "DeepSeek-Code-Server实施规划.md",
+          "target": "source-audit.json",
+          "exists": true
+        },
+        {
+          "source": "DeepSeek-Code-Server实施规划.md",
+          "target": "/home/dev/code/dev-support/deepseek-code/local-coordination-design-20261113/design.md",
+          "exists": true
+        },
+        {
+          "source": "DeepSeek-Code-Server实施规划.md",
+          "target": "README.md",
+          "exists": true
+        },
+        {
+          "source": "DeepSeek-Code-Server实施规划.md",
+          "target": "README.md",
+          "exists": true
+        },
+        {
+          "source": "DeepSeek-Code-Server实施规划.md",
+          "target": "validation.json",
+          "exists": true
+        },
+        {
+          "source": "README.md",
+          "target": "DeepSeek-Code-Server实施规划.md",
+          "exists": true
+        }
+      ]
+    },
+    {
+      "name": "existing_test_targets",
+      "passed": true,
+      "detail": [
+        "crates/core/tests/session_concurrency.rs",
+        "crates/cli/tests/session_worker.rs",
+        "crates/cli/tests/session_messages.rs",
+        "crates/cli/tests/session_trust.rs",
+        "crates/cli/tests/standalone.rs",
+        "crates/cli/tests/sdk.rs",
+        "src-tauri/tests/input_queue_bridge.rs",
+        "src-tauri/tests/server_mode_bridge.rs"
+      ]
+    },
+    {
+      "name": "git_diff_check",
+      "passed": true,
+      "detail": ""
+    },
+    {
+      "name": "no_tracked_product_changes",
+      "passed": true,
+      "detail": []
+    }
+  ],
+  "commands": [
+    {
+      "argv": [
+        "git",
+        "--no-optional-locks",
+        "rev-parse",
+        "HEAD"
+      ],
+      "exit_code": 0,
+      "stdout": "64124534e5dcd7f030b5d109810a96a86eec6ca6\n",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "git",
+        "--no-optional-locks",
+        "diff",
+        "--check"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "git",
+        "--no-optional-locks",
+        "diff",
+        "HEAD",
+        "--name-only"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "git",
+        "--no-optional-locks",
+        "status",
+        "--short"
+      ],
+      "exit_code": 0,
+      "stdout": "?? branch-tasks.md\n",
+      "stderr": ""
+    }
+  ],
+  "requirement_results": [
+    {
+      "id": "R1",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    },
+    {
+      "id": "R2",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    },
+    {
+      "id": "R3",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    },
+    {
+      "id": "R4",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    },
+    {
+      "id": "R5",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    },
+    {
+      "id": "R6",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    },
+    {
+      "id": "R7",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    },
+    {
+      "id": "R8",
+      "result": "Planning requirement documented and structurally checked; runtime unverified",
+      "evidence": [
+        "DeepSeek-Code-Server实施规划.md",
+        "source-audit.json",
+        "validation.json"
+      ]
+    }
+  ],
+  "product_tests_run": [],
+  "artifact_sha256": {
+    "DeepSeek-Code-Server实施规划.md": "5ce0eb8f88f6facc6fe820d611625f7a27362f4eb597a33ffda298e9a27e42e2",
+    "README.md": "3ac109b122d727b8ebd371944417edc3b2b1523bece29086845b6cdafef5414a",
+    "source-audit.json": "ae36e47cad42aef78f34eb20f3bd36a4bd4f474b3a056ae3963980f7c6ad1ab7",
+    "validate_plan.py": "0a6ba016952353237ed166e53b87dd84289709e3444c1b9a7cc7bb31d4d7beff"
+  }
+}
