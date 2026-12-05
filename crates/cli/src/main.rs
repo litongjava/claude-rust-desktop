@@ -1662,7 +1662,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         let mut observe_announced = false;
         let mut observe_state = observe::State::Idle;
         let mut last_super_tasks = Vec::new();
-        let mut last_observation_status: Option<String> = None;
+        let mut last_observation_status = None;
         let mut observing_title: Option<terminal::title::RunningTitle> = None;
         let mut last_occupancy_error = String::new();
         terminal::tips::start_session(&paths.data_dir);

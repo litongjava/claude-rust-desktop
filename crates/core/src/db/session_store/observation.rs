@@ -6,6 +6,7 @@ use crate::db::{
 };
 use crate::services::session_messages::{self, ExecutionLease};
 use anyhow::{ensure, Context, Result};
+use rusqlite::OptionalExtension;
 use std::path::Path;
 
 impl SessionRepository<'_> {
@@ -44,6 +45,25 @@ impl SessionRepository<'_> {
                 return Ok(None);
             }
             Ok(turn_repo::get_turn(c, turn)?)
+        })
+    }
+    /// Only the user row immediately before this segment can be its opening prompt.
+    pub fn observed_prompt_before(&self, segment: &str) -> Result<Option<(String, String)>> {
+        self.read(|c, id| {
+            let prompt: Option<(String, String)> = c.query_row(
+                "SELECT id,content FROM (
+                    SELECT id,content,role FROM deepseek_code_messages WHERE conversation_id=?1
+                    AND (sort_order,rowid)<(SELECT sort_order,rowid FROM deepseek_code_messages WHERE conversation_id=?1 AND id=?2)
+                    ORDER BY sort_order DESC,rowid DESC LIMIT 1
+                 ) WHERE role='user'",
+                [id, segment], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).optional()?;
+            if let Some((id, _)) = &prompt {
+                if !matches!(super::state::message_origin(c, id)?.as_deref(), None | Some("typed")) {
+                    return Ok(None);
+                }
+            }
+            Ok(prompt)
         })
     }
     pub fn observed_segments(

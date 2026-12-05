@@ -25,8 +25,8 @@ pub enum PromptEvent {
 /// these updates keep styles, tool blocks and Markdown intact.
 pub enum ObservationMessage {
     Updates(Vec<crate::observe::Update>),
-    /// Pinned status shown directly above the composer.
-    Status(Option<String>),
+    /// Pinned status and the current transcript tail share one snapshot.
+    Status(Option<crate::observe::ObservationStatus>),
     /// A different session starts without the previous Markdown block.
     Reset,
     /// Ctrl+O must already include progress that just landed in the store.
@@ -395,7 +395,7 @@ impl TerminalInput {
 
     /// The persistent read-only line above the composer; `None` restores the
     /// ordinary idle layout.
-    pub fn set_observation_status(&self, status: Option<String>) {
+    pub fn set_observation_status(&self, status: Option<crate::observe::ObservationStatus>) {
         let _ = self.observations.send(ObservationMessage::Status(status));
     }
 

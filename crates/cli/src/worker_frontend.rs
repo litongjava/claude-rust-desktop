@@ -316,13 +316,12 @@ pub(crate) fn observation_banner(session: &Session, occupancy: &Occupancy) -> St
     }
 }
 
-/// The pinned status above the composer. Line 1 names the read-only owner;
-/// Line 2 shows the concise running indicator, start time, and live activity.
+/// Keep live tool rows out of the pinned owner and navigation text.
 pub(crate) fn observation_status(
     occupancy: Option<&Occupancy>,
     observing: bool,
     activity: Option<&str>,
-) -> Option<String> {
+) -> Option<crate::observe::ObservationStatus> {
     observation_status_with_since(occupancy, observing, activity, None)
 }
 
@@ -331,7 +330,7 @@ pub(crate) fn observation_status_with_since(
     observing: bool,
     activity: Option<&str>,
     since: Option<&str>,
-) -> Option<String> {
+) -> Option<crate::observe::ObservationStatus> {
     if !observing {
         return None;
     }
@@ -372,20 +371,23 @@ pub(crate) fn observation_status_with_since(
             )
         }
     };
+    let mut running_tools = Vec::new();
     if let Some(activity) = activity.filter(|activity| !activity.trim().is_empty()) {
         let tool_headers = activity.starts_with(crate::terminal::change_view::RUNNING_MARKER);
         let activity = crate::terminal::tool_view::plain_terminal_text(activity);
         if tool_headers {
             for header in activity.lines() {
-                detail.push('\n');
-                detail.extend(header.chars().filter(|ch| !ch.is_control()));
+                running_tools.push(header.chars().filter(|ch| !ch.is_control()).collect());
             }
         } else {
             detail.push_str(" · ");
             detail.extend(activity.chars().filter(|ch| !ch.is_control()));
         }
     }
-    Some(format!("{header}\n{detail}"))
+    Some(crate::observe::ObservationStatus {
+        footer: format!("{header}\n{detail}"),
+        running_tools,
+    })
 }
 
 #[derive(Default)]
@@ -3012,7 +3014,7 @@ mod status_tests {
     fn the_pinned_read_only_status_names_the_owner_and_live_activity() {
         assert_eq!(observation_status(None, false, Some("Running Read(a)")), None);
         let lease = observation_status(Some(&Occupancy::Lease), true, Some("Running Bash(ls)"))
-            .expect("observing shows a status");
+            .expect("observing shows a status").footer;
         assert!(lease.contains("Read-only"), "{lease}");
         assert!(lease.contains("occupied by another worker"), "{lease}");
         assert!(lease.contains("prompts disabled"), "{lease}");
@@ -3024,7 +3026,9 @@ mod status_tests {
             Some("○ #1 Read(a)\n○ #2 Bash(ls)"),
         )
         .unwrap();
-        assert!(parallel.ends_with("\n○ #1 Read(a)\n○ #2 Bash(ls)"));
+        assert_eq!(parallel.running_tools, ["○ #1 Read(a)", "○ #2 Bash(ls)"]);
+        assert_eq!(parallel.footer.lines().count(), 2);
+        assert!(!parallel.footer.contains("Bash"));
 
         let job = jobs::Job {
             id: "job-1".into(),
@@ -3042,7 +3046,7 @@ mod status_tests {
             error: None,
             launched: true,
         };
-        let task = observation_status(Some(&Occupancy::Job(job)), true, None).unwrap();
+        let task = observation_status(Some(&Occupancy::Job(job)), true, None).unwrap().footer;
         assert!(task.contains("occupied by Task job-1"), "{task}");
         assert!(task.contains("\u{23f3} Task job-1 running"), "{task}");
     }

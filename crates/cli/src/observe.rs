@@ -57,6 +57,7 @@ pub struct ToolUpdate {
 /// block before the terminal notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
+    Prompt(String),
     Text { segment: String, lines: Vec<String> },
     Tool(ToolUpdate),
     Notice(String),
@@ -67,8 +68,24 @@ pub enum Update {
 pub struct PollResult {
     pub state: State,
     pub updates: Vec<Update>,
-    /// Currently executing tool labels, shown in the pinned read-only status.
+    /// Current tool labels or a compaction notice.
     pub activity: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObservationStatus {
+    pub footer: String,
+    /// Transient transcript rows, never committed to scrollback.
+    pub running_tools: Vec<String>,
+}
+
+impl From<&str> for ObservationStatus {
+    fn from(footer: &str) -> Self {
+        Self {
+            footer: footer.into(),
+            running_tools: Vec::new(),
+        }
+    }
 }
 
 /// Per assistant segment. A turn may span several segments when a recovery or
@@ -93,6 +110,7 @@ pub struct Observer {
     preannounced: bool,
     session: Option<String>,
     turn: Option<String>,
+    prompt_checked_for: Option<String>,
     segments: BTreeMap<String, Cursor>,
     /// User message IDs already rendered (or present at resume) so live observation
     /// prints each newly arrived external/IM prompt once without replaying history.
@@ -165,13 +183,6 @@ impl Observer {
         if self.session.as_deref() != Some(identity) {
             self.reset(Some(identity.into()));
         }
-        if let Ok(msgs) = selected.messages() {
-            for m in msgs {
-                if m.role == "user" {
-                    self.seen_user_messages.insert(m.id);
-                }
-            }
-        }
         self.preannounced = true;
         Ok(())
     }
@@ -181,6 +192,7 @@ impl Observer {
     /// continue after them.
     pub fn seed_from_resumed(&mut self, view: crate::repl::ResumedView) {
         self.reset(Some(view.identity));
+        self.seen_user_messages = view.user_messages;
         self.segments = view
             .messages
             .into_iter()
@@ -238,16 +250,6 @@ impl Observer {
                 self.turn = turn.as_ref().map(|record| record.turn_id.clone());
                 if !self.preannounced {
                     updates.push(Update::Notice(running_notice_for(turn.as_ref())));
-                }
-                if let Ok(msgs) = selected.messages() {
-                    if let Some(latest_user) = msgs.iter().rev().find(|m| m.role == "user") {
-                        if self.seen_user_messages.insert(latest_user.id.clone()) {
-                            let text = latest_user.content.trim();
-                            if !text.is_empty() {
-                                updates.push(Update::Notice(format!("❯ {text}")));
-                            }
-                        }
-                    }
                 }
             }
             if let Some(turn) = turn {
@@ -326,7 +328,6 @@ impl Observer {
         self.preannounced = false;
         self.turn = None;
         self.segments.clear();
-        self.seen_user_messages.clear();
         self.idle_since = None;
         self.activity = None;
         updates.push(Update::Finish);
@@ -343,6 +344,7 @@ impl Observer {
         self.preannounced = false;
         self.session = session;
         self.turn = None;
+        self.prompt_checked_for = None;
         self.segments.clear();
         self.seen_user_messages.clear();
         self.idle_since = None;
@@ -357,6 +359,18 @@ impl Observer {
         updates: &mut Vec<Update>,
     ) -> Result<()> {
         let segments = selected.observed_segments(turn_id)?;
+        // The lease can be visible before the owner admits the prompt. Its first
+        // assistant segment, unlike the lease, is published after admission.
+        if self.prompt_checked_for.as_deref() != Some(turn_id) {
+            if let Some((first, _)) = segments.first() {
+                if let Some((id, text)) = selected.observed_prompt_before(&first.id)? {
+                    if self.seen_user_messages.insert(id) && !text.trim().is_empty() {
+                        updates.push(Update::Prompt(text));
+                    }
+                }
+                self.prompt_checked_for = Some(turn_id.to_owned());
+            }
+        }
         let mut present = BTreeSet::new();
         let mut running = Vec::new();
         for (row, tools) in segments {
@@ -639,6 +653,35 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn observed_im_prompt_precedes_its_tool_on_either_side_of_the_first_poll() {
+        let (temp, db, id) = fixture();
+        let mut observer = Observer::default();
+        let poll = |observer: &mut Observer| observer.poll_at(temp.path(), &db, &id, None).unwrap();
+        let question = "今天武汉天气怎么样?";
+        for poll_before_admission in [false, true] {
+            let shard = db.open_session(&id).unwrap();
+            let lease = shard.acquire_execution().unwrap();
+            if poll_before_admission {
+                observer.preannounce_at(&db, &id).unwrap();
+                assert!(poll(&mut observer).updates.is_empty());
+            }
+            shard.admit_prompt(question, None, "typed").unwrap();
+            let mut timer = turn_repo::TurnTimer::in_session(shard).unwrap();
+            let message = timer.ensure_segment().unwrap();
+            save_tool(&db, &id, &message, "search", "WebSearch", "{}", Some("result"));
+            if !poll_before_admission {
+                observer.preannounce_at(&db, &id).unwrap();
+            }
+            let updates = poll(&mut observer).updates;
+            assert!(matches!(&updates[..], [Update::Prompt(text), Update::Tool(_)] if text == question), "{updates:?}");
+            assert!(poll(&mut observer).updates.is_empty());
+            timer.finish(turn_repo::TurnStatus::Completed).unwrap();
+            drop(lease);
+            assert_eq!(poll(&mut observer).state, State::Finished);
+        }
     }
 
     #[test]

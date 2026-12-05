@@ -1082,11 +1082,12 @@ impl Scrollback {
     }
     /// Repaint only the current viewport, leaving the terminal scrollback intact.
     pub(super) fn repaint(&self, bottom: u16, height: u16, width: u16) -> String {
-        let mut out = String::from("\x1b[0m\x1b[H\x1b[2J");
+        // tmux can save the old viewport (including pending tools) to history
+        // on ED 2. Redraw and clear each row in place instead.
+        let mut out = String::from("\x1b[0m");
         for (row, text) in self
             .screen_at(bottom, height, width as usize)
             .iter()
-            .take(bottom as usize)
             .enumerate()
         {
             out.push_str(&format!("\x1b[{};1H{text}\x1b[0m\x1b[K", row + 1));

@@ -192,8 +192,7 @@ fn repaint_main_viewport(
 pub struct PromptEditor {
     notices: Option<std::sync::mpsc::Receiver<String>>,
     observations: Option<std::sync::mpsc::Receiver<super::ObservationMessage>>,
-    /// Persistent read-only line shown directly above the composer.
-    observation_status: Option<String>,
+    observation_status: Option<crate::observe::ObservationStatus>,
     /// Ctrl+T in the observer applies only to this stretch of read-only input.
     observation_todos_collapsed: bool,
     /// One Markdown stream per observed assistant segment, in arrival order.
@@ -1706,6 +1705,18 @@ impl PromptEditor {
         Ok(())
     }
 
+    fn observation_history_rows(
+        &self,
+        above: &crate::terminal::scrollback::Scrollback,
+        width: usize,
+    ) -> Vec<String> {
+        let mut rows = above.presentation();
+        if let Some(status) = &self.observation_status {
+            rows.extend(status.running_tools.iter().map(|line| clipped(line, width)));
+        }
+        rows
+    }
+
     /// Applies already-finished read-only updates in publication order.
     fn apply_observation(
         &mut self,
@@ -1792,6 +1803,11 @@ impl PromptEditor {
                         }
                         Update::Notice(text) => {
                             write_notice(&mut out, above, &text, width)?;
+                        }
+                        Update::Prompt(text) => {
+                            crate::terminal::prompt_display::write_recorded(
+                                &mut out, above, &text, width, true,
+                            )?;
                         }
                         Update::Finish => {
                             for mut stream in std::mem::take(&mut self.observed_text) {
@@ -2259,8 +2275,8 @@ impl PromptEditor {
                 + usize::from(!self.details.entries.is_empty())
                 + self
                     .observation_status
-                    .as_deref()
-                    .map_or(0, |status| status.lines().count());
+                    .as_ref()
+                    .map_or(0, |status| status.footer.lines().count());
             let first = cursor_row.saturating_sub(max_input - 1);
             let input_height = input_lines.len().saturating_sub(first).min(max_input);
             let background = background_label(self.shells, self.monitors);
@@ -2506,7 +2522,7 @@ impl PromptEditor {
             // output cannot hide the fact that prompts are disabled.
             let observation_row = lines.len();
             if let Some(status) = &self.observation_status {
-                for (idx, line) in status.lines().enumerate() {
+                for (idx, line) in status.footer.lines().enumerate() {
                     let style = if idx == 0 {
                         TextStyle::Accent
                     } else {
@@ -2555,12 +2571,25 @@ impl PromptEditor {
                 input_row += todos.len();
                 lines.splice(observation_row..observation_row, todos);
             }
+            // In native scrollback, draw pending tools in the removable frame.
+            // Only their completed result blocks belong in terminal history.
+            let mut native_tool_rows = 0;
+            if !history_view.active() && !crate::terminal::scrollback::compact() {
+                if let Some(status) = &self.observation_status {
+                    native_tool_rows = status.running_tools.len()
+                        .min((rows as usize).saturating_sub(lines.len()));
+                    lines.splice(0..0, status.running_tools.iter()
+                        .take(native_tool_rows)
+                        .map(|line| (clipped(line, width), TextStyle::Muted)));
+                    input_row += native_tool_rows;
+                }
+            }
             history_view.set_pinned(&pinned.text, width);
             if crate::terminal::scrollback::compact() && !history_view.active() {
                 command_overlay.clear_to(&mut crate::terminal_output::stderr_locked())?;
                 history_view.refresh(
                     &[],
-                    &above.presentation(),
+                    &self.observation_history_rows(&above, width),
                     width,
                     (rows as usize).saturating_sub(lines.len()),
                 );
@@ -2569,7 +2598,7 @@ impl PromptEditor {
             if history_view.active() {
                 history_view.refresh(
                     &[],
-                    &above.presentation(),
+                    &self.observation_history_rows(&above, width),
                     width,
                     (rows as usize).saturating_sub(lines.len()),
                 );
@@ -2791,7 +2820,7 @@ impl PromptEditor {
                     if history_view.active() {
                         history_view.refresh(
                             &[],
-                            &above.presentation(),
+                            &self.observation_history_rows(&above, columns.saturating_sub(1) as usize),
                             columns.saturating_sub(1) as usize,
                             (new_rows as usize).saturating_sub(lines.len()),
                         );
@@ -2863,7 +2892,7 @@ impl PromptEditor {
                             && (mouse.row == 0 || mouse.row as usize >= page.saturating_sub(1)))
                     {
                         if !selection.document() {
-                            history_view.refresh(&[], &above.presentation(), width, page);
+                            history_view.refresh(&[], &self.observation_history_rows(&above, width), width, page);
                             if let Some(top) = selection.promote(
                                 history_view.document_rows(),
                                 page,
@@ -2899,7 +2928,7 @@ impl PromptEditor {
                         selection.clear()?;
                         pinned.expanded = false;
                         let was_active = history_view.active();
-                        history_view.refresh(&[], &above.presentation(), width, page);
+                        history_view.refresh(&[], &self.observation_history_rows(&above, width), width, page);
                         history_view.wheel(
                             mouse.kind == MouseEventKind::ScrollUp,
                             (rows as usize).saturating_sub(lines.len()),
@@ -2962,7 +2991,7 @@ impl PromptEditor {
                                 }
                                 if (click.row as usize) < history_view.header_rows(page) {
                                     let row = above.expand_prompt(&pinned.text, width);
-                                    history_view.refresh(&[], &above.presentation(), width, page);
+                                    history_view.refresh(&[], &self.observation_history_rows(&above, width), width, page);
                                     history_view.open_at(row)?;
                                     continue;
                                 }
@@ -3046,14 +3075,14 @@ impl PromptEditor {
                     {
                         pinned.expanded = false;
                         let row = above.expand_prompt(&pinned.text, width);
-                        history_view.refresh(&[], &above.presentation(), width, page);
+                        history_view.refresh(&[], &self.observation_history_rows(&above, width), width, page);
                         history_view.open_at(row)?;
                         continue;
                     }
                     if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
                         if let Some(id) = above.prompt_at(transcript_bottom, mouse.row) {
                             let row = above.expand_prompt_id(id, width);
-                            history_view.refresh(&[], &above.presentation(), width, page);
+                            history_view.refresh(&[], &self.observation_history_rows(&above, width), width, page);
                             history_view.open_at(row)?;
                             continue;
                         }
@@ -3088,7 +3117,7 @@ impl PromptEditor {
                         stderr.write_all(out.as_bytes())?;
                         stderr.flush()?;
                         screen = Screen::pinned();
-                    } else if let Some(row) = mouse.row.checked_sub(origin) {
+                    } else if let Some(row) = mouse.row.checked_sub(origin.saturating_add(native_tool_rows as u16)) {
                         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                             && panel.toggle.is_some_and(|hit| {
                                 hit.contains(row as usize, mouse.column as usize)
@@ -3175,7 +3204,7 @@ impl PromptEditor {
                             && key.code == KeyCode::End;
                         history_view.refresh(
                             &[],
-                            &above.presentation(),
+                            &self.observation_history_rows(&above, width),
                             width,
                             (rows as usize).saturating_sub(lines.len()),
                         );
@@ -3722,6 +3751,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("HISTORY_LINE_05"), "upper viewport row missing: {text:?}");
         assert!(text.contains("HISTORY_LINE_19"), "lower viewport row missing: {text:?}");
+        assert!(!text.contains("\x1b[2J"), "tmux would save the old tool rows to scrollback");
     }
 
     #[test]
@@ -4140,6 +4170,27 @@ mod tests {
             polled + std::time::Duration::from_millis(500)
         ));
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn observed_running_tools_follow_history_without_becoming_history() {
+        let mut editor = PromptEditor::default();
+        let mut above = crate::terminal::scrollback::Scrollback::default();
+        above.push("previous result".into(), None);
+        editor.observation_status = crate::worker_frontend::observation_status(
+            None, true, Some("○ #10 Bash(first)\n○ #11 Bash(second)"),
+        );
+        assert!(editor.observation_history_rows(&above, 80).ends_with(&[
+            "previous result".into(), "○ #10 Bash(first)".into(), "○ #11 Bash(second)".into(),
+        ]));
+        above.push("● #10 Bash(first)".into(), None);
+        editor.observation_status = crate::worker_frontend::observation_status(None, true, Some("○ #11 Bash(second)"));
+        assert!(editor.observation_history_rows(&above, 80).ends_with(&[
+            "previous result".into(), "● #10 Bash(first)".into(), "○ #11 Bash(second)".into(),
+        ]));
+        editor.observation_status = None;
+        assert_eq!(editor.observation_history_rows(&above, 80), above.presentation());
+        assert!(!above.all().join("\n").contains('○'));
     }
 
     #[test]

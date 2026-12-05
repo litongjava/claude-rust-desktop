@@ -33,6 +33,9 @@ pub(super) fn render(
                 continue;
             }
             if message.role == "user" {
+                if let Some(view) = resumed.as_deref_mut() {
+                    view.user_messages.insert(message.id.clone());
+                }
                 if let Some(summary) =
                     crate::background_commands::notification_text(&message.content)
                 {

@@ -20,6 +20,7 @@ pub struct ResumedMessage {
 pub struct ResumedView {
     incoming: std::collections::HashSet<String>,
     pub identity: String,
+    pub user_messages: std::collections::HashSet<String>,
     pub messages: std::collections::BTreeMap<String, ResumedMessage>,
 }
 
@@ -465,6 +466,9 @@ fn compact_conversation(
             );
         }
         if message.role == "user" {
+            if let Some(view) = resumed.as_deref_mut() {
+                view.user_messages.insert(message.id.clone());
+            }
             let behind_ack;
             let notice = if let Some(notice) = peer_rows.get(message.id.as_str()) {
                 Some(*notice)
@@ -911,7 +915,9 @@ async fn pending_read_fixture() -> (
     let session = Session::open(&cli, &paths, selection, Some(&id))
         .await
         .unwrap();
-    let mut timer = turn_repo::TurnTimer::in_session(session.store.db.open_session(&id).unwrap()).unwrap();
+    let shard = session.store.db.open_session(&id).unwrap();
+    shard.admit_prompt("already rendered question", None, "typed").unwrap();
+    let mut timer = turn_repo::TurnTimer::in_session(shard).unwrap();
     let message = timer.ensure_segment().unwrap();
     session
         .store
@@ -1008,6 +1014,7 @@ async fn a_resumed_read_only_view_seeds_the_observer_without_replaying() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(recorded_text.contains("#1 Read(completed.txt)"), "{recorded_text}");
+    assert!(recorded_text.contains("already rendered question"), "{recorded_text}");
     assert!(
         !recorded_text.contains("running.txt") && !recorded_text.contains("No result recorded"),
         "a still-running call is left for the observer: {recorded_text}"
