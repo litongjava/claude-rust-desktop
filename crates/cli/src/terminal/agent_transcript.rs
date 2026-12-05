@@ -82,7 +82,7 @@ impl Transcript {
         let compact = tool_view::compact_label(name, input);
         let (id, rows) = self.history.tool_block(&compact, failed, short, full);
         if let (Some(owner), Some(task)) =
-            (&self.viewer, tool_view::shell_receipt(name, output, failed))
+            (self.viewer.as_ref().filter(|_| super::presentation::current().compact), tool_view::shell_receipt(name, output, failed))
         {
             self.history.bind_background(
                 id,

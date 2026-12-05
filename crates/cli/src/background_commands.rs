@@ -2170,8 +2170,7 @@ mod agent_row_tests {
     }
 
     #[test]
-    fn compact_child_panel_presents_only_peer_origin_as_incoming_mail() {
-        let _settings = crate::terminal::presentation::scoped(false, true);
+    fn child_panel_presents_only_peer_origin_as_incoming_mail() {
         let tmp = tempfile::tempdir().unwrap();
         let paths = RuntimePaths::new(tmp.path().into()).unwrap();
         let context = crate::services::context(&paths).unwrap();
@@ -2189,15 +2188,18 @@ mod agent_row_tests {
             .branch("fork", deepseek_code_core::db::session_store::Branch::Full)
             .unwrap();
         for session in [&child, &fork] {
-            let panel = agent_execution(&context, &session.address());
-            assert!(
-                panel.contains(
-                    "● Message from Agent (sender-id) · context_committed\n  ⎿  first\n     last"
-                ),
-                "{panel}"
-            );
-            assert_eq!(panel.matches("Message from Agent").count(), 1);
-            assert!(panel.contains("literal"), "{panel}");
+            for compact in [false, true] {
+                let _settings = crate::terminal::presentation::scoped(false, compact);
+                let panel = agent_execution(&context, &session.address());
+                assert!(
+                    panel.contains(
+                        "● Message from Agent (sender-id) · context_committed\n  ⎿  first\n     last"
+                    ),
+                    "{panel}"
+                );
+                assert_eq!(panel.matches("Message from Agent").count(), 1);
+                assert!(panel.contains("literal"), "{panel}");
+            }
         }
     }
 
@@ -2308,10 +2310,7 @@ pub(crate) fn agent_transcript(
     let Ok(_guard) = child.hold_incarnation() else {
         return transcript.history;
     };
-    let compact = crate::terminal::presentation::current().compact;
-    if compact {
-        transcript.viewer = Some(child.clone());
-    }
+    transcript.viewer = Some(child.clone());
     let id = child.id();
     if let Ok(Some(value)) = child
         .repository()
@@ -2325,18 +2324,8 @@ pub(crate) fn agent_transcript(
                 .unwrap_or("unknown")
         ));
     }
-    let notices = if compact {
-        child.pending_peer_notices().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    match child.read(|r| {
-        if compact {
-            r.transcript_tail_with_peer_notices()
-        } else {
-            r.transcript_tail()
-        }
-    }) {
+    let notices = child.pending_peer_notices().unwrap_or_default();
+    match child.read(|r| r.transcript_tail_with_peer_notices()) {
         Ok(messages) => {
             let committed: std::collections::HashSet<_> =
                 messages.iter().map(|m| m.id.as_str()).collect();
@@ -2349,7 +2338,7 @@ pub(crate) fn agent_transcript(
                     transcript.note(&crate::terminal::tool_view::incoming_message(notice));
                 }
                 if message.role == "user" {
-                    if compact && message.origin.as_deref() == Some("peer") {
+                    if message.origin.as_deref() == Some("peer") {
                         if let Ok(Some(notice)) = crate::repl::committed_peer_notice(
                             &child,
                             &message.id,

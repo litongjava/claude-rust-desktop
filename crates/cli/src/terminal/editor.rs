@@ -1472,7 +1472,7 @@ fn write_observed_tool(
     viewer: Option<&deepseek_code_core::db::session_store::SessionDb>,
     workspace: Option<&std::path::Path>,
 ) -> io::Result<()> {
-    if !crate::terminal::presentation::current().compact {
+    if !crate::terminal::presentation::current().compact && tool.name != "SendMessage" {
         return default_observed_tool(out, above, tool, workspace);
     }
     use crate::terminal::tool_view;

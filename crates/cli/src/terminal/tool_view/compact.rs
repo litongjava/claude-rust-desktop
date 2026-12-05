@@ -50,59 +50,6 @@ pub(super) fn result_note(name: &str, output: &str, failed: bool) -> Option<Stri
     })
 }
 
-fn sent_message(name: &str, input: &Value, output: &str, failed: bool) -> Option<Vec<Line>> {
-    if name != "SendMessage" || failed {
-        return None;
-    }
-    let receipt: Value = serde_json::from_str(output).ok()?;
-    let message = &receipt["message"];
-    if input["operation"].as_str().is_some_and(|op| op != "send")
-        || receipt["success"] == false
-        || !receipt["error"].is_null()
-        || !(message.is_object() || receipt["broadcast"] == true || receipt["id"].is_string())
-    {
-        return None;
-    }
-    let content = message["content"]
-        .as_str()
-        .or_else(|| receipt["messages"][0]["content"].as_str())
-        .or_else(|| receipt["content"].as_str())
-        .or_else(|| input["content"].as_str())
-        .or_else(|| input["message"].as_str())?;
-    let names = receipt["delivered"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|target| target["name"].as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let recipient = [
-        receipt["recipient_name"].as_str(),
-        Some(names.as_str()),
-        input["to"].as_str(),
-        receipt["to"].as_str(),
-        message["recipient"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .find(|name| !name.is_empty() && *name != "Agent")
-    .unwrap_or("Agent");
-    let recipient = printable(&plain_terminal_text(
-        recipient.strip_prefix("Agent: ").unwrap_or(recipient),
-    ));
-    let state = printable(
-        receipt["state"]
-            .as_str()
-            .or_else(|| message["state"].as_str())
-            .unwrap_or("queued"),
-    );
-    Some(message_lines(
-        &format!("SendMessage({recipient},{state})"),
-        content,
-    ))
-}
-
 fn file_change(
     name: &str,
     output: &str,
@@ -124,9 +71,6 @@ pub(super) fn finished(
 ) -> Vec<Line> {
     if let Some(change) = file_change(name, output, failed, workspace) {
         return change_view::collapsed_change(&change);
-    }
-    if let Some(lines) = sent_message(name, input, output, failed) {
-        return lines;
     }
     let label = if !failed && name == "TodoWrite" && input["todos"].is_array() {
         "Update Todos".to_owned()
@@ -218,9 +162,6 @@ fn expanded_result(
     workspace: Option<&std::path::Path>,
     note: Option<String>,
 ) -> Vec<Line> {
-    if let Some(lines) = sent_message(name, input, output, failed) {
-        return lines;
-    }
     if !failed && name == "TodoWrite" {
         if let Some(lines) = todo_lines(input, failed) {
             return lines;
@@ -291,9 +232,6 @@ pub(super) fn expanded_block(
         workspace,
         result_note(name, output, failed),
     );
-    if is_message_block(&lines) {
-        return lines;
-    }
     lines.push(elapsed_collapse_line(elapsed));
     lines
 }

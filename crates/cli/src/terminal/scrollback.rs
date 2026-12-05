@@ -246,11 +246,8 @@ impl Scrollback {
                     .prompt
                     .as_ref()
                     .is_some_and(|text| !crate::background_commands::is_notification(text))
-                    || (repaint_tools
-                        && (entry.header_open
-                            || entry.body_open
-                            || entry.tool.is_some()
-                            || super::tool_view::is_message_block(&entry.short)))
+                    || super::tool_view::is_message_block(&entry.short)
+                    || (repaint_tools && (entry.header_open || entry.body_open || entry.tool.is_some()))
                     || entry.short.first().is_some_and(|line| {
                         change_view::disclosure_hint(line).is_some()
                             || super::tool_view::is_shell_header(line)

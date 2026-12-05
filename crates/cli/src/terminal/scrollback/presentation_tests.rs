@@ -75,7 +75,7 @@ fn presentation_matrix_matches_main_and_the_opt_in_transcript() {
                 };
                 let closed = change_view::plain(&short);
                 let opened = change_view::plain(&full);
-                if !compact {
+                if !compact && name != "SendMessage" {
                     assert_eq!(closed, main[name]["short"].as_str().unwrap(), "{name}");
                     assert_eq!(opened, main[name]["full"].as_str().unwrap(), "{name}");
                 } else if name == "SendMessage" {
@@ -174,13 +174,8 @@ fn presentation_matrix_matches_main_and_the_opt_in_transcript() {
                     state: "queued".into(),
                     content: "first line\nlast line".into(),
                 };
-                let expected = if compact {
-                    format!(
-                        "● Message from Agent ({sender}) · queued\n  ⎿  first line\n     last line"
-                    )
-                } else {
-                    main["incoming"][title].as_str().unwrap().to_owned()
-                };
+                assert_eq!(notice.default_text(), main["incoming"][title].as_str().unwrap());
+                let expected = format!("● Message from Agent ({sender}) · queued\n  ⎿  first line\n     last line");
                 assert_eq!(tool_view::incoming_message(&notice), expected);
             }
         }
@@ -244,7 +239,7 @@ fn presentation_matrix_keeps_current_shell_output_and_independent_colors() {
 }
 
 #[test]
-fn presentation_preserves_native_notice_bytes_and_compact_message_indentation() {
+fn presentation_preserves_native_notice_bytes_and_message_indentation() {
     let _settings = presentation::scoped(false, false);
     let notice = PeerNotice {
         id: "id".into(),
@@ -255,7 +250,7 @@ fn presentation_preserves_native_notice_bytes_and_compact_message_indentation() 
         content: "中文\tword".into(),
     };
     assert_eq!(
-        tool_view::incoming_message(&notice),
+        notice.default_text(),
         "Agent message from Agent · queued\n中文\tword"
     );
     let _compact = presentation::scoped(false, true);

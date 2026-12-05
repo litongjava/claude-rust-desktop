@@ -6199,7 +6199,7 @@ impl TurnDisplay {
         if let Some(live) = &self.live {
             let previous = self.tools.remove(id);
             let elapsed = previous.as_ref().map(|(start, _)| start.elapsed());
-            if super::presentation::current().compact {
+            if super::presentation::current().compact || name == "SendMessage" {
                 self.compact_finished(live, id, name, &effective_input, output, failed, elapsed);
             } else {
                 self.default_finished(live, id, name, &effective_input, output, failed, elapsed);

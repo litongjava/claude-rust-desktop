@@ -252,28 +252,30 @@ fn history_for(name: &str, short: Vec<Line>, full: Vec<Line>) -> Scrollback {
 
 #[test]
 fn send_message_keeps_full_content_visible_in_normal_and_compact_history() {
-    let _presentation = crate::terminal::presentation::scoped(true, true);
-    let long = "Defaults global-memory.md ".repeat(18);
-    let body =
-        format!("Use exact filenames global-memory.md, local-memory.md.\n\n{long}\n最后一行");
-    let input = json!({"operation":"send","to":"session-id","content":"before hook edit"});
-    let receipt = json!({"recipient_name":"Agent: 分层系统提示词","state":"queued",
-        "message":{"recipient":"session-id","content":body},"note":"routing metadata"});
-    let (short, full) = numbered_tool("SendMessage", &input, &receipt.to_string(), 88);
-    let expected = format!("● #88 SendMessage(分层系统提示词,queued)\n  ⎿  Use exact filenames global-memory.md, local-memory.md.\n     \n     {long}\n     最后一行");
-    assert_eq!(change_view::plain(&short), expected);
-    assert_eq!(change_view::plain(&full), expected);
-    assert_palette(&short[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT]);
-    assert_palette(&short[1], &[DEFAULT, DEFAULT]);
-    let mut history = history_for("SendMessage", short, full);
-    history.reflow(37);
-    let all = history.all();
-    assert!(all.len() > 6);
-    assert!(all.last().unwrap().contains("最后一行"));
-    let text = tool_view::plain_terminal_text(&all.join("\n"));
-    assert_eq!(text.matches("Defaults").count(), 18);
-    assert!(!history.toggle_history(0));
-    assert_eq!(history.compact_layout(36, 0).len(), all.len());
+    for compact in [false, true] {
+        let _presentation = crate::terminal::presentation::scoped(true, compact);
+        let long = "Defaults global-memory.md ".repeat(18);
+        let body =
+            format!("Use exact filenames global-memory.md, local-memory.md.\n\n{long}\n最后一行");
+        let input = json!({"operation":"send","to":"session-id","content":"before hook edit"});
+        let receipt = json!({"recipient_name":"Agent: 分层系统提示词","state":"queued",
+            "message":{"recipient":"session-id","content":body},"note":"routing metadata"});
+        let (short, full) = numbered_tool("SendMessage", &input, &receipt.to_string(), 88);
+        let expected = format!("● #88 SendMessage(分层系统提示词,queued)\n  ⎿  Use exact filenames global-memory.md, local-memory.md.\n     \n     {long}\n     最后一行");
+        assert_eq!(change_view::plain(&short), expected);
+        assert_eq!(change_view::plain(&full), expected);
+        assert_palette(&short[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT]);
+        assert_palette(&short[1], &[DEFAULT, DEFAULT]);
+        let mut history = history_for("SendMessage", short, full);
+        history.reflow(37);
+        let all = history.all();
+        assert!(all.len() > 6);
+        assert!(all.last().unwrap().contains("最后一行"));
+        let text = tool_view::plain_terminal_text(&all.join("\n"));
+        assert_eq!(text.matches("Defaults").count(), 18);
+        assert!(!history.toggle_history(0));
+        assert_eq!(history.compact_layout(36, 0).len(), all.len());
+    }
 }
 
 #[test]

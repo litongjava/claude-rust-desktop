@@ -507,7 +507,7 @@ pub(crate) fn display_receipt<'a>(
     output: &'a str,
     viewer: Option<&deepseek_code_core::db::session_store::SessionDb>,
 ) -> std::borrow::Cow<'a, str> {
-    if name == "SendMessage" && super::presentation::current().compact {
+    if name == "SendMessage" {
         if let (Some(viewer), Ok(mut receipt)) = (viewer, serde_json::from_str::<Value>(output)) {
             if let Some(id) = receipt["message"]["id"].as_str() {
                 if let Ok(Some(display)) = viewer.sent_recipient_label(id) {
@@ -764,6 +764,59 @@ fn timeout_label(ms: u64) -> String {
     }
 }
 
+fn sent_message(name: &str, input: &Value, output: &str, failed: bool) -> Option<Vec<Line>> {
+    if name != "SendMessage" || failed {
+        return None;
+    }
+    let receipt: Value = serde_json::from_str(output).ok()?;
+    let message = &receipt["message"];
+    if input["operation"].as_str().is_some_and(|op| op != "send")
+        || receipt["success"] == false
+        || !receipt["error"].is_null()
+        || !(message.is_object() || receipt["broadcast"] == true || receipt["id"].is_string())
+    {
+        return None;
+    }
+    let content = message["content"]
+        .as_str()
+        .or_else(|| receipt["messages"][0]["content"].as_str())
+        .or_else(|| receipt["content"].as_str())
+        .or_else(|| input["content"].as_str())
+        .or_else(|| input["message"].as_str())?;
+    let names = receipt["delivered"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|target| target["name"].as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let recipient = [
+        receipt["recipient_name"].as_str(),
+        Some(names.as_str()),
+        input["to"].as_str(),
+        receipt["to"].as_str(),
+        message["recipient"].as_str(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|name| !name.is_empty() && *name != "Agent")
+    .unwrap_or("Agent");
+    let recipient = printable(&plain_terminal_text(
+        recipient.strip_prefix("Agent: ").unwrap_or(recipient),
+    ));
+    let state = printable(
+        receipt["state"]
+            .as_str()
+            .or_else(|| message["state"].as_str())
+            .unwrap_or("queued"),
+    );
+    Some(message_lines(
+        &format!("SendMessage({recipient},{state})"),
+        content,
+    ))
+}
+
 fn message_lines(header: &str, content: &str) -> Vec<Line> {
     let mut rows = vec![change_view::tool_call(header, "", false)];
     let content = plain_terminal_text(content)
@@ -778,11 +831,7 @@ fn message_lines(header: &str, content: &str) -> Vec<Line> {
 pub(crate) fn incoming_message(
     notice: &deepseek_code_core::services::session_messages::PeerNotice,
 ) -> String {
-    if super::presentation::current().compact {
-        change_view::plain(&incoming_rows(notice))
-    } else {
-        notice.default_text()
-    }
+    change_view::plain(&incoming_rows(notice))
 }
 
 pub(crate) fn incoming_rows(
@@ -838,6 +887,9 @@ pub fn finished(
     _elapsed: Option<Duration>,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
+    if let Some(lines) = sent_message(name, input, output, failed) {
+        return lines;
+    }
     if super::presentation::current().compact {
         compact::finished(name, input, output, failed, _elapsed, workspace)
     } else {
@@ -846,12 +898,11 @@ pub fn finished(
 }
 
 pub(super) fn is_message_block(lines: &[Line]) -> bool {
-    super::presentation::current().compact
-        && lines.len() > 1
+    lines.len() > 1
         && lines[0]
             .0
-            .iter()
-            .any(|span| span.text == "SendMessage" || span.text.starts_with("SendMessage("))
+            .windows(2)
+            .any(|pair| pair[0].text == "SendMessage" && pair[1].text.contains(','))
         && change_view::disclosure_hint(&lines[0]).is_none()
 }
 
@@ -863,6 +914,9 @@ pub fn expanded(
     failed: bool,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
+    if let Some(lines) = sent_message(name, input, output, failed) {
+        return lines;
+    }
     if super::presentation::current().compact {
         compact::expanded(name, input, output, failed, workspace)
     } else {
@@ -892,6 +946,9 @@ pub fn expanded_block(
     name: &str, input: &Value, output: &str, failed: bool,
     elapsed: Option<Duration>, workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
+    if let Some(lines) = sent_message(name, input, output, failed) {
+        return lines;
+    }
     if super::presentation::current().compact {
         compact::expanded_block(name, input, output, failed, elapsed, workspace)
     } else {

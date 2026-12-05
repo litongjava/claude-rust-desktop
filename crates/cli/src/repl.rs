@@ -424,6 +424,73 @@ fn read_conversation(
     }
 }
 
+struct PeerReplay {
+    committed: std::collections::HashMap<String, deepseek_code_core::services::session_messages::PeerNotice>,
+    pending: std::collections::VecDeque<deepseek_code_core::services::session_messages::PeerNotice>,
+}
+
+impl PeerReplay {
+    fn new(source: &TranscriptSource, entries: &[TranscriptEntry]) -> Result<Self> {
+        let ids: std::collections::HashSet<_> = entries
+            .iter()
+            .filter(|entry| entry.message.role == "user")
+            .map(|entry| entry.message.id.as_str())
+            .collect();
+        let mut committed = std::collections::HashMap::new();
+        let mut pending = std::collections::VecDeque::new();
+        for notice in source.owner.peer_notice_history()? {
+            if ids.contains(notice.id.as_str()) {
+                committed.insert(notice.id.clone(), notice);
+            } else {
+                pending.push_back(notice);
+            }
+        }
+        Ok(Self { committed, pending })
+    }
+
+    /// Emit pending mail up to this row and replace a committed peer envelope once.
+    fn visit(
+        &mut self,
+        source: &TranscriptSource,
+        entry: Option<&TranscriptEntry>,
+        lines: &mut Vec<crate::terminal::change_view::Line>,
+        mut recorded: Option<&mut crate::terminal::scrollback::Scrollback>,
+        mut resumed: Option<&mut ResumedView>,
+        width: usize,
+    ) -> Result<bool> {
+        while self.pending.front().is_some_and(|notice| {
+            entry.is_none_or(|entry| notice.created_at <= entry.message.created_at)
+        }) {
+            let notice = self.pending.pop_front().unwrap();
+            record_incoming(
+                &notice,
+                lines,
+                recorded.as_deref_mut(),
+                resumed.as_deref_mut(),
+                width,
+            );
+        }
+        let Some(entry) = entry.filter(|entry| entry.message.role == "user") else {
+            return Ok(false);
+        };
+        let message = &entry.message;
+        if let Some(view) = resumed.as_deref_mut() {
+            view.user_messages.insert(message.id.clone());
+        }
+        let notice = match self.committed.remove(&message.id) {
+            None if entry.peer => {
+                committed_peer_notice(&source.owner, &message.id, &message.created_at, &message.content)?
+            }
+            other => other,
+        };
+        if let Some(notice) = notice {
+            record_incoming(&notice, lines, recorded, resumed, width);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 fn compact_conversation(
     source: &TranscriptSource,
     detailed: bool,
@@ -437,18 +504,7 @@ fn compact_conversation(
     let width = crate::terminal::size().0.saturating_sub(1) as usize;
     let owner = &source.owner;
     let rows = source.entries(recorded.is_some())?;
-    let notices = owner.peer_notice_history()?;
-    let committed: std::collections::HashSet<_> = rows
-        .iter()
-        .filter(|row| row.message.role == "user")
-        .map(|row| row.message.id.as_str())
-        .collect();
-    let peer_rows: std::collections::HashMap<_, _> =
-        notices.iter().map(|n| (n.id.as_str(), n)).collect();
-    let mut pending = notices
-        .iter()
-        .filter(|n| !committed.contains(n.id.as_str()))
-        .peekable();
+    let mut mail = PeerReplay::new(source, &rows)?;
     let mut lines = Vec::new();
     let mut tool_number = 0;
     // Replay writes in order: today's session list must not rewrite an older footer.
@@ -456,43 +512,10 @@ fn compact_conversation(
     for (index, entry) in rows.iter().enumerate() {
         deepseek_code_core::db::session_store::panel_access::checkpoint()?;
         let message = &entry.message;
-        while let Some(notice) = pending.next_if(|n| n.created_at <= message.created_at) {
-            record_incoming(
-                notice,
-                &mut lines,
-                recorded.as_deref_mut(),
-                resumed.as_deref_mut(),
-                width,
-            );
-        }
-        if message.role == "user" {
-            if let Some(view) = resumed.as_deref_mut() {
-                view.user_messages.insert(message.id.clone());
-            }
-            let behind_ack;
-            let notice = if let Some(notice) = peer_rows.get(message.id.as_str()) {
-                Some(*notice)
-            } else if entry.peer {
-                behind_ack = committed_peer_notice(
-                    owner,
-                    &message.id,
-                    &message.created_at,
-                    &message.content,
-                )?;
-                behind_ack.as_ref()
-            } else {
-                None
-            };
-            if let Some(notice) = notice {
-                record_incoming(
-                    notice,
-                    &mut lines,
-                    recorded.as_deref_mut(),
-                    resumed.as_deref_mut(),
-                    width,
-                );
-                continue;
-            }
+        if mail.visit(
+            source, Some(entry), &mut lines, recorded.as_deref_mut(), resumed.as_deref_mut(), width,
+        )? {
+            continue;
         }
         if detailed {
             separate_block(&mut lines);
@@ -750,15 +773,7 @@ fn compact_conversation(
             }
         }
     }
-    for notice in pending {
-        record_incoming(
-            notice,
-            &mut lines,
-            recorded.as_deref_mut(),
-            resumed.as_deref_mut(),
-            width,
-        );
-    }
+    mail.visit(source, None, &mut lines, recorded, resumed, width)?;
     Ok(lines)
 }
 
@@ -1515,11 +1530,7 @@ mod tests {
                 );
                 let inline =
                     crate::terminal::tool_view::plain_terminal_text(&replay.all().join("\n"));
-                let block = if compact {
-                    "● #1 SendMessage(Recipient,queued)\n  ⎿  saved message"
-                } else {
-                    "● #1 SendMessage(send)\n  ⎿  To: Agent\n     Delivery: queued\n     saved message"
-                };
+                let block = "● #1 SendMessage(Recipient,queued)\n  ⎿  saved message";
                 for text in [&idle, &active, &inline] {
                     assert_eq!(text.matches(block).count(), 1, "{text}");
                 }
