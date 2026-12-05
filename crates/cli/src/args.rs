@@ -597,6 +597,8 @@ pub enum Commands {
     },
     /// Serve the Agent Client Protocol (ACP) over stdio for editors and remote clients.
     Acp,
+    /// Serve the Codex app-server protocol over stdio for clients built for `codex app-server`.
+    AppServer,
     /// Execute one coding task with the shared tool loop.
     Query {
         #[arg(short, long)]

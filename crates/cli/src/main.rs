@@ -8,6 +8,7 @@ mod linux_terminal;
 mod terminal_output;
 mod request_attempts;
 mod acp;
+mod app_server;
 mod signals;
 mod session_export;
 // Local command output shares the terminal's display-only history.
@@ -48,6 +49,7 @@ mod env_init;
 mod extended_commands;
 mod feedback_commands;
 mod help;
+mod headless;
 mod headless_commands;
 mod hook_progress;
 mod hooks_menu;
@@ -854,14 +856,17 @@ async fn run(cli: &mut Cli) -> Result<()> {
             )
             .await;
         }
-        Some(Commands::Acp) => {
+        Some(command @ (Commands::Acp | Commands::AppServer)) => {
             use clap::ValueEnum;
             let mode = cli
                 .permission_mode_explicit
                 .then(|| cli.permission_mode.to_possible_value())
                 .flatten()
                 .map(|value| value.get_name().to_owned());
-            return acp::run(paths.clone(), mode).await;
+            return match command {
+                Commands::Acp => acp::run(paths.clone(), mode).await,
+                _ => app_server::run(paths.clone(), mode).await,
+            };
         }
         Some(Commands::InitEnv { target, dry_run }) => {
             let workspace = cli.path.clone().map_or_else(std::env::current_dir, Ok)?;

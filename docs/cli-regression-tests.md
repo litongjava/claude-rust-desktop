@@ -572,6 +572,16 @@ provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions�
 
 真实模型冒烟：`DEEPSEEK_CODE_DATA_DIR=<临时目录> python3 -u scripts/acp_smoke.py target/debug/dcl <目录> "用Bash工具执行 echo hi" "上一条执行了什么？"`，确认工具调用与结果、第二轮记得上一轮、列表与重启后的回放；加 `ACP_CANCEL=6` 并让模型执行 `sleep 30`，确认几秒内返回 `cancelled`，回放中该工具显示未完成。
 
+`dcl acp` 与 `dcl app-server` 共用 `crates/cli/src/headless.rs` 执行回合，改动它时两节都要跑；`cargo test --locked -p deepseek-code-cli --bin dcl headless::` 检查 Bash 结果转终端输出、临时 provider 不进模型 ID。
+
+### H9. Codex 协议服务（`dcl app-server`）
+
+`cargo test --locked -p deepseek-code-cli --bin dcl app_server::` 检查实时事件转 Codex 条目的顺序（reasoning、agentMessage 增量、commandExecution、fileChange，拒绝的为 declined，未完成的在回合结束时记为 failed）、MCP 与其他工具的条目类型、apply_patch 分段、审批请求方法（文件工具走 fileChange，其余走 commandExecution）、历史按用户消息分回合（中断的回合为 interrupted）、图片输入转 SDK `image_url`、审批策略到权限模式的映射（`never` 为 bypass，只读沙箱为 dont-ask，其余为 ask）和模型列表。
+
+`cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::app_server::` 用本地模型服务启动真实 `dcl app-server` 进程：`account/read` 不要求登录；`model/list` 默认模型在首位；`thread/start` 后首轮前 `thread/read` 为空线程；两轮 `turn/start` 都有 userMessage、agentMessage 增量与完成、`active`→`idle` 状态，第二轮请求带上第一轮历史；`thread/list` 与 `project/list` 列出该目录；`thread/turns/list` 返回两轮完整条目；重启后线程为 `notLoaded`，`thread/resume` 后继续对话；未知线程报 not found。拒绝的 Write 不执行且条目为 declined，等待审批时状态带 `waitingOnApproval`，并发送 `serverRequest/resolved`；接受的 Bash 执行一次、退出码 0。审批等待中 `turn/interrupt` 使该轮为 `interrupted`，存储中为 Cancelled，线程随后仍可继续，空闲时再中断报 no active turn。
+
+真实模型冒烟：`DCL_APP_ARGS="--data-dir <临时目录>" python3 -u scripts/app_server_smoke.py target/debug/dcl <目录> "用Write工具创建 hello.txt，内容为 hi；然后用Bash工具执行 cat hello.txt，最后简短回复" "上一轮你创建了哪个文件？一句话回答"`，确认 fileChange 审批、命令条目、流式回复、第二轮记得上一轮，以及重启后 `thread/turns/list` 的条目；加 `APP_APPROVAL=never APP_INTERRUPT=8` 并让模型执行 `sleep 30`，确认几秒内该轮为 `interrupted`、命令条目为 failed。
+
 ### P. 外部代理（Codex / Claude Code / dcl）
 
 `tools/external_agents.rs` 的会话、线程身份与最终回答契约。自动化使用本机真实 Codex（0.163.0）与本地 Responses mock、隔离的 `CODEX_HOME` 和假密钥：

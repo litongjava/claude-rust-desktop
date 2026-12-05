@@ -18,6 +18,8 @@ mod apply_patch_permissions;
 mod approval_cancellation;
 #[path = "sdk/acp.rs"]
 mod acp;
+#[path = "sdk/app_server.rs"]
+mod app_server;
 #[path = "../support/tool_loading.rs"]
 mod tool_loading;
 #[path = "sdk/steering.rs"]

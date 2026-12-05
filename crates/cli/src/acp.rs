@@ -14,31 +14,29 @@
 //! `user_message_chunk`. Tool approvals go through `session/request_permission`
 //! (single-use allow/reject). Cancelling interrupts the running turn so it is
 //! recorded as cancelled, and stops the process only if it does not finish.
-use anyhow::{Context, Result};
-use clap::Parser;
+use crate::headless::{
+    self, configured_default, content_text, model_catalog, qualified, tool_output, Control, Stop,
+    TurnEvent,
+};
+use anyhow::Result;
 use deepseek_code_core::runtime::RuntimePaths;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{
         atomic::{AtomicI64, Ordering},
         Arc,
     },
-    time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::{mpsc, oneshot, Mutex},
 };
 
 const PROTOCOL_VERSION: i64 = 1;
 /// Sessions per `session/list` page.
 const LIST_PAGE: usize = 100;
-/// How long an interrupted turn may take to record its cancellation.
-const INTERRUPT_GRACE: Duration = Duration::from_secs(10);
 
 struct Session {
     cwd: PathBuf,
@@ -47,10 +45,8 @@ struct Session {
     /// The model a turn uses when none was chosen: the configured default for
     /// a new session, the saved model for a loaded one.
     default_model: Option<String>,
-    /// Set after the first turn has created the persisted conversation.
-    started: Mutex<bool>,
-    /// Cancels the running turn, if any.
-    cancel: Mutex<Option<oneshot::Sender<()>>>,
+    /// Controls the running turn, if any.
+    control: Mutex<Option<mpsc::UnboundedSender<Control>>>,
 }
 
 struct Server {
@@ -106,8 +102,8 @@ pub async fn run(paths: RuntimePaths, permission_mode: Option<String>) -> Result
     }
     // Client closed stdin: stop every running turn and flush output.
     for session in server.sessions.lock().await.values() {
-        if let Some(cancel) = session.cancel.lock().await.take() {
-            let _ = cancel.send(());
+        if let Some(control) = session.control.lock().await.take() {
+            let _ = control.send(Control::Cancel);
         }
     }
     drop(server);
@@ -194,16 +190,24 @@ impl Server {
         .unwrap_or_default()
     }
 
-    async fn register(&self, id: String, cwd: PathBuf, default_model: Option<String>, started: bool) -> RpcResult {
+    async fn register(&self, id: String, cwd: PathBuf, default_model: Option<String>) -> RpcResult {
         let (catalog, configured) = self.models().await;
         let session = Arc::new(Session {
             cwd,
-            model: Mutex::new(std::env::var("DCL_ACP_MODEL").ok().filter(|m| !m.is_empty())),
+            model: Mutex::new(
+                std::env::var("DCL_ACP_MODEL")
+                    .ok()
+                    .filter(|m| !m.is_empty()),
+            ),
             default_model: default_model.or(configured),
-            started: Mutex::new(started),
-            cancel: Mutex::new(None),
+            control: Mutex::new(None),
         });
-        let current = session.model.lock().await.clone().or_else(|| session.default_model.clone());
+        let current = session
+            .model
+            .lock()
+            .await
+            .clone()
+            .or_else(|| session.default_model.clone());
         self.sessions.lock().await.insert(id.clone(), session);
         let mut result = json!({"sessionId": id});
         if let Some(models) = models_state(&catalog, current.as_deref()) {
@@ -214,31 +218,42 @@ impl Server {
 
     async fn new_session(&self, params: &Value) -> RpcResult {
         let cwd = directory(params)?;
-        self.register(uuid::Uuid::new_v4().to_string(), cwd, None, false).await
+        self.register(uuid::Uuid::new_v4().to_string(), cwd, None)
+            .await
     }
 
     async fn load_session(&self, params: &Value) -> RpcResult {
         let cwd = directory(params)?;
-        let id = params["sessionId"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| invalid("sessionId is required"))?.to_owned();
+        let id = params["sessionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| invalid("sessionId is required"))?
+            .to_owned();
         if let Some(live) = self.sessions.lock().await.get(&id) {
-            if live.cancel.lock().await.is_some() {
+            if live.control.lock().await.is_some() {
                 return Err((-32000, "A prompt is running in this session".to_owned()));
             }
         }
         let paths = self.paths.clone();
         let lookup = id.clone();
-        let (row, messages) = tokio::task::spawn_blocking(move || paths.open_stores()?.conversation_detail(&lookup))
-            .await
-            .map_err(internal)?
-            .map_err(|error| internal(format!("{error:#}")))?;
+        let (row, messages) =
+            tokio::task::spawn_blocking(move || paths.open_stores()?.conversation_detail(&lookup))
+                .await
+                .map_err(internal)?
+                .map_err(|error| internal(format!("{error:#}")))?;
         let row = row.ok_or_else(|| invalid("Unknown sessionId"))?;
         // The saved conversation must be replayed before the response.
         for update in history_updates(&messages) {
             self.notify(&id, update);
         }
-        let saved = row.model.filter(|model| !model.is_empty()).map(|model| qualified(row.provider.as_deref(), model));
-        let mut result = self.register(id, cwd, saved, true).await?;
-        result.as_object_mut().map(|fields| fields.remove("sessionId"));
+        let saved = row
+            .model
+            .filter(|model| !model.is_empty())
+            .map(|model| qualified(row.provider.as_deref(), model));
+        let mut result = self.register(id, cwd, saved).await?;
+        result
+            .as_object_mut()
+            .map(|fields| fields.remove("sessionId"));
         Ok(result)
     }
 
@@ -254,7 +269,9 @@ impl Server {
             None => None,
         };
         let offset = match params["cursor"].as_str() {
-            Some(cursor) => cursor.parse::<usize>().map_err(|_| invalid("Invalid cursor"))?,
+            Some(cursor) => cursor
+                .parse::<usize>()
+                .map_err(|_| invalid("Invalid cursor"))?,
             None => 0,
         };
         let paths = self.paths.clone();
@@ -266,7 +283,11 @@ impl Server {
             .into_iter()
             .filter(|row| !row.archived)
             .filter_map(|row| {
-                let path = row.workspace_path.as_deref().map(Path::new).filter(|path| path.is_absolute())?;
+                let path = row
+                    .workspace_path
+                    .as_deref()
+                    .map(Path::new)
+                    .filter(|path| path.is_absolute())?;
                 Some(SessionEntry {
                     id: row.id,
                     cwd: canonical(path),
@@ -281,20 +302,25 @@ impl Server {
     async fn session(&self, params: &Value) -> Result<(String, Arc<Session>), (i64, String)> {
         let id = params["sessionId"].as_str().unwrap_or("").to_owned();
         let session = self.sessions.lock().await.get(&id).cloned();
-        session.map(|session| (id, session)).ok_or_else(|| invalid("Unknown sessionId"))
+        session
+            .map(|session| (id, session))
+            .ok_or_else(|| invalid("Unknown sessionId"))
     }
 
     async fn set_model(&self, params: &Value) -> RpcResult {
         let (_, session) = self.session(params).await?;
-        let model = params["modelId"].as_str().filter(|m| !m.is_empty()).ok_or_else(|| invalid("modelId is required"))?;
+        let model = params["modelId"]
+            .as_str()
+            .filter(|m| !m.is_empty())
+            .ok_or_else(|| invalid("modelId is required"))?;
         *session.model.lock().await = Some(model.to_owned());
         Ok(json!({}))
     }
 
     async fn cancel(&self, params: &Value) {
         if let Ok((_, session)) = self.session(params).await {
-            if let Some(cancel) = session.cancel.lock().await.take() {
-                let _ = cancel.send(());
+            if let Some(control) = session.control.lock().await.take() {
+                let _ = control.send(Control::Cancel);
             }
         }
     }
@@ -305,18 +331,23 @@ impl Server {
         if text.trim().is_empty() {
             return Err(invalid("prompt has no text content"));
         }
-        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
         {
-            let mut slot = session.cancel.lock().await;
+            let mut slot = session.control.lock().await;
             if slot.is_some() {
-                return Err((-32000, "A prompt is already running for this session".to_owned()));
+                return Err((
+                    -32000,
+                    "A prompt is already running for this session".to_owned(),
+                ));
             }
-            *slot = Some(cancel_tx);
+            *slot = Some(control_tx);
         }
-        let outcome = self.run_turn(&id, &session, &text, cancel_rx).await;
-        session.cancel.lock().await.take();
+        let outcome = self.run_turn(&id, &session, text, control_rx).await;
+        session.control.lock().await.take();
         match outcome {
-            Ok(stop) => Ok(json!({"stopReason": stop})),
+            Ok(Stop::EndTurn) => Ok(json!({"stopReason": "end_turn"})),
+            Ok(Stop::MaxTokens) => Ok(json!({"stopReason": "max_tokens"})),
+            Ok(Stop::Cancelled) => Ok(json!({"stopReason": "cancelled"})),
             Err(error) => Err(internal(format!("{error:#}"))),
         }
     }
@@ -325,123 +356,95 @@ impl Server {
         self: &Arc<Self>,
         id: &str,
         session: &Arc<Session>,
-        text: &str,
-        mut cancel: oneshot::Receiver<()>,
-    ) -> Result<&'static str> {
-        let exe = std::env::current_exe().context("locate dcl executable")?;
-        let mut command = Command::new(exe);
-        command
-            .arg("--data-dir")
-            .arg(&self.paths.data_dir)
-            .args(["-p", "--input-format", "stream-json", "--output-format", "stream-json"])
-            .args(["--permission-prompt-tool", "stdio", "-C"])
-            .arg(&session.cwd);
-        if let Some(mode) = &self.permission_mode {
-            command.args(["--permission-mode", mode]);
-        }
-        if let Some(model) = session.model.lock().await.as_deref() {
-            command.args(["-m", model]);
-        }
-        let mut started = session.started.lock().await;
-        command.args([if *started { "--resume" } else { "--session-id" }, id]);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true);
-        let mut child = command.spawn().context("spawn dcl turn")?;
-        let mut stdin = child.stdin.take().context("child stdin")?;
-        let mut lines = BufReader::new(child.stdout.take().context("child stdout")?).lines();
-        let user = json!({"type":"user","message":{"role":"user","content":text}});
-        stdin.write_all(format!("{user}\n").as_bytes()).await?;
-        stdin.flush().await?;
-
+        text: String,
+        control: mpsc::UnboundedReceiver<Control>,
+    ) -> Result<Stop> {
+        let request = headless::TurnRequest {
+            data_dir: self.paths.data_dir.clone(),
+            cwd: session.cwd.clone(),
+            session_id: id.to_owned(),
+            resume: headless::saved(&self.paths, id).await,
+            model: session.model.lock().await.clone(),
+            effort: None,
+            permission_mode: self.permission_mode.clone(),
+            content: json!(text),
+        };
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let turn = headless::run(request, events_tx, control);
+        tokio::pin!(turn);
         let mut announced: HashSet<String> = HashSet::new();
-        let mut stop = "end_turn";
-        loop {
-            let line = tokio::select! {
-                _ = &mut cancel => {
-                    *started = true;
-                    interrupt(&mut child, &mut stdin, &mut lines).await;
-                    return Ok("cancelled");
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                Some(event) = events.recv() => self.forward(id, event, &mut announced),
+                outcome = &mut turn => break outcome,
+            }
+        };
+        while let Ok(event) = events.try_recv() {
+            self.forward(id, event, &mut announced);
+        }
+        outcome
+    }
+
+    /// Streams one turn event to the client as a `session/update`.
+    fn forward(self: &Arc<Self>, id: &str, event: TurnEvent, announced: &mut HashSet<String>) {
+        match event {
+            TurnEvent::Text(delta) => self.notify(id, text_update("agent_message_chunk", &delta)),
+            TurnEvent::Thinking(delta) => {
+                self.notify(id, text_update("agent_thought_chunk", &delta))
+            }
+            TurnEvent::ToolStart {
+                id: call,
+                name,
+                input,
+            } => {
+                if announced.insert(call.clone()) {
+                    self.notify(id, tool_call(&call, &name, &input));
                 }
-                line = lines.next_line() => line?,
-            };
-            let Some(line) = line else {
-                anyhow::bail!("dcl exited before finishing the turn");
-            };
-            let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
-            match frame["type"].as_str().unwrap_or("") {
-                "text" => {
-                    if let Some(delta) = frame["delta"].as_str().filter(|d| !d.is_empty()) {
-                        self.notify(id, text_update("agent_message_chunk", delta));
-                    }
+            }
+            TurnEvent::ToolResult {
+                id: call,
+                failed,
+                output,
+            } => self.notify(id, tool_result(&call, failed, &output)),
+            TurnEvent::Permission {
+                id: call,
+                name,
+                input,
+                reply,
+            } => {
+                if announced.insert(call.clone()) {
+                    self.notify(id, tool_call(&call, &name, &input));
                 }
-                "thinking" => {
-                    let delta = frame["delta"].as_str().or_else(|| frame["thinking"].as_str());
-                    if let Some(delta) = delta.filter(|d| !d.is_empty()) {
-                        self.notify(id, text_update("agent_thought_chunk", delta));
-                    }
-                }
-                "tool_start" => {
-                    let call = frame["id"].as_str().unwrap_or("").to_owned();
-                    let name = frame["name"].as_str().unwrap_or("tool");
-                    if announced.insert(call.clone()) {
-                        self.notify(id, tool_call(&call, name, &frame["input"]));
-                    }
-                }
-                "tool_result" => {
-                    let call = frame["id"].as_str().unwrap_or("");
-                    let failed = frame["is_error"].as_bool().unwrap_or(false);
-                    self.notify(id, tool_result(call, failed, frame["output"].as_str().unwrap_or("")));
-                }
-                "control_request" if frame["request"]["subtype"] == "can_use_tool" => {
-                    let request = &frame["request"];
-                    let call = request["tool_use_id"].as_str().unwrap_or("").to_owned();
-                    let name = request["tool_name"].as_str().unwrap_or("tool");
-                    if announced.insert(call.clone()) {
-                        self.notify(id, tool_call(&call, name, &request["input"]));
-                    }
-                    let verdict = tokio::select! {
-                        _ = &mut cancel => {
-                            *started = true;
-                            interrupt(&mut child, &mut stdin, &mut lines).await;
-                            return Ok("cancelled");
+                // The turn keeps streaming and stays cancellable while the client decides.
+                let server = self.clone();
+                let session_id = id.to_owned();
+                tokio::spawn(async move {
+                    let mut reply = reply;
+                    let request_id = server.next_id.fetch_add(1, Ordering::Relaxed);
+                    tokio::select! {
+                        allowed = server.ask_permission(request_id, &session_id, &call, &name, &input) => {
+                            let _ = reply.send(allowed);
                         }
-                        verdict = self.ask_permission(id, &call, name, &request["input"]) => verdict,
-                    };
-                    let behavior = if verdict {
-                        json!({"behavior":"allow","updatedInput":request["input"]})
-                    } else {
-                        json!({"behavior":"deny","message":"The user rejected this tool call."})
-                    };
-                    let reply = json!({"type":"control_response","response":{
-                        "subtype":"success","request_id":frame["request_id"],"response":behavior}});
-                    stdin.write_all(format!("{reply}\n").as_bytes()).await?;
-                    stdin.flush().await?;
-                }
-                "result" => {
-                    *started = true;
-                    if frame["is_error"].as_bool().unwrap_or(false) {
-                        let message = frame["error"].as_str().unwrap_or("The turn failed");
-                        anyhow::bail!("{message}");
+                        // The turn ended (cancelled) before the client answered.
+                        _ = reply.closed() => {
+                            server.pending.lock().await.remove(&request_id);
+                        }
                     }
-                    if frame["stop_reason"] == "max_tokens" {
-                        stop = "max_tokens";
-                    }
-                    break;
-                }
-                _ => {}
+                });
             }
         }
-        drop(stdin);
-        let _ = child.wait().await;
-        Ok(stop)
     }
 
     /// Asks the client to approve one tool call; any failure counts as a rejection.
-    async fn ask_permission(&self, session_id: &str, call: &str, name: &str, input: &Value) -> bool {
-        let request_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+    async fn ask_permission(
+        &self,
+        request_id: i64,
+        session_id: &str,
+        call: &str,
+        name: &str,
+        input: &Value,
+    ) -> bool {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(request_id, tx);
         self.send(json!({
@@ -462,32 +465,6 @@ impl Server {
     }
 }
 
-/// Asks the turn to stop so it records the cancellation, then waits for its
-/// result; a turn that does not finish in time is killed.
-async fn interrupt(child: &mut Child, stdin: &mut ChildStdin, lines: &mut Lines<BufReader<ChildStdout>>) {
-    let request = json!({"type":"control_request","request_id":"acp-cancel","request":{"subtype":"interrupt"}});
-    let sent = stdin.write_all(format!("{request}\n").as_bytes()).await.is_ok() && stdin.flush().await.is_ok();
-    let finished = sent
-        && tokio::time::timeout(INTERRUPT_GRACE, async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if serde_json::from_str::<Value>(&line).is_ok_and(|frame| frame["type"] == "result") {
-                    return true;
-                }
-            }
-            false
-        })
-        .await
-        .unwrap_or(false);
-    if finished {
-        // Closing stdin lets the finished process exit by itself.
-        let _ = stdin.shutdown().await;
-        if tokio::time::timeout(INTERRUPT_GRACE, child.wait()).await.is_ok() {
-            return;
-        }
-    }
-    let _ = child.kill().await;
-}
-
 fn directory(params: &Value) -> Result<PathBuf, (i64, String)> {
     params["cwd"]
         .as_str()
@@ -500,46 +477,16 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// The model `dcl -p` uses without `-m`, in `provider::model` form when it
-/// comes from a configured provider.
-fn configured_default(paths: &RuntimePaths) -> Option<String> {
-    let cli = crate::args::Cli::try_parse_from(["dcl"]).ok()?;
-    let selection = crate::config::select(&cli, paths, None, None).ok()?;
-    Some(qualified(Some(&selection.provider_id), selection.model))
-}
-
-/// `provider::model`, except for the temporary provider `dcl` builds from
-/// flags or environment, which `-m` cannot name.
-fn qualified(provider: Option<&str>, model: String) -> String {
-    match provider {
-        Some(provider) if !provider.is_empty() && provider != "cli-runtime" => format!("{provider}::{model}"),
-        _ => model,
-    }
-}
-
-/// Every enabled text model of every enabled provider, as `provider::model` ids.
-fn model_catalog(providers: &[deepseek_code_core::native_engine::provider_manager::Provider]) -> Vec<(String, String)> {
-    providers
-        .iter()
-        .filter(|provider| provider.enabled)
-        .flat_map(|provider| {
-            provider
-                .models
-                .iter()
-                .filter(|model| model.enabled && model.supports_text)
-                .map(move |model| {
-                    let name = if model.name.is_empty() { &model.id } else { &model.name };
-                    (format!("{}::{}", provider.id, model.id), format!("{name} ({})", provider.name))
-                })
-        })
-        .collect()
-}
-
 /// The ACP `models` state; the current model is listed even when it is not
 /// a catalog entry (an alias or a temporary provider).
 fn models_state(catalog: &[(String, String)], current: Option<&str>) -> Option<Value> {
-    let current = current.map(str::to_owned).or_else(|| catalog.first().map(|(id, _)| id.clone()))?;
-    let mut available: Vec<Value> = catalog.iter().map(|(id, name)| json!({"modelId": id, "name": name})).collect();
+    let current = current
+        .map(str::to_owned)
+        .or_else(|| catalog.first().map(|(id, _)| id.clone()))?;
+    let mut available: Vec<Value> = catalog
+        .iter()
+        .map(|(id, name)| json!({"modelId": id, "name": name}))
+        .collect();
     if !catalog.iter().any(|(id, _)| *id == current) {
         available.insert(0, json!({"modelId": current, "name": current}));
     }
@@ -556,7 +503,11 @@ struct SessionEntry {
 /// Newest first, optionally limited to one directory, `LIST_PAGE` per page.
 fn session_page(mut entries: Vec<SessionEntry>, cwd: Option<&Path>, offset: usize) -> Value {
     entries.retain(|entry| cwd.is_none_or(|cwd| entry.cwd == cwd));
-    let time = |entry: &SessionEntry| chrono::DateTime::parse_from_rfc3339(&entry.updated_at).map(|t| t.timestamp_millis()).unwrap_or(0);
+    let time = |entry: &SessionEntry| {
+        chrono::DateTime::parse_from_rfc3339(&entry.updated_at)
+            .map(|t| t.timestamp_millis())
+            .unwrap_or(0)
+    };
     entries.sort_by(|a, b| time(b).cmp(&time(a)).then_with(|| a.id.cmp(&b.id)));
     let total = entries.len();
     let sessions: Vec<Value> = entries
@@ -564,7 +515,8 @@ fn session_page(mut entries: Vec<SessionEntry>, cwd: Option<&Path>, offset: usiz
         .skip(offset)
         .take(LIST_PAGE)
         .map(|entry| {
-            let mut session = json!({"sessionId": entry.id, "cwd": entry.cwd, "updatedAt": entry.updated_at});
+            let mut session =
+                json!({"sessionId": entry.id, "cwd": entry.cwd, "updatedAt": entry.updated_at});
             if let Some(title) = entry.title {
                 session["title"] = json!(title);
             }
@@ -591,7 +543,10 @@ fn history_updates(messages: &[Value]) -> Vec<Value> {
                 }
             }
             "assistant" => {
-                if let Some(thinking) = message["thinking"].as_str().filter(|t| !t.trim().is_empty()) {
+                if let Some(thinking) = message["thinking"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                {
                     updates.push(text_update("agent_thought_chunk", thinking));
                 }
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
@@ -601,7 +556,11 @@ fn history_updates(messages: &[Value]) -> Vec<Value> {
                     updates.push(tool_call(id, name, &call["input"]));
                     // A call without a result never finished.
                     let failed = call["status"] != "done";
-                    updates.push(tool_result(id, failed, call["result"].as_str().unwrap_or("")));
+                    updates.push(tool_result(
+                        id,
+                        failed,
+                        call["result"].as_str().unwrap_or(""),
+                    ));
                 }
                 let text = content_text(&message["content"]);
                 if !text.trim().is_empty() {
@@ -614,20 +573,6 @@ fn history_updates(messages: &[Value]) -> Vec<Value> {
     updates
 }
 
-/// Plain text of stored content: a string or the text blocks of an array.
-fn content_text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| block["type"] == "text")
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-        _ => String::new(),
-    }
-}
-
 fn text_update(kind: &str, text: &str) -> Value {
     json!({"sessionUpdate":kind,"content":{"type":"text","text":text}})
 }
@@ -637,9 +582,11 @@ fn prompt_text(blocks: &Value) -> String {
     for block in blocks.as_array().into_iter().flatten() {
         match block["type"].as_str().unwrap_or("") {
             "text" => parts.extend(block["text"].as_str().map(str::to_owned)),
-            "resource_link" => {
-                parts.extend(block["uri"].as_str().map(|uri| format!("@{}", uri.trim_start_matches("file://"))))
-            }
+            "resource_link" => parts.extend(
+                block["uri"]
+                    .as_str()
+                    .map(|uri| format!("@{}", uri.trim_start_matches("file://"))),
+            ),
             "resource" => {
                 let resource = &block["resource"];
                 if let Some(text) = resource["text"].as_str() {
@@ -666,10 +613,26 @@ fn tool_kind(name: &str) -> &'static str {
 }
 
 fn tool_title(name: &str, input: &Value) -> String {
-    let detail = ["command", "file_path", "path", "pattern", "url", "query", "description"]
-        .iter()
-        .find_map(|key| input[*key].as_str())
-        .map(|value| value.lines().next().unwrap_or("").chars().take(120).collect::<String>());
+    let detail = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+    ]
+    .iter()
+    .find_map(|key| input[*key].as_str())
+    .map(|value| {
+        value
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect::<String>()
+    });
     match detail {
         Some(detail) if !detail.is_empty() => format!("{name}: {detail}"),
         _ => name.to_owned(),
@@ -689,18 +652,6 @@ fn tool_result(call: &str, failed: bool, output: &str) -> Value {
         "status": if failed {"failed"} else {"completed"},
         "content": [{"type":"content","content":{"type":"text","text":tool_output(output)}}]
     })
-}
-
-/// Shell results arrive as a JSON document; show their stdout/stderr like a terminal.
-fn tool_output(output: &str) -> String {
-    if let Ok(value) = serde_json::from_str::<Value>(output) {
-        if value.get("exit_code").is_some() {
-            let stdout = value["stdout"].as_str().unwrap_or("");
-            let stderr = value["stderr"].as_str().unwrap_or("");
-            return format!("{stdout}{stderr}");
-        }
-    }
-    output.to_owned()
 }
 
 #[cfg(test)]
@@ -726,18 +677,18 @@ mod tests {
         assert_eq!(tool_kind("Edit"), "edit");
         assert_eq!(tool_kind("ApplyPatch"), "edit");
         assert_eq!(tool_kind("Mystery"), "other");
-        assert_eq!(tool_title("Bash", &json!({"command":"echo hi\nmore"})), "Bash: echo hi");
+        assert_eq!(
+            tool_title("Bash", &json!({"command":"echo hi\nmore"})),
+            "Bash: echo hi"
+        );
         assert_eq!(tool_title("Task", &json!({})), "Task");
     }
 
-    #[test]
-    fn shell_results_show_terminal_output() {
-        let shell = r#"{"exit_code":0,"stdout":"hi\n","stderr":""}"#;
-        assert_eq!(tool_output(shell), "hi\n");
-        assert_eq!(tool_output("plain"), "plain");
-    }
-
-    fn provider(id: &str, enabled: bool, models: Value) -> deepseek_code_core::native_engine::provider_manager::Provider {
+    fn provider(
+        id: &str,
+        enabled: bool,
+        models: Value,
+    ) -> deepseek_code_core::native_engine::provider_manager::Provider {
         serde_json::from_value(json!({
             "id": id, "name": id.to_uppercase(), "base_url": "http://127.0.0.1:1", "api_key": "",
             "api_format": "openai", "enabled": enabled, "models": models
@@ -753,10 +704,21 @@ mod tests {
     #[test]
     fn catalog_lists_enabled_text_models_of_enabled_providers() {
         let providers = vec![
-            provider("ds", true, json!([model("flash", true, true), model("off", false, true), model("image", true, false)])),
+            provider(
+                "ds",
+                true,
+                json!([
+                    model("flash", true, true),
+                    model("off", false, true),
+                    model("image", true, false)
+                ]),
+            ),
             provider("gone", false, json!([model("pro", true, true)])),
         ];
-        assert_eq!(model_catalog(&providers), vec![("ds::flash".to_owned(), "flash name (DS)".to_owned())]);
+        assert_eq!(
+            model_catalog(&providers),
+            vec![("ds::flash".to_owned(), "flash name (DS)".to_owned())]
+        );
     }
 
     #[test]
@@ -766,20 +728,24 @@ mod tests {
         assert_eq!(state["currentModelId"], "ds::flash");
         assert_eq!(state["availableModels"].as_array().unwrap().len(), 1);
         let alias = models_state(&catalog, Some("sonnet")).unwrap();
-        assert_eq!(alias["availableModels"][0], json!({"modelId":"sonnet","name":"sonnet"}));
-        assert_eq!(models_state(&catalog, None).unwrap()["currentModelId"], "ds::flash");
+        assert_eq!(
+            alias["availableModels"][0],
+            json!({"modelId":"sonnet","name":"sonnet"})
+        );
+        assert_eq!(
+            models_state(&catalog, None).unwrap()["currentModelId"],
+            "ds::flash"
+        );
         assert!(models_state(&[], None).is_none());
     }
 
-    #[test]
-    fn temporary_providers_are_not_named_in_model_ids() {
-        assert_eq!(qualified(Some("ds"), "flash".into()), "ds::flash");
-        assert_eq!(qualified(Some("cli-runtime"), "deepseek-flash".into()), "deepseek-flash");
-        assert_eq!(qualified(None, "sonnet".into()), "sonnet");
-    }
-
     fn entry(id: &str, cwd: &str, updated: &str) -> SessionEntry {
-        SessionEntry { id: id.into(), cwd: cwd.into(), title: Some(format!("title {id}")), updated_at: updated.into() }
+        SessionEntry {
+            id: id.into(),
+            cwd: cwd.into(),
+            title: Some(format!("title {id}")),
+            updated_at: updated.into(),
+        }
     }
 
     #[test]
@@ -790,7 +756,12 @@ mod tests {
             entry("other", "/b", "2026-12-02T00:00:00+00:00"),
         ];
         let page = session_page(entries, Some(Path::new("/a")), 0);
-        let ids: Vec<_> = page["sessions"].as_array().unwrap().iter().map(|s| s["sessionId"].as_str().unwrap()).collect();
+        let ids: Vec<_> = page["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["sessionId"].as_str().unwrap())
+            .collect();
         assert_eq!(ids, ["new", "old"]);
         assert_eq!(page["sessions"][0]["cwd"], "/a");
         assert_eq!(page["sessions"][0]["title"], "title new");
@@ -800,13 +771,25 @@ mod tests {
     #[test]
     fn session_pages_continue_with_a_cursor() {
         let entries: Vec<_> = (0..LIST_PAGE + 5)
-            .map(|i| entry(&format!("s{i:03}"), "/a", &format!("2026-12-01T00:{:02}:{:02}+00:00", i / 60, i % 60)))
+            .map(|i| {
+                entry(
+                    &format!("s{i:03}"),
+                    "/a",
+                    &format!("2026-12-01T00:{:02}:{:02}+00:00", i / 60, i % 60),
+                )
+            })
             .collect();
         let first = session_page(entries, None, 0);
         assert_eq!(first["sessions"].as_array().unwrap().len(), LIST_PAGE);
         assert_eq!(first["nextCursor"], LIST_PAGE.to_string());
         let entries: Vec<_> = (0..LIST_PAGE + 5)
-            .map(|i| entry(&format!("s{i:03}"), "/a", &format!("2026-12-01T00:{:02}:{:02}+00:00", i / 60, i % 60)))
+            .map(|i| {
+                entry(
+                    &format!("s{i:03}"),
+                    "/a",
+                    &format!("2026-12-01T00:{:02}:{:02}+00:00", i / 60, i % 60),
+                )
+            })
             .collect();
         let rest = session_page(entries, None, LIST_PAGE);
         assert_eq!(rest["sessions"].as_array().unwrap().len(), 5);
@@ -827,10 +810,22 @@ mod tests {
             {"id":"u2","role":"user","content":[{"type":"text","text":"again"},{"type":"image"}]}
         ]);
         let updates = history_updates(messages.as_array().unwrap());
-        let kinds: Vec<_> = updates.iter().map(|u| u["sessionUpdate"].as_str().unwrap()).collect();
+        let kinds: Vec<_> = updates
+            .iter()
+            .map(|u| u["sessionUpdate"].as_str().unwrap())
+            .collect();
         assert_eq!(
             kinds,
-            ["user_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "tool_call", "tool_call_update", "agent_message_chunk", "user_message_chunk"]
+            [
+                "user_message_chunk",
+                "agent_thought_chunk",
+                "tool_call",
+                "tool_call_update",
+                "tool_call",
+                "tool_call_update",
+                "agent_message_chunk",
+                "user_message_chunk"
+            ]
         );
         assert_eq!(updates[0]["content"]["text"], "run it");
         assert_eq!(updates[2]["toolCallId"], "bash-1");
