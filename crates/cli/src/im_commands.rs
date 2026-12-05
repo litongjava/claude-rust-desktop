@@ -803,7 +803,10 @@ impl AgentPort for CliAgentPort {
         let db_persist = self.db.clone();
         let sid_log = session_id.to_string();
         let stream = async_stream::stream! {
+            let assistant_id = format!("im-asst-{}", uuid::Uuid::new_v4());
             let mut acc_assistant = String::new();
+            let mut live_tools: Vec<deepseek_code_core::db::message_repo::ToolCallRow> = Vec::new();
+            let mut streamed_to_db = false;
             while let Some(ev) = engine_rx.recv().await {
                 match ev {
                     EngineEvent::MessageStart { model } => {
@@ -829,10 +832,56 @@ impl AgentPort for CliAgentPort {
                         } else {
                             println!("[IM Tool Start] session={sid_log} tool={tool_name} ({detail})");
                         }
+                        let sort_order = live_tools.len() as i64;
+                        let input_str = serde_json::to_string(&tool_input).ok();
+                        if let Some(existing) = live_tools.iter_mut().find(|t| t.id == tool_use_id) {
+                            existing.input = input_str;
+                        } else {
+                            live_tools.push(deepseek_code_core::db::message_repo::ToolCallRow {
+                                id: tool_use_id.clone(),
+                                message_id: assistant_id.clone(),
+                                name: tool_name.clone(),
+                                input: input_str,
+                                output: None,
+                                is_error: false,
+                                sort_order,
+                            });
+                        }
+                        // Persist live tool start so `/resume` shows real-time progress.
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let aid_c = assistant_id.clone();
+                        let content_c = acc_assistant.clone();
+                        let tools_c = live_tools.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
+                                let _ = shard.write(|w| w.stream_tools(&aid_c, &content_c, &tools_c, &origins));
+                            }
+                        })
+                        .await;
+                        streamed_to_db = true;
                         yield AgentTurnEvent::ToolStarted { tool_use_id, tool_name, display_title };
                     }
-                    EngineEvent::ToolUseDone { tool_use_id, tool_name, is_error, .. } => {
+                    EngineEvent::ToolUseDone { tool_use_id, tool_name, output, is_error, .. } => {
                         println!("[IM Tool Done]  session={sid_log} tool={tool_name} is_error={is_error}");
+                        if let Some(existing) = live_tools.iter_mut().find(|t| t.id == tool_use_id) {
+                            existing.output = Some(output);
+                            existing.is_error = is_error;
+                        }
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let aid_c = assistant_id.clone();
+                        let content_c = acc_assistant.clone();
+                        let tools_c = live_tools.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
+                                let _ = shard.write(|w| w.stream_tools(&aid_c, &content_c, &tools_c, &origins));
+                            }
+                        })
+                        .await;
+                        streamed_to_db = true;
                         yield AgentTurnEvent::ToolFinished { tool_use_id, tool_name, is_error };
                     }
                     EngineEvent::ToolPermission { request_id, tool_use_id, tool_name, input } => {
@@ -863,15 +912,22 @@ impl AgentPort for CliAgentPort {
                         } else {
                             acc_assistant.clone()
                         };
-                        if !to_save.trim().is_empty() {
+                        if !to_save.trim().is_empty() || streamed_to_db {
                             let db_c = db_persist.clone();
                             let sid_c = sid_log.clone();
+                            let aid_c = assistant_id.clone();
+                            let tools_c = live_tools.clone();
                             let _ = tokio::task::spawn_blocking(move || {
                                 if let Ok(shard) = db_c.open_session(&sid_c) {
-                                    let _ = shard.write(|w| {
-                                        let _ = w.append("assistant", &to_save)?;
-                                        Ok(())
-                                    });
+                                    if streamed_to_db {
+                                        let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
+                                        let _ = shard.write(|w| w.stream_tools(&aid_c, &to_save, &tools_c, &origins));
+                                    } else {
+                                        let _ = shard.write(|w| {
+                                            let _ = w.append("assistant", &to_save)?;
+                                            Ok(())
+                                        });
+                                    }
                                 }
                             })
                             .await;
