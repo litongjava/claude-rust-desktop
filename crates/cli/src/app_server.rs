@@ -20,6 +20,7 @@
 //! `turn/steer` and `turn/interrupt`.
 use crate::headless::{
     self, configured_default, content_text, qualified, shell_result, Control, Stop, TurnEvent,
+    Verdict,
 };
 use anyhow::Result;
 use deepseek_code_core::{
@@ -1079,11 +1080,15 @@ impl Server {
                             return;
                         }
                     };
-                    let allowed = decision == "accept" || decision == "acceptForSession";
-                    if !allowed {
+                    let verdict = match decision.as_str() {
+                        "accept" => Verdict::Once,
+                        "acceptForSession" => Verdict::Session,
+                        _ => Verdict::Deny,
+                    };
+                    if verdict == Verdict::Deny {
                         declined.lock().unwrap().insert(id);
                     }
-                    let _ = reply.send(allowed);
+                    let _ = reply.send(verdict);
                     if decision == "cancel" {
                         if let Some(active) = &thread.state.lock().unwrap().active {
                             let _ = active.control.send(Control::Cancel);
@@ -1219,10 +1224,16 @@ fn sandbox_policy(value: &Value, cwd: &Path) -> Value {
     }
 }
 
-/// The dcl permission mode for a Codex approval policy. dcl has no sandbox,
-/// so `never` runs tools without asking, except that a read-only sandbox
-/// refuses whatever would need approval; any other policy asks.
+/// The dcl permission mode for a Codex approval policy. `never` runs tools
+/// without asking, except that a read-only sandbox refuses whatever would
+/// need approval; `on-request` (or none) uses auto mode; any other policy,
+/// such as `untrusted`, asks.
 fn permission_mode(approval: &Value, sandbox: &Value) -> &'static str {
+    // `on-request` is Codex's default: routine work runs without asking, as
+    // in dcl's auto mode, and risky calls still come to the client.
+    if approval.is_null() || approval == "on-request" {
+        return "auto";
+    }
     match (approval.as_str(), sandbox["type"].as_str()) {
         (Some("never"), Some("readOnly")) => "dont-ask",
         (Some("never"), _) => "bypass",
@@ -2231,6 +2242,11 @@ mod tests {
         );
         assert_eq!(
             permission_mode(&json!("on-request"), &json!({"type":"workspaceWrite"})),
+            "auto"
+        );
+        assert_eq!(permission_mode(&Value::Null, &Value::Null), "auto");
+        assert_eq!(
+            permission_mode(&json!("untrusted"), &json!({"type":"workspaceWrite"})),
             "ask"
         );
         assert_eq!(

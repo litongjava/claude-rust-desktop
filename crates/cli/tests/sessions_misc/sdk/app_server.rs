@@ -376,7 +376,7 @@ async fn app_server_declined_change_does_not_run_and_an_accepted_command_does() 
     let thread = app
         .start_thread(
             &cwd,
-            json!({"approvalPolicy":"on-request","sandbox":"workspace-write"}),
+            json!({"approvalPolicy":"untrusted","sandbox":"workspace-write"}),
         )
         .await;
     let turn = app.start_turn(&thread, "write it").await;
@@ -429,7 +429,9 @@ async fn app_server_declined_change_does_not_run_and_an_accepted_command_does() 
     let cwd = project(root.path());
     let mut app = AppServer::start(root.path());
     app.initialize().await;
-    let thread = app.start_thread(&cwd, json!({})).await;
+    let thread = app
+        .start_thread(&cwd, json!({"approvalPolicy":"untrusted"}))
+        .await;
     app.start_turn(&thread, "run it").await;
     let request = app.message().await;
     assert_eq!(
@@ -455,6 +457,84 @@ async fn app_server_declined_change_does_not_run_and_an_accepted_command_does() 
 }
 
 #[tokio::test]
+async fn app_server_session_approval_is_remembered_and_on_request_uses_auto_mode() {
+    // `acceptForSession` on a command lets the next turn run the same
+    // command without asking; `until` fails on any further approval request.
+    let root = tempfile::tempdir().unwrap();
+    let server = Server::start(false, Mode::RepeatShellApproval).await;
+    write_provider(root.path(), &server.url);
+    let cwd = project(root.path());
+    let mut app = AppServer::start(root.path());
+    app.initialize().await;
+    let thread = app
+        .start_thread(&cwd, json!({"approvalPolicy":"untrusted"}))
+        .await;
+    app.start_turn(&thread, "run it").await;
+    let request = app.message().await;
+    assert_eq!(
+        request["method"], "item/commandExecution/requestApproval",
+        "{request}"
+    );
+    app.send(json!({"id":request["id"],"result":{"decision":"acceptForSession"}}))
+        .await;
+    app.until("turn/completed").await;
+    app.take_notes();
+    std::fs::remove_file(Path::new(&cwd).join("repeat-shell.txt")).unwrap();
+    let notes = app.turn(&thread, "run it again").await;
+    assert_eq!(
+        completed(&notes, "commandExecution")[0]["status"],
+        "completed",
+        "{notes:?}"
+    );
+    assert!(Path::new(&cwd).join("repeat-shell.txt").exists());
+    app.close().await;
+
+    // A file edit allowed for the session is still asked about next time,
+    // since a tool-wide rule would also cover protected paths.
+    let root = tempfile::tempdir().unwrap();
+    let server = Server::start(false, Mode::Approval).await;
+    write_provider(root.path(), &server.url);
+    let cwd = project(root.path());
+    let mut app = AppServer::start(root.path());
+    app.initialize().await;
+    let thread = app
+        .start_thread(&cwd, json!({"approvalPolicy":"untrusted"}))
+        .await;
+    for _ in 0..2 {
+        app.start_turn(&thread, "write it").await;
+        let request = app.message().await;
+        assert_eq!(
+            request["method"], "item/fileChange/requestApproval",
+            "{request}"
+        );
+        app.send(json!({"id":request["id"],"result":{"decision":"acceptForSession"}}))
+            .await;
+        app.until("turn/completed").await;
+        app.take_notes();
+    }
+    app.close().await;
+
+    // Codex's default policy runs an ordinary Write without asking.
+    let root = tempfile::tempdir().unwrap();
+    let server = Server::start(false, Mode::Approval).await;
+    write_provider(root.path(), &server.url);
+    let cwd = project(root.path());
+    let mut app = AppServer::start(root.path());
+    app.initialize().await;
+    let thread = app
+        .start_thread(&cwd, json!({"approvalPolicy":"on-request"}))
+        .await;
+    let notes = app.turn(&thread, "write it").await;
+    assert_eq!(
+        completed(&notes, "fileChange")[0]["status"],
+        "completed",
+        "{notes:?}"
+    );
+    assert!(Path::new(&cwd).join("approval.txt").exists());
+    app.close().await;
+}
+
+#[tokio::test]
 async fn app_server_interrupt_during_approval_records_an_interrupted_turn() {
     let root = tempfile::tempdir().unwrap();
     let server = Server::start(false, Mode::Approval).await;
@@ -464,7 +544,7 @@ async fn app_server_interrupt_during_approval_records_an_interrupted_turn() {
     let mut app = AppServer::start(root.path());
     app.initialize().await;
     let thread = app
-        .start_thread(&cwd, json!({"approvalPolicy":"on-request"}))
+        .start_thread(&cwd, json!({"approvalPolicy":"untrusted"}))
         .await;
     let turn = app.start_turn(&thread, "write it").await;
     let request = app.message().await;

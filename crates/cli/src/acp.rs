@@ -16,7 +16,7 @@
 //! recorded as cancelled, and stops the process only if it does not finish.
 use crate::headless::{
     self, configured_default, content_text, model_catalog, qualified, tool_output, Control, Stop,
-    TurnEvent,
+    TurnEvent, Verdict,
 };
 use anyhow::Result;
 use deepseek_code_core::runtime::RuntimePaths;
@@ -426,8 +426,8 @@ impl Server {
                     let mut reply = reply;
                     let request_id = server.next_id.fetch_add(1, Ordering::Relaxed);
                     tokio::select! {
-                        allowed = server.ask_permission(request_id, &session_id, &call, &name, &input) => {
-                            let _ = reply.send(allowed);
+                        verdict = server.ask_permission(request_id, &session_id, &call, &name, &input) => {
+                            let _ = reply.send(verdict);
                         }
                         // The turn ended (cancelled) before the client answered.
                         _ = reply.closed() => {
@@ -447,7 +447,7 @@ impl Server {
         call: &str,
         name: &str,
         input: &Value,
-    ) -> bool {
+    ) -> Verdict {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(request_id, tx);
         self.send(json!({
@@ -458,13 +458,23 @@ impl Server {
                             "status":"pending","rawInput":input},
                 "options":[
                     {"optionId":"allow_once","name":"Allow","kind":"allow_once"},
+                    {"optionId":"allow_always","name":"Allow for this session","kind":"allow_always"},
                     {"optionId":"reject_once","name":"Reject","kind":"reject_once"}
                 ]
             }
         }));
-        let Ok(response) = rx.await else { return false };
+        let Ok(response) = rx.await else {
+            return Verdict::Deny;
+        };
         let outcome = &response["result"]["outcome"];
-        outcome["outcome"] == "selected" && outcome["optionId"] == "allow_once"
+        if outcome["outcome"] != "selected" {
+            return Verdict::Deny;
+        }
+        match outcome["optionId"].as_str() {
+            Some("allow_once") => Verdict::Once,
+            Some("allow_always") => Verdict::Session,
+            _ => Verdict::Deny,
+        }
     }
 }
 

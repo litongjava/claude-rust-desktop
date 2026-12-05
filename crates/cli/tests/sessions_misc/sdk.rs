@@ -106,12 +106,17 @@ async fn permission_request_hooks_race_sdk_and_cancel_only_the_losing_request() 
     }
 }
 
+/// A simple command (one a session rule can match) that asks in ask mode.
+const REPEAT_SHELL: &str = "touch repeat-shell.txt";
+
 #[derive(Clone, Copy, Debug)]
 enum Mode {
     Text,
     RuntimeAgent,
     Approval,
     ShellApproval,
+    /// The same approval-needing shell command on every turn.
+    RepeatShellApproval,
     ClassifierApproval,
     ProtectedApproval,
     DelayedApproval,
@@ -251,7 +256,11 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
         || matches!(state.mode, Mode::ApplyPatchReusedId) && count <= 2
         || matches!(
             state.mode,
-            Mode::Approval | Mode::ProtectedApproval | Mode::DelayedApproval | Mode::Question
+            Mode::Approval
+                | Mode::ProtectedApproval
+                | Mode::DelayedApproval
+                | Mode::Question
+                | Mode::RepeatShellApproval
         ) && count % 2 == 1;
     let chunks: Vec<String> = if state.anthropic {
         let mut frames = vec![
@@ -324,6 +333,8 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
                     "Bash",
                     json!({"command":"printf should-not-run > approval-shell.txt"}),
                 )
+            } else if matches!(state.mode, Mode::RepeatShellApproval) {
+                ("bash-1", "Bash", json!({ "command": REPEAT_SHELL }))
             } else if matches!(state.mode, Mode::SlowTool) {
                 (
                     "bash-1",
@@ -407,6 +418,8 @@ async fn respond(State(state): State<Fixture>, Json(body): Json<Value>) -> Respo
                 json!({"tool_calls":[{"index":0,"id":"fixture-edit","type":"function","function":{"name":"FixtureEdit","arguments":input.to_string()}}]})
             } else if matches!(state.mode, Mode::ShellApproval) {
                 json!({"tool_calls":[{"index":0,"id":"bash-1","type":"function","function":{"name":"Bash","arguments":json!({"command":"printf should-not-run > approval-shell.txt"}).to_string()}}]})
+            } else if matches!(state.mode, Mode::RepeatShellApproval) {
+                json!({"tool_calls":[{"index":0,"id":"bash-1","type":"function","function":{"name":"Bash","arguments":json!({"command":REPEAT_SHELL}).to_string()}}]})
             } else if matches!(state.mode, Mode::SlowTool) {
                 json!({"tool_calls":[{"index":0,"id":"bash-1","type":"function","function":{"name":"Bash","arguments":json!({"command":"sleep 2; echo STEER_TOOL","description":"Hold the tool open for a mid-turn message"}).to_string()}}]})
             } else {

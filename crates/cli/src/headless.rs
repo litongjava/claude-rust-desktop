@@ -52,14 +52,24 @@ pub enum TurnEvent {
         failed: bool,
         output: String,
     },
-    /// A tool waits for approval; send `true` to allow it. The reply closes
-    /// when the turn ends without an answer.
+    /// A tool waits for approval. The reply closes when the turn ends
+    /// without an answer.
     Permission {
         id: String,
         name: String,
         input: Value,
-        reply: oneshot::Sender<bool>,
+        reply: oneshot::Sender<Verdict>,
     },
+}
+
+/// A client's answer to a tool approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Deny,
+    /// Allow this call only.
+    Once,
+    /// Allow this call, and calls like it for the rest of the session.
+    Session,
 }
 
 pub enum Control {
@@ -266,7 +276,7 @@ async fn turn(
         .map_err(broken)?;
 
     // Approvals are answered while the turn keeps streaming and stays cancellable.
-    let (answers_tx, mut answers) = mpsc::unbounded_channel::<(Value, Value, bool)>();
+    let (answers_tx, mut answers) = mpsc::unbounded_channel::<(Value, Value, Verdict)>();
     let mut control_open = true;
     // dcl drops a message it has not started yet, unsaved; a stop asked for
     // before then waits for the turn to start, so the message is recorded
@@ -294,12 +304,8 @@ async fn turn(
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 return Err(broken(anyhow::anyhow!("dcl did not stop the turn in time")));
             }
-            Some((request_id, input, allowed)) = answers.recv() => {
-                let behavior = if allowed {
-                    json!({"behavior":"allow","updatedInput":input})
-                } else {
-                    json!({"behavior":"deny","message":"The user rejected this tool call."})
-                };
+            Some((request_id, request, verdict)) = answers.recv() => {
+                let behavior = permission_response(&request, verdict);
                 write_frame(stdin, &json!({"type":"control_response","response":{
                     "subtype":"success","request_id":request_id,"response":behavior}})).await.map_err(broken)?;
             }
@@ -352,12 +358,12 @@ async fn turn(
                         });
                         let answers = answers_tx.clone();
                         let request_id = frame["request_id"].clone();
-                        let input = request["input"].clone();
+                        let request = request.clone();
                         tokio::spawn(async move {
                             tokio::select! {
                                 // A dropped reply counts as a rejection.
                                 verdict = verdict => {
-                                    let _ = answers.send((request_id, input, verdict.unwrap_or(false)));
+                                    let _ = answers.send((request_id, request, verdict.unwrap_or(Verdict::Deny)));
                                 }
                                 // The turn ended first; dropping `verdict` tells the caller.
                                 _ = answers.closed() => {}
@@ -382,6 +388,73 @@ async fn turn(
                 }
             }
         }
+    }
+}
+
+/// The SDK answer to a `can_use_tool` request. A session-wide allow adds a
+/// session-only rule, so the same site, command or tool is not asked about
+/// again until the session ends.
+fn permission_response(request: &Value, verdict: Verdict) -> Value {
+    let tool = request["tool_name"].as_str().unwrap_or("");
+    let input = &request["input"];
+    if verdict == Verdict::Deny {
+        return json!({"behavior":"deny","message":"The user rejected this tool call."});
+    }
+    // Local and intranet fetches take an explicit scope instead of a rule.
+    if tool == "WebFetchHttp" {
+        let scope = if verdict == Verdict::Session {
+            "http_session"
+        } else {
+            "http_once"
+        };
+        return json!({"behavior":"allow","httpScope":scope});
+    }
+    let mut response = json!({"behavior":"allow","updatedInput":input});
+    if verdict == Verdict::Session {
+        if let Some(rule) = session_rule(tool, input) {
+            response["updatedPermissions"] = json!([{
+                "type":"addRules","destination":"session","behavior":"allow","rules":[rule]
+            }]);
+        }
+    }
+    response
+}
+
+/// The rule a session-wide allow adds: the site for WebFetch, the exact
+/// command for shells, otherwise the tool. Calls that a rule cannot describe
+/// exactly, Python and file edits are allowed once.
+fn session_rule(tool: &str, input: &Value) -> Option<Value> {
+    match tool {
+        "WebFetch" => {
+            let url = input["url"].as_str()?;
+            let rest = url.split_once("://")?.1;
+            let authority = rest.split(['/', '?', '#']).next()?;
+            let host = authority.rsplit('@').next()?;
+            let host = host.split(':').next()?.to_ascii_lowercase();
+            (!host.is_empty())
+                .then(|| json!({"toolName":"WebFetch","ruleContent":format!("domain:{host}")}))
+        }
+        // dcl matches shell allow rules only against simple commands (no
+        // pipes, redirects, substitutions or several commands), and `*` and
+        // backslashes have pattern meanings, so other commands are allowed once.
+        "Bash" | "PowerShell" | "Monitor" => {
+            let command = input["command"].as_str()?.trim();
+            let complex = command.chars().any(|c| {
+                matches!(
+                    c,
+                    ';' | '&' | '|' | '`' | '$' | '<' | '>' | '\n' | '\r' | '(' | ')' | '*' | '\\'
+                )
+            });
+            (!command.is_empty() && !complex)
+                .then(|| json!({"toolName":tool,"ruleContent":command}))
+        }
+        // Allowing Python for the session would allow any code. An allow
+        // rule for a file tool would also cover protected paths (`.git`,
+        // shell profiles), which must keep asking; ordinary edits do not ask
+        // in auto mode anyway.
+        "Python" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "ApplyPatch" | "" => None,
+        _ if tool.contains(['(', ')']) => None,
+        _ => Some(json!({"toolName":tool})),
     }
 }
 
@@ -529,5 +602,70 @@ mod tests {
             "a\n\nb"
         );
         assert_eq!(content_text(&json!(null)), "");
+    }
+
+    #[test]
+    fn session_allows_add_a_session_rule_for_the_same_kind_of_call() {
+        let request = |tool: &str, input: Value| json!({"tool_name":tool,"input":input});
+        let rules = |response: Value| response["updatedPermissions"][0]["rules"][0].clone();
+        let fetch = request(
+            "WebFetch",
+            json!({"url":"https://user@Docs.Example.com:8443/a?b#c","prompt":"p"}),
+        );
+        let session = permission_response(&fetch, Verdict::Session);
+        assert_eq!(session["behavior"], "allow");
+        assert_eq!(session["updatedInput"], fetch["input"]);
+        assert_eq!(session["updatedPermissions"][0]["destination"], "session");
+        assert_eq!(
+            rules(session),
+            json!({"toolName":"WebFetch","ruleContent":"domain:docs.example.com"})
+        );
+        // A one-time allow adds nothing; a denial denies.
+        assert!(permission_response(&fetch, Verdict::Once)
+            .get("updatedPermissions")
+            .is_none());
+        assert_eq!(
+            permission_response(&fetch, Verdict::Deny)["behavior"],
+            "deny"
+        );
+
+        let bash = request("Bash", json!({"command":"cargo test -p x"}));
+        assert_eq!(
+            rules(permission_response(&bash, Verdict::Session)),
+            json!({"toolName":"Bash","ruleContent":"cargo test -p x"})
+        );
+        // Commands a rule would not match or would widen, and Python, are
+        // allowed once only.
+        for input in [
+            request("Bash", json!({"command":"rm -rf build/*"})),
+            request("Bash", json!({"command":"echo a\\b"})),
+            request("Bash", json!({"command":"echo ran >> log.txt"})),
+            request("Bash", json!({"command":"ls | wc -l"})),
+            request("Python", json!({"code":"print(1)"})),
+        ] {
+            let response = permission_response(&input, Verdict::Session);
+            assert_eq!(response["behavior"], "allow");
+            assert!(response.get("updatedPermissions").is_none(), "{response}");
+        }
+        let write = request("Write", json!({"file_path":"a.txt","content":"x"}));
+        assert!(permission_response(&write, Verdict::Session)
+            .get("updatedPermissions")
+            .is_none());
+        let mcp = request("mcp__db__query", json!({"sql":"select 1"}));
+        assert_eq!(
+            rules(permission_response(&mcp, Verdict::Session)),
+            json!({"toolName":"mcp__db__query"})
+        );
+
+        // Local fetches carry an explicit scope and nothing else.
+        let local = request("WebFetchHttp", json!({"url":"http://127.0.0.1/"}));
+        assert_eq!(
+            permission_response(&local, Verdict::Once),
+            json!({"behavior":"allow","httpScope":"http_once"})
+        );
+        assert_eq!(
+            permission_response(&local, Verdict::Session),
+            json!({"behavior":"allow","httpScope":"http_session"})
+        );
     }
 }
