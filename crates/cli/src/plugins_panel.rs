@@ -374,7 +374,7 @@ pub(crate) async fn load(
     };
 
     let tools = if scope == Scope::Tools {
-        tool_rows(paths)?
+        tool_rows(paths, &session.workspace)?
     } else {
         Vec::new()
     };
@@ -389,8 +389,9 @@ pub(crate) async fn load(
     })
 }
 
-/// The built-in catalog with each tool's saved switches and schema cost.
-fn tool_rows(paths: &RuntimePaths) -> Result<Vec<ToolRow>> {
+/// The built-in catalog with each tool's switches in the active mode and its
+/// schema cost.
+fn tool_rows(paths: &RuntimePaths, workspace: &Path) -> Result<Vec<ToolRow>> {
     let tokens: BTreeMap<String, u64> = builtin_tool_catalog()
         .into_iter()
         .map(|tool| {
@@ -403,7 +404,7 @@ fn tool_rows(paths: &RuntimePaths) -> Result<Vec<ToolRow>> {
             )
         })
         .collect();
-    Ok(tool_settings::rows(paths)?
+    Ok(tool_settings::rows(paths, Some(workspace))?
         .into_iter()
         .map(|row| ToolRow {
             context_tokens: tokens.get(&row.name).copied().unwrap_or(0),
@@ -1041,7 +1042,7 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
     ),
     ("Shell & system", &["Bash", "Monitor", "Python", "SSH", "computer_use"]),
     ("Databases", &["MySQL", "Postgres", "SQLite"]),
-    ("Web & services", &["GitHub", "ImageGenerate", "WebFetch", "WebSearch"]),
+    ("Web & services", &["GitHub", "ImNotify", "ImageGenerate", "WebFetch", "WebSearch"]),
     (
         "Agents & delegation",
         &[
@@ -1658,6 +1659,32 @@ pub(crate) async fn run(
                     Key::Tab => tool_settings::Switch::OnDemand,
                     _ => continue,
                 };
+                // A mode with its own tool list is changed instead of the global
+                // switches, so the other modes stay as they are.
+                let mode = deepseek_code_core::modes::active_mode_for_workspace(
+                    &paths.data_dir,
+                    Some(&session.workspace),
+                );
+                if !mode.tools.is_all() {
+                    notice = Some(match switch {
+                        tool_settings::Switch::OnDemand => format!(
+                            "Mode '{}' has its own tool list: Space turns a tool on or off in it.",
+                            mode.id
+                        ),
+                        tool_settings::Switch::Enabled => {
+                            let on = !(row.enabled || row.on_demand);
+                            deepseek_code_core::modes::set_mode_tool_enabled(
+                                &paths.data_dir,
+                                &session.workspace,
+                                &name,
+                                on,
+                            )?;
+                            model.tools = tool_rows(paths, &session.workspace)?;
+                            format!("{name}: {} in mode '{}'", if on { "on" } else { "off" }, mode.id)
+                        }
+                    });
+                    continue;
+                }
                 let current = match switch {
                     tool_settings::Switch::Enabled => row.enabled,
                     tool_settings::Switch::OnDemand => row.on_demand,

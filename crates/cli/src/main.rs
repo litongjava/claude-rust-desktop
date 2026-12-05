@@ -2844,7 +2844,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                         .await
                         .map(|_| ())
                     } else {
-                        tool_settings::print(&paths)
+                        tool_settings::print(&paths, &session.workspace)
                     };
                     if let Err(error) = result { command_eprintln!("Tools: {error:#}"); }
                 },

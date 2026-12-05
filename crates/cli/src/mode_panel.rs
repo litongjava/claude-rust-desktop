@@ -1,6 +1,6 @@
 //! Interactive `/mode` management panel modeled on `/provider`:
 //! browse modes, activate a mode, create or edit modes with searchable
-//! multi-select checklists for MCP servers and skills, and delete custom modes.
+//! multi-select checklists for MCP servers, skills and tools, and delete custom modes.
 use crate::session::Session;
 use crate::terminal::input::editor::{clipped, DisplayLine, Screen, TextStyle};
 use crate::terminal::paste_input::Reader;
@@ -13,6 +13,7 @@ use deepseek_code_core::{
     mcp::states::{self as mcp_states, McpState},
     modes::{self, ModeConfig, ModesStore, ResourceFilter, DEFAULT_MODE_ID},
     runtime::RuntimePaths,
+    services::customization,
     skills::states::{self as skill_states, SkillState},
 };
 use std::collections::BTreeSet;
@@ -73,10 +74,178 @@ pub(crate) struct SkillOption {
     pub state: SkillState,
 }
 
+/// A built-in tool, or one the user added.
+#[derive(Clone, Debug)]
+pub(crate) struct ToolOption {
+    pub name: String,
+    pub source: &'static str,
+    pub loading: customization::ToolLoading,
+}
+
+impl ToolOption {
+    fn is_on(&self) -> bool {
+        self.loading.enabled || self.loading.on_demand
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ResourceCatalog {
     pub mcp_servers: Vec<McpOption>,
     pub skills: Vec<SkillOption>,
+    pub tools: Vec<ToolOption>,
+}
+
+/// One row of a checklist tab.
+struct Choice {
+    key: String,
+    name: String,
+    detail: String,
+    /// Checked while the mode follows the global settings.
+    on_globally: bool,
+}
+
+impl ResourceCatalog {
+    fn choices(&self, tab: EditorTab) -> Vec<Choice> {
+        match tab {
+            EditorTab::Details => Vec::new(),
+            EditorTab::Mcp => self
+                .mcp_servers
+                .iter()
+                .map(|server| {
+                    let status = if !server.enabled {
+                        "disabled globally"
+                    } else if server.running {
+                        "running"
+                    } else {
+                        server.state.label()
+                    };
+                    Choice {
+                        key: server.id.clone(),
+                        name: server.name.clone(),
+                        detail: format!("{} \u{b7} {status}", server.id),
+                        on_globally: server.enabled && server.state != McpState::Off,
+                    }
+                })
+                .collect(),
+            EditorTab::Skills => self
+                .skills
+                .iter()
+                .map(|skill| Choice {
+                    key: skill.name.clone(),
+                    name: skill.name.clone(),
+                    detail: format!("{} \u{b7} {}", skill.source, skill.state.label()),
+                    on_globally: skill.state != SkillState::Off,
+                })
+                .collect(),
+            EditorTab::Tools => self
+                .tools
+                .iter()
+                .map(|tool| Choice {
+                    key: tool.name.clone(),
+                    name: tool.name.clone(),
+                    detail: format!(
+                        "{} \u{b7} {}",
+                        tool.source,
+                        crate::tool_settings::summary(tool.loading)
+                    ),
+                    on_globally: tool.is_on(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The edit state of one checklist tab.
+#[derive(Clone, Debug, Default)]
+struct Checklist {
+    /// Follow the global settings instead of `selected`.
+    all: bool,
+    selected: BTreeSet<String>,
+    filter: String,
+    cursor: usize,
+}
+
+impl Checklist {
+    fn from_filter(filter: &ResourceFilter, choices: &[Choice]) -> Self {
+        let mut list = Self::default();
+        match filter {
+            ResourceFilter::All => list.inherit(choices),
+            ResourceFilter::Selected { items } => list.selected = items.iter().cloned().collect(),
+        }
+        list
+    }
+
+    fn inherit(&mut self, choices: &[Choice]) {
+        self.all = true;
+        self.selected = choices
+            .iter()
+            .filter(|choice| choice.on_globally)
+            .map(|choice| choice.key.clone())
+            .collect();
+    }
+
+    fn to_filter(&self) -> ResourceFilter {
+        if self.all {
+            ResourceFilter::All
+        } else {
+            ResourceFilter::selected(self.selected.iter().cloned())
+        }
+    }
+
+    fn visible<'a>(&self, choices: &'a [Choice]) -> Vec<&'a Choice> {
+        let q = self.filter.trim().to_lowercase();
+        choices
+            .iter()
+            .filter(|choice| {
+                q.is_empty()
+                    || choice.name.to_lowercase().contains(&q)
+                    || choice.detail.to_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    fn type_text(&mut self, text: &str) {
+        self.filter.push_str(text);
+        self.cursor = 0;
+    }
+
+    fn handle_key(&mut self, choices: &[Choice], code: KeyCode, control: bool) {
+        let visible = self.visible(choices);
+        let last = visible.len().saturating_sub(1);
+        match code {
+            KeyCode::Up => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Down => self.cursor = (self.cursor + 1).min(last),
+            KeyCode::Char(' ') => {
+                if let Some(choice) = visible.get(self.cursor.min(last)) {
+                    self.all = false;
+                    if !self.selected.remove(&choice.key) {
+                        self.selected.insert(choice.key.clone());
+                    }
+                }
+            }
+            KeyCode::Char('a') if control => {
+                self.all = false;
+                let keys = visible.iter().map(|choice| choice.key.clone());
+                if visible
+                    .iter()
+                    .all(|choice| self.selected.contains(&choice.key))
+                {
+                    for key in keys {
+                        self.selected.remove(&key);
+                    }
+                } else {
+                    self.selected.extend(keys);
+                }
+            }
+            KeyCode::Char('r') if control => self.inherit(choices),
+            KeyCode::Backspace => {
+                self.filter.pop();
+                self.cursor = 0;
+            }
+            KeyCode::Char(ch) if !control => self.type_text(ch.encode_utf8(&mut [0; 4])),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +253,7 @@ enum EditorTab {
     Details,
     Mcp,
     Skills,
+    Tools,
 }
 
 impl EditorTab {
@@ -91,15 +261,26 @@ impl EditorTab {
         match self {
             EditorTab::Details => EditorTab::Mcp,
             EditorTab::Mcp => EditorTab::Skills,
-            EditorTab::Skills => EditorTab::Details,
+            EditorTab::Skills => EditorTab::Tools,
+            EditorTab::Tools => EditorTab::Details,
         }
     }
 
     fn prev(self) -> Self {
         match self {
-            EditorTab::Details => EditorTab::Skills,
+            EditorTab::Details => EditorTab::Tools,
             EditorTab::Mcp => EditorTab::Details,
             EditorTab::Skills => EditorTab::Mcp,
+            EditorTab::Tools => EditorTab::Skills,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            EditorTab::Details => "Details",
+            EditorTab::Mcp => "MCP Servers",
+            EditorTab::Skills => "Skills",
+            EditorTab::Tools => "Tools",
         }
     }
 }
@@ -151,19 +332,16 @@ struct EditorState {
     name: String,
     id: String,
     description: String,
-    mcp_all: bool,
-    selected_mcps: BTreeSet<String>,
-    mcp_filter: String,
-    mcp_cursor: usize,
-    skills_all: bool,
-    selected_skills: BTreeSet<String>,
-    skills_filter: String,
-    skills_cursor: usize,
+    mcp: Checklist,
+    skills: Checklist,
+    tools: Checklist,
     notice: Option<String>,
 }
 
 impl EditorState {
-    fn for_new() -> Self {
+    /// A new mode starts without MCP servers and skills, and with the tools
+    /// that are on globally.
+    fn for_new(catalog: &ResourceCatalog) -> Self {
         Self {
             is_new: true,
             original_id: None,
@@ -173,43 +351,18 @@ impl EditorState {
             name: String::new(),
             id: String::new(),
             description: String::new(),
-            mcp_all: false,
-            selected_mcps: BTreeSet::new(),
-            mcp_filter: String::new(),
-            mcp_cursor: 0,
-            skills_all: false,
-            selected_skills: BTreeSet::new(),
-            skills_filter: String::new(),
-            skills_cursor: 0,
+            mcp: Checklist::default(),
+            skills: Checklist::default(),
+            tools: Checklist::from_filter(
+                &ResourceFilter::All,
+                &catalog.choices(EditorTab::Tools),
+            ),
             notice: None,
         }
     }
 
     fn for_edit(mode: &ModeConfig, catalog: &ResourceCatalog) -> Self {
-        let (mcp_all, selected_mcps) = match &mode.mcp_servers {
-            ResourceFilter::All => {
-                let enabled: BTreeSet<String> = catalog
-                    .mcp_servers
-                    .iter()
-                    .filter(|s| s.enabled && s.state != McpState::Off)
-                    .map(|s| s.id.clone())
-                    .collect();
-                (true, enabled)
-            }
-            ResourceFilter::Selected { items } => (false, items.iter().cloned().collect()),
-        };
-        let (skills_all, selected_skills) = match &mode.skills {
-            ResourceFilter::All => {
-                let enabled: BTreeSet<String> = catalog
-                    .skills
-                    .iter()
-                    .filter(|s| s.state != SkillState::Off)
-                    .map(|s| s.name.clone())
-                    .collect();
-                (true, enabled)
-            }
-            ResourceFilter::Selected { items } => (false, items.iter().cloned().collect()),
-        };
+        let list = |filter: &ResourceFilter, tab| Checklist::from_filter(filter, &catalog.choices(tab));
         Self {
             is_new: false,
             original_id: Some(mode.id.clone()),
@@ -219,15 +372,29 @@ impl EditorState {
             name: mode.name.clone(),
             id: mode.id.clone(),
             description: mode.description.clone(),
-            mcp_all,
-            selected_mcps,
-            mcp_filter: String::new(),
-            mcp_cursor: 0,
-            skills_all,
-            selected_skills,
-            skills_filter: String::new(),
-            skills_cursor: 0,
+            mcp: list(&mode.mcp_servers, EditorTab::Mcp),
+            skills: list(&mode.skills, EditorTab::Skills),
+            tools: list(&mode.tools, EditorTab::Tools),
             notice: None,
+        }
+    }
+
+    /// The checklist a tab edits; Details has none.
+    fn checklist(&self, tab: EditorTab) -> Option<&Checklist> {
+        match tab {
+            EditorTab::Details => None,
+            EditorTab::Mcp => Some(&self.mcp),
+            EditorTab::Skills => Some(&self.skills),
+            EditorTab::Tools => Some(&self.tools),
+        }
+    }
+
+    fn checklist_mut(&mut self) -> Option<&mut Checklist> {
+        match self.tab {
+            EditorTab::Details => None,
+            EditorTab::Mcp => Some(&mut self.mcp),
+            EditorTab::Skills => Some(&mut self.skills),
+            EditorTab::Tools => Some(&mut self.tools),
         }
     }
 
@@ -251,22 +418,13 @@ impl EditorState {
         } else {
             self.original_id.clone().unwrap_or_else(|| self.id.clone())
         };
-        let mcp_servers = if self.mcp_all {
-            ResourceFilter::All
-        } else {
-            ResourceFilter::selected(self.selected_mcps.iter().cloned())
-        };
-        let skills = if self.skills_all {
-            ResourceFilter::All
-        } else {
-            ResourceFilter::selected(self.selected_skills.iter().cloned())
-        };
         ModeConfig {
             id,
             name: self.name.trim().to_owned(),
             description: self.description.trim().to_owned(),
-            mcp_servers,
-            skills,
+            mcp_servers: self.mcp.to_filter(),
+            skills: self.skills.to_filter(),
+            tools: self.tools.to_filter(),
         }
     }
 }
@@ -395,22 +553,18 @@ fn editor_header_lines(editor: &EditorState, catalog: &ResourceCatalog, width: u
             format!("\x1b[38;2;153;153;153m{text}\x1b[0m")
         }
     };
-    let mcp_label = format!(
-        "MCP Servers ({}/{})",
-        editor.selected_mcps.len(),
-        catalog.mcp_servers.len()
-    );
-    let skills_label = format!(
-        "Skills ({}/{})",
-        editor.selected_skills.len(),
-        catalog.skills.len()
-    );
-    let bar = format!(
-        "  {}    {}    {}",
-        label(EditorTab::Details, "Details"),
-        label(EditorTab::Mcp, &mcp_label),
-        label(EditorTab::Skills, &skills_label),
-    );
+    let mut bar = format!("  {}", label(EditorTab::Details, EditorTab::Details.label()));
+    for tab in [EditorTab::Mcp, EditorTab::Skills, EditorTab::Tools] {
+        if let Some(list) = editor.checklist(tab) {
+            let text = format!(
+                "{} ({}/{})",
+                tab.label(),
+                list.selected.len(),
+                catalog.choices(tab).len()
+            );
+            bar.push_str(&format!("    {}", label(tab, &text)));
+        }
+    }
     vec![(rule, TextStyle::Border), (bar, TextStyle::Plain)]
 }
 
@@ -431,30 +585,19 @@ fn search_box_lines(query: &str, width: usize) -> (Vec<DisplayLine>, usize, usiz
     )
 }
 
-fn mcp_summary(mode: &ModeConfig, catalog: &ResourceCatalog) -> String {
-    let total = catalog.mcp_servers.len();
-    let enabled = match &mode.mcp_servers {
-        ResourceFilter::All => catalog
-            .mcp_servers
-            .iter()
-            .filter(|s| s.enabled && s.state != McpState::Off)
-            .count(),
-        ResourceFilter::Selected { items } => items.len(),
-    };
-    format!("{enabled}/{total} MCPs")
-}
-
-fn skills_summary(mode: &ModeConfig, catalog: &ResourceCatalog) -> String {
-    let total = catalog.skills.len();
-    let enabled = match &mode.skills {
-        ResourceFilter::All => catalog
-            .skills
-            .iter()
-            .filter(|s| s.state != SkillState::Off)
-            .count(),
-        ResourceFilter::Selected { items } => items.len(),
-    };
-    format!("{enabled}/{total} skills")
+/// `1/2 MCPs · 5/39 skills · 4/60 tools`: what the mode turns on, of everything.
+fn resource_summary(mode: &ModeConfig, catalog: &ResourceCatalog) -> String {
+    [
+        (&mode.mcp_servers, EditorTab::Mcp, "MCPs"),
+        (&mode.skills, EditorTab::Skills, "skills"),
+        (&mode.tools, EditorTab::Tools, "tools"),
+    ]
+    .map(|(filter, tab, unit)| {
+        let choices = catalog.choices(tab);
+        let enabled = Checklist::from_filter(filter, &choices).selected.len();
+        format!("{enabled}/{} {unit}", choices.len())
+    })
+    .join(" \u{b7} ")
 }
 
 fn render(state: &PanelState, cols: usize, rows: usize) -> (Vec<DisplayLine>, usize, usize) {
@@ -510,13 +653,11 @@ fn render_overview(state: &PanelState, width: usize, height: usize) -> (Vec<Disp
         };
         let name_cell = pad_display(&format!("{prefix}{}", mode.name), name_width);
         let id_cell = pad_display(&mode.id, id_width);
-        let mut details = format!(
-            "{} \u{b7} {}",
-            mcp_summary(mode, &state.catalog),
-            skills_summary(mode, &state.catalog)
-        );
-        if mode.is_builtin() {
+        let mut details = resource_summary(mode, &state.catalog);
+        if mode.id == DEFAULT_MODE_ID {
             details.push_str(" \u{b7} default");
+        } else if mode.is_builtin() {
+            details.push_str(" \u{b7} built-in");
         }
         if !mode.description.is_empty() {
             details.push_str(" \u{b7} ");
@@ -587,8 +728,7 @@ fn render_editor(
 ) -> (Vec<DisplayLine>, usize, usize) {
     match editor.tab {
         EditorTab::Details => render_editor_details(editor, catalog, width),
-        EditorTab::Mcp => render_editor_mcp(editor, catalog, width, height),
-        EditorTab::Skills => render_editor_skills(editor, catalog, width, height),
+        tab => render_editor_checklist(editor, catalog, tab, width, height),
     }
 }
 
@@ -663,34 +803,25 @@ fn render_editor_details(
     }
 
     lines.push((String::new(), TextStyle::Plain));
-    let mcp_info = if editor.mcp_all {
-        format!(
-            "  MCP servers   {}/{} enabled (follows global \u{b7} Tab to customize)",
-            editor.selected_mcps.len(),
-            catalog.mcp_servers.len()
-        )
-    } else {
-        format!(
-            "  MCP servers   {}/{} selected \u{b7} Tab to edit",
-            editor.selected_mcps.len(),
-            catalog.mcp_servers.len()
-        )
-    };
-    let skills_info = if editor.skills_all {
-        format!(
-            "  Skills        {}/{} enabled (follows global \u{b7} Tab to customize)",
-            editor.selected_skills.len(),
-            catalog.skills.len()
-        )
-    } else {
-        format!(
-            "  Skills        {}/{} selected \u{b7} Tab to edit",
-            editor.selected_skills.len(),
-            catalog.skills.len()
-        )
-    };
-    lines.push((clipped(&mcp_info, width), TextStyle::Muted));
-    lines.push((clipped(&skills_info, width), TextStyle::Muted));
+    for tab in [EditorTab::Mcp, EditorTab::Skills, EditorTab::Tools] {
+        let Some(list) = editor.checklist(tab) else {
+            continue;
+        };
+        let total = catalog.choices(tab).len();
+        let count = list.selected.len();
+        let info = if list.all {
+            format!(
+                "  {:<14}{count}/{total} enabled (follows global \u{b7} Tab to customize)",
+                tab.label()
+            )
+        } else {
+            format!(
+                "  {:<14}{count}/{total} selected \u{b7} Tab to edit",
+                tab.label()
+            )
+        };
+        lines.push((clipped(&info, width), TextStyle::Muted));
+    }
     lines.push((String::new(), TextStyle::Plain));
 
     if let Some(notice) = &editor.notice {
@@ -698,7 +829,7 @@ fn render_editor_details(
     }
     lines.push((
         clipped(
-            "  \u{2191}\u{2193} field \u{b7} Tab next tab (MCP/Skills) \u{b7} Ctrl+S save \u{b7} Ctrl+U save & use \u{b7} Esc back",
+            "  \u{2191}\u{2193} field \u{b7} Tab next tab (MCP/Skills/Tools) \u{b7} Ctrl+S save \u{b7} Ctrl+U save & use \u{b7} Esc back",
             width,
         ),
         TextStyle::Muted,
@@ -707,184 +838,67 @@ fn render_editor_details(
     (lines, cursor_row, cursor_col)
 }
 
-fn filtered_mcp_indices(editor: &EditorState, catalog: &ResourceCatalog) -> Vec<usize> {
-    let q = editor.mcp_filter.trim().to_lowercase();
-    catalog
-        .mcp_servers
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| {
-            q.is_empty()
-                || s.id.to_lowercase().contains(&q)
-                || s.name.to_lowercase().contains(&q)
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
-fn render_editor_mcp(
+fn render_editor_checklist(
     editor: &EditorState,
     catalog: &ResourceCatalog,
+    tab: EditorTab,
     width: usize,
     height: usize,
 ) -> (Vec<DisplayLine>, usize, usize) {
+    let fallback = Checklist::default();
+    let list = editor.checklist(tab).unwrap_or(&fallback);
+    let choices = catalog.choices(tab);
     let mut lines = editor_header_lines(editor, catalog, width);
-    let (box_lines, box_row_offset, cursor_col) = search_box_lines(&editor.mcp_filter, width);
+    let (box_lines, box_row_offset, cursor_col) = search_box_lines(&list.filter, width);
     let cursor_row = lines.len() + box_row_offset;
     lines.extend(box_lines);
 
-    let policy = if editor.mcp_all {
-        "  mode: inherit all globally enabled MCP servers (Space toggles into custom list)"
-    } else {
-        "  mode: custom MCP allowlist (Ctrl+R inherit all)"
-    };
-    lines.push((clipped(policy, width), TextStyle::Muted));
-
-    let indices = filtered_mcp_indices(editor, catalog);
-    if indices.is_empty() {
-        let msg = if catalog.mcp_servers.is_empty() {
-            "  No MCP servers configured. Add servers with /mcp first."
-        } else {
-            "  No MCP servers match the filter."
-        };
-        lines.push((clipped(msg, width), TextStyle::Muted));
-    } else {
-        let cursor = editor.mcp_cursor.min(indices.len().saturating_sub(1));
-        let reserve = 4 + usize::from(editor.notice.is_some());
-        let viewport = height.saturating_sub(lines.len() + reserve).max(3);
-        let scroll = if cursor >= viewport {
-            cursor + 1 - viewport
-        } else {
-            0
-        };
-        let name_w = indices
-            .iter()
-            .map(|&i| UnicodeWidthStr::width(catalog.mcp_servers[i].name.as_str()) + 2)
-            .max()
-            .unwrap_or(18)
-            .clamp(14, 28);
-        for (pos, &idx) in indices.iter().enumerate().skip(scroll).take(viewport) {
-            let server = &catalog.mcp_servers[idx];
-            let is_sel = pos == cursor;
-            let checked = if editor.mcp_all {
-                server.enabled && server.state != McpState::Off
-            } else {
-                editor.selected_mcps.contains(&server.id)
-            };
-            let prefix = if is_sel { ">" } else { " " };
-            let mark = if checked { "[x]" } else { "[ ]" };
-            let status = if !server.enabled {
-                "disabled globally"
-            } else if server.running {
-                "running"
-            } else {
-                server.state.label()
-            };
-            let name_cell = pad_display(&server.name, name_w);
-            let line = format!(
-                "{prefix} {mark} {name_cell}{} \u{b7} {status}",
-                server.id
-            );
-            lines.push((
-                clipped(&line, width),
-                if is_sel {
-                    TextStyle::Selected
-                } else {
-                    TextStyle::Plain
-                },
-            ));
-        }
-    }
-
-    lines.push((String::new(), TextStyle::Plain));
-    if let Some(notice) = &editor.notice {
-        lines.push((clipped(&format!("  {notice}"), width), TextStyle::Selected));
-    }
-    lines.push((
-        clipped(
-            "  \u{2191}\u{2193} move \u{b7} Space toggle \u{b7} Ctrl+A all/none \u{b7} Tab Skills \u{b7} Ctrl+S save \u{b7} Ctrl+U save & use \u{b7} Esc back",
-            width,
+    let (what, one, missing) = match tab {
+        EditorTab::Mcp => (
+            "MCP servers",
+            "MCP",
+            "No MCP servers configured. Add servers with /mcp first.",
         ),
-        TextStyle::Muted,
-    ));
-
-    (lines, cursor_row, cursor_col)
-}
-
-fn filtered_skill_indices(editor: &EditorState, catalog: &ResourceCatalog) -> Vec<usize> {
-    let q = editor.skills_filter.trim().to_lowercase();
-    catalog
-        .skills
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| {
-            q.is_empty()
-                || s.name.to_lowercase().contains(&q)
-                || s.source.to_lowercase().contains(&q)
-        })
-        .map(|(i, _)| i)
-        .collect()
-}
-
-fn render_editor_skills(
-    editor: &EditorState,
-    catalog: &ResourceCatalog,
-    width: usize,
-    height: usize,
-) -> (Vec<DisplayLine>, usize, usize) {
-    let mut lines = editor_header_lines(editor, catalog, width);
-    let (box_lines, box_row_offset, cursor_col) = search_box_lines(&editor.skills_filter, width);
-    let cursor_row = lines.len() + box_row_offset;
-    lines.extend(box_lines);
-
-    let policy = if editor.skills_all {
-        "  mode: inherit all globally enabled skills (Space toggles into custom list)"
-    } else {
-        "  mode: custom skill allowlist (Ctrl+R inherit all)"
+        EditorTab::Skills => ("skills", "skill", "No skills found."),
+        EditorTab::Details | EditorTab::Tools => ("tools", "tool", "No tools found."),
     };
-    lines.push((clipped(policy, width), TextStyle::Muted));
-
-    let indices = filtered_skill_indices(editor, catalog);
-    if indices.is_empty() {
-        let msg = if catalog.skills.is_empty() {
-            "  No skills found."
-        } else {
-            "  No skills match the filter."
-        };
-        lines.push((clipped(msg, width), TextStyle::Muted));
+    let policy = if list.all {
+        format!("  mode: inherit all globally enabled {what} (Space toggles into custom list)")
     } else {
-        let cursor = editor.skills_cursor.min(indices.len().saturating_sub(1));
+        format!("  mode: custom {one} allowlist (Ctrl+R inherit all)")
+    };
+    lines.push((clipped(&policy, width), TextStyle::Muted));
+
+    let visible = list.visible(&choices);
+    if visible.is_empty() {
+        let message = if choices.is_empty() {
+            format!("  {missing}")
+        } else {
+            format!("  No {what} match the filter.")
+        };
+        lines.push((clipped(&message, width), TextStyle::Muted));
+    } else {
+        let cursor = list.cursor.min(visible.len() - 1);
         let reserve = 4 + usize::from(editor.notice.is_some());
         let viewport = height.saturating_sub(lines.len() + reserve).max(3);
-        let scroll = if cursor >= viewport {
-            cursor + 1 - viewport
-        } else {
-            0
-        };
-        let name_w = indices
+        let scroll = (cursor + 1).saturating_sub(viewport);
+        let name_w = visible
             .iter()
-            .map(|&i| UnicodeWidthStr::width(catalog.skills[i].name.as_str()) + 2)
+            .map(|choice| UnicodeWidthStr::width(choice.name.as_str()) + 2)
             .max()
-            .unwrap_or(20)
+            .unwrap_or(16)
             .clamp(16, 34);
-        for (pos, &idx) in indices.iter().enumerate().skip(scroll).take(viewport) {
-            let skill = &catalog.skills[idx];
+        for (pos, choice) in visible.iter().enumerate().skip(scroll).take(viewport) {
             let is_sel = pos == cursor;
-            let checked = if editor.skills_all {
-                skill.state != SkillState::Off
-            } else {
-                editor.selected_skills.contains(&skill.name)
-            };
             let prefix = if is_sel { ">" } else { " " };
-            let mark = if checked { "[x]" } else { "[ ]" };
-            let name_cell = pad_display(&skill.name, name_w);
-            let line = format!(
-                "{prefix} {mark} {name_cell}{} \u{b7} {}",
-                skill.source,
-                skill.state.label()
-            );
+            let mark = if list.selected.contains(&choice.key) {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            let name_cell = pad_display(&choice.name, name_w);
             lines.push((
-                clipped(&line, width),
+                clipped(&format!("{prefix} {mark} {name_cell}{}", choice.detail), width),
                 if is_sel {
                     TextStyle::Selected
                 } else {
@@ -898,13 +912,11 @@ fn render_editor_skills(
     if let Some(notice) = &editor.notice {
         lines.push((clipped(&format!("  {notice}"), width), TextStyle::Selected));
     }
-    lines.push((
-        clipped(
-            "  \u{2191}\u{2193} move \u{b7} Space toggle \u{b7} Ctrl+A all/none \u{b7} Tab Details \u{b7} Ctrl+S save \u{b7} Ctrl+U save & use \u{b7} Esc back",
-            width,
-        ),
-        TextStyle::Muted,
-    ));
+    let footer = format!(
+        "  \u{2191}\u{2193} move \u{b7} Space toggle \u{b7} Ctrl+A all/none \u{b7} Tab {} \u{b7} Ctrl+S save \u{b7} Ctrl+U save & use \u{b7} Esc back",
+        tab.next().label()
+    );
+    lines.push((clipped(&footer, width), TextStyle::Muted));
 
     (lines, cursor_row, cursor_col)
 }
@@ -961,13 +973,10 @@ fn handle_paste(state: &mut PanelState, text: &str) {
                 }
                 _ => {}
             },
-            EditorTab::Mcp => {
-                editor.mcp_filter.push_str(text);
-                editor.mcp_cursor = 0;
-            }
-            EditorTab::Skills => {
-                editor.skills_filter.push_str(text);
-                editor.skills_cursor = 0;
+            _ => {
+                if let Some(list) = editor.checklist_mut() {
+                    list.type_text(text);
+                }
             }
         },
         View::ConfirmDelete(_) => {}
@@ -1067,7 +1076,7 @@ fn handle_overview_key(
             state.selected = (selected + 1).min(items_len.saturating_sub(1));
         }
         KeyCode::Char('n') if control => {
-            state.view = View::Editor(EditorState::for_new());
+            state.view = View::Editor(EditorState::for_new(&state.catalog));
         }
         KeyCode::Enter => {
             let selected_mode = {
@@ -1092,7 +1101,7 @@ fn handle_overview_key(
                     }
                 },
                 None => {
-                    state.view = View::Editor(EditorState::for_new());
+                    state.view = View::Editor(EditorState::for_new(&state.catalog));
                 }
             }
         }
@@ -1130,9 +1139,7 @@ fn handle_overview_key(
             };
             if let Some(mode) = selected_mode {
                 if mode.is_builtin() {
-                    state.notice = Some(format!(
-                        "Cannot delete built-in '{DEFAULT_MODE_ID}' mode."
-                    ));
+                    state.notice = Some(format!("Cannot delete built-in '{}' mode.", mode.id));
                 } else {
                     state.view = View::ConfirmDelete(DeleteTarget {
                         id: mode.id,
@@ -1151,9 +1158,7 @@ fn handle_overview_key(
             };
             if let Some(mode) = selected_mode {
                 if mode.is_builtin() {
-                    state.notice = Some(format!(
-                        "Cannot delete built-in '{DEFAULT_MODE_ID}' mode."
-                    ));
+                    state.notice = Some(format!("Cannot delete built-in '{}' mode.", mode.id));
                 } else {
                     state.view = View::ConfirmDelete(DeleteTarget {
                         id: mode.id,
@@ -1257,126 +1262,11 @@ fn handle_editor_key(
             },
             _ => {}
         },
-        EditorTab::Mcp => {
-            let indices = filtered_mcp_indices(editor, catalog);
-            match code {
-                KeyCode::Up => {
-                    editor.mcp_cursor = editor.mcp_cursor.saturating_sub(1);
-                }
-                KeyCode::Down => {
-                    editor.mcp_cursor =
-                        (editor.mcp_cursor + 1).min(indices.len().saturating_sub(1));
-                }
-                KeyCode::Char(' ') => {
-                    if let Some(&idx) = indices.get(editor.mcp_cursor.min(indices.len().saturating_sub(1))) {
-                        let id = catalog.mcp_servers[idx].id.clone();
-                        editor.mcp_all = false;
-                        if !editor.selected_mcps.remove(&id) {
-                            editor.selected_mcps.insert(id);
-                        }
-                    }
-                }
-                KeyCode::Char('a') if control => {
-                    editor.mcp_all = false;
-                    let all_checked = !indices.is_empty()
-                        && indices
-                            .iter()
-                            .all(|&i| editor.selected_mcps.contains(&catalog.mcp_servers[i].id));
-                    if all_checked {
-                        for &i in &indices {
-                            editor.selected_mcps.remove(&catalog.mcp_servers[i].id);
-                        }
-                    } else {
-                        for &i in &indices {
-                            editor
-                                .selected_mcps
-                                .insert(catalog.mcp_servers[i].id.clone());
-                        }
-                    }
-                }
-                KeyCode::Char('r') if control => {
-                    editor.mcp_all = true;
-                    editor.selected_mcps = catalog
-                        .mcp_servers
-                        .iter()
-                        .filter(|s| s.enabled && s.state != McpState::Off)
-                        .map(|s| s.id.clone())
-                        .collect();
-                }
-                KeyCode::Enter => {
-                    editor.tab = EditorTab::Skills;
-                }
-                KeyCode::Backspace => {
-                    editor.mcp_filter.pop();
-                    editor.mcp_cursor = 0;
-                }
-                KeyCode::Char(ch) if !control => {
-                    editor.mcp_filter.push(ch);
-                    editor.mcp_cursor = 0;
-                }
-                _ => {}
-            }
-        }
-        EditorTab::Skills => {
-            let indices = filtered_skill_indices(editor, catalog);
-            match code {
-                KeyCode::Up => {
-                    editor.skills_cursor = editor.skills_cursor.saturating_sub(1);
-                }
-                KeyCode::Down => {
-                    editor.skills_cursor =
-                        (editor.skills_cursor + 1).min(indices.len().saturating_sub(1));
-                }
-                KeyCode::Char(' ') => {
-                    if let Some(&idx) =
-                        indices.get(editor.skills_cursor.min(indices.len().saturating_sub(1)))
-                    {
-                        let name = catalog.skills[idx].name.clone();
-                        editor.skills_all = false;
-                        if !editor.selected_skills.remove(&name) {
-                            editor.selected_skills.insert(name);
-                        }
-                    }
-                }
-                KeyCode::Char('a') if control => {
-                    editor.skills_all = false;
-                    let all_checked = !indices.is_empty()
-                        && indices
-                            .iter()
-                            .all(|&i| editor.selected_skills.contains(&catalog.skills[i].name));
-                    if all_checked {
-                        for &i in &indices {
-                            editor.selected_skills.remove(&catalog.skills[i].name);
-                        }
-                    } else {
-                        for &i in &indices {
-                            editor
-                                .selected_skills
-                                .insert(catalog.skills[i].name.clone());
-                        }
-                    }
-                }
-                KeyCode::Char('r') if control => {
-                    editor.skills_all = true;
-                    editor.selected_skills = catalog
-                        .skills
-                        .iter()
-                        .filter(|s| s.state != SkillState::Off)
-                        .map(|s| s.name.clone())
-                        .collect();
-                }
-                KeyCode::Enter => {
-                    editor.tab = EditorTab::Details;
-                }
-                KeyCode::Backspace => {
-                    editor.skills_filter.pop();
-                    editor.skills_cursor = 0;
-                }
-                KeyCode::Char(ch) if !control => {
-                    editor.skills_filter.push(ch);
-                    editor.skills_cursor = 0;
-                }
-                _ => {}
+        tab => {
+            if code == KeyCode::Enter {
+                editor.tab = tab.next();
+            } else if let Some(list) = editor.checklist_mut() {
+                list.handle_key(&catalog.choices(tab), code, control);
             }
         }
     }
@@ -1492,9 +1382,38 @@ pub(crate) async fn load_catalog(
         .collect();
     mcp_servers.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
 
+    let saved = customization::load(&paths.data_dir)?;
+    let mut tools: Vec<ToolOption> = crate::tool_settings::rows(paths, None)?
+        .into_iter()
+        .map(|row| ToolOption {
+            source: if row.core { "core" } else { "built-in" },
+            loading: customization::ToolLoading {
+                enabled: row.enabled,
+                on_demand: row.on_demand,
+            },
+            name: row.name,
+        })
+        .collect();
+    tools.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    tools.extend(
+        saved
+            .custom_tools
+            .into_iter()
+            .filter(|tool| tool.enabled)
+            .map(|tool| ToolOption {
+                name: tool.name,
+                source: "custom",
+                loading: customization::ToolLoading {
+                    enabled: true,
+                    on_demand: false,
+                },
+            }),
+    );
+
     Ok(ResourceCatalog {
         mcp_servers,
         skills,
+        tools,
     })
 }
 
@@ -1564,9 +1483,8 @@ pub async fn format_modes_list(
     let mut out = Vec::new();
     for mode in &store.modes {
         let active = if mode.id == active_id { "*" } else { " " };
-        let mcp = mcp_summary(mode, &catalog);
-        let skills = skills_summary(mode, &catalog);
-        let mut line = format!("{active} {} ({})  {mcp} \u{b7} {skills}", mode.id, mode.name);
+        let resources = resource_summary(mode, &catalog);
+        let mut line = format!("{active} {} ({})  {resources}", mode.id, mode.name);
         if !mode.description.is_empty() {
             line.push_str("  — ");
             line.push_str(&mode.description);
@@ -1610,6 +1528,13 @@ mod tests {
                     state: SkillState::Off,
                 },
             ],
+            tools: ["Bash", "Grep", "ListDir"]
+                .map(|name| ToolOption {
+                    name: name.into(),
+                    source: "built-in",
+                    loading: customization::default_loading(name),
+                })
+                .to_vec(),
         }
     }
 
@@ -1643,6 +1568,13 @@ mod tests {
         handle_key(&paths, &mut state, KeyCode::Down, KeyModifiers::NONE);
         handle_key(&paths, &mut state, KeyCode::Char(' '), KeyModifiers::NONE);
 
+        // Tab to Tools, filter for Grep and turn it off.
+        handle_key(&paths, &mut state, KeyCode::Tab, KeyModifiers::NONE);
+        handle_paste(&mut state, "gre");
+        let (lines, _, _) = render(&state, 100, 20);
+        assert!(lines.iter().any(|(line, _)| line.starts_with("> [x] Grep")));
+        handle_key(&paths, &mut state, KeyCode::Char(' '), KeyModifiers::NONE);
+
         // Ctrl+U saves and activates immediately for proj-a only.
         handle_key(&paths, &mut state, KeyCode::Char('u'), KeyModifiers::CONTROL);
         assert!(matches!(state.view, View::Overview));
@@ -1658,6 +1590,7 @@ mod tests {
             ResourceFilter::selected(["gh".into()])
         );
         assert_eq!(research.skills, ResourceFilter::selected(["docx".into()]));
+        assert_eq!(research.tools, ResourceFilter::selected(["Bash".into()]));
     }
 
     #[test]
@@ -1670,13 +1603,15 @@ mod tests {
             test_catalog(),
         );
 
-        handle_key(&paths, &mut state, KeyCode::Delete, KeyModifiers::NONE);
-        assert!(matches!(state.view, View::Overview));
-        assert!(state
-            .notice
-            .as_deref()
-            .unwrap_or_default()
-            .contains("Cannot delete built-in"));
+        for id in ["code", "bash", "pi"] {
+            handle_key(&paths, &mut state, KeyCode::Delete, KeyModifiers::NONE);
+            assert!(matches!(state.view, View::Overview));
+            assert_eq!(
+                state.notice.as_deref(),
+                Some(format!("Cannot delete built-in '{id}' mode.").as_str())
+            );
+            handle_key(&paths, &mut state, KeyCode::Down, KeyModifiers::NONE);
+        }
     }
 
     #[test]
@@ -1693,7 +1628,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|(l, _)| l.contains("2/2 MCPs") && l.contains("1/2 skills")),
+                .any(|(l, _)| l.contains("2/2 MCPs \u{b7} 1/2 skills \u{b7} 2/3 tools")),
             "Code mode should show actual enabled/total counts, not all MCPs / all skills"
         );
 

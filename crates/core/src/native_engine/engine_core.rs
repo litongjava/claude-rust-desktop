@@ -1385,7 +1385,12 @@ impl QueryEngine {
                 request.assistant_message_id.as_deref(),
             )?
         };
+        let mode = crate::modes::active_mode_for_workspace(
+            &plugin_context.paths.data_dir,
+            Some(&workspace),
+        );
         let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?
+            .with_mode_tools(&mode.tools)
             .with_edit_profile(edit_tool_profile);
         let memory = match crate::services::memory_files::config(&plugin_context) {
             Ok(config) => config,
@@ -1395,8 +1400,13 @@ impl QueryEngine {
             }
         };
         let standalone_frontend = request.standalone_frontend;
+        let additional = [mode.tool_guidance(), request.system_prompt.take()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n");
         request.system_prompt = Some(crate::prompt::compose_customized(
-            request.system_prompt.as_deref(),
+            Some(&additional),
             prompt_profile,
             &customization.system_prompt,
             &memory,

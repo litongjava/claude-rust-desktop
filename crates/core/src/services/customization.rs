@@ -193,6 +193,10 @@ pub struct Customization {
     pub custom_tools: Vec<CustomTool>,
     /// Explicit switches per built-in tool. A missing entry follows the default.
     pub tool_loading: BTreeMap<String, ToolLoading>,
+    /// The tools the active mode offers, or `None` when it follows these
+    /// settings. It comes from `modes.json` and is never saved here.
+    #[serde(skip)]
+    pub mode_tools: Option<BTreeSet<String>>,
 }
 
 pub fn path(data_dir: &Path) -> PathBuf {
@@ -207,6 +211,12 @@ pub fn load(data_dir: &Path) -> Result<Customization> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Customization::default()),
         Err(error) => Err(error.into()),
     }
+}
+
+/// The settings as they apply in `workspace`, limited by its active mode.
+pub fn load_for_workspace(data_dir: &Path, workspace: &Path) -> Result<Customization> {
+    let mode = crate::modes::active_mode_for_workspace(data_dir, Some(workspace));
+    Ok(load(data_dir)?.with_mode_tools(&mode.tools))
 }
 
 fn write(data_dir: &Path, customization: &Customization, builtin: &[String]) -> Result<()> {
@@ -292,9 +302,57 @@ impl Customization {
         self.disabled_tools.iter().any(|disabled| disabled == name)
     }
 
-    /// The switches that apply to a built-in tool, in this order: the explicit
-    /// entry, the legacy list, then the core/non-core default.
+    /// Limits the tools to the ones a mode selected. The user's own tools that
+    /// it leaves out are dropped and refused like a disabled one.
+    pub fn with_mode_tools(mut self, filter: &crate::modes::ResourceFilter) -> Self {
+        let Some(selected) = filter.selected_items() else {
+            return self;
+        };
+        let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut self.custom_tools)
+            .into_iter()
+            .partition(|tool| selected.contains(&tool.name));
+        self.custom_tools = kept;
+        self.disabled_tools
+            .extend(dropped.into_iter().map(|tool| tool.name));
+        self.mode_tools = Some(selected.iter().cloned().collect());
+        self
+    }
+
+    /// The switches that apply to a built-in tool: the saved ones, limited by
+    /// the active mode. A tool the mode selects is always usable, so one that is
+    /// off in the settings, or that nothing could load, is resident.
     pub fn loading(&self, name: &str) -> ToolLoading {
+        let saved = self.saved_loading(name);
+        let Some(selected) = &self.mode_tools else {
+            return saved;
+        };
+        let off = ToolLoading {
+            enabled: false,
+            on_demand: false,
+        };
+        if !selected.contains(name) {
+            return off;
+        }
+        // With both edit styles selected, the session's edit profile decides.
+        let usable = |other: &str| selected.contains(other) && self.saved_loading(other) != off;
+        let replaced = match name {
+            "ApplyPatch" => usable("Edit") || usable("Write"),
+            "Edit" | "Write" => usable("ApplyPatch"),
+            _ => false,
+        };
+        if saved == off && replaced {
+            return off;
+        }
+        let loader = selected.contains("ToolLoad") && self.saved_loading("ToolLoad").enabled;
+        ToolLoading {
+            enabled: saved.enabled || !saved.on_demand || !loader,
+            on_demand: saved.on_demand,
+        }
+    }
+
+    /// The saved switches, in this order: the explicit entry, the legacy list,
+    /// then the core/non-core default.
+    fn saved_loading(&self, name: &str) -> ToolLoading {
         if let Some(explicit) = self.tool_loading.get(name) {
             return *explicit;
         }
@@ -764,5 +822,55 @@ mod tests {
         assert_eq!(merged.loading("Edit"), ToolLoading { enabled: true, on_demand: true });
         assert_eq!(merged.loading("Write"), ToolLoading { enabled: false, on_demand: false });
         assert_eq!(merged.loading("ApplyPatch"), ToolLoading { enabled: true, on_demand: true });
+    }
+
+    #[test]
+    fn a_mode_limits_built_in_and_custom_tools() {
+        use crate::modes::ResourceFilter;
+        let tool = |name: &str| CustomTool {
+            name: name.into(),
+            description: "d".into(),
+            input_schema: json!({"type": "object"}),
+            command: "true".into(),
+            enabled: true,
+            timeout_secs: None,
+        };
+        let base = Customization {
+            custom_tools: vec![tool("Mine"), tool("Other")],
+            ..Default::default()
+        };
+        let pick = |names: &[&str]| {
+            base.clone().with_mode_tools(&ResourceFilter::selected(
+                names.iter().map(|name| (*name).to_owned()),
+            ))
+        };
+        let usable = |custom: &Customization, name: &str| {
+            let loading = custom.loading(name);
+            (loading.enabled, loading.on_demand)
+        };
+        assert_eq!(base.clone().with_mode_tools(&ResourceFilter::All), base);
+
+        let pi = pick(&["Bash", "Read", "Edit", "Write", "Mine"]);
+        assert!(pi.loading("Bash").enabled && pi.loading("Edit").enabled);
+        for name in ["Grep", "ToolLoad", "Agent", "ApplyPatch", "ListDir"] {
+            assert_eq!(usable(&pi, name), (false, false), "{name}");
+        }
+        assert!(pi.custom_tool("Mine").is_some() && !pi.is_disabled("Mine"));
+        assert!(pi.custom_tool("Other").is_none() && pi.is_disabled("Other"));
+        // An OpenAI model has no Edit by default; a mode without ApplyPatch
+        // still provides what it lists.
+        let openai = pi.with_edit_profile(EditToolProfile::ApplyPatch);
+        assert!(openai.loading("Edit").enabled && openai.loading("Write").enabled);
+        // With both styles selected the profile still decides.
+        let both = pick(&["Edit", "Write", "ApplyPatch"]);
+        let openai = both.clone().with_edit_profile(EditToolProfile::ApplyPatch);
+        assert!(openai.loading("ApplyPatch").enabled && !openai.loading("Edit").enabled);
+        let other = both.with_edit_profile(EditToolProfile::EditWrite);
+        assert!(!other.loading("ApplyPatch").enabled && other.loading("Edit").enabled);
+        // Without ToolLoad a selected on-demand tool is resident.
+        assert!(pick(&["SQLite"]).loading("SQLite").enabled);
+        assert_eq!(usable(&pick(&["SQLite", "ToolLoad"]), "SQLite"), (false, true));
+        // A tool that is off in the settings is usable where a mode selects it.
+        assert!(pick(&["ListDir", "ToolLoad"]).loading("ListDir").enabled);
     }
 }

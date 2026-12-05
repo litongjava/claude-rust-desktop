@@ -73,7 +73,7 @@ impl RuntimeSource {
         };
         mcp.sort_by(|a, b| a.name.cmp(&b.name));
         let (native_tools, native_tools_on_demand, native_tools_total) =
-            builtin_tool_counts(&self.data_dir);
+            builtin_tool_counts(&self.data_dir, &self.workspace);
         let mut report = RuntimeStatus {
             mcp_initialized: live.is_some(),
             mcp_configuration: configuration,
@@ -116,10 +116,10 @@ impl RuntimeSource {
 }
 
 /// Count resident (loaded), on-demand-only, and total built-in tools according
-/// to the saved customization for `data_dir`.
-pub fn builtin_tool_counts(data_dir: &Path) -> (usize, usize, usize) {
+/// to the saved customization for `data_dir` and the mode of `workspace`.
+pub fn builtin_tool_counts(data_dir: &Path, workspace: &Path) -> (usize, usize, usize) {
     let customization =
-        crate::services::customization::load(data_dir).unwrap_or_default();
+        crate::services::customization::load_for_workspace(data_dir, workspace).unwrap_or_default();
     let catalog = crate::native_engine::tool_loop::builtin_tool_catalog();
     let total = catalog.len();
     let mut loaded = 0;
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn builtin_tool_counts_reflect_loaded_and_on_demand_customization() {
         let dir = tempfile::tempdir().unwrap();
-        let (loaded, on_demand, total) = builtin_tool_counts(dir.path());
+        let (loaded, on_demand, total) = builtin_tool_counts(dir.path(), dir.path());
         assert!(total > 0);
         assert!(loaded > 0 && loaded < total, "expected loaded ({loaded}) < total ({total})");
         assert!(on_demand > 0, "expected on-demand tools > 0, got {on_demand}");
@@ -384,9 +384,11 @@ mod tests {
             &builtin_names,
         )
         .unwrap();
-        let (loaded_after, on_demand_after, total_after) = builtin_tool_counts(dir.path());
+        let (loaded_after, on_demand_after, total_after) = builtin_tool_counts(dir.path(), dir.path());
         assert_eq!(total_after, total);
         assert_eq!(loaded_after, loaded + 1);
         assert_eq!(on_demand_after, on_demand - 1);
+        crate::modes::set_workspace_mode(dir.path(), dir.path(), "pi").unwrap();
+        assert_eq!(builtin_tool_counts(dir.path(), dir.path()), (4, 0, total));
     }
 }

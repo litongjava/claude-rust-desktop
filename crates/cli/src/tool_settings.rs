@@ -46,8 +46,12 @@ fn names() -> Vec<String> {
     builtin_tool_catalog().into_iter().map(|tool| tool.name).collect()
 }
 
-pub fn rows(paths: &RuntimePaths) -> Result<Vec<Row>> {
-    let saved = customization::load(&paths.data_dir)?;
+/// The saved switches, or with a workspace the ones its active mode allows.
+pub fn rows(paths: &RuntimePaths, workspace: Option<&std::path::Path>) -> Result<Vec<Row>> {
+    let saved = match workspace {
+        Some(workspace) => customization::load_for_workspace(&paths.data_dir, workspace)?,
+        None => customization::load(&paths.data_dir)?,
+    };
     Ok(builtin_tool_catalog()
         .into_iter()
         .map(|tool| {
@@ -130,8 +134,8 @@ pub fn set_key(paths: &RuntimePaths, key: &str, value: &str) -> Result<String> {
 }
 
 /// The text listing shown outside a terminal, and by `/tools` there.
-pub fn print(paths: &RuntimePaths) -> Result<()> {
-    let rows = rows(paths)?;
+pub fn print(paths: &RuntimePaths, workspace: &std::path::Path) -> Result<()> {
+    let rows = rows(paths, Some(workspace))?;
     let width = rows.iter().map(|row| row.name.len()).max().unwrap_or(0);
     for row in &rows {
         command_eprintln!(
@@ -227,7 +231,7 @@ mod tests {
     #[test]
     fn rows_distinguish_resident_on_demand_and_disabled_defaults() {
         let (_root, paths) = fixture();
-        let rows = rows(&paths).unwrap();
+        let rows = rows(&paths, None).unwrap();
         let core: Vec<&Row> = rows.iter().filter(|row| row.core).collect();
         assert_eq!(core.len(), customization::CORE_TOOLS.len());
         assert!(core.iter().all(|row| row.enabled && row.on_demand));

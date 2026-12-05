@@ -56,6 +56,28 @@ fn names(executor: &ToolLoopExecutor) -> Vec<String> {
         .collect()
 }
 
+#[tokio::test]
+async fn a_mode_decides_which_tools_are_sent_and_callable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut executor = executor(dir.path());
+    assert!(names(&executor).contains(&"Grep".to_owned()));
+    for (mode, expected) in [
+        ("bash", vec!["Bash"]),
+        ("pi", vec!["Bash", "Edit", "Read", "Write"]),
+    ] {
+        crate::modes::set_workspace_mode(dir.path(), dir.path(), mode).unwrap();
+        assert_eq!(names(&executor), expected, "{mode}");
+        assert!(loadable_reminder(&executor).is_none());
+        // A name the model remembers from before the switch is refused too.
+        for tool in ["Grep", "ToolLoad", "Agent"] {
+            let (_, output, failed) = executor.execute_tool_call(tool, &json!({}), "call").await;
+            assert!(failed && output.contains("turned off"), "{mode} {tool}: {output}");
+        }
+    }
+    crate::modes::set_workspace_mode(dir.path(), dir.path(), "code").unwrap();
+    assert!(names(&executor).contains(&"Grep".to_owned()));
+}
+
 /// The loadable-tool reminder this session's first user message carries. The
 /// system prompt no longer holds the list.
 fn loadable_reminder(executor: &ToolLoopExecutor) -> Option<String> {

@@ -562,6 +562,10 @@ provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions�
 
 `cargo test --locked -p deepseek-code-cli --bins -- tab_queue_and_enter_steer several_queued_messages title_and_unfinished_items_use`。手工在真实终端里确认：任务运行时按上键能取回当前这条消息；运行中发送的斜杠命令和引导消息，在任务结束后的输入框里也能用上键取回；等待中的消息下方显示 `⎿  Queued · ctrl+x ctrl+s to send now`。
 
+
+### H7. Mode 的工具列表与内置 `bash`、`pi` 模式
+
+`cargo test --locked -p deepseek-code-core --lib -- modes:: customization a_mode_decides` 与 `cargo test --locked -p deepseek-code-cli --bins -- mode_panel plugins_panel tool_settings`。覆盖：旧 `modes.json` 没有工具列表时跟随全局；内置 `code`、`bash`、`pi` 总是存在且不能删除；`bash` 只发 `Bash`，`pi` 只发 `Bash`、`Read`、`Edit`、`Write`，调用其他工具被拒绝；OpenAI 模型的编辑工具档案只在两种编辑方式都被勾选时生效；未勾选的自定义工具被隐藏并拒绝；session worktree 沿用原仓库的模式。手工在真实终端里确认：`/mode use bash` 后发一条需要读文件的任务，模型用 Bash 完成，请求记录里只有 `Bash` 一个工具定义且系统提示词末尾有 `# Tools in this mode`；`/tools` 在 `pi` 模式下按 `Space` 只改该模式列表；`/mode` 编辑页的 `Tools` 标签页能搜索、勾选并保存。
 ### P. 外部代理（Codex / Claude Code / dcl）
 
 `tools/external_agents.rs` 的会话、线程身份与最终回答契约。自动化使用本机真实 Codex（0.163.0）与本地 Responses mock、隔离的 `CODEX_HOME` 和假密钥：

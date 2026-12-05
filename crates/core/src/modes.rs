@@ -1,9 +1,9 @@
 //! Mode profiles stored in `<data dir>/config/modes.json`.
 //!
-//! A mode controls which MCP servers and skills are active during sessions.
-//! The built-in `code` mode is always present and is the default mode; by
-//! default it inherits all globally enabled MCP servers and skills so existing
-//! behavior is preserved until customized or another mode is selected.
+//! A mode controls which tools, MCP servers and skills are active during
+//! sessions. The built-in modes are always present: `code` is the default and
+//! inherits everything enabled globally, `bash` offers only Bash, and `pi`
+//! offers only Bash, Read, Edit and Write.
 use crate::mcp::states::{self as mcp_states, McpState};
 use crate::mcp::tool_executor::normalize_name;
 use crate::skills::states::{self as skill_states, SkillState};
@@ -13,13 +13,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub const DEFAULT_MODE_ID: &str = "code";
+const BASH_MODE_ID: &str = "bash";
+const PI_MODE_ID: &str = "pi";
 const FILE_NAME: &str = "modes.json";
 
 fn default_mode_id() -> String {
     DEFAULT_MODE_ID.to_owned()
 }
 
-/// Which MCP servers or skills a mode enables.
+/// Which tools, MCP servers or skills a mode enables.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ResourceFilter {
@@ -96,6 +98,10 @@ pub struct ModeConfig {
     pub mcp_servers: ResourceFilter,
     #[serde(default)]
     pub skills: ResourceFilter,
+    /// Built-in tools and the user's own tools, by exact name. MCP tools follow
+    /// `mcp_servers`.
+    #[serde(default)]
+    pub tools: ResourceFilter,
 }
 
 impl ModeConfig {
@@ -106,11 +112,53 @@ impl ModeConfig {
             description: "Default coding mode".to_owned(),
             mcp_servers: ResourceFilter::All,
             skills: ResourceFilter::All,
+            tools: ResourceFilter::All,
         }
     }
 
+    /// A built-in mode with a fixed set of tools and no MCP servers or skills.
+    fn with_only_tools(id: &str, name: &str, description: &str, tools: &[&str]) -> Self {
+        Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            mcp_servers: ResourceFilter::selected([]),
+            skills: ResourceFilter::selected([]),
+            tools: ResourceFilter::selected(tools.iter().map(|tool| (*tool).to_owned())),
+        }
+    }
+
+    /// The built-in modes as shipped, in display order.
+    fn builtins() -> Vec<Self> {
+        vec![
+            Self::default_code(),
+            Self::with_only_tools(BASH_MODE_ID, "Bash", "Only the Bash tool", &["Bash"]),
+            Self::with_only_tools(
+                PI_MODE_ID,
+                "Pi",
+                "Only Bash, Read, Edit and Write",
+                &["Bash", "Read", "Edit", "Write"],
+            ),
+        ]
+    }
+
     pub fn is_builtin(&self) -> bool {
-        self.id == DEFAULT_MODE_ID
+        [DEFAULT_MODE_ID, BASH_MODE_ID, PI_MODE_ID].contains(&self.id.as_str())
+    }
+
+    /// What the model is told when this mode limits the tools. The built-in
+    /// prompt names tools that such a mode leaves out.
+    pub fn tool_guidance(&self) -> Option<String> {
+        let tools = self.tools.selected_items()?;
+        let list = if tools.is_empty() {
+            "none".to_owned()
+        } else {
+            tools.join(", ")
+        };
+        Some(format!(
+            "# Tools in this mode\nThe user chose the `{}` mode, which limits the built-in tools to: {list}. Instructions elsewhere that name any other built-in tool do not apply. Do the same work with the tools you have; for example, read, search and edit files through Bash when no dedicated tool is available.",
+            self.id
+        ))
     }
 }
 
@@ -129,7 +177,7 @@ impl Default for ModesStore {
         Self {
             active_mode: DEFAULT_MODE_ID.to_owned(),
             workspace_modes: BTreeMap::new(),
-            modes: vec![ModeConfig::default_code()],
+            modes: ModeConfig::builtins(),
         }
     }
 }
@@ -157,7 +205,7 @@ pub fn normalize_workspace_key(workspace: &Path) -> String {
 impl ModesStore {
     pub fn normalize(&mut self) {
         let mut seen = BTreeSet::new();
-        let mut code_mode: Option<ModeConfig> = None;
+        let mut builtins = ModeConfig::builtins();
         let mut custom = Vec::new();
         for mut mode in self.modes.drain(..) {
             mode.id = mode.id.trim().to_owned();
@@ -171,10 +219,10 @@ impl ModesStore {
             mode.description = mode.description.trim().to_owned();
             mode.mcp_servers.normalize();
             mode.skills.normalize();
-            if mode.id == DEFAULT_MODE_ID {
-                code_mode = Some(mode);
-            } else {
-                custom.push(mode);
+            mode.tools.normalize();
+            match builtins.iter_mut().find(|builtin| builtin.id == mode.id) {
+                Some(builtin) => *builtin = mode,
+                None => custom.push(mode),
             }
         }
         custom.sort_by(|a, b| {
@@ -183,10 +231,8 @@ impl ModesStore {
                 .cmp(&b.name.to_lowercase())
                 .then_with(|| a.id.cmp(&b.id))
         });
-        let mut result = Vec::with_capacity(1 + custom.len());
-        result.push(code_mode.unwrap_or_else(ModeConfig::default_code));
-        result.extend(custom);
-        self.modes = result;
+        builtins.extend(custom);
+        self.modes = builtins;
 
         let active = self.active_mode.trim();
         if !self.modes.iter().any(|m| m.id == active) {
@@ -210,7 +256,16 @@ impl ModesStore {
     pub fn active_for_workspace(&self, workspace: Option<&Path>) -> &ModeConfig {
         if let Some(ws) = workspace {
             let key = normalize_workspace_key(ws);
-            if let Some(mode_id) = self.workspace_modes.get(&key) {
+            // A session worktree lives inside the repository's .git directory
+            // and keeps the mode of the repository it came from.
+            let repository = key
+                .split_once("/.git/desktop-worktrees/")
+                .map(|(root, _)| root);
+            let mode_id = self
+                .workspace_modes
+                .get(&key)
+                .or_else(|| self.workspace_modes.get(repository?));
+            if let Some(mode_id) = mode_id {
                 if let Some(mode) = self.get(mode_id) {
                     return mode;
                 }
@@ -414,6 +469,35 @@ pub fn set_mode_skill_enabled(
     Ok(updated)
 }
 
+/// Add a tool to, or remove it from, the tool list of `workspace`'s active
+/// mode. A mode without its own list follows the global tool settings, which
+/// the caller changes instead.
+pub fn set_mode_tool_enabled(
+    data_dir: &Path,
+    workspace: &Path,
+    tool: &str,
+    enabled: bool,
+) -> Result<ModeConfig> {
+    let mut store = load(data_dir);
+    let active_id = store.active_id_for_workspace(Some(workspace)).to_owned();
+    let mode = store
+        .modes
+        .iter_mut()
+        .find(|m| m.id == active_id)
+        .expect("ModesStore always contains active mode");
+    let ResourceFilter::Selected { items } = &mut mode.tools else {
+        bail!("Mode '{active_id}' follows the global tool settings");
+    };
+    items.retain(|item| item != tool);
+    if enabled {
+        items.push(tool.to_owned());
+    }
+    mode.tools.normalize();
+    let updated = mode.clone();
+    save(data_dir, &store)?;
+    Ok(updated)
+}
+
 pub fn upsert_mode(data_dir: &Path, mut mode: ModeConfig) -> Result<ModeConfig> {
     mode.name = mode.name.trim().to_owned();
     ensure!(!mode.name.is_empty(), "Mode name cannot be empty");
@@ -429,6 +513,7 @@ pub fn upsert_mode(data_dir: &Path, mut mode: ModeConfig) -> Result<ModeConfig> 
     mode.description = mode.description.trim().to_owned();
     mode.mcp_servers.normalize();
     mode.skills.normalize();
+    mode.tools.normalize();
 
     let mut store = load(data_dir);
     if let Some(existing) = store.modes.iter_mut().find(|m| m.id == mode.id) {
@@ -442,10 +527,10 @@ pub fn upsert_mode(data_dir: &Path, mut mode: ModeConfig) -> Result<ModeConfig> 
 
 pub fn delete_mode(data_dir: &Path, id: &str) -> Result<()> {
     let id = id.trim();
-    if id == DEFAULT_MODE_ID {
-        bail!("Cannot delete built-in '{DEFAULT_MODE_ID}' mode");
-    }
     let mut store = load(data_dir);
+    if store.get(id).is_some_and(ModeConfig::is_builtin) {
+        bail!("Cannot delete built-in '{id}' mode");
+    }
     let before = store.modes.len();
     store.modes.retain(|m| m.id != id);
     ensure!(store.modes.len() < before, "Unknown mode {id:?}");
@@ -543,11 +628,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = load(dir.path());
         assert_eq!(store.active_mode, "code");
-        assert_eq!(store.modes.len(), 1);
+        let ids: Vec<_> = store.modes.iter().map(|mode| mode.id.as_str()).collect();
+        assert_eq!(ids, ["code", "bash", "pi"]);
         assert_eq!(store.active().id, "code");
         assert!(store.active().is_builtin());
         assert!(store.active().mcp_servers.is_all());
         assert!(store.active().skills.is_all());
+        assert!(store.active().tools.is_all());
+        assert!(store.active().tool_guidance().is_none());
     }
 
     #[test]
@@ -561,6 +649,7 @@ mod tests {
                 description: "Docs and web only".into(),
                 mcp_servers: ResourceFilter::selected(["github".into()]),
                 skills: ResourceFilter::selected(["deep-research".into(), "docx".into()]),
+                tools: ResourceFilter::All,
             },
         )
         .unwrap();
@@ -571,12 +660,14 @@ mod tests {
         assert_eq!(active_mode_id(dir.path()), "research-mode");
 
         // Built-in code mode cannot be deleted.
-        assert!(delete_mode(dir.path(), "code").is_err());
+        for id in ["code", "bash", "pi"] {
+            assert!(delete_mode(dir.path(), id).is_err());
+        }
 
         // Deleting active custom mode falls back to code.
         delete_mode(dir.path(), "research-mode").unwrap();
         assert_eq!(active_mode_id(dir.path()), "code");
-        assert_eq!(load(dir.path()).modes.len(), 1);
+        assert_eq!(load(dir.path()).modes.len(), 3);
     }
 
     #[test]
@@ -587,6 +678,7 @@ mod tests {
             description: String::new(),
             mcp_servers: ResourceFilter::selected(["my.server".into()]),
             skills: ResourceFilter::selected(["docx".into()]),
+            tools: ResourceFilter::All,
         };
         let mut mcp_stored = BTreeMap::new();
         mcp_stored.insert("my.server".into(), McpState::OnDemand);
@@ -648,6 +740,7 @@ mod tests {
                 description: String::new(),
                 mcp_servers: ResourceFilter::selected(["gh".into()]),
                 skills: ResourceFilter::selected(["alpha".into()]),
+                tools: ResourceFilter::All,
             },
         )
         .unwrap();
@@ -688,6 +781,7 @@ mod tests {
                 description: String::new(),
                 mcp_servers: ResourceFilter::selected(["gh".into()]),
                 skills: ResourceFilter::selected(["alpha".into()]),
+                tools: ResourceFilter::All,
             },
         )
         .unwrap();
@@ -726,6 +820,7 @@ mod tests {
                 description: "Android dev".into(),
                 mcp_servers: ResourceFilter::selected(["mobile-mcp".into()]),
                 skills: ResourceFilter::selected(["android-skill".into()]),
+                tools: ResourceFilter::All,
             },
         )
         .unwrap();
@@ -767,5 +862,51 @@ mod tests {
             effective_skill_state(&android_mode, &skill_states, "android-skill", false),
             SkillState::User
         );
+    }
+
+    #[test]
+    fn builtin_tool_modes_survive_edits_and_files_without_a_tool_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = crate::data_layout::DataLayout::from_root(dir.path());
+        std::fs::create_dir_all(layout.config_root()).unwrap();
+        // Written before modes had tools: the mode inherits, and the built-in
+        // modes appear beside it.
+        std::fs::write(
+            layout.config_file(FILE_NAME),
+            r#"{"active_mode":"old","modes":[{"id":"old","name":"Old"}]}"#,
+        )
+        .unwrap();
+        let store = load(dir.path());
+        assert!(store.active().tools.is_all());
+        assert_eq!(
+            store.get("bash").unwrap().tools,
+            ResourceFilter::selected(["Bash".into()])
+        );
+        let pi = store.get("pi").unwrap().clone();
+        assert_eq!(
+            pi.tools.selected_items().unwrap(),
+            ["Bash", "Edit", "Read", "Write"]
+        );
+        assert!(!pi.mcp_servers.allows_mcp_server("gh") && !pi.skills.allows_exact("docx"));
+
+        let workspace = dir.path().join("project");
+        std::fs::create_dir_all(&workspace).unwrap();
+        assert!(set_mode_tool_enabled(dir.path(), &workspace, "Grep", true).is_err());
+        set_workspace_mode(dir.path(), &workspace, "pi").unwrap();
+        set_mode_tool_enabled(dir.path(), &workspace, "Grep", true).unwrap();
+        set_mode_tool_enabled(dir.path(), &workspace, "Write", false).unwrap();
+        let edited = active_mode_for_workspace(dir.path(), Some(&workspace));
+        assert_eq!(
+            edited.tools.selected_items().unwrap(),
+            ["Bash", "Edit", "Grep", "Read"]
+        );
+        assert!(edited
+            .tool_guidance()
+            .unwrap()
+            .contains("Bash, Edit, Grep, Read"));
+        // A session worktree of the repository keeps its mode.
+        let worktree = workspace.join(".git/desktop-worktrees/task");
+        std::fs::create_dir_all(&worktree).unwrap();
+        assert_eq!(active_mode_id_for_workspace(dir.path(), Some(&worktree)), "pi");
     }
 }
