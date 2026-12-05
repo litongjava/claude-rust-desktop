@@ -23,6 +23,8 @@ npm run tauri -- dev
 
 就绪标志是 `http://127.0.0.1:30085/api/system-status` 返回 JSON。之后可以用 deepseek-browser-use 打开 `http://127.0.0.1:5200` 操作页面，开发模式的请求由同源代理转发到 Bridge。依赖 Tauri `invoke` 的功能（设置页的定时任务、原生文件操作）只能在桌面窗口验证，详见 `deepseek-code-docs` 的“浏览器调试”。
 
+Vite 默认只绑定 `127.0.0.1`。需要从另一台机器打开界面时，用 `TAURI_DEV_HOST=<本机局域网 IP> npm run dev`（PowerShell 先 `$env:TAURI_DEV_HOST='<IP>'`），或 `npm run dev -- --host <IP>`；也可以绑定 `0.0.0.0`，再用实际 IP 访问。HMR 跟随页面主机，远程页面应能看到热更新；绑定 `0.0.0.0` 时不要把它写成 HMR 主机。`/api` 代理会注入本机 Bridge 的密钥，守卫只接受回环地址和 IP 直连（拒绝域名 Host，防止 DNS rebinding），因此只在自己信任的网络上开放该端口。Windows 防火墙首次会询问，需放行 5200 与 5201。
+
 ## 场景
 
 ### A. 记忆

@@ -29,7 +29,7 @@ Use Node.js 22+, Rust, and the platform's Tauri prerequisites.
 
 - `npm ci`: install locked frontend dependencies.
 - `npm run tauri -- dev`: launch Desktop with the Vite development server.
-- `npm run dev`: run the frontend development server alone.
+- `npm run dev`: run the frontend development server alone (`TAURI_DEV_HOST` or `-- --host <ip>` to serve it beyond loopback).
 - `npm run build:all`: build CLI, Desktop, and installers into `artifacts/`.
 - `cargo build --locked -p deepseek-code-cli`: build only the standalone CLI.
 - `npx tsc --noEmit`: check TypeScript types.

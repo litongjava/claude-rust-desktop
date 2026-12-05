@@ -3,8 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import { isTrustedDevRequest, isWildcardHost } from './devServerGuard';
 
-const host = process.env.TAURI_DEV_HOST;
+const devHost = process.env.TAURI_DEV_HOST;
+
 const packageJson = JSON.parse(fs.readFileSync('./package.json', 'utf-8'));
 
 // Mirrors deepseek_code_core::runtime::resolve_default_data_dir so the dev proxy reads
@@ -22,9 +24,9 @@ export default defineConfig(({ mode }) => {
       configureServer(server) {
         server.middlewares.use((req, res, next) => {
           if (!req.url?.startsWith('/api/')) return next();
-          const origin = req.headers.origin;
-          const trusted = ['http://127.0.0.1:5200', 'http://localhost:5200'];
-          if (!['127.0.0.1:5200', 'localhost:5200'].includes(req.headers.host || '') || (origin && !trusted.includes(origin)) || req.headers['sec-fetch-site'] === 'cross-site') {
+          const address = server.httpServer?.address();
+          const boundAddress = typeof address === 'object' && address ? address.address : '';
+          if (!isTrustedDevRequest(boundAddress, req.headers.host || '', req.headers.origin, req.headers['sec-fetch-site'])) {
             res.statusCode = 403;
             res.end('Local development requests only');
             return;
@@ -68,7 +70,7 @@ export default defineConfig(({ mode }) => {
       fs: { deny: ['**/dev-bridge-key', '**/.env', '**/.env.*', '**/*.{crt,pem}'] },
       port: 5200,
       strictPort: true,
-      host: '127.0.0.1',
+      host: devHost || '127.0.0.1',
       proxy: {
         '/api': {
           target: 'http://127.0.0.1:30085',
@@ -81,7 +83,8 @@ export default defineConfig(({ mode }) => {
           },
         },
       },
-      hmr: { protocol: 'ws', host: '127.0.0.1', port: 5201 },
+      // HMR follows the page host; pin it only when TAURI_DEV_HOST names a concrete address.
+      hmr: { protocol: 'ws', ...(devHost && !isWildcardHost(devHost) ? { host: devHost } : {}), port: 5201 },
       // Cargo output, build artifacts and the legacy snapshot hold far more
       // files than the watcher limit allows and never feed the dev server.
       watch: { ignored: ['**/src-tauri/**', '**/target/**', '**/artifacts/**', '**/legacy/**'] },

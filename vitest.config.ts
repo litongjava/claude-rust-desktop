@@ -9,7 +9,7 @@ export default defineConfig({
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/__tests__/setup.ts'],
-    include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    include: ['src/**/*.{test,spec}.{ts,tsx}', 'devServerGuard.test.ts'],
     exclude: ['node_modules', 'dist', 'src-tauri'],
     // react-syntax-highlighter's CommonJS build require()s the ESM-only
     // refractor; transform its ES module build like the app build does.
