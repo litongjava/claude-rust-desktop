@@ -94,6 +94,9 @@ pub struct Observer {
     session: Option<String>,
     turn: Option<String>,
     segments: BTreeMap<String, Cursor>,
+    /// User message IDs already rendered (or present at resume) so live observation
+    /// prints each newly arrived external/IM prompt once without replaying history.
+    seen_user_messages: std::collections::HashSet<String>,
     idle_since: Option<Instant>,
     activity: Option<String>,
 }
@@ -162,6 +165,13 @@ impl Observer {
         if self.session.as_deref() != Some(identity) {
             self.reset(Some(identity.into()));
         }
+        if let Ok(msgs) = selected.messages() {
+            for m in msgs {
+                if m.role == "user" {
+                    self.seen_user_messages.insert(m.id);
+                }
+            }
+        }
         self.preannounced = true;
         Ok(())
     }
@@ -228,6 +238,16 @@ impl Observer {
                 self.turn = turn.as_ref().map(|record| record.turn_id.clone());
                 if !self.preannounced {
                     updates.push(Update::Notice(running_notice_for(turn.as_ref())));
+                }
+                if let Ok(msgs) = selected.messages() {
+                    if let Some(latest_user) = msgs.iter().rev().find(|m| m.role == "user") {
+                        if self.seen_user_messages.insert(latest_user.id.clone()) {
+                            let text = latest_user.content.trim();
+                            if !text.is_empty() {
+                                updates.push(Update::Notice(format!("❯ {text}")));
+                            }
+                        }
+                    }
                 }
             }
             if let Some(turn) = turn {
@@ -306,6 +326,7 @@ impl Observer {
         self.preannounced = false;
         self.turn = None;
         self.segments.clear();
+        self.seen_user_messages.clear();
         self.idle_since = None;
         self.activity = None;
         updates.push(Update::Finish);
@@ -323,6 +344,7 @@ impl Observer {
         self.session = session;
         self.turn = None;
         self.segments.clear();
+        self.seen_user_messages.clear();
         self.idle_since = None;
         self.activity = None;
     }
