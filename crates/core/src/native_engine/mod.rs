@@ -30,6 +30,7 @@ mod model_http;
 pub use engine_core::{ExecutorWait, NativeEngine};
 
 pub mod request_context;
+pub(crate) mod image_context;
 
 pub mod permission_response;
 

@@ -2213,6 +2213,20 @@ cargo check --locked -p deepseek-code-desktop --all-targets
 2. 选一个 `supports_vision:false` 的已知纯文本模型并在设置中保持“自动”，粘贴一张含 `Error E0425` 的截图；请求体只含 OCR 文字块，不含 base64 图片。切到 `preserve` 后恢复原图；切到视觉模型不启动 worker。
 3. 删除 `dc-ocr-worker.exe` 或模型目录后再试：回答说明本机 OCR 不可用，原图未被发送，`dcl` 不崩溃；恢复文件后同一会话可继续识别。
 
+### I50a. 请求中的图片：只带最近的工具图片，看图的模型收到缩小的副本
+
+改动范围：`crates/core/src/native_engine/image_context.rs`，以及 `tool_loop/anthropic.rs`、`tool_loop/openai.rs` 中调用它的地方。
+
+1. 每个请求只带最近 3 张工具图片（Read 读的图片、MCP 截图等）。更早的工具图片在本次请求里换成一行文字，说明可以重新读取。用户自己附加的图片始终保留。再次处理同一请求时结果不变，所以请求前缀不会被反复改写。
+2. 模型直接看图（未处于 OCR 模式）时，长边超过 1568 像素或总像素超过约 115 万的 PNG、JPEG、WebP，会按比例缩小后发送。PNG 和 WebP 输出为 PNG，JPEG 仍为 JPEG；GIF 不缩放，以免丢失动画。缩放结果按内容缓存，同一会话的后续请求不再重复解码。
+3. 只改本次请求的副本：保存的消息和工具输出仍是原图。OCR 模式不缩图，本地 OCR 读取原始分辨率（见 I51 第 4 条）。
+
+自动回归：`cargo test --locked -p deepseek-code-core --lib -- image_context`。真实终端：`dev-support/deepseek-code/image-context-20261205/pty_image_check.py <临时目录> <dcl 路径>` 用本地假模型让 dcl 连续 4 次 Read 一张 3200×1800 的 PNG。最后一次请求应有 1 个占位符、3 张工具图片，外加用户提示里提到 `big.png` 时自动附上的那张；每张都是 1429×804，磁盘上的原文件不变。2026-12-05 结果与此一致。
+
+自动回归：`cargo test --locked -p deepseek-code-core --lib native_engine::image_context`。
+
+手工检查：用看图的模型连续 Read 5 张大于 1568 像素的截图，在请求记录（`dcl` 的 request recording）里确认最近 3 张仍是图片且尺寸已缩小，前 2 张换成了占位文字；会话历史中的原图大小不变。
+
 ### I51. 原图留存与按需 `OcrImage` 工具
 
 改动范围：`crates/core/src/ocr/`、`crates/core/src/tools/ocr.rs`、`crates/ocr-protocol/`、`crates/ocr-worker/`、`crates/core/src/permissions/manager.rs`。

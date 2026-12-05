@@ -240,6 +240,10 @@ impl ToolLoopExecutor {
             }
 
             // Only this request copy changes; saved messages keep their images.
+            crate::native_engine::image_context::prepare_openai(
+                &mut request_messages,
+                &self.provider.model,
+            );
             let ocr_events = self.event_tx.clone();
             crate::ocr::policy::apply_openai_messages_with_progress(
                 &mut request_messages,
