@@ -270,8 +270,8 @@ impl AgentPort for NativeAgentPort {
             tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                 let shard = db_admit.open_session(&sid_admit)?;
                 let lease = Arc::new(shard.acquire_execution()?);
+                let _ = shard.admit_prompt(&content_admit, None, "typed")?;
                 let (turn_id, assistant_id) = shard.write(|w| {
-                    let _ = w.append("user", &content_admit)?;
                     let turn_id = w.start_turn()?;
                     let assistant_id = w.segment(&turn_id)?;
                     Ok((turn_id, assistant_id))
