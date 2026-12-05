@@ -2034,7 +2034,7 @@ impl Frame {
         } else {
             usize::MAX
         };
-        let (running, _) = running_lines(state, width, content_budget(self.size.1), false, room, adjacent);
+        let (running, _) = running_lines(state, width, content_budget(height), false, room, adjacent);
         if !running.is_empty() {
             let gap = if adjacent { "" } else { "\n" };
             self.history_view.append(&format!("{gap}{}", running.join("\n")), width);
@@ -2042,6 +2042,7 @@ impl Frame {
         for notice in &state.notices {
             self.history_view.append(&format!("\n{notice}\n"), width);
         }
+        self.history_view.clamp_top();
     }
 
     fn history_key(&mut self, state: &State, key: crossterm::event::KeyEvent) -> io::Result<bool> {
@@ -2709,6 +2710,7 @@ impl Frame {
             self.history_view.show_compact((size.1 as usize).saturating_sub(lines.len()))?;
         }
         if self.history_view.active() {
+            self.size = size;
             self.refresh_history(state, width, size.1);
             let input_row = lines
                 .len()
@@ -3758,12 +3760,14 @@ fn run(
                         }
                         selection.clear()?;
                         screen.pinned.expanded = false;
+                        let size = crate::terminal::size();
+                        screen.size = size;
                         let was_history = screen.history_view.active();
-                        screen.refresh_history(state, screen.size.0.saturating_sub(1) as usize, screen.size.1);
-                        screen.history_view.wheel(mouse.kind == MouseEventKind::ScrollUp, (screen.size.1 as usize).saturating_sub(screen.composer_height))?;
+                        screen.refresh_history(state, size.0.saturating_sub(1) as usize, size.1);
+                        screen.history_view.wheel(mouse.kind == MouseEventKind::ScrollUp, (size.1 as usize).saturating_sub(screen.composer_height))?;
                         if was_history && !screen.history_view.active() {
                             let top = screen.top.unwrap_or(0);
-                            screen.pending = screen.scrollback.repaint(top, screen.size.1, screen.size.0);
+                            screen.pending = screen.scrollback.repaint(top, size.1, size.0);
                             screen.lines.clear();
                         }
                         screen.draw(state)?;
@@ -4042,7 +4046,8 @@ fn run(
                     selection.discard();
                     screen.scrollback.reflow(columns as usize);
                     if screen.history_view.active() {
-                        screen.refresh_history(state, columns.saturating_sub(1) as usize, screen.size.1);
+                        screen.size = (columns, rows);
+                        screen.refresh_history(state, columns.saturating_sub(1) as usize, rows);
                     } else {
                         // Padding in the old frame is free space, not transcript.
                         let reserved = if screen.scrollback.has_welcome() {

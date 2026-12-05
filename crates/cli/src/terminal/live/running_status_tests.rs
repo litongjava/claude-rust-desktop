@@ -548,3 +548,42 @@ fn manual_scroll_stops_the_compact_follow_until_ctrl_end() {
     );
     assert_visible_pairs(&turn.visible_rows(), 3);
 }
+
+#[test]
+fn wheel_down_reaches_running_call_after_manual_scroll() {
+    let mut turn = CompactTurn::new(0, 3, 17);
+    turn.start(0, 2);
+    turn.draw();
+    turn.frame
+        .history_view
+        .wheel(true, turn.page())
+        .unwrap();
+    turn.draw();
+    turn.start(2, 3);
+    turn.draw();
+    assert!(
+        !turn.visible_rows().iter().any(|row| row.contains("○ #3")),
+        "the newest call starts below a manual scroll"
+    );
+    for _ in 0..20 {
+        if turn
+            .visible_rows()
+            .iter()
+            .any(|row| row.contains("Ctrl+B to run in background"))
+        {
+            break;
+        }
+        turn.frame
+            .history_view
+            .wheel(false, turn.page())
+            .unwrap();
+        turn.draw();
+    }
+    assert_visible_pairs(&turn.visible_rows(), 3);
+    assert!(
+        turn.visible_rows()
+            .iter()
+            .any(|row| row.contains("Ctrl+B to run in background")),
+        "the bottom hint of the running Bash call should be reachable by mouse wheel"
+    );
+}

@@ -261,7 +261,7 @@ impl HistoryView {
         let page = self.content_page(page);
         let was_active = self.active();
         let end = self.all.len().saturating_sub(page);
-        let top = self.top.unwrap_or(end);
+        let top = self.top.unwrap_or(end).min(end);
         let next = if up {
             top.saturating_sub(1)
         } else {
@@ -291,12 +291,13 @@ impl HistoryView {
     fn pin_tail_while_following(&mut self) {
         if self.follow_tail && self.top.is_some() {
             self.pin_tail(self.page);
-        } else if self.top.is_some() {
-            let max_top = self.all.len().saturating_sub(self.content_page(self.page));
-            if let Some(top) = &mut self.top {
-                if *top > max_top {
-                    *top = max_top;
-                }
+        }
+    }
+    pub(super) fn clamp_top(&mut self) {
+        let max_top = self.all.len().saturating_sub(self.content_page(self.page));
+        if let Some(top) = &mut self.top {
+            if *top > max_top {
+                *top = max_top;
             }
         }
     }
@@ -870,6 +871,58 @@ mod tests {
         view.top = Some(1);
         view.wheel(true, 20).unwrap();
         assert_eq!(view.top, Some(0));
+    }
+
+    #[test]
+    fn wheel_down_into_appended_tail_survives_refresh_and_reaches_bottom() {
+        let mut view = HistoryView::default();
+        let logged: Vec<String> = (0..30).map(|n| format!("logged {n}")).collect();
+        let running = "\n○ #56 Bash(echo hi)\n  ⎿  Running…\n     Ctrl+B to run in background · click to show output";
+        let page = 10;
+
+        let refresh_with_running = |view: &mut HistoryView| {
+            view.refresh(&[], &logged, 80, page);
+            view.append(running, 80);
+            view.clamp_top();
+        };
+
+        refresh_with_running(&mut view);
+        // Parked at the end of logged rows (just above the appended running call)
+        // with follow_tail disabled, matching a manually scrolled HistoryView.
+        view.top = Some(20);
+        assert!(
+            !view
+                .screen_rows(page + 1, &["prompt".into()])
+                .iter()
+                .any(|row| row.contains("○ #56 Bash")),
+            "running call starts below the viewport"
+        );
+
+        // Each wheel-down step must persist across the subsequent refresh+append draw.
+        for step in 1..=4 {
+            refresh_with_running(&mut view);
+            view.wheel(false, page).unwrap();
+            refresh_with_running(&mut view);
+            assert_eq!(
+                view.top,
+                Some(20 + step),
+                "refresh must not clamp top back before appended rows are re-added (step {step})"
+            );
+        }
+
+        let visible = view.screen_rows(page + 1, &["prompt".into()]);
+        assert!(
+            visible.iter().any(|row| row.contains("○ #56 Bash")),
+            "running call header should be visible after scrolling down: {visible:#?}"
+        );
+        assert!(
+            visible.iter().any(|row| row.contains("Ctrl+B to run in background")),
+            "running call hint should be visible at the bottom: {visible:#?}"
+        );
+
+        // One more wheel-down at the bottom closes the history view.
+        view.wheel(false, page).unwrap();
+        assert!(!view.active());
     }
 
     #[test]
