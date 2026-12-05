@@ -732,11 +732,11 @@ async fn running_responses_turn_uses_native_compaction_before_local_truncation()
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while let Some(event) = events.recv().await {
             assert!(!format!("{event:?}").starts_with("Error"), "{event:?}");
-            if let deepseek_code_core::native_engine::tool_loop::EngineEvent::CompactionNotice(
-                text,
+            if let deepseek_code_core::native_engine::tool_loop::EngineEvent::CompactionCompleted(
+                report,
             ) = event
             {
-                notices.push(text);
+                notices.push(report.notice().join("\n"));
             }
         }
     })

@@ -70,8 +70,8 @@ async fn apply_pressure(f: &mut Fixture) -> anyhow::Result<()> {
     while let Some(event) = events.recv().await {
         match event {
             EngineEvent::Error(text) => panic!("{text}"),
-            EngineEvent::CompactionNotice(text) if text.contains("messages summarized") => {
-                completions.push(text)
+            EngineEvent::CompactionCompleted(report) => {
+                completions.push(report.notice().join("\n"))
             }
             _ => {}
         }

@@ -325,10 +325,10 @@ impl Gateway {
             terminal.wait_output(b"Finished.", true).await;
             terminal.wait_output(b"done", true).await;
             Self::submit(&mut terminal, "/compact").await;
-            terminal.wait_output(b"Summary saved to:", true).await;
+            let saved = b"messages summarized;";
+            terminal.wait_output(saved, true).await;
             // Slash output temporarily releases the editor. Wait for the new
             // input row and status footer before sending the next user's text.
-            let saved = b"Summary saved to:";
             let offset = terminal
                 .transcript
                 .windows(saved.len())

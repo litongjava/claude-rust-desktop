@@ -618,14 +618,12 @@ async fn openai_mid_turn_tool_loop_triggers_auto_compact_and_continues() {
     let completions: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            EngineEvent::CompactionNotice(message) if message.contains("messages summarized") => {
-                Some(message)
-            }
+            EngineEvent::CompactionCompleted(report) => Some(report.notice().join("\n")),
             _ => None,
         })
         .collect();
     assert_eq!(completions.len(), 1);
-    let notice = completions[0];
+    let notice = &completions[0];
     let next_request = events
         .iter()
         .find_map(|event| match event {

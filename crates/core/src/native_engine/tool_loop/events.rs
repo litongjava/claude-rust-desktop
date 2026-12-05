@@ -28,6 +28,7 @@ pub enum EngineEvent {
     },
     /// Progress or status notice emitted during automatic context compaction.
     CompactionNotice(String),
+    CompactionCompleted(Box<crate::services::compaction::CompactionResult>),
     /// Live local-OCR progress. A phase that emitted `starting` always ends
     /// with a `done: true` frame so hosts can clear their indicator.
     OcrProgress(OcrProgressEvent),

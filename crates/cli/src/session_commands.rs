@@ -1153,7 +1153,7 @@ async fn compact_automatic(
     for warning in &report.warnings {
         compaction_notice(format, &format!("Hook: {warning}"))?;
     }
-    compaction_notice(format, &crate::compaction::completion_report(&report))?;
+    crate::compaction::emit_completion(format, &report)?;
     if cancelled {
         compaction_notice(
             format,

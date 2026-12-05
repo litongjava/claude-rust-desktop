@@ -195,6 +195,22 @@ pub(crate) fn completion_report(report: &CompactionResult) -> String {
     completion_details(report).join("\n")
 }
 
+pub(crate) fn emit_completion(format: OutputFormat, report: &CompactionResult) -> Result<()> {
+    // Only the frontend knows the width at which the worker event will be displayed.
+    let message = completion_report(report);
+    if session_worker::emit_event(
+        &serde_json::json!({"type":"compaction_notice", "message":message, "report":report, "summary":report.summary}),
+    )? {
+        return Ok(());
+    }
+    if format == OutputFormat::StreamJson {
+        compaction_notice(format, &message)
+    } else {
+        eprintln!("{}", compact_output(report, terminal_width()));
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum CompactionKind {
     #[default]
@@ -274,36 +290,36 @@ pub(crate) fn boundary_rows_with_kind(
 ) -> Vec<crate::terminal::change_view::Line> {
     use crate::terminal::{change_view, markdown::wrap_styled};
     let width = rule_width(columns);
-    let mut rows = vec![change_view::compaction_rule_for(width, kind)];
-    let default_row =
-        |text: String| change_view::styled(&text, change_view::Style::TerminalDefault);
-    let details = report.map_or_else(|| vec![TRANSCRIPT_NOTICE.into()], completion_details);
-    for (index, detail) in details.iter().enumerate() {
-        let indent = if width >= 7 { "     " } else { "" };
-        let first = if index == 0 && !indent.is_empty() {
-            "  ⎿  "
+    let wrapped = |text: &str, first: &str, indent: &str| {
+        let (first, indent) = if width >= 7 {
+            (first, indent)
         } else {
-            indent
+            ("", "")
         };
-        for line in display_text(detail).lines() {
-            rows.extend(
-                wrap_styled(line, first, indent, width)
-                    .into_iter()
-                    .map(default_row),
-            );
-        }
+        display_text(text)
+            .lines()
+            .flat_map(|line| wrap_styled(line, first, indent, width))
+            .map(|row| change_view::styled(&row, change_view::Style::TerminalDefault))
+            .collect::<Vec<_>>()
+    };
+    let header = report.map_or_else(
+        || TRANSCRIPT_NOTICE.into(),
+        |r| format!("{}. {TRANSCRIPT_NOTICE}", r.statistics()),
+    );
+    let mut rows = wrapped(&header, "● ", "  ");
+    let path = report
+        .and_then(|r| r.summary_path.as_deref())
+        .unwrap_or("/history");
+    rows.extend(wrapped(path, "  ⎿  ", "     "));
+    if let Some(error) = report.and_then(|r| r.export_error.as_deref()) {
+        rows.extend(wrapped(
+            &format!("Summary export failed: {error}"),
+            "     ",
+            "     ",
+        ));
     }
-    let clean = display_text(summary);
-    if !clean.is_empty() {
-        rows.push(default_row(String::new()));
-        for line in clean.lines() {
-            rows.extend(
-                wrap_styled(line, "", "", width)
-                    .into_iter()
-                    .map(default_row),
-            );
-        }
-    }
+    rows.push(change_view::compaction_rule_for(width, kind));
+    rows.extend(wrapped(summary, "", ""));
     rows
 }
 
@@ -388,30 +404,49 @@ mod tests {
     }
 
     #[test]
-    fn compact_output_orders_rule_notice_path_blank_line_and_summary() {
-        let output = super::compact_output(&report(Some("/tmp/a b/2026.md"), None), 100);
+    fn compact_output_orders_notice_path_rule_and_summary() {
+        let output = super::compact_output(&report(Some("/tmp/a b/2026.md"), None), 180);
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
             [
-                super::rule_line(99).as_str(),
-                "  \u{23bf}  The original transcript remains in /history.",
-                "     2 messages summarized;  context 298.4k → ~15.9k (2.1k summary) · took 1m 5s",
-                "     Summary saved to:",
-                "     /tmp/a b/2026.md",
-                "",
+                "● 2 messages summarized;  context 298.4k → ~15.9k (2.1k summary) · took 1m 5s. The original transcript remains in /history.",
+                "  ⎿  /tmp/a b/2026.md",
+                super::rule_line(179).as_str(),
                 "## Summary",
                 "Details",
             ]
         );
         let idle = super::compact_output_with_kind(
             &report(Some("/tmp/a b/2026.md"), None),
-            100,
+            180,
             super::CompactionKind::Idle,
         );
         assert_eq!(
-            idle.lines().next().unwrap(),
-            super::rule_line_for(99, super::CompactionKind::Idle)
+            idle.lines().nth(2).unwrap(),
+            super::rule_line_for(179, super::CompactionKind::Idle)
         );
+    }
+
+    #[test]
+    fn native_completion_points_to_history_without_inventing_an_export() {
+        let mut report = report(None, None);
+        report.summarized_messages = 15;
+        report.duration_ms = 25_241;
+        report.context_tokens_after = None;
+        report.summary = Some("Native Responses compaction completed.".into());
+        let output = super::compact_output(&report, 100);
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            [
+                "● 15 messages summarized;  took 25s. The original transcript remains in /history.",
+                "  ⎿  /history",
+                super::rule_line(99).as_str(),
+                "Native Responses compaction completed.",
+            ]
+        );
+        report.export_error = Some("read-only".into());
+        assert!(super::compact_output(&report, 100)
+            .contains("  ⎿  /history\n     Summary export failed: read-only\n"));
     }
 
     #[test]
@@ -425,14 +460,15 @@ mod tests {
         let output = super::compact_output(&report(Some(&path), None), 40);
         let mut path_rows = output
             .lines()
-            .skip_while(|line| !line.contains("Summary saved to:"))
-            .skip(1)
-            .take_while(|line| !line.is_empty());
-        assert!(path_rows.clone().next().unwrap().starts_with("     /"));
+            .skip_while(|line| !line.starts_with("  ⎿  /"))
+            .take_while(|line| !line.starts_with('-'));
         assert_eq!(
             path_rows
                 .by_ref()
-                .map(|row| row.strip_prefix("     ").unwrap())
+                .map(|row| row
+                    .strip_prefix("  ⎿  ")
+                    .or_else(|| row.strip_prefix("     "))
+                    .unwrap())
                 .collect::<String>(),
             path
         );
@@ -464,15 +500,20 @@ mod tests {
         set_event_sink(Some(path.clone()));
         super::notice("Auto-compacting conversation");
         super::notice("Hook: expected failure");
+        let report = report(Some("/test/summary.md"), None);
+        super::emit_completion(crate::args::OutputFormat::StreamJson, &report).unwrap();
         set_event_sink(None);
         let events: Vec<serde_json::Value> = std::fs::read_to_string(path)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(events.len(), 2);
+        assert_eq!(events.len(), 3);
         assert_eq!(events[0]["type"], "notice");
         assert_eq!(events[0]["message"], "Auto-compacting conversation");
         assert_eq!(events[1]["message"], "Hook: expected failure");
+        assert_eq!(events[2]["type"], "compaction_notice");
+        assert_eq!(events[2]["message"], super::completion_report(&report));
+        assert_eq!(events[2]["summary"], "## Summary\nDetails");
     }
 }

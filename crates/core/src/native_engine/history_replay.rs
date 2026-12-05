@@ -1046,7 +1046,7 @@ impl ToolLoopExecutor {
         report.save_notice(&shard.repository());
         let _ = self
             .event_tx
-            .send(EngineEvent::CompactionNotice(report.notice().join("\n")))
+            .send(EngineEvent::CompactionCompleted(Box::new(report)))
             .await;
     }
 

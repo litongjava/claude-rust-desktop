@@ -518,6 +518,16 @@ pub const SUMMARY_PREFIX: &str =
 pub const TRANSCRIPT_NOTICE: &str = "The original transcript remains in /history.";
 
 impl CompactionResult {
+    pub fn statistics(&self) -> String {
+        completion_statistics(
+            self.summarized_messages,
+            self.context_tokens_before,
+            self.context_tokens_after,
+            self.summary_tokens,
+            self.duration_ms,
+        )
+    }
+
     pub(crate) fn for_boundary(
         message_id: String,
         count: usize,
@@ -617,6 +627,27 @@ pub fn completion_notice(
     summary_path: Option<&str>,
     export_error: Option<&str>,
 ) -> Vec<String> {
+    let mut lines = vec![
+        TRANSCRIPT_NOTICE.to_owned(),
+        completion_statistics(summarized, before, after, summary, duration_ms),
+    ];
+    if let Some(path) = summary_path {
+        lines.push("Summary saved to:".into());
+        lines.push(path.to_owned());
+    }
+    if let Some(error) = export_error {
+        lines.push(format!("Summary export failed: {error}"));
+    }
+    lines
+}
+
+fn completion_statistics(
+    summarized: usize,
+    before: Option<u64>,
+    after: Option<u64>,
+    summary: Option<u64>,
+    duration_ms: u64,
+) -> String {
     let mut details = format!("{summarized} messages summarized;  ");
     if let (Some(before), Some(after)) = (before, after) {
         details.push_str(&format!(
@@ -630,15 +661,7 @@ pub fn completion_notice(
         details.push_str(" · ");
     }
     details.push_str(&format!("took {}", format_duration(duration_ms)));
-    let mut lines = vec![TRANSCRIPT_NOTICE.to_owned(), details];
-    if let Some(path) = summary_path {
-        lines.push("Summary saved to:".into());
-        lines.push(path.to_owned());
-    }
-    if let Some(error) = export_error {
-        lines.push(format!("Summary export failed: {error}"));
-    }
-    lines
+    details
 }
 
 // Include tools and attachment metadata in conflict detection, not just message count.

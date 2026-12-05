@@ -1472,7 +1472,10 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
         "notice" => display.notice(text("message")),
         "compaction_notice" => {
             let message = text("message");
-            if message.starts_with("Automatic compaction failed:") {
+            if let Some(report) = event.get("report").and_then(|r| serde_json::from_value(r.clone()).ok()) {
+                let rows = crate::compaction::boundary_rows(Some(&report), text("summary"), crate::compaction::terminal_width());
+                display.notice(&crate::terminal::change_view::plain(&rows));
+            } else if message.starts_with("Automatic compaction failed:") {
                 display.notice(&format!(
                     "{}. Continuing with the existing context.",
                     compaction_failure_reason(message)

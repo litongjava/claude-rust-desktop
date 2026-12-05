@@ -3564,7 +3564,9 @@ impl Session {
                     continue;
                 }
                 if cli.output_format == OutputFormat::StreamJson {
-                    if let Some(value) = event_json_with(&event, self.sdk_overrides.agent_progress_summaries) { emit_json(&value)?; }
+                    if let EngineEvent::CompactionCompleted(report) = &event {
+                        crate::compaction::emit_completion(cli.output_format, report)?;
+                    } else if let Some(value) = event_json_with(&event, self.sdk_overrides.agent_progress_summaries) { emit_json(&value)?; }
                 }
                 if let Some(translator) = sdk_messages.as_mut() { translator.observe(&assistant_id, &event)?; }
                 match &event {
@@ -3619,6 +3621,11 @@ impl Session {
                     },
                     EngineEvent::CompactionNotice(message) => {
                         if cli.output_format != OutputFormat::StreamJson { progress.notice(&message); }
+                    },
+                    EngineEvent::CompactionCompleted(report) => {
+                        if cli.output_format != OutputFormat::StreamJson {
+                            progress.notice(&crate::compaction::compact_output(&report, crate::compaction::terminal_width()));
+                        }
                     },
                     EngineEvent::OcrProgress(ocr) => {
                         if ocr.done {
@@ -5055,6 +5062,7 @@ pub(crate) fn event_json_with(event: &EngineEvent, summaries: bool) -> Option<Va
         EngineEvent::CompactionNotice(message) => {
             json!({"type":"compaction_notice","message":message})
         }
+        EngineEvent::CompactionCompleted(report) => json!({"type":"compaction_notice","message":crate::compaction::completion_report(report)}),
         EngineEvent::OcrProgress(ocr) => json!({
             "type":"ocr_progress",
             "phase":ocr.phase,
