@@ -739,18 +739,48 @@ impl AgentPort for CliAgentPort {
             content.chars().take(80).collect::<String>()
         );
 
+        // Persist user message to the session shard so `/resume` shows full IM history
+        // and multi-turn IM conversations include prior turns.
+        let api_format = self
+            .engine
+            .resolve_provider(&model)
+            .await
+            .map(|p| p.provider.api_format)
+            .unwrap_or(deepseek_code_core::native_engine::provider_manager::ApiFormat::OpenAI);
+        let db_admit = self.db.clone();
+        let sid_admit = session_id.to_string();
+        let content_admit = content.clone();
+        let (messages, context_boundary) = tokio::task::spawn_blocking(move || {
+            let shard = db_admit.open_session(&sid_admit)?;
+            shard.write(|w| {
+                let _ = w.append("user", &content_admit)?;
+                Ok(())
+            })?;
+            shard.read(|r| r.model_history(&api_format))
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .filter(|(msgs, _)| !msgs.is_empty())
+        .unwrap_or_else(|| {
+            (
+                vec![serde_json::json!({
+                    "role": "user",
+                    "content": content,
+                })],
+                None,
+            )
+        });
+
         let chat_req = ChatRequest {
             max_turns: None,
             response_schema: None,
             provider_id,
             effort: None,
             conversation_id: session_id.to_string(),
-            context_boundary: None,
+            context_boundary,
             assistant_message_id: None,
-            messages: vec![serde_json::json!({
-                "role": "user",
-                "content": content,
-            })],
+            messages,
             model,
             system_prompt: None,
             standalone_frontend: false,
@@ -770,21 +800,35 @@ impl AgentPort for CliAgentPort {
             .map_err(ImError::Other)?;
 
         let pending_tools = self.pending_tools.clone();
+        let db_persist = self.db.clone();
         let sid_log = session_id.to_string();
         let stream = async_stream::stream! {
+            let mut acc_assistant = String::new();
             while let Some(ev) = engine_rx.recv().await {
                 match ev {
                     EngineEvent::MessageStart { model } => {
                         yield AgentTurnEvent::TurnStarted { model };
                     }
                     EngineEvent::Text(delta) => {
+                        acc_assistant.push_str(&delta);
                         yield AgentTurnEvent::TextDelta(delta);
                     }
                     EngineEvent::Thinking(delta) => {
                         yield AgentTurnEvent::ThinkingDelta(delta);
                     }
-                    EngineEvent::ToolUseStart { tool_use_id, tool_name, display_title, .. } => {
-                        println!("[IM Tool Start] session={sid_log} tool={tool_name}");
+                    EngineEvent::ToolUseStart { tool_use_id, tool_name, tool_input, display_title, .. } => {
+                        let detail = tool_input
+                            .get("command")
+                            .or_else(|| tool_input.get("file_path"))
+                            .or_else(|| tool_input.get("path"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.chars().take(100).collect::<String>())
+                            .unwrap_or_default();
+                        if detail.is_empty() {
+                            println!("[IM Tool Start] session={sid_log} tool={tool_name}");
+                        } else {
+                            println!("[IM Tool Start] session={sid_log} tool={tool_name} ({detail})");
+                        }
                         yield AgentTurnEvent::ToolStarted { tool_use_id, tool_name, display_title };
                     }
                     EngineEvent::ToolUseDone { tool_use_id, tool_name, is_error, .. } => {
@@ -814,6 +858,24 @@ impl AgentPort for CliAgentPort {
                         };
                     }
                     EngineEvent::MessageStop { full_text, stop_reason } => {
+                        let to_save = if !full_text.trim().is_empty() {
+                            full_text.clone()
+                        } else {
+                            acc_assistant.clone()
+                        };
+                        if !to_save.trim().is_empty() {
+                            let db_c = db_persist.clone();
+                            let sid_c = sid_log.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                if let Ok(shard) = db_c.open_session(&sid_c) {
+                                    let _ = shard.write(|w| {
+                                        let _ = w.append("assistant", &to_save)?;
+                                        Ok(())
+                                    });
+                                }
+                            })
+                            .await;
+                        }
                         yield AgentTurnEvent::TurnCompleted { full_text, stop_reason };
                         break;
                     }

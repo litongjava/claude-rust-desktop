@@ -448,7 +448,6 @@ impl ImHub {
         // Mid-turn intermediate progress budget (bounded on quota-limited channels like WeChat).
         let max_intermediate = if caps.reply_window_quota.is_some() { 3usize } else { 12usize };
         let mut intermediate_sent = 0usize;
-        let mut last_progress_sent: Option<Instant> = None;
         let mut flushed_any_intermediate = false;
 
         while let Some(ev) = stream.next().await {
@@ -476,13 +475,10 @@ impl ImHub {
                 AgentTurnEvent::ThinkingDelta(_) => {
                     // Explicitly filtered out from IM replies (mirrors dsh-wechat POSTMORTEM).
                 }
-                AgentTurnEvent::ToolStarted {
-                    tool_name,
-                    display_title,
-                    ..
-                } => {
-                    // On non-streaming channels (e.g. WeChat), push intermediate assistant text
-                    // or throttled tool progress so multi-step tasks never look silent/hung.
+                AgentTurnEvent::ToolStarted { .. } => {
+                    // On non-streaming channels (e.g. WeChat), flush any real intermediate
+                    // assistant explanation written before a tool call, but do NOT send
+                    // synthetic tool-status notifications.
                     if caps.stream_mode == StreamMode::None && intermediate_sent < max_intermediate {
                         let pending_text = accumulated.trim().to_string();
                         if !pending_text.is_empty() {
@@ -491,16 +487,6 @@ impl ImHub {
                                 accumulated.clear();
                                 intermediate_sent += 1;
                                 flushed_any_intermediate = true;
-                                last_progress_sent = Some(Instant::now());
-                            }
-                        } else if last_progress_sent
-                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
-                        {
-                            let label = display_title.as_deref().unwrap_or(&tool_name);
-                            let note = format!("🔧 正在执行：{label}…");
-                            if ch.send(&target, OutboundMessage::text(note)).await.is_ok() {
-                                intermediate_sent += 1;
-                                last_progress_sent = Some(Instant::now());
                             }
                         }
                     }
