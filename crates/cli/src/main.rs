@@ -111,6 +111,7 @@ mod stats_view;
 mod status_commands;
 mod statusline_commands;
 mod super_agent_tick;
+mod im_commands;
 mod task_commands;
 #[allow(dead_code)]
 mod terminal;
@@ -672,6 +673,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
     // imports anything automatically.
     if let Some(Commands::Tasks { action }) = &cli.command {
         return task_commands::run(&paths, action);
+    }
+    if let Some(Commands::Im { json, action }) = &cli.command {
+        let resolved = action
+            .clone()
+            .unwrap_or(args::ImCommands::Status { json: *json });
+        return im_commands::run(&paths, &resolved).await;
     }
     if let Some(Commands::Tool { name, args }) = &cli.command {
         if let Some(path) = &cli.path {

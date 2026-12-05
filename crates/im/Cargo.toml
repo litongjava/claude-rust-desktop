@@ -1,0 +1,34 @@
+[package]
+name = "deepseek-code-im"
+version.workspace = true
+edition.workspace = true
+description = "Unified IM channel standard, shared hub, and built-in channel adapters (WeChat iLink, Feishu, Lark, DingTalk, Telegram) for deepseek-code"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls"], default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+# WeChat iLink crypto & QR rendering
+aes = "0.8"
+cipher = { version = "0.4", features = ["block-padding"] }
+ecb = "0.1"
+hex = "0.4"
+md-5 = "0.10"
+qrcode = "0.14"
+rand = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }

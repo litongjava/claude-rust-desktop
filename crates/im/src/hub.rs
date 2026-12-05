@@ -1,0 +1,687 @@
+//! `ImHub`: shared, channel-agnostic IM runtime for `deepseek-code`.
+//!
+//! Responsibilities:
+//! - Registry and lifecycle management of all built-in [`ImChannel`] instances.
+//! - Inbound event pipeline: deduplication, sender allowlist & group-mention guard,
+//!   pending notification flush, pending approval/question settlement, slash-command
+//!   routing, and agent turn execution.
+//! - Capability-driven degradation: streaming edit vs final reply, native buttons vs
+//!   numbered text prompts, and reply overflow (> `max_reply_chars`) to `.md` file.
+
+use crate::agent_port::{AgentPort, AgentTurnEvent, PermissionDecision, PromptInput};
+use crate::channel::{
+    ActionButton, Attachment, AttachmentKind, ButtonMode, CardActionEvent, ChannelStatus,
+    ChatTarget, ImChannel, InboundEvent, InboundMessage, LoginSession, OutboundMessage, StreamMode,
+};
+use crate::interactions::{
+    format_approval_prompt, format_question_prompt, InteractionManager, InteractionResolution,
+};
+use crate::router::{RouteOutcome, SessionRouter};
+use crate::state::{ImStateStore, PendingNotification};
+use crate::{ImError, ImResult};
+use chrono::Utc;
+use futures::StreamExt;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, RwLock};
+use tokio_util::sync::CancellationToken;
+
+const TYPING_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+const STREAM_EDIT_MIN_INTERVAL: Duration = Duration::from_millis(600);
+
+pub struct ImHub {
+    agent: Arc<dyn AgentPort>,
+    state: Arc<ImStateStore>,
+    interactions: Arc<InteractionManager>,
+    router: Arc<SessionRouter>,
+    channels: RwLock<HashMap<String, Arc<dyn ImChannel>>>,
+    running: RwLock<HashMap<String, CancellationToken>>,
+    /// Sessions where the user granted option 3 ("allow all permissions in this session").
+    /// Strictly keyed by `session_id` so multi-user isolation is preserved.
+    session_allow_all: RwLock<HashSet<String>>,
+    inbound_tx: mpsc::Sender<InboundEvent>,
+    media_dir: PathBuf,
+}
+
+impl ImHub {
+    /// Construct a new `ImHub` and spawn its background inbound event dispatcher.
+    pub fn new(
+        agent: Arc<dyn AgentPort>,
+        state: Arc<ImStateStore>,
+        media_dir: PathBuf,
+    ) -> Arc<Self> {
+        let interactions = Arc::new(InteractionManager::new());
+        let router = Arc::new(SessionRouter::new(agent.clone(), state.clone()));
+        let (inbound_tx, mut inbound_rx) = mpsc::channel::<InboundEvent>(256);
+
+        let hub = Arc::new(Self {
+            agent,
+            state,
+            interactions,
+            router,
+            channels: RwLock::new(HashMap::new()),
+            running: RwLock::new(HashMap::new()),
+            session_allow_all: RwLock::new(HashSet::new()),
+            inbound_tx,
+            media_dir,
+        });
+
+        let hub_bg = hub.clone();
+        tokio::spawn(async move {
+            while let Some(event) = inbound_rx.recv().await {
+                let h = hub_bg.clone();
+                tokio::spawn(async move {
+                    h.handle_event(event).await;
+                });
+            }
+        });
+
+        hub
+    }
+
+    pub fn state(&self) -> &Arc<ImStateStore> {
+        &self.state
+    }
+
+    pub async fn register_channel(&self, channel: Arc<dyn ImChannel>) {
+        self.channels
+            .write()
+            .await
+            .insert(channel.id().to_string(), channel);
+    }
+
+    pub async fn get_channel(&self, channel_id: &str) -> ImResult<Arc<dyn ImChannel>> {
+        self.channels
+            .read()
+            .await
+            .get(channel_id)
+            .cloned()
+            .ok_or_else(|| ImError::ChannelNotFound(channel_id.to_string()))
+    }
+
+    pub async fn list_statuses(&self) -> Vec<ChannelStatus> {
+        let channels: Vec<_> = self.channels.read().await.values().cloned().collect();
+        let mut statuses = Vec::with_capacity(channels.len());
+        for ch in channels {
+            statuses.push(ch.status().await);
+        }
+        statuses.sort_by(|a, b| a.channel_id.cmp(&b.channel_id));
+        statuses
+    }
+
+    /// Start a registered channel's inbound monitor loop (idempotent: stops any prior run).
+    pub async fn start_channel(&self, channel_id: &str) -> ImResult<()> {
+        let ch = self.get_channel(channel_id).await?;
+        self.stop_channel(channel_id).await;
+
+        let cancel = CancellationToken::new();
+        self.running
+            .write()
+            .await
+            .insert(channel_id.to_string(), cancel.clone());
+
+        let tx = self.inbound_tx.clone();
+        let cid = channel_id.to_string();
+        tokio::spawn(async move {
+            if let Err(err) = ch.start(tx, cancel).await {
+                tracing::error!(module = "IM_Hub", channel = %cid, "Channel monitor exited with error: {err}");
+            }
+        });
+        Ok(())
+    }
+
+    /// Stop a running channel monitor loop.
+    pub async fn stop_channel(&self, channel_id: &str) {
+        if let Some(cancel) = self.running.write().await.remove(channel_id) {
+            cancel.cancel();
+        }
+    }
+
+    /// Start an interactive QR login flow on the given channel.
+    pub async fn start_login(&self, channel_id: &str) -> ImResult<LoginSession> {
+        let ch = self.get_channel(channel_id).await?;
+        ch.start_login().await
+    }
+
+    /// Disconnect a channel and stop its monitor.
+    pub async fn disconnect_channel(&self, channel_id: &str) -> ImResult<()> {
+        self.stop_channel(channel_id).await;
+        let ch = self.get_channel(channel_id).await?;
+        ch.disconnect().await
+    }
+
+    /// Proactively notify a target chat. If the channel rejects with
+    /// [`ImError::ReplyWindowClosed`], queue the notification for delivery when
+    /// the user next writes.
+    pub async fn notify(
+        &self,
+        target: &ChatTarget,
+        text: String,
+        file_path: Option<PathBuf>,
+    ) -> ImResult<bool> {
+        let ch = self.get_channel(&target.channel_id).await?;
+        let mut msg = OutboundMessage {
+            text: text.clone(),
+            proactive: true,
+            ..Default::default()
+        };
+        if let Some(ref p) = file_path {
+            if p.exists() {
+                let filename = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string();
+                msg.attachments.push(Attachment {
+                    kind: AttachmentKind::from_path(p),
+                    path: p.clone(),
+                    filename,
+                    mime_type: None,
+                    transcript: None,
+                });
+            }
+        }
+
+        match ch.send(target, msg).await {
+            Ok(_) => Ok(true),
+            Err(ImError::ReplyWindowClosed(_)) => {
+                self.state
+                    .enqueue_pending_notification(PendingNotification {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        target: target.clone(),
+                        text,
+                        file_path,
+                        created_at: Utc::now(),
+                    })
+                    .await?;
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn handle_event(self: Arc<Self>, event: InboundEvent) {
+        match event {
+            InboundEvent::Message(msg) => {
+                if let Err(err) = self.handle_message(msg).await {
+                    tracing::error!(module = "IM_Hub", "Failed to handle inbound message: {err}");
+                }
+            }
+            InboundEvent::CardAction(action) => {
+                if let Err(err) = self.handle_card_action(action).await {
+                    tracing::error!(module = "IM_Hub", "Failed to handle card action: {err}");
+                }
+            }
+            InboundEvent::AuthStateChanged { channel_id, state } => {
+                tracing::info!(module = "IM_Hub", channel = %channel_id, ?state, "Channel auth state changed");
+            }
+        }
+    }
+
+    async fn handle_card_action(&self, action: CardActionEvent) -> ImResult<()> {
+        let conv_key = action.target.conversation_key();
+        // Callback format: "approve|<request_id>|allow|deny|cancel"
+        let parts: Vec<&str> = action.callback_data.split('|').collect();
+        if parts.len() == 3 && parts[0] == "approve" {
+            let decision = match parts[2] {
+                "allow" => PermissionDecision::AllowOnce,
+                "allow_session" => PermissionDecision::AllowSession,
+                "deny" => PermissionDecision::Deny,
+                _ => PermissionDecision::Cancel,
+            };
+            if let Some(InteractionResolution::Approval {
+                session_id,
+                request_id,
+                decision,
+            }) = self
+                .interactions
+                .resolve_approval_callback(&conv_key, parts[1], decision)
+                .await
+            {
+                if decision == PermissionDecision::AllowSession {
+                    self.session_allow_all.write().await.insert(session_id.clone());
+                }
+                self.agent
+                    .respond_permission(&session_id, &request_id, decision)
+                    .await?;
+                let ch = self.get_channel(&action.target.channel_id).await?;
+                let ack = match decision {
+                    PermissionDecision::AllowOnce => "✅ 已允许该工具调用。",
+                    PermissionDecision::AllowSession => "✅ 已允许，本会话后续工具调用将自动放行。",
+                    PermissionDecision::Deny => "❌ 已拒绝该工具调用。",
+                    PermissionDecision::Cancel => "🛑 已取消。",
+                };
+                let _ = ch.send(&action.target, OutboundMessage::text(ack)).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_message(&self, msg: InboundMessage) -> ImResult<()> {
+        let channel_id = &msg.target.channel_id;
+        let ch = self.get_channel(channel_id).await?;
+
+        // 1. Deduplicate replayed messages
+        if self.state.mark_seen(channel_id, &msg.message_id).await? {
+            tracing::debug!(module = "IM_Hub", channel = %channel_id, msg_id = %msg.message_id, "Dropping duplicate message");
+            return Ok(());
+        }
+
+        // 2. Sender allowlist & group-mention policy
+        let (allowed, require_mention, max_reply_chars) = self
+            .state
+            .read(|s| {
+                let list = s.settings.allowed_senders.get(channel_id);
+                let ok = match list {
+                    Some(ids) if !ids.is_empty() => ids.iter().any(|id| id == &msg.sender_id),
+                    _ => true,
+                };
+                (ok, s.settings.group_require_mention, s.settings.max_reply_chars)
+            })
+            .await;
+
+        if !allowed {
+            tracing::warn!(module = "IM_Hub", channel = %channel_id, sender = %msg.sender_id, "Blocked unauthorized sender");
+            return Ok(());
+        }
+        if msg.is_group && require_mention && !msg.mentioned_bot {
+            return Ok(());
+        }
+
+        // 3. Flush any pending proactive notifications now that reply window is open
+        self.flush_pending_notifications(&ch, &msg.target).await;
+
+        let conv_key = msg.target.conversation_key();
+
+        // 4. If a pending approval/question exists and user sent text, settle it first
+        if msg.attachments.is_empty() && !msg.text.trim().is_empty() {
+            if let Some(resolution) = self
+                .interactions
+                .try_resolve_text(&conv_key, &msg.text)
+                .await
+            {
+                match resolution {
+                    InteractionResolution::Approval {
+                        session_id,
+                        request_id,
+                        decision,
+                    } => {
+                        if decision == PermissionDecision::AllowSession {
+                            self.session_allow_all.write().await.insert(session_id.clone());
+                        }
+                        self.agent
+                            .respond_permission(&session_id, &request_id, decision)
+                            .await?;
+                        let ack = match decision {
+                            PermissionDecision::AllowOnce => "✅ 已允许该工具调用。",
+                            PermissionDecision::AllowSession => "✅ 已允许，本会话后续工具调用将自动放行。",
+                            PermissionDecision::Deny => "❌ 已拒绝该工具调用。",
+                            PermissionDecision::Cancel => "🛑 已取消。",
+                        };
+                        let _ = ch.send(&msg.target, OutboundMessage::text(ack)).await;
+                        return Ok(());
+                    }
+                    InteractionResolution::Question {
+                        session_id,
+                        request_id,
+                        answer,
+                    } => {
+                        self.agent
+                            .respond_question(&session_id, &request_id, answer)
+                            .await?;
+                        let _ = ch
+                            .send(&msg.target, OutboundMessage::text("✅ 已收到你的回答，继续执行中…"))
+                            .await;
+                        return Ok(());
+                    }
+                    InteractionResolution::Reprompt(prompt) => {
+                        let _ = ch.send(&msg.target, OutboundMessage::text(prompt)).await;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        // 5. Route slash commands vs agent prompt
+        match self
+            .router
+            .route(&msg.target, &msg.text, !msg.attachments.is_empty())
+            .await?
+        {
+            RouteOutcome::Reply(reply) => {
+                self.send_and_cache(&ch, &msg.target, OutboundMessage::text(reply))
+                    .await?;
+                Ok(())
+            }
+            RouteOutcome::Prompt {
+                session_id,
+                workspace_path,
+                mode,
+                notice,
+            } => {
+                if let Some(n) = notice {
+                    let _ = self
+                        .send_and_cache(&ch, &msg.target, OutboundMessage::text(n))
+                        .await;
+                }
+
+                // Resolve quote text if channel only gave us quote_message_id
+                let quote_text = match (&msg.quote_text, &msg.quote_message_id) {
+                    (Some(t), _) if !t.is_empty() => Some(t.clone()),
+                    (_, Some(qid)) => self
+                        .state
+                        .lookup_sent(&conv_key, qid)
+                        .await
+                        .map(|r| r.text),
+                    _ => None,
+                };
+
+                self.execute_turn(
+                    ch,
+                    msg.target,
+                    session_id,
+                    PromptInput {
+                        text: msg.text,
+                        attachments: msg.attachments,
+                        mode,
+                        workspace_path,
+                        quote_text,
+                    },
+                    max_reply_chars,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn execute_turn(
+        &self,
+        ch: Arc<dyn ImChannel>,
+        target: ChatTarget,
+        session_id: String,
+        input: PromptInput,
+        max_reply_chars: usize,
+    ) -> ImResult<()> {
+        let caps = ch.capabilities();
+        let conv_key = target.conversation_key();
+
+        // Spawn periodic typing refresh if supported
+        let typing_cancel = CancellationToken::new();
+        if caps.supports_typing {
+            let ch_t = ch.clone();
+            let target_t = target.clone();
+            let cancel_t = typing_cancel.clone();
+            tokio::spawn(async move {
+                let _ = ch_t.set_typing(&target_t, true).await;
+                let mut tick = tokio::time::interval(TYPING_REFRESH_INTERVAL);
+                tick.tick().await;
+                loop {
+                    tokio::select! {
+                        _ = cancel_t.cancelled() => {
+                            let _ = ch_t.set_typing(&target_t, false).await;
+                            break;
+                        }
+                        _ = tick.tick() => {
+                            let _ = ch_t.set_typing(&target_t, true).await;
+                        }
+                    }
+                }
+            });
+        }
+
+        let mut stream = match self.agent.prompt(&session_id, input).await {
+            Ok(s) => s,
+            Err(err) => {
+                typing_cancel.cancel();
+                let _ = ch
+                    .send(&target, OutboundMessage::text(format!("❌ 执行失败：{err}")))
+                    .await;
+                return Err(err);
+            }
+        };
+
+        let mut accumulated = String::new();
+        let mut live_receipt = None;
+        let mut last_edit = Instant::now() - STREAM_EDIT_MIN_INTERVAL;
+
+        while let Some(ev) = stream.next().await {
+            match ev {
+                AgentTurnEvent::TextDelta(delta) => {
+                    accumulated.push_str(&delta);
+                    if caps.stream_mode != StreamMode::None
+                        && last_edit.elapsed() >= STREAM_EDIT_MIN_INTERVAL
+                        && !accumulated.trim().is_empty()
+                    {
+                        let preview = truncate_chars(&accumulated, caps.max_text_chars.min(max_reply_chars));
+                        match &live_receipt {
+                            None => {
+                                if let Ok(r) = ch.send(&target, OutboundMessage::text(preview)).await {
+                                    live_receipt = Some(r);
+                                }
+                            }
+                            Some(r) => {
+                                let _ = ch.edit(&target, r, OutboundMessage::text(preview)).await;
+                            }
+                        }
+                        last_edit = Instant::now();
+                    }
+                }
+                AgentTurnEvent::ThinkingDelta(_) => {
+                    // Explicitly filtered out from IM replies (mirrors dsh-wechat POSTMORTEM).
+                }
+                AgentTurnEvent::ApprovalRequested {
+                    request_id,
+                    tool_use_id,
+                    tool_name,
+                    input,
+                } => {
+                    // If user previously selected option 3 for THIS session, auto-approve immediately.
+                    if self.session_allow_all.read().await.contains(&session_id) {
+                        let _ = self
+                            .agent
+                            .respond_permission(&session_id, &request_id, PermissionDecision::AllowOnce)
+                            .await;
+                        continue;
+                    }
+                    self.interactions
+                        .register_approval(
+                            conv_key.clone(),
+                            session_id.clone(),
+                            request_id.clone(),
+                            tool_use_id,
+                            tool_name.clone(),
+                            input.clone(),
+                        )
+                        .await;
+                    let mut out = OutboundMessage::text(format_approval_prompt(&tool_name, &input));
+                    if caps.buttons == ButtonMode::NativeCallback {
+                        out.buttons = vec![
+                            ActionButton {
+                                label: "允许一次".into(),
+                                callback_data: format!("approve|{request_id}|allow"),
+                                primary: true,
+                                danger: false,
+                            },
+                            ActionButton {
+                                label: "本会话全部允许".into(),
+                                callback_data: format!("approve|{request_id}|allow_session"),
+                                primary: false,
+                                danger: false,
+                            },
+                            ActionButton {
+                                label: "拒绝".into(),
+                                callback_data: format!("approve|{request_id}|deny"),
+                                primary: false,
+                                danger: true,
+                            },
+                        ];
+                    }
+                    let _ = ch.send(&target, out).await;
+                }
+                AgentTurnEvent::QuestionRequested {
+                    request_id,
+                    tool_use_id,
+                    question,
+                    options,
+                    multi_select,
+                } => {
+                    self.interactions
+                        .register_question(
+                            conv_key.clone(),
+                            session_id.clone(),
+                            request_id,
+                            tool_use_id,
+                            question.clone(),
+                            options.clone(),
+                            multi_select,
+                        )
+                        .await;
+                    let text = format_question_prompt(&question, &options, multi_select);
+                    let _ = ch.send(&target, OutboundMessage::text(text)).await;
+                }
+                AgentTurnEvent::TurnCompleted { full_text, .. } => {
+                    if !full_text.trim().is_empty() {
+                        accumulated = full_text;
+                    }
+                    break;
+                }
+                AgentTurnEvent::TurnFailed { error } => {
+                    accumulated = format!("❌ 执行出错：{error}");
+                    break;
+                }
+                AgentTurnEvent::TurnStarted { .. }
+                | AgentTurnEvent::ToolStarted { .. }
+                | AgentTurnEvent::ToolFinished { .. } => {}
+            }
+        }
+
+        typing_cancel.cancel();
+        let _ = self.interactions.clear(&conv_key).await;
+
+        let final_text = accumulated.trim().to_string();
+        if final_text.is_empty() {
+            return Ok(());
+        }
+
+        let effective_limit = caps.max_text_chars.min(max_reply_chars);
+        if final_text.chars().count() > effective_limit {
+            if caps.supports_media_send {
+                // Overflow long reply to a `.md` attachment (same strategy as dsh-wechat)
+                if let Ok(md_path) = self.write_overflow_markdown(&final_text) {
+                    let preview = format!(
+                        "{}…\n\n（完整回复共 {} 字，已作为附件发送）",
+                        truncate_chars(&final_text, 600),
+                        final_text.chars().count()
+                    );
+                    let att = Attachment {
+                        kind: AttachmentKind::File,
+                        path: md_path,
+                        filename: format!("reply-{}.md", Utc::now().format("%H%M%S")),
+                        mime_type: Some("text/markdown".into()),
+                        transcript: None,
+                    };
+                    self.send_and_cache(&ch, &target, OutboundMessage::attachment(att, Some(preview)))
+                        .await?;
+                    return Ok(());
+                }
+            }
+            // Fallback: chunk by character boundary
+            for chunk in chunk_text(&final_text, effective_limit) {
+                self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
+                    .await?;
+            }
+        } else if let Some(receipt) = live_receipt {
+            let _ = ch.edit(&target, &receipt, OutboundMessage::text(final_text.clone())).await;
+            let _ = self
+                .state
+                .record_sent(&conv_key, receipt.message_id, final_text)
+                .await;
+        } else {
+            self.send_and_cache(&ch, &target, OutboundMessage::text(final_text))
+                .await?;
+        }
+
+        Ok(())
+    }
+
+    async fn send_and_cache(
+        &self,
+        ch: &Arc<dyn ImChannel>,
+        target: &ChatTarget,
+        msg: OutboundMessage,
+    ) -> ImResult<()> {
+        let text_copy = msg.text.clone();
+        let receipt = ch.send(target, msg).await?;
+        if !text_copy.is_empty() {
+            let _ = self
+                .state
+                .record_sent(&target.conversation_key(), receipt.message_id, text_copy)
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn flush_pending_notifications(&self, ch: &Arc<dyn ImChannel>, target: &ChatTarget) {
+        let Ok(due) = self.state.drain_pending_for(target).await else {
+            return;
+        };
+        for notif in due {
+            let mut msg = OutboundMessage::text(notif.text.clone());
+            if let Some(ref p) = notif.file_path {
+                if p.exists() {
+                    let filename = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    msg.attachments.push(Attachment {
+                        kind: AttachmentKind::from_path(p),
+                        path: p.clone(),
+                        filename,
+                        mime_type: None,
+                        transcript: None,
+                    });
+                }
+            }
+            if let Err(ImError::ReplyWindowClosed(_)) = ch.send(target, msg).await {
+                let _ = self.state.enqueue_pending_notification(notif).await;
+                break;
+            }
+        }
+    }
+
+    fn write_overflow_markdown(&self, content: &str) -> ImResult<PathBuf> {
+        let dir = self.media_dir.join("overflow");
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("reply-{}.md", uuid::Uuid::new_v4()));
+        std::fs::write(&path, content)?;
+        Ok(path)
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
+fn chunk_text(s: &str, max_chars: usize) -> Vec<String> {
+    if max_chars == 0 {
+        return vec![s.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut count = 0;
+    for ch in s.chars() {
+        current.push(ch);
+        count += 1;
+        if count >= max_chars {
+            chunks.push(std::mem::take(&mut current));
+            count = 0;
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}

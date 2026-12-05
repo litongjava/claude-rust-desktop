@@ -287,8 +287,172 @@ async fn im_status_stream_handler(
     Ok(response)
 }
 
+// ---- Unified `deepseek-code-im` channel & QR login routes ----
+
+async fn im_channels_list(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let channels = state.im_runtime.hub.list_statuses().await;
+    Json(json!({ "channels": channels }))
+}
+
+async fn im_channel_start(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.im_runtime.hub.start_channel(&id).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok", "channel_id": id }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+async fn im_channel_stop(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> Json<serde_json::Value> {
+    state.im_runtime.hub.stop_channel(&id).await;
+    Json(json!({ "status": "ok", "channel_id": id }))
+}
+
+async fn im_channel_disconnect(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.im_runtime.hub.disconnect_channel(&id).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok", "channel_id": id }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+async fn im_channel_login_start(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.im_runtime.start_qr_login(&id).await {
+        Ok((session_id, auth_state)) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "ok",
+                "channel_id": id,
+                "session_id": session_id,
+                "auth_state": auth_state,
+            })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+async fn im_channel_login_status(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> Json<serde_json::Value> {
+    match state.im_runtime.login_status(&id).await {
+        Some((session_id, auth_state)) => Json(json!({
+            "status": "ok",
+            "channel_id": id,
+            "session_id": session_id,
+            "auth_state": auth_state,
+        })),
+        None => {
+            let ch_status = state
+                .im_runtime
+                .hub
+                .get_channel(&id)
+                .await
+                .ok();
+            let current = match ch_status {
+                Some(ch) => Some(ch.status().await.state),
+                None => None,
+            };
+            Json(json!({
+                "status": "idle",
+                "channel_id": id,
+                "auth_state": current,
+            }))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct VerifyCodeBody {
+    code: String,
+}
+
+async fn im_channel_login_verify(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+    Json(body): Json<VerifyCodeBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    match state.im_runtime.submit_verify_code(&id, body.code).await {
+        Ok(()) => (StatusCode::OK, Json(json!({ "status": "ok" }))),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
+async fn im_channel_login_cancel(
+    Path(id): Path<String>,
+    State(state): State<AppState>,
+) -> Json<serde_json::Value> {
+    state.im_runtime.cancel_login(&id).await;
+    Json(json!({ "status": "ok" }))
+}
+
+#[derive(Deserialize)]
+struct ImNotifyBody {
+    channel_id: String,
+    account_id: String,
+    chat_id: String,
+    thread_id: Option<String>,
+    text: String,
+    file_path: Option<String>,
+}
+
+async fn im_notify_handler(
+    State(state): State<AppState>,
+    Json(body): Json<ImNotifyBody>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let target = deepseek_code_im::channel::ChatTarget {
+        channel_id: body.channel_id,
+        account_id: body.account_id,
+        chat_id: body.chat_id,
+        thread_id: body.thread_id,
+    };
+    let file = body.file_path.map(std::path::PathBuf::from);
+    match state.im_runtime.hub.notify(&target, body.text, file).await {
+        Ok(delivered) => (
+            StatusCode::OK,
+            Json(json!({ "status": "ok", "delivered": delivered, "queued": !delivered })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "message": e.to_string() })),
+        ),
+    }
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
+        // Unified `deepseek-code-im` channel standard routes
+        .route("/api/im/channels", get(im_channels_list))
+        .route("/api/im/channels/{id}/start", post(im_channel_start))
+        .route("/api/im/channels/{id}/stop", post(im_channel_stop))
+        .route("/api/im/channels/{id}/disconnect", post(im_channel_disconnect))
+        .route("/api/im/channels/{id}/login/start", post(im_channel_login_start))
+        .route("/api/im/channels/{id}/login/status", get(im_channel_login_status))
+        .route("/api/im/channels/{id}/login/verify", post(im_channel_login_verify))
+        .route("/api/im/channels/{id}/login/cancel", post(im_channel_login_cancel))
+        .route("/api/im/notify", post(im_notify_handler))
+        // Legacy routes (retained for backward compatibility)
         .route("/api/im/webhook/{platform}", post(im_webhook_handler))
         .route("/api/im/connections", get(im_connections_list))
         .route("/api/im/send", post(im_send_handler))

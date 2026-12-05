@@ -11,6 +11,10 @@ path = "src/main.rs"
 
 [dependencies]
 deepseek-code-core = { path = "../core", default-features = false }
+deepseek-code-im = { path = "../im" }
+futures = "0.3"
+async-stream = "0.3"
+async-trait = "0.1"
 rusqlite = { version = "0.31", features = ["bundled", "chrono"] }
 anyhow = "1"
 clap = { version = "4.5", features = ["derive", "env"] }
@@ -56,9 +60,6 @@ png = "0.18"
 
 [dev-dependencies]
 axum = "0.8"
-# Streams the held SSE fixture: the first frame is sent immediately and the
-# completion frames wait for the test. Test-only; already in the workspace lock.
-futures = "0.3"
 # Paused/virtual time for the admission-window regression tests. This unions a
 # feature onto the existing `tokio` dependency for test builds only; it changes
 # no version and no product API.

@@ -1,3 +1,4 @@
+pub mod im_runtime;
 pub mod routes;
 pub mod server_mode;
 
@@ -417,6 +418,12 @@ impl BridgeServer {
             github: Arc::new(deepseek_code_core::services::github_connector::GithubConnector::new(
                 self.data_dir.as_ref().clone(),
             )),
+            im_runtime: im_runtime::ImRuntime::initialize(
+                self.data_dir.as_ref(),
+                self.db_manager.clone(),
+                self.native_engine.clone(),
+                self.config_manager.clone(),
+            ),
         };
         tracing::info!(module = "Bridge", "Database manager ready");
 

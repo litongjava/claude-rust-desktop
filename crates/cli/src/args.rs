@@ -457,6 +457,14 @@ pub enum Commands {
         #[command(subcommand)]
         action: TasksCommands,
     },
+    /// Built-in IM channel management (`dcl im` shows status; `dcl im login|run|disconnect`).
+    Im {
+        /// Output status as JSON when invoked without a subcommand (`dcl im --json`).
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<ImCommands>,
+    },
     /// Internal: run a Workflow script started by the Workflow tool.
     #[command(hide = true)]
     WorkflowRun {
@@ -641,6 +649,65 @@ pub enum Commands {
         /// Arguments forwarded to the utility (pass `--help` for its options).
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+}
+
+#[derive(Debug, Subcommand, Clone)]
+pub enum ImCommands {
+    /// Login / configure a built-in IM channel (`wechat`, `feishu`, `lark`, `dingtalk`, `telegram`) and show updated status.
+    Login {
+        /// Channel identifier: `wechat` (QR), `feishu`, `lark`, `dingtalk`, or `telegram`.
+        #[arg(default_value = "wechat")]
+        channel: String,
+        /// App ID (`feishu` / `lark`) or App Key (`dingtalk`).
+        #[arg(long)]
+        app_id: Option<String>,
+        /// App Secret (`feishu` / `lark` / `dingtalk`).
+        #[arg(long)]
+        app_secret: Option<String>,
+        /// Bot token (`telegram`).
+        #[arg(long)]
+        token: Option<String>,
+        /// Optional bot username (`telegram`) or robot code (`dingtalk`).
+        #[arg(long)]
+        robot_code: Option<String>,
+        /// Optional custom robot webhook URL (`dingtalk`).
+        #[arg(long)]
+        webhook_url: Option<String>,
+        /// Optional friendly display name / alias for this account (e.g. "Work WeChat").
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Set a friendly display name / alias for an existing IM account.
+    Rename {
+        /// Channel identifier (`wechat`, `feishu`, `lark`, `dingtalk`, `telegram`).
+        channel: String,
+        /// Account ID to rename (see `dcl im`).
+        account_id: String,
+        /// Friendly nickname / alias.
+        name: String,
+    },
+    /// Run built-in IM channels in the foreground and bridge messages to DeepSeek Code.
+    Run {
+        /// Default workspace directory for new IM sessions (defaults to current directory).
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Override default model ID for IM sessions.
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Show configured built-in IM channels and connection state (same as running `dcl im`).
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disconnect and remove saved credentials for a built-in IM channel.
+    Disconnect {
+        #[arg(default_value = "wechat")]
+        channel: String,
+        /// Optional specific account_id to disconnect (omit to disconnect all accounts on this channel).
+        #[arg(long)]
+        account: Option<String>,
     },
 }
 

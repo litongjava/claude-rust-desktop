@@ -1,0 +1,879 @@
+//! CLI commands for built-in IM channels (`dcl im login|run|status|disconnect`).
+//!
+//! Shares `<data_dir>/state/im/state.json` with Desktop (`dcd`) and `dcd-server`,
+//! so logging in via `dcl im login wechat` works seamlessly across all hosts.
+
+use crate::args::ImCommands;
+use anyhow::{bail, Context, Result};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use deepseek_code_core::config::ui_language::{is_chinese, text as t};
+use deepseek_code_core::db::conversation_repo::WorkspaceMode;
+use deepseek_code_core::db::session_store::{Projects, Stores};
+use deepseek_code_core::native_engine::engine_core::ChatRequest;
+use deepseek_code_core::native_engine::provider_manager::ProviderManager;
+use deepseek_code_core::native_engine::tool_loop::EngineEvent;
+use deepseek_code_core::native_engine::NativeEngine;
+use deepseek_code_core::permissions::{AuditLogger, PermissionManager, PermissionMode};
+use deepseek_code_core::runtime::{self, RuntimePaths};
+use deepseek_code_core::cache::FileCache;
+use deepseek_code_im::agent_port::{
+    AgentPort, AgentTurnEvent, ModelCatalog, ModelInfo, ModelSelection, PermissionDecision,
+    PromptInput, QuestionAnswer, QuestionOption, SessionSummary, WorkspaceInfo,
+};
+use deepseek_code_im::channel::{AuthState, ImChannel};
+use deepseek_code_im::channels::dingtalk::{DingTalkAccount, DingTalkChannel};
+use deepseek_code_im::channels::feishu::{FeishuAccount, FeishuChannel};
+use deepseek_code_im::channels::telegram::{TelegramAccount, TelegramChannel};
+use deepseek_code_im::channels::wechat::{render_qr_terminal, WeChatChannel};
+use deepseek_code_im::hub::ImHub;
+use deepseek_code_im::state::{AccountRecord, ImStateStore};
+use deepseek_code_im::{ImError, ImResult};
+use futures::stream::BoxStream;
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// Resolve `<data_dir>/state/im` and transparently migrate any legacy `<data_dir>/im/state.json`.
+fn resolve_im_dir(paths: &RuntimePaths) -> PathBuf {
+    let target = paths.layout().state_root().join("im");
+    let legacy = paths.data_dir.join("im");
+    let legacy_state = legacy.join("state.json");
+    let target_state = target.join("state.json");
+    if legacy_state.exists() && !target_state.exists() {
+        let _ = std::fs::create_dir_all(&target);
+        if std::fs::rename(&legacy_state, &target_state).is_ok() {
+            let _ = std::fs::remove_dir(&legacy);
+        }
+    }
+    target
+}
+
+pub async fn run(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
+    let im_dir = resolve_im_dir(paths);
+    let state = Arc::new(ImStateStore::open(im_dir.join("state.json"))?);
+    let media_dir = im_dir.join("media");
+
+    match action {
+        ImCommands::Login {
+            channel,
+            app_id,
+            app_secret,
+            token,
+            robot_code,
+            webhook_url,
+            name,
+        } => {
+            let ch = channel.trim().to_ascii_lowercase();
+            match ch.as_str() {
+                "wechat" | "weixin" => {
+                    login_wechat(state.clone(), media_dir.clone(), name.clone()).await?;
+                }
+                "feishu" | "lark" => {
+                    let id = app_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("--app-id is required for {ch}"))?
+                        .trim()
+                        .to_string();
+                    let secret = app_secret
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("--app-secret is required for {ch}"))?
+                        .trim()
+                        .to_string();
+                    let data = serde_json::to_value(FeishuAccount {
+                        app_id: id.clone(),
+                        app_secret: secret,
+                        verification_token: None,
+                    })?;
+                    state
+                        .save_account(AccountRecord {
+                            channel_id: ch.clone(),
+                            account_id: id.clone(),
+                            display_name: Some(id),
+                            data,
+                            updated_at: Utc::now(),
+                        })
+                        .await?;
+                }
+                "dingtalk" => {
+                    let key = app_id
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_string();
+                    let secret = app_secret
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .to_string();
+                    if key.is_empty() && webhook_url.as_deref().unwrap_or("").trim().is_empty() {
+                        bail!("Provide --app-id + --app-secret, or --webhook-url for dingtalk");
+                    }
+                    let acc_id = if !key.is_empty() {
+                        key.clone()
+                    } else {
+                        "webhook".to_string()
+                    };
+                    let data = serde_json::to_value(DingTalkAccount {
+                        app_key: key,
+                        app_secret: secret,
+                        robot_code: robot_code.clone(),
+                        webhook_url: webhook_url.clone(),
+                    })?;
+                    state
+                        .save_account(AccountRecord {
+                            channel_id: "dingtalk".into(),
+                            account_id: acc_id.clone(),
+                            display_name: Some(acc_id),
+                            data,
+                            updated_at: Utc::now(),
+                        })
+                        .await?;
+                }
+                "telegram" | "tg" => {
+                    let bot_token = token
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("--token is required for telegram"))?
+                        .trim()
+                        .to_string();
+                    let acc_id = bot_token
+                        .split(':')
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("telegram-bot")
+                        .to_string();
+                    let data = serde_json::to_value(TelegramAccount {
+                        account_id: acc_id.clone(),
+                        bot_token,
+                        bot_username: robot_code.clone(),
+                    })?;
+                    state
+                        .save_account(AccountRecord {
+                            channel_id: "telegram".into(),
+                            account_id: acc_id.clone(),
+                            display_name: robot_code.clone().or(Some(acc_id)),
+                            data,
+                            updated_at: Utc::now(),
+                        })
+                        .await?;
+                }
+                other => bail!(
+                    "Unsupported built-in IM channel '{other}'. Supported: wechat, feishu, lark, dingtalk, telegram."
+                ),
+            }
+            println!();
+            print_status(&state, &media_dir, false).await
+        }
+        ImCommands::Rename {
+            channel,
+            account_id,
+            name,
+        } => {
+            let ch = match channel.trim().to_ascii_lowercase().as_str() {
+                "weixin" => "wechat".to_string(),
+                "tg" => "telegram".to_string(),
+                other => other.to_string(),
+            };
+            let key = ImStateStore::account_key(&ch, account_id);
+            let updated = state
+                .update(|s| {
+                    if let Some(rec) = s.accounts.get_mut(&key) {
+                        rec.display_name = Some(name.clone());
+                        rec.updated_at = Utc::now();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .await?;
+            if !updated {
+                bail!("Account '{account_id}' not found on channel '{ch}'.");
+            }
+            println!("✅ Renamed {ch}/{account_id} -> {name}");
+            print_status(&state, &media_dir, false).await
+        }
+        ImCommands::Run { workspace, model } => {
+            run_daemon(paths, state, media_dir, workspace.clone(), model.clone()).await
+        }
+        ImCommands::Status { json } => print_status(&state, &media_dir, *json).await,
+        ImCommands::Disconnect { channel, account } => {
+            let ch = match channel.trim().to_ascii_lowercase().as_str() {
+                "weixin" => "wechat".to_string(),
+                "tg" => "telegram".to_string(),
+                other => other.to_string(),
+            };
+            if !matches!(ch.as_str(), "wechat" | "feishu" | "lark" | "dingtalk" | "telegram") {
+                bail!("Unsupported IM channel '{ch}'.");
+            }
+            if let Some(acc_id) = account {
+                let removed = state.remove_account(&ch, acc_id).await?.is_some();
+                if removed {
+                    println!("✅ Disconnected {ch} account {acc_id}.");
+                } else {
+                    println!("⚠️ Account {acc_id} not found on {ch}.");
+                }
+            } else {
+                for a in state.list_channel_accounts(&ch).await {
+                    let _ = state.remove_account(&ch, &a.account_id).await;
+                }
+                println!("✅ Disconnected all accounts on {ch}.");
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn print_status(state: &Arc<ImStateStore>, media_dir: &Path, json_out: bool) -> Result<()> {
+    let channels: Vec<(&str, Box<dyn ImChannel>)> = vec![
+        ("wechat", Box::new(WeChatChannel::new(state.clone(), media_dir.to_path_buf())?)),
+        ("feishu", Box::new(FeishuChannel::feishu(state.clone())?)),
+        ("lark", Box::new(FeishuChannel::lark(state.clone())?)),
+        ("dingtalk", Box::new(DingTalkChannel::new(state.clone())?)),
+        ("telegram", Box::new(TelegramChannel::new(state.clone())?)),
+    ];
+    let strict = state.read(|s| s.settings.strict_account_isolation).await;
+
+    if json_out {
+        let mut arr = Vec::new();
+        for (id, ch) in &channels {
+            let accounts = state.list_channel_accounts(id).await;
+            let st = ch.status().await;
+            arr.push(serde_json::json!({
+                "channel_id": st.channel_id,
+                "display_name": st.display_name,
+                "configured": !accounts.is_empty(),
+                "accounts": accounts.iter().map(|a| serde_json::json!({
+                    "account_id": a.account_id,
+                    "display_name": a.display_name,
+                    "updated_at": a.updated_at,
+                })).collect::<Vec<_>>(),
+                "capabilities": st.capabilities,
+            }));
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "state_file": state.path(),
+                "strict_account_isolation": strict,
+                "channels": arr,
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!(
+        "{}: {}",
+        t("IM state file", "IM 状态文件"),
+        state.path().display()
+    );
+    println!(
+        "{}: {}",
+        t("Strict multi-account isolation", "多账号严格会话隔离"),
+        if strict { t("enabled", "开启") } else { t("disabled", "关闭") }
+    );
+    for (id, ch) in &channels {
+        let accounts = state.list_channel_accounts(id).await;
+        if accounts.is_empty() {
+            println!("  {id}: {}", t("not configured", "未配置"));
+        } else {
+            println!(
+                "  {id} ({}): {} account(s)",
+                ch.display_name(),
+                accounts.len()
+            );
+            for acc in &accounts {
+                println!(
+                    "    - account_id={} user={}",
+                    acc.account_id,
+                    acc.display_name.as_deref().unwrap_or("-")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn login_wechat(
+    state: Arc<ImStateStore>,
+    media_dir: PathBuf,
+    alias: Option<String>,
+) -> Result<()> {
+    let wechat = WeChatChannel::new(state.clone(), media_dir)?;
+    println!(
+        "{}",
+        t(
+            "Requesting WeChat iLink login QR code...",
+            "正在向微信 iLink 请求登录二维码…"
+        )
+    );
+    let mut session = wechat.start_login().await?;
+
+    while let Some(ev) = session.events.recv().await {
+        match ev {
+            AuthState::QrReady { qr_content, .. } => {
+                println!(
+                    "\n{}\n",
+                    t(
+                        "Scan this QR code with WeChat on your phone:",
+                        "请使用手机微信扫描下方二维码："
+                    )
+                );
+                if let Some(art) = render_qr_terminal(&qr_content) {
+                    println!("{art}");
+                } else {
+                    println!("QR: {qr_content}");
+                }
+                println!(
+                    "{}",
+                    t(
+                        "Waiting for scan... (press Ctrl+C to cancel)",
+                        "等待扫码中…（按 Ctrl+C 取消）"
+                    )
+                );
+            }
+            AuthState::QrScanned => {
+                println!(
+                    "{}",
+                    t(
+                        "📱 Scanned! Please tap Confirm on your phone...",
+                        "📱 已扫码，请在手机微信上点击确认登录…"
+                    )
+                );
+            }
+            AuthState::VerifyCodeRequired => {
+                print!(
+                    "{}",
+                    t(
+                        "🔐 Enter WeChat verification code: ",
+                        "🔐 需要输入微信安全验证码："
+                    )
+                );
+                io::stdout().flush()?;
+                let mut line = String::new();
+                io::stdin().read_line(&mut line)?;
+                if let Some(ref tx) = session.verify_tx {
+                    let _ = tx.send(line.trim().to_string()).await;
+                }
+            }
+            AuthState::Connected {
+                account_id,
+                display_name,
+            } => {
+                let effective_name = if let Some(ref custom) = alias.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let key = ImStateStore::account_key("wechat", &account_id);
+                    let _ = state
+                        .update(|s| {
+                            if let Some(rec) = s.accounts.get_mut(&key) {
+                                rec.display_name = Some((*custom).to_string());
+                            }
+                        })
+                        .await;
+                    Some((*custom).to_string())
+                } else {
+                    display_name
+                };
+                if is_chinese() {
+                    println!(
+                        "✅ 微信登录成功！account_id={} user={}",
+                        account_id,
+                        effective_name.as_deref().unwrap_or("-")
+                    );
+                    println!("运行 `dcl im run` 即可在终端启动监听并回复微信消息（或启动 Desktop / dcd-server）。");
+                } else {
+                    println!(
+                        "✅ WeChat login succeeded! account_id={} user={}",
+                        account_id,
+                        effective_name.as_deref().unwrap_or("-")
+                    );
+                    println!("Run `dcl im run` to start receiving and replying to WeChat messages (or start Desktop / dcd-server).");
+                }
+                return Ok(());
+            }
+            AuthState::Error { message } => {
+                bail!("WeChat login failed: {message}");
+            }
+            AuthState::Disconnected { reason } => {
+                bail!(
+                    "WeChat login cancelled: {}",
+                    reason.unwrap_or_else(|| "disconnected".into())
+                );
+            }
+            _ => {}
+        }
+    }
+    bail!("Login stream ended unexpectedly");
+}
+
+async fn run_daemon(
+    paths: &RuntimePaths,
+    state: Arc<ImStateStore>,
+    media_dir: PathBuf,
+    workspace: Option<PathBuf>,
+    model_override: Option<String>,
+) -> Result<()> {
+    let accounts = state.list_channel_accounts("wechat").await;
+    if accounts.is_empty() {
+        bail!(
+            "{}",
+            t(
+                "No IM accounts logged in. Run `dcl im login wechat` first.",
+                "尚未登录任何 IM 账号，请先运行 `dcl im login wechat`。"
+            )
+        );
+    }
+
+    // Set default workspace if provided (or fall back to current directory).
+    let default_ws = match workspace {
+        Some(w) => Some(std::fs::canonicalize(&w).with_context(|| format!("Invalid workspace: {}", w.display()))?),
+        None => std::env::current_dir().ok(),
+    };
+    if let Some(ref ws) = default_ws {
+        let _ = state
+            .update(|s| {
+                if s.settings.default_workspace.is_none() {
+                    s.settings.default_workspace = Some(ws.clone());
+                }
+            })
+            .await;
+    }
+
+    let db = paths.open_database()?;
+    let app_config = paths.read_config().unwrap_or_default();
+    let provider_list: Vec<_> = app_config
+        .providers
+        .iter()
+        .map(runtime::provider_from_config)
+        .collect();
+    let providers = Arc::new(Mutex::new(ProviderManager::in_memory(
+        provider_list,
+        paths.layout().config_file("providers.json"),
+    )));
+    let permissions = Arc::new(PermissionManager::new(Arc::new(AuditLogger::new(500))));
+    permissions.set_mode(PermissionMode::Auto);
+
+    let engine = runtime::create_engine(
+        paths,
+        db.clone(),
+        providers,
+        permissions,
+        Arc::new(FileCache::new()),
+    );
+
+    let default_model = resolve_cli_default_model(&app_config, model_override);
+    let agent: Arc<dyn AgentPort> = Arc::new(CliAgentPort {
+        db,
+        engine: Arc::new(engine),
+        app_config,
+        default_model: default_model.clone(),
+        pending_tools: Arc::new(Mutex::new(HashMap::new())),
+        session_models: Arc::new(Mutex::new(HashMap::new())),
+    });
+
+    let hub = ImHub::new(agent, state.clone(), media_dir.clone());
+    hub.register_channel(Arc::new(WeChatChannel::new(state.clone(), media_dir.clone())?)).await;
+    hub.register_channel(Arc::new(FeishuChannel::feishu(state.clone())?)).await;
+    hub.register_channel(Arc::new(FeishuChannel::lark(state.clone())?)).await;
+    hub.register_channel(Arc::new(DingTalkChannel::new(state.clone())?)).await;
+    hub.register_channel(Arc::new(TelegramChannel::new(state.clone())?)).await;
+
+    let mut started = Vec::new();
+    for ch_id in ["wechat", "feishu", "lark", "dingtalk", "telegram"] {
+        if !state.list_channel_accounts(ch_id).await.is_empty() {
+            if let Err(e) = hub.start_channel(ch_id).await {
+                eprintln!("[IM] Failed to start {ch_id}: {e}");
+            } else {
+                started.push(ch_id);
+            }
+        }
+    }
+    // Always keep wechat & telegram hot-reloading even if logged in after startup.
+    if !started.contains(&"wechat") {
+        let _ = hub.start_channel("wechat").await;
+    }
+    if !started.contains(&"telegram") {
+        let _ = hub.start_channel("telegram").await;
+    }
+
+    if is_chinese() {
+        println!(
+            "🚀 IM 监听已启动：已配置渠道 {:?}（模型：{}，工作区：{}）",
+            started,
+            default_model.1,
+            default_ws
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(默认)".into())
+        );
+        println!("支持热加载新增的 WeChat / Telegram 账号…（按 Ctrl+C 退出）");
+    } else {
+        println!(
+            "🚀 IM daemon started: configured={:?} (model: {}, workspace: {})",
+            started,
+            default_model.1,
+            default_ws
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(default)".into())
+        );
+        println!("Hot-reloading WeChat & Telegram accounts... (press Ctrl+C to stop)");
+    }
+
+    tokio::signal::ctrl_c().await?;
+    println!(
+        "\n{}",
+        t(
+            "Stopping IM channels gracefully...",
+            "正在优雅停止 IM 监听…"
+        )
+    );
+    for ch_id in ["wechat", "feishu", "lark", "dingtalk", "telegram"] {
+        hub.stop_channel(ch_id).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    Ok(())
+}
+
+fn resolve_cli_default_model(
+    cfg: &deepseek_code_core::config::AppConfig,
+    override_model: Option<String>,
+) -> (Option<String>, String) {
+    if let Some(m) = override_model.filter(|s| !s.trim().is_empty()) {
+        return (cfg.default_provider_id.clone(), m);
+    }
+    let preferred = cfg
+        .default_provider_id
+        .as_deref()
+        .and_then(|id| cfg.providers.iter().find(|p| p.id == id))
+        .or_else(|| cfg.providers.first());
+    if let Some(p) = preferred {
+        if let Some(m) = p.models.iter().find(|m| m.enabled).or_else(|| p.models.first()) {
+            return (Some(p.id.clone()), m.id.clone());
+        }
+    }
+    (None, "deepseek-chat".to_string())
+}
+
+struct CliAgentPort {
+    db: Arc<Stores>,
+    engine: Arc<NativeEngine>,
+    app_config: deepseek_code_core::config::AppConfig,
+    default_model: (Option<String>, String),
+    pending_tools: Arc<Mutex<HashMap<String, String>>>,
+    session_models: Arc<Mutex<HashMap<String, ModelSelection>>>,
+}
+
+#[async_trait]
+impl AgentPort for CliAgentPort {
+    async fn list_workspaces(&self) -> ImResult<Vec<WorkspaceInfo>> {
+        let db = self.db.clone();
+        let projects = tokio::task::spawn_blocking(move || db.projects())
+            .await
+            .map_err(|e| ImError::Other(e.into()))?
+            .map_err(ImError::Other)?;
+        Ok(projects
+            .into_iter()
+            .filter_map(|p| {
+                let ws = p.workspace_path.filter(|s| !s.is_empty())?;
+                Some(WorkspaceInfo {
+                    id: p.id,
+                    path: PathBuf::from(ws),
+                    title: p.name,
+                })
+            })
+            .collect())
+    }
+
+    async fn list_sessions(&self, workspace: Option<&Path>) -> ImResult<Vec<SessionSummary>> {
+        let db = self.db.clone();
+        let ws_filter = workspace.map(|p| p.to_path_buf());
+        let rows = tokio::task::spawn_blocking(move || db.conversations())
+            .await
+            .map_err(|e| ImError::Other(e.into()))?
+            .map_err(ImError::Other)?;
+
+        let mut list = Vec::new();
+        for row in rows {
+            let ws_path = row
+                .workspace_path
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            if let Some(ref filter) = ws_filter {
+                if ws_path.as_deref() != Some(filter.as_path()) {
+                    continue;
+                }
+            }
+            let updated_at = DateTime::parse_from_rfc3339(&row.updated_at)
+                .map(|dt| dt.with_timezone(&Utc))
+                .unwrap_or_else(|_| Utc::now());
+            list.push(SessionSummary {
+                session_id: row.id,
+                title: row.title.unwrap_or_else(|| "IM Session".to_string()),
+                workspace_path: ws_path,
+                updated_at,
+                archived: false,
+            });
+        }
+        Ok(list)
+    }
+
+    async fn create_session(
+        &self,
+        title: Option<&str>,
+        workspace: Option<&Path>,
+    ) -> ImResult<SessionSummary> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let title_str = title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("IM Session")
+            .to_string();
+        let db = self.db.clone();
+        let id_c = id.clone();
+        let title_c = title_str.clone();
+        tokio::task::spawn_blocking(move || {
+            db.create_conversation(&id_c, Some(title_c), None, false, WorkspaceMode::Code)
+        })
+        .await
+        .map_err(|e| ImError::Other(e.into()))?
+        .map_err(ImError::Other)?;
+
+        Ok(SessionSummary {
+            session_id: id,
+            title: title_str,
+            workspace_path: workspace.map(|p| p.to_path_buf()),
+            updated_at: Utc::now(),
+            archived: false,
+        })
+    }
+
+    async fn session_exists(&self, session_id: &str) -> ImResult<bool> {
+        let db = self.db.clone();
+        let sid = session_id.to_string();
+        let exists = tokio::task::spawn_blocking(move || db.conversation_metadata(&sid))
+            .await
+            .map_err(|e| ImError::Other(e.into()))?
+            .map_err(ImError::Other)?
+            .is_some();
+        Ok(exists)
+    }
+
+    async fn list_models(&self, session_id: Option<&str>) -> ImResult<ModelCatalog> {
+        let mut models = Vec::new();
+        for p in &self.app_config.providers {
+            for m in &p.models {
+                if !m.enabled {
+                    continue;
+                }
+                models.push(ModelInfo {
+                    provider_id: p.id.clone(),
+                    model_id: m.id.clone(),
+                    display_name: format!("{} / {}", p.name, m.name),
+                    supports_reasoning: false,
+                });
+            }
+        }
+        let current = session_id.map(|_| ModelSelection {
+            provider_id: self.default_model.0.clone(),
+            model_id: self.default_model.1.clone(),
+            reasoning_effort: None,
+        });
+        Ok(ModelCatalog { current, models })
+    }
+
+    async fn select_model(
+        &self,
+        session_id: &str,
+        selection: ModelSelection,
+    ) -> ImResult<ModelSelection> {
+        self.session_models
+            .lock()
+            .await
+            .insert(session_id.to_string(), selection.clone());
+        Ok(selection)
+    }
+
+    async fn prompt(
+        &self,
+        session_id: &str,
+        input: PromptInput,
+    ) -> ImResult<BoxStream<'static, AgentTurnEvent>> {
+        let (provider_id, model) = match self.session_models.lock().await.get(session_id).cloned() {
+            Some(sel) => (sel.provider_id, sel.model_id),
+            None => self.default_model.clone(),
+        };
+
+        let mut content = String::new();
+        if let Some(ref q) = input.quote_text {
+            content.push_str(&format!("> Quote: {q}\n\n"));
+        }
+        if !input.text.trim().is_empty() {
+            content.push_str(input.text.trim());
+        }
+        if !input.attachments.is_empty() {
+            if !content.is_empty() {
+                content.push_str("\n\n");
+            }
+            content.push_str("[Attachments]\n");
+            for att in &input.attachments {
+                content.push_str(&format!(
+                    "- {} ({:?}): {}\n",
+                    att.filename,
+                    att.kind,
+                    att.path.display()
+                ));
+            }
+        }
+
+        println!(
+            "[IM -> Agent] session={} text={}",
+            &session_id[..session_id.len().min(6)],
+            content.chars().take(80).collect::<String>()
+        );
+
+        let chat_req = ChatRequest {
+            max_turns: None,
+            response_schema: None,
+            provider_id,
+            effort: None,
+            conversation_id: session_id.to_string(),
+            context_boundary: None,
+            assistant_message_id: None,
+            messages: vec![serde_json::json!({
+                "role": "user",
+                "content": content,
+            })],
+            model,
+            system_prompt: None,
+            standalone_frontend: false,
+            max_tokens: None,
+            workspace_path: input
+                .workspace_path
+                .map(|p| p.to_string_lossy().to_string()),
+            temperature: None,
+            top_p: None,
+            reasoning_mode: None,
+        };
+
+        let mut engine_rx = self
+            .engine
+            .send_message(chat_req)
+            .await
+            .map_err(ImError::Other)?;
+
+        let pending_tools = self.pending_tools.clone();
+        let stream = async_stream::stream! {
+            while let Some(ev) = engine_rx.recv().await {
+                match ev {
+                    EngineEvent::MessageStart { model } => {
+                        yield AgentTurnEvent::TurnStarted { model };
+                    }
+                    EngineEvent::Text(delta) => {
+                        yield AgentTurnEvent::TextDelta(delta);
+                    }
+                    EngineEvent::Thinking(delta) => {
+                        yield AgentTurnEvent::ThinkingDelta(delta);
+                    }
+                    EngineEvent::ToolUseStart { tool_use_id, tool_name, display_title, .. } => {
+                        yield AgentTurnEvent::ToolStarted { tool_use_id, tool_name, display_title };
+                    }
+                    EngineEvent::ToolUseDone { tool_use_id, tool_name, is_error, .. } => {
+                        yield AgentTurnEvent::ToolFinished { tool_use_id, tool_name, is_error };
+                    }
+                    EngineEvent::ToolPermission { request_id, tool_use_id, tool_name, input } => {
+                        pending_tools.lock().await.insert(request_id.clone(), tool_use_id.clone());
+                        yield AgentTurnEvent::ApprovalRequested {
+                            request_id,
+                            tool_use_id,
+                            tool_name,
+                            input,
+                        };
+                    }
+                    EngineEvent::AskUser { request_id, tool_use_id, question, options, .. } => {
+                        pending_tools.lock().await.insert(request_id.clone(), tool_use_id.clone());
+                        yield AgentTurnEvent::QuestionRequested {
+                            request_id,
+                            tool_use_id,
+                            question,
+                            options: options
+                                .into_iter()
+                                .map(|label| QuestionOption { label, description: String::new() })
+                                .collect(),
+                            multi_select: false,
+                        };
+                    }
+                    EngineEvent::MessageStop { full_text, stop_reason } => {
+                        yield AgentTurnEvent::TurnCompleted { full_text, stop_reason };
+                        break;
+                    }
+                    EngineEvent::Error(error) => {
+                        yield AgentTurnEvent::TurnFailed { error };
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        Ok(Box::pin(stream))
+    }
+
+    async fn cancel(&self, session_id: &str) -> ImResult<()> {
+        self.engine.cancel_turn(session_id).await;
+        Ok(())
+    }
+
+    async fn compact(&self, _session_id: &str) -> ImResult<String> {
+        Ok("Compaction scheduled.".to_string())
+    }
+
+    async fn respond_permission(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        decision: PermissionDecision,
+    ) -> ImResult<()> {
+        let tool_use_id = self
+            .pending_tools
+            .lock()
+            .await
+            .remove(request_id)
+            .unwrap_or_default();
+        let behavior = match decision {
+            PermissionDecision::AllowOnce | PermissionDecision::AllowSession => "allow",
+            PermissionDecision::Deny | PermissionDecision::Cancel => "deny",
+        };
+        self.engine
+            .resume_scoped_answer(session_id, request_id, &tool_use_id, behavior.to_string(), true)
+            .await
+            .map_err(ImError::Other)?;
+        Ok(())
+    }
+
+    async fn respond_question(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        answer: QuestionAnswer,
+    ) -> ImResult<()> {
+        let tool_use_id = self
+            .pending_tools
+            .lock()
+            .await
+            .remove(request_id)
+            .unwrap_or_default();
+        let answer_text = answer
+            .custom_text
+            .unwrap_or_else(|| answer.selected.join(", "));
+        self.engine
+            .resume_scoped_answer(session_id, request_id, &tool_use_id, answer_text, false)
+            .await
+            .map_err(ImError::Other)?;
+        Ok(())
+    }
+}

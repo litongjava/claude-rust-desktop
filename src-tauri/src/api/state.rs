@@ -66,6 +66,8 @@ pub struct AppState {
     /// Data directory this Bridge was created with.
     pub data_dir: Arc<std::path::PathBuf>,
     pub github: Arc<deepseek_code_core::services::github_connector::GithubConnector>,
+    /// Singleton unified IM hub & QR login runtime (`deepseek-code-im`).
+    pub im_runtime: Arc<crate::bridge::im_runtime::ImRuntime>,
 }
 
 impl AppState {
@@ -114,6 +116,12 @@ impl AppState {
             github: Arc::new(deepseek_code_core::services::github_connector::GithubConnector::new(
                 crate::commands::app_data_dir().unwrap_or_default(),
             )),
+            im_runtime: crate::bridge::im_runtime::ImRuntime::initialize(
+                &crate::commands::app_data_dir().unwrap_or_default(),
+                state.6.clone(),
+                state.14.clone(),
+                state.4.clone(),
+            ),
         }
     }
 }

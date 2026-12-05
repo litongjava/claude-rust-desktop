@@ -678,6 +678,18 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
             .filter_map(|key| input[*key].as_str().map(single_line))
             .collect();
         (!words.is_empty()).then(|| words.join(" "))
+    } else if name == "ImNotify" {
+        let mut parts = Vec::new();
+        if let Some(action) = input["action"].as_str().map(single_line).filter(|s| !s.is_empty()) {
+            parts.push(action);
+        }
+        if let Some(ch) = input["channel"].as_str().map(single_line).filter(|s| !s.is_empty()) {
+            parts.push(ch);
+        }
+        if let Some(acc) = input["account_id"].as_str().map(single_line).filter(|s| !s.is_empty()) {
+            parts.push(acc);
+        }
+        (!parts.is_empty()).then(|| parts.join(" "))
     } else if matches!(name.as_str(), "Bash" | "PowerShell" | "SSH") {
         input["command"].as_str().map(|cmd| {
             format!("{}{}", super::tool_view::command_prefix(&name, input), single_line(cmd))

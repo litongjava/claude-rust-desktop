@@ -14,6 +14,14 @@ import {
 import type { BridgeInstanceInfo, FeishuCredentials } from '../utils/tauriAPI';
 import { PlatformIcon } from './BrandIcons';
 import { detectBridgePort } from '../api';
+import {
+  startImChannelLogin,
+  getImChannelLoginStatus,
+  cancelImChannelLogin,
+  disconnectImChannel,
+  listImChannels,
+  type ImAuthState,
+} from '../api/im';
 
 interface IMIntegrationPanelProps {
   onClose: () => void;
@@ -190,6 +198,9 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
   });
   const [sending, setSending] = useState<Record<string, boolean>>({});
   const [qrCodeUrl, setQrCodeUrl] = useState<Record<string, string>>({});
+  const [qrCodeSvg, setQrCodeSvg] = useState<Record<string, string>>({});
+  const [wechatLoginState, setWechatLoginState] = useState<ImAuthState | null>(null);
+  const wechatPollRef = useRef<number | null>(null);
   const [pairingCode, setPairingCode] = useState<Record<string, string>>({});
   const [bridgePort, setBridgePort] = useState(30085);
   const [bridgeInstances, setBridgeInstances] = useState<BridgeInstanceInfo[]>([]);
@@ -467,9 +478,70 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (wechatPollRef.current !== null) {
+        window.clearInterval(wechatPollRef.current);
+      }
+    };
+  }, []);
+
   const handleGenerateQr = async (platform: PlatformKey) => {
     setLoading(prev => ({ ...prev, [`${platform}_qr`]: true }));
+    setError(null);
     try {
+      if (platform === 'wechat') {
+        if (wechatPollRef.current !== null) {
+          window.clearInterval(wechatPollRef.current);
+          wechatPollRef.current = null;
+        }
+        const res = await startImChannelLogin('wechat');
+        if (res.status !== 'ok') {
+          throw new Error(res.message || '启动微信扫码登录失败');
+        }
+        const st = res.auth_state ?? null;
+        setWechatLoginState(st);
+        if (st && st.state === 'qr_ready') {
+          setQrCodeUrl(prev => ({ ...prev, wechat: st.qr_content }));
+          if (st.qr_svg) {
+            setQrCodeSvg(prev => ({
+              ...prev,
+              wechat: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(st.qr_svg!)}`,
+            }));
+          }
+        }
+        wechatPollRef.current = window.setInterval(async () => {
+          try {
+            const poll = await getImChannelLoginStatus('wechat');
+            const cur = poll.auth_state ?? null;
+            setWechatLoginState(cur);
+            if (cur?.state === 'qr_ready') {
+              setQrCodeUrl(prev => ({ ...prev, wechat: cur.qr_content }));
+              if (cur.qr_svg) {
+                setQrCodeSvg(prev => ({
+                  ...prev,
+                  wechat: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cur.qr_svg!)}`,
+                }));
+              }
+            } else if (cur?.state === 'connected' || cur?.state === 'error' || cur?.state === 'disconnected') {
+              if (wechatPollRef.current !== null) {
+                window.clearInterval(wechatPollRef.current);
+                wechatPollRef.current = null;
+              }
+              if (cur.state === 'connected') {
+                setSuccessMsg('微信 iLink 已登录并启动监听');
+                const list = await listImChannels().catch(() => null);
+                void list;
+              } else if (cur.state === 'error') {
+                setError(`wechat: ${cur.message}`);
+              }
+            }
+          } catch {
+            // ignore transient poll errors
+          }
+        }, 2000);
+        return;
+      }
       const result = await imAPI.generateQrCode(platform);
       setQrCodeUrl(prev => ({ ...prev, [platform]: result.qr_url }));
     } catch (e: unknown) {
@@ -623,10 +695,18 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
         {mode === 'qr' ? (
           <div className="space-y-3">
             <div className="flex flex-col items-center gap-3 py-3">
-              {qrCodeUrl[platformKey] ? (
+              {qrCodeSvg[platformKey] || qrCodeUrl[platformKey] ? (
                 <div className="relative">
-                  <div className="w-40 h-40 rounded-xl border-2 border-deepseek-border bg-white p-2 flex items-center justify-center">
-                    <QrCode size={120} className="text-deepseek-text" />
+                  <div className="w-44 h-44 rounded-xl border-2 border-deepseek-border bg-white p-2 flex items-center justify-center overflow-hidden">
+                    {qrCodeSvg[platformKey] ? (
+                      <img
+                        src={qrCodeSvg[platformKey]}
+                        alt={`${platformMeta.label} QR`}
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <QrCode size={120} className="text-deepseek-text" />
+                    )}
                   </div>
                   <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-deepseek-bg border border-deepseek-border flex items-center justify-center">
                     <PlatformIcon platform={platformKey} size={14} />
@@ -648,8 +728,39 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
               </button>
               {qrCodeUrl[platformKey] && (
                 <p className="text-[10px] text-deepseek-textSecondary text-center">
-                  请使用{platformMeta.label}扫描二维码完成授权
+                  {platformKey === 'wechat' && wechatLoginState?.state === 'qr_scanned'
+                    ? '已扫码，请在手机微信上点击确认登录…'
+                    : platformKey === 'wechat' && wechatLoginState?.state === 'connected'
+                      ? `✅ 已连接账号：${wechatLoginState.display_name || wechatLoginState.account_id}`
+                      : `请使用${platformMeta.label}扫描二维码完成授权`}
                 </p>
+              )}
+              {platformKey === 'wechat' && wechatLoginState?.state === 'connected' && (
+                <button
+                  onClick={() => void disconnectImChannel('wechat').then(() => {
+                    setWechatLoginState({ state: 'disconnected' });
+                    setQrCodeSvg(prev => { const n = { ...prev }; delete n.wechat; return n; });
+                    setQrCodeUrl(prev => { const n = { ...prev }; delete n.wechat; return n; });
+                  })}
+                  className="text-[10px] text-red-400 hover:underline"
+                >
+                  断开微信连接
+                </button>
+              )}
+              {platformKey === 'wechat' && wechatPollRef.current !== null && (
+                <button
+                  onClick={() => {
+                    if (wechatPollRef.current !== null) {
+                      window.clearInterval(wechatPollRef.current);
+                      wechatPollRef.current = null;
+                    }
+                    void cancelImChannelLogin('wechat');
+                    setWechatLoginState({ state: 'disconnected' });
+                  }}
+                  className="text-[10px] text-deepseek-textSecondary hover:underline"
+                >
+                  取消扫码
+                </button>
               )}
             </div>
           </div>

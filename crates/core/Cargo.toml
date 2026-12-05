@@ -15,6 +15,7 @@ desktop = []
 deepseek-code-foundation = { path = "../foundation" }
 deepseek-code-toolscript = { path = "../toolscript" }
 deepseek-code-computer-use = { path = "../computer-use" }
+deepseek-code-im = { path = "../im" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 jsonschema = { version = "0.33", default-features = false }

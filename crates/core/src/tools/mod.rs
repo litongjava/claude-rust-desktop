@@ -65,6 +65,7 @@ pub(crate) mod bash_process;
 mod conpty;
 pub mod file_change;
 pub(crate) mod github;
+mod im_notify;
 pub(crate) mod image_generation;
 pub mod monitor;
 mod monitor_completion;
@@ -445,6 +446,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
 
     defs.extend(tasks::definitions());
     defs.push(toolscript::definition());
+    defs.push(im_notify::definition());
     defs.extend(coordination::definitions());
     defs.extend(teams::definitions());
     defs.extend(external_agents::definitions());
@@ -611,6 +613,9 @@ pub async fn execute_tool_async(
     }
     if name == "GitHub" {
         return github::execute(input, cwd).await;
+    }
+    if name == im_notify::IM_NOTIFY_NAME {
+        return im_notify::execute(input, cwd).await;
     }
     if external_agents::is_external_agent(name) {
         return external_agents::execute(name, input, cwd).await;
