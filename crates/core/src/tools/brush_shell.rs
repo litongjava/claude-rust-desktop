@@ -24,9 +24,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Command-line flag used when `dcl` re-enters itself to run a bundled
+/// Public CLI subcommand used when `dcl` re-enters itself to run one bundled
 /// uutils coreutil with full OS stdio piping and redirection.
-pub const BUNDLED_COREUTIL_FLAG: &str = "--dcl-brush-coreutil";
+pub const APPLET_SUBCOMMAND: &str = "applet";
 
 /// Public CLI subcommand used when running the built-in `brush` shell as a
 /// standalone child process (for `detach: true`, OS sandbox, or direct user
@@ -35,8 +35,8 @@ pub const BRUSH_SUBCOMMAND: &str = "brush";
 
 static BUNDLED_COREUTILS_ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Call at startup from binaries (such as `dcl`) that handle
-/// [`run_internal_role`] before initializing the runtime.
+/// Call at startup from binaries (such as `dcl`) that run the built-in
+/// `brush` shell, so bundled coreutils are resolvable.
 pub fn enable_bundled_coreutils() {
     BUNDLED_COREUTILS_ENABLED.store(true, Ordering::Release);
 }
@@ -44,18 +44,6 @@ pub fn enable_bundled_coreutils() {
 /// Whether the host binary registered support for internal `brush` roles.
 pub fn internal_role_enabled() -> bool {
     BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire)
-}
-
-/// Handle internal `brush` self-re-entry roles before Tokio/CLI initialization.
-/// Returns `Some(exit_code)` when this process was invoked as a `brush` role,
-/// or `None` for normal startup.
-pub fn run_internal_role() -> Option<i32> {
-    let raw_args: Vec<OsString> = std::env::args_os().collect();
-    let role = raw_args.get(1)?.to_str()?;
-    if role == BUNDLED_COREUTIL_FLAG {
-        return Some(run_bundled_coreutil(&raw_args[2..]));
-    }
-    None
 }
 
 /// Entrypoint for the public `dcl brush [-o pipefail] -c <command>` subcommand.
@@ -83,7 +71,7 @@ fn bundled_utility_names() -> Vec<String> {
 /// e.g. `"ls"` or `"find"`). Returns the process exit code.
 pub fn run_bundled_coreutil(args: &[OsString]) -> i32 {
     let Some(name) = args.first().and_then(|s| s.to_str()) else {
-        eprintln!("brush: missing coreutil name");
+        eprintln!("dcl applet: missing utility name");
         return 2;
     };
     if name == "find" {
@@ -105,7 +93,7 @@ pub fn run_bundled_coreutil(args: &[OsString]) -> i32 {
     }
     let registry = brush_coreutils_builtins::bundled_commands();
     let Some(entry) = registry.get(name) else {
-        eprintln!("brush: unknown bundled coreutil '{name}'");
+        eprintln!("dcl applet: unknown bundled utility '{name}'");
         return 127;
     };
     entry(args.to_vec())
@@ -377,14 +365,21 @@ impl<SE: brush_core::ShellExtensions> Builtin<SE> for BundledCoreutil {
     ) -> std::result::Result<ExecutionResult, Self::Error> {
         let exe = std::env::current_exe()?;
         let mut launch_args = Vec::with_capacity(self.args.len() + 2);
-        launch_args.push(BUNDLED_COREUTIL_FLAG.to_owned());
+        launch_args.push(APPLET_SUBCOMMAND.to_owned());
         launch_args.push(context.command_name.clone());
         launch_args.extend(self.args);
 
+        // Show the dispatcher in process listings (`dcl applet tee ...`) instead
+        // of pretending the executable is the utility. uutils still receives the
+        // utility name as its own argv[0] through `launch_args`.
+        let argv0 = exe
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| exe.to_string_lossy().into_owned());
         let request = compose_launch_request(
             &context,
             &exe,
-            &context.command_name,
+            &argv0,
             &launch_args,
             ProgramEnvironment::Command,
         );

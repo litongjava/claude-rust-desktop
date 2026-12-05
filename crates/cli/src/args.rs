@@ -634,6 +634,14 @@ pub enum Commands {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run one bundled coreutils/findutils utility (busybox-style).
+    Applet {
+        /// Utility name, e.g. `ls`, `head`, or `xargs`.
+        name: String,
+        /// Arguments forwarded to the utility (pass `--help` for its options).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

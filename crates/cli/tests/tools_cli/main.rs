@@ -2,6 +2,7 @@
 //!
 //! CLI tool surfaces and standalone command regressions.
 
+mod applet;
 mod apply_patch_tool;
 mod batch;
 mod github_tool;

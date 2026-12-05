@@ -269,14 +269,23 @@ fn try_fast_public_subcommand() -> Option<i32> {
             }
             Some(deepseek_code_core::tools::brush_shell::run_brush_subcommand(rest))
         }
+        "applet" => {
+            let rest = &raw_args[2..];
+            if rest.is_empty()
+                || (rest.len() == 1
+                    && rest[0]
+                        .to_str()
+                        .is_some_and(|arg| matches!(arg, "-h" | "--help")))
+            {
+                return None;
+            }
+            Some(deepseek_code_core::tools::brush_shell::run_bundled_coreutil(rest))
+        }
         _ => None,
     }
 }
 
 fn cli_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process::ExitCode {
-    if let Some(code) = deepseek_code_core::tools::brush_shell::run_internal_role() {
-        return std::process::ExitCode::from(code.clamp(0, 255) as u8);
-    }
     if let Some(code) = try_fast_public_subcommand() {
         return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
@@ -686,6 +695,19 @@ async fn run(cli: &mut Cli) -> Result<()> {
         }
         return Ok(());
     }
+    if let Some(Commands::Applet { name, args }) = &cli.command {
+        if let Some(path) = &cli.path {
+            std::env::set_current_dir(path).context("Cannot open project directory")?;
+        }
+        let mut os_args: Vec<std::ffi::OsString> = Vec::with_capacity(args.len() + 1);
+        os_args.push(std::ffi::OsString::from(name));
+        os_args.extend(args.iter().map(std::ffi::OsString::from));
+        let code = deepseek_code_core::tools::brush_shell::run_bundled_coreutil(&os_args);
+        if code != 0 {
+            forward_exit(code)?;
+        }
+        return Ok(());
+    }
     if let Some(Commands::Requests { session_id }) = &cli.command {
         print!(
             "{}",
@@ -720,9 +742,12 @@ async fn run(cli: &mut Cli) -> Result<()> {
     }
     let mut skill_prompt = None;
     match &cli.command {
-        Some(Commands::Requests { .. } | Commands::Tool { .. } | Commands::Brush { .. }) => {
-            unreachable!("handled before startup")
-        }
+        Some(
+            Commands::Requests { .. }
+            | Commands::Tool { .. }
+            | Commands::Brush { .. }
+            | Commands::Applet { .. },
+        ) => unreachable!("handled before startup"),
         Some(Commands::Auth { action }) => return account_commands::run(&paths, action).await,
         Some(Commands::Plugin { action }) => return plugins::run(&paths, action).await,
         Some(Commands::Update { url }) => {
