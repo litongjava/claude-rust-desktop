@@ -1,21 +1,30 @@
 //! Headless turns and saved-session reads shared by the stdio protocol
 //! servers (`dcl acp`, `dcl app-server`).
 //!
-//! Every turn runs one `dcl -p` child in SDK stream-json mode, so the real
-//! engine, tools, permissions and persisted session are shared with `dcl`
-//! and Desktop. The child's frames become [`TurnEvent`]s; the caller answers
-//! tool approvals and may steer or cancel the turn through [`Control`].
+//! Each session keeps one `dcl -p` child in SDK stream-json mode across its
+//! turns, so the real engine, tools, permissions and persisted session are
+//! shared with `dcl` and Desktop, and startup (MCP servers included) is paid
+//! once rather than on every turn. The child's frames become [`TurnEvent`]s;
+//! the caller answers tool approvals and may steer or cancel the turn through
+//! [`Control`].
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, Mutex},
+    time::Instant,
 };
 
-/// How long an interrupted turn may take to record its cancellation.
-const INTERRUPT_GRACE: Duration = Duration::from_secs(10);
+/// How long an interrupted turn may take to record its cancellation, and an
+/// idle child to exit after its input closes.
+const GRACE: Duration = Duration::from_secs(10);
+/// How long a stop requested before the turn started may wait for it.
+const START_GRACE: Duration = Duration::from_secs(60);
+/// An unused child is closed after this long, so idle sessions do not keep
+/// their MCP servers running.
+const IDLE: Duration = Duration::from_secs(10 * 60);
 
 pub struct TurnRequest {
     pub data_dir: PathBuf,
@@ -67,83 +76,246 @@ pub enum Stop {
     Cancelled,
 }
 
-/// Runs one turn to its end. Events stop when this returns; a closed
-/// control channel does not cancel the turn.
-pub async fn run(
-    request: TurnRequest,
+/// The settings a child is started with; a turn with other settings gets a
+/// new child.
+#[derive(Clone, PartialEq, Eq)]
+struct Launch {
+    data_dir: PathBuf,
+    cwd: PathBuf,
+    session_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+    permission_mode: Option<String>,
+}
+
+struct Process {
+    launch: Launch,
+    child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    idle_since: Instant,
+}
+
+impl Process {
+    fn spawn(launch: Launch, resume: bool) -> Result<Self> {
+        let exe = std::env::current_exe().context("locate dcl executable")?;
+        let mut command = Command::new(exe);
+        command
+            .arg("--data-dir")
+            .arg(&launch.data_dir)
+            .args([
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+            ])
+            .args(["--permission-prompt-tool", "stdio", "-C"])
+            .arg(&launch.cwd);
+        if let Some(mode) = &launch.permission_mode {
+            command.args(["--permission-mode", mode]);
+        }
+        if let Some(model) = &launch.model {
+            command.args(["-m", model]);
+        }
+        if let Some(effort) = &launch.effort {
+            command.args(["--effort", effort]);
+        }
+        command.args([
+            if resume { "--resume" } else { "--session-id" },
+            &launch.session_id,
+        ]);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true);
+        let mut child = command.spawn().context("spawn dcl")?;
+        let stdin = child.stdin.take().context("child stdin")?;
+        let lines = BufReader::new(child.stdout.take().context("child stdout")?).lines();
+        Ok(Self {
+            launch,
+            child,
+            stdin,
+            lines,
+            idle_since: Instant::now(),
+        })
+    }
+
+    /// Closes the child's input so it finishes by itself; one that does not
+    /// is killed.
+    async fn close(self) {
+        let Self {
+            mut child,
+            stdin,
+            lines,
+            ..
+        } = self;
+        // Dropping is what closes the pipe; `shutdown` on a child's stdin does
+        // not. Nothing reads further output, so the child must not block on a
+        // full pipe either.
+        drop(stdin);
+        drop(lines);
+        if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
+    }
+}
+
+/// One session's `dcl` child, kept between its turns. Clones share it.
+#[derive(Clone, Default)]
+pub struct Worker(Arc<Mutex<Option<Process>>>);
+
+impl Worker {
+    /// Runs one turn to its end, reusing the session's child when its
+    /// settings still match. Events stop when this returns; a closed control
+    /// channel does not cancel the turn.
+    pub async fn run(
+        &self,
+        request: TurnRequest,
+        events: mpsc::UnboundedSender<TurnEvent>,
+        control: mpsc::UnboundedReceiver<Control>,
+    ) -> Result<Stop> {
+        let mut slot = self.0.lock().await;
+        let launch = Launch {
+            data_dir: request.data_dir,
+            cwd: request.cwd,
+            session_id: request.session_id,
+            model: request.model,
+            effort: request.effort,
+            permission_mode: request.permission_mode,
+        };
+        let reusable = match slot.as_mut() {
+            Some(process) => process.launch == launch && process.child.try_wait()?.is_none(),
+            None => false,
+        };
+        if !reusable {
+            if let Some(old) = slot.take() {
+                old.close().await;
+            }
+            *slot = Some(Process::spawn(launch, request.resume)?);
+        }
+        let process = slot.as_mut().expect("child started above");
+        let outcome = turn(process, request.content, events, control).await;
+        match &outcome {
+            // The child keeps serving the session; close it once it idles.
+            Ok(_) | Err(TurnError::Failed(_)) => {
+                process.idle_since = Instant::now();
+                self.close_when_idle();
+            }
+            Err(TurnError::Broken(_)) => {
+                if let Some(old) = slot.take() {
+                    old.close().await;
+                }
+            }
+        }
+        outcome.map_err(TurnError::into_inner)
+    }
+
+    fn close_when_idle(&self) {
+        let worker = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep(IDLE).await;
+            let Some(worker) = worker.upgrade() else {
+                return;
+            };
+            // A running turn holds the lock and arranges its own check.
+            let Ok(mut slot) = worker.try_lock() else {
+                return;
+            };
+            if slot
+                .as_ref()
+                .is_some_and(|p| p.idle_since.elapsed() >= IDLE)
+            {
+                if let Some(process) = slot.take() {
+                    process.close().await;
+                }
+            }
+        });
+    }
+}
+
+enum TurnError {
+    /// The turn failed; the child is fine for the next one.
+    Failed(anyhow::Error),
+    /// The child can no longer be used.
+    Broken(anyhow::Error),
+}
+
+impl TurnError {
+    fn into_inner(self) -> anyhow::Error {
+        match self {
+            Self::Failed(error) | Self::Broken(error) => error,
+        }
+    }
+}
+
+fn broken(error: impl Into<anyhow::Error>) -> TurnError {
+    TurnError::Broken(error.into())
+}
+
+async fn turn(
+    process: &mut Process,
+    content: Value,
     events: mpsc::UnboundedSender<TurnEvent>,
     mut control: mpsc::UnboundedReceiver<Control>,
-) -> Result<Stop> {
-    let exe = std::env::current_exe().context("locate dcl executable")?;
-    let mut command = Command::new(exe);
-    command
-        .arg("--data-dir")
-        .arg(&request.data_dir)
-        .args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-        ])
-        .args(["--permission-prompt-tool", "stdio", "-C"])
-        .arg(&request.cwd);
-    if let Some(mode) = &request.permission_mode {
-        command.args(["--permission-mode", mode]);
-    }
-    if let Some(model) = &request.model {
-        command.args(["-m", model]);
-    }
-    if let Some(effort) = &request.effort {
-        command.args(["--effort", effort]);
-    }
-    command.args([
-        if request.resume {
-            "--resume"
-        } else {
-            "--session-id"
-        },
-        &request.session_id,
-    ]);
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true);
-    let mut child = command.spawn().context("spawn dcl turn")?;
-    let mut stdin = child.stdin.take().context("child stdin")?;
-    let mut lines = BufReader::new(child.stdout.take().context("child stdout")?).lines();
-    write_frame(&mut stdin, &user_frame(request.content)).await?;
+) -> Result<Stop, TurnError> {
+    let Process { stdin, lines, .. } = process;
+    write_frame(stdin, &user_frame(content))
+        .await
+        .map_err(broken)?;
 
     // Approvals are answered while the turn keeps streaming and stays cancellable.
     let (answers_tx, mut answers) = mpsc::unbounded_channel::<(Value, Value, bool)>();
     let mut control_open = true;
-    let mut stop = Stop::EndTurn;
+    // dcl drops a message it has not started yet, unsaved; a stop asked for
+    // before then waits for the turn to start, so the message is recorded
+    // with the interrupted turn.
+    let mut started = false;
+    let mut cancel_asked: Option<Instant> = None;
+    let mut interrupted: Option<Instant> = None;
     loop {
+        let deadline = interrupted
+            .map(|at| at + GRACE)
+            .or(cancel_asked.map(|at| at + START_GRACE));
         tokio::select! {
-            command = control.recv(), if control_open => match command {
+            command = control.recv(), if control_open && cancel_asked.is_none() => match command {
                 Some(Control::Cancel) => {
-                    interrupt(&mut child, stdin, &mut lines).await;
-                    return Ok(Stop::Cancelled);
+                    cancel_asked = Some(Instant::now());
+                    if started {
+                        interrupt(stdin).await.map_err(broken)?;
+                        interrupted = cancel_asked;
+                    }
                 }
-                Some(Control::Steer(content)) => write_frame(&mut stdin, &user_frame(content)).await?,
+                Some(Control::Steer(content)) => write_frame(stdin, &user_frame(content)).await.map_err(broken)?,
                 None => control_open = false,
             },
+            // An interrupted turn that does not end in time takes its child with it.
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                return Err(broken(anyhow::anyhow!("dcl did not stop the turn in time")));
+            }
             Some((request_id, input, allowed)) = answers.recv() => {
                 let behavior = if allowed {
                     json!({"behavior":"allow","updatedInput":input})
                 } else {
                     json!({"behavior":"deny","message":"The user rejected this tool call."})
                 };
-                write_frame(&mut stdin, &json!({"type":"control_response","response":{
-                    "subtype":"success","request_id":request_id,"response":behavior}})).await?;
+                write_frame(stdin, &json!({"type":"control_response","response":{
+                    "subtype":"success","request_id":request_id,"response":behavior}})).await.map_err(broken)?;
             }
             line = lines.next_line() => {
-                let Some(line) = line? else {
-                    anyhow::bail!("dcl exited before finishing the turn");
+                let Some(line) = line.map_err(broken)? else {
+                    return Err(broken(anyhow::anyhow!("dcl exited before finishing the turn")));
                 };
                 let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
                 match frame["type"].as_str().unwrap_or("") {
+                    "turn_timing" if frame["turn"]["status"] == "running" => {
+                        started = true;
+                        if cancel_asked.is_some() && interrupted.is_none() {
+                            interrupt(stdin).await.map_err(broken)?;
+                            interrupted = Some(Instant::now());
+                        }
+                    }
                     "text" => {
                         if let Some(delta) = frame["delta"].as_str().filter(|d| !d.is_empty()) {
                             let _ = events.send(TurnEvent::Text(delta.to_owned()));
@@ -193,26 +365,29 @@ pub async fn run(
                         });
                     }
                     "result" => {
+                        if cancel_asked.is_some() {
+                            return Ok(Stop::Cancelled);
+                        }
                         if frame["is_error"].as_bool().unwrap_or(false) {
                             let message = frame["error"].as_str().unwrap_or("The turn failed");
-                            anyhow::bail!("{message}");
+                            return Err(TurnError::Failed(anyhow::anyhow!("{message}")));
                         }
-                        if frame["stop_reason"] == "max_tokens" {
-                            stop = Stop::MaxTokens;
-                        }
-                        break;
+                        return Ok(if frame["stop_reason"] == "max_tokens" {
+                            Stop::MaxTokens
+                        } else {
+                            Stop::EndTurn
+                        });
                     }
                     _ => {}
                 }
             }
         }
     }
-    // Nothing reads further output, so a child that keeps writing must not
-    // block on a full pipe while it is awaited.
-    drop(lines);
-    drop(stdin);
-    let _ = child.wait().await;
-    Ok(stop)
+}
+
+async fn interrupt(stdin: &mut ChildStdin) -> Result<()> {
+    let request = json!({"type":"control_request","request_id":"headless-cancel","request":{"subtype":"interrupt"}});
+    write_frame(stdin, &request).await
 }
 
 fn user_frame(content: Value) -> Value {
@@ -223,40 +398,6 @@ async fn write_frame(stdin: &mut ChildStdin, frame: &Value) -> Result<()> {
     stdin.write_all(format!("{frame}\n").as_bytes()).await?;
     stdin.flush().await?;
     Ok(())
-}
-
-/// Asks the turn to stop so it records the cancellation, then waits for its
-/// result; a turn that does not finish in time is killed.
-async fn interrupt(
-    child: &mut Child,
-    mut stdin: ChildStdin,
-    lines: &mut Lines<BufReader<ChildStdout>>,
-) {
-    let request = json!({"type":"control_request","request_id":"headless-cancel","request":{"subtype":"interrupt"}});
-    let finished = write_frame(&mut stdin, &request).await.is_ok()
-        && tokio::time::timeout(INTERRUPT_GRACE, async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if serde_json::from_str::<Value>(&line).is_ok_and(|frame| frame["type"] == "result")
-                {
-                    return true;
-                }
-            }
-            false
-        })
-        .await
-        .unwrap_or(false);
-    if finished {
-        // Closing stdin lets the finished process exit by itself. Dropping
-        // is what closes the pipe; `shutdown` on a child's stdin does not.
-        drop(stdin);
-        if tokio::time::timeout(INTERRUPT_GRACE, child.wait())
-            .await
-            .is_ok()
-        {
-            return;
-        }
-    }
-    let _ = child.kill().await;
 }
 
 /// Whether the conversation is already saved, so the next turn resumes it

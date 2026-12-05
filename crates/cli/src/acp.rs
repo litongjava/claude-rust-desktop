@@ -47,6 +47,8 @@ struct Session {
     default_model: Option<String>,
     /// Controls the running turn, if any.
     control: Mutex<Option<mpsc::UnboundedSender<Control>>>,
+    /// The session's `dcl` child, kept between turns.
+    worker: headless::Worker,
 }
 
 struct Server {
@@ -201,6 +203,7 @@ impl Server {
             ),
             default_model: default_model.or(configured),
             control: Mutex::new(None),
+            worker: Default::default(),
         });
         let current = session
             .model
@@ -370,7 +373,7 @@ impl Server {
             content: json!(text),
         };
         let (events_tx, mut events) = mpsc::unbounded_channel();
-        let turn = headless::run(request, events_tx, control);
+        let turn = session.worker.run(request, events_tx, control);
         tokio::pin!(turn);
         let mut announced: HashSet<String> = HashSet::new();
         let outcome = loop {

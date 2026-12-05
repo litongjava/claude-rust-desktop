@@ -513,3 +513,98 @@ async fn app_server_interrupt_during_approval_records_an_interrupted_turn() {
     );
     app.close().await;
 }
+
+/// The `dcl` children the server runs (Linux exposes them in `/proc`).
+#[cfg(target_os = "linux")]
+fn children(app: &AppServer) -> Vec<u32> {
+    let pid = app.child.id().unwrap();
+    let mut found = Vec::new();
+    for task in std::fs::read_dir(format!("/proc/{pid}/task")).unwrap() {
+        let list =
+            std::fs::read_to_string(task.unwrap().path().join("children")).unwrap_or_default();
+        found.extend(list.split_whitespace().map(|p| p.parse::<u32>().unwrap()));
+    }
+    found.sort();
+    found
+}
+
+#[tokio::test]
+async fn app_server_keeps_one_dcl_per_thread_and_records_an_early_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let server = Server::start(false, Mode::Text).await;
+    write_provider(root.path(), &server.url);
+    let cwd = project(root.path());
+    let mut app = AppServer::start(root.path());
+    app.initialize().await;
+    let thread = app
+        .start_thread(
+            &cwd,
+            json!({"approvalPolicy":"never","sandbox":"workspace-write"}),
+        )
+        .await;
+    app.take_notes();
+
+    assert_eq!(agent_text(&app.turn(&thread, "first").await), "reply-1");
+    #[cfg(target_os = "linux")]
+    let first = children(&app);
+    #[cfg(target_os = "linux")]
+    assert_eq!(first.len(), 1, "one child serves the thread: {first:?}");
+    assert_eq!(agent_text(&app.turn(&thread, "second").await), "reply-2");
+    #[cfg(target_os = "linux")]
+    assert_eq!(children(&app), first, "the second turn reused the child");
+
+    // Other settings need a new child, which resumes the saved session.
+    let id = app
+        .request(
+            "turn/start",
+            json!({"threadId":thread,"effort":"high","input":[{"type":"text","text":"third"}]}),
+        )
+        .await;
+    app.response(id).await;
+    app.until("turn/completed").await;
+    assert_eq!(agent_text(&app.take_notes()), "reply-3");
+    #[cfg(target_os = "linux")]
+    {
+        let now = children(&app);
+        assert_eq!(now.len(), 1, "{now:?}");
+        assert_ne!(now, first, "a changed effort started a new child");
+    }
+
+    // A stop sent before the turn starts still records the message.
+    let restarted = app
+        .request(
+            "turn/start",
+            json!({"threadId":thread,"effort":"low","input":[{"type":"text","text":"stopped early"}]}),
+        )
+        .await;
+    let turn = app.response(restarted).await["turn"]["id"].clone();
+    assert_eq!(
+        app.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
+            .await,
+        json!({})
+    );
+    let done = app.until("turn/completed").await;
+    assert_eq!(done["params"]["turn"]["status"], "interrupted", "{done}");
+    app.take_notes();
+    let history = app
+        .call(
+            "thread/turns/list",
+            json!({"threadId":thread,"sortDirection":"asc"}),
+        )
+        .await;
+    let turns = history["data"].as_array().unwrap();
+    assert_eq!(turns.len(), 4, "{history}");
+    assert_eq!(turns[3]["status"], "interrupted", "{history}");
+    assert_eq!(
+        turns[3]["items"][0]["content"][0]["text"], "stopped early",
+        "{history}"
+    );
+
+    // The thread keeps working on the same child after the stop.
+    #[cfg(target_os = "linux")]
+    let before = children(&app);
+    assert_eq!(agent_text(&app.turn(&thread, "after").await), "reply-4");
+    #[cfg(target_os = "linux")]
+    assert_eq!(children(&app), before);
+    app.close().await;
+}

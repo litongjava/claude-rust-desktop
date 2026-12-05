@@ -57,6 +57,8 @@ struct Thread {
     /// resumed thread, otherwise dcl's configured default.
     default_model: Option<String>,
     state: Mutex<ThreadState>,
+    /// The thread's `dcl` child, kept between turns.
+    worker: headless::Worker,
 }
 
 struct ThreadState {
@@ -463,6 +465,7 @@ impl Server {
             created_at: now_secs(),
             default_model,
             state: Mutex::new(state),
+            worker: Default::default(),
         });
         let response = self.thread_response(&thread, Vec::new(), None);
         self.notify("thread/started", json!({"thread": response["thread"]}));
@@ -524,6 +527,7 @@ impl Server {
                     created_at: secs(&row.created_at),
                     default_model: saved_model,
                     state: Mutex::new(state),
+                    worker: Default::default(),
                 })
             })
             .clone();
@@ -585,6 +589,7 @@ impl Server {
             created_at: now_secs(),
             default_model: saved_model,
             state: Mutex::new(state),
+            worker: Default::default(),
         });
         let turns = if params["excludeTurns"].as_bool().unwrap_or(false) {
             Vec::new()
@@ -978,7 +983,7 @@ impl Server {
         };
         let declined = Arc::new(Mutex::new(HashSet::new()));
         let (events_tx, mut events) = mpsc::unbounded_channel();
-        let run = headless::run(request, events_tx, control);
+        let run = thread.worker.run(request, events_tx, control);
         tokio::pin!(run);
         let outcome = loop {
             tokio::select! {
