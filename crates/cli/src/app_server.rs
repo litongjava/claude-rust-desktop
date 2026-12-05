@@ -370,8 +370,8 @@ impl Server {
                             .iter()
                             .any(|folder| canonical(Path::new(&folder.path)) == root)
                 });
-                match existing {
-                    Some(project) => Ok(project),
+                let project = match existing {
+                    Some(project) => project,
                     None => stores.create_project(
                         &uuid::Uuid::new_v4().to_string(),
                         &deepseek_code_core::db::session_store::ProjectEdit {
@@ -379,7 +379,21 @@ impl Server {
                             folders: Some(vec![root.display().to_string()]),
                             ..Default::default()
                         },
-                    ),
+                    )?,
+                };
+                // Choosing the folder is the user's trust decision, as when dcl
+                // opens a new workspace; an untrusted project would otherwise
+                // keep sessions from starting there.
+                let folders: Vec<String> = project
+                    .folders
+                    .iter()
+                    .filter(|folder| !folder.trusted && canonical(Path::new(&folder.path)) == root)
+                    .map(|folder| folder.path.clone())
+                    .collect();
+                if folders.is_empty() {
+                    Ok(project)
+                } else {
+                    stores.trust_project(&project.id, &folders)
                 }
             })
             .await?;

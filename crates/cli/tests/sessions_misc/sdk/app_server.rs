@@ -230,6 +230,25 @@ async fn app_server_threads_stream_list_and_resume_after_restart() {
         "{models}"
     );
     assert_eq!(models["data"][0]["isDefault"], true);
+    // A workspace the client creates must still accept new sessions.
+    let created = app
+        .call(
+            "project/create",
+            json!({"name":"fixture","roots":[{"path":cwd}],"idempotencyKey":"fixture-project-0001"}),
+        )
+        .await;
+    assert_eq!(
+        created["project"]["roots"],
+        json!([{"path":cwd}]),
+        "{created}"
+    );
+    let again = app
+        .call(
+            "project/create",
+            json!({"name":"fixture","roots":[{"path":cwd}],"idempotencyKey":"fixture-project-0002"}),
+        )
+        .await;
+    assert_eq!(again["project"]["id"], created["project"]["id"]);
 
     let thread = app
         .start_thread(
@@ -454,12 +473,19 @@ async fn app_server_interrupt_during_approval_records_an_interrupted_turn() {
         "{request}"
     );
     let occurrence = request["params"]["itemId"].as_str().unwrap().to_owned();
+    let asked = std::time::Instant::now();
     assert_eq!(
         app.call("turn/interrupt", json!({"threadId":thread,"turnId":turn}))
             .await,
         json!({})
     );
     let done = app.until("turn/completed").await;
+    // The stopped turn exits by itself instead of waiting to be killed.
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(5),
+        "interrupt took {:?}",
+        asked.elapsed()
+    );
     assert_eq!(done["params"]["turn"]["id"], turn);
     assert_eq!(done["params"]["turn"]["status"], "interrupted");
     assert!(

@@ -123,7 +123,7 @@ pub async fn run(
         tokio::select! {
             command = control.recv(), if control_open => match command {
                 Some(Control::Cancel) => {
-                    interrupt(&mut child, &mut stdin, &mut lines).await;
+                    interrupt(&mut child, stdin, &mut lines).await;
                     return Ok(Stop::Cancelled);
                 }
                 Some(Control::Steer(content)) => write_frame(&mut stdin, &user_frame(content)).await?,
@@ -229,11 +229,11 @@ async fn write_frame(stdin: &mut ChildStdin, frame: &Value) -> Result<()> {
 /// result; a turn that does not finish in time is killed.
 async fn interrupt(
     child: &mut Child,
-    stdin: &mut ChildStdin,
+    mut stdin: ChildStdin,
     lines: &mut Lines<BufReader<ChildStdout>>,
 ) {
     let request = json!({"type":"control_request","request_id":"headless-cancel","request":{"subtype":"interrupt"}});
-    let finished = write_frame(stdin, &request).await.is_ok()
+    let finished = write_frame(&mut stdin, &request).await.is_ok()
         && tokio::time::timeout(INTERRUPT_GRACE, async {
             while let Ok(Some(line)) = lines.next_line().await {
                 if serde_json::from_str::<Value>(&line).is_ok_and(|frame| frame["type"] == "result")
@@ -246,8 +246,9 @@ async fn interrupt(
         .await
         .unwrap_or(false);
     if finished {
-        // Closing stdin lets the finished process exit by itself.
-        let _ = stdin.shutdown().await;
+        // Closing stdin lets the finished process exit by itself. Dropping
+        // is what closes the pipe; `shutdown` on a child's stdin does not.
+        drop(stdin);
         if tokio::time::timeout(INTERRUPT_GRACE, child.wait())
             .await
             .is_ok()
