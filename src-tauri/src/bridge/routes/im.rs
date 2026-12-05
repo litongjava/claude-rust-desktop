@@ -27,21 +27,50 @@ async fn im_webhook_handler(
     State(state): State<AppState>,
     Json(payload): Json<serde_json::Value>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    tracing::error!(module = "IM_Webhook", "Received webhook for platform: {}", platform);
-
-    let db_manager = state.db_manager.clone();
-    let im_manager = Arc::new(crate::im_integration::ImIntegrationManager::new(db_manager));
-
-    match im_manager.receive_message(&platform, payload).await {
-        Ok(msg) => {
-            tracing::error!(module = "IM_Webhook", "Parsed message from {}: chat_id={}, content_len={}", msg.platform, msg.chat_id, msg.content.len());
-            (StatusCode::OK, Json(json!({"status": "ok", "message": "received"})))
-        }
-        Err(e) => {
-            tracing::error!(module = "IM_Webhook", "Failed to parse message: {}", e);
-            (StatusCode::BAD_REQUEST, Json(json!({"status": "error", "message": e.to_string()})))
-        }
+    // Handle Feishu / Lark URL verification handshake immediately.
+    if let Some(challenge) = payload.get("challenge").and_then(|v| v.as_str()) {
+        return (StatusCode::OK, Json(json!({ "challenge": challenge })));
     }
+
+    let ch_id = platform.trim().to_ascii_lowercase();
+    let im_state = state.im_runtime.hub.state().clone();
+    let account_id = im_state
+        .list_channel_accounts(&ch_id)
+        .await
+        .into_iter()
+        .next()
+        .map(|a| a.account_id)
+        .unwrap_or_else(|| "default".to_string());
+
+    let parsed = match ch_id.as_str() {
+        "feishu" => deepseek_code_im::channels::feishu::FeishuChannel::feishu(im_state)
+            .ok()
+            .and_then(|ch| ch.parse_webhook_event(&account_id, &payload)),
+        "lark" => deepseek_code_im::channels::feishu::FeishuChannel::lark(im_state)
+            .ok()
+            .and_then(|ch| ch.parse_webhook_event(&account_id, &payload)),
+        "dingtalk" => deepseek_code_im::channels::dingtalk::DingTalkChannel::new(im_state)
+            .ok()
+            .and_then(|ch| ch.parse_webhook_event(&account_id, &payload)),
+        _ => None,
+    };
+
+    if let Some(msg) = parsed {
+        if let Err(e) = state
+            .im_runtime
+            .hub
+            .inject_event(deepseek_code_im::channel::InboundEvent::Message(msg))
+            .await
+        {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "status": "error", "message": e.to_string() })),
+            );
+        }
+        return (StatusCode::OK, Json(json!({ "status": "ok", "message": "dispatched" })));
+    }
+
+    (StatusCode::OK, Json(json!({ "status": "ok", "message": "ignored" })))
 }
 
 async fn im_connections_list(

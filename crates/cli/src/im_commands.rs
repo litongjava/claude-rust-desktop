@@ -416,13 +416,19 @@ async fn run_daemon(
     workspace: Option<PathBuf>,
     model_override: Option<String>,
 ) -> Result<()> {
-    let accounts = state.list_channel_accounts("wechat").await;
-    if accounts.is_empty() {
-        bail!(
+    let mut any_configured = false;
+    for ch_id in ["wechat", "feishu", "lark", "dingtalk", "telegram"] {
+        if !state.list_channel_accounts(ch_id).await.is_empty() {
+            any_configured = true;
+            break;
+        }
+    }
+    if !any_configured {
+        println!(
             "{}",
             t(
-                "No IM accounts logged in. Run `dcl im login wechat` first.",
-                "尚未登录任何 IM 账号，请先运行 `dcl im login wechat`。"
+                "No IM accounts configured yet — daemon will stay running and hot-load newly logged-in WeChat/Telegram accounts.",
+                "尚未配置任何 IM 账号，服务仍将启动并自动热加载后续扫码登录的微信 / Telegram 账号。"
             )
         );
     }
@@ -739,8 +745,8 @@ impl AgentPort for CliAgentPort {
             content.chars().take(80).collect::<String>()
         );
 
-        // Persist user message to the session shard so `/resume` shows full IM history
-        // and multi-turn IM conversations include prior turns.
+        // Acquire execution lease + start tracked turn + persist user message so
+        // `/resume` observes live tools in real time and displays real turn duration.
         let api_format = self
             .engine
             .resolve_provider(&model)
@@ -750,27 +756,31 @@ impl AgentPort for CliAgentPort {
         let db_admit = self.db.clone();
         let sid_admit = session_id.to_string();
         let content_admit = content.clone();
-        let (messages, context_boundary) = tokio::task::spawn_blocking(move || {
-            let shard = db_admit.open_session(&sid_admit)?;
-            shard.write(|w| {
-                let _ = w.append("user", &content_admit)?;
-                Ok(())
-            })?;
-            shard.read(|r| r.model_history(&api_format))
-        })
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .filter(|(msgs, _)| !msgs.is_empty())
-        .unwrap_or_else(|| {
-            (
-                vec![serde_json::json!({
-                    "role": "user",
-                    "content": content,
-                })],
-                None,
-            )
-        });
+        let (lease, turn_id, assistant_id, messages, context_boundary) =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let shard = db_admit.open_session(&sid_admit)?;
+                let lease = Arc::new(shard.acquire_execution()?);
+                let (turn_id, assistant_id) = shard.write(|w| {
+                    let _ = w.append("user", &content_admit)?;
+                    let turn_id = w.start_turn()?;
+                    let assistant_id = w.segment(&turn_id)?;
+                    Ok((turn_id, assistant_id))
+                })?;
+                let (messages, boundary) = shard.read(|r| r.model_history(&api_format))?;
+                Ok((lease, turn_id, assistant_id, messages, boundary))
+            })
+            .await
+            .map_err(|e| ImError::Other(e.into()))?
+            .map_err(ImError::Other)?;
+
+        let messages = if messages.is_empty() {
+            vec![serde_json::json!({
+                "role": "user",
+                "content": content,
+            })]
+        } else {
+            messages
+        };
 
         let chat_req = ChatRequest {
             max_turns: None,
@@ -779,7 +789,7 @@ impl AgentPort for CliAgentPort {
             effort: None,
             conversation_id: session_id.to_string(),
             context_boundary,
-            assistant_message_id: None,
+            assistant_message_id: Some(assistant_id.clone()),
             messages,
             model,
             system_prompt: None,
@@ -793,24 +803,30 @@ impl AgentPort for CliAgentPort {
             reasoning_mode: None,
         };
 
+        // Pass `save_response = false` because we persist into the turn-linked `assistant_id`
+        // row and record exact `elapsed_ms` via `finish_turn` (no duplicate assistant row).
         let mut engine_rx = self
             .engine
-            .send_message(chat_req)
+            .send_message_with_lease(chat_req, false, lease.clone())
             .await
             .map_err(ImError::Other)?;
 
         let pending_tools = self.pending_tools.clone();
         let db_persist = self.db.clone();
         let sid_log = session_id.to_string();
+        let started_at = std::time::Instant::now();
         let stream = async_stream::stream! {
-            let assistant_id = format!("im-asst-{}", uuid::Uuid::new_v4());
+            let _turn_lease = lease;
+            let mut acc_assistant = String::new();
             let mut live_tools: Vec<deepseek_code_core::db::message_repo::ToolCallRow> = Vec::new();
+            let mut finished_turn = false;
             while let Some(ev) = engine_rx.recv().await {
                 match ev {
                     EngineEvent::MessageStart { model } => {
                         yield AgentTurnEvent::TurnStarted { model };
                     }
                     EngineEvent::Text(delta) => {
+                        acc_assistant.push_str(&delta);
                         yield AgentTurnEvent::TextDelta(delta);
                     }
                     EngineEvent::Thinking(delta) => {
@@ -844,15 +860,15 @@ impl AgentPort for CliAgentPort {
                                 sort_order,
                             });
                         }
-                        // Persist live tool start so `/resume` shows real-time progress.
                         let db_c = db_persist.clone();
                         let sid_c = sid_log.clone();
                         let aid_c = assistant_id.clone();
+                        let content_c = acc_assistant.clone();
                         let tools_c = live_tools.clone();
                         let _ = tokio::task::spawn_blocking(move || {
                             if let Ok(shard) = db_c.open_session(&sid_c) {
                                 let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
-                                let _ = shard.write(|w| w.stream_tools(&aid_c, "", &tools_c, &origins));
+                                let _ = shard.write(|w| w.stream_tools(&aid_c, &content_c, &tools_c, &origins));
                             }
                         })
                         .await;
@@ -867,11 +883,12 @@ impl AgentPort for CliAgentPort {
                         let db_c = db_persist.clone();
                         let sid_c = sid_log.clone();
                         let aid_c = assistant_id.clone();
+                        let content_c = acc_assistant.clone();
                         let tools_c = live_tools.clone();
                         let _ = tokio::task::spawn_blocking(move || {
                             if let Ok(shard) = db_c.open_session(&sid_c) {
                                 let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
-                                let _ = shard.write(|w| w.stream_tools(&aid_c, "", &tools_c, &origins));
+                                let _ = shard.write(|w| w.stream_tools(&aid_c, &content_c, &tools_c, &origins));
                             }
                         })
                         .await;
@@ -900,18 +917,84 @@ impl AgentPort for CliAgentPort {
                         };
                     }
                     EngineEvent::MessageStop { full_text, stop_reason } => {
-                        // NativeEngine's ExecutorHistory::finish_response already persists the
-                        // final assistant text row; avoid writing a duplicate assistant message.
+                        let to_save = if !full_text.trim().is_empty() {
+                            full_text.clone()
+                        } else {
+                            acc_assistant.clone()
+                        };
+                        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                        let status = if stop_reason.as_deref() == Some("cancelled") {
+                            deepseek_code_core::db::turn_repo::TurnStatus::Cancelled
+                        } else {
+                            deepseek_code_core::db::turn_repo::TurnStatus::Completed
+                        };
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let aid_c = assistant_id.clone();
+                        let tid_c = turn_id.clone();
+                        let tools_c = live_tools.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
+                                let _ = shard.write(|w| {
+                                    if !tools_c.is_empty() {
+                                        let _ = w.stream_tools(&aid_c, &to_save, &tools_c, &origins);
+                                    } else {
+                                        let _ = w.message_content(&aid_c, &to_save);
+                                    }
+                                    let _ = w.finish_turn(&tid_c, status, elapsed_ms);
+                                    Ok(())
+                                });
+                            }
+                        })
+                        .await;
+                        finished_turn = true;
                         yield AgentTurnEvent::TurnCompleted { full_text, stop_reason };
                         break;
                     }
                     EngineEvent::Error(error) => {
+                        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let tid_c = turn_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let _ = shard.write(|w| {
+                                    w.finish_turn(
+                                        &tid_c,
+                                        deepseek_code_core::db::turn_repo::TurnStatus::Failed,
+                                        elapsed_ms,
+                                    )
+                                });
+                            }
+                        })
+                        .await;
+                        finished_turn = true;
                         yield AgentTurnEvent::TurnFailed { error };
                         break;
                     }
                     _ => {}
                 }
             }
+            if !finished_turn {
+                let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                let db_c = db_persist.clone();
+                let sid_c = sid_log.clone();
+                let tid_c = turn_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(shard) = db_c.open_session(&sid_c) {
+                        let _ = shard.write(|w| {
+                            w.finish_turn(
+                                &tid_c,
+                                deepseek_code_core::db::turn_repo::TurnStatus::Cancelled,
+                                elapsed_ms,
+                            )
+                        });
+                    }
+                })
+                .await;
+            }
+            drop(_turn_lease);
         };
 
         Ok(Box::pin(stream))

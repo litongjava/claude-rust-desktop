@@ -85,6 +85,15 @@ impl ImHub {
         &self.state
     }
 
+    /// Inject an externally received event (e.g. from an HTTP webhook endpoint for
+    /// Feishu, Lark, or DingTalk) into the unified `ImHub` processing pipeline.
+    pub async fn inject_event(&self, event: InboundEvent) -> ImResult<()> {
+        self.inbound_tx
+            .send(event)
+            .await
+            .map_err(|_| ImError::Protocol("IM hub inbound channel closed".into()))
+    }
+
     pub async fn register_channel(&self, channel: Arc<dyn ImChannel>) {
         self.channels
             .write()

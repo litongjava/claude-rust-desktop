@@ -252,18 +252,55 @@ impl AgentPort for NativeAgentPort {
             }
         }
 
+        let api_format = {
+            let guard = self.engine.lock().await;
+            match guard.as_ref() {
+                Some(eng) => eng
+                    .resolve_provider(&model)
+                    .await
+                    .map(|p| p.provider.api_format)
+                    .unwrap_or(deepseek_code_core::native_engine::provider_manager::ApiFormat::OpenAI),
+                None => deepseek_code_core::native_engine::provider_manager::ApiFormat::OpenAI,
+            }
+        };
+        let db_admit = self.db.clone();
+        let sid_admit = session_id.to_string();
+        let content_admit = content.clone();
+        let (lease, turn_id, assistant_id, messages, context_boundary) =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let shard = db_admit.open_session(&sid_admit)?;
+                let lease = Arc::new(shard.acquire_execution()?);
+                let (turn_id, assistant_id) = shard.write(|w| {
+                    let _ = w.append("user", &content_admit)?;
+                    let turn_id = w.start_turn()?;
+                    let assistant_id = w.segment(&turn_id)?;
+                    Ok((turn_id, assistant_id))
+                })?;
+                let (messages, boundary) = shard.read(|r| r.model_history(&api_format))?;
+                Ok((lease, turn_id, assistant_id, messages, boundary))
+            })
+            .await
+            .map_err(|e| ImError::Other(e.into()))?
+            .map_err(ImError::Other)?;
+
+        let messages = if messages.is_empty() {
+            vec![serde_json::json!({
+                "role": "user",
+                "content": content,
+            })]
+        } else {
+            messages
+        };
+
         let chat_req = ChatRequest {
             max_turns: None,
             response_schema: None,
             provider_id,
             effort: None,
             conversation_id: session_id.to_string(),
-            context_boundary: None,
-            assistant_message_id: None,
-            messages: vec![serde_json::json!({
-                "role": "user",
-                "content": content,
-            })],
+            context_boundary,
+            assistant_message_id: Some(assistant_id.clone()),
+            messages,
             model,
             system_prompt: None,
             standalone_frontend: false,
@@ -282,28 +319,79 @@ impl AgentPort for NativeAgentPort {
                 .as_ref()
                 .ok_or_else(|| ImError::Protocol("NativeEngine 尚未初始化，请先在设置中配置模型".into()))?;
             engine
-                .send_message(chat_req)
+                .send_message_with_lease(chat_req, false, lease.clone())
                 .await
                 .map_err(ImError::Other)?
         };
 
         let pending_tools = self.pending_tools.clone();
+        let db_persist = self.db.clone();
+        let sid_log = session_id.to_string();
+        let started_at = std::time::Instant::now();
         let stream = async_stream::stream! {
+            let _turn_lease = lease;
+            let mut acc_assistant = String::new();
+            let mut live_tools: Vec<deepseek_code_core::db::message_repo::ToolCallRow> = Vec::new();
+            let mut finished_turn = false;
             while let Some(ev) = engine_rx.recv().await {
                 match ev {
                     EngineEvent::MessageStart { model } => {
                         yield AgentTurnEvent::TurnStarted { model };
                     }
                     EngineEvent::Text(delta) => {
+                        acc_assistant.push_str(&delta);
                         yield AgentTurnEvent::TextDelta(delta);
                     }
                     EngineEvent::Thinking(delta) => {
                         yield AgentTurnEvent::ThinkingDelta(delta);
                     }
-                    EngineEvent::ToolUseStart { tool_use_id, tool_name, display_title, .. } => {
+                    EngineEvent::ToolUseStart { tool_use_id, tool_name, tool_input, display_title, .. } => {
+                        let sort_order = live_tools.len() as i64;
+                        let input_str = serde_json::to_string(&tool_input).ok();
+                        if let Some(existing) = live_tools.iter_mut().find(|t| t.id == tool_use_id) {
+                            existing.input = input_str;
+                        } else {
+                            live_tools.push(deepseek_code_core::db::message_repo::ToolCallRow {
+                                id: tool_use_id.clone(),
+                                message_id: assistant_id.clone(),
+                                name: tool_name.clone(),
+                                input: input_str,
+                                output: None,
+                                is_error: false,
+                                sort_order,
+                            });
+                        }
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let aid_c = assistant_id.clone();
+                        let content_c = acc_assistant.clone();
+                        let tools_c = live_tools.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
+                                let _ = shard.write(|w| w.stream_tools(&aid_c, &content_c, &tools_c, &origins));
+                            }
+                        })
+                        .await;
                         yield AgentTurnEvent::ToolStarted { tool_use_id, tool_name, display_title };
                     }
-                    EngineEvent::ToolUseDone { tool_use_id, tool_name, is_error, .. } => {
+                    EngineEvent::ToolUseDone { tool_use_id, tool_name, output, is_error, .. } => {
+                        if let Some(existing) = live_tools.iter_mut().find(|t| t.id == tool_use_id) {
+                            existing.output = Some(output);
+                            existing.is_error = is_error;
+                        }
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let aid_c = assistant_id.clone();
+                        let content_c = acc_assistant.clone();
+                        let tools_c = live_tools.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
+                                let _ = shard.write(|w| w.stream_tools(&aid_c, &content_c, &tools_c, &origins));
+                            }
+                        })
+                        .await;
                         yield AgentTurnEvent::ToolFinished { tool_use_id, tool_name, is_error };
                     }
                     EngineEvent::ToolPermission { request_id, tool_use_id, tool_name, input } => {
@@ -329,16 +417,84 @@ impl AgentPort for NativeAgentPort {
                         };
                     }
                     EngineEvent::MessageStop { full_text, stop_reason } => {
+                        let to_save = if !full_text.trim().is_empty() {
+                            full_text.clone()
+                        } else {
+                            acc_assistant.clone()
+                        };
+                        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                        let status = if stop_reason.as_deref() == Some("cancelled") {
+                            deepseek_code_core::db::turn_repo::TurnStatus::Cancelled
+                        } else {
+                            deepseek_code_core::db::turn_repo::TurnStatus::Completed
+                        };
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let aid_c = assistant_id.clone();
+                        let tid_c = turn_id.clone();
+                        let tools_c = live_tools.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let origins = deepseek_code_core::services::tool_history::ToolOrigins::default();
+                                let _ = shard.write(|w| {
+                                    if !tools_c.is_empty() {
+                                        let _ = w.stream_tools(&aid_c, &to_save, &tools_c, &origins);
+                                    } else {
+                                        let _ = w.message_content(&aid_c, &to_save);
+                                    }
+                                    let _ = w.finish_turn(&tid_c, status, elapsed_ms);
+                                    Ok(())
+                                });
+                            }
+                        })
+                        .await;
+                        finished_turn = true;
                         yield AgentTurnEvent::TurnCompleted { full_text, stop_reason };
                         break;
                     }
                     EngineEvent::Error(error) => {
+                        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                        let db_c = db_persist.clone();
+                        let sid_c = sid_log.clone();
+                        let tid_c = turn_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(shard) = db_c.open_session(&sid_c) {
+                                let _ = shard.write(|w| {
+                                    w.finish_turn(
+                                        &tid_c,
+                                        deepseek_code_core::db::turn_repo::TurnStatus::Failed,
+                                        elapsed_ms,
+                                    )
+                                });
+                            }
+                        })
+                        .await;
+                        finished_turn = true;
                         yield AgentTurnEvent::TurnFailed { error };
                         break;
                     }
                     _ => {}
                 }
             }
+            if !finished_turn {
+                let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                let db_c = db_persist.clone();
+                let sid_c = sid_log.clone();
+                let tid_c = turn_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(shard) = db_c.open_session(&sid_c) {
+                        let _ = shard.write(|w| {
+                            w.finish_turn(
+                                &tid_c,
+                                deepseek_code_core::db::turn_repo::TurnStatus::Cancelled,
+                                elapsed_ms,
+                            )
+                        });
+                    }
+                })
+                .await;
+            }
+            drop(_turn_lease);
         };
 
         Ok(Box::pin(stream))
