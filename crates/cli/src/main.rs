@@ -854,7 +854,15 @@ async fn run(cli: &mut Cli) -> Result<()> {
             )
             .await;
         }
-        Some(Commands::Acp) => return acp::run().await,
+        Some(Commands::Acp) => {
+            use clap::ValueEnum;
+            let mode = cli
+                .permission_mode_explicit
+                .then(|| cli.permission_mode.to_possible_value())
+                .flatten()
+                .map(|value| value.get_name().to_owned());
+            return acp::run(paths.clone(), mode).await;
+        }
         Some(Commands::InitEnv { target, dry_run }) => {
             let workspace = cli.path.clone().map_or_else(std::env::current_dir, Ok)?;
             return env_init::run(&paths, &workspace, target, *dry_run).await;

@@ -16,6 +16,8 @@ mod recovery_interrupt;
 mod apply_patch_permissions;
 #[path = "sdk/approval_cancellation.rs"]
 mod approval_cancellation;
+#[path = "sdk/acp.rs"]
+mod acp;
 #[path = "../support/tool_loading.rs"]
 mod tool_loading;
 #[path = "sdk/steering.rs"]

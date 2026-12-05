@@ -566,6 +566,12 @@ provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions�
 ### H7. Mode 的工具列表与内置 `bash`、`pi` 模式
 
 `cargo test --locked -p deepseek-code-core --lib -- modes:: customization a_mode_decides` 与 `cargo test --locked -p deepseek-code-cli --bins -- mode_panel plugins_panel tool_settings`。覆盖：旧 `modes.json` 没有工具列表时跟随全局；内置 `code`、`bash`、`pi` 总是存在且不能删除；`bash` 只发 `Bash`，`pi` 只发 `Bash`、`Read`、`Edit`、`Write`，调用其他工具被拒绝；OpenAI 模型的编辑工具档案只在两种编辑方式都被勾选时生效；未勾选的自定义工具被隐藏并拒绝；session worktree 沿用原仓库的模式。手工在真实终端里确认：`/mode use bash` 后发一条需要读文件的任务，模型用 Bash 完成，请求记录里只有 `Bash` 一个工具定义且系统提示词末尾有 `# Tools in this mode`；`/tools` 在 `pi` 模式下按 `Space` 只改该模式列表；`/mode` 编辑页的 `Tools` 标签页能搜索、勾选并保存。
+### H8. ACP 服务（`dcl acp`）
+
+`cargo test --locked -p deepseek-code-cli --bin dcl acp::` 检查提示词拼接、工具类别、模型列表（只列启用的文本模型，临时 provider `cli-runtime` 不出现在 ID 里）、会话分页与按目录过滤，以及历史回放的顺序和工具 ID 与实时流一致。`cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::acp::` 用本地模型服务启动真实 `dcl acp` 进程：新建会话后两轮对话，第二轮请求带上第一轮历史；`session/list` 按目录返回该会话；重启进程后 `session/load` 先回放两轮用户与助手文本再响应，之后继续对话；未知会话返回 -32602。`--permission-mode ask` 下拒绝的 Write 不执行、允许的执行一次；审批等待中 `session/cancel` 返回 `cancelled`，该轮在存储中记为 Cancelled，会话随后仍可继续。
+
+真实模型冒烟：`DEEPSEEK_CODE_DATA_DIR=<临时目录> python3 -u scripts/acp_smoke.py target/debug/dcl <目录> "用Bash工具执行 echo hi" "上一条执行了什么？"`，确认工具调用与结果、第二轮记得上一轮、列表与重启后的回放；加 `ACP_CANCEL=6` 并让模型执行 `sleep 30`，确认几秒内返回 `cancelled`，回放中该工具显示未完成。
+
 ### P. 外部代理（Codex / Claude Code / dcl）
 
 `tools/external_agents.rs` 的会话、线程身份与最终回答契约。自动化使用本机真实 Codex（0.163.0）与本地 Responses mock、隔离的 `CODEX_HOME` 和假密钥：
