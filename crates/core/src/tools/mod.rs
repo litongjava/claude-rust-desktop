@@ -2352,7 +2352,14 @@ pub(crate) async fn tool_bash_async(
     } else {
         (shell.clone(), None)
     };
-    let mut cmd = match input.get("__sandbox").filter(|policy| policy.is_object()) {
+    // A sandbox that is on only by default does not cover PTY sessions (an
+    // explicit one was refused by pty_bash::validate): the PTY owner must be
+    // the shell's session leader.
+    let sandbox_policy = input
+        .get("__sandbox")
+        .filter(|policy| policy.is_object())
+        .filter(|policy| pty_size.is_none() || policy["explicit"] != false);
+    let mut cmd = match sandbox_policy {
         Some(policy) if input["dangerouslyDisableSandbox"] == true => {
             anyhow::ensure!(policy["allow_unsandboxed"] != false, "Running commands outside the sandbox is disabled by sandbox.allowUnsandboxedCommands");
             let mut cmd = Command::new(&shell_exe);

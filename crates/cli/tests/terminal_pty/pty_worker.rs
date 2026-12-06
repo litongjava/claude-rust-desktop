@@ -384,9 +384,11 @@ fn stop() -> (&'static str, &'static str, Value) {
 /// Writes project settings: the sandbox section lives in `.agents`, the
 /// permission rules in `.claude`.
 fn settings(h: &Harness, value: Value) {
-    let dir = h
-        .workspace
-        .join(if value.get("sandbox").is_some() { ".agents" } else { ".claude" });
+    let dir = h.workspace.join(if value.get("sandbox").is_some() {
+        ".agents"
+    } else {
+        ".claude"
+    });
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("settings.json"), value.to_string()).unwrap();
 }
@@ -874,6 +876,28 @@ async fn model_pty_initialization_failure_leaves_no_running_task_or_child() {
     let output: Value = serde_json::from_str(tasks[0]["output"].as_str().unwrap()).unwrap();
     assert_eq!(output["startup_failed"], true);
     println!("PTY_INIT_FAILURE {list}");
+    h.shutdown().await;
+}
+
+/// The sandbox is on by default, but only an explicit one covers PTY: the
+/// default leaves the PTY shell itself as the terminal process, never bwrap.
+#[tokio::test]
+async fn model_pty_runs_unwrapped_under_the_default_sandbox() {
+    let mut h = Harness::new().await;
+    h.turn(
+        "bypass",
+        vec![load(), bash("start", "echo PTY_READY; sleep 30")],
+    )
+    .await;
+    let (_, pid, tick) = h.track("start");
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+    assert_ne!(
+        exe.file_name().and_then(|name| name.to_str()),
+        Some("bwrap"),
+        "{exe:?}"
+    );
+    h.turn("bypass", vec![stop()]).await;
+    h.wait_exited(pid, tick).await;
     h.shutdown().await;
 }
 
