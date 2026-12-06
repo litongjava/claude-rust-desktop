@@ -69,6 +69,7 @@ dcl 已有沙箱，按 Claude Code 的设计实现，默认关闭。用户文档
 
 参考 Codex `linux-sandbox/src/seccomp.rs`、`linux-sandbox/README.md`、`process-hardening`。
 
+- 实现时的调整（2026-12-06）：不加 `--unshare-pid`。沙箱默认开启后，每条命令各有一个 PID 命名空间，后一次调用看不到、也停不了前一次调用在后台启动的服务，命令输出的 PID 对 dcl 的进程树清理也没有意义（`task_input`、`interrupt_signals`、`toolscript_bridge` 等测试因此失败）。seccomp 不经 `__sandbox-exec`，而是在子进程 exec bwrap 之前用 `pre_exec` 安装，bwrap 及其后代都继承；域名过滤时由 bridge 为它启动的命令再叠加一层。
 - bwrap 参数增加 `--unshare-user --unshare-pid --new-session`（`--new-session` 防止通过 TIOCSTI 向外部终端注入输入；PTY 模式另议，目前 PTY 与沙箱互斥）。
 - 在沙箱内、执行用户命令之前设置 `PR_SET_NO_NEW_PRIVS` 并安装 seccomp 过滤器。实现方式：bwrap 之后先执行 `dcl __sandbox-exec <policy> -- <shell> ...`（复用现有 `__sandbox-bridge` 的入口模式），由它安装过滤器后 `exec` 目标程序。依赖 `seccompiler`（Codex 同款）。
 - 过滤规则：

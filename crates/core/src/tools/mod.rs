@@ -49,6 +49,8 @@ pub mod cron_jobs;
 mod findings;
 pub mod linux_env;
 pub mod sandbox;
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub mod sandbox_seccomp;
 pub mod scheduled;
 pub mod session_worktree;
 pub mod teams;
@@ -2379,6 +2381,7 @@ pub(crate) async fn tool_bash_async(
             placeholders = held;
             let mut cmd = Command::new(program);
             cmd.args(args);
+            sandbox::harden(&mut cmd, policy);
             if let Some(role) = brush_role_arg {
                 cmd.arg(role);
             }

@@ -843,9 +843,16 @@ fn bridge(args: &[String]) -> Result<i32> {
             });
         }
     });
-    let status = std::process::Command::new(&args[2])
-        .args(&args[3..])
-        .envs(proxy_env(&port))
+    let mut command = std::process::Command::new(&args[2]);
+    command.args(&args[3..]).envs(proxy_env(&port));
+    // The command may reach the network only through this bridge: no new
+    // Unix sockets, which could name other services on the host.
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    super::sandbox_seccomp::install_std(&mut command, super::sandbox_seccomp::BRIDGED);
+    let status = command
         .status()
         .with_context(|| format!("starting {}", args[2]))?;
     Ok(status.code().unwrap_or(1))
@@ -868,15 +875,66 @@ fn bubblewrap() -> Option<PathBuf> {
     super::lsp_servers::find_on_path("bwrap")
 }
 
+/// bwrap's own isolation on top of the mounts: its own user namespace.
+/// Neither a PID namespace (each command would get its own, so a later
+/// command could not see or stop a server an earlier one started, and dcl's
+/// process-tree cleanup would not recognize the PIDs a command reports) nor
+/// a new session (dcl stops a command's tree by its process group). The
+/// seccomp filter refuses terminal input injection instead.
+const BWRAP_ISOLATION: [&str; 1] = ["--unshare-user"];
+
+/// A setuid bwrap (systems without unprivileged user namespaces) cannot run
+/// under no_new_privs, which a seccomp filter requires.
+fn setuid_bubblewrap(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o4000 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Installs the Linux seccomp filter in a command that `wrap` built; see
+/// `sandbox_seccomp`. Elsewhere, and with a setuid bwrap, it does nothing.
+pub fn harden(command: &mut tokio::process::Command, policy: &Value) {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    if bubblewrap().is_some_and(|bwrap| !setuid_bubblewrap(&bwrap)) {
+        super::sandbox_seccomp::install(
+            command,
+            super::sandbox_seccomp::outer(policy["network"] != false),
+        );
+    }
+    let _ = (command, policy);
+}
+
 /// Probe the OS facility before asking permission for a pinned shell. Never
 /// retry the member command outside a sandbox after it has been dispatched.
 pub(crate) fn available_backend(_policy: &Value) -> Option<&'static str> {
     #[cfg(target_os = "linux")]
     {
-        let mut probe = std::process::Command::new(bubblewrap()?);
+        let bwrap = bubblewrap()?;
+        let mut probe = std::process::Command::new(&bwrap);
         probe.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-        if _policy["network"] == false || _policy["network_rules"].is_object() {
+        probe.args(BWRAP_ISOLATION);
+        let offline = _policy["network"] == false || _policy["network_rules"].is_object();
+        if offline {
             probe.arg("--unshare-net");
+        }
+        // Probe under the same filter, so a bwrap that cannot run with it
+        // reports the sandbox as unusable rather than failing each command.
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if !setuid_bubblewrap(&bwrap) {
+            super::sandbox_seccomp::install_std(
+                &mut probe,
+                super::sandbox_seccomp::outer(_policy["network"] != false),
+            );
         }
         let status = probe.args(["--", "/bin/true"]).output().ok()?;
         return status.status.success().then_some("bubblewrap");
@@ -1024,6 +1082,25 @@ fn protected_targets(
     Ok(targets)
 }
 
+/// A read-only empty folder to mount over empty protected folders.
+fn empty_source() -> Result<PathBuf> {
+    static EMPTY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(path) = EMPTY.get() {
+        return Ok(path.clone());
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("dcl-sandbox-empty-")
+        .tempdir()
+        .context("Creating the sandbox's empty mount source")?
+        .keep();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555));
+    }
+    Ok(EMPTY.get_or_init(|| dir).clone())
+}
+
 /// Folders whose empty stand-in changes nothing for dcl or git.
 fn placeholder_allowed(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default();
@@ -1127,14 +1204,23 @@ pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>, Placeho
         ]
         .map(String::from)
         .to_vec();
+        args.extend(BWRAP_ISOLATION.map(String::from));
         for path in &writable {
             args.extend(["--bind".into(), path.to_string(), path.to_string()]);
         }
         // Mounted after the writable roots, so these stay read-only.
+        // An empty folder is mounted from a fixed empty source: another
+        // command (or dcl process) may remove its placeholder before bwrap
+        // starts, and bwrap then recreates the mount point itself.
         let mut placeholders = Placeholders::default();
         for path in protected_targets(policy, &writable, Some(&mut placeholders))? {
-            let path = path.to_string_lossy().into_owned();
-            args.extend(["--ro-bind".into(), path.clone(), path]);
+            let empty = std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none());
+            let source = if empty { empty_source()? } else { path.clone() };
+            args.extend([
+                "--ro-bind".into(),
+                source.to_string_lossy().into_owned(),
+                path.to_string_lossy().into_owned(),
+            ]);
         }
         if !network || filtered {
             args.push("--unshare-net".into());
@@ -1712,6 +1798,63 @@ mod tests {
         )
         .await;
         assert_eq!(commit["exit_code"], 0, "{commit}");
+    }
+
+    #[tokio::test]
+    async fn sandboxed_commands_get_seccomp_and_die_on_timeout() {
+        if super::super::lsp_servers::find_on_path("bwrap").is_none() {
+            return;
+        }
+        crate::config::OrchestrationConfig::init_global().unwrap();
+        let workspace = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let cwd = workspace.path().to_str().unwrap();
+        let policy = policy(
+            &json!({"mode":"workspace-write","network":"deny"}),
+            workspace.path(),
+            workspace.path(),
+            &[],
+        )
+        .unwrap();
+        let run = |command: &str, timeout: u64| {
+            super::super::tool_bash_async(
+                json!({"command":command,"timeout":timeout,"__sandbox":policy.clone()}),
+                cwd,
+            )
+        };
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        if super::super::lsp_servers::find_on_path("python3").is_some() {
+            let script = format!(
+                "import ctypes,socket\nlibc=ctypes.CDLL(None,use_errno=True)\nprint(libc.syscall({},0,0,0,0,0), ctypes.get_errno())\ntry:\n    socket.socket()\nexcept PermissionError:\n    print('no inet')",
+                libc::SYS_ptrace
+            );
+            let traced = run(&format!("python3 -c \"{script}\""), 20_000)
+                .await
+                .unwrap();
+            assert_eq!(
+                traced["stdout"].as_str().unwrap(),
+                format!("-1 {}\nno inet\n", libc::EPERM),
+                "{traced}"
+            );
+        }
+        // A timeout takes the whole namespace down, background children too.
+        let marker = format!("{}.25", 600 + std::process::id() % 300);
+        let _ = run(&format!("sleep {marker} & sleep {marker}; wait"), 1_000).await;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let left = std::process::Command::new("pgrep")
+                .args(["-f", &format!("sleep {marker}")])
+                .output()
+                .unwrap();
+            if left.stdout.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "survivors: {}",
+                String::from_utf8_lossy(&left.stdout)
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
     }
 
     #[tokio::test]

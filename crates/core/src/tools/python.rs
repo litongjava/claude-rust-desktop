@@ -782,6 +782,7 @@ fn build_command(
             placeholders = held;
             let mut command = Command::new(program);
             command.args(args);
+            sandbox::harden(&mut command, policy);
             command.args(&interpreter.args);
             command
         }
