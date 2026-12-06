@@ -74,6 +74,9 @@ struct ThreadState {
     /// Codex `AskForApproval` and `SandboxPolicy` values, kept as sent.
     approval: Value,
     sandbox: Value,
+    /// The dcl sandbox mode for `--sandbox`, only once the client chose one:
+    /// the default leaves the child's own settings in charge.
+    sandbox_mode: Option<&'static str>,
     name: Option<String>,
     /// A name set before the first turn saved the session.
     name_pending: bool,
@@ -443,6 +446,7 @@ impl Server {
             effort: None,
             approval,
             sandbox: sandbox_policy(&json!(sandbox), cwd),
+            sandbox_mode: None,
             name,
             name_pending: false,
             active: None,
@@ -968,13 +972,14 @@ impl Server {
         for note in projector.whole(user) {
             self.send(note);
         }
-        let (model, effort, mode) = {
+        let (model, effort, mode, sandbox) = {
             let state = thread.state.lock().unwrap();
             let mode = self
                 .permission_mode
                 .clone()
                 .unwrap_or_else(|| permission_mode(&state.approval, &state.sandbox).to_owned());
-            (state.model.clone(), state.effort.clone(), mode)
+            let sandbox = state.sandbox_mode.map(str::to_owned);
+            (state.model.clone(), state.effort.clone(), mode, sandbox)
         };
         let request = headless::TurnRequest {
             data_dir: self.paths.data_dir.clone(),
@@ -984,6 +989,7 @@ impl Server {
             model,
             effort,
             permission_mode: Some(mode),
+            sandbox,
             content,
         };
         let declined = Arc::new(Mutex::new(HashSet::new()));
@@ -1209,6 +1215,7 @@ fn apply_settings(state: &mut ThreadState, params: &Value, cwd: &Path) {
     for key in ["sandboxPolicy", "sandbox"] {
         if !params[key].is_null() {
             state.sandbox = sandbox_policy(&params[key], cwd);
+            state.sandbox_mode = sandbox_mode(&state.sandbox);
         }
     }
 }
@@ -1221,6 +1228,19 @@ fn sandbox_policy(value: &Value, cwd: &Path) -> Value {
         Some(_) => json!({"type": "workspaceWrite", "writableRoots": [cwd], "networkAccess": false,
                           "excludeTmpdirEnvVar": false, "excludeSlashTmp": false}),
         None => value.clone(),
+    }
+}
+
+/// The `--sandbox` mode for a Codex `SandboxPolicy`. `workspaceWrite` is
+/// dcl's default and clients send it routinely, so it passes nothing: the
+/// child's settings decide, and a platform without a sandbox backend still
+/// runs commands (an explicit mode would refuse them). An external sandbox
+/// already confines the server, so dcl adds none.
+fn sandbox_mode(policy: &Value) -> Option<&'static str> {
+    match policy["type"].as_str()? {
+        "readOnly" => Some("read-only"),
+        "dangerFullAccess" | "externalSandbox" => Some("danger-full-access"),
+        _ => None,
     }
 }
 
@@ -2221,6 +2241,24 @@ mod tests {
             sdk_content(&json!([{"type":"mention","name":"a","path":"/w/a.rs"}])),
             json!("@/w/a.rs")
         );
+    }
+
+    #[test]
+    fn sandbox_policies_map_to_dcl_sandbox_modes() {
+        let cwd = Path::new("/w");
+        for (sent, mode) in [
+            (json!("read-only"), Some("read-only")),
+            (json!("workspace-write"), None),
+            (json!("danger-full-access"), Some("danger-full-access")),
+            (json!({"type":"readOnly"}), Some("read-only")),
+            (
+                json!({"type":"externalSandbox"}),
+                Some("danger-full-access"),
+            ),
+            (json!({"type":"somethingNew"}), None),
+        ] {
+            assert_eq!(sandbox_mode(&sandbox_policy(&sent, cwd)), mode, "{sent}");
+        }
     }
 
     #[test]

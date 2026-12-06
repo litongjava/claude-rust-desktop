@@ -370,6 +370,7 @@ impl Server {
             model: session.model.lock().await.clone(),
             effort: None,
             permission_mode: self.permission_mode.clone(),
+            sandbox: None,
             content: json!(text),
         };
         let (events_tx, mut events) = mpsc::unbounded_channel();

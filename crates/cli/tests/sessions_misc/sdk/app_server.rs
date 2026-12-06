@@ -596,6 +596,46 @@ async fn app_server_interrupt_during_approval_records_an_interrupted_turn() {
 
 /// The `dcl` children the server runs (Linux exposes them in `/proc`).
 #[cfg(target_os = "linux")]
+#[tokio::test]
+async fn app_server_read_only_sandbox_reaches_the_child_and_refuses_writes() {
+    let root = tempfile::tempdir().unwrap();
+    let server = Server::start(false, Mode::Approval).await;
+    write_provider(root.path(), &server.url);
+    let cwd = project(root.path());
+    let mut app = AppServer::start(root.path());
+    app.initialize().await;
+    let thread = app
+        .start_thread(
+            &cwd,
+            json!({"approvalPolicy":"on-request","sandbox":"read-only"}),
+        )
+        .await;
+    let notes = app.turn(&thread, "write it").await;
+    assert_ne!(
+        completed(&notes, "fileChange")
+            .first()
+            .map(|item| item["status"].clone()),
+        Some(json!("completed")),
+        "{notes:?}"
+    );
+    assert!(!Path::new(&cwd).join("approval.txt").exists());
+    #[cfg(target_os = "linux")]
+    {
+        let child = children(&app)[0];
+        let argv = std::fs::read(format!("/proc/{child}/cmdline")).unwrap();
+        let argv: Vec<_> = argv
+            .split(|b| *b == 0)
+            .map(String::from_utf8_lossy)
+            .collect();
+        let at = argv
+            .iter()
+            .position(|arg| arg == "--sandbox")
+            .expect("--sandbox");
+        assert_eq!(argv[at + 1], "read-only", "{argv:?}");
+    }
+    app.close().await;
+}
+
 fn children(app: &AppServer) -> Vec<u32> {
     let pid = app.child.id().unwrap();
     let mut found = Vec::new();

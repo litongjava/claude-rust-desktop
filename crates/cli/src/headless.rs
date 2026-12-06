@@ -35,6 +35,8 @@ pub struct TurnRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub permission_mode: Option<String>,
+    /// A sandbox mode passed as `--sandbox`; none leaves the child's settings.
+    pub sandbox: Option<String>,
     /// SDK user message content: a string or text/`image_url` blocks.
     pub content: Value,
 }
@@ -96,6 +98,7 @@ struct Launch {
     model: Option<String>,
     effort: Option<String>,
     permission_mode: Option<String>,
+    sandbox: Option<String>,
 }
 
 struct Process {
@@ -122,6 +125,9 @@ impl Process {
             ])
             .args(["--permission-prompt-tool", "stdio", "-C"])
             .arg(&launch.cwd);
+        if let Some(mode) = &launch.sandbox {
+            command.args(["--sandbox", mode]);
+        }
         if let Some(mode) = &launch.permission_mode {
             command.args(["--permission-mode", mode]);
         }
@@ -194,6 +200,7 @@ impl Worker {
             model: request.model,
             effort: request.effort,
             permission_mode: request.permission_mode,
+            sandbox: request.sandbox,
         };
         let reusable = match slot.as_mut() {
             Some(process) => process.launch == launch && process.child.try_wait()?.is_none(),
