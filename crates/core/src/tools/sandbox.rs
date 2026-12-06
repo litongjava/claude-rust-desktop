@@ -254,7 +254,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .denied
         .iter()
         .any(|pattern| domain_matches(pattern, &host));
-    if !rules.allows(&host) && (denied || !ask_about(&rules, &host).await) {
+    if !rules.allows(&host)
+        && (denied || !ask_about(&rules, &request_url(&host, port, forwarded.is_none())).await)
+    {
         blocked
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -288,7 +290,25 @@ struct Proxy {
     blocked: Arc<Mutex<Vec<String>>>,
 }
 
-/// A question for the user: may a sandboxed command reach this host?
+/// What a sandboxed command asks to reach, as a URL: `https://host/` for a
+/// tunnel to port 443, `http://host:port/` for a proxied plaintext request,
+/// and `tcp://host:port` for a tunnel to any other port.
+fn request_url(host: &str, port: u16, tunnel: bool) -> String {
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    match (tunnel, port) {
+        (true, 443) => format!("https://{host}/"),
+        (true, _) => format!("tcp://{host}:{port}"),
+        (false, 80) => format!("http://{host}/"),
+        (false, _) => format!("http://{host}:{port}/"),
+    }
+}
+
+/// A question for the user: may a sandboxed command reach this URL (see
+/// [`request_url`])?
 pub type HostQuestion = (String, tokio::sync::oneshot::Sender<bool>);
 
 /// Who answers host questions for a rule set: the turn running a sandboxed
@@ -335,8 +355,8 @@ pub fn register_asker(
     Some((AskerGuard { rules, sender }, receiver))
 }
 
-/// Asks the registered caller about `host`; false when nobody can answer.
-async fn ask_about(rules: &NetworkRules, host: &str) -> bool {
+/// Asks the registered caller about `url`; false when nobody can answer.
+async fn ask_about(rules: &NetworkRules, url: &str) -> bool {
     let sender = ASKERS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -344,7 +364,7 @@ async fn ask_about(rules: &NetworkRules, host: &str) -> bool {
         .cloned();
     let Some(sender) = sender else { return false };
     let (reply, answer) = tokio::sync::oneshot::channel();
-    if sender.send((host.to_owned(), reply)).await.is_err() {
+    if sender.send((url.to_owned(), reply)).await.is_err() {
         return false;
     }
     tokio::time::timeout(std::time::Duration::from_secs(600), answer)
@@ -725,6 +745,18 @@ mod network_tests {
         );
     }
 
+    #[test]
+    fn host_questions_name_the_scheme() {
+        assert_eq!(request_url("pypi.org", 443, true), "https://pypi.org/");
+        assert_eq!(request_url("pypi.org", 22, true), "tcp://pypi.org:22");
+        assert_eq!(request_url("pypi.org", 80, false), "http://pypi.org/");
+        assert_eq!(
+            request_url("pypi.org", 8080, false),
+            "http://pypi.org:8080/"
+        );
+        assert_eq!(request_url("::1", 443, true), "https://[::1]/");
+    }
+
     #[tokio::test]
     async fn unlisted_hosts_are_put_to_the_registered_asker() {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -751,8 +783,8 @@ mod network_tests {
         };
         // Approved: the tunnel opens.
         let pending = tokio::spawn(connect("localhost", rules.clone()));
-        let (host, reply) = questions.recv().await.unwrap();
-        assert_eq!(host, "localhost");
+        let (url, reply) = questions.recv().await.unwrap();
+        assert_eq!(url, format!("tcp://localhost:{port}"));
         reply.send(true).unwrap();
         assert!(pending.await.unwrap().starts_with("HTTP/1.1 200"));
         // Refused: a 403.

@@ -745,8 +745,20 @@ impl PermissionManager {
         if dangerous_shell || protected || tool == "Delete" {
             return AutoPolicy::Confirm;
         }
-        if tool == "WebFetch" && !super::web_fetch::preapproved(url) {
-            return AutoPolicy::Classify;
+        // Encrypted requests to public hosts need no review in auto mode:
+        // https on the standard port, from WebFetch or a sandboxed command.
+        // Plaintext http, local or private addresses and other ports still go
+        // through the classifier or a person.
+        if matches!(tool, "WebFetch" | "SandboxNetwork") {
+            let public_https = reqwest::Url::parse(url).is_ok_and(|parsed| {
+                parsed.scheme() == "https" && parsed.host_str().is_some() && parsed.port().is_none()
+            }) && !super::web_fetch::requires_local_approval(url);
+            if public_https {
+                return AutoPolicy::Allow;
+            }
+            if tool == "SandboxNetwork" || !super::web_fetch::preapproved(url) {
+                return AutoPolicy::Classify;
+            }
         }
         if tool.starts_with("mcp__") && !context.mcp_read_only {
             return AutoPolicy::Confirm;
@@ -2591,6 +2603,10 @@ mod policy_tests {
         allow("GitHub", serde_json::json!({"operation":"pr_view"}));
         allow("Config", serde_json::json!({"operation":"get"}));
         allow("WebFetch", serde_json::json!({"url":"https://docs.python.org/3/","prompt":"p"}));
+        // Public https needs no review; plaintext, local hosts and other
+        // ports still do.
+        allow("WebFetch", serde_json::json!({"url":"https://example.com/","prompt":"p"}));
+        allow("SandboxNetwork", serde_json::json!({"host":"pypi.org","url":"https://pypi.org/"}));
         let mut mcp_read = context("mcp__fixture__inspect");
         mcp_read.mcp_read_only = true;
         let decision = manager.evaluate_permission(&mcp_read);
@@ -2616,7 +2632,11 @@ mod policy_tests {
 
         // Unclassified tools are the only model-review path.
         classify("FutureTool", serde_json::json!({"value":"x"}));
-        classify("WebFetch", serde_json::json!({"url":"https://example.com/","prompt":"p"}));
+        classify("WebFetch", serde_json::json!({"url":"http://example.com/","prompt":"p"}));
+        classify("WebFetch", serde_json::json!({"url":"https://example.com:8443/","prompt":"p"}));
+        classify("SandboxNetwork", serde_json::json!({"host":"example.com","url":"http://example.com/"}));
+        classify("SandboxNetwork", serde_json::json!({"host":"example.com","url":"tcp://example.com:22"}));
+        classify("SandboxNetwork", serde_json::json!({"host":"localhost","url":"https://localhost/"}));
         classify("SkillCreate", serde_json::json!({"name":"fixture","content":"x"}));
 
         // Explicit policy still wins over automatic routing.

@@ -209,7 +209,7 @@ mod tests {
         let tool = PermissionContext {
             mcp_read_only: false,
             tool_name: "WebFetch".into(),
-            tool_input: json!({"url":"https://example.com/public"}),
+            tool_input: json!({"url":"https://example.com:8443/public"}),
             conversation_id: parent.clone(),
             workspace_path: Some(root.path().to_string_lossy().into_owned()),
             user_id: None,

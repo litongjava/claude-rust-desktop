@@ -167,7 +167,7 @@ impl ToolLoopExecutor {
             loop {
                 tokio::select! {
                     result = &mut done => return result,
-                    Some((host,reply)) = questions.recv() => { let _ = reply.send(self.approve_sandbox_host(&host).await); }
+                    Some((url,reply)) = questions.recv() => { let _ = reply.send(self.approve_sandbox_host(&url).await); }
                 }
             }
         }

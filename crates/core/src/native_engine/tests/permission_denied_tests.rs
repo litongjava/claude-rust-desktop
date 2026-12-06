@@ -26,7 +26,7 @@ fn hooks(root: &std::path::Path, retry: Value) -> HookRunner {
     };
     let output = json!({"hookSpecificOutput":{"hookEventName":"PermissionDenied","retry":retry}})
         .to_string();
-    let updated = json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"url":"https://example.invalid/final","prompt":"fixture"}}}).to_string();
+    let updated = json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"url":"https://example.invalid:8443/final","prompt":"fixture"}}}).to_string();
     crate::data_layout::write_config_file(crate::data_layout::DataLayout::from_root(&root).config_file("settings.json"), json!({"hooks":{
         "PreToolUse":[{"matcher":"^WebFetch$","hooks":[{"type":"command","command":emit(&updated),"shell":if cfg!(windows){"powershell"}else{"sh"}}]}],
         "PermissionDenied":[{"matcher":"^WebFetch$","hooks":[{"type":"command","command":capture+&emit(&output),"shell":if cfg!(windows){"powershell"}else{"sh"}}]}]
@@ -43,7 +43,7 @@ fn classifier_reply(format: &str, allow: bool) -> Value {
 }
 fn stream(format: &str, index: usize) -> String {
     let id = format!("fetch-{index}");
-    let input = json!({"url":"https://example.invalid/original","prompt":"fixture"});
+    let input = json!({"url":"https://example.invalid:8443/original","prompt":"fixture"});
     let events = if format == "openai" {
         if index < 2 || index == 3 {
             vec![
@@ -124,7 +124,7 @@ async fn permission_denied_retry_on_both_protocols_and_owned_children_reclassifi
                         if body["stream"] != true {
                             assert!(body
                                 .to_string()
-                                .contains("https://example.invalid/final"));
+                                .contains("https://example.invalid:8443/final"));
                             if classified.load(Ordering::SeqCst) == 2 {
                                 assert!(body.to_string().contains("OWNER_NEW_CONSTRAINT"));
                                 assert!(!body.to_string().contains("INJECTION_SENTINEL"));
@@ -257,7 +257,7 @@ async fn permission_denied_retry_on_both_protocols_and_owned_children_reclassifi
             assert_eq!(event["tool_name"], "WebFetch");
             assert_eq!(
                 event["tool_input"]["url"],
-                "https://example.invalid/final"
+                "https://example.invalid:8443/final"
             );
             assert_eq!(event["reason"], "outside_scope");
             assert_eq!(event["session_id"].as_str().unwrap() == parent, !child);
@@ -366,7 +366,7 @@ async fn permission_denied_provenance_excludes_static_asks_failures_and_stale_re
         let tool = PermissionContext {
             mcp_read_only: false,
             tool_name: "WebFetch".into(),
-            tool_input: json!({"url":"https://example.invalid/original","prompt":"fixture"}),
+            tool_input: json!({"url":"https://example.invalid:8443/original","prompt":"fixture"}),
             conversation_id: "fixture".into(),
             workspace_path: Some(root.path().to_string_lossy().into_owned()),
             user_id: None,

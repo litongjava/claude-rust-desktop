@@ -476,8 +476,8 @@ impl ToolLoopExecutor {
             loop {
                 tokio::select! {
                     result = &mut run => break result,
-                    Some((host, reply)) = questions.recv() => {
-                        let allowed = Box::pin(self.approve_sandbox_host(&host)).await;
+                    Some((url, reply)) = questions.recv() => {
+                        let allowed = Box::pin(self.approve_sandbox_host(&url)).await;
                         let _ = reply.send(allowed);
                     }
                 }
@@ -569,8 +569,17 @@ impl ToolLoopExecutor {
         })
     }
 
-    pub(super) async fn approve_sandbox_host(&self, host: &str) -> bool {
-        let input = json!({"host": host, "url": format!("https://{host}/")});
+    /// `url` is the proxy's [`crate::tools::sandbox::HostQuestion`]: its
+    /// scheme tells auto mode whether the connection is https.
+    pub(super) async fn approve_sandbox_host(&self, url: &str) -> bool {
+        let host = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|url| {
+                url.host_str()
+                    .map(|host| host.trim_matches(['[', ']']).to_owned())
+            })
+            .unwrap_or_else(|| url.to_owned());
+        let input = json!({"host": host, "url": url});
         let id = uuid::Uuid::new_v4().to_string();
         match self.check_permission("SandboxNetwork", &input, &id).await {
             PermissionResult::Granted => true,
