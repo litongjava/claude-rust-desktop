@@ -17,9 +17,9 @@
 
 - `/.well-known/oauth-protected-resource`（RFC 9728）与 `/.well-known/oauth-authorization-server`（RFC 8414）。
 - 未认证的 MCP 请求返回 401，带 `WWW-Authenticate: Bearer resource_metadata="..."`。
-- 静态客户端：`dcd-server --print-mcp-client` 生成或读取 `<data dir>/mcp-server/client.json` 中的 client_id/secret，用户填进 Gemini 表单。redirect_uri 不预先固定，但授权页显示它，确认后才签发。
+- 静态客户端：`dcd-server --print-mcp-client` 生成或读取 `<data dir>/mcp/server/client.json` 中的 client_id/secret，用户填进 Gemini 表单。redirect_uri 不预先固定，但授权页显示它，确认后才签发。
 - `GET /api/mcp/oauth/authorize`：要求 PKCE S256；未登录跳到现有 server-token 登录；确认页显示客户端、redirect_uri、mode、初始工作区。
-- `POST /api/mcp/oauth/token`：authorization_code（校验 code_verifier）和 refresh_token。access token 1 小时、refresh token 30 天；只存 SHA-256 哈希于 `<data dir>/mcp-server/grants.json`；refresh 轮换。
+- `POST /api/mcp/oauth/token`：authorization_code（校验 code_verifier）和 refresh_token。access token 1 小时、refresh token 30 天；只存 SHA-256 哈希于 `<data dir>/mcp/server/grants.json`；refresh 轮换。
 - 撤销：Desktop 设置页或删除 grants.json。
 - `is_public` 只额外放行两个 well-known、authorize、token。
 
@@ -33,9 +33,10 @@
 ### 权限
 
 - 默认 auto（现有的 `PermissionMode::Auto`）；可改为 bypass（`BypassPermissions`）或其他现有模式。
+- 新增 `yolo`：等于 bypass + `danger-full-access` 沙箱（与 `--full-access` 相同），不审批、不包沙箱。
 - 沙箱与权限模式互相独立：沙箱只包住 Bash 等子进程（默认 workspace-write），bypass 下仍生效；`--full-access`（bypass + danger-full-access）才关闭。Write/Edit 在进程内执行，不受沙箱约束；bypass 还跳过 `.git` 等受保护路径的编辑确认。
 - bypass 基本不再审批：显式 deny 规则和被禁用的工具仍拒绝；明文 http 的 WebFetch 在有显式确认规则时仍询问。
-- MCP 额外的路径边界（与模式无关）：Read/Write/Edit 等文件工具的路径必须在当前工作区内，Bash 的 cwd 固定为当前工作区。
+- 不另加 MCP 专属的路径边界，行为与 dcl 相同。
 - 配置在模式上：`mcp.permission_mode` 与 `mcp.rules`（复用 `PermissionRuleset` 的规则格式）；也可用 `dcd-server --mcp-permission-mode`。
 - auto 里需要用户确认的调用：推到 dcd 现有审批通道（Desktop 与网页的权限提示），工具调用最多等 60 秒；超时返回“等待审批，批准后重试同一调用”，批准结果在本会话内保留。
 
@@ -49,7 +50,7 @@
 
 - `get_project_context`：AGENTS.md/CLAUDE.md、工作区路径、平台、沙箱模式与受保护文件夹、当前模式工具与权限摘要。复用系统提示词中对应段落的构造。描述里写明开始任务前先调用。
 - `workspace_list`：dcd 已有项目与其文件夹，标出当前工作区。
-- `workspace_create(name, path?, folders?)`：创建并信任 dcd 项目；`path` 省略时为 `<第一个 workspace_root>/<name>`；`folders` 可追加更多文件夹（dcd 项目支持多文件夹）；目录不存在时创建；所有路径必须在 `mcp.workspace_roots` 内（默认用户主目录）。
+- `workspace_create(name, path?)`：创建并信任 dcd 项目；`name` 必填；`path` 可选，可为一个或多个路径（字符串或数组，dcd 项目支持多文件夹），省略时为 `<第一个 workspace_root>/<name>`；目录不存在时创建；所有路径必须在 `mcp.workspace_roots` 内（默认用户主目录）。
 - `workspace_switch(id|path)`：切换当前 MCP 会话的工作区（新开对应 dcd 会话）。
 - git 不单独做工具，走 Bash。
 
@@ -78,7 +79,7 @@
 | R4 | 401 带 resource_metadata；well-known 可公开访问；其他路径仍需凭据 | `server_mode` 单元测试 + 集成测试 |
 | R5 | `initialize`/`tools/list`/`tools/call` 符合 MCP 2025-06-18 | 集成测试；本地 MCP 客户端（dcl 自己 `mcp add --transport http`）端到端 |
 | R6 | 工具集合跟随模式；注解正确 | 单元测试 |
-| R7 | 调用走引擎权限：auto 下读放行、需确认的进入审批、超时返回提示；bypass 放行且 deny 规则仍生效；Bash 在 bypass 下仍在沙箱内；工作区外路径在任何模式下都拒绝 | core 引擎测试（mock，不调模型；auto 分类器用本地 mock 端点） |
+| R7 | 调用走引擎权限：auto 下读放行、需确认的进入审批、超时返回提示；bypass 放行且 deny 规则仍生效；Bash 在 bypass 下仍在沙箱内；yolo 下 Bash 不包沙箱 | core 引擎测试（mock，不调模型；auto 分类器用本地 mock 端点） |
 | R8 | ToolLoad 加载后 tools/list 变化并推 list_changed；`tool_load: false` 全常驻 | 集成测试 |
 | R9 | get_project_context 内容 | 单元测试 |
 | R10 | workspace_list/create/switch，root 限制 | 单元测试 + 集成测试 |
