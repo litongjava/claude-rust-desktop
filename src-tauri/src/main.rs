@@ -646,13 +646,6 @@ fn main() {
             commands::general_settings::read_general_settings,
             commands::general_settings::write_general_settings,
             commands::general_settings::open_general_settings,
-            // Computer Use commands
-            commands::computer_use_screenshot,
-            commands::computer_use_mouse_click,
-            commands::computer_use_keyboard_type,
-            commands::computer_use_keyboard_key,
-            commands::computer_use_mouse_scroll,
-            commands::computer_use_get_screen_info,
             // Secure Storage commands
             secure_storage::secure_get_api_key,
             secure_storage::secure_set_api_key,

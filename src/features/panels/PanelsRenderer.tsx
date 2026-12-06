@@ -3,7 +3,6 @@ import ResearchPanel from '../../components/ResearchPanel';
 import McpManagementPanel from '../../components/McpManagementPanel';
 import H5AccessPanel from '../../components/H5AccessPanel';
 import TerminalPanel from '../../components/TerminalPanel';
-import ComputerUsePanel from '../../components/ComputerUsePanel';
 import SlashCommandPalette from '../../components/SlashCommandPalette';
 
 interface PanelsRendererProps {
@@ -16,8 +15,6 @@ interface PanelsRendererProps {
   setShowH5Panel: (show: boolean) => void;
   showTerminalPanel: boolean;
   setShowTerminalPanel: (show: boolean) => void;
-  showComputerUsePanel: boolean;
-  setShowComputerUsePanel: (show: boolean) => void;
   showSlashPalette: boolean;
   setShowSlashPalette: (show: boolean) => void;
   slashPaletteInput: string;
@@ -32,7 +29,6 @@ export default function PanelsRenderer({
   showMcpPanel, setShowMcpPanel,
   showH5Panel, setShowH5Panel,
   showTerminalPanel, setShowTerminalPanel,
-  showComputerUsePanel, setShowComputerUsePanel,
   showSlashPalette, setShowSlashPalette,
   slashPaletteInput, setSlashPaletteInput,
   setInputText, inputRef, activeId,
@@ -94,11 +90,6 @@ export default function PanelsRenderer({
         >
           <TerminalPanel onClose={() => setShowTerminalPanel(false)} />
         </div>
-      )}
-
-      {/* Computer Use Panel */}
-      {showComputerUsePanel && (
-        <ComputerUsePanel onClose={() => setShowComputerUsePanel(false)} />
       )}
     </>
   );

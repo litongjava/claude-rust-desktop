@@ -16,7 +16,6 @@ import SidebarNavigation from './SidebarNavigation';
 import SidebarProjects from '../features/project/SidebarProjects';
 import SwarmCollaboration from './SwarmCollaboration';
 import H5AccessPanel from './H5AccessPanel';
-import ComputerUsePanel from './ComputerUsePanel';
 import IMIntegrationPanel from './IMIntegrationPanel';
 import AgentExecutionView from './AgentExecutionView';
 import KnowledgePanel from './KnowledgePanel';
@@ -85,7 +84,6 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
 
   // New states for tool panels; the browser lives in the right sidebar's Browser tab.
   const [showH5Panel, setShowH5Panel] = useState(false);
-  const [showComputerUse, setShowComputerUse] = useState(false);
   const [showIMPanel, setShowIMPanel] = useState(false);
   const [showAgentView, setShowAgentView] = useState(false);
   const [showLivePreview, setShowLivePreview] = useState(false);
@@ -93,9 +91,8 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
   const [showGitHubHub, setShowGitHubHub] = useState(false);
   const [showAppStudio, setShowAppStudio] = useState(false);
 
-  const openPanel = (panel: 'browser' | 'h5' | 'computerUse' | 'im' | 'terminal' | 'agent' | 'preview' | 'knowledge' | 'github' | 'appstudio') => {
+  const openPanel = (panel: 'browser' | 'h5' | 'im' | 'terminal' | 'agent' | 'preview' | 'knowledge' | 'github' | 'appstudio') => {
     setShowH5Panel(panel === 'h5' ? !showH5Panel : false);
-    setShowComputerUse(panel === 'computerUse' ? !showComputerUse : false);
     setShowIMPanel(panel === 'im' ? !showIMPanel : false);
     setShowAgentView(panel === 'agent' ? !showAgentView : false);
     setShowLivePreview(panel === 'preview' ? !showLivePreview : false);
@@ -144,7 +141,6 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showComputerUse) setShowComputerUse(false);
         if (showH5Panel) setShowH5Panel(false);
         if (showIMPanel) setShowIMPanel(false);
         if (showAgentView) setShowAgentView(false);
@@ -156,7 +152,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showComputerUse, showH5Panel, showIMPanel, showAgentView, showLivePreview, showKnowledgePanel, showGitHubHub, showAppStudio]);
+  }, [showH5Panel, showIMPanel, showAgentView, showLivePreview, showKnowledgePanel, showGitHubHub, showAppStudio]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);

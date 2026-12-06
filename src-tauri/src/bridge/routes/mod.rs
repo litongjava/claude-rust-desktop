@@ -19,7 +19,6 @@ pub mod tasks;
 pub mod mcp;
 pub mod engines;
 pub mod research;
-pub mod computer_use;
 pub mod git;
 pub mod terminal;
 pub mod process;
@@ -71,7 +70,6 @@ pub fn build_all_routes() -> Router<AppState> {
         .merge(mcp::routes())
         .merge(engines::routes())
         .merge(research::routes())
-        .merge(computer_use::routes())
         .merge(git::routes())
         .merge(terminal::routes())
         .merge(process::routes())

@@ -502,8 +502,6 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     return () => window.removeEventListener('chat-header-action', handler);
   }, []);
 
-  const [showComputerUsePanel, setShowComputerUsePanel] = useState(false);
-
   // 草稿持久化 refs（跟踪最新值，供 effect cleanup 读取）
   const inputTextRef = useRef(inputText);
   inputTextRef.current = inputText;
@@ -2597,8 +2595,6 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
         setShowH5Panel={setShowH5Panel}
         showTerminalPanel={showTerminalPanel}
         setShowTerminalPanel={setShowTerminalPanel}
-        showComputerUsePanel={showComputerUsePanel}
-        setShowComputerUsePanel={setShowComputerUsePanel}
         showSlashPalette={showSlashPalette}
         setShowSlashPalette={setShowSlashPalette}
         slashPaletteInput={slashPaletteInput}

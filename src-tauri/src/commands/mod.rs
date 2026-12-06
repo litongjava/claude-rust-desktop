@@ -14,7 +14,6 @@ pub fn app_data_dir() -> Result<std::path::PathBuf, String> {
 
 use deepseek_code_core::db::session_store::{HostAccess,SessionAccess};
 use deepseek_code_core::db::session_store::Schedules;
-use crate::computer_use::{ComputerUseManager, ComputerAction, MouseButton};
 use crate::db::session_store::Stores;
 use crate::db::diff_repo::CodeDiffRow;
 use crate::db::h5_repo::H5TokenRow;
@@ -1510,105 +1509,6 @@ pub async fn set_permission_mode(
     } else {
         Err("PermissionManager not initialized".to_string())
     }
-}
-
-#[tauri::command]
-pub async fn computer_use_screenshot() -> Result<String, String> {
-    crate::computer_use::take_screenshot_powershell()
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn computer_use_mouse_click(
-    x: i32,
-    y: i32,
-    button: Option<String>,
-) -> Result<serde_json::Value, String> {
-    let config = crate::computer_use::ComputerUseConfig::default();
-    let manager = ComputerUseManager::new(config);
-    let mouse_button = match button.as_deref() {
-        Some("right") => MouseButton::Right,
-        Some("middle") => MouseButton::Middle,
-        _ => MouseButton::Left,
-    };
-    let action = crate::computer_use::action_helpers::mouse_click(x, y, mouse_button);
-    let result = manager.execute_action(action).await
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "success": result.success,
-        "screenshot": result.screenshot,
-        "error": result.error,
-    }))
-}
-
-#[tauri::command]
-pub async fn computer_use_keyboard_type(
-    text: String,
-) -> Result<serde_json::Value, String> {
-    let config = crate::computer_use::ComputerUseConfig::default();
-    let manager = ComputerUseManager::new(config);
-    let action = crate::computer_use::action_helpers::type_text(&text);
-    let result = manager.execute_action(action).await
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "success": result.success,
-        "screenshot": result.screenshot,
-        "error": result.error,
-    }))
-}
-
-#[tauri::command]
-pub async fn computer_use_keyboard_key(
-    key: String,
-) -> Result<serde_json::Value, String> {
-    let config = crate::computer_use::ComputerUseConfig::default();
-    let manager = ComputerUseManager::new(config);
-    let action = crate::computer_use::action_helpers::key_press(&key);
-    let result = manager.execute_action(action).await
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "success": result.success,
-        "screenshot": result.screenshot,
-        "error": result.error,
-    }))
-}
-
-#[tauri::command]
-pub async fn computer_use_mouse_scroll(
-    scroll_y: i32,
-    scroll_x: Option<i32>,
-) -> Result<serde_json::Value, String> {
-    let config = crate::computer_use::ComputerUseConfig::default();
-    let manager = ComputerUseManager::new(config);
-    let action = ComputerAction {
-        action_type: crate::computer_use::ComputerActionType::MouseScroll,
-        coordinate: None,
-        button: None,
-        key: None,
-        text: None,
-        scroll_y: Some(scroll_y),
-        scroll_x,
-        duration_ms: None,
-    };
-    let result = manager.execute_action(action).await
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "success": result.success,
-        "screenshot": result.screenshot,
-        "error": result.error,
-    }))
-}
-
-#[tauri::command]
-pub async fn computer_use_get_screen_info() -> Result<serde_json::Value, String> {
-    let config = crate::computer_use::ComputerUseConfig::default();
-    let manager = ComputerUseManager::new(config);
-    let info = manager.get_screen_info();
-    Ok(serde_json::json!({
-        "width": info.width,
-        "height": info.height,
-        "scale_factor": info.scale_factor,
-    }))
 }
 
 #[tauri::command]
