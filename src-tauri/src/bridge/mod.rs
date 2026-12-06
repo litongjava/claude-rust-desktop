@@ -506,7 +506,7 @@ impl BridgeServer {
                 policy.clone(),
             ));
             app = app.merge(routes::mcp_endpoint::routes(endpoint));
-            tracing::info!(module = "Bridge", "Remote MCP endpoint enabled at /api/mcp/{{mode}}");
+            tracing::info!(module = "Bridge", "Remote MCP endpoint enabled at /api/mcp/{{mode}}/gemini");
         }
         if let Some(static_dir) = &options.static_dir {
             let files = tower_http::services::ServeDir::new(static_dir)

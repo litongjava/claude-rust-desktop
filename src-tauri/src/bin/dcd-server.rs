@@ -28,7 +28,7 @@ Serves the DeepSeek Code web UI and API.
                              sent unencrypted; clipboard and microphone need HTTPS)
   --allow-origin <origin>    Also accept API calls from this origin (repeatable)
   --enable-metrics           Serve GET /metrics (also DEEPSEEK_CODE_ENABLE_METRICS=1)
-  --enable-mcp-server        Serve the remote MCP endpoint /api/mcp/<mode> with OAuth
+  --enable-mcp-server        Serve the remote MCP endpoint /api/mcp/<mode>/gemini with OAuth
                              (put HTTPS in front, for example a Cloudflare tunnel)
   --mcp-public-url <url>     Public base URL for OAuth metadata (default: from the
                              X-Forwarded-Proto and Host headers)
@@ -61,12 +61,18 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
     };
     parsed.options.try_next_ports = false;
     // App origins cannot be produced by web pages, so mobile clients work by default.
-    parsed.options.allowed_origins =
-        vec!["tauri://localhost".into(), "http://tauri.localhost".into(), "https://tauri.localhost".into()];
+    parsed.options.allowed_origins = vec![
+        "tauri://localhost".into(),
+        "http://tauri.localhost".into(),
+        "https://tauri.localhost".into(),
+    ];
     let (mut cert, mut key) = (None, None);
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
-        let mut value = |name: &str| iter.next().ok_or_else(|| anyhow::anyhow!("{name} needs a value"));
+        let mut value = |name: &str| {
+            iter.next()
+                .ok_or_else(|| anyhow::anyhow!("{name} needs a value"))
+        };
         match arg.as_str() {
             "--host" => parsed.options.host = value("--host")?.parse()?,
             "--port" => parsed.options.port = value("--port")?.parse()?,
@@ -78,7 +84,10 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
             "--tls-key" => key = Some(PathBuf::from(value("--tls-key")?)),
             "--behind-https-proxy" => parsed.options.behind_https_proxy = true,
             "--allow-http" => parsed.options.allow_http = true,
-            "--allow-origin" => parsed.options.allowed_origins.push(value("--allow-origin")?),
+            "--allow-origin" => parsed
+                .options
+                .allowed_origins
+                .push(value("--allow-origin")?),
             "--enable-metrics" => parsed.options.enable_metrics = true,
             "--enable-mcp-server" => parsed.options.enable_mcp_server = true,
             "--mcp-public-url" => parsed.options.mcp_public_url = Some(value("--mcp-public-url")?),
@@ -99,9 +108,13 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
 
 fn default_web_dir() -> Option<PathBuf> {
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    [exe_dir.join("web"), exe_dir.join("dist"), PathBuf::from("dist")]
-        .into_iter()
-        .find(|dir| dir.join("index.html").is_file())
+    [
+        exe_dir.join("web"),
+        exe_dir.join("dist"),
+        PathBuf::from("dist"),
+    ]
+    .into_iter()
+    .find(|dir| dir.join("index.html").is_file())
 }
 
 fn main() {
@@ -114,7 +127,10 @@ fn main() {
         std::process::exit(code);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| matches!(arg.as_str(), "--help" | "-h")) {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+    {
         println!("{USAGE}");
         return;
     }
@@ -142,10 +158,11 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         return Ok(());
     }
     if args.print_mcp_client {
-        let client = deepseek_code_core::mcp::server::oauth::load_or_create_client(&paths.data_dir)?;
+        let client =
+            deepseek_code_core::mcp::server::oauth::load_or_create_client(&paths.data_dir)?;
         println!("Client ID:     {}", client.client_id);
         println!("Client secret: {}", client.client_secret);
-        println!("MCP URL:       https://<your public host>/api/mcp/<mode>  (mode: code, pi, bash or your own)");
+        println!("MCP URL:       https://<your public host>/api/mcp/<mode>/gemini  (mode: code, pi, bash or your own)");
         return Ok(());
     }
     args.options.access_token = Some(token.clone());
@@ -177,14 +194,21 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 .start()
                 .await;
         });
-        let scheme = if args.options.is_https() { "https" } else { "http" };
+        let scheme = if args.options.is_https() {
+            "https"
+        } else {
+            "http"
+        };
         let host = match args.options.host {
             std::net::IpAddr::V4(ip) if ip.is_unspecified() => "<this host>".to_string(),
             std::net::IpAddr::V6(ip) if ip.is_unspecified() => "<this host>".to_string(),
             std::net::IpAddr::V6(ip) => format!("[{ip}]"),
             ip => ip.to_string(),
         };
-        println!("DeepSeek Code server: {scheme}://{host}:{}", args.options.port);
+        println!(
+            "DeepSeek Code server: {scheme}://{host}:{}",
+            args.options.port
+        );
         if args.options.is_plain_http_on_network() {
             eprintln!(
                 "Warning: serving plain HTTP on a network address. The access token and session \
@@ -194,7 +218,10 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         if created {
             println!("Access token (saved in {}): {token}", token_file.display());
         } else {
-            println!("Access token: {} (dcd-server --print-token)", token_file.display());
+            println!(
+                "Access token: {} (dcd-server --print-token)",
+                token_file.display()
+            );
         }
         let bridge = BridgeServer::new(data_dir, db).with_launch_permissions(permissions);
         bridge.serve(args.options).await
@@ -215,16 +242,33 @@ mod tests {
         assert!(args.options.host.is_loopback());
         assert_eq!(args.options.port, 30085);
         assert!(!args.options.try_next_ports);
-        assert!(args.options.allowed_origins.contains(&"tauri://localhost".to_string()));
+        assert!(args
+            .options
+            .allowed_origins
+            .contains(&"tauri://localhost".to_string()));
     }
 
     #[test]
     fn parses_network_and_tls_options() {
-        let args = parse(&["--host", "0.0.0.0", "--port", "8443", "--tls-cert", "c.pem", "--tls-key", "k.pem",
-            "--allow-origin", "https://app.example"]).unwrap();
+        let args = parse(&[
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8443",
+            "--tls-cert",
+            "c.pem",
+            "--tls-key",
+            "k.pem",
+            "--allow-origin",
+            "https://app.example",
+        ])
+        .unwrap();
         assert_eq!(args.options.port, 8443);
         assert!(args.options.is_https());
-        assert!(args.options.allowed_origins.contains(&"https://app.example".to_string()));
+        assert!(args
+            .options
+            .allowed_origins
+            .contains(&"https://app.example".to_string()));
     }
 
     #[test]
@@ -248,9 +292,18 @@ mod tests {
     fn mcp_server_options_are_opt_in() {
         let args = parse(&[]).unwrap();
         assert!(!args.options.enable_mcp_server && !args.print_mcp_client);
-        let args = parse(&["--enable-mcp-server", "--mcp-public-url", "https://mcp.example", "--print-mcp-client"]).unwrap();
+        let args = parse(&[
+            "--enable-mcp-server",
+            "--mcp-public-url",
+            "https://mcp.example",
+            "--print-mcp-client",
+        ])
+        .unwrap();
         assert!(args.options.enable_mcp_server && args.print_mcp_client);
-        assert_eq!(args.options.mcp_public_url.as_deref(), Some("https://mcp.example"));
+        assert_eq!(
+            args.options.mcp_public_url.as_deref(),
+            Some("https://mcp.example")
+        );
         assert!(parse(&["--mcp-public-url"]).is_err());
     }
 

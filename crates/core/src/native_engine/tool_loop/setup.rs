@@ -314,6 +314,20 @@ impl ToolLoopExecutor {
         self
     }
 
+    /// Records a ToolLoad result produced outside a model turn (the remote MCP
+    /// host has no transcript to restore it from). Only a successful search's
+    /// structured marker loads anything.
+    pub(in crate::native_engine) fn record_tool_load(&mut self, output: &str) {
+        let mut loaded = super::catalog::LoadedTools::default();
+        Self::absorb_loaded(output, &mut loaded);
+        self.loaded_tools.extend(loaded.order);
+    }
+
+    /// The tools ToolLoad has loaded on this executor, in load order.
+    pub(in crate::native_engine) fn loaded_tool_names(&self) -> Vec<String> {
+        self.loaded_tools.iter().cloned().collect()
+    }
+
     /// The tool names this request actually carried, so a resident call is
     /// gated exactly as it was for the originating request.
     pub(in crate::native_engine) fn with_exposed_tools(mut self, exposed: std::collections::HashSet<String>) -> Self {

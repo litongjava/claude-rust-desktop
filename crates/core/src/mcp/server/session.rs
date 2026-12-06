@@ -76,10 +76,116 @@ pub struct SessionOptions {
     pub config: ServerConfig,
     /// The grant's workspace, or `None` to start in the first root.
     pub workspace: Option<PathBuf>,
+    /// The OAuth grant id. Clients such as Gemini open a new session for every
+    /// prompt; the workspace they switched to, the tools they loaded and the
+    /// shell state are kept per grant so the next session continues from there.
+    pub client: Option<String>,
+    /// The session id to use when resuming one the client still holds.
+    pub id: Option<String>,
+    /// Executors shared by the sessions of one client.
+    pub hosts: Option<Arc<HostCache>>,
+}
+
+/// Executors are dropped after this long without a session using them.
+const HOST_IDLE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// Each client's executor, kept between its sessions. Gemini opens a session
+/// for every tool call; reusing the executor keeps what it holds in memory
+/// (the files read before an Edit, loaded tools) and skips reloading the
+/// settings, hooks and providers on every call.
+#[derive(Default)]
+pub struct HostCache {
+    hosts: std::sync::Mutex<std::collections::HashMap<String, CachedHost>>,
+}
+
+struct CachedHost {
+    /// What the executor was opened with; a different mode, permission
+    /// setting or workspace needs a new one.
+    key: String,
+    host: Arc<McpToolHost>,
+    last_used: std::time::Instant,
+}
+
+impl HostCache {
+    fn get(&self, client: &str, key: &str) -> Option<Arc<McpToolHost>> {
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = hosts.get_mut(client).filter(|cached| cached.key == key)?;
+        cached.last_used = std::time::Instant::now();
+        Some(cached.host.clone())
+    }
+
+    fn put(&self, client: &str, key: String, host: Arc<McpToolHost>) {
+        let now = std::time::Instant::now();
+        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
+        hosts.retain(|_, cached| now.duration_since(cached.last_used) < HOST_IDLE);
+        hosts.insert(
+            client.to_owned(),
+            CachedHost {
+                key,
+                host,
+                last_used: now,
+            },
+        );
+    }
+}
+
+fn host_key(mode: &crate::modes::ModeConfig, config: &ServerConfig, workspace: &Path) -> String {
+    format!(
+        "{}\n{}\n{}",
+        serde_json::to_string(mode).unwrap_or_default(),
+        config.permission_mode,
+        workspace.display()
+    )
+}
+
+/// What one client keeps between sessions, `<data dir>/mcp/server/clients/<grant id>.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+struct ClientState {
+    workspace: Option<PathBuf>,
+    loaded_tools: Vec<String>,
+}
+
+impl ClientState {
+    fn path(data_dir: &Path, client: &str) -> Option<PathBuf> {
+        let valid = !client.is_empty()
+            && client.len() <= 64
+            && client
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-');
+        valid.then(|| {
+            data_dir
+                .join("mcp")
+                .join("server")
+                .join("clients")
+                .join(format!("{client}.json"))
+        })
+    }
+
+    fn load(data_dir: &Path, client: &str) -> Self {
+        Self::path(data_dir, client)
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, data_dir: &Path, client: &str) -> Result<()> {
+        let path = Self::path(data_dir, client).context("Invalid client id")?;
+        let dir = path.parent().context("Invalid client state path")?;
+        std::fs::create_dir_all(dir).with_context(|| format!("Creating {}", dir.display()))?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        std::io::Write::write_all(&mut file, &serde_json::to_vec_pretty(self)?)?;
+        file.persist(&path)?;
+        Ok(())
+    }
 }
 
 pub struct McpSession {
     id: String,
+    /// The conversation id tool calls run under: per client when known.
+    conv_id: String,
+    client: Option<String>,
+    hosts: Option<Arc<HostCache>>,
     data_dir: PathBuf,
     stores: Arc<Stores>,
     mode: crate::modes::ModeConfig,
@@ -127,6 +233,103 @@ fn resolve_new(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Whether `path` is a trusted folder of a workspace that is not archived.
+fn trusted_folder(stores: &Stores, path: &Path) -> bool {
+    stores.projects().is_ok_and(|projects| {
+        projects
+            .iter()
+            .filter(|project| !project.is_archived)
+            .flat_map(|project| project.folders.iter())
+            .any(|folder| folder.trusted && Path::new(&folder.path) == path)
+    })
+}
+
+/// Keywords of the JSON Schema subset every MCP client accepts. Gemini's
+/// function declarations reject the rest (`oneOf`, type lists,
+/// `exclusiveMinimum`, `additionalProperties`, ...), and a single unsupported
+/// keyword makes it drop every tool of the server.
+const PORTABLE_KEYWORDS: &[&str] = &[
+    "type",
+    "description",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "anyOf",
+    "nullable",
+    "format",
+    "minimum",
+    "maximum",
+    "minItems",
+    "maxItems",
+    "title",
+];
+
+/// `schema` reduced to [`PORTABLE_KEYWORDS`]: `oneOf` becomes `anyOf`, `const`
+/// a one-value `enum`, and a type list one type (with `nullable`) or an `anyOf`.
+fn portable_schema(schema: &Value) -> Value {
+    let Some(object) = schema.as_object() else {
+        return schema.clone();
+    };
+    let mut out = serde_json::Map::new();
+    for (key, value) in object {
+        match key.as_str() {
+            "properties" => {
+                let properties = value
+                    .as_object()
+                    .map(|map| {
+                        map.iter()
+                            .map(|(name, item)| (name.clone(), portable_schema(item)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.insert(key.clone(), Value::Object(properties));
+            }
+            "items" => {
+                out.insert(key.clone(), portable_schema(value));
+            }
+            "anyOf" | "oneOf" => {
+                let variants = value
+                    .as_array()
+                    .map(|items| items.iter().map(portable_schema).collect())
+                    .unwrap_or_default();
+                out.insert("anyOf".into(), Value::Array(variants));
+            }
+            "const" => {
+                out.insert("enum".into(), json!([value]));
+            }
+            "type" if value.is_array() => {
+                let types: Vec<&str> = value
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let concrete: Vec<&str> = types.iter().copied().filter(|t| *t != "null").collect();
+                if types.contains(&"null") {
+                    out.insert("nullable".into(), json!(true));
+                }
+                match concrete.as_slice() {
+                    [] => {}
+                    [only] => {
+                        out.insert("type".into(), json!(only));
+                    }
+                    many => {
+                        let variants: Vec<Value> =
+                            many.iter().map(|t| json!({"type": t})).collect();
+                        out.insert("anyOf".into(), Value::Array(variants));
+                    }
+                }
+            }
+            other if PORTABLE_KEYWORDS.contains(&other) => {
+                out.insert(key.clone(), value.clone());
+            }
+            _ => {}
+        }
+    }
+    Value::Object(out)
+}
+
 fn within(path: &Path, roots: &[PathBuf]) -> bool {
     roots
         .iter()
@@ -136,7 +339,17 @@ fn within(path: &Path, roots: &[PathBuf]) -> bool {
 
 impl McpSession {
     pub fn open(options: SessionOptions) -> Result<Self> {
-        let workspace = match options.workspace {
+        let state = options
+            .client
+            .as_deref()
+            .map(|client| ClientState::load(&options.data_dir, client))
+            .unwrap_or_default();
+        // A workspace switched to earlier is kept while it is still trusted.
+        let switched = state
+            .workspace
+            .clone()
+            .filter(|path| trusted_folder(&options.stores, path));
+        let workspace = match switched.or(options.workspace) {
             Some(path) => path,
             None => options
                 .config
@@ -145,21 +358,45 @@ impl McpSession {
                 .next()
                 .context("No workspace root is configured")?,
         };
-        let id = uuid::Uuid::new_v4().to_string();
-        let host = Self::open_host(
-            &options.data_dir,
-            &id,
-            &options.mode,
-            &options.config,
-            workspace,
-        )?;
+        let id = options
+            .id
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let conv_id = match &options.client {
+            Some(client) => format!("mcp-{client}"),
+            None => format!("mcp-{id}"),
+        };
+        let key = host_key(&options.mode, &options.config, &workspace);
+        let cached = match (&options.hosts, &options.client) {
+            (Some(hosts), Some(client)) => hosts.get(client, &key),
+            _ => None,
+        };
+        let host = match cached {
+            Some(host) => host,
+            None => {
+                let host = Arc::new(Self::open_host(
+                    &options.data_dir,
+                    &conv_id,
+                    &options.mode,
+                    &options.config,
+                    workspace,
+                    state.loaded_tools,
+                )?);
+                if let (Some(hosts), Some(client)) = (&options.hosts, &options.client) {
+                    hosts.put(client, key, host.clone());
+                }
+                host
+            }
+        };
         Ok(Self {
             id,
+            conv_id,
+            client: options.client,
+            hosts: options.hosts,
             data_dir: options.data_dir,
             stores: options.stores,
             mode: options.mode,
             config: options.config,
-            host: RwLock::new(Arc::new(host)),
+            host: RwLock::new(host),
         })
     }
 
@@ -169,6 +406,7 @@ impl McpSession {
         mode: &crate::modes::ModeConfig,
         config: &ServerConfig,
         workspace: PathBuf,
+        loaded_tools: Vec<String>,
     ) -> Result<McpToolHost> {
         let (permission_mode, _sandbox_off) = config.permissions()?;
         McpToolHost::open(McpHostOptions {
@@ -177,7 +415,21 @@ impl McpSession {
             session_id: id.to_owned(),
             mode: mode.clone(),
             permission_mode,
+            loaded_tools,
         })
+    }
+
+    /// Saves what the next session of this client continues from.
+    async fn save_client_state(&self) -> Result<()> {
+        let Some(client) = &self.client else {
+            return Ok(());
+        };
+        let host = self.host.read().await.clone();
+        let state = ClientState {
+            workspace: Some(host.workspace().to_path_buf()),
+            loaded_tools: host.loaded_tools().await,
+        };
+        state.save(&self.data_dir, client)
     }
 
     pub fn id(&self) -> &str {
@@ -247,6 +499,9 @@ impl McpSession {
                 "annotations": {"readOnlyHint": read_only, "destructiveHint": !read_only},
             }));
         }
+        for tool in &mut tools {
+            tool["inputSchema"] = portable_schema(&tool["inputSchema"]);
+        }
         Ok(tools)
     }
 
@@ -269,6 +524,11 @@ impl McpSession {
         }
         let host = self.host.read().await.clone();
         let (output, failed) = host.call(name, arguments).await;
+        if name == "ToolLoad" && !failed {
+            if let Err(error) = self.save_client_state().await {
+                tracing::warn!(module = "McpServer", error = %format!("{error:#}"), "Saving the client state failed");
+            }
+        }
         text_result(output, failed)
     }
 
@@ -422,14 +682,24 @@ impl McpSession {
             bail!("{} is not trusted", folder.path);
         }
         let workspace = PathBuf::from(&folder.path);
-        let host = Self::open_host(
+        let loaded = self.host.read().await.loaded_tools().await;
+        let host = Arc::new(Self::open_host(
             &self.data_dir,
-            &self.id,
+            &self.conv_id,
             &self.mode,
             &self.config,
             workspace.clone(),
-        )?;
-        *self.host.write().await = Arc::new(host);
+            loaded,
+        )?);
+        if let (Some(hosts), Some(client)) = (&self.hosts, &self.client) {
+            hosts.put(
+                client,
+                host_key(&self.mode, &self.config, &workspace),
+                host.clone(),
+            );
+        }
+        *self.host.write().await = host;
+        self.save_client_state().await?;
         Ok(json!({"current": workspace}))
     }
 }
@@ -458,7 +728,7 @@ fn own_tools() -> Vec<Value> {
                     "name": {"type": "string", "description": "Workspace name"},
                     "path": {
                         "description": "One absolute folder path, or several",
-                        "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}]
+                        "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}]
                     }
                 },
                 "required": ["name"],
@@ -485,9 +755,31 @@ mod tests {
     use super::*;
 
     struct Fixture {
-        _data: tempfile::TempDir,
+        data: tempfile::TempDir,
         root: tempfile::TempDir,
+        stores: Arc<Stores>,
+        hosts: Option<Arc<HostCache>>,
         session: McpSession,
+    }
+
+    impl Fixture {
+        /// Another session, as a client opens for its next prompt.
+        fn open(&self, client: Option<&str>) -> McpSession {
+            McpSession::open(SessionOptions {
+                data_dir: self.data.path().to_path_buf(),
+                stores: self.stores.clone(),
+                mode: crate::modes::ModeConfig::default_code(),
+                config: ServerConfig {
+                    permission_mode: "auto".into(),
+                    workspace_roots: vec![self.root.path().to_path_buf()],
+                },
+                workspace: Some(self.root.path().canonicalize().unwrap().join("start")),
+                client: client.map(str::to_owned),
+                id: None,
+                hosts: self.hosts.clone(),
+            })
+            .unwrap()
+        }
     }
 
     fn fixture(mode: crate::modes::ModeConfig) -> Fixture {
@@ -507,15 +799,20 @@ mod tests {
         };
         let session = McpSession::open(SessionOptions {
             data_dir: data.path().to_path_buf(),
-            stores,
+            stores: stores.clone(),
             mode,
             config,
             workspace: Some(workspace),
+            client: None,
+            id: None,
+            hosts: None,
         })
         .unwrap();
         Fixture {
-            _data: data,
+            data,
             root,
+            stores,
+            hosts: None,
             session,
         }
     }
@@ -757,5 +1054,161 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "{not json").unwrap();
         assert!(ServerConfig::load(data.path()).is_err());
+    }
+
+    async fn tool_names(session: &McpSession) -> Vec<String> {
+        rpc(session, "tools/list", json!({})).await["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn every_listed_schema_stays_inside_the_portable_subset() {
+        fn check(schema: &Value, path: &str) {
+            let Some(object) = schema.as_object() else {
+                return;
+            };
+            for (key, value) in object {
+                assert!(PORTABLE_KEYWORDS.contains(&key.as_str()), "{path}: {key}");
+                match key.as_str() {
+                    "type" => assert!(value.is_string(), "{path}: type {value}"),
+                    "properties" => {
+                        for (name, item) in value.as_object().unwrap() {
+                            check(item, &format!("{path}.{name}"));
+                        }
+                    }
+                    "items" => check(value, &format!("{path}[]")),
+                    "anyOf" => value
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .for_each(|v| check(v, path)),
+                    _ => {}
+                }
+            }
+        }
+        let f = fixture(crate::modes::ModeConfig::default_code());
+        let list = rpc(&f.session, "tools/list", json!({})).await;
+        for tool in list["result"]["tools"].as_array().unwrap() {
+            check(&tool["inputSchema"], tool["name"].as_str().unwrap());
+        }
+        assert!(!tool_names(&f.session)
+            .await
+            .contains(&"SendMessage".to_owned()));
+    }
+
+    #[test]
+    fn portable_schema_rewrites_unsupported_keywords() {
+        let schema = json!({
+            "$schema": "x", "type": "object", "additionalProperties": false,
+            "properties": {
+                "default": {"type": ["string", "null"], "default": "a", "pattern": "^a"},
+                "either": {"oneOf": [{"type": "string"}, {"const": 3}]},
+                "many": {"type": ["string", "object"]},
+                "n": {"type": "integer", "exclusiveMinimum": 0, "minimum": 1}
+            },
+            "required": ["n"]
+        });
+        assert_eq!(
+            portable_schema(&schema),
+            json!({
+                "type": "object",
+                "properties": {
+                    "default": {"type": "string", "nullable": true},
+                    "either": {"anyOf": [{"type": "string"}, {"enum": [3]}]},
+                    "many": {"anyOf": [{"type": "string"}, {"type": "object"}]},
+                    "n": {"type": "integer", "minimum": 1}
+                },
+                "required": ["n"]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_client_continues_in_its_workspace_with_its_loaded_tools() {
+        let f = fixture(crate::modes::ModeConfig::default_code());
+        let first = f.open(Some("client1"));
+        let (text, failed) = call(&first, "workspace_create", json!({"name": "next"})).await;
+        assert!(!failed, "{text}");
+        let (text, failed) = call(&first, "workspace_switch", json!({"workspace": "next"})).await;
+        assert!(!failed, "{text}");
+        assert!(!tool_names(&first).await.contains(&"WebFetch".to_owned()));
+        let (text, failed) = call(&first, "ToolLoad", json!({"names": ["WebFetch"]})).await;
+        assert!(!failed, "{text}");
+        assert!(
+            tool_names(&first).await.contains(&"WebFetch".to_owned()),
+            "loaded in this session"
+        );
+
+        let next = f.root.path().canonicalize().unwrap().join("next");
+        let second = f.open(Some("client1"));
+        assert_eq!(second.workspace().await, next);
+        assert!(tool_names(&second).await.contains(&"WebFetch".to_owned()));
+
+        // Another client, and a session without one, start fresh.
+        for other in [f.open(Some("client2")), f.open(None)] {
+            assert_eq!(other.workspace().await.file_name().unwrap(), "start");
+            assert!(!tool_names(&other).await.contains(&"WebFetch".to_owned()));
+        }
+
+        // A workspace that was archived since is not resumed.
+        let projects = f.stores.projects().unwrap();
+        let project = projects.iter().find(|p| p.name == "next").unwrap();
+        let archive = ProjectEdit {
+            archived: Some(true),
+            ..Default::default()
+        };
+        f.stores.edit_project(&project.id, &archive).unwrap();
+        assert_eq!(
+            f.open(Some("client1"))
+                .workspace()
+                .await
+                .file_name()
+                .unwrap(),
+            "start"
+        );
+    }
+
+    #[tokio::test]
+    async fn sessions_of_one_client_share_its_executor() {
+        let mut f = fixture(crate::modes::ModeConfig::default_code());
+        f.hosts = Some(Arc::new(HostCache::default()));
+        let file = f.root.path().canonicalize().unwrap().join("start/edit.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        // Edit refuses a file this conversation has not read.
+        let (text, failed) = call(&f.open(Some("c")), "Read", json!({"file_path": file})).await;
+        assert!(!failed, "{text}");
+        let edit = json!({"file_path": file, "old_string": "one", "new_string": "two"});
+        let (text, failed) = call(&f.open(Some("c")), "Edit", edit.clone()).await;
+        assert!(
+            !failed,
+            "a new session of the same client remembers the Read: {text}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+        // Another client has not read it.
+        std::fs::write(&file, "one\n").unwrap();
+        let (text, failed) = call(&f.open(Some("d")), "Edit", edit).await;
+        assert!(failed, "{text}");
+    }
+
+    #[tokio::test]
+    async fn tool_results_are_the_text_the_model_gets() {
+        let f = fixture(crate::modes::ModeConfig::default_code());
+        let workspace = f.session.workspace().await;
+        let (text, failed) = call(
+            &f.session,
+            "Read",
+            json!({"file_path": workspace.join("hello.txt")}),
+        )
+        .await;
+        assert!(!failed, "{text}");
+        assert!(text.contains("1\thello from disk"), "{text}");
+        assert!(
+            !text.trim_start().starts_with('{'),
+            "not the raw JSON: {text}"
+        );
     }
 }

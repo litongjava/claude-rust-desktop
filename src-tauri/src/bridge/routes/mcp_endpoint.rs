@@ -1,6 +1,6 @@
 //! Remote MCP endpoint for `dcd-server --enable-mcp-server`.
 //!
-//! `/api/mcp/{mode}` speaks MCP over Streamable HTTP (JSON responses only) and
+//! `/api/mcp/{mode}/gemini` speaks MCP over Streamable HTTP (JSON responses only) and
 //! accepts only OAuth access tokens issued here, bound to that mode. The OAuth
 //! 2.1 authorization-code flow with PKCE signs in with the server access token
 //! on the consent page. HTTPS is terminated in front of this server (for
@@ -28,10 +28,28 @@ use tokio::sync::Mutex;
 const SESSION_HEADER: &str = "mcp-session-id";
 /// Path segments under `/api/mcp/` that are not modes.
 pub const RESERVED: &[&str] = &["servers", "oauth"];
+/// The client segment after the mode: the endpoint is shaped for Gemini's
+/// Developer Mode (a session per tool call, the portable schema subset).
+pub const CLIENT: &str = "gemini";
+
+/// The MCP endpoint path of one mode.
+pub fn endpoint_path(mode: &str) -> String {
+    format!("/api/mcp/{mode}/{CLIENT}")
+}
+
+/// Sessions idle this long are dropped. Clients that open a session per
+/// prompt (Gemini) never close the old ones; the per-client state survives.
+const SESSION_IDLE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+struct LiveSession {
+    session: Arc<McpSession>,
+    last_used: std::time::Instant,
+}
 
 pub struct McpEndpoint {
     oauth: OAuthStore,
-    sessions: Mutex<HashMap<String, Arc<McpSession>>>,
+    sessions: Mutex<HashMap<String, LiveSession>>,
+    hosts: Arc<deepseek_code_core::mcp::server::session::HostCache>,
     public_url: Option<String>,
     policy: Arc<AccessPolicy>,
 }
@@ -45,6 +63,7 @@ impl McpEndpoint {
         Self {
             oauth: OAuthStore::new(data_dir.to_path_buf()),
             sessions: Mutex::default(),
+            hosts: Arc::default(),
             public_url: public_url.map(|url| url.trim_end_matches('/').to_owned()),
             policy,
         }
@@ -78,7 +97,10 @@ pub fn is_public(path: &str) -> bool {
     {
         return true;
     }
-    match path.strip_prefix("/api/mcp/") {
+    match path
+        .strip_prefix("/api/mcp/")
+        .and_then(|rest| rest.strip_suffix(&format!("/{CLIENT}")))
+    {
         Some(mode) => !mode.is_empty() && !mode.contains('/') && !RESERVED.contains(&mode),
         None => false,
     }
@@ -100,7 +122,7 @@ pub fn routes(endpoint: Arc<McpEndpoint>) -> Router<AppState> {
             get(move |headers: HeaderMap| async move { protected_resource(&resource, &headers, None) }),
         )
         .route(
-            "/.well-known/oauth-protected-resource/api/mcp/{mode}",
+            "/.well-known/oauth-protected-resource/api/mcp/{mode}/gemini",
             get(move |Path(mode): Path<String>, headers: HeaderMap| async move {
                 protected_resource(&resource_for_mode, &headers, Some(&mode))
             }),
@@ -125,11 +147,14 @@ pub fn routes(endpoint: Arc<McpEndpoint>) -> Router<AppState> {
         .route(
             "/api/mcp/oauth/token",
             post(move |headers: HeaderMap, Form(form): Form<TokenForm>| async move {
-                token_endpoint(&token, &headers, form).await
+                let grant_type = form.grant_type.clone();
+                let response = token_endpoint(&token, &headers, form).await;
+                tracing::info!(module = "McpEndpoint", grant_type, status = response.status().as_u16(), "OAuth token request");
+                response
             }),
         )
         .route(
-            "/api/mcp/{mode}",
+            "/api/mcp/{mode}/gemini",
             post(move |Path(mode): Path<String>, State(state): State<AppState>, headers: HeaderMap, body: axum::body::Bytes| async move {
                 mcp_post(&post_mcp, &state, &mode, &headers, &body).await
             })
@@ -150,7 +175,7 @@ fn protected_resource(
 ) -> Json<Value> {
     let base = endpoint.base_url(headers);
     let resource = match mode {
-        Some(mode) => format!("{base}/api/mcp/{mode}"),
+        Some(mode) => format!("{base}{}", endpoint_path(mode)),
         None => format!("{base}/api/mcp"),
     };
     Json(json!({
@@ -209,14 +234,17 @@ struct AuthorizeForm {
     decision: String,
 }
 
-/// The mode a request asks for: the `resource` URL's last segment, a
-/// `mode:<id>` scope, or the default mode.
+/// The mode a request asks for: the segment before `/gemini` in the
+/// `resource` URL, a `mode:<id>` scope, or the default mode.
 fn requested_mode(query: &AuthorizeQuery) -> String {
     if let Some(mode) = query
         .resource
         .as_deref()
         .and_then(|resource| resource.split_once("/api/mcp/"))
-        .map(|(_, mode)| mode.trim_end_matches('/'))
+        .and_then(|(_, rest)| {
+            rest.trim_end_matches('/')
+                .strip_suffix(&format!("/{CLIENT}"))
+        })
         .filter(|mode| !mode.is_empty() && !mode.contains('/'))
     {
         return mode.to_owned();
@@ -526,8 +554,9 @@ async fn token_endpoint(endpoint: &McpEndpoint, headers: &HeaderMap, form: Token
 
 fn unauthorized(endpoint: &McpEndpoint, headers: &HeaderMap, mode: &str) -> Response {
     let metadata = format!(
-        "{}/.well-known/oauth-protected-resource/api/mcp/{mode}",
-        endpoint.base_url(headers)
+        "{}/.well-known/oauth-protected-resource{}",
+        endpoint.base_url(headers),
+        endpoint_path(mode)
     );
     let mut response = (
         StatusCode::UNAUTHORIZED,
@@ -542,6 +571,8 @@ fn unauthorized(endpoint: &McpEndpoint, headers: &HeaderMap, mode: &str) -> Resp
     response
 }
 
+/// One line per MCP request: the JSON-RPC methods (and tool names) it carried
+/// and the HTTP status it got, so a client's failures can be traced.
 async fn mcp_post(
     endpoint: &McpEndpoint,
     state: &AppState,
@@ -549,12 +580,61 @@ async fn mcp_post(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Response {
-    let token = headers
+    let summary = serde_json::from_slice::<Value>(body)
+        .map(|message| {
+            let items = match message {
+                Value::Array(items) => items,
+                other => vec![other],
+            };
+            items
+                .iter()
+                .map(|item| match item["params"]["name"].as_str() {
+                    Some(name) if item["method"] == "tools/call" => format!("tools/call:{name}"),
+                    _ => item["method"].as_str().unwrap_or("response").to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .unwrap_or_else(|_| "unparsable".to_owned());
+    let response = handle_mcp_post(endpoint, state, mode, headers, body).await;
+    tracing::info!(
+        module = "McpEndpoint",
+        mode,
+        methods = %summary,
+        session = headers.get(SESSION_HEADER).and_then(|v| v.to_str().ok()).unwrap_or("-"),
+        status = response.status().as_u16(),
+        "MCP request"
+    );
+    response
+}
+
+async fn handle_mcp_post(
+    endpoint: &McpEndpoint,
+    state: &AppState,
+    mode: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Response {
+    let authorization = headers
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim);
+        .and_then(|v| v.to_str().ok());
+    // The scheme is case-insensitive (RFC 9110).
+    let token = authorization
+        .and_then(|v| v.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim());
     let Some(grant) = token.and_then(|token| endpoint.oauth.validate_access(token)) else {
+        let reason = match (authorization, token) {
+            (None, _) => "no Authorization header",
+            (Some(_), None) => "not a bearer token",
+            (Some(_), Some(_)) => "unknown or expired token",
+        };
+        tracing::info!(
+            module = "McpEndpoint",
+            mode,
+            reason,
+            "MCP request unauthorized"
+        );
         return unauthorized(endpoint, headers, mode);
     };
     if grant.mode != mode {
@@ -579,74 +659,44 @@ async fn mcp_post(
         .get(SESSION_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let session = match (&requested, initializing) {
-        (Some(id), _) => match endpoint.sessions.lock().await.get(id).cloned() {
-            Some(session) if session.mode() == mode => session,
-            // An unknown id tells the client to initialize again.
-            _ => {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error": "Unknown MCP session"})),
-                )
-                    .into_response()
-            }
-        },
-        (None, true) => {
-            let Some(mode_config) = deepseek_code_core::modes::load(&state.data_dir)
-                .get(mode)
-                .cloned()
-            else {
-                return (
-                    StatusCode::NOT_FOUND,
-                    Json(json!({"error": format!("Unknown mode: {mode}")})),
-                )
-                    .into_response();
-            };
-            let config = match ServerConfig::load(&state.data_dir) {
-                Ok(config) => config,
-                Err(error) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error": format!("{error:#}")})),
-                    )
-                        .into_response()
-                }
-            };
-            let options = SessionOptions {
-                data_dir: state.data_dir.as_ref().clone(),
-                stores: state.db_manager.clone(),
-                mode: mode_config,
-                config,
-                workspace: grant.workspace.clone().map(Into::into),
-            };
-            let opened = tokio::task::spawn_blocking(move || McpSession::open(options)).await;
-            match opened {
-                Ok(Ok(session)) => {
-                    let session = Arc::new(session);
-                    endpoint
-                        .sessions
-                        .lock()
-                        .await
-                        .insert(session.id().to_owned(), session.clone());
-                    session
-                }
-                Ok(Err(error)) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error": format!("{error:#}")})),
-                    )
-                        .into_response()
-                }
-                Err(error) => {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error": error.to_string()})),
-                    )
-                        .into_response()
-                }
+    let existing = match &requested {
+        Some(id) => endpoint.sessions.lock().await.get_mut(id).map(|live| {
+            live.last_used = std::time::Instant::now();
+            live.session.clone()
+        }),
+        None => None,
+    };
+    let session = match (existing, &requested, initializing) {
+        (Some(session), _, _) if session.mode() == mode => session,
+        (Some(_), _, _) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Unknown MCP session"})),
+            )
+                .into_response()
+        }
+        // A valid token with a session this server no longer has (restart,
+        // idle eviction) gets that session back: the client's state is kept
+        // per grant. Answering 404 instead strands Gemini, which re-initializes
+        // without its token and gives up.
+        (None, Some(id), _) if valid_session_id(id) => {
+            match open_session(endpoint, state, mode, &grant, Some(id.clone())).await {
+                Ok(session) => session,
+                Err(response) => return response,
             }
         }
-        (None, false) => {
+        (None, Some(_), _) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": "Unknown MCP session"})),
+            )
+                .into_response()
+        }
+        (None, None, true) => match open_session(endpoint, state, mode, &grant, None).await {
+            Ok(session) => session,
+            Err(response) => return response,
+        },
+        (None, None, false) => {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"error": "Missing Mcp-Session-Id; send initialize first"})),
@@ -656,7 +706,18 @@ async fn mcp_post(
     };
     let mut replies = Vec::new();
     for message in messages {
+        let tool = (message["method"] == "tools/call")
+            .then(|| message["params"]["name"].as_str().unwrap_or("").to_owned());
         if let Some(reply) = session.handle(message).await {
+            if let Some(tool) =
+                tool.filter(|_| reply["result"]["isError"] == true || reply.get("error").is_some())
+            {
+                let text = reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| reply["error"].to_string());
+                tracing::info!(module = "McpEndpoint", tool, error = %text.chars().take(300).collect::<String>(), "MCP tool call failed");
+            }
             replies.push(reply);
         }
     }
@@ -673,6 +734,62 @@ async fn mcp_post(
     response
 }
 
+/// Session ids this server issues are UUIDs; one adopted from a client must
+/// look the same.
+fn valid_session_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok()
+}
+
+/// Opens a session for `grant` in `mode`, under `id` when it resumes one.
+async fn open_session(
+    endpoint: &McpEndpoint,
+    state: &AppState,
+    mode: &str,
+    grant: &deepseek_code_core::mcp::server::oauth::Grant,
+    id: Option<String>,
+) -> Result<Arc<McpSession>, Response> {
+    let error = |status: StatusCode, message: String| {
+        (status, Json(json!({"error": message}))).into_response()
+    };
+    let Some(mode_config) = deepseek_code_core::modes::load(&state.data_dir)
+        .get(mode)
+        .cloned()
+    else {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            format!("Unknown mode: {mode}"),
+        ));
+    };
+    let config = ServerConfig::load(&state.data_dir)
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let options = SessionOptions {
+        data_dir: state.data_dir.as_ref().clone(),
+        stores: state.db_manager.clone(),
+        mode: mode_config,
+        config,
+        workspace: grant.workspace.clone().map(Into::into),
+        client: (!grant.id.is_empty()).then(|| grant.id.clone()),
+        id,
+        hosts: Some(endpoint.hosts.clone()),
+    };
+    let session = tokio::task::spawn_blocking(move || McpSession::open(options))
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let session = Arc::new(session);
+    let now = std::time::Instant::now();
+    let mut sessions = endpoint.sessions.lock().await;
+    sessions.retain(|_, live| now.duration_since(live.last_used) < SESSION_IDLE);
+    sessions.insert(
+        session.id().to_owned(),
+        LiveSession {
+            session: session.clone(),
+            last_used: now,
+        },
+    );
+    Ok(session)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,11 +798,11 @@ mod tests {
     fn public_paths_cover_oauth_and_modes_but_not_server_management() {
         for path in [
             "/.well-known/oauth-protected-resource",
-            "/.well-known/oauth-protected-resource/api/mcp/code",
+            "/.well-known/oauth-protected-resource/api/mcp/code/gemini",
             "/.well-known/oauth-authorization-server",
             "/api/mcp/oauth/authorize",
             "/api/mcp/oauth/token",
-            "/api/mcp/code",
+            "/api/mcp/code/gemini",
         ] {
             assert!(is_public(path), "{path}");
         }
@@ -695,6 +812,10 @@ mod tests {
             "/api/mcp/oauth",
             "/api/mcp/",
             "/api/mcp/code/extra",
+            "/api/mcp/code",
+            "/api/mcp/servers/gemini",
+            "/api/mcp/oauth/gemini",
+            "/api/mcp/a/b/gemini",
             "/api/conversations",
         ] {
             assert!(!is_public(path), "{path}");
@@ -709,11 +830,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            requested_mode(&query(Some("https://h/api/mcp/pi"), None)),
+            requested_mode(&query(Some("https://h/api/mcp/pi/gemini"), None)),
             "pi"
         );
         assert_eq!(
-            requested_mode(&query(Some("https://h/api/mcp/pi/"), None)),
+            requested_mode(&query(Some("https://h/api/mcp/pi/gemini/"), None)),
             "pi"
         );
         assert_eq!(

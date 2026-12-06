@@ -27,6 +27,8 @@ const UNAVAILABLE: &[&str] = &[
     "Restart",
     "ProposeGoal",
     "ImageGeneration",
+    // Messages teammates and subagents, which a remote session never has.
+    "SendMessage",
 ];
 
 pub struct McpHostOptions {
@@ -37,6 +39,8 @@ pub struct McpHostOptions {
     /// The mode whose tool selection is served.
     pub mode: crate::modes::ModeConfig,
     pub permission_mode: PermissionMode,
+    /// Tools an earlier session of the same client loaded with ToolLoad.
+    pub loaded_tools: Vec<String>,
 }
 
 pub struct McpToolHost {
@@ -113,6 +117,7 @@ impl McpToolHost {
         )
         .with_permission_manager(permissions)
         .with_mode_override(options.mode)
+        .with_loaded_tools(options.loaded_tools)
         // Step 1 has no approval channel: a call that needs confirmation is
         // refused with a message instead of waiting for nobody.
         .with_permission_host(false)
@@ -160,7 +165,16 @@ impl McpToolHost {
         let id = format!("mcp_{}_{number}", uuid::Uuid::new_v4().simple());
         let mut executor = self.executor.lock().await;
         let (_, output, failed) = executor.execute_tool_call(name, &input, &id).await;
-        (output, failed)
+        if name == "ToolLoad" && !failed {
+            executor.record_tool_load(&output);
+        }
+        // The same text a model turn sees, not the tool's raw JSON.
+        (super::tool_loop::model_tool_output(name, &output), failed)
+    }
+
+    /// The tools loaded with ToolLoad, to carry into the client's next session.
+    pub async fn loaded_tools(&self) -> Vec<String> {
+        self.executor.lock().await.loaded_tool_names()
     }
 }
 

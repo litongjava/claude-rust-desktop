@@ -78,6 +78,8 @@ pub struct TokenResponse {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grant {
+    /// Stable across refreshes: keys the state a client keeps between sessions.
+    pub id: String,
     pub mode: String,
     pub workspace: Option<String>,
     pub client_id: String,
@@ -102,6 +104,8 @@ struct PendingCode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredGrant {
+    #[serde(default)]
+    id: String,
     mode: String,
     workspace: Option<String>,
     client_id: String,
@@ -198,6 +202,7 @@ impl OAuthStore {
         let access_token = new_access_token();
         let refresh_token = new_refresh_token();
         self.store_grant(StoredGrant {
+            id: uuid::Uuid::new_v4().simple().to_string(),
             mode: pending.mode,
             workspace: pending.workspace,
             client_id: pending.client_id,
@@ -280,6 +285,7 @@ impl OAuthStore {
                     && constant_time_eq(grant.access_hash.as_bytes(), access_hash.as_bytes())
             })
             .map(|grant| Grant {
+                id: grant.id,
                 mode: grant.mode,
                 workspace: grant.workspace,
                 client_id: grant.client_id,
@@ -620,6 +626,8 @@ mod tests {
         let code = issue(&store, &credentials);
         let first = exchange(&store, &credentials, &code, REDIRECT_URI, VERIFIER).unwrap();
 
+        let first_id = store.validate_access(&first.access_token).unwrap().id;
+        assert_eq!(first_id.len(), 32);
         let second = store
             .refresh(
                 &credentials.client_id,
@@ -634,6 +642,7 @@ mod tests {
         assert!(store.validate_access(&first.access_token).is_none());
 
         let grant = store.validate_access(&second.access_token).unwrap();
+        assert_eq!(grant.id, first_id, "the grant keeps its id");
         assert_eq!(grant.mode, MODE);
         assert_eq!(grant.workspace.as_deref(), Some(WORKSPACE));
 

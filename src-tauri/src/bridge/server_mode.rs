@@ -40,7 +40,7 @@ pub struct ServeOptions {
     /// Serve `GET /metrics`. Off unless asked for: the exposition reveals request,
     /// tool and token volume, and most deployments never scrape it.
     pub enable_metrics: bool,
-    /// Serve the remote MCP endpoint `/api/mcp/{mode}` with its OAuth flow.
+    /// Serve the remote MCP endpoint `/api/mcp/{mode}/gemini` with its OAuth flow.
     pub enable_mcp_server: bool,
     /// Public base URL for OAuth metadata; derived from forwarding headers when unset.
     pub mcp_public_url: Option<String>,

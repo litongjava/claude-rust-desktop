@@ -61,6 +61,7 @@ pub const ROOT_ALLOWLIST: &[&str] = &[
     "memory", // Only memory/profile is a root anchor; older scopes live under data/memory.
     "mcp-servers.json",
     "mcp-servers.lock",
+    "mcp", // mcp/server: the remote MCP endpoint's client, settings and grants.
     // Transient while a migration is running.
     LAYOUT_LOCK,
     // Category directories.

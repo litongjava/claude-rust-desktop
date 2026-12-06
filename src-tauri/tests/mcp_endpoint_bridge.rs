@@ -61,7 +61,7 @@ async fn disabled_endpoint_is_not_served() {
     let (_dir, base, _) = start(false).await;
     let client = reqwest::Client::new();
     let response = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .json(&json!({}))
         .send()
         .await
@@ -87,7 +87,7 @@ async fn oauth_flow_and_mcp_calls() {
 
     // Unauthenticated calls point at the resource metadata.
     let response = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .header("x-forwarded-proto", "https")
         .header("host", "mcp.example")
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
@@ -100,12 +100,12 @@ async fn oauth_flow_and_mcp_calls() {
         .unwrap()
         .to_owned();
     assert!(
-        header.contains("resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource/api/mcp/code\""),
+        header.contains("resource_metadata=\"https://mcp.example/.well-known/oauth-protected-resource/api/mcp/code/gemini\""),
         "{header}"
     );
     let resource: Value = client
         .get(format!(
-            "{base}/.well-known/oauth-protected-resource/api/mcp/code"
+            "{base}/.well-known/oauth-protected-resource/api/mcp/code/gemini"
         ))
         .send()
         .await
@@ -116,7 +116,7 @@ async fn oauth_flow_and_mcp_calls() {
     assert!(resource["resource"]
         .as_str()
         .unwrap()
-        .ends_with("/api/mcp/code"));
+        .ends_with("/api/mcp/code/gemini"));
     let metadata: Value = client
         .get(format!("{base}/.well-known/oauth-authorization-server"))
         .send()
@@ -129,6 +129,16 @@ async fn oauth_flow_and_mcp_calls() {
         metadata["code_challenge_methods_supported"],
         json!(["S256"])
     );
+
+    // The bare mode path is not the MCP endpoint; it stays behind the API auth.
+    let bare = client
+        .post(format!("{base}/api/mcp/code"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bare.status(), 401);
+    assert!(!bare.headers().contains_key("www-authenticate"));
 
     // Server management stays behind the access token.
     let servers = client
@@ -150,7 +160,7 @@ async fn oauth_flow_and_mcp_calls() {
             ("code_challenge", challenge(verifier).as_str()),
             ("code_challenge_method", "S256"),
             ("state", "xyz"),
-            ("resource", &format!("{base}/api/mcp/code")),
+            ("resource", &format!("{base}/api/mcp/code/gemini")),
         ])
         .send()
         .await
@@ -250,7 +260,7 @@ async fn oauth_flow_and_mcp_calls() {
 
     // The token is bound to its mode.
     let other = client
-        .post(format!("{base}/api/mcp/pi"))
+        .post(format!("{base}/api/mcp/pi/gemini"))
         .bearer_auth(&access)
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
         .send()
@@ -259,7 +269,7 @@ async fn oauth_flow_and_mcp_calls() {
     assert_eq!(other.status(), 403);
     // The server access token is not an MCP token.
     let server_token = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .bearer_auth(TOKEN)
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}))
         .send()
@@ -268,7 +278,7 @@ async fn oauth_flow_and_mcp_calls() {
     assert_eq!(server_token.status(), 401);
 
     // MCP session.
-    let init = client.post(format!("{base}/api/mcp/code")).bearer_auth(&access)
+    let init = client.post(format!("{base}/api/mcp/code/gemini")).bearer_auth(&access)
         .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}))
         .send().await.unwrap();
     assert_eq!(init.status(), 200);
@@ -280,7 +290,7 @@ async fn oauth_flow_and_mcp_calls() {
     assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
 
     let notified = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .bearer_auth(&access)
         .header("mcp-session-id", &session)
         .json(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
@@ -290,7 +300,7 @@ async fn oauth_flow_and_mcp_calls() {
     assert_eq!(notified.status(), 202);
 
     let missing = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .bearer_auth(&access)
         .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
         .send()
@@ -298,7 +308,7 @@ async fn oauth_flow_and_mcp_calls() {
         .unwrap();
     assert_eq!(missing.status(), 400);
     let unknown = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .bearer_auth(&access)
         .header("mcp-session-id", "nope")
         .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
@@ -306,9 +316,34 @@ async fn oauth_flow_and_mcp_calls() {
         .await
         .unwrap();
     assert_eq!(unknown.status(), 404);
+    // A session the server lost (restart) is resumed under the client's id.
+    let lost = "0b5c3f4e-2d7a-4f63-9a51-3c1f1d6e8a90";
+    let resumed = client
+        .post(format!("{base}/api/mcp/code/gemini"))
+        .bearer_auth(&access)
+        .header("mcp-session-id", lost)
+        .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resumed.status(), 200);
+    assert_eq!(resumed.headers()["mcp-session-id"], lost);
+    let resumed: Value = resumed.json().await.unwrap();
+    assert!(resumed["result"]["tools"]
+        .as_array()
+        .is_some_and(|t| !t.is_empty()));
+    // Without a valid token nothing is resumed.
+    let stranger = client
+        .post(format!("{base}/api/mcp/code/gemini"))
+        .header("mcp-session-id", lost)
+        .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stranger.status(), 401);
 
     let list: Value = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .bearer_auth(&access)
         .header("mcp-session-id", &session)
         .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
@@ -330,7 +365,7 @@ async fn oauth_flow_and_mcp_calls() {
     );
 
     let read: Value = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .bearer_auth(&access)
         .header("mcp-session-id", &session)
         .json(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
@@ -347,7 +382,7 @@ async fn oauth_flow_and_mcp_calls() {
         .unwrap()
         .contains("remote read ok"));
 
-    let context: Value = client.post(format!("{base}/api/mcp/code")).bearer_auth(&access).header("mcp-session-id", &session)
+    let context: Value = client.post(format!("{base}/api/mcp/code/gemini")).bearer_auth(&access).header("mcp-session-id", &session)
         .json(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_project_context"}}))
         .send().await.unwrap().json().await.unwrap();
     let text = context["result"]["content"][0]["text"].as_str().unwrap();
@@ -371,7 +406,7 @@ async fn oauth_flow_and_mcp_calls() {
         .unwrap();
     assert!(refreshed["access_token"].is_string());
     let stale = client
-        .post(format!("{base}/api/mcp/code"))
+        .post(format!("{base}/api/mcp/code/gemini"))
         .bearer_auth(&access)
         .header("mcp-session-id", &session)
         .json(&json!({"jsonrpc": "2.0", "id": 5, "method": "ping"}))
