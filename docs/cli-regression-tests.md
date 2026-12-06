@@ -916,6 +916,14 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 - `cargo test --locked -p deepseek-code-core --lib node_repl_does_not_grant_read_only_capability_from_server_hints`：即使服务器声明 JS 只读，也不能据此授予 Plan/Auto 只读能力。保留普通 MCP 的既有行为。
 - [安装与分平台验收](codex-node-repl.md)：在未注册的隔离目录验证普通一轮；注册后用 ToolLoad、`6 * 7` 和受控 PNG 检查**下一次模型请求**。有真正桌面权限的系统才另测指定窗口截图和视觉识别；不以合成图片、目录夹具或 WSL 代替。
 
+### N3. 原生 Rust Computer Use（`cua_js` / `dcl cua mcp`）与 `computer_control`
+
+- `cargo test --locked -p deepseek-code-computer-use`：验证密码管理器拒绝列表、PNG 尺寸门槛、选择性观测（`include_ax` / `include_screenshot`）及索引作废、`set_value` 写后校验、MCP JSON-RPC 协议与当前平台 `list_apps`。
+- `cargo test --locked -p deepseek-code-computer-control`：验证旧版全局控制 crate 的键鼠映射回归。
+- `cargo test --locked -p deepseek-code-toolscript`：验证 QuickJS 单次执行与 `ReplSession` 跨调用变量保留、`reset`、超时中断后 VM 重建。
+- `cargo test --locked -p deepseek-code-core --lib tools::cua_repl` 与 `cargo test --locked -p deepseek-code-core --test mcp_tools tool_runtime`：验证 `cua_js` / `cua_js_reset` 默认按需加载、应用绑定与状态重置。
+- `dcl cua call list_apps` 与 `integrations/codex-node-repl/cua_client.mjs`（连接 `dcl cua mcp`）：验证外部 MCP 与 Codex `node_repl` 调用链路；Linux / macOS 真机 GUI 行为须在对应桌面系统实测，详见 [docs/computer-use.md](computer-use.md)。
+
 ### O. 内置 skill-creator
 
 1. 首次运行 `dcl skills list` 只列出一个内置 skill-creator。过期的 `skills/bundled` 整树替换；另存于 `skills/<名称>` 的用户技能和状态文件应保留。

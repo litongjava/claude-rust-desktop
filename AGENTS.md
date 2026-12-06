@@ -4,8 +4,12 @@
 
 - `src/`: React/TypeScript UI, API adapters, hooks, stores, and colocated tests. Assets live in `src/assets/` and `public/`.
 - `crates/core/`: shared Rust engine, persistence, permissions, and services. Keep business logic here, independent of Tauri.
+- `crates/computer-use/`: cross-platform Accessibility-first Rust Computer Use engine (Windows/Linux/macOS) and stdio MCP server (`dcl cua mcp`).
+- `crates/computer-control/`: legacy global-coordinate + full-screen screenshot desktop control crate (`computer_control` on-demand tool).
+- `crates/design-converter/`: standalone embedded reference design-converter assets crate.
+- `crates/toolscript/`: embedded QuickJS (`rquickjs`) bounded scripting and persistent REPL (`ReplSession`) engine.
 - `crates/cli/`: standalone `dcl` executable; it must work without Desktop or the port 30085 Bridge.
-- `src-tauri/`: Desktop adapters and Bridge routes; `src-tauri/worker/` contains the computer-operation helper.
+- `src-tauri/`: Desktop adapters and Bridge routes.
 - `scripts/`: build orchestration; `docs/`: architecture and migration references.
 
 ## 项目地图：按任务找入口

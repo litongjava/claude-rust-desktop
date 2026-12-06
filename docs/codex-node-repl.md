@@ -69,3 +69,7 @@ dcl --data-dir $data mcp state node_repl on-demand
 本次 Windows 测试未运行 Codex 桌面应用。指定管道时，`list_windows()` 找不到管道（系统错误 2）；不指定管道时，启动原生辅助进程被拒绝（`spawn EPERM`），没有定位到具体拒绝规则。两次都没有取得窗口列表，不是列表为空。
 
 若工具已列出但首个 JS 请求提示 kernel reset，检查是否改写了 Windows 用户配置或系统的 `TEMP`/`TMP`；只隔离 dcl 数据目录和测试工作区。不要照搬 Codex 的 `startup_timeout_sec`：当前 dcl stdio 配置无此字段。`paths` 也会按数字版本选择最新完整的本机插件文档/脚本；`null` 表示该参考项不存在或无法访问，不影响纯 JS；不必为此更改插件目录的权限。
+
+## 在 Codex `node_repl` 中调用 DeepSeek Code 原生 Computer Use
+
+若要在 Codex 的 `node_repl` 中直接调用 DeepSeek Code 的跨平台 Rust Computer Use（替代闭源 Sky），可使用仓库自带的 [cua_client.mjs](../integrations/codex-node-repl/cua_client.mjs) 通过 `dcl cua mcp`（stdio JSON-RPC）通信，详见 [docs/computer-use.md](computer-use.md)。
