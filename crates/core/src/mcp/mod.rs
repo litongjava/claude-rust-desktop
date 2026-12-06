@@ -18,6 +18,7 @@ pub mod states;
 pub mod tool_executor;
 pub mod transfer;
 pub mod sdk;
+pub mod server;
 mod transport;
 pub use tool_executor::McpToolRegistry;
 
