@@ -208,6 +208,7 @@ pub async fn execute_for_session_async(
             // A ToolScript job has its own durable owner and output store. Its
             // session ownership is the task record, so a foreign session cannot
             // read or stop it.
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if uuid::Uuid::parse_str(id).is_ok()
                 && root
                     .join("tasks/toolscript-jobs")

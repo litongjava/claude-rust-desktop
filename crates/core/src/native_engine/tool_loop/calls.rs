@@ -210,6 +210,12 @@ impl ToolLoopExecutor {
     /// A background call returns the task id after admission. A foreground call
     /// waits a bounded time for the result without ever cancelling the script;
     /// if the wait elapses it returns the running task id instead.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) async fn execute_toolscript_tool(&mut self, input: &Value, _id: &str) -> (Value, String, bool) {
+        (input.clone(), "ToolScript is not available on mobile.".into(), true)
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(super) async fn execute_toolscript_tool(&mut self, input: &Value, id: &str) -> (Value, String, bool) {
         let failed = |message: String| (input.clone(), message, true);
         let Some(root) = self

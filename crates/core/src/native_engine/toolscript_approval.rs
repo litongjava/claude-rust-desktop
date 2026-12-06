@@ -2,7 +2,9 @@
 //! including its timeout, input validation and policy commits. Files are scoped
 //! to one job and UUID request; the host lease and request guard bound liveness.
 use super::*;
-use crate::native_engine::{permission_response::ToolScriptOrigin, toolscript_job};
+use crate::native_engine::permission_response::ToolScriptOrigin;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::native_engine::toolscript_job;
 use crate::toolscript::Cancellation;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -113,6 +115,7 @@ impl ToolLoopExecutor {
         self
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(super) fn start_toolscript_approval_host(
         &mut self,
         directory: &Path,
@@ -218,6 +221,19 @@ impl ToolLoopExecutor {
         })));
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) async fn request_toolscript_approval(
+        &self,
+        _bridge: &WorkerApproval,
+        _tool: &str,
+        _input: &Value,
+        _id: &str,
+        _hook_asks: bool,
+    ) -> Result<Value> {
+        anyhow::bail!("ToolScript approval is not available on mobile")
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(super) async fn request_toolscript_approval(
         &self,
         bridge: &WorkerApproval,
