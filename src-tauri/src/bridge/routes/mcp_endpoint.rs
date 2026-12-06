@@ -138,10 +138,16 @@ pub fn routes(endpoint: Arc<McpEndpoint>) -> Router<AppState> {
         .route(
             "/api/mcp/oauth/authorize",
             get(move |State(state): State<AppState>, headers: HeaderMap, Query(query): Query<AuthorizeQuery>| async move {
-                consent_page(&consent, &state, &headers, query).await
+                let mode = requested_mode(&query);
+                let response = consent_page(&consent, &state, &headers, query).await;
+                tracing::info!(module = "McpEndpoint", mode, status = response.status().as_u16(), "OAuth consent page");
+                response
             })
             .post(move |State(state): State<AppState>, headers: HeaderMap, Form(form): Form<AuthorizeForm>| async move {
-                authorize(&approve, &state, &headers, form).await
+                let (mode, decision) = (form.mode.clone(), form.decision.clone());
+                let response = authorize(&approve, &state, &headers, form).await;
+                tracing::info!(module = "McpEndpoint", mode, decision, status = response.status().as_u16(), "OAuth authorization");
+                response
             }),
         )
         .route(
@@ -166,6 +172,30 @@ pub fn routes(endpoint: Arc<McpEndpoint>) -> Router<AppState> {
                 StatusCode::NO_CONTENT
             }),
         )
+        .layer(axum::middleware::from_fn(access_log))
+}
+
+/// Every request to the endpoint's routes, including ones rejected before a
+/// handler runs (a form that does not parse), with its status.
+async fn access_log(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("-")
+        .to_owned();
+    let response = next.run(request).await;
+    tracing::info!(
+        module = "McpEndpoint",
+        %method,
+        path,
+        content_type,
+        status = response.status().as_u16(),
+        "HTTP"
+    );
+    response
 }
 
 fn protected_resource(
