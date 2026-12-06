@@ -174,6 +174,9 @@ You are invoking `powershell`/`pwsh` inside the Bash shell. Pass `shell: \"power
 const NESTED_POWERSHELL_COACHING_TEXT: &str = "\
 `shell` is already set to `\"powershell\"`/`\"pwsh\"`, so `command` runs directly in PowerShell. Do NOT wrap it in `powershell -NoProfile -Command \"...\"` or pipe to Unix `head`: strip the outer `powershell ... -Command` wrapper and use native PowerShell (e.g. `Get-Process | Select-Object -First 40`).";
 
+const REDUNDANT_POWERSHELL_UTF8_COACHING_TEXT: &str = "\
+PowerShell already configures UTF-8 input/output encoding (`$OutputEncoding`, `[Console]::InputEncoding`, `[Console]::OutputEncoding`, `$PSDefaultParameterValues['*:Encoding'] = 'utf8'`) automatically before every command. Do NOT prepend `[Console]::OutputEncoding = [Text.Encoding]::UTF8;` or `$OutputEncoding = ...` — write the command directly.";
+
 const STANDALONE_GREP_COACHING_TEXT: &str = "\
 Prefer the dedicated `Grep` tool over standalone `Bash` `grep` calls: `Grep` runs in parallel in one turn, respects `.gitignore` automatically (much faster), and supports `glob` (e.g. `\"*.ts *.vue *.json\"`, space-separated), `output_mode`, and `head_limit`.";
 
@@ -193,6 +196,8 @@ pub(super) struct BashCoachingState {
     wrapped_powershell_cooldown: usize,
     nested_powershell_pending: bool,
     nested_powershell_cooldown: usize,
+    redundant_ps_utf8_pending: bool,
+    redundant_ps_utf8_cooldown: usize,
     standalone_grep_count: usize,
     standalone_grep_cooldown: usize,
     consecutive_single_read_turns: usize,
@@ -212,6 +217,8 @@ impl BashCoachingState {
         self.wrapped_powershell_cooldown = 0;
         self.nested_powershell_pending = false;
         self.nested_powershell_cooldown = 0;
+        self.redundant_ps_utf8_pending = false;
+        self.redundant_ps_utf8_cooldown = 0;
         self.standalone_grep_count = 0;
         self.standalone_grep_cooldown = 0;
         self.consecutive_single_read_turns = 0;
@@ -223,6 +230,10 @@ impl BashCoachingState {
 
     pub(super) fn observe_nested_powershell(&mut self) {
         self.nested_powershell_pending = true;
+    }
+
+    pub(super) fn observe_redundant_powershell_utf8(&mut self) {
+        self.redundant_ps_utf8_pending = true;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -291,6 +302,15 @@ impl BashCoachingState {
         } else if nested_powershell_detected {
             notices.push(NESTED_POWERSHELL_COACHING_TEXT.to_owned());
             self.nested_powershell_cooldown = BASH_COACHING_COOLDOWN_TURNS;
+        }
+
+        let redundant_ps_utf8_detected =
+            std::mem::take(&mut self.redundant_ps_utf8_pending);
+        if self.redundant_ps_utf8_cooldown > 0 {
+            self.redundant_ps_utf8_cooldown -= 1;
+        } else if redundant_ps_utf8_detected {
+            notices.push(REDUNDANT_POWERSHELL_UTF8_COACHING_TEXT.to_owned());
+            self.redundant_ps_utf8_cooldown = BASH_COACHING_COOLDOWN_TURNS;
         }
 
         let effective_grep_calls = if grep_tool_available {
@@ -372,6 +392,13 @@ impl BashCoachingState {
             ))
         }
     }
+}
+
+pub(super) fn has_redundant_powershell_utf8_prefix(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    lower.contains("[console]::outputencoding")
+        || lower.contains("[console]::inputencoding")
+        || lower.contains("$outputencoding")
 }
 
 pub(super) fn is_single_file_read_call(name: &str, input: &Value) -> bool {
@@ -1114,6 +1141,40 @@ mod bash_coaching_tests {
         }
         assert!(state
             .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], Some("Postgres"))
+            .is_some());
+    }
+
+    #[test]
+    fn redundant_powershell_utf8_prefix_triggers_immediately_and_respects_cooldown() {
+        assert!(super::has_redundant_powershell_utf8_prefix(
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-Process"
+        ));
+        assert!(super::has_redundant_powershell_utf8_prefix(
+            "$OutputEncoding = [System.Text.UTF8Encoding]::new($false); ls"
+        ));
+        assert!(!super::has_redundant_powershell_utf8_prefix(
+            "Get-Process | Select-Object -First 5"
+        ));
+
+        let mut state = BashCoachingState::default();
+        state.observe_redundant_powershell_utf8();
+        let reminder = state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None)
+            .expect("first redundant PowerShell UTF-8 prefix should trigger reminder");
+        assert!(reminder.starts_with("<system-reminder>\n"));
+        assert!(reminder.contains("[Console]::OutputEncoding"));
+        assert!(reminder.contains("automatically"));
+
+        for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
+            state.observe_redundant_powershell_utf8();
+            assert_eq!(
+                state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None),
+                None
+            );
+        }
+        state.observe_redundant_powershell_utf8();
+        assert!(state
+            .build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None)
             .is_some());
     }
 }

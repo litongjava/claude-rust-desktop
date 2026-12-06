@@ -996,6 +996,9 @@ impl ToolLoopExecutor {
                                 if has_nested_powershell_command(&actual_input, command) {
                                     self.bash_coaching.observe_nested_powershell();
                                 }
+                                if has_redundant_powershell_utf8_prefix(command) {
+                                    self.bash_coaching.observe_redundant_powershell_utf8();
+                                }
                                 if is_standalone_grep_command(command) {
                                     standalone_grep_calls += 1;
                                 }
