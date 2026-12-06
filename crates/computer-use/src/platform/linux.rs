@@ -63,7 +63,10 @@ fn get_u32_prop(conn: &impl Connection, win: Window, prop: u32) -> Option<u32> {
         .ok()?
         .reply()
         .ok()?;
-    reply.value32()?.next()
+    // Bind the value first: the iterator borrows `reply`, and a temporary in
+    // the tail expression would outlive it.
+    let value = reply.value32()?.next();
+    value
 }
 
 fn list_x11_windows() -> CuaResult<Vec<X11WindowInfo>> {
