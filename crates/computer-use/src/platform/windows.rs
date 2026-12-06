@@ -3,15 +3,17 @@
 
 use crate::contract::{
     encode_bgra_to_png, render_ax_tree, sha256_hex, validate_png_dimensions, ActionOutcome,
-    AppSnapshot, AppSummary, ClickRequest, CuaError, CuaResult, DragRequest, ElementIdentity,
-    ElementNode, MouseButton, ObserveRequest, PlatformBackend, PressKeyRequest, Rect,
-    ScreenshotPayload, ScrollDirection, ScrollRequest, SecondaryActionRequest, SetValueRequest,
-    TypeTextRequest, WindowSummary,
+    AppSnapshot, AppSummary, ClickRequest, CuaError, CuaResult, DesktopCloseOutcome, DesktopInfo,
+    DragRequest, ElementIdentity, ElementNode, LaunchedProcess, MouseButton, ObserveRequest,
+    PlatformBackend, PressKeyRequest, Rect, ScreenshotPayload, ScrollDirection, ScrollRequest,
+    SecondaryActionRequest, SetValueRequest, TypeTextRequest, WindowSummary,
 };
+use crate::platform::windows_desktop::IsolatedDesktop;
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::size_of;
+use std::sync::Arc;
 use windows::core::{BSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -65,11 +67,30 @@ const MK_LBUTTON_FLAG: usize = 0x0001;
 const MK_RBUTTON_FLAG: usize = 0x0002;
 const MK_MBUTTON_FLAG: usize = 0x0010;
 
-pub struct WindowsBackend;
+pub struct WindowsBackend {
+    desktop: tokio::sync::Mutex<Option<Arc<IsolatedDesktop>>>,
+}
 
 impl WindowsBackend {
     pub fn new() -> Self {
-        Self
+        Self {
+            desktop: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn run_on_desktop<F, T>(&self, f: F) -> CuaResult<T>
+    where
+        F: FnOnce() -> CuaResult<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let isolated = self.desktop.lock().await.clone();
+        if let Some(desk) = isolated {
+            desk.run(f).await
+        } else {
+            tokio::task::spawn_blocking(f)
+                .await
+                .map_err(|e| CuaError::Platform(format!("windows backend task failed: {e}")))?
+        }
     }
 }
 
@@ -853,7 +874,7 @@ impl PlatformBackend for WindowsBackend {
     }
 
     async fn list_apps(&self) -> CuaResult<Vec<AppSummary>> {
-        tokio::task::spawn_blocking(|| {
+        self.run_on_desktop(|| {
             let windows = enumerate_capturable_windows();
             let mut by_pid: HashMap<u32, AppSummary> = HashMap::new();
             for w in windows {
@@ -871,12 +892,11 @@ impl PlatformBackend for WindowsBackend {
             Ok(apps)
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("list_apps task failed: {e}")))?
     }
 
     async fn list_windows(&self, app: &str) -> CuaResult<Vec<WindowSummary>> {
         let app_owned = app.to_string();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let target = resolve_target_window(&app_owned, None)?;
             let windows = enumerate_capturable_windows()
                 .into_iter()
@@ -894,12 +914,11 @@ impl PlatformBackend for WindowsBackend {
             Ok(windows)
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("list_windows task failed: {e}")))?
     }
 
     async fn get_app_state(&self, req: &ObserveRequest) -> CuaResult<AppSnapshot> {
         let req = req.clone();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             let (elements, tree_truncated, rendered_tree) = if req.include_ax {
                 let (els, trunc) = walk_uia_tree(
@@ -943,7 +962,6 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("get_app_state task failed: {e}")))?
     }
 
     async fn click(
@@ -954,7 +972,7 @@ impl PlatformBackend for WindowsBackend {
     ) -> CuaResult<ActionOutcome> {
         let req = req.clone();
         let target = target.cloned();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
 
@@ -1034,7 +1052,6 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("click task failed: {e}")))?
     }
 
     async fn perform_secondary_action(
@@ -1044,7 +1061,7 @@ impl PlatformBackend for WindowsBackend {
     ) -> CuaResult<ActionOutcome> {
         let req = req.clone();
         let target = target.clone();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
             let _com = ComGuard::enter()?;
@@ -1140,7 +1157,6 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("perform_secondary_action task failed: {e}")))?
     }
 
     async fn scroll(
@@ -1151,7 +1167,7 @@ impl PlatformBackend for WindowsBackend {
     ) -> CuaResult<ActionOutcome> {
         let req = req.clone();
         let target = target.cloned();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
 
@@ -1213,12 +1229,11 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("scroll task failed: {e}")))?
     }
 
     async fn drag(&self, req: &DragRequest, _window_bounds: Rect) -> CuaResult<ActionOutcome> {
         let req = req.clone();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
             let hwnd = HWND(win.hwnd as *mut c_void);
@@ -1254,12 +1269,11 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("drag task failed: {e}")))?
     }
 
     async fn type_text(&self, req: &TypeTextRequest) -> CuaResult<ActionOutcome> {
         let req = req.clone();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
             let hwnd = HWND(win.hwnd as *mut c_void);
@@ -1277,12 +1291,11 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("type_text task failed: {e}")))?
     }
 
     async fn press_key(&self, req: &PressKeyRequest) -> CuaResult<ActionOutcome> {
         let req = req.clone();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
             let vk = map_virtual_key(&req.key)?;
@@ -1301,7 +1314,6 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("press_key task failed: {e}")))?
     }
 
     async fn set_value(
@@ -1311,7 +1323,7 @@ impl PlatformBackend for WindowsBackend {
     ) -> CuaResult<ActionOutcome> {
         let req = req.clone();
         let target = target.clone();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
             let _com = ComGuard::enter()?;
@@ -1346,7 +1358,6 @@ impl PlatformBackend for WindowsBackend {
             })
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("set_value task failed: {e}")))?
     }
 
     async fn read_element_value(
@@ -1361,7 +1372,7 @@ impl PlatformBackend for WindowsBackend {
         let app = app.to_string();
         let window_id = window_id.map(ToOwned::to_owned);
         let target = target.clone();
-        tokio::task::spawn_blocking(move || {
+        self.run_on_desktop(move || {
             let win = resolve_target_window(&app, window_id.as_deref())?;
             let _com = ComGuard::enter()?;
             let uia: IUIAutomation =
@@ -1379,6 +1390,52 @@ impl PlatformBackend for WindowsBackend {
             Ok(None)
         })
         .await
-        .map_err(|e| CuaError::Platform(format!("read_element_value task failed: {e}")))?
+    }
+
+    async fn create_desktop(&self, name: Option<&str>) -> CuaResult<DesktopInfo> {
+        let mut guard = self.desktop.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.info());
+        }
+        let desk = Arc::new(IsolatedDesktop::create(name)?);
+        let info = desk.info();
+        *guard = Some(desk);
+        Ok(info)
+    }
+
+    async fn launch_in_desktop(
+        &self,
+        command: &str,
+        args: &[String],
+    ) -> CuaResult<LaunchedProcess> {
+        let desk = self.desktop.lock().await.clone().ok_or_else(|| {
+            CuaError::InvalidArgument(
+                "no active isolated desktop; call create_desktop first".into(),
+            )
+        })?;
+        desk.launch_process(command, args)
+    }
+
+    async fn close_desktop(&self, terminate_processes: bool) -> CuaResult<DesktopCloseOutcome> {
+        let prev = self.desktop.lock().await.take();
+        let Some(arc_desk) = prev else {
+            return Ok(DesktopCloseOutcome {
+                closed: false,
+                desktop_name: None,
+                terminated_pids: Vec::new(),
+            });
+        };
+        match Arc::try_unwrap(arc_desk) {
+            Ok(desk) => Ok(desk.close(terminate_processes)),
+            Err(shared) => {
+                let name = shared.info().name;
+                drop(shared);
+                Ok(DesktopCloseOutcome {
+                    closed: true,
+                    desktop_name: Some(name),
+                    terminated_pids: Vec::new(),
+                })
+            }
+        }
     }
 }

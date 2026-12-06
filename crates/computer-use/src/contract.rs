@@ -367,6 +367,27 @@ pub struct SetValueRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopInfo {
+    pub name: String,
+    pub desktop_path: String,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchedProcess {
+    pub pid: u32,
+    pub command: String,
+    pub desktop_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopCloseOutcome {
+    pub closed: bool,
+    pub desktop_name: Option<String>,
+    pub terminated_pids: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionOutcome {
     pub delivered: bool,
     pub summary: String,
@@ -565,4 +586,33 @@ pub trait PlatformBackend: Send + Sync {
         window_id: Option<&str>,
         target: &ElementIdentity,
     ) -> CuaResult<Option<String>>;
+
+    /// Creates and activates an isolated background desktop for this session (Windows).
+    async fn create_desktop(&self, _name: Option<&str>) -> CuaResult<DesktopInfo> {
+        Err(CuaError::Unsupported(format!(
+            "isolated background desktop is not supported on {}",
+            self.platform_name()
+        )))
+    }
+
+    /// Launches a process directly inside the active isolated background desktop (Windows).
+    async fn launch_in_desktop(
+        &self,
+        _command: &str,
+        _args: &[String],
+    ) -> CuaResult<LaunchedProcess> {
+        Err(CuaError::Unsupported(format!(
+            "launch_in_desktop is not supported on {}",
+            self.platform_name()
+        )))
+    }
+
+    /// Closes the active isolated background desktop and returns to the default desktop.
+    async fn close_desktop(&self, _terminate_processes: bool) -> CuaResult<DesktopCloseOutcome> {
+        Ok(DesktopCloseOutcome {
+            closed: false,
+            desktop_name: None,
+            terminated_pids: Vec::new(),
+        })
+    }
 }

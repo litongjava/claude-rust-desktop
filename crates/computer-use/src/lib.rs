@@ -378,7 +378,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
 
         let call = mcp::handle_jsonrpc_message(
             &session,
@@ -396,6 +396,41 @@ mod tests {
         assert_eq!(content[0]["type"], "text");
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content[1]["mimeType"], "image/png");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_isolated_desktop_launches_and_observes_mspaint() {
+        let session = new_session();
+        let desk = session
+            .dispatch_tool("create_desktop", &json!({}))
+            .await
+            .unwrap();
+        assert_eq!(desk.value["active"], true);
+
+        let launched = session
+            .dispatch_tool("launch_in_desktop", &json!({ "command": "mspaint.exe" }))
+            .await
+            .unwrap();
+        assert!(launched.value["pid"].as_u64().unwrap_or(0) > 0);
+
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        let apps = session
+            .dispatch_tool("list_apps", &json!({}))
+            .await
+            .unwrap();
+        let found = apps.value["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["name"].as_str().unwrap_or("").eq_ignore_ascii_case("mspaint"));
+        assert!(found, "expected mspaint on isolated desktop: {}", apps.value);
+
+        let closed = session
+            .dispatch_tool("close_desktop", &json!({ "terminate_processes": true }))
+            .await
+            .unwrap();
+        assert_eq!(closed.value["closed"], true);
     }
 
     #[cfg(windows)]

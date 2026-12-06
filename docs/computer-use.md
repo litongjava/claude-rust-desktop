@@ -43,6 +43,27 @@ await app.getScreenshot();
 
 如需清空 JS 变量和已缓存的 `element_index` 快照，调用 `cua_js_reset` 即可。
 
+### Windows 独立后台桌面（不打扰主桌面）
+
+在 Windows 上可通过 Win32 `CreateDesktopW` + `SetThreadDesktop` 创建一块完全隔离的后台桌面，所有 Win32 / Electron / Chromium 应用都在该后台桌面运行、读写 UIA 树与 `PrintWindow` 截图，**不抢占主桌面（`Desktop 1`）焦点或鼠标**：
+
+```js
+// 1. 创建并切换到独立后台桌面
+await cua.createDesktop();
+// 2. 在独立后台桌面启动应用（如画图、记事本或浏览器）
+await cua.launchInDesktop('mspaint.exe');
+// 3. 正常枚举、操作与截图（全部在后台桌面执行）
+var apps = await cua.listApps();
+var paint = await cua.getApp('mspaint');
+await paint.getAXState();
+await paint.drag(300, 300, 600, 300);
+await paint.getScreenshot();
+// 4. 关闭独立后台桌面并清理其内启动的进程（返回主桌面）
+await cua.closeDesktop({ terminateProcesses: true });
+```
+
+> 边界提示：UWP / Store 应用（如新版 Windows 11 计算器）依赖主桌面的 `ApplicationFrameHost` 壳层，需在主桌面会话中操作，不适合在独立 Win32 桌面上启动。
+
 ---
 
 ## 3. 对外接口：供 Codex `node_repl` 或其他 MCP 客户端调用

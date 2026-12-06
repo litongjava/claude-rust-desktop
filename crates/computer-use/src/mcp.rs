@@ -161,6 +161,41 @@ pub fn tool_definitions() -> Value {
                 "required": ["app", "element_index", "value"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "create_desktop",
+            "description": "Create and attach to an isolated Win32 background desktop (Windows) so GUI apps run off-screen without disturbing the user's primary desktop.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Optional ASCII desktop name." }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "launch_in_desktop",
+            "description": "Launch a desktop application (e.g. mspaint.exe, notepad.exe, msedge.exe) directly inside the active isolated background desktop.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string" },
+                    "args": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "close_desktop",
+            "description": "Close the isolated background desktop, optionally terminating processes launched inside it, and return to the default desktop.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "terminate_processes": { "type": "boolean", "default": true }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }

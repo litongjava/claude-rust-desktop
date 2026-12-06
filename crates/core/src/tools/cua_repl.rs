@@ -177,6 +177,17 @@ const CUA_PRELUDE_JS: &str = r#"
         timeout_ms: opts.timeoutMs || opts.timeout_ms || 2000,
       }));
     },
+    async createDesktop(name) {
+      return await call('create_desktop', compact({ name }));
+    },
+    async launchInDesktop(command, args = []) {
+      return await call('launch_in_desktop', compact({ command, args }));
+    },
+    async closeDesktop(opts = {}) {
+      return await call('close_desktop', compact({
+        terminate_processes: opts.terminateProcesses !== undefined ? opts.terminateProcesses : opts.terminate_processes,
+      }));
+    },
   });
 })();
 "#;
@@ -322,6 +333,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
             name: CUA_JS_NAME.to_string(),
             description: "Run stateful JavaScript inside an embedded QuickJS REPL bound to native cross-platform Computer Use (`cua.*`).\n\
 Use `cua.listApps()`, `cua.listWindows(app)`, `var app = await cua.getApp(name)`, `await app.getAXState()` (fast, no screenshot), `await app.getScreenshot()` (attaches image automatically), `await app.click(elementIndex)`, `await app.setValue(elementIndex, text)`, `await app.typeText(text)`, `await app.pressKey(key)`, `await app.scroll(dir)`, `await app.drag(...)`, and `await app.waitForSettledState()`.\n\
+On Windows, you can isolate GUI work off-screen without disturbing the user's primary desktop via `await cua.createDesktop()`, `await cua.launchInDesktop('mspaint.exe')`, and `await cua.closeDesktop()`.\n\
 Top-level `var` bindings and Accessibility `element_index` snapshots persist across calls until `cua_js_reset`. Use `nodeRepl.write(value)` for concise output. Screenshots captured during execution are automatically attached as image content.".to_string(),
             input_schema: json!({
                 "type": "object",

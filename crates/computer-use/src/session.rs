@@ -50,6 +50,7 @@ impl CuaSession {
 
     pub async fn reset(&self) {
         self.cache.lock().await.clear();
+        let _ = self.backend.close_desktop(true).await;
     }
 
     fn cache_key(app: &str) -> String {
@@ -552,6 +553,46 @@ impl CuaSession {
                     .await?;
                 Ok(ToolDispatchResult {
                     value: snapshot_to_json(&snap, None),
+                    screenshot: None,
+                })
+            }
+            "create_desktop" => {
+                let name = opt_str(args, "name");
+                let info = self.backend.create_desktop(name.as_deref()).await?;
+                self.cache.lock().await.clear();
+                Ok(ToolDispatchResult {
+                    value: serde_json::to_value(info).unwrap_or_else(|_| json!({})),
+                    screenshot: None,
+                })
+            }
+            "launch_in_desktop" => {
+                let command = req_str(args, "command")?;
+                Self::check_safety(command)?;
+                let cmd_args: Vec<String> = args
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let launched = self.backend.launch_in_desktop(command, &cmd_args).await?;
+                Ok(ToolDispatchResult {
+                    value: serde_json::to_value(launched).unwrap_or_else(|_| json!({})),
+                    screenshot: None,
+                })
+            }
+            "close_desktop" => {
+                let terminate = args
+                    .get("terminate_processes")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let outcome = self.backend.close_desktop(terminate).await?;
+                self.cache.lock().await.clear();
+                Ok(ToolDispatchResult {
+                    value: serde_json::to_value(outcome).unwrap_or_else(|_| json!({})),
                     screenshot: None,
                 })
             }

@@ -116,6 +116,9 @@ export async function createDclCua(options = {}) {
     typeText: (params) => call('type_text', params),
     pressKey: (params) => call('press_key', params),
     setValue: (params) => call('set_value', params),
+    createDesktop: (name) => call('create_desktop', name ? { name } : {}),
+    launchInDesktop: (command, args = []) => call('launch_in_desktop', { command, args }),
+    closeDesktop: (terminateProcesses = true) => call('close_desktop', { terminate_processes: terminateProcesses }),
     async close() {
       rl.close();
       child.stdin.end();

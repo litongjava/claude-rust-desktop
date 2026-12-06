@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_desktop;
 
 #[cfg(target_os = "linux")]
 pub mod linux;
