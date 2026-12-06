@@ -616,3 +616,124 @@ pub trait PlatformBackend: Send + Sync {
         })
     }
 }
+
+/// Parsed keyboard chord (e.g. `Ctrl+Shift+S`, `Alt+F4`, `Cmd+C`, `Enter`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyChord {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub meta: bool,
+    pub key: String,
+}
+
+impl KeyChord {
+    pub fn has_modifiers(&self) -> bool {
+        self.ctrl || self.shift || self.alt || self.meta
+    }
+}
+
+/// Parse a key or modifier combination such as `"Enter"`, `"Ctrl+S"`, `"Ctrl+Shift+Z"`,
+/// `"Alt+F4"`, `"Cmd+C"`, `"Win+R"`, or `"Ctrl++"`.
+pub fn parse_key_chord(spec: &str) -> CuaResult<KeyChord> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(CuaError::InvalidArgument("key cannot be empty".into()));
+    }
+    if trimmed == "+" {
+        return Ok(KeyChord {
+            ctrl: false,
+            shift: false,
+            alt: false,
+            meta: false,
+            key: "+".into(),
+        });
+    }
+
+    // Preserve a trailing literal `+` (e.g. `Ctrl++` -> modifiers=["Ctrl"], key="+").
+    let (prefix, trailing_plus) = if let Some(stripped) = trimmed.strip_suffix("++") {
+        (stripped, true)
+    } else {
+        (trimmed, false)
+    };
+
+    let mut tokens: Vec<String> = prefix
+        .split('+')
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if trailing_plus {
+        tokens.push("+".into());
+    }
+    if tokens.is_empty() {
+        return Err(CuaError::InvalidArgument(format!("invalid key spec '{spec}'")));
+    }
+
+    let mut chord = KeyChord {
+        ctrl: false,
+        shift: false,
+        alt: false,
+        meta: false,
+        key: String::new(),
+    };
+
+    let last_idx = tokens.len() - 1;
+    for (idx, token) in tokens.iter().enumerate() {
+        let lower = token.to_ascii_lowercase();
+        let is_modifier = matches!(
+            lower.as_str(),
+            "ctrl" | "control" | "shift" | "alt" | "option" | "opt" | "meta" | "cmd" | "command" | "win" | "windows" | "super"
+        );
+        if is_modifier && idx < last_idx {
+            match lower.as_str() {
+                "ctrl" | "control" => chord.ctrl = true,
+                "shift" => chord.shift = true,
+                "alt" | "option" | "opt" => chord.alt = true,
+                "meta" | "cmd" | "command" | "win" | "windows" | "super" => chord.meta = true,
+                _ => {}
+            }
+        } else if idx == last_idx {
+            chord.key = token.clone();
+        } else {
+            return Err(CuaError::InvalidArgument(format!(
+                "unsupported non-modifier '{token}' before '+' in key chord '{spec}'"
+            )));
+        }
+    }
+
+    if chord.key.is_empty() {
+        return Err(CuaError::InvalidArgument(format!("invalid key spec '{spec}'")));
+    }
+    Ok(chord)
+}
+
+#[cfg(test)]
+mod chord_tests {
+    use super::*;
+
+    #[test]
+    fn parses_single_keys_and_modifier_chords() {
+        let single = parse_key_chord("Enter").unwrap();
+        assert!(!single.has_modifiers());
+        assert_eq!(single.key, "Enter");
+
+        let combo = parse_key_chord("Ctrl+Shift+Z").unwrap();
+        assert!(combo.ctrl && combo.shift && !combo.alt && !combo.meta);
+        assert_eq!(combo.key, "Z");
+
+        let alt_f4 = parse_key_chord("Alt+F4").unwrap();
+        assert!(alt_f4.alt && !alt_f4.ctrl);
+        assert_eq!(alt_f4.key, "F4");
+
+        let cmd_plus = parse_key_chord("Cmd++").unwrap();
+        assert!(cmd_plus.meta);
+        assert_eq!(cmd_plus.key, "+");
+
+        let literal_plus = parse_key_chord("+").unwrap();
+        assert!(!literal_plus.has_modifiers());
+        assert_eq!(literal_plus.key, "+");
+
+        assert!(parse_key_chord("").is_err());
+        assert!(parse_key_chord("A+B").is_err());
+    }
+}

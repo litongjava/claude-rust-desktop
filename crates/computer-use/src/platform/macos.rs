@@ -2,10 +2,10 @@
 //! ApplicationServices (AXUIElement), and non-preemptive CGEvent::post_to_pid.
 
 use crate::contract::{
-    encode_bgra_to_png, render_ax_tree, validate_png_dimensions, ActionOutcome, AppSnapshot,
-    AppSummary, ClickRequest, CuaError, CuaResult, DesktopCloseOutcome, DesktopInfo, DragRequest,
-    ElementIdentity, ElementNode, LaunchedProcess, MouseButton, ObserveRequest, PlatformBackend,
-    PressKeyRequest, Rect, ScreenshotPayload, ScrollDirection, ScrollRequest,
+    encode_bgra_to_png, parse_key_chord, render_ax_tree, validate_png_dimensions, ActionOutcome,
+    AppSnapshot, AppSummary, ClickRequest, CuaError, CuaResult, DesktopCloseOutcome, DesktopInfo,
+    DragRequest, ElementIdentity, ElementNode, LaunchedProcess, MouseButton, ObserveRequest,
+    PlatformBackend, PressKeyRequest, Rect, ScreenshotPayload, ScrollDirection, ScrollRequest,
     SecondaryActionRequest, SetValueRequest, TypeTextRequest, WindowSummary,
 };
 use async_trait::async_trait;
@@ -21,7 +21,7 @@ use core_graphics::display::{
     CGWindowListCopyWindowInfo, CGWindowListCreateImage,
 };
 use core_graphics::event::{
-    CGEvent, CGEventType, CGMouseButton, EventField, ScrollEventUnit,
+    CGEvent, CGEventFlags, CGEventType, CGMouseButton, EventField, ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use std::collections::HashMap;
@@ -704,28 +704,52 @@ impl PlatformBackend for MacOsBackend {
         let req = req.clone();
         tokio::task::spawn_blocking(move || {
             let win = resolve_mac_window(&req.app, req.window_id.as_deref())?;
-            let keycode: u16 = match req.key.trim().to_ascii_lowercase().as_str() {
-                "return" | "enter" => 36,
-                "tab" => 48,
-                "space" => 49,
-                "backspace" | "delete" => 51,
-                "escape" | "esc" => 53,
-                "left" | "arrowleft" => 123,
-                "right" | "arrowright" => 124,
-                "down" | "arrowdown" => 125,
-                "up" | "arrowup" => 126,
+            let chord = parse_key_chord(&req.key)?;
+            let keycode: u16 = match chord.key.trim().to_ascii_lowercase().as_str() {
+                "a" => 0, "s" => 1, "d" => 2, "f" => 3, "h" => 4, "g" => 5, "z" => 6,
+                "x" => 7, "c" => 8, "v" => 9, "b" => 11, "q" => 12, "w" => 13, "e" => 14,
+                "r" => 15, "y" => 16, "t" => 17, "1" => 18, "2" => 19, "3" => 20, "4" => 21,
+                "6" => 22, "5" => 23, "=" | "+" | "plus" | "equal" => 24, "9" => 25,
+                "7" => 26, "-" | "minus" => 27, "8" => 28, "0" => 29, "]" => 30, "o" => 31,
+                "u" => 32, "[" => 33, "i" => 34, "p" => 35, "return" | "enter" => 36,
+                "l" => 37, "j" => 38, "'" => 39, "k" => 40, ";" => 41, "\\" => 42,
+                "," => 43, "/" => 44, "n" => 45, "m" => 46, "." => 47, "tab" => 48,
+                "space" => 49, "`" => 50, "backspace" | "back" => 51, "escape" | "esc" => 53,
+                "f5" => 96, "f6" => 97, "f7" => 98, "f3" => 99, "f8" => 100, "f9" => 101,
+                "f11" => 103, "f10" => 109, "f12" => 111, "home" => 115,
+                "pageup" | "page_up" => 116, "delete" | "del" | "forwarddelete" => 117,
+                "f4" => 118, "end" => 119, "f2" => 120, "pagedown" | "page_down" => 121,
+                "f1" => 122, "left" | "arrowleft" => 123, "right" | "arrowright" => 124,
+                "down" | "arrowdown" => 125, "up" | "arrowup" => 126,
                 other => {
                     return Err(CuaError::InvalidArgument(format!(
                         "unsupported macOS key '{other}'"
                     )))
                 }
             };
+            let mut flags = CGEventFlags::CGEventFlagNull;
+            if chord.ctrl {
+                flags |= CGEventFlags::CGEventFlagControl;
+            }
+            if chord.shift {
+                flags |= CGEventFlags::CGEventFlagShift;
+            }
+            if chord.alt {
+                flags |= CGEventFlags::CGEventFlagAlternate;
+            }
+            if chord.meta {
+                flags |= CGEventFlags::CGEventFlagCommand;
+            }
             let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
                 .map_err(|_| CuaError::Platform("CGEventSource::new failed".into()))?;
             let down = CGEvent::new_keyboard_event(src.clone(), keycode, true)
                 .map_err(|_| CuaError::Platform("key down failed".into()))?;
             let up = CGEvent::new_keyboard_event(src, keycode, false)
                 .map_err(|_| CuaError::Platform("key up failed".into()))?;
+            if chord.has_modifiers() {
+                down.set_flags(flags);
+                up.set_flags(flags);
+            }
             let _ = EventField::KEYBOARD_EVENT_AUTOREPEAT;
             down.post_to_pid(win.pid as i32);
             up.post_to_pid(win.pid as i32);

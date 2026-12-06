@@ -2,11 +2,12 @@
 //! PrintWindow(PW_RENDERFULLCONTENT), and UIPI integrity checks.
 
 use crate::contract::{
-    encode_bgra_to_png, render_ax_tree, sha256_hex, validate_png_dimensions, ActionOutcome,
-    AppSnapshot, AppSummary, ClickRequest, CuaError, CuaResult, DesktopCloseOutcome, DesktopInfo,
-    DragRequest, ElementIdentity, ElementNode, LaunchedProcess, MouseButton, ObserveRequest,
-    PlatformBackend, PressKeyRequest, Rect, ScreenshotPayload, ScrollDirection, ScrollRequest,
-    SecondaryActionRequest, SetValueRequest, TypeTextRequest, WindowSummary,
+    encode_bgra_to_png, parse_key_chord, render_ax_tree, sha256_hex, validate_png_dimensions,
+    ActionOutcome, AppSnapshot, AppSummary, ClickRequest, CuaError, CuaResult,
+    DesktopCloseOutcome, DesktopInfo, DragRequest, ElementIdentity, ElementNode, LaunchedProcess,
+    MouseButton, ObserveRequest, PlatformBackend, PressKeyRequest, Rect, ScreenshotPayload,
+    ScrollDirection, ScrollRequest, SecondaryActionRequest, SetValueRequest, TypeTextRequest,
+    WindowSummary,
 };
 use crate::platform::windows_desktop::IsolatedDesktop;
 use async_trait::async_trait;
@@ -33,8 +34,8 @@ use windows::Win32::System::Ole::{
     SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
@@ -48,9 +49,12 @@ use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3,
-    VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyboardState, MapVirtualKeyW, SetKeyboardState, MAPVK_VK_TO_VSC, VK_BACK, VK_CAPITAL,
+    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2,
+    VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NUMLOCK, VK_OEM_1, VK_OEM_2, VK_OEM_3,
+    VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD,
+    VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChildWindowFromPointEx, EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindow,
@@ -58,7 +62,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, PostMessageW, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, GW_OWNER,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_CHAR,
     WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 const PW_RENDERFULLCONTENT_FLAG: u32 = 0x0000_0002;
@@ -833,6 +838,7 @@ fn map_virtual_key(key: &str) -> CuaResult<u16> {
         "tab" => VK_TAB.0,
         "backspace" | "back" => VK_BACK.0,
         "delete" | "del" => VK_DELETE.0,
+        "insert" | "ins" => VK_INSERT.0,
         "space" => VK_SPACE.0,
         "up" | "arrowup" => VK_UP.0,
         "down" | "arrowdown" => VK_DOWN.0,
@@ -842,6 +848,13 @@ fn map_virtual_key(key: &str) -> CuaResult<u16> {
         "end" => VK_END.0,
         "page_up" | "pageup" | "prior" => VK_PRIOR.0,
         "page_down" | "pagedown" | "next" => VK_NEXT.0,
+        "capslock" => VK_CAPITAL.0,
+        "numlock" => VK_NUMLOCK.0,
+        "printscreen" | "prtsc" => VK_SNAPSHOT.0,
+        "ctrl" | "control" => VK_CONTROL.0,
+        "shift" => VK_SHIFT.0,
+        "alt" | "option" | "opt" => VK_MENU.0,
+        "win" | "windows" | "meta" | "cmd" | "command" | "super" => VK_LWIN.0,
         "f1" => VK_F1.0,
         "f2" => VK_F2.0,
         "f3" => VK_F3.0,
@@ -854,6 +867,17 @@ fn map_virtual_key(key: &str) -> CuaResult<u16> {
         "f10" => VK_F10.0,
         "f11" => VK_F11.0,
         "f12" => VK_F12.0,
+        "+" | "=" | "plus" | "equal" => VK_OEM_PLUS.0,
+        "-" | "minus" => VK_OEM_MINUS.0,
+        "," | "comma" => VK_OEM_COMMA.0,
+        "." | "period" => VK_OEM_PERIOD.0,
+        ";" | "semicolon" => VK_OEM_1.0,
+        "/" | "slash" => VK_OEM_2.0,
+        "`" | "backquote" | "grave" => VK_OEM_3.0,
+        "[" | "bracketleft" => VK_OEM_4.0,
+        "\\" | "backslash" => VK_OEM_5.0,
+        "]" | "bracketright" => VK_OEM_6.0,
+        "'" | "quote" => VK_OEM_7.0,
         single if single.len() == 1 => {
             let b = single.as_bytes()[0].to_ascii_uppercase();
             if b.is_ascii_alphanumeric() {
@@ -865,6 +889,18 @@ fn map_virtual_key(key: &str) -> CuaResult<u16> {
         _ => return Err(CuaError::InvalidArgument(format!("unsupported key '{key}'"))),
     };
     Ok(vk)
+}
+
+fn key_lparam(vk: u16, is_up: bool, alt_down: bool) -> LPARAM {
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as isize;
+    let mut lp: isize = 1 | ((scan & 0xFF) << 16);
+    if alt_down {
+        lp |= 1 << 29;
+    }
+    if is_up {
+        lp |= (1 << 30) | (1 << 31);
+    }
+    LPARAM(lp)
 }
 
 #[async_trait]
@@ -1298,14 +1334,89 @@ impl PlatformBackend for WindowsBackend {
         self.run_on_desktop(move || {
             let win = resolve_target_window(&req.app, req.window_id.as_deref())?;
             check_uipi_integrity(win.pid)?;
-            let vk = map_virtual_key(&req.key)?;
+            let chord = parse_key_chord(&req.key)?;
+            let vk = map_virtual_key(&chord.key)?;
             let hwnd = HWND(win.hwnd as *mut c_void);
-            unsafe {
-                PostMessageW(hwnd, WM_KEYDOWN, WPARAM(vk as usize), LPARAM(0))
-                    .map_err(|e| CuaError::Platform(format!("PostMessageW(WM_KEYDOWN) failed: {e}")))?;
-                PostMessageW(hwnd, WM_KEYUP, WPARAM(vk as usize), LPARAM(0))
-                    .map_err(|e| CuaError::Platform(format!("PostMessageW(WM_KEYUP) failed: {e}")))?;
+
+            let mut modifiers: Vec<(u16, Option<u16>)> = Vec::new();
+            if chord.ctrl {
+                modifiers.push((VK_CONTROL.0, Some(VK_LCONTROL.0)));
             }
+            if chord.shift {
+                modifiers.push((VK_SHIFT.0, Some(VK_LSHIFT.0)));
+            }
+            if chord.alt {
+                modifiers.push((VK_MENU.0, Some(VK_LMENU.0)));
+            }
+            if chord.meta {
+                modifiers.push((VK_LWIN.0, None));
+            }
+
+            let use_sys = chord.alt && !chord.ctrl;
+            let down_msg = if use_sys { WM_SYSKEYDOWN } else { WM_KEYDOWN };
+            let up_msg = if use_sys { WM_SYSKEYUP } else { WM_KEYUP };
+
+            unsafe {
+                let mut attached = false;
+                let mut saved_state = [0u8; 256];
+                let mut restored_state = false;
+                let current_tid = GetCurrentThreadId();
+                let target_tid = GetWindowThreadProcessId(hwnd, None);
+
+                if !modifiers.is_empty() && target_tid != 0 && target_tid != current_tid {
+                    attached = AttachThreadInput(current_tid, target_tid, true).as_bool();
+                }
+                if !modifiers.is_empty() && GetKeyboardState(&mut saved_state).is_ok() {
+                    let mut next_state = saved_state;
+                    for &(generic_vk, specific_vk) in &modifiers {
+                        next_state[generic_vk as usize] |= 0x80;
+                        if let Some(side_vk) = specific_vk {
+                            next_state[side_vk as usize] |= 0x80;
+                        }
+                    }
+                    if SetKeyboardState(&next_state).is_ok() {
+                        restored_state = true;
+                    }
+                }
+
+                let post_result: CuaResult<()> = (|| {
+                    for &(mod_vk, _) in &modifiers {
+                        let msg = if mod_vk == VK_MENU.0 {
+                            WM_SYSKEYDOWN
+                        } else {
+                            WM_KEYDOWN
+                        };
+                        PostMessageW(hwnd, msg, WPARAM(mod_vk as usize), key_lparam(mod_vk, false, mod_vk == VK_MENU.0))
+                            .map_err(|e| CuaError::Platform(format!("PostMessageW(modifier down) failed: {e}")))?;
+                    }
+
+                    PostMessageW(hwnd, down_msg, WPARAM(vk as usize), key_lparam(vk, false, use_sys))
+                        .map_err(|e| CuaError::Platform(format!("PostMessageW(WM_KEYDOWN) failed: {e}")))?;
+                    PostMessageW(hwnd, up_msg, WPARAM(vk as usize), key_lparam(vk, true, use_sys))
+                        .map_err(|e| CuaError::Platform(format!("PostMessageW(WM_KEYUP) failed: {e}")))?;
+
+                    for &(mod_vk, _) in modifiers.iter().rev() {
+                        let msg = if mod_vk == VK_MENU.0 && use_sys {
+                            WM_SYSKEYUP
+                        } else {
+                            WM_KEYUP
+                        };
+                        PostMessageW(hwnd, msg, WPARAM(mod_vk as usize), key_lparam(mod_vk, true, false))
+                            .map_err(|e| CuaError::Platform(format!("PostMessageW(modifier up) failed: {e}")))?;
+                    }
+                    Ok(())
+                })();
+
+                if restored_state {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    let _ = SetKeyboardState(&saved_state);
+                }
+                if attached {
+                    let _ = AttachThreadInput(current_tid, target_tid, false);
+                }
+                post_result?;
+            }
+
             Ok(ActionOutcome {
                 delivered: true,
                 summary: format!("posted key '{}' (VK=0x{vk:02x})", req.key),
