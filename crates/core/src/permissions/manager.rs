@@ -638,7 +638,7 @@ impl PermissionManager {
             && (!pattern.contains('(') || pattern.contains('*'))
     }
 
-    fn is_read_only_tool(tool_name: &str) -> bool {
+    pub(crate) fn is_read_only_tool(tool_name: &str) -> bool {
         matches!(
             tool_name,
             "Read"

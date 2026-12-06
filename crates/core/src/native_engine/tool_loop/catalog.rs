@@ -681,10 +681,13 @@ impl ToolLoopExecutor {
             .as_deref()
             .and_then(crate::data_layout::data_root_of)
         {
-            Some(root) => crate::services::customization::load_for_workspace(
-                root,
-                std::path::Path::new(&self.workspace_cwd),
-            )?,
+            Some(root) => match &self.mode_override {
+                Some(mode) => crate::services::customization::load(root)?.with_mode(mode),
+                None => crate::services::customization::load_for_workspace(
+                    root,
+                    std::path::Path::new(&self.workspace_cwd),
+                )?,
+            },
             None => Default::default(),
         };
         Ok(base.with_edit_profile(self.edit_tool_profile))

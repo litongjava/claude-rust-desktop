@@ -10,6 +10,7 @@ pub mod tool_loop;
 // The durable owner path depends on the embedded QuickJS bridge.
 #[cfg(not(target_os = "android"))]
 pub mod toolscript_job;
+pub mod mcp_host;
 pub mod request_trace;
 pub(crate) mod request_identity;
 pub(crate) mod reasoning;

@@ -33,6 +33,7 @@ impl ToolLoopExecutor {
         Self {
             auto_manual_interactive: false,
             permission_host_available: true,
+            mode_override: None,
             toolscript_approval: None,
             approval_origin: None,
             toolscript_hosts: Vec::new(),
@@ -417,6 +418,12 @@ impl ToolLoopExecutor {
 
     pub fn with_prefetch_engine(mut self, engine: Arc<PrefetchEngine>) -> Self {
         self.prefetch_engine = Some(engine);
+        self
+    }
+
+    /// Serve this mode's tool selection instead of the workspace's active mode.
+    pub fn with_mode_override(mut self, mode: crate::modes::ModeConfig) -> Self {
+        self.mode_override = Some(mode);
         self
     }
 

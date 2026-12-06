@@ -199,6 +199,9 @@ pub struct ToolLoopExecutor {
     provider: ResolvedProvider,
     auto_manual_interactive: bool,
     permission_host_available: bool,
+    /// A host that serves one fixed mode (the remote MCP endpoint) instead of
+    /// the mode active for the workspace.
+    mode_override: Option<crate::modes::ModeConfig>,
     toolscript_approval: Option<toolscript_approval::WorkerApproval>,
     approval_origin: Option<crate::native_engine::permission_response::ToolScriptOrigin>,
     toolscript_hosts: Vec<toolscript_approval::HostTask>,
