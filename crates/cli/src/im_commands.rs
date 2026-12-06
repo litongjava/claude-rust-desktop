@@ -481,10 +481,10 @@ async fn login_qq(state: Arc<ImStateStore>, alias: Option<String>) -> Result<()>
                         "请使用手机 QQ 扫描下方二维码，创建并绑定 QQ 机器人："
                     )
                 );
-                match render_qr_terminal(&qr_content) {
-                    Some(art) => println!("{art}"),
-                    None => println!("QR: {qr_content}"),
+                if let Some(art) = render_qr_terminal(&qr_content) {
+                    println!("{art}");
                 }
+                println!("{} {qr_content}", t("Or open this link in mobile QQ:", "也可以在手机 QQ 中打开此链接："));
                 println!("{}", t("Waiting for scan... (press Ctrl+C to cancel)", "等待扫码中…（按 Ctrl+C 取消）"));
             }
             AuthState::Connected { account_id, .. } => {
