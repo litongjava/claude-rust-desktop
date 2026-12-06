@@ -104,7 +104,15 @@ pub(crate) async fn begin_scoped_login(client_id: &str, scopes: &str) -> Result<
 }
 
 pub fn open_browser(url: &str) -> Result<()> {
-    open::that_detached(url).context("Could not open login browser")
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        open::that_detached(url).context("Could not open login browser")
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = url;
+        anyhow::bail!("Opening login browser directly is not supported on mobile")
+    }
 }
 
 impl LoginFlow {

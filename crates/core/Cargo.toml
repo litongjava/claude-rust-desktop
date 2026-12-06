@@ -43,9 +43,7 @@ async-trait = "0.1"
 walkdir = "2"
 glob = "0.3"
 regex = "1"
-open = "5"
 urlencoding = "2"
-notify = { version = "6", default-features = false, features = ["macos_fsevent"] }
 bytes = "1"
 dirs = "5"
 dunce = "1"
@@ -58,7 +56,6 @@ unicode-normalization = "0.1"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 ring = "0.17"
-windows = { version = "0.58", features = ["Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_JobObjects", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_SystemInformation"] }
 cron = "0.12"
 diffy = "0.4"
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
@@ -82,6 +79,18 @@ findutils = "0.11"
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 deepseek-code-ocr-protocol = { path = "../ocr-protocol" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+notify = { version = "6", default-features = false, features = ["macos_fsevent"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify = { version = "6", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_Storage_FileSystem", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_JobObjects", "Win32_System_IO", "Win32_System_Threading", "Win32_Security", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_SystemInformation"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+open = "5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.186"

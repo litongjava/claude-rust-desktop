@@ -31,14 +31,14 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::watch;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod boundary;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod engine;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod host;
 pub mod repl;
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests;
 
 pub use repl::{ReplOutcome, ReplSession};
@@ -398,12 +398,12 @@ impl ToolScriptEngine {
         args: &Value,
         cancellation: &Cancellation,
     ) -> Result<ToolScriptOutcome, ToolScriptError> {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let _ = (source, args, cancellation);
             Err(ToolScriptError::UnsupportedPlatform)
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             engine::run_script(self, source, args, cancellation).await
         }

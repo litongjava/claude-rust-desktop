@@ -8,7 +8,7 @@ pub mod session_binding;
 pub mod session_manager;
 pub mod tool_loop;
 // The durable owner path depends on the embedded QuickJS bridge.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod toolscript_job;
 pub mod mcp_host;
 pub mod request_trace;

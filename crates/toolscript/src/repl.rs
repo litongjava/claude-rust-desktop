@@ -10,23 +10,23 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::boundary::js_to_json;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::host::HostState;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use rquickjs::context::EvalOptions;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use rquickjs::convert::Coerced;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use rquickjs::prelude::{Async, Func};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use rquickjs::{AsyncContext, AsyncRuntime, CatchResultExt, CaughtError, Ctx, Promise, Value as JsValue};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::Mutex;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::time::Instant;
 
 /// Result of a single REPL evaluation.
@@ -57,7 +57,7 @@ enum ReplCommand {
 /// Thread-safe handle to a persistent QuickJS REPL worker.
 #[derive(Clone)]
 pub struct ReplSession {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     tx: mpsc::Sender<ReplCommand>,
 }
 
@@ -70,12 +70,12 @@ impl ReplSession {
         extra_prelude: Option<String>,
     ) -> Result<Self, ToolScriptError> {
         limits.validate()?;
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let _ = (handler, extra_prelude);
             return Err(ToolScriptError::UnsupportedPlatform);
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let (tx, rx) = mpsc::channel::<ReplCommand>(16);
             std::thread::Builder::new()
@@ -102,12 +102,12 @@ impl ReplSession {
         timeout: Option<Duration>,
         cancellation: Cancellation,
     ) -> Result<ReplOutcome, ToolScriptError> {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             let _ = (source, timeout, cancellation);
             return Err(ToolScriptError::UnsupportedPlatform);
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let (reply_tx, reply_rx) = oneshot::channel();
             self.tx
@@ -128,11 +128,11 @@ impl ReplSession {
     }
 
     pub async fn reset(&self) -> Result<(), ToolScriptError> {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             return Err(ToolScriptError::UnsupportedPlatform);
         }
-        #[cfg(not(target_os = "android"))]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let (reply_tx, reply_rx) = oneshot::channel();
             self.tx
@@ -148,7 +148,7 @@ impl ReplSession {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const REPL_PRELUDE_JS: &str = r#"
 (() => {
   const parse = JSON.parse;
@@ -196,7 +196,7 @@ const REPL_PRELUDE_JS: &str = r#"
 })();
 "#;
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct SharedEvalState {
     host: Mutex<Option<Arc<HostState>>>,
     output: Mutex<Vec<String>>,
@@ -207,7 +207,7 @@ struct SharedEvalState {
     cancellation: Mutex<Cancellation>,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl SharedEvalState {
     fn new(max_log_bytes: usize) -> Self {
         Self {
@@ -256,14 +256,14 @@ impl SharedEvalState {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct LiveVm {
     _runtime: AsyncRuntime,
     context: AsyncContext,
     shared: Arc<SharedEvalState>,
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn build_vm(
     limits: &ToolScriptLimits,
     extra_prelude: Option<&str>,
@@ -368,7 +368,7 @@ async fn build_vm(
     })
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn eval_script_checked<'js>(
     ctx: &Ctx<'js>,
     source: &str,
@@ -382,7 +382,7 @@ fn eval_script_checked<'js>(
         .map_err(|err| format_caught_error(err))
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn format_caught_error(err: CaughtError<'_>) -> ToolScriptError {
     match err {
         CaughtError::Exception(ex) => ToolScriptError::Script {
@@ -409,7 +409,7 @@ fn format_caught_error(err: CaughtError<'_>) -> ToolScriptError {
 
 /// Promotes simple top-level `var name = ...` / `let name = ...` / `const name = ...`
 /// declarations onto `globalThis` so bindings persist across sequential async REPL calls.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn hoist_top_level_bindings(source: &str) -> String {
     let mut out = String::with_capacity(source.len() + 64);
     for line in source.lines() {
@@ -446,7 +446,7 @@ fn hoist_top_level_bindings(source: &str) -> String {
     out
 }
 
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn repl_worker_loop(
     mut rx: mpsc::Receiver<ReplCommand>,
     handler: Arc<dyn ToolCallHandler>,
@@ -588,7 +588,7 @@ async fn repl_worker_loop(
     drop(vm);
 }
 
-#[cfg(all(test, not(target_os = "android")))]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::*;
     use crate::{ToolCallError, ToolCallRequest};

@@ -553,7 +553,13 @@ pub fn open_console(cwd: &Path, program: &Path, args: &[&str]) -> Result<()> {
 pub fn open_workspace(cwd: &Path, action: &str) -> Result<()> {
     match action {
         "explorer" => {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             open::that(cwd)?;
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                let _ = cwd;
+                anyhow::bail!("Opening system file explorer is not supported on mobile");
+            }
         }
         "github" | "compare" => {
             let info = summary(cwd)?;
@@ -562,7 +568,14 @@ pub fn open_workspace(cwd: &Path, action: &str) -> Result<()> {
             } else {
                 info.compare_url
             };
-            open::that(url.context("A GitHub origin and a named branch are required")?)?;
+            let target_url = url.context("A GitHub origin and a named branch are required")?;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            open::that(target_url)?;
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                let _ = target_url;
+                anyhow::bail!("Opening external browser is not supported on mobile");
+            }
         }
         "terminal" => {
             #[cfg(windows)]

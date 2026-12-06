@@ -10,6 +10,6 @@ serde_json = "1"
 thiserror = "1"
 tokio = { version = "1", features = ["full"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
-# The crate ships no Android bindings, so the engine stays cfg-gated there.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The crate ships no Android/iOS bindings, so the engine stays cfg-gated there.
 rquickjs = { version = "0.14.0", features = ["futures"] }
