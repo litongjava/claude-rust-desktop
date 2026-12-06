@@ -122,7 +122,10 @@ def run_windows(args, argv, cwd):
         lines.extend(screen.display)
         return [line.rstrip() for line in lines]
 
-    process = winpty.PtyProcess.spawn(argv, cwd=cwd, dimensions=(args.rows, args.cols))
+    env = os.environ.copy()
+    if env.get("TERM", "").lower() in ("", "dumb"):
+        env["TERM"] = "xterm-256color"
+    process = winpty.PtyProcess.spawn(argv, cwd=cwd, env=env, dimensions=(args.rows, args.cols))
     chunks = []
     lock = threading.Lock()
     stop = False
