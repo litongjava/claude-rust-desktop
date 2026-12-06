@@ -82,6 +82,9 @@ impl TlsFixture {
                     Err(e) => panic!("accept: {e}"),
                 };
                 let number = count.fetch_add(1, Ordering::SeqCst) + 1;
+                // On macOS an accepted socket inherits the listener's
+                // non-blocking mode; reads below must wait for the client.
+                socket.set_nonblocking(false).unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();

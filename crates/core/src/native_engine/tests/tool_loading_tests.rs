@@ -2124,7 +2124,7 @@ async fn every_transport_moves_the_loadable_tool_list_to_the_first_message() {
             "- WebFetch",
             "- MultiEdit",
             "- TaskGet",
-            "cua_js",
+            "- cua_js:",
             "private_tool",
             "git_status",
             "git_diff",
