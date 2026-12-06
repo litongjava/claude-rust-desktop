@@ -3,10 +3,10 @@
 
 use crate::contract::{
     encode_bgra_to_png, render_ax_tree, validate_png_dimensions, ActionOutcome, AppSnapshot,
-    AppSummary, ClickRequest, CuaError, CuaResult, DragRequest, ElementIdentity, ElementNode,
-    MouseButton, ObserveRequest, PlatformBackend, PressKeyRequest, Rect, ScreenshotPayload,
-    ScrollDirection, ScrollRequest, SecondaryActionRequest, SetValueRequest, TypeTextRequest,
-    WindowSummary,
+    AppSummary, ClickRequest, CuaError, CuaResult, DesktopCloseOutcome, DesktopInfo, DragRequest,
+    ElementIdentity, ElementNode, LaunchedProcess, MouseButton, ObserveRequest, PlatformBackend,
+    PressKeyRequest, Rect, ScreenshotPayload, ScrollDirection, ScrollRequest,
+    SecondaryActionRequest, SetValueRequest, TypeTextRequest, WindowSummary,
 };
 use async_trait::async_trait;
 use core_foundation::array::{CFArrayGetCount, CFArrayGetValueAtIndex, CFArrayRef};
@@ -55,11 +55,45 @@ extern "C" {
     ) -> AXError;
 }
 
-pub struct MacOsBackend;
+extern "C" {
+    fn dc_virtual_display_is_supported() -> i32;
+    fn dc_virtual_display_create(
+        name: *const std::os::raw::c_char,
+        width: u32,
+        height: u32,
+        refresh_rate: f64,
+        handle_out: *mut *mut c_void,
+    ) -> u32;
+    fn dc_virtual_display_destroy(handle: *mut c_void);
+}
+
+struct MacVirtualDisplay {
+    name: String,
+    display_id: u32,
+    handle: usize,
+    launched_pids: Vec<u32>,
+}
+
+impl Drop for MacVirtualDisplay {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                dc_virtual_display_destroy(self.handle as *mut c_void);
+            }
+            self.handle = 0;
+        }
+    }
+}
+
+pub struct MacOsBackend {
+    virtual_display: tokio::sync::Mutex<Option<MacVirtualDisplay>>,
+}
 
 impl MacOsBackend {
     pub fn new() -> Self {
-        Self
+        Self {
+            virtual_display: tokio::sync::Mutex::new(None),
+        }
     }
 }
 
@@ -774,5 +808,114 @@ impl PlatformBackend for MacOsBackend {
         })
         .await
         .map_err(|e| CuaError::Platform(e.to_string()))?
+    }
+
+    async fn create_desktop(&self, name: Option<&str>) -> CuaResult<DesktopInfo> {
+        let mut guard = self.virtual_display.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(DesktopInfo {
+                name: existing.name.clone(),
+                desktop_path: format!("display:{}", existing.display_id),
+                active: true,
+            });
+        }
+        if unsafe { dc_virtual_display_is_supported() } == 0 {
+            return Err(CuaError::Unsupported(
+                "CGVirtualDisplay is unavailable on this macOS version".into(),
+            ));
+        }
+        let label = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("DeepSeek Code Desktop")
+            .to_string();
+        let c_name = std::ffi::CString::new(label.clone())
+            .map_err(|_| CuaError::InvalidArgument("desktop name contains NUL byte".into()))?;
+        let mut handle: *mut c_void = std::ptr::null_mut();
+        let display_id = unsafe {
+            dc_virtual_display_create(c_name.as_ptr(), 1440, 900, 60.0, &mut handle)
+        };
+        if display_id == 0 || handle.is_null() {
+            return Err(CuaError::Platform(
+                "failed to create macOS CGVirtualDisplay".into(),
+            ));
+        }
+        let info = DesktopInfo {
+            name: label.clone(),
+            desktop_path: format!("display:{display_id}"),
+            active: true,
+        };
+        *guard = Some(MacVirtualDisplay {
+            name: label,
+            display_id,
+            handle: handle as usize,
+            launched_pids: Vec::new(),
+        });
+        Ok(info)
+    }
+
+    async fn launch_in_desktop(
+        &self,
+        command: &str,
+        args: &[String],
+    ) -> CuaResult<LaunchedProcess> {
+        let mut guard = self.virtual_display.lock().await;
+        let vd = guard.as_mut().ok_or_else(|| {
+            CuaError::InvalidArgument(
+                "no active virtual display; call create_desktop first".into(),
+            )
+        })?;
+        let cmd = command.trim();
+        if cmd.is_empty() {
+            return Err(CuaError::InvalidArgument("command is required".into()));
+        }
+        // Launch in background without stealing foreground focus (`open -g -a <app>`).
+        let child = if cmd.ends_with(".app") || !cmd.contains('/') {
+            let mut proc_cmd = std::process::Command::new("/usr/bin/open");
+            proc_cmd.arg("-g").arg("-a").arg(cmd);
+            if !args.is_empty() {
+                proc_cmd.arg("--args").args(args);
+            }
+            proc_cmd.spawn()
+        } else {
+            std::process::Command::new(cmd).args(args).spawn()
+        }
+        .map_err(|e| CuaError::Platform(format!("failed to launch '{cmd}': {e}")))?;
+
+        let pid = child.id();
+        vd.launched_pids.push(pid);
+        Ok(LaunchedProcess {
+            pid,
+            command: cmd.to_string(),
+            desktop_path: format!("display:{}", vd.display_id),
+        })
+    }
+
+    async fn close_desktop(&self, terminate_processes: bool) -> CuaResult<DesktopCloseOutcome> {
+        let prev = self.virtual_display.lock().await.take();
+        let Some(mut vd) = prev else {
+            return Ok(DesktopCloseOutcome {
+                closed: false,
+                desktop_name: None,
+                terminated_pids: Vec::new(),
+            });
+        };
+        let mut terminated = Vec::new();
+        if terminate_processes {
+            for pid in vd.launched_pids.drain(..) {
+                let _ = std::process::Command::new("/bin/kill")
+                    .arg("-TERM")
+                    .arg(pid.to_string())
+                    .status();
+                terminated.push(pid);
+            }
+        }
+        let name = vd.name.clone();
+        drop(vd);
+        Ok(DesktopCloseOutcome {
+            closed: true,
+            desktop_name: Some(name),
+            terminated_pids: terminated,
+        })
     }
 }

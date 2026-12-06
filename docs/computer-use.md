@@ -43,9 +43,10 @@ await app.getScreenshot();
 
 如需清空 JS 变量和已缓存的 `element_index` 快照，调用 `cua_js_reset` 即可。
 
-### Windows 独立后台桌面（不打扰主桌面）
+### 独立后台桌面（不打扰主桌面：Windows & macOS）
 
-在 Windows 上可通过 Win32 `CreateDesktopW` + `SetThreadDesktop` 创建一块完全隔离的后台桌面，所有 Win32 / Electron / Chromium 应用都在该后台桌面运行、读写 UIA 树与 `PrintWindow` 截图，**不抢占主桌面（`Desktop 1`）焦点或鼠标**：
+- **Windows**：通过 Win32 `CreateDesktopW` + `SetThreadDesktop` + `CreateProcessW(lpDesktop)` 创建完全隔离的后台桌面，所有 Win32 / Electron / Chromium 应用都在该后台桌面运行、读写 UIA 树与 `PrintWindow` 截图，**不抢占主桌面（`Desktop 1`）焦点或鼠标**。
+- **macOS**：通过内置 Objective-C shim（`crates/computer-use/src/platform/macos_virtual_display.m`）创建 `CGVirtualDisplay` 独立虚拟显示器，并通过 `open -g -a` 后台拉起目标应用（不抢前台），关闭时自动销毁虚拟显示器（*注：macOS 需在 macOS 14+ 真机环境实测*）。
 
 ```js
 // 1. 创建并切换到独立后台桌面

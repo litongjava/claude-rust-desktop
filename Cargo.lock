@@ -2273,6 +2273,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "cc",
  "core-foundation 0.10.1",
  "core-graphics 0.25.0",
  "objc2 0.6.4",
