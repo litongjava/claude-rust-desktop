@@ -92,3 +92,27 @@
 2. Edit/Write/Bash + 权限（auto/yolo/规则/审批）。
 3. ToolLoad 与 list_changed。
 4. 文档（deepseek-code-docs）与回归清单。
+
+## 第 1 步状态（2026-12-05）
+
+与上面设计的差异：
+
+- 端点设置放在 `<data dir>/mcp/server/config.json`（`permission_mode`、`workspace_roots`），不放进模式定义；权限规则直接沿用 `settings.json` 的规则，不另设 `mcp.rules`。
+- 每个 MCP 会话用独立的 `PermissionManager`，模式只作用于该会话，不改 Desktop 的权限模式。
+- 审批通道（ask 推到 dcd 审批）未做：执行器以无审批宿主运行，需要确认的调用返回拒绝说明。属第 2 步。
+- `yolo` 目前按 bypass 运行；关沙箱需要把进程级的 full-access 改为按执行器生效（`sandbox::effective_policy` 三个调用点与 `PermissionManager` 的 full-access 判断）。属第 2 步。
+- MCP 调用暂不写入 dcd 会话历史（R11 未做）。
+- 不提供需要模型或交互的工具：Agent、team、Workflow、AskUserQuestion、Enter/ExitPlanMode、CompactContext、Restart、ProposeGoal、ImageGeneration。
+
+需求与证据（已实现并验证）：
+
+- R1 未开开关不提供：`mcp_endpoint_bridge::disabled_endpoint_is_not_served` 通过。
+- R2 `--print-mcp-client`、公开地址：`oauth::tests::client_credentials_are_created_once_with_private_mode`、`dcd-server` 的 `mcp_server_options_are_opt_in`，`oauth_flow_and_mcp_calls` 校验转发头生成的 `resource_metadata`。`--print-mcp-client` 的打印本身未单独运行。
+- R3 OAuth：`mcp::server::oauth` 11 个测试 + `oauth_flow_and_mcp_calls`（授权页、错误令牌 401、拒绝回跳带 state、PKCE 换码、码单次使用、令牌绑定模式 403、刷新轮换后旧令牌 401）。
+- R4 公开路径：`mcp_endpoint::tests::public_paths_cover_oauth_and_modes_but_not_server_management`，集成测试中 `/api/mcp/servers` 无令牌 401；`server_mode` 库测试 10 个、`server_mode_bridge` 3 个通过。
+- R5 协议：`session::tests::initialize_negotiates_the_version_and_notifications_get_no_reply`，集成测试中 initialize、通知 202、缺会话 400、未知会话 404、tools/list、tools/call。
+- R6 模式与注解：`tools_follow_the_mode_and_carry_annotations`、`the_code_mode_never_offers_model_driven_tools`。
+- R9 get_project_context：`project_context_reports_instructions_and_mode`。
+- R10 workspace 三个工具：`workspaces_are_created_inside_roots_and_switched`（默认路径、多路径、根目录外与 `..` 拒绝、缺 name、切换与 current 标记）。
+
+未实现或未验证：R7（审批、yolo）、R8（ToolLoad、list_changed）、R11（会话历史）、R12（Gemini 实机）。

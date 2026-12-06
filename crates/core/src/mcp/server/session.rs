@@ -281,15 +281,13 @@ impl McpSession {
                 instructions.push(json!({"file": path, "content": text}));
             }
         }
-        let (permission_mode, sandbox_off) = self.config.permissions()?;
+        // `yolo` turning the sandbox off is not wired into the executor yet; it
+        // runs as bypass, and the reported sandbox is the one commands get.
+        let (permission_mode, _sandbox_off) = self.config.permissions()?;
         let settings = crate::tools::sandbox::settings(&self.data_dir, &workspace);
-        let sandbox = if sandbox_off {
-            "danger-full-access".to_owned()
-        } else {
-            crate::tools::sandbox::effective_mode(&settings, permission_mode)
-                .as_str()
-                .to_owned()
-        };
+        let sandbox = crate::tools::sandbox::effective_mode(&settings, permission_mode)
+            .as_str()
+            .to_owned();
         let host = self.host.read().await.clone();
         let tools: Vec<String> = host
             .tools()

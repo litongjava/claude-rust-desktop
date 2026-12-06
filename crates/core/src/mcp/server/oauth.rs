@@ -124,7 +124,10 @@ impl OAuthStore {
     /// single-use authorization code valid for 10 minutes (kept in memory only).
     pub fn issue_code(&self, request: AuthorizationRequest) -> Result<String> {
         let credentials = load_or_create_client(&self.data_dir)?;
-        if !constant_time_eq(request.client_id.as_bytes(), credentials.client_id.as_bytes()) {
+        if !constant_time_eq(
+            request.client_id.as_bytes(),
+            credentials.client_id.as_bytes(),
+        ) {
             bail!("invalid_client");
         }
         if request.code_challenge_method != "S256" || request.code_challenge.is_empty() {
@@ -168,7 +171,10 @@ impl OAuthStore {
 
         let credentials = load_or_create_client(&self.data_dir)?;
         if !constant_time_eq(client_id.as_bytes(), credentials.client_id.as_bytes())
-            || !constant_time_eq(client_secret.as_bytes(), credentials.client_secret.as_bytes())
+            || !constant_time_eq(
+                client_secret.as_bytes(),
+                credentials.client_secret.as_bytes(),
+            )
         {
             bail!("invalid_client");
         }
@@ -217,22 +223,25 @@ impl OAuthStore {
     ) -> Result<TokenResponse> {
         let credentials = load_or_create_client(&self.data_dir)?;
         if !constant_time_eq(client_id.as_bytes(), credentials.client_id.as_bytes())
-            || !constant_time_eq(client_secret.as_bytes(), credentials.client_secret.as_bytes())
+            || !constant_time_eq(
+                client_secret.as_bytes(),
+                credentials.client_secret.as_bytes(),
+            )
         {
             bail!("invalid_client");
         }
 
-        let _guard = self.grants.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = self
+            .grants
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let current = now();
         let mut grants = read_grants(&self.data_dir)?;
         let old_refresh_hash = hash_token(refresh_token);
         let index = grants
             .iter()
             .position(|grant| {
-                constant_time_eq(
-                    grant.refresh_hash.as_bytes(),
-                    old_refresh_hash.as_bytes(),
-                )
+                constant_time_eq(grant.refresh_hash.as_bytes(), old_refresh_hash.as_bytes())
             })
             .ok_or_else(|| anyhow!("invalid_grant"))?;
         if grants[index].refresh_expires_at <= current {
@@ -283,12 +292,18 @@ impl OAuthStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
-        let _guard = self.grants.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = self
+            .grants
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         write_grants(&self.data_dir, &[])
     }
 
     fn store_grant(&self, grant: StoredGrant) -> Result<()> {
-        let _guard = self.grants.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = self
+            .grants
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let current = now();
         let mut grants = read_grants(&self.data_dir)?;
         grants.retain(|stored| stored.refresh_expires_at > current);
@@ -503,14 +518,7 @@ mod tests {
         let (_dir, store, credentials) = setup();
         let code = issue(&store, &credentials);
 
-        let tokens = exchange(
-            &store,
-            &credentials,
-            &code,
-            REDIRECT_URI,
-            VERIFIER,
-        )
-        .unwrap();
+        let tokens = exchange(&store, &credentials, &code, REDIRECT_URI, VERIFIER).unwrap();
 
         assert_eq!(tokens.expires_in, 3600);
         assert!(tokens.access_token.starts_with("dcm_at_"));
@@ -530,8 +538,8 @@ mod tests {
         let (_dir, store, credentials) = setup();
         let code = issue(&store, &credentials);
 
-        let error = exchange(&store, &credentials, &code, REDIRECT_URI, "wrong-verifier")
-            .unwrap_err();
+        let error =
+            exchange(&store, &credentials, &code, REDIRECT_URI, "wrong-verifier").unwrap_err();
         assert_eq!(error.to_string(), "invalid_grant");
 
         let error = exchange(&store, &credentials, &code, REDIRECT_URI, VERIFIER).unwrap_err();
