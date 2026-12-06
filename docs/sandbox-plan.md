@@ -103,6 +103,16 @@ dcl 已有沙箱，按 Claude Code 的设计实现，默认关闭。用户文档
 - R5 app-server：`crates/cli/tests/sessions_misc/sdk/app_server.rs` 增加用例，`thread/start` 带 `sandbox: "read-only"` 时子进程参数含 `--sandbox read-only`，写文件被拒。
 - 回归：按 `docs/cli-regression-tests.md` 选择 sandbox、Bash、Python、PTY、full-access 相关条目；Windows 上确认开启沙箱仍是明确报错。
 
+### 结果（2026-12-06）
+
+每项都在合入前跑了 GitHub CI（ubuntu-22.04、macos-15、windows-latest 的 Runtime 套件）和 Mac 测试机全量 core、CLI 回归（`temp/mac-run.sh`，与 main 基线比较无新增失败）。本机（Debian，bwrap 可用）的运行日志在 `~/code/deepseek-code-dev/logs/`。
+
+- R1 已实现并验证：`tools::sandbox::tests::settings_merge_and_policy_lists_writable_paths`、`permission_updates::tests::sandbox_hosts_are_saved_where_the_sandbox_reads_them` 通过；合入 3ce3b29b、4dd9999a。
+- R3 已实现并验证：`mode_comes_from_launch_then_mode_then_the_legacy_switch`、`read_only_policy_writes_only_temp_and_keeps_network_off_by_default`、bwrap 下 `read_only_commands_cannot_write_the_workspace_but_use_temp`、`sandbox_mode_tests::read_only_sandbox_refuses_file_tools_and_reads_on`、CLI `status_shows_the_sandbox_mode_and_the_launch_override` 通过；合入 1ac377c4。默认开启时 PTY 不进沙箱的修复与 `model_pty_runs_unwrapped_under_the_default_sandbox`（修复前复现为 `/usr/bin/bwrap`）合入 abd014d8。
+- R2 已实现并验证（Linux）：`protected_folders_stay_read_only_inside_the_workspace` 用真实 git 仓库验证写钩子、`git config`、经符号链接写钩子失败，`git commit`、切换分支成功，缺失 `.agents` 不能新建且不留占位，worktree 的 `.git` 文件与主仓库的钩子、配置只读；合入 5e1d3ac6。macOS 的 `sandbox-exec` deny 规则未在 Mac 上单独运行此用例（该用例需要 bwrap），未验证。
+- R4 已实现并验证（Linux x86_64）：`tools::sandbox_seccomp` 两个用例验证三种网络情况的套接字族与 `ptrace`/`io_uring`/`process_vm_readv`/`TIOCSTI`/`TIOCLINUX` 返回 `EPERM`；bwrap 下 `sandboxed_commands_get_seccomp_and_die_on_timeout` 验证沙箱内 `ptrace`、IP 套接字被拒，超时后子进程全部结束。“无 user namespace 时启动出现警告”由第 2 项的 `startup_warning` 覆盖，未在受限容器中实际运行，未验证。aarch64 未验证。
+- R5 已实现并验证：`sdk::app_server::app_server_read_only_sandbox_reaches_the_child_and_refuses_writes` 检查子进程 `/proc/<pid>/cmdline` 含 `--sandbox read-only` 且 `approval.txt` 未写入；`sandbox_policies_map_to_dcl_sandbox_modes` 覆盖映射。
+
 ## 待定（实现时按默认处理，无需再问）
 
 - read-only 下临时目录是否可写：默认可写（Python 工具需要），文档写明。
