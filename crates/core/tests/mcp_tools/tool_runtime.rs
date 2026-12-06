@@ -17,33 +17,18 @@ fn sync_bash_without_runtime() {
 async fn worker_tools() {
     let cwd = tempfile::tempdir().unwrap();
     let cwd = cwd.path().to_str().unwrap();
-    let input = json!({"action_type":"Wait", "duration_ms":1});
-    let output = execute_tool_async("computer_use", input.clone(), cwd)
+    let input = json!({"code": "var n = 6 * 7; nodeRepl.write(String(n)); return n;"});
+    let output = execute_tool_async("cua_js", input.clone(), cwd)
         .await
         .unwrap();
     assert_eq!(output["success"], true);
-    assert!(output.get("screenshot").is_none());
-    #[cfg(windows)]
-    {
-        let path = output["screenshot_path"]
-            .as_str()
-            .expect("saved screenshot path");
-        assert!(std::path::Path::new(path).is_absolute());
-        assert_eq!(output["mime_type"], "image/jpeg");
-        let image = execute_tool("Read", json!({"file_path":path}), cwd).unwrap();
-        assert!(image.to_string().contains("image/jpeg"));
-        assert!(execute_tool(
-            "Write",
-            json!({"file_path":path,"content":"overwrite"}),
-            cwd
-        )
-        .is_err());
-        assert!(std::fs::read(path)
-            .unwrap()
-            .starts_with(&[0xff, 0xd8, 0xff]));
-    }
+    assert_eq!(output["value"], 42);
     assert_eq!(
-        execute_tool("computer_use", input, cwd).unwrap()["success"],
+        execute_tool("cua_js", json!({"code": "return n + 1;"}), cwd).unwrap()["value"],
+        43
+    );
+    assert_eq!(
+        execute_tool_async("cua_js_reset", json!({}), cwd).await.unwrap()["success"],
         true
     );
     let output = execute_tool("Bash", shell_input(), cwd).unwrap();
@@ -53,11 +38,11 @@ async fn worker_tools() {
         .await
         .unwrap();
     assert_eq!(output["exit_code"], 0);
-    assert!(execute_tool_async("computer_use", json!({}), cwd)
+    assert!(execute_tool_async("cua_js", json!({}), cwd)
         .await
         .is_err());
     assert_eq!(
-        execute_tool_async("computer_use", json!({"action_type":"invalid"}), cwd)
+        execute_tool_async("cua_js", json!({"code": "throw new Error('boom')"}), cwd)
             .await
             .unwrap()["is_error"],
         true

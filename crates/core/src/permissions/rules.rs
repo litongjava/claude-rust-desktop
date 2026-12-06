@@ -101,4 +101,4 @@ impl PermissionRuleset {
 // represents explicit overrides; a global Confirm rule would incorrectly match
 // ordinary reads before their default read-only allowance.
 
-pub const DANGEROUS_TOOLS: &[&str] = &["bash", "command", "computer_use", "file_write", "file_delete", "FileDelete", "ProcessKill", "LSP", "lsp", "worktree"];
+pub const DANGEROUS_TOOLS: &[&str] = &["bash", "command", "computer_use", "cua_js", "cua_js_reset", "file_write", "file_delete", "FileDelete", "ProcessKill", "LSP", "lsp", "worktree"];

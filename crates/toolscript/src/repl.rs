@@ -308,7 +308,7 @@ async fn build_vm(
                     ctx.eval::<JsValue<'_>, _>("Object.prototype")
                         .map_err(|e| format!("Object.prototype lookup failed: {e}"))
                         .and_then(|proto| {
-                            js_to_json(js_args, &proto, max_args_bytes, max_depth)
+                            js_to_json(js_args, &proto, max_depth, max_args_bytes)
                                 .map_err(|e| format!("{e:?}"))
                         })
                 };
@@ -530,7 +530,7 @@ async fn repl_worker_loop(
                                 message: format!("Object.prototype lookup failed: {e}"),
                             }
                         })?;
-                        js_to_json(resolved, &proto, max_result_bytes, max_depth).map_err(|e| {
+                        js_to_json(resolved, &proto, max_depth, max_result_bytes).map_err(|e| {
                             ToolScriptError::Script {
                                 message: format!("invalid return value: {e:?}"),
                                 name: "TypeError".to_string(),

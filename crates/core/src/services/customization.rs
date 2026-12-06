@@ -625,7 +625,7 @@ mod tests {
         for name in CORE_TOOLS {
             assert_eq!(default_loading(name), ToolLoading { enabled: true, on_demand: true }, "{name}");
         }
-        for name in ["Monitor", "NotebookEdit", "WebFetch", "Workflow", "computer_use", "ProposeGoal"] {
+        for name in ["Monitor", "NotebookEdit", "WebFetch", "Workflow", "cua_js", "cua_js_reset", "ProposeGoal"] {
             assert!(!is_core_tool(name), "{name}");
             assert_eq!(default_loading(name), ToolLoading { enabled: false, on_demand: true }, "{name}");
         }

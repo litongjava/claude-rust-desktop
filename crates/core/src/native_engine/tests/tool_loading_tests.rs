@@ -125,7 +125,7 @@ fn the_request_carries_only_the_core_tools_by_default() {
         "ListDir",
         "Monitor",
         "NotebookEdit",
-        "computer_use",
+        "cua_js",
         "ContextSearch",
         "Workflow",
     ] {
@@ -327,10 +327,10 @@ async fn tool_load_loads_the_real_definition_and_the_tool_runs_after_the_next_re
 #[tokio::test]
 async fn a_tool_with_both_switches_off_is_neither_discoverable_nor_callable() {
     let temp = tempfile::tempdir().unwrap();
-    write_switches(temp.path(), &[("computer_use", false, false)]);
+    write_switches(temp.path(), &[("cua_js", false, false)]);
     let mut executor = executor(temp.path());
     let (_, output, _) = executor
-        .execute_tool_call("ToolLoad", &json!({"names":["computer_use"]}), "search")
+        .execute_tool_call("ToolLoad", &json!({"names":["cua_js"]}), "search")
         .await;
     // An explicit name is reported with its reason instead of a generic miss.
     assert!(output.contains("disabled by tool settings"), "{output}");
@@ -339,10 +339,10 @@ async fn a_tool_with_both_switches_off_is_neither_discoverable_nor_callable() {
     assert_eq!(value["loaded_tools"], json!([]));
     assert_eq!(
         value["unavailable"],
-        json!([{"name":"computer_use","reason":"disabled by tool settings"}])
+        json!([{"name":"cua_js","reason":"disabled by tool settings"}])
     );
     let (_, output, failed) = executor
-        .execute_tool_call("computer_use", &json!({"action_type":"Screenshot"}), "use")
+        .execute_tool_call("cua_js", &json!({"code":"return 1"}), "use")
         .await;
     assert!(failed, "{output}");
     assert!(output.contains("turned off"), "{output}");
@@ -896,7 +896,7 @@ fn an_executor_without_a_data_directory_uses_the_same_defaults() {
     for name in ["Read", "Grep", "Glob", "ToolLoad"] {
         assert!(names.contains(&name.to_owned()), "{name}: {names:?}");
     }
-    for name in ["ListDir", "Monitor", "computer_use"] {
+    for name in ["ListDir", "Monitor", "cua_js"] {
         assert!(!names.contains(&name.to_owned()), "{name}: {names:?}");
     }
 }
@@ -1468,7 +1468,7 @@ fn write_directory_switches(root: &std::path::Path, websearch_on_demand: bool) {
     let mut tool_loading = std::collections::BTreeMap::new();
     for (name, enabled, on_demand) in [
         ("WebFetch", true, false),
-        ("computer_use", false, false),
+        ("cua_js", false, false),
         ("ListDir", false, true),
         ("WebSearch", false, websearch_on_demand),
     ] {
@@ -2124,7 +2124,7 @@ async fn every_transport_moves_the_loadable_tool_list_to_the_first_message() {
             "- WebFetch",
             "- MultiEdit",
             "- TaskGet",
-            "computer_use",
+            "cua_js",
             "private_tool",
             "git_status",
             "git_diff",

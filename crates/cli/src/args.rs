@@ -468,6 +468,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: Option<ImCommands>,
     },
+    /// Native Rust Computer Use server and tool runner (`dcl cua mcp` | `dcl cua call`).
+    Cua {
+        #[command(subcommand)]
+        action: CuaCommands,
+    },
     /// Internal: run a Workflow script started by the Workflow tool.
     #[command(hide = true)]
     WorkflowRun {
@@ -1436,5 +1441,19 @@ pub enum FileMemoryCommands {
         name: String,
         #[arg(long)]
         version: String,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum CuaCommands {
+    /// Run the native Rust Computer Use stdio MCP server (for Codex node_repl and external MCP hosts).
+    Mcp,
+    /// Invoke a single Computer Use tool and print its JSON result.
+    Call {
+        /// Tool name (e.g. list_apps, list_windows, get_app_state, click, set_value).
+        tool: String,
+        /// Optional JSON object of tool arguments.
+        #[arg(long)]
+        args: Option<String>,
     },
 }

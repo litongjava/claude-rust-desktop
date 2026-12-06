@@ -41,6 +41,7 @@ mod command_catalog;
 mod compaction;
 mod config;
 mod context_commands;
+mod cua_commands;
 mod debug_logging;
 mod design_commands;
 mod display_commands;
@@ -684,6 +685,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
             .unwrap_or(args::ImCommands::Status { json: *json });
         return im_commands::run(&paths, &resolved).await;
     }
+    if let Some(Commands::Cua { action }) = &cli.command {
+        return cua_commands::run(action).await;
+    }
     if let Some(Commands::Tool { name, args }) = &cli.command {
         if let Some(path) = &cli.path {
             std::env::set_current_dir(path).context("Cannot open project directory")?;
@@ -755,6 +759,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
     match &cli.command {
         Some(
             Commands::Requests { .. }
+            | Commands::Cua { .. }
             | Commands::Tool { .. }
             | Commands::Brush { .. }
             | Commands::Applet { .. },
