@@ -294,7 +294,7 @@ fn contract(name: &str) -> Option<Contract> {
         "TaskCreate" | "TaskUpdate" => task_record,
         "TaskGet" | "AgentOutput" | "BashOutput" => task_get,
         "TaskStop" => task_stop,
-        "TaskInput" | "AskUserQuestion" | "computer_use" | "cua_js" | "cua_js_reset" => error_flag,
+        "TaskInput" | "AskUserQuestion" | "computer_use" | "computer_control" | "cua_js" | "cua_js_reset" => error_flag,
         "TaskList" => task_list,
         "TodoRead" => |fields, _| todos(fields, &Value::Null),
         "TodoWrite" => todos,

@@ -390,6 +390,55 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
     ];
 
     defs.extend(cua_repl::definitions());
+    defs.push(ToolDefinition {
+        summary: Some("Global desktop control: move the mouse, click, type text, press keys and take full-screen screenshots".into()),
+        name: "computer_control".to_string(),
+        description: "Control the computer via global coordinates and full-screen screenshots (move mouse, click, type text, press keys, take screenshots). Prefer `cua_js` for non-preemptive Accessibility-based app automation; use `computer_control` when global screen-level input is explicitly needed. Screenshots are saved locally and automatically attached as image content.".to_string(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "action_type": {
+                    "type": "string",
+                    "enum": ["MouseMove", "MouseClick", "MouseDown", "MouseUp", "MouseScroll", "KeyPress", "KeyDown", "KeyUp", "TypeText", "Screenshot", "Wait"],
+                    "description": "The type of computer control action to perform"
+                },
+                "coordinate": {
+                    "type": "object",
+                    "properties": {
+                        "x": { "type": "integer", "description": "X coordinate (pixels)" },
+                        "y": { "type": "integer", "description": "Y coordinate (pixels)" }
+                    },
+                    "description": "Screen coordinate for mouse actions"
+                },
+                "button": {
+                    "type": "string",
+                    "enum": ["Left", "Right", "Middle", "Back", "Forward"],
+                    "description": "Mouse button for click actions (default: Left)"
+                },
+                "key": {
+                    "type": "string",
+                    "description": "Key name for keyboard actions (e.g. 'Enter', 'Tab', 'Escape', 'a', 'F1')"
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Text to type for TypeText action"
+                },
+                "scroll_y": {
+                    "type": "integer",
+                    "description": "Vertical scroll amount (positive = down, negative = up)"
+                },
+                "scroll_x": {
+                    "type": "integer",
+                    "description": "Horizontal scroll amount (positive = right, negative = left)"
+                },
+                "duration_ms": {
+                    "type": "integer",
+                    "description": "Duration in milliseconds for Wait action"
+                }
+            },
+            "required": ["action_type"]
+        }),
+    });
 
     defs.extend(search::definitions());
     defs.extend(cron_jobs::definitions());
@@ -451,6 +500,7 @@ macro_rules! tool_dispatch {
             "AskUserQuestion" => tool_ask_user_question($input),
             "cua_js" => sync_runtime::run(cua_repl::execute_cua_js($input)),
             "cua_js_reset" => sync_runtime::run(cua_repl::execute_cua_js_reset($input)),
+            "computer_control" => tool_computer_control($input),
             _ if $name.is_empty() => Ok(serde_json::json!({
                 "error": "Tool call has no name; the model returned an incomplete tool call"
             })),
@@ -562,6 +612,9 @@ pub async fn execute_tool_async(
     }
     if name == cua_repl::CUA_JS_RESET_NAME {
         return cua_repl::execute_cua_js_reset(input).await;
+    }
+    if name == "computer_control" {
+        return tool_computer_control_async(input).await;
     }
     if name == "LSP" || name == "lsp" {
         return lsp::execute(input, cwd).await;
@@ -1792,6 +1845,93 @@ fn tool_ask_user_question(input: serde_json::Value) -> Result<serde_json::Value>
         "multiSelect": multi_select,
         "content": format!("Waiting for user response to: {}", question),
         "requires_user_input": true
+    }))
+}
+
+fn tool_computer_control(input: serde_json::Value) -> Result<serde_json::Value> {
+    sync_runtime::run(tool_computer_control_async(input))
+}
+
+async fn tool_computer_control_async(input: serde_json::Value) -> Result<serde_json::Value> {
+    use crate::computer_control::{
+        ComputerAction, ComputerActionType, ComputerUseConfig, ComputerUseManager, MouseButton,
+        ScreenCoordinate,
+    };
+
+    let action_type_str = input["action_type"]
+        .as_str()
+        .ok_or_else(|| anyhow!("action_type required"))?;
+
+    let action_type = match action_type_str {
+        "MouseMove" => ComputerActionType::MouseMove,
+        "MouseClick" => ComputerActionType::MouseClick,
+        "MouseDown" => ComputerActionType::MouseDown,
+        "MouseUp" => ComputerActionType::MouseUp,
+        "MouseScroll" => ComputerActionType::MouseScroll,
+        "KeyPress" => ComputerActionType::KeyPress,
+        "KeyDown" => ComputerActionType::KeyDown,
+        "KeyUp" => ComputerActionType::KeyUp,
+        "TypeText" => ComputerActionType::TypeText,
+        "Screenshot" => ComputerActionType::Screenshot,
+        "Wait" => ComputerActionType::Wait,
+        _ => {
+            return Ok(serde_json::json!({
+                "error": format!("Unknown action_type: {}", action_type_str),
+                "is_error": true
+            }))
+        }
+    };
+
+    let coordinate = input.get("coordinate").and_then(|c| {
+        Some(ScreenCoordinate {
+            x: c.get("x")?.as_i64()? as i32,
+            y: c.get("y")?.as_i64()? as i32,
+        })
+    });
+
+    let button = input["button"].as_str().and_then(|b| match b {
+        "Left" => Some(MouseButton::Left),
+        "Right" => Some(MouseButton::Right),
+        "Middle" => Some(MouseButton::Middle),
+        "Back" => Some(MouseButton::Back),
+        "Forward" => Some(MouseButton::Forward),
+        _ => None,
+    });
+
+    let action = ComputerAction {
+        action_type,
+        coordinate,
+        button,
+        key: input["key"].as_str().map(|s| s.to_string()),
+        text: input["text"].as_str().map(|s| s.to_string()),
+        scroll_y: input["scroll_y"].as_i64().map(|v| v as i32),
+        scroll_x: input["scroll_x"].as_i64().map(|v| v as i32),
+        duration_ms: input["duration_ms"].as_u64(),
+    };
+
+    let manager = ComputerUseManager::new(ComputerUseConfig::default());
+    let result = manager.execute_action(action).await?;
+    let screenshot = match result.screenshot.as_deref().filter(|data| !data.is_empty()) {
+        Some(data) => {
+            let directory = crate::data_layout::DataLayout::from_root(
+                &crate::runtime::resolve_default_data_dir()?,
+            )
+            .screenshots();
+            Some(screenshot_file::save(&directory, data)?)
+        }
+        None => None,
+    };
+    if action_type_str == "Screenshot" && result.success && screenshot.is_none() {
+        return Err(anyhow!("Screenshot capture returned no image"));
+    }
+
+    Ok(serde_json::json!({
+        "success": result.success,
+        "action": action_type_str,
+        "screenshot_path": screenshot.as_ref().map(|(path, _)| path),
+        "mime_type": screenshot.as_ref().map(|(_, mime)| mime),
+        "error": result.error,
+        "duration_ms": result.duration_ms,
     }))
 }
 

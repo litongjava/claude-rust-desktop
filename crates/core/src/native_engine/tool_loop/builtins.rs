@@ -6,7 +6,7 @@ pub(super) fn take_read_image(
     tool_name: &str,
     value: &mut Value,
 ) -> Option<std::result::Result<(String, McpOutput), String>> {
-    if matches!(tool_name, "computer_use" | "cua_js") {
+    if matches!(tool_name, "computer_use" | "computer_control" | "cua_js") {
         return take_computer_use_screenshot(value);
     }
     if !matches!(tool_name, "Read" | "ImageGenerate") {
