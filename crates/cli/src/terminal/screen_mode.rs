@@ -6,17 +6,6 @@ use crossterm::{
 };
 use std::io::{self, IsTerminal};
 
-/// Start the interactive session at the top of a clean terminal, before any
-/// onboarding or hook output so that startup diagnostics remain visible.
-pub fn prepare_screen() -> io::Result<()> {
-    execute!(
-        crate::terminal_output::stderr(),
-        Clear(ClearType::All),
-        Clear(ClearType::Purge),
-        MoveTo(0, 0)
-    )
-}
-
 #[derive(Default)]
 pub struct ScreenMode {
     fullscreen: bool,
@@ -122,7 +111,7 @@ impl Drop for ConsoleModes {
     }
 }
 
-/// Inline REPL output is ephemeral; persisted session history remains on disk.
+/// Restore terminal input/cursor modes on exit without wiping the main screen buffer.
 pub struct ExitCleanup(pub bool);
 impl Drop for ExitCleanup {
     fn drop(&mut self) {
@@ -142,11 +131,5 @@ impl Drop for ExitCleanup {
             Show
         );
         let _ = crossterm::terminal::disable_raw_mode();
-        let _ = execute!(
-            crate::terminal_output::stderr(),
-            Clear(ClearType::All),
-            Clear(ClearType::Purge),
-            MoveTo(0, 0)
-        );
     }
 }

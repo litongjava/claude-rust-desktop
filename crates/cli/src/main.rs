@@ -1372,9 +1372,6 @@ async fn run(cli: &mut Cli) -> Result<()> {
             && io::stderr().is_terminal()
             && !terminal::screen_reader(),
     );
-    if _exit_cleanup.0 && std::env::var_os(remote_host::HANDOFF_ENV).is_none() {
-        terminal::screen_mode::prepare_screen()?;
-    }
     let mut input = if single {
         None
     } else {
@@ -1894,7 +1891,18 @@ async fn run(cli: &mut Cli) -> Result<()> {
             let ghost = suggestions_enabled.then(|| prompt_suggestion::Ghost::load(&session)).flatten();
             let mut shown_suggestion = ghost.as_ref().map(|ghost| ghost.saved.clone());
             reader.set_suggestion(ghost);
-            skills = skill_commands::load_for_workspace(&paths, &session.workspace).await?;
+            let (loaded_skills, context_note, bar) = tokio::join!(
+                skill_commands::load_for_workspace(&paths, &session.workspace),
+                async {
+                    if read_only_missing {
+                        None
+                    } else {
+                        session_commands::context_status(&session).await
+                    }
+                },
+                session_commands::status_bar(&session),
+            );
+            skills = loaded_skills?;
             if let Err(error) = input.as_mut().unwrap().set_keybindings(&paths.layout().config_file("keybindings.json")) {
                 command_eprintln!("Keybindings: {error:#}");
             }
@@ -1916,16 +1924,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 .unwrap()
                 .set_provider_ids(interactive_config::provider_ids(&paths));
             input.as_ref().unwrap().set_workspace(&session.workspace);
-            if read_only_missing {
-                input.as_ref().unwrap().set_context_note(None);
-            } else {
-                input.as_ref().unwrap().set_context_note(session_commands::context_status(&session).await);
-            }
+            input.as_ref().unwrap().set_context_note(context_note);
             let counts = session.background_counts();
             let (shells, monitors) = counts.current();
             input.as_ref().unwrap().set_background(shells, monitors);
             input.as_ref().unwrap().set_background_counter(Box::new(move || counts.current()));
-            let bar = session_commands::status_bar(&session).await;
             input
                 .as_ref()
                 .unwrap()
