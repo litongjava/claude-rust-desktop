@@ -1570,6 +1570,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
         if !single {
             terminal::presentation::Presentation::load(&paths)?.apply();
             let display = display_commands::load(&session)?;
+            let _ = screen_mode.set(&display.tui)?;
             terminal::style::configure(&display.theme, &display.color);
             if std::env::var_os(remote_host::HANDOFF_ENV).is_none() {
                 let banner = terminal::banner(&session.binding_state().model, &session.workspace);

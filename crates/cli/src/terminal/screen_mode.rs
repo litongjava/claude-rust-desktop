@@ -13,14 +13,11 @@ pub struct ScreenMode {
 impl ScreenMode {
     /// Returns true when the new screen needs its transcript replayed.
     pub fn set(&mut self, mode: &str) -> io::Result<bool> {
-        let fullscreen = mode == "fullscreen" && !crate::terminal::screen_reader();
+        let fullscreen = mode == "fullscreen"
+            && !crate::terminal::screen_reader()
+            && io::stderr().is_terminal();
         if fullscreen == self.fullscreen {
             return Ok(false);
-        }
-        if !io::stderr().is_terminal() {
-            return Err(io::Error::other(
-                "Fullscreen requires an interactive terminal",
-            ));
         }
         if fullscreen {
             execute!(
