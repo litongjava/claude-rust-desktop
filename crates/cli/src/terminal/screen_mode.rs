@@ -5,6 +5,13 @@ use crossterm::{
     terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, IsTerminal};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static FULLSCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn is_fullscreen() -> bool {
+    FULLSCREEN_ACTIVE.load(Ordering::SeqCst)
+}
 
 #[derive(Default)]
 pub struct ScreenMode {
@@ -30,12 +37,14 @@ impl ScreenMode {
             execute!(crate::terminal_output::stderr(), LeaveAlternateScreen)?;
         }
         self.fullscreen = fullscreen;
+        FULLSCREEN_ACTIVE.store(fullscreen, Ordering::SeqCst);
         Ok(fullscreen)
     }
 }
 impl Drop for ScreenMode {
     fn drop(&mut self) {
         if self.fullscreen {
+            FULLSCREEN_ACTIVE.store(false, Ordering::SeqCst);
             let _ = execute!(crate::terminal_output::stderr(), LeaveAlternateScreen);
         }
     }

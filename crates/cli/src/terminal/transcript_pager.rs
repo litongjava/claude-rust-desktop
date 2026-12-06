@@ -187,6 +187,20 @@ pub(super) struct HistoryView {
     page: usize,
 }
 
+fn enter_pager_screen() -> io::Result<()> {
+    if !super::screen_mode::is_fullscreen() {
+        execute!(crate::terminal_output::stderr(), EnterAlternateScreen)?;
+    }
+    Ok(())
+}
+
+fn leave_pager_screen() -> io::Result<()> {
+    if !super::screen_mode::is_fullscreen() {
+        execute!(crate::terminal_output::stderr(), LeaveAlternateScreen)?;
+    }
+    Ok(())
+}
+
 impl HistoryView {
     pub(super) fn set_pinned(&mut self, text: &str, width: usize) {
         self.pinned = if text.is_empty() {
@@ -225,7 +239,7 @@ impl HistoryView {
     pub(super) fn open_at(&mut self, row: usize) -> io::Result<()> {
         self.follow_tail = false;
         if !self.active() {
-            execute!(crate::terminal_output::stderr(), EnterAlternateScreen)?;
+            enter_pager_screen()?;
         }
         self.top = Some(row);
         self.previous.clear();
@@ -261,6 +275,9 @@ impl HistoryView {
         let page = self.content_page(page);
         let was_active = self.active();
         let end = self.all.len().saturating_sub(page);
+        if !was_active && up && end == 0 {
+            return Ok(());
+        }
         let top = self.top.unwrap_or(end).min(end);
         let next = if up {
             top.saturating_sub(1)
@@ -273,13 +290,16 @@ impl HistoryView {
             return Ok(());
         }
         self.top = Some(next);
-        if !was_active { self.previous.clear(); execute!(crate::terminal_output::stderr(), EnterAlternateScreen)?; }
+        if !was_active {
+            self.previous.clear();
+            enter_pager_screen()?;
+        }
         Ok(())
     }
     pub(super) fn show_compact(&mut self, page: usize) -> io::Result<()> {
         if !self.active() {
             self.previous.clear();
-            execute!(crate::terminal_output::stderr(), EnterAlternateScreen)?;
+            enter_pager_screen()?;
         }
         self.follow_tail = true;
         self.pin_tail(page);
@@ -342,9 +362,9 @@ impl HistoryView {
         if !was_active && self.active() {
             self.previous.clear();
             // Keep the main screen's scrollback intact without capturing the mouse.
-            execute!(crate::terminal_output::stderr(), EnterAlternateScreen)?;
+            enter_pager_screen()?;
         } else if was_active && !self.active() {
-            execute!(crate::terminal_output::stderr(), LeaveAlternateScreen)?;
+            leave_pager_screen()?;
         }
         Ok(true)
     }
@@ -371,7 +391,7 @@ impl HistoryView {
     pub(super) fn close(&mut self) -> io::Result<()> {
         self.follow_tail = false;
         if self.top.take().is_some() {
-            execute!(crate::terminal_output::stderr(), LeaveAlternateScreen)?;
+            leave_pager_screen()?;
         }
         Ok(())
     }
@@ -531,9 +551,11 @@ fn run_page(
 ) -> io::Result<Outcome> {
     let mut out = crate::terminal_output::stderr();
     // Capture scrolling and use the shared retained drag selection.
-    execute!(out, EnterAlternateScreen, Hide, EnableMouseCapture)?;
+    enter_pager_screen()?;
+    execute!(out, Hide, EnableMouseCapture)?;
     let result = pager(lines, logged, next_event, &mut out, from_start, footer);
-    execute!(out, Show, LeaveAlternateScreen, EnableMouseCapture)?;
+    execute!(out, Show, EnableMouseCapture)?;
+    leave_pager_screen()?;
     result
 }
 
@@ -871,6 +893,18 @@ mod tests {
         view.top = Some(1);
         view.wheel(true, 20).unwrap();
         assert_eq!(view.top, Some(0));
+    }
+
+    #[test]
+    fn wheel_up_does_not_open_pager_when_content_fits_in_one_page() {
+        let mut view = HistoryView::default();
+        view.refresh(&[], &["DeepSeek Code v3.1.0".into(), "Welcome".into()], 80, 20);
+        assert!(!view.active());
+        view.wheel(true, 20).unwrap();
+        assert!(
+            !view.active(),
+            "scrolling up when everything already fits on one page must not blank the welcome screen"
+        );
     }
 
     #[test]

@@ -737,6 +737,12 @@ impl Scrollback {
     pub(crate) fn all(&self) -> Vec<String> {
         self.logged.iter().map(|line| line.text.clone()).collect()
     }
+    pub(crate) fn welcome_lines(&self) -> Vec<String> {
+        self.welcome
+            .as_deref()
+            .map(|banner| banner.lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
     pub(super) fn detail_block(&self, id: usize, width: usize, color: bool) -> Vec<String> {
         let block = &self.blocks[id];
         if block.prompt.is_some() {

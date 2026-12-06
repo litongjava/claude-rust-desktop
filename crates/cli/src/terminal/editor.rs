@@ -1710,7 +1710,8 @@ impl PromptEditor {
         above: &crate::terminal::scrollback::Scrollback,
         width: usize,
     ) -> Vec<String> {
-        let mut rows = above.presentation();
+        let mut rows = above.welcome_lines();
+        rows.extend(above.presentation());
         if let Some(status) = &self.observation_status {
             rows.extend(status.running_tools.iter().map(|line| clipped(line, width)));
         }
