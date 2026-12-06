@@ -40,6 +40,10 @@ pub struct ServeOptions {
     /// Serve `GET /metrics`. Off unless asked for: the exposition reveals request,
     /// tool and token volume, and most deployments never scrape it.
     pub enable_metrics: bool,
+    /// Serve the remote MCP endpoint `/api/mcp/{mode}` with its OAuth flow.
+    pub enable_mcp_server: bool,
+    /// Public base URL for OAuth metadata; derived from forwarding headers when unset.
+    pub mcp_public_url: Option<String>,
 }
 
 /// Whether an opt-in switch was set to a true value (`1`, `true`, `yes`, `on`).
@@ -72,6 +76,8 @@ impl ServeOptions {
             behind_https_proxy: false,
             allow_http: false,
             enable_metrics: false,
+            enable_mcp_server: false,
+            mcp_public_url: None,
         }
     }
 
@@ -116,6 +122,9 @@ pub struct AccessPolicy {
     pub keys: Vec<String>,
     pub server_mode: bool,
     pub allowed_origins: Vec<String>,
+    /// The remote MCP endpoint is served; its OAuth paths are public and the
+    /// endpoint checks its own bearer tokens.
+    pub mcp_server: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -156,7 +165,9 @@ impl AccessPolicy {
         if self.server_mode && !self.origin_allowed(headers) {
             return Access::Deny(StatusCode::FORBIDDEN, "Cross-origin request rejected");
         }
-        if is_public(path, method, self.server_mode) {
+        if is_public(path, method, self.server_mode)
+            || (self.mcp_server && super::routes::mcp_endpoint::is_public(path))
+        {
             return Access::Allow;
         }
         if self.authenticated(headers) {
@@ -356,6 +367,7 @@ mod tests {
             keys: vec!["process-key".into(), "access-token-0123456789".into()],
             server_mode,
             allowed_origins: vec!["tauri://localhost".into()],
+            mcp_server: false,
         }
     }
 

@@ -28,6 +28,11 @@ Serves the DeepSeek Code web UI and API.
                              sent unencrypted; clipboard and microphone need HTTPS)
   --allow-origin <origin>    Also accept API calls from this origin (repeatable)
   --enable-metrics           Serve GET /metrics (also DEEPSEEK_CODE_ENABLE_METRICS=1)
+  --enable-mcp-server        Serve the remote MCP endpoint /api/mcp/<mode> with OAuth
+                             (put HTTPS in front, for example a Cloudflare tunnel)
+  --mcp-public-url <url>     Public base URL for OAuth metadata (default: from the
+                             X-Forwarded-Proto and Host headers)
+  --print-mcp-client         Print the MCP OAuth Client ID and secret and exit
   --dangerously-skip-permissions
                              Start in bypass mode
 
@@ -40,6 +45,7 @@ struct Args {
     no_web: bool,
     token_file: Option<PathBuf>,
     print_token: bool,
+    print_mcp_client: bool,
     permissions: Vec<String>,
 }
 
@@ -50,6 +56,7 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
         no_web: false,
         token_file: None,
         print_token: false,
+        print_mcp_client: false,
         permissions: Vec::new(),
     };
     parsed.options.try_next_ports = false;
@@ -73,6 +80,9 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
             "--allow-http" => parsed.options.allow_http = true,
             "--allow-origin" => parsed.options.allowed_origins.push(value("--allow-origin")?),
             "--enable-metrics" => parsed.options.enable_metrics = true,
+            "--enable-mcp-server" => parsed.options.enable_mcp_server = true,
+            "--mcp-public-url" => parsed.options.mcp_public_url = Some(value("--mcp-public-url")?),
+            "--print-mcp-client" => parsed.print_mcp_client = true,
             "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {
                 parsed.permissions.push(arg)
             }
@@ -129,6 +139,13 @@ fn run(mut args: Args) -> anyhow::Result<()> {
     let (token, created) = server_mode::load_or_create_token(&token_file)?;
     if args.print_token {
         println!("{token}");
+        return Ok(());
+    }
+    if args.print_mcp_client {
+        let client = deepseek_code_core::mcp::server::oauth::load_or_create_client(&paths.data_dir)?;
+        println!("Client ID:     {}", client.client_id);
+        println!("Client secret: {}", client.client_secret);
+        println!("MCP URL:       https://<your public host>/api/mcp/<mode>  (mode: code, pi, bash or your own)");
         return Ok(());
     }
     args.options.access_token = Some(token.clone());
@@ -225,6 +242,16 @@ mod tests {
     fn metrics_require_an_explicit_opt_in() {
         assert!(!parse(&[]).unwrap().options.enable_metrics);
         assert!(parse(&["--enable-metrics"]).unwrap().options.enable_metrics);
+    }
+
+    #[test]
+    fn mcp_server_options_are_opt_in() {
+        let args = parse(&[]).unwrap();
+        assert!(!args.options.enable_mcp_server && !args.print_mcp_client);
+        let args = parse(&["--enable-mcp-server", "--mcp-public-url", "https://mcp.example", "--print-mcp-client"]).unwrap();
+        assert!(args.options.enable_mcp_server && args.print_mcp_client);
+        assert_eq!(args.options.mcp_public_url.as_deref(), Some("https://mcp.example"));
+        assert!(parse(&["--mcp-public-url"]).is_err());
     }
 
     #[test]

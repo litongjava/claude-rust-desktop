@@ -377,7 +377,8 @@ fn hash_token(token: &str) -> String {
         .collect()
 }
 
-fn pkce_challenge(verifier: &str) -> String {
+/// BASE64URL_NOPAD(SHA-256(verifier)), the S256 PKCE challenge.
+pub fn pkce_challenge(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 

@@ -45,6 +45,7 @@ pub mod caveman;
 pub mod customization;
 pub mod peripheral;
 pub mod github;
+pub mod mcp_endpoint;
 
 mod subagents;
 

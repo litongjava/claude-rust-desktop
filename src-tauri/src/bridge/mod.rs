@@ -479,6 +479,7 @@ impl BridgeServer {
             keys: access_keys,
             server_mode: options.is_server_mode(),
             allowed_origins: allowed_origin_strings.clone(),
+            mcp_server: options.enable_mcp_server,
         });
         let policy_for_middleware = policy.clone();
         let auth_middleware = middleware::from_fn(move |mut req: Request<axum::body::Body>, next: Next| {
@@ -498,6 +499,15 @@ impl BridgeServer {
         let mut app = routes::build_all_routes()
             .merge(server_mode_routes(policy.clone(), options.is_https()))
             .merge(routes::github::routes(options.is_https()));
+        if options.enable_mcp_server {
+            let endpoint = Arc::new(routes::mcp_endpoint::McpEndpoint::new(
+                self.data_dir.as_ref(),
+                options.mcp_public_url.clone(),
+                policy.clone(),
+            ));
+            app = app.merge(routes::mcp_endpoint::routes(endpoint));
+            tracing::info!(module = "Bridge", "Remote MCP endpoint enabled at /api/mcp/{{mode}}");
+        }
         if let Some(static_dir) = &options.static_dir {
             let files = tower_http::services::ServeDir::new(static_dir)
                 .fallback(tower_http::services::ServeFile::new(static_dir.join("index.html")));
