@@ -163,6 +163,7 @@ const CUA_PRELUDE_JS: &str = r#"
       return await call('list_windows', { app });
     },
     async getApp(app, opts = {}) {
+      await call('__assert_app_allowed', { app });
       const handle = bindApp(app, opts.windowId || opts.window_id);
       if (opts.initialState === true) {
         await handle.getAXState(opts);
@@ -204,6 +205,23 @@ impl ToolCallHandler for CuaToolHandler {
         request: ToolCallRequest,
         _cancellation: Cancellation,
     ) -> std::result::Result<Value, ToolCallError> {
+        if request.name == "__assert_app_allowed" {
+            let app = request
+                .args
+                .get("app")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if deepseek_code_computer_use::contract::is_denied_password_manager(app) {
+                return Err(ToolCallError::new(
+                    "safety_denied",
+                    format!(
+                        "safety denial: refusing to observe or interact with password manager '{app}'"
+                    ),
+                ));
+            }
+            return Ok(json!({ "allowed": true }));
+        }
+
         if request.name == "__emit_image" {
             let b64 = request
                 .args
@@ -583,6 +601,25 @@ mod tests {
         rt.reset().await.unwrap();
         let r3 = rt.eval("return typeof app;", None).await.unwrap();
         assert_eq!(r3["value"], "undefined");
+    }
+
+    #[tokio::test]
+    async fn cua_get_app_immediately_denies_password_managers() {
+        let session = Arc::new(CuaSession::new(Arc::new(StubBackend)));
+        let rt = CuaReplRuntime::new(session).unwrap();
+        let res = rt
+            .eval("await cua.getApp('1Password');", None)
+            .await
+            .unwrap();
+        assert_eq!(res["success"], false, "{res}");
+        assert_eq!(res["is_error"], true, "{res}");
+        assert!(
+            res["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("safety denial"),
+            "expected safety denial error: {res}"
+        );
     }
 
     #[test]

@@ -5,22 +5,30 @@
 //! without disturbing the user's primary desktop or stealing focus.
 
 use crate::contract::{CuaError, CuaResult, DesktopCloseOutcome, DesktopInfo, LaunchedProcess};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, CreateDesktopW, SetThreadDesktop, DESKTOP_CONTROL_FLAGS, HDESK,
+    CloseDesktop, CreateDesktopW, EnumDesktopWindows, SetThreadDesktop, DESKTOP_CONTROL_FLAGS,
+    HDESK,
 };
 use windows::Win32::System::Threading::{
-    CreateProcessW, OpenProcess, TerminateProcess, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-    PROCESS_TERMINATE, STARTUPINFOW,
+    CreateProcessW, OpenProcess, ResumeThread, TerminateProcess, CREATE_SUSPENDED,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW,
 };
 use windows::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
 // Standard Win32 DESKTOP_ALL_ACCESS (0x01FF | STANDARD_RIGHTS_REQUIRED = 0x000F01FF).
 const DESKTOP_ALL_ACCESS: u32 = 0x000F_01FF;
@@ -39,6 +47,7 @@ pub struct IsolatedDesktop {
     name: String,
     desktop_path: String,
     hdesk_raw: isize,
+    hjob_raw: isize,
     tx: mpsc::Sender<WorkerMsg>,
     thread: Option<std::thread::JoinHandle<()>>,
     launched_pids: Mutex<Vec<u32>>,
@@ -132,10 +141,28 @@ impl IsolatedDesktop {
             }
         }
 
+        let hjob_raw = unsafe {
+            CreateJobObjectW(None, PCWSTR::null())
+                .ok()
+                .map(|job| {
+                    let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                    let _ = SetInformationJobObject(
+                        job,
+                        JobObjectExtendedLimitInformation,
+                        &info as *const _ as *const std::ffi::c_void,
+                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                    );
+                    job.0 as isize
+                })
+                .unwrap_or(0)
+        };
+
         Ok(Self {
             name,
             desktop_path,
             hdesk_raw,
+            hjob_raw,
             tx,
             thread: Some(handle),
             launched_pids: Mutex::new(Vec::new()),
@@ -187,13 +214,18 @@ impl IsolatedDesktop {
         let mut pi = PROCESS_INFORMATION::default();
 
         unsafe {
+            let creation_flags = if self.hjob_raw != 0 {
+                CREATE_SUSPENDED
+            } else {
+                PROCESS_CREATION_FLAGS(0)
+            };
             CreateProcessW(
                 PCWSTR::null(),
                 PWSTR(wide_cmdline.as_mut_ptr()),
                 None,
                 None,
                 false,
-                PROCESS_CREATION_FLAGS(0),
+                creation_flags,
                 None,
                 PCWSTR::null(),
                 &si,
@@ -206,6 +238,11 @@ impl IsolatedDesktop {
                 ))
             })?;
             let pid = pi.dwProcessId;
+            if self.hjob_raw != 0 {
+                let job = HANDLE(self.hjob_raw as *mut std::ffi::c_void);
+                let _ = AssignProcessToJobObject(job, pi.hProcess);
+                let _ = ResumeThread(pi.hThread);
+            }
             let _ = CloseHandle(pi.hThread);
             let _ = CloseHandle(pi.hProcess);
             self.launched_pids.lock().unwrap().push(pid);
@@ -229,6 +266,11 @@ impl IsolatedDesktop {
             let _ = handle.join();
         }
         unsafe {
+            if self.hjob_raw != 0 {
+                let job = HANDLE(self.hjob_raw as *mut std::ffi::c_void);
+                let _ = CloseHandle(job);
+                self.hjob_raw = 0;
+            }
             let _ = CloseDesktop(HDESK(self.hdesk_raw as *mut std::ffi::c_void));
         }
         DesktopCloseOutcome {
@@ -238,10 +280,48 @@ impl IsolatedDesktop {
         }
     }
 
+    fn collect_desktop_window_pids(&self) -> Vec<u32> {
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let pids = &mut *(lparam.0 as *mut BTreeSet<u32>);
+            let mut pid: u32 = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 {
+                pids.insert(pid);
+            }
+            BOOL(1)
+        }
+        let mut pids = BTreeSet::new();
+        let desk = HDESK(self.hdesk_raw as *mut std::ffi::c_void);
+        unsafe {
+            let _ = EnumDesktopWindows(
+                desk,
+                Some(enum_cb),
+                LPARAM(&mut pids as *mut BTreeSet<u32> as isize),
+            );
+        }
+        let self_pid = std::process::id();
+        pids.into_iter().filter(|&p| p != self_pid).collect()
+    }
+
     fn terminate_launched(&self) -> Vec<u32> {
-        let pids = std::mem::take(&mut *self.launched_pids.lock().unwrap());
+        let mut candidates = BTreeSet::new();
+        for pid in std::mem::take(&mut *self.launched_pids.lock().unwrap()) {
+            candidates.insert(pid);
+        }
+        // Also sweep any MSIX/packaged child processes that still own windows on this desktop.
+        for pid in self.collect_desktop_window_pids() {
+            candidates.insert(pid);
+        }
+
+        if self.hjob_raw != 0 {
+            unsafe {
+                let job = HANDLE(self.hjob_raw as *mut std::ffi::c_void);
+                let _ = TerminateJobObject(job, 0);
+            }
+        }
+
         let mut terminated = Vec::new();
-        for pid in pids {
+        for pid in candidates {
             unsafe {
                 if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
                     if TerminateProcess(handle, 0).is_ok() {
@@ -264,6 +344,10 @@ impl Drop for IsolatedDesktop {
                 let _ = handle.join();
             }
             unsafe {
+                if self.hjob_raw != 0 {
+                    let _ = CloseHandle(HANDLE(self.hjob_raw as *mut std::ffi::c_void));
+                    self.hjob_raw = 0;
+                }
                 let _ = CloseDesktop(HDESK(self.hdesk_raw as *mut std::ffi::c_void));
             }
         }
