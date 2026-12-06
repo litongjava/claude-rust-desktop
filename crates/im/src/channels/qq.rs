@@ -19,7 +19,7 @@ use crate::channel::{
     ImChannel, InboundEvent, InboundMessage, LoginSession, OutboundMessage, StreamMode,
 };
 use crate::channels::wechat::render_qr_svg;
-use crate::state::{AccountRecord, ImStateStore};
+use crate::state::{AccountRecord, ImStateStore, PendingNotification};
 use crate::{ImError, ImResult};
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -41,8 +41,13 @@ pub const QQ_TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";
 pub const QQ_BIND_BASE: &str = "https://q.qq.com";
 /// Group and C2C messages (`1 << 25`).
 const INTENT_GROUP_AND_C2C: u64 = 1 << 25;
-/// Replies the platform accepts for one inbound message.
-pub const PASSIVE_REPLIES_PER_MESSAGE: u32 = 5;
+/// Replies the platform accepts for one inbound private message.
+pub const C2C_PASSIVE_REPLIES: u32 = 4;
+/// Replies the platform accepts for one inbound group @-message.
+pub const GROUP_PASSIVE_REPLIES: u32 = 5;
+/// The platform's refusal of a Markdown message (the bot lacks Markdown
+/// permission); the same content is then sent as plain text.
+const MARKDOWN_REFUSED: i64 = 40_034_090;
 const C2C_REPLY_WINDOW: Duration = Duration::from_secs(60 * 60);
 const GROUP_REPLY_WINDOW: Duration = Duration::from_secs(5 * 60);
 const BIND_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -86,11 +91,11 @@ struct ReplyWindow {
 
 impl ReplyWindow {
     fn open(&self) -> bool {
-        let limit = match self.scope {
-            Scope::User => C2C_REPLY_WINDOW,
-            Scope::Group => GROUP_REPLY_WINDOW,
+        let (replies, window) = match self.scope {
+            Scope::User => (C2C_PASSIVE_REPLIES, C2C_REPLY_WINDOW),
+            Scope::Group => (GROUP_PASSIVE_REPLIES, GROUP_REPLY_WINDOW),
         };
-        self.used < PASSIVE_REPLIES_PER_MESSAGE && self.received.elapsed() < limit
+        self.used < replies && self.received.elapsed() < window
     }
 }
 
@@ -191,8 +196,8 @@ impl QqChannel {
         scope: Scope,
         id: &str,
         body: &Value,
-    ) -> ImResult<Value> {
-        let token = self.token(account).await?;
+    ) -> Result<Value, QqSendError> {
+        let token = self.token(account).await.map_err(QqSendError::Other)?;
         let path = match scope {
             Scope::User => format!("/v2/users/{id}/messages"),
             Scope::Group => format!("/v2/groups/{id}/messages"),
@@ -205,7 +210,7 @@ impl QqChannel {
             .json(body)
             .send()
             .await
-            .map_err(|e| ImError::Transport(format!("qq send failed: {e}")))?;
+            .map_err(|e| QqSendError::Other(ImError::Transport(format!("qq send failed: {e}"))))?;
         let status = response.status();
         let value: Value = response.json().await.unwrap_or(Value::Null);
         if status.is_success()
@@ -215,11 +220,48 @@ impl QqChannel {
         {
             return Ok(value);
         }
-        Err(ImError::Protocol(format!(
-            "qq send refused (HTTP {status}): {} {}",
-            value["code"],
-            value["message"].as_str().unwrap_or("")
-        )))
+        Err(QqSendError::Refused {
+            code: value["code"].as_i64(),
+            message: format!(
+                "qq send refused (HTTP {status}): {} {}",
+                value["code"],
+                value["message"].as_str().unwrap_or("")
+            ),
+        })
+    }
+
+    /// Sends as Markdown, or as plain text when the bot may not send Markdown.
+    async fn post_text(&self, account: &QqAccount, scope: Scope, id: &str, text: &str, reply: Option<(&str, u32)>) -> Result<Value, QqSendError> {
+        let mut body = json!({ "markdown": { "content": text }, "msg_type": 2 });
+        if let Some((msg_id, seq)) = reply {
+            body["msg_id"] = json!(msg_id);
+            body["msg_seq"] = json!(seq);
+        }
+        match self.post_message(account, scope, id, &body).await {
+            Err(QqSendError::Refused { code: Some(MARKDOWN_REFUSED), .. }) => {
+                let mut plain = body;
+                plain["msg_type"] = json!(0);
+                plain["content"] = json!(text);
+                plain.as_object_mut().map(|o| o.remove("markdown"));
+                self.post_message(account, scope, id, &plain).await
+            }
+            other => other,
+        }
+    }
+}
+
+enum QqSendError {
+    /// The platform answered with a refusal.
+    Refused { code: Option<i64>, message: String },
+    Other(ImError),
+}
+
+impl From<QqSendError> for ImError {
+    fn from(err: QqSendError) -> Self {
+        match err {
+            QqSendError::Refused { message, .. } => ImError::Protocol(message),
+            QqSendError::Other(err) => err,
+        }
     }
 }
 
@@ -675,10 +717,14 @@ impl ImChannel for QqChannel {
             supports_media_send: false,
             supports_quote: false,
             supports_qr_login: true,
-            max_text_chars: 2_000,
+            max_text_chars: 4_000,
             max_file_bytes: 0,
-            reply_window_quota: Some(PASSIVE_REPLIES_PER_MESSAGE),
+            reply_window_quota: Some(C2C_PASSIVE_REPLIES),
         }
+    }
+
+    fn format_final_reply(&self, text: &str, limit: usize) -> Option<Vec<OutboundMessage>> {
+        Some(crate::channels::feishu::markdown::split_reply(text, limit))
     }
 
     async fn status(&self) -> ChannelStatus {
@@ -782,7 +828,6 @@ impl ImChannel for QqChannel {
                 .collect::<Vec<_>>()
                 .join(", ");
         }
-        let mut body = json!({ "content": text, "msg_type": 0 });
         let key = (target.account_id.clone(), target.chat_id.clone());
         let passive = {
             let mut windows = self.windows.lock().await;
@@ -794,18 +839,29 @@ impl ImChannel for QqChannel {
                 _ => None,
             }
         };
-        if let Some((msg_id, seq)) = &passive {
-            body["msg_id"] = json!(msg_id);
-            body["msg_seq"] = json!(seq);
+        if passive.is_none() && !msg.proactive {
+            // The replies to this message are used up: keep the rest of the
+            // answer until the user writes again, when the hub sends it on.
+            self.state
+                .enqueue_pending_notification(PendingNotification {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    target: target.clone(),
+                    text,
+                    file_path: None,
+                    created_at: Utc::now(),
+                })
+                .await?;
+            return Ok(DeliveryReceipt { message_id: format!("queued-{}", uuid::Uuid::new_v4()), sent_at: Utc::now() });
         }
-        let response = match self.post_message(&account, scope, id, &body).await {
+        let reply = passive.as_ref().map(|(msg_id, seq)| (msg_id.as_str(), *seq));
+        let response = match self.post_text(&account, scope, id, &text, reply).await {
             Ok(response) => response,
-            // Without a reply to quote, the platform's active quota decides;
-            // a refusal queues the message until the user writes again.
-            Err(ImError::Protocol(reason)) if passive.is_none() => {
-                return Err(ImError::ReplyWindowClosed(reason))
+            // A proactive message without a reply to quote meets the
+            // platform's small active quota; its caller queues a refusal.
+            Err(QqSendError::Refused { message, .. }) if passive.is_none() => {
+                return Err(ImError::ReplyWindowClosed(message))
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(err.into()),
         };
         Ok(DeliveryReceipt {
             message_id: response["id"]

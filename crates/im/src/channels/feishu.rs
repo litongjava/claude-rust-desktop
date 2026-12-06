@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 mod login_tests;
 mod long_connection;
-mod markdown;
+pub(crate) mod markdown;
 #[cfg(test)]
 mod reply_tests;
 

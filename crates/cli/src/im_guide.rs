@@ -135,17 +135,17 @@ pub fn guide(channel: &str, extra: &str) -> Option<String> {
      An existing bot from https://q.qq.com works too:
      dcl im login qq --app-id APPID --app-secret APPSECRET
   2. dcl im run, then message the bot in QQ. In a group, add the bot and @ it.
-  QQ accepts up to 5 replies per message you send (within 60 minutes in private
-  chat, 5 minutes in groups); longer answers are cut short, so send another
-  message to continue.",
+  Replies render as Markdown. QQ accepts 4 replies per private message (within
+  60 minutes) and 5 per group @-message (within 5 minutes); the rest of a long
+  answer arrives after your next message.",
             "QQ（QQ 开放平台机器人）
   1. dcl im login qq [--name 备注名]
      用手机 QQ 扫码并确认，会创建一个绑定到你的机器人。
      也可使用 https://q.qq.com 上已有的机器人：
      dcl im login qq --app-id APPID --app-secret APPSECRET
   2. dcl im run，然后在 QQ 里给机器人发消息。群聊中先把机器人拉进群，再 @ 它。
-  QQ 对你发的每条消息最多接受 5 条回复（私聊 60 分钟内、群聊 5 分钟内），
-  超出部分会被截断，再发一条消息即可继续。",
+  回复以 Markdown 显示。QQ 对每条私聊消息最多接受 4 条回复（60 分钟内），
+  群聊 @ 消息 5 条（5 分钟内）；长回答的剩余部分在你下次发消息后补发。",
         ),
         _ => return None,
     };

@@ -29,7 +29,7 @@ fn fence(line: &str) -> Option<(&str, &str)> {
     (width >= 3).then(|| line.split_at(width))
 }
 
-pub(super) fn split_reply(mut text: &str, limit: usize) -> Vec<OutboundMessage> {
+pub(crate) fn split_reply(mut text: &str, limit: usize) -> Vec<OutboundMessage> {
     let limit = if limit == 0 {
         MAX_CARD_CHARS
     } else {

@@ -119,6 +119,12 @@ async fn user_message(
             Json(json!({"code": 40034028, "message": "active quota used up"})),
         );
     }
+    if body["msg_type"] == 2 && body.pointer("/markdown/content").and_then(Value::as_str) == Some("no markdown here") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"code": 40034090, "message": "markdown not allowed"})),
+        );
+    }
     (
         StatusCode::OK,
         Json(json!({"id": format!("r{}", body["msg_seq"])})),
@@ -237,31 +243,35 @@ async fn qr_bind_gateway_and_passive_replies_round_trip() {
         ("hello", "user:OWNER")
     );
 
-    for seq in 1..=PASSIVE_REPLIES_PER_MESSAGE {
-        let receipt = channel
-            .send(
-                &message.target,
-                OutboundMessage::text(format!("part {seq}")),
-            )
-            .await
-            .unwrap();
-        assert_eq!(receipt.message_id, format!("r{seq}"));
+    let texts = ["**part 1**", "no markdown here", "part 3", "part 4"];
+    for (index, text) in texts.iter().enumerate() {
+        let receipt = channel.send(&message.target, OutboundMessage::text(*text)).await.unwrap();
+        assert_eq!(receipt.message_id, format!("r{}", index + 1));
     }
-    let closed = channel
-        .send(&message.target, OutboundMessage::text("one too many"))
-        .await
-        .unwrap_err();
+    // A private message takes four replies; the rest waits for the next message.
+    let queued = channel.send(&message.target, OutboundMessage::text("part 5")).await.unwrap();
+    assert!(queued.message_id.starts_with("queued-"));
+    let pending = state.drain_pending_for(&message.target).await.unwrap();
+    assert_eq!(pending.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["part 5"]);
+    // A proactive message without a reply to quote meets the active quota.
+    let proactive = OutboundMessage { proactive: true, ..OutboundMessage::text("notify") };
+    let closed = channel.send(&message.target, proactive).await.unwrap_err();
     assert!(matches!(closed, ImError::ReplyWindowClosed(_)), "{closed}");
     cancel.cancel();
 
     let sent = mock.sent.lock().unwrap();
-    assert_eq!(sent.len(), 6);
-    for (index, (openid, body)) in sent.iter().take(5).enumerate() {
+    let bodies: Vec<&Value> = sent.iter().map(|(openid, body)| {
         assert_eq!(openid, "OWNER");
-        assert_eq!(
-            (body["msg_id"].as_str(), body["msg_seq"].as_u64()),
-            (Some("in-1"), Some(index as u64 + 1))
-        );
+        body
+    }).collect();
+    assert_eq!(bodies.len(), 6, "4 replies, one Markdown refusal retried as text, one proactive try");
+    assert_eq!((bodies[0]["msg_type"].as_i64(), bodies[0]["markdown"]["content"].as_str()), (Some(2), Some("**part 1**")));
+    assert_eq!((bodies[1]["msg_type"].as_i64(), bodies[1]["msg_seq"].as_u64()), (Some(2), Some(2)));
+    assert_eq!((bodies[2]["msg_type"].as_i64(), bodies[2]["content"].as_str(), bodies[2]["msg_seq"].as_u64()), (Some(0), Some("no markdown here"), Some(2)));
+    assert!(bodies[2].get("markdown").is_none());
+    for body in &bodies[..5] {
+        assert_eq!(body["msg_id"], "in-1");
     }
-    assert!(sent[5].1.get("msg_id").is_none());
+    assert_eq!(bodies[4]["msg_seq"], 4);
+    assert!(bodies[5].get("msg_id").is_none());
 }
