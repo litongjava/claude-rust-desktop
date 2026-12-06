@@ -381,8 +381,12 @@ fn get(id: &'static str) -> (&'static str, &'static str, Value) {
 fn stop() -> (&'static str, &'static str, Value) {
     ("stop", "TaskStop", json!({"task_id":"$start"}))
 }
+/// Writes project settings: the sandbox section lives in `.agents`, the
+/// permission rules in `.claude`.
 fn settings(h: &Harness, value: Value) {
-    let dir = h.workspace.join(".claude");
+    let dir = h
+        .workspace
+        .join(if value.get("sandbox").is_some() { ".agents" } else { ".claude" });
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("settings.json"), value.to_string()).unwrap();
 }
