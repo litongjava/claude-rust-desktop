@@ -93,10 +93,17 @@ fn publish_mode(session: &str, mode: &str) {
     }
 }
 
-/// Saves a remembered allow rule to the project's `.claude/settings.local.json`,
-/// as the reference CLI does, so later sessions keep it.
+/// Saves a remembered allow rule so later sessions keep it: tool rules go to
+/// the project's `.claude/settings.local.json`, as the reference CLI does;
+/// sandbox hosts go to `.agents/settings.local.json`, where the sandbox
+/// settings live.
 pub fn save_local(session: &Session, rule: &str) -> Result<()> {
-    deepseek_code_core::services::permission_updates::add_local_allow_rule(&session.workspace, &settings_rule(rule))?;
+    use deepseek_code_core::services::permission_updates;
+    if rule.starts_with("SandboxNetwork(") {
+        permission_updates::add_sandbox_host_rule(&session.workspace, &settings_rule(rule))?;
+    } else {
+        permission_updates::add_local_allow_rule(&session.workspace, &settings_rule(rule))?;
+    }
     Ok(())
 }
 

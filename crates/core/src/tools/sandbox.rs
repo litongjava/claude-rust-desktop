@@ -15,16 +15,29 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// The effective `sandbox` settings: user, then project, then local. Domains
-/// from `WebFetch(domain:...)` allow rules are collected as well, since the
-/// reference CLI merges them into the network allowlist.
+/// The project directory holding sandbox settings: `settings.json` (shared)
+/// and `settings.local.json` (this machine; "don't ask again" answers).
+pub const PROJECT_SETTINGS_DIR: &str = ".agents";
+
+/// The project file where remembered sandbox hosts are saved.
+pub fn local_settings_file(workspace: &Path) -> PathBuf {
+    workspace
+        .join(PROJECT_SETTINGS_DIR)
+        .join("settings.local.json")
+}
+
+/// The effective `sandbox` settings: user `config/settings.json`, then the
+/// project's `.agents/settings.json`, then `.agents/settings.local.json`.
+/// Domains from `WebFetch(domain:...)` allow rules in these files are
+/// collected as well, since the reference CLI merges them into the network
+/// allowlist.
 pub fn settings(data_dir: &Path, workspace: &Path) -> Value {
     let mut merged = json!({});
     let mut web_fetch_domains = Vec::new();
     for source in [
         crate::data_layout::DataLayout::from_root(&data_dir).config_file("settings.json"),
-        workspace.join(".claude/settings.json"),
-        workspace.join(".claude/settings.local.json"),
+        workspace.join(PROJECT_SETTINGS_DIR).join("settings.json"),
+        local_settings_file(workspace),
     ] {
         let Some(file) = std::fs::read(&source)
             .ok()
@@ -720,9 +733,9 @@ mod network_tests {
     fn network_lists_add_up_across_sources_with_web_fetch_rules() {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(workspace.path().join(".claude")).unwrap();
+        std::fs::create_dir_all(workspace.path().join(".agents")).unwrap();
         crate::data_layout::write_config_file(data.path().join("config/settings.json"), r#"{"sandbox":{"enabled":true,"network":{"allowedDomains":["github.com"]}},"permissions":{"allow":["WebFetch(domain:docs.rs)","Bash(ls)"]}}"#).unwrap();
-        std::fs::write(workspace.path().join(".claude/settings.json"), r#"{"sandbox":{"network":{"allowedDomains":["*.npmjs.org"],"deniedDomains":["x.npmjs.org"]}}}"#).unwrap();
+        std::fs::write(workspace.path().join(".agents/settings.json"), r#"{"sandbox":{"network":{"allowedDomains":["*.npmjs.org"],"deniedDomains":["x.npmjs.org"]}}}"#).unwrap();
         let policy = policy(
             &settings(data.path(), workspace.path()),
             workspace.path(),
@@ -865,26 +878,38 @@ mod tests {
     fn settings_merge_and_policy_lists_writable_paths() {
         let data = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join(".agents")).unwrap();
         std::fs::create_dir_all(workspace.path().join(".claude")).unwrap();
         crate::data_layout::write_config_file(
             data.path().join("config/settings.json"),
             r#"{"sandbox":{"enabled":true,"network":"deny"}}"#,
         )
         .unwrap();
+        // The project file sets a value; the local file overrides it.
         std::fs::write(
-            workspace.path().join(".claude/settings.local.json"),
+            workspace.path().join(".agents/settings.json"),
+            r#"{"sandbox":{"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["/var/cache/shared"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            workspace.path().join(".agents/settings.local.json"),
             r#"{"sandbox":{"filesystem":{"allowWrite":["/var/cache/x"]}}}"#,
         )
         .unwrap();
+        // `.claude` settings no longer configure the sandbox.
+        std::fs::write(
+            workspace.path().join(".claude/settings.json"),
+            r#"{"sandbox":{"network":"allow","filesystem":{"allowWrite":["/claude"]}},"permissions":{"allow":["WebFetch(domain:claude.example)"]}}"#,
+        )
+        .unwrap();
         let merged = settings(data.path(), workspace.path());
+        assert_eq!(merged["webFetchDomains"], json!([]));
         let policy = policy(&merged, workspace.path(), data.path(), &[]).unwrap();
         assert_eq!(policy["network"], false);
-        assert_eq!(policy["allow_unsandboxed"], true);
-        assert!(policy["writable"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p == "/var/cache/x"));
+        assert_eq!(policy["allow_unsandboxed"], false);
+        let writable = policy["writable"].as_array().unwrap();
+        assert!(writable.iter().any(|p| p == "/var/cache/x"));
+        assert!(!writable.iter().any(|p| p == "/var/cache/shared" || p == "/claude"));
         assert!(super::policy(
             &json!({"enabled":false}),
             workspace.path(),

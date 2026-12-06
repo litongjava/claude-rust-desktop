@@ -635,8 +635,19 @@ impl Drop for Cleanup {
 /// Saves an allow rule to `.claude/settings.local.json`, where the reference
 /// CLI keeps "Yes, and don't ask again" answers. Returns the file written.
 pub fn add_local_allow_rule(workspace: &Path, rule: &str) -> Result<PathBuf> {
+    add_allow_rule_to(&workspace.join(".claude").join("settings.local.json"), rule)
+}
+
+/// Saves a sandbox host the user chose not to be asked about again, as a
+/// `WebFetch(domain:...)` allow rule in `.agents/settings.local.json`, the
+/// file the sandbox reads it back from. Returns the file written.
+pub fn add_sandbox_host_rule(workspace: &Path, rule: &str) -> Result<PathBuf> {
+    add_allow_rule_to(&crate::tools::sandbox::local_settings_file(workspace), rule)
+}
+
+fn add_allow_rule_to(path: &Path, rule: &str) -> Result<PathBuf> {
     crate::permissions::patterns::validate(rule)?;
-    let path = workspace.join(".claude").join("settings.local.json");
+    let path = path.to_path_buf();
     let _lock = lock_settings(&path)?;
     let mut edit = read_settings(&path)?;
     apply_rules_edit(&mut edit, 0, "addRules", &[rule.to_owned()]);
@@ -1084,6 +1095,26 @@ mod tests {
         assert_eq!(saved["permissions"]["allow"], json!(["Read", "WebFetch(domain:example.com)"]));
         let loaded = load_settings(&temp.path().join("data"), workspace, true).unwrap();
         assert_eq!(loaded.rules.get("WebFetch(domain:example.com)"), Some(&PermissionAction::Allow));
+    }
+
+    #[test]
+    fn sandbox_hosts_are_saved_where_the_sandbox_reads_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path();
+        let path = add_sandbox_host_rule(workspace, "WebFetch(domain:pypi.org)").unwrap();
+        assert_eq!(path, workspace.join(".agents").join("settings.local.json"));
+        assert!(!workspace.join(".claude").exists());
+        std::fs::create_dir_all(workspace.join(".agents")).unwrap();
+        std::fs::write(
+            workspace.join(".agents").join("settings.json"),
+            json!({"sandbox":{"enabled":true,"network":{"allowedDomains":["crates.io"]}}}).to_string(),
+        )
+        .unwrap();
+        let settings = crate::tools::sandbox::settings(&temp.path().join("data"), workspace);
+        let policy =
+            crate::tools::sandbox::policy(&settings, workspace, &temp.path().join("data"), &[])
+                .unwrap();
+        assert_eq!(policy["network_rules"]["allowed"], json!(["crates.io", "pypi.org"]));
     }
 
     /// The lenient CLI path keeps skipping malformed entries; the strict path a
