@@ -38,7 +38,8 @@ dcl 已有沙箱，按 Claude Code 的设计实现，默认关闭。用户文档
 
 参考 Codex `protocol/src/permissions.rs` 的 protected metadata（`.git`、`.codex`、`.agents`）和 `linux-sandbox/README.md` 的挂载顺序。
 
-- 默认受保护：每个可写根目录下的 `.git`、`.agents`、`.claude`、`.deepseek-code`。`.git` 为文件时（worktree 的 `gitdir:` 指针），同时保护文件本身和它指向的 git 目录。
+- 默认受保护：每个可写根目录下的 `.git/hooks`、`.git/config`、`.agents`、`.claude`、`.deepseek-code`。`.git` 为文件时（worktree 的 `gitdir:` 指针），保护文件本身和它所指仓库（commondir）的 `hooks`、`config`。
+- 实现时的调整（2026-12-06）：沙箱已默认开启，保护整个 `.git` 会让所有 agent 的 `git commit` 默认失败（Super Agent 的 Coder/Tester 流程直接卡死）。能逃出沙箱的是钩子和可指定程序的配置，`git commit` 不写这两处，因此只保护它们。缺失的 `.git` 不放占位目录：空 `.git` 会被 dcl 的记忆作用域、git 快照和会话身份当作仓库。Linux 只为缺失的 `.agents`、`.claude`、`.git/hooks` 建空占位目录，随命令结束（后台命令随任务结束）在仍为空时删除。
 - 配置：`sandbox.filesystem.protect`（追加）和 `sandbox.filesystem.allowWriteProtected`（显式放开某个默认项，例如需要沙箱内 `git commit` 时放开 `.git`）。
 - Linux：在 `--bind <root> <root>` 之后追加 `--ro-bind <root>/.git <root>/.git`；路径不存在时挂 `/dev/null` 到第一个不存在的组件上，防止沙箱内新建同名目录绕过（Codex 同样做法）。路径中有符号链接时同样处理。
 - macOS：在 `allow file-write*` 之后追加 `(deny file-write* (subpath ".../.git"))`，SBPL 后写的规则优先。

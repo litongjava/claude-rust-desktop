@@ -2359,6 +2359,7 @@ pub(crate) async fn tool_bash_async(
         .get("__sandbox")
         .filter(|policy| policy.is_object())
         .filter(|policy| pty_size.is_none() || policy["explicit"] != false);
+    let mut placeholders = sandbox::Placeholders::default();
     let mut cmd = match sandbox_policy {
         Some(policy) if input["dangerouslyDisableSandbox"] == true => {
             anyhow::ensure!(policy["allow_unsandboxed"] != false, "Running commands outside the sandbox is disabled by sandbox.allowUnsandboxedCommands");
@@ -2369,7 +2370,8 @@ pub(crate) async fn tool_bash_async(
             cmd
         }
         Some(policy) => {
-            let (program, args) = sandbox::wrap(policy, &shell_exe)?;
+            let (program, args, held) = sandbox::wrap(policy, &shell_exe)?;
+            placeholders = held;
             let mut cmd = Command::new(program);
             cmd.args(args);
             if let Some(role) = brush_role_arg {
@@ -2577,7 +2579,10 @@ pub(crate) async fn tool_bash_async(
         script.write_all(command.as_bytes())?;
         cmd_script = Some(script);
     }
-    let mut wsl_guard = None;
+    // WSL and the sandbox never combine (refused above), so one slot keeps
+    // whichever must outlive the process.
+    let mut wsl_guard = (!placeholders.is_empty())
+        .then(|| crate::services::wsl::Guard::holding(std::mem::take(&mut placeholders)));
     if let Some(settings) = &resolved.wsl {
         let (launched, guard) =
             crate::services::wsl::launch(settings, Path::new(&safe_cwd), Some(&command))
@@ -2666,6 +2671,10 @@ pub(crate) async fn tool_bash_async(
     #[cfg(not(any(target_os = "linux", windows)))]
     let _ = pty_size;
     if detach {
+        // A detached command outlives this call: its placeholders stay.
+        if resolved.wsl.is_none() {
+            std::mem::forget(wsl_guard.take());
+        }
         let directory = crate::runtime::resolve_default_data_dir()?
             .join("tasks/detached-shells")
             .join(uuid::Uuid::new_v4().to_string());
@@ -2719,6 +2728,15 @@ pub(crate) async fn tool_bash_async(
         )
         .await?;
         let mut result = annotate(result);
+        if let Some(policy) = sandbox_policy.filter(|_| input["dangerouslyDisableSandbox"] != true)
+        {
+            if let (Some(note), Some(object)) = (
+                sandbox::protected_failure(policy, &result),
+                result.as_object_mut(),
+            ) {
+                object.insert("sandbox_protected".into(), serde_json::json!(note));
+            }
+        }
         // Name refused hosts: an HTTPS client often reports only a reset.
         if let (Some(policy), Some(mark)) = (filtered, mark) {
             let hosts = sandbox::blocked_since(policy, mark);

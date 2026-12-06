@@ -452,7 +452,7 @@ pub(crate) async fn execute(input: Value, cwd: &str) -> Result<Value> {
         None => std::env::temp_dir().join(format!("{TEMP_PREFIX}{}.py", uuid::Uuid::new_v4())),
     };
     let script_arg = display_script_path(&script);
-    let command = build_command(&input, &interpreter, &script_arg, &workdir, &env)?;
+    let (command, guard) = build_command(&input, &interpreter, &script_arg, &workdir, &env)?;
     if let Err(error) = write_script(&script, code, saved) {
         if !saved {
             let _ = std::fs::remove_file(&script);
@@ -507,7 +507,7 @@ pub(crate) async fn execute(input: Value, cwd: &str) -> Result<Value> {
             "python",
             description,
             &display,
-            None,
+            guard,
             Interaction::None,
         )
     } else {
@@ -517,7 +517,7 @@ pub(crate) async fn execute(input: Value, cwd: &str) -> Result<Value> {
             "python",
             description,
             &display,
-            None,
+            guard,
         )
         .await
     };
@@ -766,16 +766,20 @@ fn write_script(script: &Path, code: &str, saved: bool) -> Result<()> {
         .with_context(|| format!("Cannot write the Python script {}", script.display()))
 }
 
+/// The command, and the guard that must live until its process ends.
 fn build_command(
     input: &Value,
     interpreter: &ResolvedInterpreter,
     script: &Path,
     workdir: &Path,
     env: &[(String, String)],
-) -> Result<Command> {
+) -> Result<(Command, Option<crate::services::wsl::Guard>)> {
+    let mut placeholders = sandbox::Placeholders::default();
     let mut command = match input.get("__sandbox").filter(|value| value.is_object()) {
         Some(policy) => {
-            let (program, args) = sandbox::wrap(policy, &interpreter.program.to_string_lossy())?;
+            let (program, args, held) =
+                sandbox::wrap(policy, &interpreter.program.to_string_lossy())?;
+            placeholders = held;
             let mut command = Command::new(program);
             command.args(args);
             command.args(&interpreter.args);
@@ -787,6 +791,8 @@ fn build_command(
             command
         }
     };
+    let guard =
+        (!placeholders.is_empty()).then(|| crate::services::wsl::Guard::holding(placeholders));
     command.args(["-X", "utf8", "-u"]).arg(script);
     command.current_dir(workdir).kill_on_drop(true);
     #[cfg(windows)]
@@ -800,7 +806,7 @@ fn build_command(
         "PYTHONPATH",
         merged_pythonpath(workdir, env, inherited.as_deref())?,
     );
-    Ok(command)
+    Ok((command, guard))
 }
 
 fn merged_pythonpath(
@@ -1154,7 +1160,8 @@ mod tests {
             workspace.path(),
             &[],
         )
-        .unwrap();
+        .unwrap()
+        .0;
         assert_eq!(
             plain.as_std().get_program().to_string_lossy(),
             "/usr/bin/python3"
@@ -1174,7 +1181,7 @@ mod tests {
         );
         #[cfg(unix)]
         {
-            let wrapped = wrapped.unwrap();
+            let wrapped = wrapped.unwrap().0;
             let program = wrapped.as_std().get_program().to_string_lossy();
             assert!(
                 program.ends_with("bwrap") || program == "/usr/bin/sandbox-exec",

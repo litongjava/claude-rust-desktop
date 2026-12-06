@@ -1,13 +1,20 @@
 //! Upstream filesystem.ts: these require edit approval, not a blanket read ban.
 use std::path::{Path, PathBuf};
 
+/// Metadata folders that steer later runs: repository hooks and config,
+/// agent and sandbox settings, and dcl's own data. Edits need approval, and
+/// the sandbox keeps them read-only at the top of every writable root.
+pub const PROTECTED_METADATA: [&str; 4] = [".git", ".agents", ".claude", ".deepseek-code"];
+
 fn sensitive(path: &Path) -> bool {
     let parts: Vec<_> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
         .collect();
     for (i, part) in parts.iter().enumerate() {
-        if [".git", ".vscode", ".idea", ".claude", ".deepseek-code"].contains(&part.as_str()) {
+        if PROTECTED_METADATA.contains(&part.as_str())
+            || [".vscode", ".idea"].contains(&part.as_str())
+        {
             if part == ".claude" && parts.get(i + 1).is_some_and(|p| p == "worktrees") {
                 continue;
             }
@@ -152,6 +159,7 @@ mod tests {
             ".vscode/settings.json",
             ".idea/a",
             ".claude/settings.json",
+            ".agents/settings.json",
             ".deepseek-code/settings.json",
             ".deepseek-code/config.json",
         ] {

@@ -6,6 +6,7 @@ pub mod manager;
 pub mod rules;
 pub mod patterns;
 mod protected_paths;
+pub use protected_paths::PROTECTED_METADATA;
 pub mod shell_read_only;
 pub mod web_fetch;
 pub mod audit;

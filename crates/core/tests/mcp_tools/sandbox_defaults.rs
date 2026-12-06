@@ -61,7 +61,7 @@ fn default_bash_sandbox_can_reach_a_local_http_server() {
         &[],
     )
     .unwrap();
-    let (program, args) = sandbox::wrap(&policy, "/bin/sh").unwrap();
+    let (program, args, _placeholders) = sandbox::wrap(&policy, "/bin/sh").unwrap();
     let output = std::process::Command::new(program)
         .args(args)
         .args([

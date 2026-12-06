@@ -86,11 +86,32 @@ pub async fn linux_path(settings: &WslSettings, path: &Path) -> Result<String> {
     output(command).await
 }
 
-/// Removing the lease also works when a future is dropped before Linux starts.
-pub struct Guard(tempfile::TempDir);
+/// Lives as long as the launched process. For WSL it is the lease, whose
+/// removal also works when a future is dropped before Linux starts; other
+/// launchers hold whatever must outlive the process, such as the sandbox's
+/// placeholder folders.
+pub struct Guard {
+    lease: Option<tempfile::TempDir>,
+    _held: Option<Box<dyn Send + Sync>>,
+}
 impl Guard {
+    fn lease(dir: tempfile::TempDir) -> Self {
+        Self {
+            lease: Some(dir),
+            _held: None,
+        }
+    }
+    /// A guard that only keeps `value` alive until the process ends.
+    pub fn holding(value: impl Send + Sync + 'static) -> Self {
+        Self {
+            lease: None,
+            _held: Some(Box::new(value)),
+        }
+    }
     pub fn cancel(&self) {
-        let _ = std::fs::write(self.0.path().join("cancel"), b"cancel");
+        if let Some(lease) = &self.lease {
+            let _ = std::fs::write(lease.path().join("cancel"), b"cancel");
+        }
     }
 }
 impl Drop for Guard {
@@ -150,8 +171,9 @@ pub async fn launch(settings: &WslSettings, cwd: &Path, text: Option<&str>) -> R
             .any(|name| name == distribution),
         "WSL distribution is not installed: {distribution}"
     );
-    let guard = Guard(tempfile::Builder::new().prefix("dcl-wsl-").tempdir()?);
-    let lease = linux_path(settings, guard.0.path()).await?;
+    let dir = tempfile::Builder::new().prefix("dcl-wsl-").tempdir()?;
+    let lease = linux_path(settings, dir.path()).await?;
+    let guard = Guard::lease(dir);
     let cwd = linux_path(settings, cwd).await?;
     Ok(Launch {
         program: executable()?,

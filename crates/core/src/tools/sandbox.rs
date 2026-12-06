@@ -156,7 +156,12 @@ pub fn set_mode_override(mode: Option<Mode>) {
 
 fn mode_override() -> Option<Mode> {
     let set = *MODE_OVERRIDE.read().unwrap_or_else(|e| e.into_inner());
-    set.or_else(|| std::env::var(MODE_ENV).ok().as_deref().and_then(Mode::parse))
+    set.or_else(|| {
+        std::env::var(MODE_ENV)
+            .ok()
+            .as_deref()
+            .and_then(Mode::parse)
+    })
 }
 
 /// The effective mode for these merged settings and where it came from.
@@ -170,7 +175,10 @@ fn resolve_mode_with(settings: &Value, launch: Option<Mode>) -> (Mode, ModeSourc
         return (mode, ModeSource::Launch);
     }
     if let Some(mode) = settings["mode"].as_str() {
-        return (Mode::parse(mode).unwrap_or(Mode::ReadOnly), ModeSource::Settings);
+        return (
+            Mode::parse(mode).unwrap_or(Mode::ReadOnly),
+            ModeSource::Settings,
+        );
     }
     match settings["enabled"].as_bool() {
         Some(true) => (Mode::WorkspaceWrite, ModeSource::Settings),
@@ -181,10 +189,7 @@ fn resolve_mode_with(settings: &Value, launch: Option<Mode>) -> (Mode, ModeSourc
 
 /// The mode commands actually run with: Full Access in bypass mode turns the
 /// sandbox off, as does a defaulted mode without a usable backend.
-pub fn effective_mode(
-    settings: &Value,
-    mode: crate::permissions::PermissionMode,
-) -> Mode {
+pub fn effective_mode(settings: &Value, mode: crate::permissions::PermissionMode) -> Mode {
     if mode == crate::permissions::PermissionMode::BypassPermissions
         && crate::permissions::full_access()
     {
@@ -295,6 +300,60 @@ pub fn effective_policy(
     policy(settings, workspace, data_dir, extra_writable)
 }
 
+/// Paths that stay read-only inside writable roots: the metadata folders at
+/// the top of the workspace and of each `filesystem.allowWrite` entry (for
+/// `.git`, its hooks and config), minus `filesystem.allowWriteProtected`,
+/// plus `filesystem.protect` (relative entries apply to every root, absolute
+/// ones as given).
+fn protected_paths(settings: &Value, workspace: &Path, read_only: bool) -> Vec<String> {
+    let filesystem = &settings["filesystem"];
+    let list = |key: &str| -> Vec<String> {
+        filesystem[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|entry| entry.trim_end_matches(['/', '\\']).to_owned())
+            .filter(|entry| !entry.is_empty())
+            .collect()
+    };
+    let released = list("allowWriteProtected");
+    // Of `.git`, only what git runs outside the sandbox: hooks, and the
+    // config that can name programs (core.hooksPath, core.fsmonitor, aliases).
+    // Commits, branches and checkouts keep working.
+    let mut names: Vec<String> = crate::permissions::PROTECTED_METADATA
+        .iter()
+        .filter(|name| !released.iter().any(|entry| entry == *name))
+        .flat_map(|name| match *name {
+            ".git" => vec![".git/hooks".to_owned(), ".git/config".to_owned()],
+            other => vec![other.to_owned()],
+        })
+        .collect();
+    let mut paths = Vec::new();
+    for entry in list("protect") {
+        if Path::new(&entry).is_absolute() {
+            paths.push(entry);
+        } else if !names.contains(&entry) {
+            names.push(entry);
+        }
+    }
+    if read_only {
+        // Nothing but the temp directory is writable.
+        return paths;
+    }
+    let mut roots = vec![workspace.to_path_buf()];
+    roots.extend(list("allowWrite").into_iter().map(PathBuf::from));
+    for root in roots {
+        for name in &names {
+            let path = root.join(name).to_string_lossy().into_owned();
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
 /// What the tool receives when the sandbox is on: writable paths and network.
 pub fn policy(
     settings: &Value,
@@ -334,6 +393,7 @@ pub fn policy(
                 .map(str::to_owned),
         );
     }
+    let protected = protected_paths(settings, workspace, read_only);
     let network = &settings["network"];
     let strings = |value: &Value| {
         value
@@ -358,6 +418,7 @@ pub fn policy(
         // keeps PTY and WSL commands from running unwrapped.
         "explicit": source != ModeSource::Default,
         "writable": writable,
+        "protected": protected,
         "network": network_on,
         "network_rules": rules,
         "allow_unsandboxed": settings["allowUnsandboxedCommands"] != false,
@@ -834,12 +895,214 @@ pub(crate) fn available_backend(_policy: &Value) -> Option<&'static str> {
     None
 }
 
-/// The program and leading arguments that run `shell` inside the sandbox.
-pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
+/// Empty folders created where a protected path was missing, so the sandbox
+/// can mount over them and the command cannot create the path itself. Each
+/// is counted across this process's running commands and removed, when
+/// still empty, after the last of them ends.
+#[derive(Default)]
+pub struct Placeholders(Vec<PathBuf>);
+
+static PLACEHOLDERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    std::sync::LazyLock::new(Default::default);
+
+impl Placeholders {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Makes `path` exist for the command; false when something else
+    /// created it meanwhile (it is then protected as an existing path).
+    fn hold(&mut self, path: &Path) -> Result<()> {
+        let mut held = PLACEHOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = held.get_mut(path) {
+            *count += 1;
+        } else {
+            match std::fs::create_dir(path) {
+                Ok(()) => {
+                    held.insert(path.to_path_buf(), 1);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "Preparing the protected path {} for the sandbox",
+                            path.display()
+                        )
+                    })
+                }
+            }
+        }
+        self.0.push(path.to_path_buf());
+        Ok(())
+    }
+}
+
+impl Drop for Placeholders {
+    fn drop(&mut self) {
+        let mut held = PLACEHOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        for path in self.0.drain(..) {
+            let Some(count) = held.get_mut(&path) else {
+                continue;
+            };
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&path);
+                // Fails, and keeps it, when something was written into it.
+                let _ = std::fs::remove_dir(&path);
+            }
+        }
+    }
+}
+
+/// The real paths to keep read-only: each protected path inside a writable
+/// root. Behind a `.git` link file (a worktree or submodule) the hooks and
+/// config of the repository it names are protected, and the file itself so
+/// it cannot be repointed. With `placeholders` (Linux, which can mount only
+/// over something), a missing `.agents`, `.claude` or `.git/hooks` gets an
+/// empty folder; other missing paths are skipped. Without (macOS), missing
+/// paths are listed too. Paths outside every writable root are read-only
+/// already.
+fn protected_targets(
+    policy: &Value,
+    writable: &[&str],
+    mut placeholders: Option<&mut Placeholders>,
+) -> Result<Vec<PathBuf>> {
+    let inside = |path: &Path| writable.iter().any(|root| path.starts_with(root));
+    let mut targets: Vec<PathBuf> = Vec::new();
+    let push = |path: PathBuf, targets: &mut Vec<PathBuf>| {
+        if inside(&path) && !targets.contains(&path) {
+            targets.push(path);
+        }
+    };
+    for entry in policy["protected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let entry = Path::new(entry);
+        let (Some(parent), Some(name)) = (entry.parent(), entry.file_name()) else {
+            continue;
+        };
+        // A missing `.git` is never created: dcl reads its presence as a
+        // repository.
+        let Ok(mut parent) = std::fs::canonicalize(parent) else {
+            continue;
+        };
+        if parent.is_file() && parent.file_name().is_some_and(|n| n == ".git") {
+            let Some(repository) = git_link_repository(&parent) else {
+                continue;
+            };
+            push(parent, &mut targets);
+            parent = repository;
+        }
+        let path = parent.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                // Protect what the link reaches; a dangling link is left alone.
+                if let Ok(target) = std::fs::canonicalize(&path) {
+                    push(target, &mut targets);
+                }
+            }
+            Ok(_) => push(path, &mut targets),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !inside(&path) {
+                    continue;
+                }
+                match placeholders.as_deref_mut() {
+                    None => push(path, &mut targets),
+                    Some(placeholders) if placeholder_allowed(&path) => {
+                        placeholders.hold(&path)?;
+                        push(path, &mut targets);
+                    }
+                    Some(_) => {}
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    Ok(targets)
+}
+
+/// Folders whose empty stand-in changes nothing for dcl or git.
+fn placeholder_allowed(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    name == ".agents"
+        || name == ".claude"
+        || (name == "hooks"
+            && path
+                .parent()
+                .is_some_and(|parent| parent.join("HEAD").is_file()))
+}
+
+/// The repository directory holding hooks and config for a `.git` link
+/// file: its `gitdir:`, or that directory's `commondir` for a worktree.
+fn git_link_repository(file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
+    let gitdir = std::fs::canonicalize(file.parent()?.join(gitdir)).ok()?;
+    match std::fs::read_to_string(gitdir.join("commondir")) {
+        Ok(common) => std::fs::canonicalize(gitdir.join(common.trim())).ok(),
+        Err(_) => Some(gitdir),
+    }
+}
+
+/// Names the protected paths a failed sandboxed command ran into, so the
+/// model can explain the refusal instead of retrying (for example a `git
+/// commit` that cannot write `.git/index.lock`).
+pub fn protected_failure(policy: &Value, result: &Value) -> Option<String> {
+    if result["success"] != false && result["exit_code"].as_i64().is_none_or(|code| code == 0) {
+        return None;
+    }
+    let output = format!(
+        "{}\n{}",
+        result["stderr"].as_str().unwrap_or_default(),
+        result["stdout"].as_str().unwrap_or_default()
+    );
+    if ![
+        "Read-only file system",
+        "Operation not permitted",
+        "Permission denied",
+        "Device or resource busy",
+    ]
+    .iter()
+    .any(|refusal| output.contains(refusal))
+    {
+        return None;
+    }
+    let hit: Vec<&str> = policy["protected"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|path| {
+            let name = Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            output.contains(path)
+                || output.contains(&format!("{name}/"))
+                || output.contains(&format!("'{name}'"))
+        })
+        .collect();
+    (!hit.is_empty()).then(|| format!(
+        "The sandbox keeps {} read-only (protected repository metadata and agent settings). Retrying inside the sandbox fails the same way. If the change is intended, rerun the command with dangerouslyDisableSandbox: true (subject to the usual approval); the user can also list the folder in sandbox.filesystem.allowWriteProtected.",
+        hit.join(", ")
+    ))
+}
+
+/// The program and leading arguments that run `shell` inside the sandbox,
+/// and the placeholder folders that must outlive the command.
+pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>, Placeholders)> {
     // Mount real paths: a writable directory reached through a symbolic link
     // (a linked TMPDIR, or /tmp on macOS) cannot be bound or matched as is.
     let mut writable: Vec<String> = Vec::new();
-    for path in policy["writable"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+    for path in policy["writable"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
         if let Ok(real) = std::fs::canonicalize(path) {
             let real = real.to_string_lossy().into_owned();
             if !writable.contains(&real) {
@@ -864,8 +1127,14 @@ pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
         ]
         .map(String::from)
         .to_vec();
-        for path in writable {
-            args.extend(["--bind".into(), path.into(), path.into()]);
+        for path in &writable {
+            args.extend(["--bind".into(), path.to_string(), path.to_string()]);
+        }
+        // Mounted after the writable roots, so these stay read-only.
+        let mut placeholders = Placeholders::default();
+        for path in protected_targets(policy, &writable, Some(&mut placeholders))? {
+            let path = path.to_string_lossy().into_owned();
+            args.extend(["--ro-bind".into(), path.clone(), path]);
         }
         if !network || filtered {
             args.push("--unshare-net".into());
@@ -881,15 +1150,22 @@ pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
             ]);
         }
         args.push(shell.into());
-        return Ok((bwrap.to_string_lossy().into_owned(), args));
+        return Ok((bwrap.to_string_lossy().into_owned(), args, placeholders));
     }
     if cfg!(target_os = "macos") {
         let quote = |path: &str| format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""));
         let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* (literal \"/dev/null\") (subpath \"/private/tmp\") (subpath \"/private/var/folders\")");
-        for path in writable {
+        for path in &writable {
             profile.push_str(&format!(" (subpath {})", quote(path)));
         }
         profile.push_str(")\n");
+        // Later rules win: protected paths stay read-only, existing or not.
+        for path in protected_targets(policy, &writable, None)? {
+            profile.push_str(&format!(
+                "(deny file-write* (subpath {}))\n",
+                quote(&path.to_string_lossy())
+            ));
+        }
         if !network {
             profile.push_str("(deny network*)\n");
         }
@@ -904,11 +1180,16 @@ pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
                     .map(|(name, value)| format!("{name}={value}")),
             );
             args.push(shell.into());
-            return Ok(("/usr/bin/sandbox-exec".into(), args));
+            return Ok((
+                "/usr/bin/sandbox-exec".into(),
+                args,
+                Placeholders::default(),
+            ));
         }
         return Ok((
             "/usr/bin/sandbox-exec".into(),
             vec!["-p".into(), profile, shell.into()],
+            Placeholders::default(),
         ));
     }
     bail!("The sandbox is enabled but is not supported on this platform; set sandbox.mode to danger-full-access")
@@ -1124,7 +1405,9 @@ mod tests {
         assert_eq!(policy["allow_unsandboxed"], false);
         let writable = policy["writable"].as_array().unwrap();
         assert!(writable.iter().any(|p| p == "/var/cache/x"));
-        assert!(!writable.iter().any(|p| p == "/var/cache/shared" || p == "/claude"));
+        assert!(!writable
+            .iter()
+            .any(|p| p == "/var/cache/shared" || p == "/claude"));
         assert!(super::policy(
             &json!({"enabled":false}),
             workspace.path(),
@@ -1139,14 +1422,23 @@ mod tests {
         use ModeSource::*;
         let resolve = resolve_mode_with;
         assert_eq!(resolve(&json!({}), None), (Mode::WorkspaceWrite, Default));
-        assert_eq!(resolve(&json!({"enabled":true}), None), (Mode::WorkspaceWrite, Settings));
-        assert_eq!(resolve(&json!({"enabled":false}), None), (Mode::DangerFullAccess, Settings));
+        assert_eq!(
+            resolve(&json!({"enabled":true}), None),
+            (Mode::WorkspaceWrite, Settings)
+        );
+        assert_eq!(
+            resolve(&json!({"enabled":false}), None),
+            (Mode::DangerFullAccess, Settings)
+        );
         assert_eq!(
             resolve(&json!({"enabled":false,"mode":"read-only"}), None),
             (Mode::ReadOnly, Settings)
         );
         // An unknown value is the strictest mode, never no sandbox.
-        assert_eq!(resolve(&json!({"mode":"typo"}), None), (Mode::ReadOnly, Settings));
+        assert_eq!(
+            resolve(&json!({"mode":"typo"}), None),
+            (Mode::ReadOnly, Settings)
+        );
         assert_eq!(
             resolve(&json!({"mode":"read-only"}), Some(Mode::DangerFullAccess)),
             (Mode::DangerFullAccess, Launch)
@@ -1171,17 +1463,46 @@ mod tests {
         assert_eq!(read_only["mode"], "read-only");
         assert_eq!(read_only["explicit"], true);
         assert_eq!(read_only["network"], false);
-        let writable: Vec<_> = read_only["writable"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        let writable: Vec<_> = read_only["writable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
         assert_eq!(
             writable,
-            [std::env::temp_dir().to_string_lossy().as_ref(), extra.to_string_lossy().as_ref()]
+            [
+                std::env::temp_dir().to_string_lossy().as_ref(),
+                extra.to_string_lossy().as_ref()
+            ]
         );
         // A configured network setting applies in read-only too.
-        let online = policy(&json!({"mode":"read-only","network":"allow"}), workspace.path(), data.path(), &[]).unwrap();
+        let online = policy(
+            &json!({"mode":"read-only","network":"allow"}),
+            workspace.path(),
+            data.path(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(online["network"], true);
-        assert!(policy(&json!({"mode":"danger-full-access"}), workspace.path(), data.path(), &[]).is_none());
-        let write = policy(&json!({"mode":"workspace-write"}), workspace.path(), data.path(), &[]).unwrap();
-        assert_eq!(write["writable"][0], workspace.path().to_string_lossy().as_ref());
+        assert!(policy(
+            &json!({"mode":"danger-full-access"}),
+            workspace.path(),
+            data.path(),
+            &[]
+        )
+        .is_none());
+        let write = policy(
+            &json!({"mode":"workspace-write"}),
+            workspace.path(),
+            data.path(),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            write["writable"][0],
+            workspace.path().to_string_lossy().as_ref()
+        );
         assert_eq!(write["network"], true);
         // Defaulted: present only where a backend runs, and marked implicit.
         match policy(&json!({}), workspace.path(), data.path(), &[]) {
@@ -1227,6 +1548,172 @@ mod tests {
         assert!(outside.path().join("y.txt").exists());
     }
 
+    #[test]
+    fn protected_paths_cover_each_writable_root_and_follow_the_settings() {
+        let workspace = Path::new("/w");
+        let paths = |settings: Value| -> Vec<String> {
+            policy(&settings, workspace, Path::new("/d"), &[]).unwrap()["protected"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|path| path.as_str().unwrap().to_owned())
+                .collect()
+        };
+        let defaults = paths(json!({"mode":"workspace-write"}));
+        assert_eq!(
+            defaults,
+            [
+                "/w/.git/hooks",
+                "/w/.git/config",
+                "/w/.agents",
+                "/w/.claude",
+                "/w/.deepseek-code"
+            ]
+        );
+        let configured = paths(json!({"mode":"workspace-write","filesystem":{
+            "allowWrite":["/extra"],
+            "allowWriteProtected":[".git/"],
+            "protect":["secrets",".agents","/abs/keep"]
+        }}));
+        assert!(
+            !configured.iter().any(|path| path.contains("/.git")),
+            "{configured:?}"
+        );
+        for expected in [
+            "/abs/keep",
+            "/w/secrets",
+            "/extra/.agents",
+            "/extra/secrets",
+            "/extra/.claude",
+        ] {
+            assert!(
+                configured.contains(&expected.to_string()),
+                "{expected} in {configured:?}"
+            );
+        }
+        assert_eq!(
+            configured
+                .iter()
+                .filter(|path| path.ends_with(".agents"))
+                .count(),
+            2
+        );
+        // Read-only writes nowhere but temp: only absolute entries remain.
+        let read_only =
+            paths(json!({"mode":"read-only","filesystem":{"protect":["x","/abs/keep"]}}));
+        assert_eq!(read_only, ["/abs/keep"]);
+    }
+
+    #[test]
+    fn a_failure_on_a_protected_path_is_named_once() {
+        let policy = json!({"protected":["/w/.git/config","/w/.agents"]});
+        let failed = json!({"success":false,"exit_code":255,"stdout":"","stderr":"error: could not commit config file /w/.git/config: Device or resource busy"});
+        let note = protected_failure(&policy, &failed).unwrap();
+        assert!(
+            note.contains("/w/.git/config") && !note.contains(".agents"),
+            "{note}"
+        );
+        assert!(note.contains("dangerouslyDisableSandbox"), "{note}");
+        let other = json!({"success":false,"exit_code":1,"stderr":"touch: cannot touch '/etc/x': Read-only file system"});
+        assert!(protected_failure(&policy, &other).is_none());
+        let passed =
+            json!({"success":true,"exit_code":0,"stderr":"/w/.git/config: Read-only file system"});
+        assert!(protected_failure(&policy, &passed).is_none());
+    }
+
+    #[tokio::test]
+    async fn protected_folders_stay_read_only_inside_the_workspace() {
+        if super::super::lsp_servers::find_on_path("bwrap").is_none() {
+            return;
+        }
+        crate::config::OrchestrationConfig::init_global().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        // Outside the temp directory, which stays writable as a whole.
+        let workspace = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        git(&root, &["init", "-q"]);
+        let config = std::fs::read_to_string(root.join(".git/config")).unwrap();
+        let run = |settings: Value, cwd: PathBuf, command: &str| {
+            let policy = policy(&settings, &cwd, &cwd, &[]).unwrap();
+            let input = json!({"command":command,"__sandbox":policy});
+            async move {
+                super::super::tool_bash_async(input, cwd.to_str().unwrap())
+                    .await
+                    .unwrap()
+            }
+        };
+        let defaults = json!({"mode":"workspace-write"});
+        let at_root = |command: &str| run(defaults.clone(), root.clone(), command);
+        let hook = at_root("echo x > .git/hooks/pre-commit").await;
+        assert_ne!(hook["exit_code"], 0, "{hook}");
+        assert!(!root.join(".git/hooks/pre-commit").exists());
+        let note = hook["sandbox_protected"].as_str().unwrap();
+        assert!(note.contains(".git/hooks"), "{hook}");
+        // Config can name programs git runs later (core.fsmonitor).
+        let configured = at_root("git config core.fsmonitor 'touch pwned'").await;
+        assert_ne!(configured["exit_code"], 0, "{configured}");
+        assert_eq!(
+            std::fs::read_to_string(root.join(".git/config")).unwrap(),
+            config
+        );
+        // A link to the folder reaches the same read-only mount.
+        let linked = at_root("ln -s .git/hooks h && echo x > h/post-checkout").await;
+        assert_ne!(linked["exit_code"], 0, "{linked}");
+        // Commits and branches keep working.
+        let commit = at_root(
+            "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m one && git switch -q -c topic",
+        )
+        .await;
+        assert_eq!(commit["exit_code"], 0, "{commit}");
+        // A missing settings folder cannot be created and leaves nothing behind.
+        let created = at_root("mkdir .agents && echo {} > .agents/settings.json").await;
+        assert_ne!(created["exit_code"], 0, "{created}");
+        assert!(!root.join(".agents").exists());
+        let ordinary = at_root("mkdir -p src && echo ok > src/a.txt").await;
+        assert_eq!(ordinary["exit_code"], 0, "{ordinary}");
+        // allowWriteProtected releases a default entry.
+        let released =
+            json!({"mode":"workspace-write","filesystem":{"allowWriteProtected":[".git"]}});
+        let allowed = run(released, root.clone(), "echo x > .git/hooks/pre-commit").await;
+        assert_eq!(allowed["exit_code"], 0, "{allowed}");
+
+        // A worktree: its `.git` file names the main repository, whose hooks
+        // and config stay protected through the link.
+        let worktree = root.join("wt");
+        git(&root, &["worktree", "add", "-q", "wt"]);
+        let link = std::fs::read_to_string(worktree.join(".git")).unwrap();
+        let shared = json!({"mode":"workspace-write","filesystem":{"allowWrite":[root]}});
+        let in_worktree = |command: &str| run(shared.clone(), worktree.clone(), command);
+        for command in [
+            "echo x > ../.git/hooks/post-commit",
+            "git config core.fsmonitor 'touch pwned'",
+            "echo gitdir: /tmp > .git",
+        ] {
+            let result = in_worktree(command).await;
+            assert_ne!(result["exit_code"], 0, "{command}: {result}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(worktree.join(".git")).unwrap(),
+            link
+        );
+        assert!(!std::fs::read_to_string(root.join(".git/config"))
+            .unwrap()
+            .contains("fsmonitor"));
+        let commit = in_worktree(
+            "git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m two",
+        )
+        .await;
+        assert_eq!(commit["exit_code"], 0, "{commit}");
+    }
+
     #[tokio::test]
     async fn read_only_commands_cannot_write_the_workspace_but_use_temp() {
         if super::super::lsp_servers::find_on_path("bwrap").is_none() {
@@ -1236,15 +1723,29 @@ mod tests {
         // The workspace must sit outside the temp directory, which stays writable.
         let workspace = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
         let cwd = workspace.path().to_str().unwrap();
-        let policy = policy(&json!({"mode":"read-only"}), workspace.path(), workspace.path(), &[]).unwrap();
+        let policy = policy(
+            &json!({"mode":"read-only"}),
+            workspace.path(),
+            workspace.path(),
+            &[],
+        )
+        .unwrap();
         let run = |command: String| {
-            super::super::tool_bash_async(json!({"command":command,"__sandbox":policy.clone()}), cwd)
+            super::super::tool_bash_async(
+                json!({"command":command,"__sandbox":policy.clone()}),
+                cwd,
+            )
         };
         let blocked = run("echo no > inside.txt".into()).await;
         assert!(blocked.is_err() || blocked.unwrap()["exit_code"] != 0);
         assert!(!workspace.path().join("inside.txt").exists());
         let scratch = std::env::temp_dir().join(format!("dcl-ro-{}", uuid::Uuid::new_v4()));
-        let temp = run(format!("echo ok > {0} && cat {0} && rm {0}", scratch.display())).await.unwrap();
+        let temp = run(format!(
+            "echo ok > {0} && cat {0} && rm {0}",
+            scratch.display()
+        ))
+        .await
+        .unwrap();
         assert_eq!(temp["stdout"].as_str().unwrap().trim(), "ok");
         let reads = run("ls -a".into()).await.unwrap();
         assert_eq!(reads["exit_code"], 0);

@@ -1324,6 +1324,7 @@ cargo test --locked -p deepseek-code-cli --test terminal_pty taskget_background:
 沙箱默认开启（`workspace-write`），本机有可用的 bubblewrap 时，测试里的 Bash 和 Python 都会被包裹；没有可用后端的环境（多数 CI、Windows、容器）走“默认开启但不包裹”的分支。两种环境下都要跑同一组测试。测试夹具需要“命令是执行器的直接子进程”等前提时，在数据目录 `config/settings.json` 写 `{"sandbox":{"mode":"danger-full-access"}}`，不要依赖环境里恰好没有 bwrap。
 
 - `cargo test --locked -p deepseek-code-core --lib tools::sandbox`：模式解析（`--sandbox` > `mode` > `enabled` > 默认，未知值按 read-only）、read-only 只写临时目录且默认断网、workspace-write 的包管理器缓存、`.agents/` 设置合并且 `.claude` 的 `sandbox` 段不生效、经符号链接的可写目录按真实路径挂载；有 bwrap 时另跑 read-only 下 Bash 写工作区失败、写临时目录成功。
+- `cargo test --locked -p deepseek-code-core --lib tools::sandbox::tests::protected`：受保护路径的名单计算（`.git` 只保护 `hooks` 与 `config`，`allowWriteProtected` 放开、`protect` 追加、read-only 只留绝对路径）与失败提示；有 bwrap 时用真实 git 仓库验证写钩子、`git config`、经符号链接写钩子均失败，`git commit` 与切换分支成功，缺失的 `.agents` 不能新建且不留占位目录，worktree 的 `.git` 文件和主仓库的钩子、配置同样只读。macOS 上同一用例需在 Mac 测试机手工验证 `sandbox-exec` 的 deny 规则。后台命令运行期间工作区不能出现空的 `.git` 占位（`taskget_background`、`super_agent` 组会因记忆作用域报 `Git common directory could not be resolved`）。
 - `cargo test --locked -p deepseek-code-core --lib permission_updates`：“不再询问此主机”写入 `.agents/settings.local.json` 并被沙箱读回；`/config` 保存 `sandbox.mode` 时去掉旧的 `enabled`、保留其他设置。
 - `cargo test --locked -p deepseek-code-core --lib sandbox_mode_tests`：read-only 下 `Write`、`Edit` 被拒且文件不变，`Read` 照常；切到 workspace-write 后下一次调用即可写。
 - `cargo test --locked -p deepseek-code-core --lib tools::pty_bash`：默认开启时 PTY 不进沙箱，显式开启时拒绝。
