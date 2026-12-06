@@ -72,3 +72,42 @@ fn failed_login_keeps_the_error_and_explains_which_accounts_can_run() {
         assert!(!dir.path().join("state/im/state.json").exists());
     }
 }
+
+fn one_shot(data: &Path, prompt: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_dcl"))
+        .env("DEEPSEEK_CODE_DATA_DIR", data.join("unused-default"))
+        .env("LC_ALL", "C")
+        .env("ANTHROPIC_API_KEY", "unused")
+        .arg("--data-dir")
+        .arg(data)
+        .args(["-p", prompt])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn im_slash_command_lists_status_and_guides_without_a_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let overview = one_shot(dir.path(), "/im");
+    let stdout = String::from_utf8_lossy(&overview.stdout);
+    assert!(overview.status.success(), "{}", String::from_utf8_lossy(&overview.stderr));
+    for id in ["wechat", "feishu", "lark", "dingtalk", "telegram", "slack", "qq"] {
+        assert!(stdout.contains(&format!("  {id}: not configured")), "{stdout}");
+        assert!(stdout.contains(&format!("/im {id}")), "{stdout}");
+    }
+    for (prompt, needle) in [
+        ("/im slack", "dcl im login slack --token xoxb-... --app-token xapp-..."),
+        ("/im qq", "dcl im login qq"),
+        ("/im tg", "dcl im login telegram"),
+        ("/im slack manifest", "socket_mode_enabled: true"),
+    ] {
+        let output = one_shot(dir.path(), prompt);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains(needle), "{prompt}: {stdout}");
+    }
+    let unknown = one_shot(dir.path(), "/im matrix");
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("Usage: /im"));
+    assert!(!dir.path().join("state/im/state.json").exists(), "/im only reads state");
+}

@@ -115,6 +115,7 @@ mod status_commands;
 mod statusline_commands;
 mod super_agent_tick;
 mod im_commands;
+mod im_guide;
 mod task_commands;
 #[allow(dead_code)]
 mod terminal;

@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
-mod long_connection;
-mod markdown;
 #[cfg(test)]
 mod login_tests;
+mod long_connection;
+mod markdown;
 #[cfg(test)]
 mod reply_tests;
 
@@ -96,7 +96,10 @@ impl FeishuChannel {
             .get_account(self.channel_id, account_id)
             .await
             .ok_or_else(|| {
-                ImError::AccountNotFound(format!("{} account '{account_id}' not found", self.channel_id))
+                ImError::AccountNotFound(format!(
+                    "{} account '{account_id}' not found",
+                    self.channel_id
+                ))
             })?;
         serde_json::from_value::<FeishuAccount>(rec.data)
             .map_err(|e| ImError::Protocol(format!("corrupt {} account: {e}", self.channel_id)))
@@ -110,7 +113,10 @@ impl FeishuChannel {
         }
         let cached = self.request_token(account).await?;
         let token = cached.token.clone();
-        self.tokens.lock().await.insert(account.app_id.clone(), cached);
+        self.tokens
+            .lock()
+            .await
+            .insert(account.app_id.clone(), cached);
         Ok(token)
     }
 
@@ -144,25 +150,35 @@ impl FeishuChannel {
             }))
             .send()
             .await
-            .map_err(|e| ImError::Transport(format!("{} token request failed: {e}", self.channel_id)))?;
+            .map_err(|e| {
+                ImError::Transport(format!("{} token request failed: {e}", self.channel_id))
+            })?;
         let status = response.status();
-        let resp: Value = response
-            .json()
-            .await
-            .map_err(|e| ImError::Protocol(format!("{} token decode failed: {e}", self.channel_id)))?;
+        let resp: Value = response.json().await.map_err(|e| {
+            ImError::Protocol(format!("{} token decode failed: {e}", self.channel_id))
+        })?;
 
         let code = resp["code"].as_i64().ok_or_else(|| {
-            ImError::Protocol(format!("{} token response missing code (HTTP {status})", self.channel_id))
+            ImError::Protocol(format!(
+                "{} token response missing code (HTTP {status})",
+                self.channel_id
+            ))
         })?;
         if code != 0 {
             return Err(ImError::AuthRequired(format!(
                 "{} token rejected (code={code}): {}",
                 self.channel_id,
-                resp["msg"].as_str().unwrap_or("unknown").replace(&account.app_secret, "[redacted]")
+                resp["msg"]
+                    .as_str()
+                    .unwrap_or("unknown")
+                    .replace(&account.app_secret, "[redacted]")
             )));
         }
         if !status.is_success() {
-            return Err(ImError::Transport(format!("{} token request: HTTP {status}", self.channel_id)));
+            return Err(ImError::Transport(format!(
+                "{} token request: HTTP {status}",
+                self.channel_id
+            )));
         }
         let token = resp["tenant_access_token"]
             .as_str()
@@ -177,11 +193,7 @@ impl FeishuChannel {
     }
 
     /// Parse a Feishu/Lark `im.message.receive_v1` webhook event payload into a normalized [`InboundMessage`].
-    pub fn parse_webhook_event(
-        &self,
-        account_id: &str,
-        payload: &Value,
-    ) -> Option<InboundMessage> {
+    pub fn parse_webhook_event(&self, account_id: &str, payload: &Value) -> Option<InboundMessage> {
         let event = payload.get("event").unwrap_or(payload);
         let message = event.get("message")?;
         let chat_id = message.get("chat_id")?.as_str()?.to_string();
@@ -190,7 +202,10 @@ impl FeishuChannel {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let raw_content = message.get("content").and_then(|v| v.as_str()).unwrap_or("{}");
+        let raw_content = message
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("{}");
         let parsed: Value = serde_json::from_str(raw_content).unwrap_or_default();
         let text = parsed
             .get("text")
@@ -258,8 +273,16 @@ impl ImChannel for FeishuChannel {
     fn capabilities(&self) -> ChannelCapabilities {
         ChannelCapabilities {
             // The CLI sends completed replies and doesn't subscribe to card actions.
-            stream_mode: if self.long_connection { StreamMode::None } else { StreamMode::CardPatch },
-            buttons: if self.long_connection { ButtonMode::None } else { ButtonMode::NativeCallback },
+            stream_mode: if self.long_connection {
+                StreamMode::None
+            } else {
+                StreamMode::CardPatch
+            },
+            buttons: if self.long_connection {
+                ButtonMode::None
+            } else {
+                ButtonMode::NativeCallback
+            },
             supports_typing: false,
             supports_media_send: !self.long_connection,
             supports_quote: true,
@@ -271,7 +294,8 @@ impl ImChannel for FeishuChannel {
     }
 
     fn format_final_reply(&self, text: &str, limit: usize) -> Option<Vec<OutboundMessage>> {
-        self.long_connection.then(|| markdown::split_reply(text, limit))
+        self.long_connection
+            .then(|| markdown::split_reply(text, limit))
     }
 
     async fn status(&self) -> ChannelStatus {
@@ -372,7 +396,9 @@ impl ImChannel for FeishuChannel {
             .map_err(|e| ImError::Transport(format!("{} send failed: {e}", self.channel_id)))?
             .json()
             .await
-            .map_err(|e| ImError::Protocol(format!("{} send decode failed: {e}", self.channel_id)))?;
+            .map_err(|e| {
+                ImError::Protocol(format!("{} send decode failed: {e}", self.channel_id))
+            })?;
 
         if resp["code"].as_i64().unwrap_or(-1) != 0 {
             return Err(ImError::Protocol(format!(
@@ -423,7 +449,10 @@ impl ImChannel for FeishuChannel {
 
     async fn disconnect(&self) -> ImResult<()> {
         for acc in self.state.list_channel_accounts(self.channel_id).await {
-            let _ = self.state.remove_account(self.channel_id, &acc.account_id).await;
+            let _ = self
+                .state
+                .remove_account(self.channel_id, &acc.account_id)
+                .await;
         }
         self.tokens.lock().await.clear();
         *self.auth_state.write().await = AuthState::Disconnected { reason: None };

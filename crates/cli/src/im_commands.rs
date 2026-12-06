@@ -24,6 +24,9 @@ use deepseek_code_im::agent_port::{
 use deepseek_code_im::channel::{AuthState, ImChannel};
 use deepseek_code_im::channels::dingtalk::{DingTalkAccount, DingTalkChannel};
 use deepseek_code_im::channels::feishu::{FeishuAccount, FeishuChannel};
+use deepseek_code_im::channels::qq::QqChannel;
+use deepseek_code_im::channels::slack::SlackChannel;
+use deepseek_code_im::channels::{is_builtin, normalize_channel_id, BUILTIN_CHANNELS};
 use deepseek_code_im::channels::telegram::{TelegramAccount, TelegramChannel};
 use deepseek_code_im::channels::wechat::{render_qr_terminal, WeChatChannel};
 use deepseek_code_im::hub::ImHub;
@@ -73,20 +76,21 @@ async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
             app_id,
             app_secret,
             token,
+            app_token,
             robot_code,
             webhook_url,
             name,
         } => {
-            let ch = channel.trim().to_ascii_lowercase();
+            let ch = normalize_channel_id(channel);
+            let required = |value: &Option<String>, flag: &str| {
+                value.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+                    .ok_or_else(|| anyhow::anyhow!("{ch}: {} {flag}", t("missing", "缺少参数")))
+            };
             match ch.as_str() {
-                "wechat" | "weixin" => {
+                "wechat" => {
                     login_wechat(state.clone(), media_dir.clone(), name.clone()).await?;
                 }
                 "feishu" | "lark" => {
-                    let required = |value: &Option<String>, flag: &str| {
-                        value.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
-                            .ok_or_else(|| anyhow::anyhow!("{ch}: {} {flag}", t("missing", "缺少参数")))
-                    };
                     let account = FeishuAccount {
                         app_id: required(app_id, "--app-id")?,
                         app_secret: required(app_secret, "--app-secret")?,
@@ -142,7 +146,33 @@ async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
                         })
                         .await?;
                 }
-                "telegram" | "tg" => {
+                "slack" => {
+                    let bot_token = required(token, "--token")?;
+                    let app_token = required(app_token, "--app-token")?;
+                    SlackChannel::new(state.clone())?
+                        .login(&bot_token, &app_token, name.as_deref())
+                        .await
+                        .map_err(|err| anyhow::Error::new(err).context(t(
+                            "slack: login failed. Check the Bot User OAuth Token (xoxb-) and the App-Level Token (xapp-, scope connections:write); run /im slack for the steps",
+                            "slack：登录失败，请核对 Bot User OAuth Token（xoxb-）和 App-Level Token（xapp-，需 connections:write 权限）；运行 /im slack 查看步骤",
+                        )))?;
+                }
+                "qq" => {
+                    if app_id.is_some() || app_secret.is_some() {
+                        let id = required(app_id, "--app-id")?;
+                        let secret = required(app_secret, "--app-secret")?;
+                        QqChannel::new(state.clone())?
+                            .login(&id, &secret, name.as_deref())
+                            .await
+                            .map_err(|err| anyhow::Error::new(err).context(t(
+                                "qq: login failed. Check the bot's AppID and AppSecret on q.qq.com",
+                                "qq：登录失败，请在 q.qq.com 核对机器人的 AppID 和 AppSecret",
+                            )))?;
+                    } else {
+                        login_qq(state.clone(), name.clone()).await?;
+                    }
+                }
+                "telegram" => {
                     let bot_token = token
                         .as_deref()
                         .filter(|s| !s.trim().is_empty())
@@ -171,7 +201,8 @@ async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
                         .await?;
                 }
                 other => bail!(
-                    "Unsupported built-in IM channel '{other}'. Supported: wechat, feishu, lark, dingtalk, telegram."
+                    "Unsupported built-in IM channel '{other}'. Supported: {}.",
+                    BUILTIN_CHANNELS.join(", ")
                 ),
             }
             println!();
@@ -190,11 +221,7 @@ async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
             account_id,
             name,
         } => {
-            let ch = match channel.trim().to_ascii_lowercase().as_str() {
-                "weixin" => "wechat".to_string(),
-                "tg" => "telegram".to_string(),
-                other => other.to_string(),
-            };
+            let ch = normalize_channel_id(channel);
             let key = ImStateStore::account_key(&ch, account_id);
             let updated = state
                 .update(|s| {
@@ -218,12 +245,8 @@ async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
         }
         ImCommands::Status { json } => print_status(&state, &media_dir, *json).await,
         ImCommands::Disconnect { channel, account } => {
-            let ch = match channel.trim().to_ascii_lowercase().as_str() {
-                "weixin" => "wechat".to_string(),
-                "tg" => "telegram".to_string(),
-                other => other.to_string(),
-            };
-            if !matches!(ch.as_str(), "wechat" | "feishu" | "lark" | "dingtalk" | "telegram") {
+            let ch = normalize_channel_id(channel);
+            if !is_builtin(&ch) {
                 bail!("Unsupported IM channel '{ch}'.");
             }
             if let Some(acc_id) = account {
@@ -245,13 +268,7 @@ async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
 }
 
 async fn print_status(state: &Arc<ImStateStore>, media_dir: &Path, json_out: bool) -> Result<()> {
-    let channels: Vec<(&str, Box<dyn ImChannel>)> = vec![
-        ("wechat", Box::new(WeChatChannel::new(state.clone(), media_dir.to_path_buf())?)),
-        ("feishu", Box::new(FeishuChannel::feishu(state.clone())?.with_long_connection())),
-        ("lark", Box::new(FeishuChannel::lark(state.clone())?.with_long_connection())),
-        ("dingtalk", Box::new(DingTalkChannel::new(state.clone())?)),
-        ("telegram", Box::new(TelegramChannel::new(state.clone())?)),
-    ];
+    let channels = builtin_channels(state, media_dir)?;
     let strict = state.read(|s| s.settings.strict_account_isolation).await;
 
     if json_out {
@@ -282,36 +299,65 @@ async fn print_status(state: &Arc<ImStateStore>, media_dir: &Path, json_out: boo
         return Ok(());
     }
 
-    println!(
-        "{}: {}",
+    print!("{}", status_text(state, &channels).await);
+    Ok(())
+}
+
+async fn status_text(state: &ImStateStore, channels: &[(&str, Box<dyn ImChannel>)]) -> String {
+    let strict = state.read(|s| s.settings.strict_account_isolation).await;
+    let mut text = format!(
+        "{}: {}\n{}: {}\n",
         t("IM state file", "IM 状态文件"),
-        state.path().display()
-    );
-    println!(
-        "{}: {}",
+        state.path().display(),
         t("Strict multi-account isolation", "多账号严格会话隔离"),
         if strict { t("enabled", "开启") } else { t("disabled", "关闭") }
     );
-    for (id, ch) in &channels {
+    for (id, ch) in channels {
         let accounts = state.list_channel_accounts(id).await;
         if accounts.is_empty() {
-            println!("  {id}: {}", t("not configured", "未配置"));
-        } else {
-            println!(
-                "  {id} ({}): {} account(s)",
-                ch.display_name(),
-                accounts.len()
-            );
-            for acc in &accounts {
-                println!(
-                    "    - account_id={} user={}",
-                    acc.account_id,
-                    acc.display_name.as_deref().unwrap_or("-")
-                );
-            }
+            text.push_str(&format!("  {id}: {}\n", t("not configured", "未配置")));
+            continue;
+        }
+        text.push_str(&format!("  {id} ({}): {} account(s)\n", ch.display_name(), accounts.len()));
+        for acc in &accounts {
+            text.push_str(&format!(
+                "    - account_id={} user={}\n",
+                acc.account_id,
+                acc.display_name.as_deref().unwrap_or("-")
+            ));
         }
     }
-    Ok(())
+    text
+}
+
+fn builtin_channels(state: &Arc<ImStateStore>, media_dir: &Path) -> Result<Vec<(&'static str, Box<dyn ImChannel>)>> {
+    Ok(vec![
+        ("wechat", Box::new(WeChatChannel::new(state.clone(), media_dir.to_path_buf())?)),
+        ("feishu", Box::new(FeishuChannel::feishu(state.clone())?.with_long_connection())),
+        ("lark", Box::new(FeishuChannel::lark(state.clone())?.with_long_connection())),
+        ("dingtalk", Box::new(DingTalkChannel::new(state.clone())?)),
+        ("telegram", Box::new(TelegramChannel::new(state.clone())?)),
+        ("slack", Box::new(SlackChannel::new(state.clone())?)),
+        ("qq", Box::new(QqChannel::new(state.clone())?)),
+    ])
+}
+
+/// `/im [status|CHANNEL [manifest]]`: account status and the built-in
+/// channels' setup guides. It only reads state; logging in stays a terminal
+/// command, since QR codes and secrets do not belong in the conversation.
+pub async fn slash(argument: &str, paths: &RuntimePaths) -> Result<String> {
+    let mut words = argument.split_whitespace();
+    match words.next() {
+        None | Some("status") => {
+            let im_dir = resolve_im_dir(paths);
+            let state = Arc::new(ImStateStore::open(im_dir.join("state.json"))?);
+            let channels = builtin_channels(&state, &im_dir.join("media"))?;
+            Ok(format!("{}\n{}", status_text(&state, &channels).await, crate::im_guide::overview()))
+        }
+        Some(name) => crate::im_guide::guide(&normalize_channel_id(name), words.next().unwrap_or("")).ok_or_else(|| {
+            anyhow::anyhow!("Usage: /im [status|CHANNEL]; channels: {}", BUILTIN_CHANNELS.join(", "))
+        }),
+    }
 }
 
 async fn login_wechat(
@@ -423,6 +469,45 @@ async fn login_wechat(
     bail!("Login stream ended unexpectedly");
 }
 
+async fn login_qq(state: Arc<ImStateStore>, alias: Option<String>) -> Result<()> {
+    let mut session = QqChannel::new(state.clone())?.start_login().await?;
+    while let Some(event) = session.events.recv().await {
+        match event {
+            AuthState::QrReady { qr_content, .. } => {
+                println!(
+                    "\n{}\n",
+                    t(
+                        "Scan this QR code with mobile QQ to create and bind a QQ bot:",
+                        "请使用手机 QQ 扫描下方二维码，创建并绑定 QQ 机器人："
+                    )
+                );
+                match render_qr_terminal(&qr_content) {
+                    Some(art) => println!("{art}"),
+                    None => println!("QR: {qr_content}"),
+                }
+                println!("{}", t("Waiting for scan... (press Ctrl+C to cancel)", "等待扫码中…（按 Ctrl+C 取消）"));
+            }
+            AuthState::Connected { account_id, .. } => {
+                if let Some(custom) = alias.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let key = ImStateStore::account_key("qq", &account_id);
+                    state
+                        .update(|s| {
+                            if let Some(rec) = s.accounts.get_mut(&key) {
+                                rec.display_name = Some(custom.to_string());
+                            }
+                        })
+                        .await?;
+                }
+                println!("{} account_id={account_id}", t("✅ QQ bot bound.", "✅ QQ 机器人绑定成功。"));
+                return Ok(());
+            }
+            AuthState::Error { message } => bail!("QQ login failed: {message}"),
+            _ => {}
+        }
+    }
+    bail!("Login stream ended unexpectedly");
+}
+
 async fn run_daemon(
     paths: &RuntimePaths,
     state: Arc<ImStateStore>,
@@ -431,7 +516,7 @@ async fn run_daemon(
     model_override: Option<String>,
 ) -> Result<()> {
     let mut any_configured = false;
-    for ch_id in ["wechat", "feishu", "lark", "dingtalk", "telegram"] {
+    for ch_id in BUILTIN_CHANNELS {
         if !state.list_channel_accounts(ch_id).await.is_empty() {
             any_configured = true;
             break;
@@ -441,8 +526,8 @@ async fn run_daemon(
         println!(
             "{}",
             t(
-                "No IM accounts configured yet — daemon will stay running and hot-load newly logged-in WeChat/Telegram accounts.",
-                "尚未配置任何 IM 账号，服务仍将启动并自动热加载后续扫码登录的微信 / Telegram 账号。"
+                "No IM accounts configured yet — daemon will stay running and hot-load newly logged-in WeChat/Telegram/Slack/QQ accounts.",
+                "尚未配置任何 IM 账号，服务仍将启动并自动热加载后续登录的微信 / Telegram / Slack / QQ 账号。"
             )
         );
     }
@@ -500,9 +585,11 @@ async fn run_daemon(
     hub.register_channel(Arc::new(FeishuChannel::lark(state.clone())?.with_long_connection())).await;
     hub.register_channel(Arc::new(DingTalkChannel::new(state.clone())?)).await;
     hub.register_channel(Arc::new(TelegramChannel::new(state.clone())?)).await;
+    hub.register_channel(Arc::new(SlackChannel::new(state.clone())?)).await;
+    hub.register_channel(Arc::new(QqChannel::new(state.clone())?)).await;
 
     let mut started = Vec::new();
-    for ch_id in ["wechat", "feishu", "lark", "dingtalk", "telegram"] {
+    for &ch_id in BUILTIN_CHANNELS {
         if !state.list_channel_accounts(ch_id).await.is_empty() {
             if let Err(e) = hub.start_channel(ch_id).await {
                 eprintln!("[IM] Failed to start {ch_id}: {e}");
@@ -511,12 +598,11 @@ async fn run_daemon(
             }
         }
     }
-    // Always keep wechat & telegram hot-reloading even if logged in after startup.
-    if !started.contains(&"wechat") {
-        let _ = hub.start_channel("wechat").await;
-    }
-    if !started.contains(&"telegram") {
-        let _ = hub.start_channel("telegram").await;
+    // Keep the token and QR channels hot-reloading accounts logged in after startup.
+    for ch_id in ["wechat", "telegram", "slack", "qq"] {
+        if !started.contains(&ch_id) {
+            let _ = hub.start_channel(ch_id).await;
+        }
     }
 
     if is_chinese() {
@@ -529,7 +615,7 @@ async fn run_daemon(
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(默认)".into())
         );
-        println!("支持热加载新增的 WeChat / Telegram 账号…（按 Ctrl+C 退出）");
+        println!("支持热加载新增的 WeChat / Telegram / Slack / QQ 账号…（按 Ctrl+C 退出）");
     } else {
         println!(
             "🚀 IM daemon started: configured={:?} (model: {}, workspace: {})",
@@ -540,7 +626,7 @@ async fn run_daemon(
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(default)".into())
         );
-        println!("Hot-reloading WeChat & Telegram accounts... (press Ctrl+C to stop)");
+        println!("Hot-reloading WeChat, Telegram, Slack & QQ accounts... (press Ctrl+C to stop)");
     }
 
     tokio::signal::ctrl_c().await?;
@@ -551,7 +637,7 @@ async fn run_daemon(
             "正在优雅停止 IM 监听…"
         )
     );
-    for ch_id in ["wechat", "feishu", "lark", "dingtalk", "telegram"] {
+    for ch_id in BUILTIN_CHANNELS {
         hub.stop_channel(ch_id).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

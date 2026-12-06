@@ -143,7 +143,8 @@ pub async fn upload_and_build_item(
 
     let download_param = encrypted_param.ok_or_else(|| {
         ImError::Protocol(
-            last_err.unwrap_or_else(|| "CDN upload succeeded without x-encrypted-param header".into()),
+            last_err
+                .unwrap_or_else(|| "CDN upload succeeded without x-encrypted-param header".into()),
         )
     })?;
 
@@ -200,7 +201,11 @@ pub async fn download_inbound_media(
 ) -> ImResult<PathBuf> {
     let url = if let Some(full) = media.full_url.as_deref().filter(|s| !s.is_empty()) {
         full.to_string()
-    } else if let Some(param) = media.encrypt_query_param.as_deref().filter(|s| !s.is_empty()) {
+    } else if let Some(param) = media
+        .encrypt_query_param
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
         format!(
             "{CDN_BASE_URL}/download?encrypted_query_param={}",
             url_encode_param(param)

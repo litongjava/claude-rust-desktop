@@ -47,10 +47,7 @@ pub fn render_qr_terminal(content: &str) -> Option<String> {
 /// Emits [`AuthState`] transitions on `LoginSession.events`:
 /// `QrReady` → `QrScanned` → (`VerifyCodeRequired`?) → `Connected` | `Error`.
 /// On `Connected`, persists the [`WeChatAccount`] into `state`.
-pub fn spawn_qr_login(
-    http: ILinkHttpClient,
-    state: Arc<ImStateStore>,
-) -> LoginSession {
+pub fn spawn_qr_login(http: ILinkHttpClient, state: Arc<ImStateStore>) -> LoginSession {
     let (ev_tx, ev_rx) = mpsc::channel::<AuthState>(32);
     let (verify_tx, mut verify_rx) = mpsc::channel::<String>(8);
     let cancel = CancellationToken::new();
@@ -128,7 +125,8 @@ async fn run_login_loop(
             path.push_str(&format!("&verify_code={}", url_encode(vc)));
         }
 
-        let poll_fut = http.get_json::<GetQrStatusResponse>(&base_url, &path, None, QR_STATUS_TIMEOUT);
+        let poll_fut =
+            http.get_json::<GetQrStatusResponse>(&base_url, &path, None, QR_STATUS_TIMEOUT);
         let resp = tokio::select! {
             _ = cancel.cancelled() => {
                 let _ = ev_tx.send(AuthState::Disconnected { reason: Some("cancelled".into()) }).await;
@@ -179,12 +177,16 @@ async fn run_login_loop(
                 }
             }
             "verify_code_blocked" => {
-                return Err(ImError::AuthRequired("验证码已被风控拦截，请稍后重试".into()));
+                return Err(ImError::AuthRequired(
+                    "验证码已被风控拦截，请稍后重试".into(),
+                ));
             }
             "expired" => {
                 qr_refresh_count += 1;
                 if qr_refresh_count > MAX_QR_REFRESH {
-                    return Err(ImError::AuthRequired("二维码连续过期，请重新发起登录".into()));
+                    return Err(ImError::AuthRequired(
+                        "二维码连续过期，请重新发起登录".into(),
+                    ));
                 }
                 emitted_scanned = false;
                 verify_code = None;
@@ -198,7 +200,12 @@ async fn run_login_loop(
             }
             "binded_redirect" => {
                 // Existing local token is already bound; adopt newest local account if present.
-                if let Some(existing) = state.list_channel_accounts("wechat").await.into_iter().next() {
+                if let Some(existing) = state
+                    .list_channel_accounts("wechat")
+                    .await
+                    .into_iter()
+                    .next()
+                {
                     let _ = ev_tx
                         .send(AuthState::Connected {
                             account_id: existing.account_id,
@@ -207,7 +214,9 @@ async fn run_login_loop(
                         .await;
                     return Ok(());
                 }
-                return Err(ImError::AuthRequired("该微信已绑定其他实例（binded_redirect）".into()));
+                return Err(ImError::AuthRequired(
+                    "该微信已绑定其他实例（binded_redirect）".into(),
+                ));
             }
             "confirmed" => {
                 let bot_token = resp
@@ -229,8 +238,9 @@ async fn run_login_loop(
                     base_url: acct_base,
                     ilink_user_id: resp.ilink_user_id.clone(),
                 };
-                let data = serde_json::to_value(&account)
-                    .map_err(|e| ImError::Protocol(format!("serialize WeChatAccount failed: {e}")))?;
+                let data = serde_json::to_value(&account).map_err(|e| {
+                    ImError::Protocol(format!("serialize WeChatAccount failed: {e}"))
+                })?;
 
                 state
                     .save_account(AccountRecord {

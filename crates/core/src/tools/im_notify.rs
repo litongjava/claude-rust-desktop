@@ -6,7 +6,10 @@ use chrono::Utc;
 use deepseek_code_im::channel::{Attachment, AttachmentKind, ChatTarget, ImChannel, OutboundMessage};
 use deepseek_code_im::channels::dingtalk::DingTalkChannel;
 use deepseek_code_im::channels::feishu::FeishuChannel;
+use deepseek_code_im::channels::qq::{QqAccount, QqChannel};
+use deepseek_code_im::channels::slack::SlackChannel;
 use deepseek_code_im::channels::telegram::TelegramChannel;
+use deepseek_code_im::channels::{is_builtin, normalize_channel_id, BUILTIN_CHANNELS};
 use deepseek_code_im::channels::wechat::{WeChatAccount, WeChatChannel};
 use deepseek_code_im::state::{ImStateStore, PendingNotification};
 use deepseek_code_im::ImError;
@@ -164,25 +167,18 @@ async fn send_message(
         bail!("ImNotify(send) requires at least 'text' or 'file_path'");
     }
 
-    let channel_id = match input["channel"]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("wechat")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "weixin" => "wechat".to_string(),
-        "tg" => "telegram".to_string(),
-        other => other.to_string(),
-    };
+    let channel_id = normalize_channel_id(
+        input["channel"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("wechat"),
+    );
 
-    if !matches!(
-        channel_id.as_str(),
-        "wechat" | "feishu" | "lark" | "dingtalk" | "telegram"
-    ) {
+    if !is_builtin(&channel_id) {
         bail!(
-            "Unsupported channel '{channel_id}'. Built-in channels: wechat, feishu, lark, dingtalk, telegram."
+            "Unsupported channel '{channel_id}'. Built-in channels: {}.",
+            BUILTIN_CHANNELS.join(", ")
         );
     }
 
@@ -215,12 +211,16 @@ async fn send_message(
         }
     };
 
-    let default_chat_id = if channel_id == "wechat" {
-        serde_json::from_value::<WeChatAccount>(account_record.data.clone())
+    let default_chat_id = match channel_id.as_str() {
+        "wechat" => serde_json::from_value::<WeChatAccount>(account_record.data.clone())
             .ok()
-            .and_then(|wa| wa.ilink_user_id)
-    } else {
-        None
+            .and_then(|wa| wa.ilink_user_id),
+        // The QQ user who bound the bot by QR code.
+        "qq" => serde_json::from_value::<QqAccount>(account_record.data.clone())
+            .ok()
+            .and_then(|account| account.owner_openid)
+            .map(|openid| format!("user:{openid}")),
+        _ => None,
     };
 
     let chat_id = input["chat_id"]
@@ -276,6 +276,8 @@ async fn send_message(
         "lark" => Box::new(FeishuChannel::lark(state.clone())?),
         "dingtalk" => Box::new(DingTalkChannel::new(state.clone())?),
         "telegram" => Box::new(TelegramChannel::new(state.clone())?),
+        "slack" => Box::new(SlackChannel::new(state.clone())?),
+        "qq" => Box::new(QqChannel::new(state.clone())?),
         _ => unreachable!(),
     };
     match sender.send(&target, msg).await {

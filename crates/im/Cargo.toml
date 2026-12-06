@@ -2,7 +2,7 @@
 name = "deepseek-code-im"
 version.workspace = true
 edition.workspace = true
-description = "Unified IM channel standard, shared hub, and built-in channel adapters (WeChat iLink, Feishu, Lark, DingTalk, Telegram) for deepseek-code"
+description = "Unified IM channel standard, shared hub, and built-in channel adapters (WeChat iLink, Feishu, Lark, DingTalk, Telegram, Slack, QQ) for deepseek-code"
 
 [dependencies]
 anyhow = "1"
@@ -30,6 +30,9 @@ hex = "0.4"
 md-5 = "0.10"
 qrcode = "0.14"
 rand = "0.8"
+
+# QQ bind secret (AES-256-GCM)
+aes-gcm = "0.10"
 
 [dev-dependencies]
 axum = "0.8"

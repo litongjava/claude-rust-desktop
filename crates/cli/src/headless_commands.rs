@@ -16,6 +16,7 @@ enum Builtin<'a> {
     Cost,
     History,
     Model,
+    Im,
     StatsDoctor(crate::doctor_commands::StatsDoctor),
     Unavailable(&'a str),
 }
@@ -52,6 +53,7 @@ pub(crate) fn parse<'a>(session: &Session, line: &'a str) -> Result<Option<Comma
         "/cost" => Builtin::Cost,
         "/history" => Builtin::History,
         "/model" => Builtin::Model,
+        "/im" => Builtin::Im,
         _ if command_catalog::COMMANDS
             .iter()
             .any(|(cmd, _)| *cmd == name) =>
@@ -104,6 +106,7 @@ pub(crate) async fn run(cli: &Cli, session: &Session, cmd: Command<'_>) -> Resul
             "list" => serde_json::to_string_pretty(&session.sdk_models().await)?,
             _ => bail!("Model changes require the set_model control request or the --model option"),
         },
+        Builtin::Im => crate::im_commands::slash(cmd.argument, &session.paths).await?,
         Builtin::Unavailable(name) => bail!("{name} is not available in SDK mode"),
         _ => bail!("Unsupported arguments for a headless inspection command"),
     };

@@ -63,6 +63,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/plan", "Enter planning mode (optionally with a task to plan), show the plan, or open it in an editor"),
     ("/vim", "Toggle vim-style editing of the prompt (Esc for normal mode)"),
+    ("/im", "IM channels: account status, or setup steps for one: [status|wechat|feishu|lark|dingtalk|telegram|slack|qq] (/im slack manifest prints the Slack app manifest)"),
     ("/lsp", "Language server status and installs: [status] | install LANGUAGE (java, python, typescript, html, css, vue, csharp, go, rust)"),
     ("/remote-control", "Continue this session from a Remote Control client: [NAME] [--server URL [--save]]|listen [--host ADDR] [--port PORT]|status|disconnect|server (alias /rc)"),
     ("/rc", "Alias for /remote-control"),

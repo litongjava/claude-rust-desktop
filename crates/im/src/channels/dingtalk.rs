@@ -60,7 +60,9 @@ impl DingTalkChannel {
             .state
             .get_account("dingtalk", account_id)
             .await
-            .ok_or_else(|| ImError::AccountNotFound(format!("dingtalk account '{account_id}' not found")))?;
+            .ok_or_else(|| {
+                ImError::AccountNotFound(format!("dingtalk account '{account_id}' not found"))
+            })?;
         serde_json::from_value::<DingTalkAccount>(rec.data)
             .map_err(|e| ImError::Protocol(format!("corrupt dingtalk account: {e}")))
     }
@@ -89,7 +91,10 @@ impl DingTalkChannel {
             .as_str()
             .ok_or_else(|| ImError::AuthRequired(format!("dingtalk token rejected: {resp}")))?
             .to_string();
-        let expire_secs = resp["expireIn"].as_u64().unwrap_or(7200).saturating_sub(120);
+        let expire_secs = resp["expireIn"]
+            .as_u64()
+            .unwrap_or(7200)
+            .saturating_sub(120);
         self.tokens.lock().await.insert(
             account.app_key.clone(),
             CachedToken {
@@ -195,7 +200,9 @@ impl ImChannel for DingTalkChannel {
     ) -> ImResult<()> {
         let accounts = self.state.list_channel_accounts("dingtalk").await;
         let Some(first) = accounts.first() else {
-            return Err(ImError::AccountNotFound("no dingtalk account configured".into()));
+            return Err(ImError::AccountNotFound(
+                "no dingtalk account configured".into(),
+            ));
         };
         let acc = self.load_account(&first.account_id).await?;
         if !acc.app_key.is_empty() && !acc.app_secret.is_empty() {

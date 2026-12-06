@@ -26,6 +26,9 @@ pub async fn handle(
 ) -> Result<bool> {
     let argument = argument.trim();
     match command {
+        "/im" => {
+            command_eprintln!("{}", crate::im_commands::slash(argument, paths).await?);
+        }
         "/copy-session-id" => {
             ensure!(argument.is_empty(), "Usage: /copy-session-id");
             command_eprintln!("{}", copy_session_id(&session.id)?);

@@ -661,20 +661,23 @@ pub enum Commands {
 
 #[derive(Debug, Subcommand, Clone)]
 pub enum ImCommands {
-    /// Login / configure a built-in IM channel (`wechat`, `feishu`, `lark`, `dingtalk`, `telegram`) and show updated status.
+    /// Login / configure a built-in IM channel (`wechat`, `feishu`, `lark`, `dingtalk`, `telegram`, `slack`, `qq`) and show updated status.
     Login {
-        /// Channel identifier: `wechat` (QR), `feishu`, `lark`, `dingtalk`, or `telegram`.
+        /// Channel identifier: `wechat` (QR), `feishu`, `lark`, `dingtalk`, `telegram`, `slack`, or `qq` (QR, or --app-id/--app-secret).
         #[arg(default_value = "wechat")]
         channel: String,
-        /// App ID (`feishu` / `lark`) or App Key (`dingtalk`).
+        /// App ID (`feishu` / `lark` / `qq`) or App Key (`dingtalk`).
         #[arg(long)]
         app_id: Option<String>,
-        /// App Secret (`feishu` / `lark` / `dingtalk`).
+        /// App Secret (`feishu` / `lark` / `dingtalk` / `qq`).
         #[arg(long)]
         app_secret: Option<String>,
-        /// Bot token (`telegram`).
+        /// Bot token (`telegram`; `slack`: the xoxb- Bot User OAuth Token).
         #[arg(long)]
         token: Option<String>,
+        /// App-Level Token with connections:write (`slack`, xapp-).
+        #[arg(long)]
+        app_token: Option<String>,
         /// Optional bot username (`telegram`) or robot code (`dingtalk`).
         #[arg(long)]
         robot_code: Option<String>,
@@ -687,7 +690,7 @@ pub enum ImCommands {
     },
     /// Set a friendly display name / alias for an existing IM account.
     Rename {
-        /// Channel identifier (`wechat`, `feishu`, `lark`, `dingtalk`, `telegram`).
+        /// Channel identifier (`wechat`, `feishu`, `lark`, `dingtalk`, `telegram`, `slack`, `qq`).
         channel: String,
         /// Account ID to rename (see `dcl im`).
         account_id: String,

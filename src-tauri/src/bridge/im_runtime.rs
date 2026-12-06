@@ -18,7 +18,10 @@ use deepseek_code_im::agent_port::{
 use deepseek_code_im::channel::{AuthState, LoginSession};
 use deepseek_code_im::channels::dingtalk::DingTalkChannel;
 use deepseek_code_im::channels::feishu::FeishuChannel;
+use deepseek_code_im::channels::qq::QqChannel;
+use deepseek_code_im::channels::slack::SlackChannel;
 use deepseek_code_im::channels::telegram::TelegramChannel;
+use deepseek_code_im::channels::BUILTIN_CHANNELS;
 use deepseek_code_im::channels::wechat::WeChatChannel;
 use deepseek_code_im::hub::ImHub;
 use deepseek_code_im::state::ImStateStore;
@@ -634,7 +637,13 @@ impl ImRuntime {
             if let Ok(telegram) = TelegramChannel::new(state_init.clone()) {
                 hub_init.register_channel(Arc::new(telegram)).await;
             }
-            for ch_id in ["wechat", "feishu", "lark", "dingtalk", "telegram"] {
+            if let Ok(slack) = SlackChannel::new(state_init.clone()) {
+                hub_init.register_channel(Arc::new(slack)).await;
+            }
+            if let Ok(qq) = QqChannel::new(state_init.clone()) {
+                hub_init.register_channel(Arc::new(qq)).await;
+            }
+            for &ch_id in BUILTIN_CHANNELS {
                 if !state_init.list_channel_accounts(ch_id).await.is_empty() {
                     if let Err(e) = hub_init.start_channel(ch_id).await {
                         tracing::warn!(module = "IM_Runtime", channel = %ch_id, "Auto-start skipped: {e}");

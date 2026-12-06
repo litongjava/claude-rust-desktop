@@ -176,9 +176,7 @@ pub fn check_send_status(
     }
     let msg = errmsg.unwrap_or("unknown iLink error").to_string();
     if code == STALE_TOKEN_ERRCODE || code == PREPARE_FAILED_ERRCODE {
-        return Err(ImError::ReplyWindowClosed(format!(
-            "code={code} ({msg})"
-        )));
+        return Err(ImError::ReplyWindowClosed(format!("code={code} ({msg})")));
     }
     Err(ImError::Protocol(format!(
         "iLink sendmessage refused: code={code} ({msg})"

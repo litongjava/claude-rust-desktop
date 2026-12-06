@@ -187,7 +187,10 @@ impl TelegramChannel {
                         Some(id) => id.to_string(),
                         None => continue,
                     };
-                    let chat_type = m.pointer("/chat/type").and_then(|v| v.as_str()).unwrap_or("private");
+                    let chat_type = m
+                        .pointer("/chat/type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("private");
                     let is_group = chat_type != "private";
                     let mentioned_bot = !is_group
                         || account
@@ -314,7 +317,10 @@ impl ImChannel for TelegramChannel {
                         old.cancel();
                     }
                     let child = cancel.child_token();
-                    active.insert(acc.account_id.clone(), (acc.bot_token.clone(), child.clone()));
+                    active.insert(
+                        acc.account_id.clone(),
+                        (acc.bot_token.clone(), child.clone()),
+                    );
                     println!(
                         "[IM Telegram] Polling active for account_id={}",
                         acc.account_id

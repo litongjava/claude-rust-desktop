@@ -1,9 +1,9 @@
 //! `WeChatChannel`: built-in [`ImChannel`] implementation for Tencent WeChat iLink.
 
 use crate::channel::{
-    Attachment, AttachmentKind, ButtonMode, ChannelCapabilities, ChannelStatus, ChatTarget,
-    DeliveryReceipt, ImChannel, InboundEvent, InboundMessage, LoginSession, OutboundMessage,
-    StreamMode, AuthState,
+    Attachment, AttachmentKind, AuthState, ButtonMode, ChannelCapabilities, ChannelStatus,
+    ChatTarget, DeliveryReceipt, ImChannel, InboundEvent, InboundMessage, LoginSession,
+    OutboundMessage, StreamMode,
 };
 use crate::channels::wechat::constants::{
     BACKOFF_DELAY, CONFIG_TIMEOUT, DEFAULT_LONG_POLL_TIMEOUT_MS, LONG_POLL_CLIENT_SLACK,
@@ -69,7 +69,9 @@ impl WeChatChannel {
             }
         }
         if accounts.is_empty() {
-            return Err(ImError::AccountNotFound("wechat account not logged in".into()));
+            return Err(ImError::AccountNotFound(
+                "wechat account not logged in".into(),
+            ));
         }
         Ok(accounts)
     }
@@ -89,7 +91,11 @@ impl WeChatChannel {
 
     /// Disconnect a single WeChat account without affecting other logged-in accounts.
     pub async fn disconnect_account(&self, account_id: &str) -> ImResult<bool> {
-        let removed = self.state.remove_account("wechat", account_id).await?.is_some();
+        let removed = self
+            .state
+            .remove_account("wechat", account_id)
+            .await?
+            .is_some();
         self.paused_until.lock().await.remove(account_id);
         self.typing_tickets
             .lock()
@@ -109,7 +115,13 @@ impl WeChatChannel {
         tx: mpsc::Sender<InboundEvent>,
         cancel: CancellationToken,
     ) -> ImResult<()> {
-        if let Some(until) = self.paused_until.lock().await.get(&account.account_id).copied() {
+        if let Some(until) = self
+            .paused_until
+            .lock()
+            .await
+            .get(&account.account_id)
+            .copied()
+        {
             if Instant::now() < until {
                 return Err(ImError::SessionExpired {
                     code: Some(-14),
@@ -162,10 +174,10 @@ impl WeChatChannel {
                         batch.errmsg.as_deref(),
                     ) {
                         if matches!(err, ImError::SessionExpired { .. }) {
-                            self.paused_until
-                                .lock()
-                                .await
-                                .insert(account.account_id.clone(), Instant::now() + SESSION_PAUSE_DURATION);
+                            self.paused_until.lock().await.insert(
+                                account.account_id.clone(),
+                                Instant::now() + SESSION_PAUSE_DURATION,
+                            );
                             let expired = AuthState::TokenExpired {
                                 account_id: account.account_id.clone(),
                                 message: err.to_string(),
@@ -312,7 +324,9 @@ impl WeChatChannel {
 
         let is_group = raw.group_id.as_deref().is_some_and(|g| !g.is_empty());
         let chat_id = if is_group {
-            raw.group_id.clone().unwrap_or_else(|| raw.from_user_id.clone())
+            raw.group_id
+                .clone()
+                .unwrap_or_else(|| raw.from_user_id.clone())
         } else {
             raw.from_user_id.clone()
         };
@@ -393,7 +407,10 @@ impl WeChatChannel {
                                     transcript: None,
                                 }),
                                 Err(e) => {
-                                    tracing::warn!(module = "IM_WeChat", "Failed to download inbound image: {e}");
+                                    tracing::warn!(
+                                        module = "IM_WeChat",
+                                        "Failed to download inbound image: {e}"
+                                    );
                                 }
                             }
                         }
@@ -629,7 +646,10 @@ impl ImChannel for WeChatChannel {
                             typing_tickets: Mutex::new(HashMap::new()),
                             paused_until: Mutex::new(HashMap::new()),
                         };
-                        if let Err(e) = worker.poll_account_loop(acc_clone, tx_c, child_cancel).await {
+                        if let Err(e) = worker
+                            .poll_account_loop(acc_clone, tx_c, child_cancel)
+                            .await
+                        {
                             tracing::warn!(module = "IM_WeChat", account = %acc_id, "Account poll loop stopped: {e}");
                         }
                     });
