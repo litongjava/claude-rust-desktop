@@ -60,6 +60,22 @@ fn direct_messages_and_mentions_become_messages() {
 }
 
 #[test]
+fn slack_markup_is_turned_back_into_typed_text() {
+    assert_eq!(
+        plain_text("run `curl -sI <https://example.com> | head -1` &amp;&amp; echo &lt;ok&gt;"),
+        "run `curl -sI https://example.com | head -1` && echo <ok>"
+    );
+    assert_eq!(plain_text("see <https://a.b/c?x=1&amp;y=2|docs> in <#C1|general>"), "see https://a.b/c?x=1&y=2 in #general");
+    assert_eq!(plain_text("mail <mailto:a@b.c|a@b.c>, ping <@U2> or <!here>"), "mail a@b.c, ping @U2 or @here");
+    assert_eq!(plain_text("1 < 2 without markup"), "1 < 2 without markup");
+    let Some(InboundEvent::Message(message)) = parse_envelope(
+        &envelope(json!({"type":"message","channel_type":"im","channel":"D1","user":"U2","ts":"1","text":"fetch <https://example.com> &amp; done"})),
+        "UBOT",
+    ) else { panic!() };
+    assert_eq!(message.text, "fetch https://example.com & done");
+}
+
+#[test]
 fn channel_traffic_edits_bots_and_self_are_dropped() {
     for event in [
         json!({"type":"message","channel_type":"channel","channel":"C1","user":"U2","ts":"1","text":"chatter"}),

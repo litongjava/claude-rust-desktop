@@ -333,9 +333,40 @@ async fn open_socket_url(
 
 /// Removes `<@BOT>` mentions of this bot from message text.
 fn strip_mention(text: &str, bot_user_id: &str) -> String {
-    text.replace(&format!("<@{bot_user_id}>"), "")
+    plain_text(&text.replace(&format!("<@{bot_user_id}>"), ""))
         .trim()
         .to_string()
+}
+
+/// Slack's message markup as the user typed it: `<https://a.b|label>` and
+/// `<https://a.b>` become the link, `<#C1|general>` becomes `#general`,
+/// other mentions keep their id, and `&amp;` `&lt;` `&gt;` are unescaped.
+pub fn plain_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let Some(len) = rest[start..].find('>') else {
+            rest = &rest[start..];
+            break;
+        };
+        let inner = &rest[start + 1..start + len];
+        let (target, label) = inner.split_once('|').unwrap_or((inner, ""));
+        match target.chars().next() {
+            Some('#') => {
+                out.push('#');
+                out.push_str(if label.is_empty() { &target[1..] } else { label });
+            }
+            Some('@') | Some('!') => {
+                out.push('@');
+                out.push_str(if label.is_empty() { &target[1..] } else { label });
+            }
+            _ => out.push_str(target.strip_prefix("mailto:").unwrap_or(target)),
+        }
+        rest = &rest[start + len + 1..];
+    }
+    out.push_str(rest);
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
 /// Turns one Socket Mode envelope into a hub event. Direct messages and

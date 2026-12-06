@@ -108,24 +108,28 @@ pub fn guide(channel: &str, extra: &str) -> Option<String> {
         "slack" if extra == "manifest" => return Some(SLACK_APP_MANIFEST.trim_end().to_string()),
         "slack" => t(
             "Slack (Socket Mode, no public URL needed)
-  1. Open https://api.slack.com/apps?new_app=1 and choose From a manifest.
-     Pick the workspace, then paste the manifest that /im slack manifest prints (YAML tab).
-  2. Install to Workspace and allow. Under OAuth & Permissions copy the
+  1. Open https://api.slack.com/apps?new_app=1, Create an App, Paste a manifest.
+     Pick the workspace, then paste the manifest that /im slack manifest prints (YAML tab),
+     Next, Create.
+  2. Under Install App, install to your workspace and Allow. Copy the
      Bot User OAuth Token (xoxb-...).
   3. Under Basic Information > App-Level Tokens, Generate Token and Scopes,
      add the scope connections:write and copy the token (xapp-...).
   4. dcl im login slack --token xoxb-... --app-token xapp-...
   5. dcl im run, then open the app under Apps in Slack and send it a message.
-     In a channel, /invite the app and @mention it; each mention gets a thread.",
+     Slack keeps messages that start with / for its own commands, so send
+     commands as @DeepSeek Code /help. In a channel, /invite the app and
+     @mention it; each mention gets a thread.",
             "Slack（Socket Mode，无需公网地址）
-  1. 打开 https://api.slack.com/apps?new_app=1，选择 From a manifest。
-     选择工作区，在 YAML 页粘贴 /im slack manifest 输出的清单。
-  2. 点击 Install to Workspace 并允许。在 OAuth & Permissions 复制
+  1. 打开 https://api.slack.com/apps?new_app=1，点 Create an App，选 Paste a manifest。
+     选择工作区，在 YAML 页粘贴 /im slack manifest 输出的清单，点 Next 再点 Create。
+  2. 在 Install App 安装到工作区并点 Allow，复制
      Bot User OAuth Token（xoxb-...）。
   3. 在 Basic Information > App-Level Tokens 点 Generate Token and Scopes，
      添加 connections:write 权限，复制生成的令牌（xapp-...）。
   4. dcl im login slack --token xoxb-... --app-token xapp-...
   5. dcl im run，然后在 Slack 的 Apps 下打开应用给它发消息。
+     Slack 会拦截以 / 开头的消息，指令请这样发：@DeepSeek Code /help。
      在频道中先 /invite 应用再 @ 它，每次提及会开一个话题（thread）。",
         ),
         "qq" => t(
