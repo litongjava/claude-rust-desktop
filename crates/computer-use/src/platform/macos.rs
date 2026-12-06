@@ -16,14 +16,18 @@ use core_foundation::dictionary::{CFDictionaryGetValue, CFDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::{
+    CGPoint, CGRect, CGSize, CGWindowListCopyWindowInfo, CGWindowListCreateImage,
+};
+use core_graphics::image::CGImage;
+use core_graphics::window::{
     kCGNullWindowID, kCGWindowImageBoundsIgnoreFraming, kCGWindowListExcludeDesktopElements,
-    kCGWindowListOptionIncludingWindow, kCGWindowListOptionOnScreenOnly, CGPoint, CGRect, CGSize,
-    CGWindowListCopyWindowInfo, CGWindowListCreateImage,
+    kCGWindowListOptionIncludingWindow, kCGWindowListOptionOnScreenOnly,
 };
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventType, CGMouseButton, EventField, ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use foreign_types_shared::ForeignType;
 use std::collections::HashMap;
 use std::ffi::c_void;
 
@@ -243,11 +247,12 @@ fn capture_mac_window_png(window_id: u32) -> CuaResult<ScreenshotPayload> {
             kCGWindowImageBoundsIgnoreFraming,
         )
     };
-    let Some(cg_img) = img else {
+    if img.is_null() {
         return Err(CuaError::PermissionDenied(
             "CGWindowListCreateImage returned null (check Screen Recording permission)".into(),
         ));
-    };
+    }
+    let cg_img = unsafe { CGImage::from_ptr(img) };
     let width = cg_img.width() as u32;
     let height = cg_img.height() as u32;
     let bytes_per_row = cg_img.bytes_per_row();

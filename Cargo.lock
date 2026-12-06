@@ -2276,6 +2276,7 @@ dependencies = [
  "cc",
  "core-foundation 0.10.1",
  "core-graphics 0.25.0",
+ "foreign-types-shared",
  "objc2 0.6.4",
  "png 0.17.16",
  "serde",
