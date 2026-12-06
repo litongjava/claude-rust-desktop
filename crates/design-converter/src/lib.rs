@@ -1,0 +1,135 @@
+//! Authorized reference converter resources embedded for standalone distribution.
+pub const VERSION: &str = "2.1.295";
+pub const FILES: &[(&str, &str)] = &[
+    (
+        "lib/bundle.mjs",
+        include_str!("../assets/lib/bundle.mjs"),
+    ),
+    (
+        "lib/common.mjs",
+        include_str!("../assets/lib/common.mjs"),
+    ),
+    (
+        "lib/css-fallback.mjs",
+        include_str!("../assets/lib/css-fallback.mjs"),
+    ),
+    (
+        "lib/css.mjs",
+        include_str!("../assets/lib/css.mjs"),
+    ),
+    (
+        "lib/detect.mjs",
+        include_str!("../assets/lib/detect.mjs"),
+    ),
+    (
+        "lib/docs.mjs",
+        include_str!("../assets/lib/docs.mjs"),
+    ),
+    (
+        "lib/dts.mjs",
+        include_str!("../assets/lib/dts.mjs"),
+    ),
+    (
+        "lib/emit.mjs",
+        include_str!("../assets/lib/emit.mjs"),
+    ),
+    (
+        "lib/preview-gen-storybook.mjs",
+        include_str!("../assets/lib/preview-gen-storybook.mjs"),
+    ),
+    (
+        "lib/preview-rebuild.mjs",
+        include_str!("../assets/lib/preview-rebuild.mjs"),
+    ),
+    (
+        "lib/previews.mjs",
+        include_str!("../assets/lib/previews.mjs"),
+    ),
+    (
+        "lib/remote-diff.mjs",
+        include_str!("../assets/lib/remote-diff.mjs"),
+    ),
+    (
+        "lib/source-kit.mjs",
+        include_str!("../assets/lib/source-kit.mjs"),
+    ),
+    (
+        "lib/source-storybook.mjs",
+        include_str!("../assets/lib/source-storybook.mjs"),
+    ),
+    (
+        "lib/story-imports.mjs",
+        include_str!("../assets/lib/story-imports.mjs"),
+    ),
+    (
+        "lib/sync-hashes.mjs",
+        include_str!("../assets/lib/sync-hashes.mjs"),
+    ),
+    (
+        "non-storybook/SKILL.md",
+        include_str!("../assets/non-storybook/SKILL.md"),
+    ),
+    (
+        "package-build.mjs",
+        include_str!("../assets/package-build.mjs"),
+    ),
+    (
+        "package-capture.mjs",
+        include_str!("../assets/package-capture.mjs"),
+    ),
+    (
+        "package-lock.json",
+        include_str!("../assets/package-lock.json"),
+    ),
+    (
+        "package-validate.mjs",
+        include_str!("../assets/package-validate.mjs"),
+    ),
+    (
+        "package.json",
+        include_str!("../assets/package.json"),
+    ),
+    (
+        "PROVENANCE.json",
+        include_str!("../assets/PROVENANCE.json"),
+    ),
+    (
+        "resync.mjs",
+        include_str!("../assets/resync.mjs"),
+    ),
+    (
+        "SKILL.md",
+        include_str!("../assets/SKILL.md"),
+    ),
+    (
+        "storybook/compare.mjs",
+        include_str!("../assets/storybook/compare.mjs"),
+    ),
+    (
+        "storybook/http-serve.mjs",
+        include_str!("../assets/storybook/http-serve.mjs"),
+    ),
+    (
+        "storybook/probe.mjs",
+        include_str!("../assets/storybook/probe.mjs"),
+    ),
+    (
+        "storybook/SKILL.md",
+        include_str!("../assets/storybook/SKILL.md"),
+    ),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embeds_all_reference_files() {
+        assert!(!VERSION.is_empty());
+        assert_eq!(FILES.len(), 29);
+        for (path, content) in FILES {
+            assert!(!path.is_empty());
+            assert!(!content.is_empty(), "{path} should not be empty");
+        }
+    }
+}

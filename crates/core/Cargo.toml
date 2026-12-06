@@ -14,6 +14,7 @@ desktop = []
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 deepseek-code-foundation = { path = "../foundation" }
+deepseek-code-design-converter = { path = "../design-converter" }
 deepseek-code-toolscript = { path = "../toolscript" }
 deepseek-code-computer-use = { path = "../computer-use" }
 deepseek-code-im = { path = "../im" }

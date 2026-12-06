@@ -1,6 +1,5 @@
 //! Claude Design uses its own OAuth credential and explicit, durable upload plans.
-#[path = "design_assets.rs"]
-mod assets;
+use deepseek_code_design_converter as assets;
 use super::anthropic_auth::{self as auth, AuthStatus, LoginFlow};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
