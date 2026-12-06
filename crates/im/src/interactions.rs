@@ -10,6 +10,7 @@
 //! - One-shot resolution: resolving or cancelling removes the entry immediately.
 //! - TTL expiration prevents stale replies from approving old tool calls.
 
+use crate::i18n::t;
 use crate::agent_port::{PermissionDecision, QuestionAnswer, QuestionOption};
 use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
@@ -64,7 +65,8 @@ pub enum InteractionResolution {
 /// Format an approval request as plain text for channels without native buttons.
 pub fn format_approval_prompt(tool_name: &str, input: &Value) -> String {
     let summary = summarize_tool_input(tool_name, input);
-    format!(
+    crate::tf!(
+        "⚠️ Permission request: {tool_name}\n{summary}\n\nReply:\n1. Allow once (1 / y / allow)\n2. Deny (2 / n / deny)\n3. Allow everything this session (3 / all / always)",
         "⚠️ 权限申请：{tool_name}\n{summary}\n\n请回复：\n1. 允许一次（回复 1 / y / 允许）\n2. 拒绝（回复 2 / n / 拒绝）\n3. 本会话允许所有权限（回复 3 / all / 始终允许）"
     )
 }
@@ -84,29 +86,35 @@ pub fn format_question_prompt(
         }
     }
     if multi_select {
-        out.push_str("\n\n回复数字（多选用逗号或空格分隔，如 1,3），或直接回复自定义内容。");
+        out.push_str(t(
+            "\n\nReply with numbers (separate several with commas or spaces, e.g. 1,3), or type your own answer.",
+            "\n\n回复数字（多选用逗号或空格分隔，如 1,3），或直接回复自定义内容。",
+        ));
     } else if !options.is_empty() {
-        out.push_str("\n\n回复选项编号，或直接回复自定义内容。");
+        out.push_str(t(
+            "\n\nReply with an option number, or type your own answer.",
+            "\n\n回复选项编号，或直接回复自定义内容。",
+        ));
     }
     out
 }
 
 fn summarize_tool_input(tool_name: &str, input: &Value) -> String {
     if let Some(cmd) = input.get("command").and_then(|v| v.as_str()) {
-        return format!("命令：`{}`", truncate(cmd, 240));
+        return crate::tf!("Command: `{}`", "命令：`{}`", truncate(cmd, 240));
     }
     if let Some(path) = input
         .get("file_path")
         .or_else(|| input.get("path"))
         .and_then(|v| v.as_str())
     {
-        return format!("路径：`{}`", truncate(path, 240));
+        return crate::tf!("Path: `{}`", "路径：`{}`", truncate(path, 240));
     }
     let raw = serde_json::to_string(input).unwrap_or_default();
     if raw.is_empty() || raw == "{}" || raw == "null" {
-        format!("工具：{tool_name}")
+        crate::tf!("Tool: {tool_name}", "工具：{tool_name}")
     } else {
-        format!("参数：{}", truncate(&raw, 240))
+        crate::tf!("Input: {}", "参数：{}", truncate(&raw, 240))
     }
 }
 
@@ -299,7 +307,8 @@ impl InteractionManager {
                         decision,
                     })
                 } else {
-                    Some(InteractionResolution::Reprompt(format!(
+                    Some(InteractionResolution::Reprompt(crate::tf!(
+                        "A tool call is waiting for approval ({tool_name}); reply 1 (allow once), 2 (deny) or 3 (allow everything this session).",
                         "当前有待审批的工具调用（{tool_name}），请回复 1（允许一次）、2（拒绝）或 3（本会话允许所有权限）。"
                     )))
                 }
@@ -318,7 +327,11 @@ impl InteractionManager {
                     })
                 } else {
                     Some(InteractionResolution::Reprompt(
-                        "选项编号超出范围，请回复有效编号或直接输入自定义回答。".to_string(),
+                        t(
+                            "That option number is out of range; reply with a valid number or type your own answer.",
+                            "选项编号超出范围，请回复有效编号或直接输入自定义回答。",
+                        )
+                        .to_string(),
                     ))
                 }
             }

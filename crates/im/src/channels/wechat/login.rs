@@ -1,5 +1,6 @@
 //! WeChat iLink QR code login state machine & QR rendering (SVG for Desktop, Unicode for CLI).
 
+use crate::i18n::t;
 use crate::channel::{AuthState, LoginSession};
 use crate::channels::wechat::constants::{
     DEFAULT_BOT_TYPE, DEFAULT_LOGIN_TIMEOUT, FIXED_BASE_URL, MAX_QR_REFRESH, MAX_VERIFY_ATTEMPTS,
@@ -114,7 +115,7 @@ async fn run_login_loop(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err(ImError::AuthRequired("微信扫码登录超时（5 分钟）".into()));
+            return Err(ImError::AuthRequired(t("WeChat QR login timed out (5 minutes)", "微信扫码登录超时（5 分钟）").into()));
         }
 
         let mut path = format!(
@@ -163,7 +164,7 @@ async fn run_login_loop(
             "need_verifycode" => {
                 verify_attempts += 1;
                 if verify_attempts > MAX_VERIFY_ATTEMPTS {
-                    return Err(ImError::AuthRequired("验证码尝试次数过多".into()));
+                    return Err(ImError::AuthRequired(t("Too many verification code attempts", "验证码尝试次数过多").into()));
                 }
                 let _ = ev_tx.send(AuthState::VerifyCodeRequired).await;
                 tokio::select! {
@@ -171,21 +172,21 @@ async fn run_login_loop(
                     code = verify_rx.recv() => {
                         match code {
                             Some(c) if !c.trim().is_empty() => verify_code = Some(c.trim().to_string()),
-                            _ => return Err(ImError::AuthRequired("未收到验证码".into())),
+                            _ => return Err(ImError::AuthRequired(t("No verification code received", "未收到验证码").into())),
                         }
                     }
                 }
             }
             "verify_code_blocked" => {
                 return Err(ImError::AuthRequired(
-                    "验证码已被风控拦截，请稍后重试".into(),
+                    t("The verification code was blocked by risk control; try again later", "验证码已被风控拦截，请稍后重试").into(),
                 ));
             }
             "expired" => {
                 qr_refresh_count += 1;
                 if qr_refresh_count > MAX_QR_REFRESH {
                     return Err(ImError::AuthRequired(
-                        "二维码连续过期，请重新发起登录".into(),
+                        t("The QR code expired repeatedly; start the login again", "二维码连续过期，请重新发起登录").into(),
                     ));
                 }
                 emitted_scanned = false;
@@ -215,7 +216,7 @@ async fn run_login_loop(
                     return Ok(());
                 }
                 return Err(ImError::AuthRequired(
-                    "该微信已绑定其他实例（binded_redirect）".into(),
+                    t("This WeChat account is bound to another instance (binded_redirect)", "该微信已绑定其他实例（binded_redirect）").into(),
                 ));
             }
             "confirmed" => {

@@ -9,8 +9,12 @@ use crate::state::ImStateStore;
 use crate::ImResult;
 use std::sync::Arc;
 
-pub const QUOTA_WARNING_TEXT: &str =
-    "⚠️ 当前微信回复窗口即将用尽（剩余额度不足），请回复任意消息以刷新窗口。";
+pub fn quota_warning_text() -> &'static str {
+    crate::i18n::t(
+        "⚠️ This WeChat reply window is almost used up; send any message to refresh it.",
+        "⚠️ 当前微信回复窗口即将用尽（剩余额度不足），请回复任意消息以刷新窗口。",
+    )
+}
 
 pub struct QuotaLedger {
     state: Arc<ImStateStore>,
@@ -37,7 +41,7 @@ impl QuotaLedger {
     }
 
     /// Record one outbound send. Returns `true` if the caller should immediately
-    /// send [`QUOTA_WARNING_TEXT`] (at slot 8, once per token window).
+    /// send [`quota_warning_text`] (at slot 8, once per token window).
     pub async fn record_send(&self, conv_key: &str) -> ImResult<bool> {
         self.state
             .update(|s| {

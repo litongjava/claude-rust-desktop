@@ -11,6 +11,7 @@
 //! - `/cancel` / `/stop`  Cancel the active turn
 //! - `/compact`           Compact context of the bound session
 
+use crate::i18n::t;
 use crate::agent_port::{AgentPort, ModelSelection, PromptMode, SessionSummary};
 use crate::channel::ChatTarget;
 use crate::state::{ImStateStore, SessionBinding};
@@ -169,7 +170,8 @@ impl SessionRouter {
             self.state.set_binding(binding.clone()).await?;
             return Ok((
                 binding,
-                Some(format!(
+                Some(crate::tf!(
+                    "The previous session no longer exists; created and switched to session {}.",
                     "原会话已不存在，已自动新建并切换到会话 {}。",
                     short_id(&created.session_id)
                 )),
@@ -201,14 +203,19 @@ impl SessionRouter {
                     .workspace_path
                     .as_ref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "(默认)".to_string());
-                format!(
+                    .unwrap_or_else(|| t("(default)", "(默认)").to_string());
+                crate::tf!(
+                    "Current session: {}\nWorkspace: {}",
                     "当前绑定会话：{}\n工作区：{}",
                     b.session_id,
                     ws
                 )
             }
-            None => "当前尚未绑定会话，发送任意消息或 /new 将自动创建。".to_string(),
+            None => t(
+                "No session yet; send any message or /new to create one.",
+                "当前尚未绑定会话，发送任意消息或 /new 将自动创建。",
+            )
+            .to_string(),
         }
     }
 
@@ -229,7 +236,8 @@ impl SessionRouter {
             updated_at: Utc::now(),
         };
         self.state.set_binding(binding).await?;
-        Ok(format!(
+        Ok(crate::tf!(
+            "✅ Created and switched to session: {} ({})",
             "✅ 已新建并切换到会话：{}（{}）",
             created.title,
             short_id(&created.session_id)
@@ -267,11 +275,14 @@ impl SessionRouter {
         sessions.truncate(15);
 
         if sessions.is_empty() {
-            return Ok("暂无会话，使用 /new 创建新会话。".to_string());
+            return Ok(t("No sessions yet; use /new to create one.", "暂无会话，使用 /new 创建新会话。").to_string());
         }
 
         let current_id = binding.as_ref().map(|b| b.session_id.as_str());
-        let mut out = String::from("会话列表（回复 `/switch 编号` 切换）：\n");
+        let mut out = String::from(t(
+            "Sessions (reply `/switch NUMBER` to switch):\n",
+            "会话列表（回复 `/switch 编号` 切换）：\n",
+        ));
         for (i, s) in sessions.iter().enumerate() {
             let mark = if Some(s.session_id.as_str()) == current_id {
                 " *"
@@ -297,7 +308,7 @@ impl SessionRouter {
 
     async fn cmd_switch(&self, conv_key: &str, owner_scope: &str, arg: &str) -> ImResult<String> {
         if arg.is_empty() {
-            return Ok("用法：/switch <编号 或 会话ID前缀>".to_string());
+            return Ok(t("Usage: /switch <number or session ID prefix>", "用法：/switch <编号 或 会话ID前缀>").to_string());
         }
 
         let strict = self
@@ -343,7 +354,8 @@ impl SessionRouter {
                 .filter(|s| s.session_id.starts_with(arg) || s.title.contains(arg))
                 .collect();
             if matches.len() > 1 {
-                return Ok(format!(
+                return Ok(crate::tf!(
+                    "{} sessions match; enter a more specific number or ID prefix.",
                     "匹配到 {} 个会话，请输入更具体的编号或 ID 前缀。",
                     matches.len()
                 ));
@@ -352,11 +364,11 @@ impl SessionRouter {
         };
 
         let Some(chosen) = target else {
-            return Ok(format!("未找到会话 `{arg}`，请先发送 /list 查看列表。"));
+            return Ok(crate::tf!("Session `{arg}` not found; send /list to see the list.", "未找到会话 `{arg}`，请先发送 /list 查看列表。"));
         };
 
         if strict && !self.state.is_session_owned_by(&chosen.session_id, owner_scope).await {
-            return Ok("⛔ 无权切换到其他账号的会话。".to_string());
+            return Ok(t("⛔ You cannot switch to another account's session.", "⛔ 无权切换到其他账号的会话。").to_string());
         }
 
         let binding = SessionBinding {
@@ -366,7 +378,8 @@ impl SessionRouter {
             updated_at: Utc::now(),
         };
         self.state.set_binding(binding).await?;
-        Ok(format!(
+        Ok(crate::tf!(
+            "✅ Switched to session: {} ({})",
             "✅ 已切换到会话：{}（{}）",
             chosen.title,
             short_id(&chosen.session_id)
@@ -382,8 +395,11 @@ impl SessionRouter {
                 .current
                 .as_ref()
                 .map(|m| m.model_id.as_str())
-                .unwrap_or("(默认)");
-            let mut out = format!("当前模型：{current}\n可用模型（回复 `/model 编号` 切换）：\n");
+                .unwrap_or(t("(default)", "(默认)"));
+            let mut out = crate::tf!(
+                "Current model: {current}\nAvailable models (reply `/model NUMBER` to switch):\n",
+                "当前模型：{current}\n可用模型（回复 `/model 编号` 切换）：\n"
+            );
             let mut index = Vec::new();
             for (i, m) in catalog.models.iter().take(20).enumerate() {
                 out.push_str(&format!("\n{}. {} ({})", i + 1, m.display_name, m.model_id));
@@ -414,7 +430,7 @@ impl SessionRouter {
                     reasoning_effort: None,
                 }
             } else {
-                return Ok(format!("模型编号 `{idx}` 无效，请先发送 /model 查看列表。"));
+                return Ok(crate::tf!("Model number `{idx}` is invalid; send /model to see the list.", "模型编号 `{idx}` 无效，请先发送 /model 查看列表。"));
             }
         } else {
             ModelSelection {
@@ -428,7 +444,7 @@ impl SessionRouter {
             .agent
             .select_model(&binding.session_id, selection)
             .await?;
-        Ok(format!("✅ 已切换模型为：{}", applied.model_id))
+        Ok(crate::tf!("✅ Switched model to: {}", "✅ 已切换模型为：{}", applied.model_id))
     }
 
     async fn cmd_workspace(
@@ -444,8 +460,11 @@ impl SessionRouter {
                 .await
                 .and_then(|b| b.workspace_path)
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(未设置)".to_string());
-            return Ok(format!("当前工作区：{current}\n用法：/workspace <绝对路径>"));
+                .unwrap_or_else(|| t("(not set)", "(未设置)").to_string());
+            return Ok(crate::tf!(
+                "Current workspace: {current}\nUsage: /workspace <absolute path>",
+                "当前工作区：{current}\n用法：/workspace <绝对路径>"
+            ));
         }
 
         let canonical = validate_workspace_path(Path::new(arg))?;
@@ -484,7 +503,8 @@ impl SessionRouter {
             updated_at: Utc::now(),
         };
         self.state.set_binding(binding).await?;
-        Ok(format!(
+        Ok(crate::tf!(
+            "✅ Switched workspace to `{}` and created session {}",
             "✅ 已切换工作区至 `{}` 并新建会话 {}",
             canonical.display(),
             short_id(&created.session_id)
@@ -493,18 +513,18 @@ impl SessionRouter {
 
     async fn cmd_cancel(&self, conv_key: &str) -> ImResult<String> {
         let Some(binding) = self.state.get_binding(conv_key).await else {
-            return Ok("当前没有绑定会话。".to_string());
+            return Ok(t("No session is bound.", "当前没有绑定会话。").to_string());
         };
         self.agent.cancel(&binding.session_id).await?;
-        Ok("🛑 已发送中断信号。".to_string())
+        Ok(t("🛑 Stop requested.", "🛑 已发送中断信号。").to_string())
     }
 
     async fn cmd_compact(&self, conv_key: &str) -> ImResult<String> {
         let Some(binding) = self.state.get_binding(conv_key).await else {
-            return Ok("当前没有绑定会话。".to_string());
+            return Ok(t("No session is bound.", "当前没有绑定会话。").to_string());
         };
         let summary = self.agent.compact(&binding.session_id).await?;
-        Ok(format!("🗜️ 上下文压缩完成：{summary}"))
+        Ok(crate::tf!("🗜️ Context compacted: {summary}", "🗜️ 上下文压缩完成：{summary}"))
     }
 }
 
@@ -537,6 +557,25 @@ fn short_id(id: &str) -> &str {
 }
 
 fn help_text() -> String {
+    help_text_in(crate::i18n::is_chinese())
+}
+
+fn help_text_in(chinese: bool) -> String {
+    if !chinese {
+        return [
+            "DeepSeek Code IM commands:",
+            "/new [title]       New session",
+            "/list              List sessions",
+            "/switch <number>   Switch session",
+            "/model [number]    Show or switch model",
+            "/workspace <path>  Switch workspace",
+            "/current           Show current session",
+            "/compact           Compact context",
+            "/cancel            Stop the current reply",
+            "/help              Show this help",
+        ]
+        .join("\n");
+    }
     [
         "DeepSeek Code IM 指令：",
         "/new [标题]      新建会话",
@@ -555,6 +594,15 @@ fn help_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_lists_the_same_commands_in_both_languages() {
+        let (en, zh) = (help_text_in(false), help_text_in(true));
+        assert!(en.starts_with("DeepSeek Code IM commands:") && zh.starts_with("DeepSeek Code IM 指令："));
+        let commands = |text: &str| text.lines().skip(1).map(|l| l.split_whitespace().next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(commands(&en), commands(&zh));
+        assert!(!en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{en}");
+    }
     use crate::agent_port::{
         AgentTurnEvent, ModelCatalog, PermissionDecision, PromptInput, QuestionAnswer,
         WorkspaceInfo,

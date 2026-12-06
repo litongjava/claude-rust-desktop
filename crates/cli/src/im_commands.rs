@@ -55,6 +55,7 @@ fn resolve_im_dir(paths: &RuntimePaths) -> PathBuf {
 }
 
 pub async fn run(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
+    deepseek_code_im::i18n::set_language_source(deepseek_code_core::config::ui_language::is_chinese);
     let result = run_command(paths, action).await;
     if matches!(action, ImCommands::Login { .. }) {
         return result.map_err(|err| anyhow::anyhow!("{err:#}\n{}", t(
@@ -346,6 +347,7 @@ fn builtin_channels(state: &Arc<ImStateStore>, media_dir: &Path) -> Result<Vec<(
 /// channels' setup guides. It only reads state; logging in stays a terminal
 /// command, since QR codes and secrets do not belong in the conversation.
 pub async fn slash(argument: &str, paths: &RuntimePaths) -> Result<String> {
+    deepseek_code_im::i18n::set_language_source(deepseek_code_core::config::ui_language::is_chinese);
     let mut words = argument.split_whitespace();
     match words.next() {
         None | Some("status") => {

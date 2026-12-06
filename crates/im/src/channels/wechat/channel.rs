@@ -13,7 +13,7 @@ use crate::channels::wechat::constants::{
 use crate::channels::wechat::http::{check_api_status, check_send_status, ILinkHttpClient};
 use crate::channels::wechat::login::spawn_qr_login;
 use crate::channels::wechat::media::{download_inbound_media, upload_and_build_item};
-use crate::channels::wechat::quota::{QuotaLedger, QUOTA_WARNING_TEXT};
+use crate::channels::wechat::quota::{quota_warning_text, QuotaLedger};
 use crate::channels::wechat::types::{
     ApiStatusResponse, GetConfigResponse, GetUpdatesResponse, MessageItem, TextItem, WeChatAccount,
     WeixinMessage,
@@ -724,7 +724,7 @@ impl ImChannel for WeChatChannel {
                 let warn_item = MessageItem {
                     item_type: 1,
                     text_item: Some(TextItem {
-                        text: QUOTA_WARNING_TEXT.to_string(),
+                        text: quota_warning_text().to_string(),
                     }),
                     ..Default::default()
                 };

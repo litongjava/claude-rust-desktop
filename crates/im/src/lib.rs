@@ -14,6 +14,7 @@ pub mod agent_port;
 pub mod channel;
 pub mod channels;
 pub mod hub;
+pub mod i18n;
 pub mod interactions;
 pub mod router;
 pub mod state;

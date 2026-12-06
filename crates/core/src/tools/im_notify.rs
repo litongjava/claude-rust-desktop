@@ -74,6 +74,7 @@ fn resolve_im_dir() -> Result<PathBuf> {
 }
 
 pub(super) async fn execute(input: Value, cwd: &str) -> Result<Value> {
+    deepseek_code_im::i18n::set_language_source(crate::config::ui_language::is_chinese);
     let action = input["action"]
         .as_str()
         .unwrap_or("list_targets")

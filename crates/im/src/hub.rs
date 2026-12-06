@@ -8,6 +8,7 @@
 //! - Capability-driven degradation: streaming edit vs final reply, native buttons vs
 //!   numbered text prompts, and reply overflow (> `max_reply_chars`) to `.md` file.
 
+use crate::i18n::t;
 use crate::agent_port::{AgentPort, AgentTurnEvent, PermissionDecision, PromptInput};
 use crate::channel::{
     ActionButton, Attachment, AttachmentKind, ButtonMode, CardActionEvent, ChannelStatus,
@@ -256,12 +257,7 @@ impl ImHub {
                     .respond_permission(&session_id, &request_id, decision)
                     .await?;
                 let ch = self.get_channel(&action.target.channel_id).await?;
-                let ack = match decision {
-                    PermissionDecision::AllowOnce => "✅ 已允许该工具调用。",
-                    PermissionDecision::AllowSession => "✅ 已允许，本会话后续工具调用将自动放行。",
-                    PermissionDecision::Deny => "❌ 已拒绝该工具调用。",
-                    PermissionDecision::Cancel => "🛑 已取消。",
-                };
+                let ack = approval_ack(decision);
                 let _ = ch.send(&action.target, OutboundMessage::text(ack)).await;
             }
         }
@@ -323,12 +319,7 @@ impl ImHub {
                         self.agent
                             .respond_permission(&session_id, &request_id, decision)
                             .await?;
-                        let ack = match decision {
-                            PermissionDecision::AllowOnce => "✅ 已允许该工具调用。",
-                            PermissionDecision::AllowSession => "✅ 已允许，本会话后续工具调用将自动放行。",
-                            PermissionDecision::Deny => "❌ 已拒绝该工具调用。",
-                            PermissionDecision::Cancel => "🛑 已取消。",
-                        };
+                        let ack = approval_ack(decision);
                         let _ = ch.send(&msg.target, OutboundMessage::text(ack)).await;
                         return Ok(());
                     }
@@ -341,7 +332,7 @@ impl ImHub {
                             .respond_question(&session_id, &request_id, answer)
                             .await?;
                         let _ = ch
-                            .send(&msg.target, OutboundMessage::text("✅ 已收到你的回答，继续执行中…"))
+                            .send(&msg.target, OutboundMessage::text(t("✅ Got your answer, continuing…", "✅ 已收到你的回答，继续执行中…")))
                             .await;
                         return Ok(());
                     }
@@ -445,7 +436,7 @@ impl ImHub {
             Err(err) => {
                 typing_cancel.cancel();
                 let _ = ch
-                    .send(&target, OutboundMessage::text(format!("❌ 执行失败：{err}")))
+                    .send(&target, OutboundMessage::text(crate::tf!("❌ Failed: {err}", "❌ 执行失败：{err}")))
                     .await;
                 return Err(err);
             }
@@ -529,19 +520,19 @@ impl ImHub {
                     if caps.buttons == ButtonMode::NativeCallback {
                         out.buttons = vec![
                             ActionButton {
-                                label: "允许一次".into(),
+                                label: t("Allow once", "允许一次").into(),
                                 callback_data: format!("approve|{request_id}|allow"),
                                 primary: true,
                                 danger: false,
                             },
                             ActionButton {
-                                label: "本会话全部允许".into(),
+                                label: t("Allow all this session", "本会话全部允许").into(),
                                 callback_data: format!("approve|{request_id}|allow_session"),
                                 primary: false,
                                 danger: false,
                             },
                             ActionButton {
-                                label: "拒绝".into(),
+                                label: t("Deny", "拒绝").into(),
                                 callback_data: format!("approve|{request_id}|deny"),
                                 primary: false,
                                 danger: true,
@@ -579,7 +570,7 @@ impl ImHub {
                     break;
                 }
                 AgentTurnEvent::TurnFailed { error } => {
-                    accumulated = format!("❌ 执行出错：{error}");
+                    accumulated = crate::tf!("❌ Error: {error}", "❌ 执行出错：{error}");
                     break;
                 }
                 AgentTurnEvent::TurnStarted { .. }
@@ -608,7 +599,8 @@ impl ImHub {
             if caps.supports_media_send {
                 // Overflow long reply to a `.md` attachment (same strategy as dsh-wechat)
                 if let Ok(md_path) = self.write_overflow_markdown(&final_text) {
-                    let preview = format!(
+                    let preview = crate::tf!(
+                        "{}…\n\n(The full reply has {} characters and is attached as a file.)",
                         "{}…\n\n（完整回复共 {} 字，已作为附件发送）",
                         truncate_chars(&final_text, 600),
                         final_text.chars().count()
@@ -722,4 +714,16 @@ fn chunk_text(s: &str, max_chars: usize) -> Vec<String> {
         chunks.push(current);
     }
     chunks
+}
+
+fn approval_ack(decision: PermissionDecision) -> &'static str {
+    match decision {
+        PermissionDecision::AllowOnce => t("✅ Tool call allowed.", "✅ 已允许该工具调用。"),
+        PermissionDecision::AllowSession => t(
+            "✅ Allowed; later tool calls in this session run without asking.",
+            "✅ 已允许，本会话后续工具调用将自动放行。",
+        ),
+        PermissionDecision::Deny => t("❌ Tool call denied.", "❌ 已拒绝该工具调用。"),
+        PermissionDecision::Cancel => t("🛑 Cancelled.", "🛑 已取消。"),
+    }
 }

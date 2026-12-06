@@ -611,6 +611,7 @@ impl ImRuntime {
         );
 
         let agent: Arc<dyn AgentPort> = Arc::new(NativeAgentPort::new(db, engine, config));
+        deepseek_code_im::i18n::set_language_source(deepseek_code_core::config::ui_language::is_chinese);
         let hub = ImHub::new(agent, state_store.clone(), media_dir.clone());
 
         let runtime = Arc::new(Self {
