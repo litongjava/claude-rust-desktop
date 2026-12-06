@@ -67,6 +67,15 @@ fn bypasses<'a>(file: &str, source: &'a str) -> Vec<&'a str> {
             ("mod.rs", "tool_bash_async") if body.contains("brush_shell::BRUSH_SUBCOMMAND") => {
                 continue
             }
+            // acp/app-server children read every prompt as stream-json on
+            // stdin; argv carries only options, never a positional tail.
+            ("headless.rs", "spawn")
+                if body.contains(r#""--input-format""#)
+                    && body.contains(r#""stream-json""#)
+                    && !body.contains(r#""--""#) =>
+            {
+                continue
+            }
             _ if self_exe.is_match(body) => &[],
             _ => continue,
         };
@@ -131,6 +140,9 @@ fn reviewed_self_lookup(file: &str, function: &str) -> bool {
             | ("mcp_owner.rs", "mcp_call")
             // Locates the worker host; test builds may point it at a wrapper.
             | ("main.rs", "worker_executable")
+            // Starts the dcl child of an acp/app-server session; prompts go
+            // to its stdin as stream-json.
+            | ("headless.rs", "spawn")
     ) || reviewed_test_lookup(file, function)
 }
 
@@ -193,6 +205,15 @@ fn dcl_prompt_launches_require_the_origin_builder() {
         assert!(!bypasses("", mutation).is_empty(), "missed {mutation}");
     }
     assert!(bypasses("", r#"Command::new("grep").arg("--").arg(prompt)"#).is_empty());
+    // The headless child is exempt only while argv has no positional tail.
+    let headless = include_str!("../../../cli/src/headless.rs");
+    assert!(bypasses("headless.rs", headless).is_empty());
+    let mutated = headless.replace(
+        r#".arg(&launch.cwd);"#,
+        r#".arg(&launch.cwd).args(["--", &launch.session_id]);"#,
+    );
+    assert_ne!(mutated, headless);
+    assert!(!bypasses("headless.rs", &mutated).is_empty());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let test_modules = Regex::new(r"(?ms)^#\[cfg\(test\)\]\s*mod \w+\s*\{.*?^\}").unwrap();
     let symbols = Regex::new(r"\bfn\s+(\w+)\s*[<(]|\b(current_exe)\s*\(").unwrap();
