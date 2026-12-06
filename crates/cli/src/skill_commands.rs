@@ -373,10 +373,17 @@ pub async fn load_for_workspace(
     paths: &RuntimePaths,
     workspace: &std::path::Path,
 ) -> anyhow::Result<BTreeMap<String, String>> {
+    load_for_workspace_with_context(&crate::services::context(paths)?, workspace).await
+}
+
+pub async fn load_for_workspace_with_context(
+    context: &deepseek_code_core::services::ServiceContext,
+    workspace: &std::path::Path,
+) -> anyhow::Result<BTreeMap<String, String>> {
     // First-run installation of bundled/legacy files keeps its existing
     // behavior; the listing below comes only from the shared read-only resolver
     // used by the engine listing and the Skill tool.
-    let discovered = discover_commands(&crate::services::context(paths)?, workspace)?;
+    let discovered = discover_commands(context, workspace)?;
     let mut commands = BTreeMap::new();
     for (name, skill) in discovered {
         let command = format!("/{name}");
@@ -392,7 +399,7 @@ pub async fn load_for_workspace(
     }
     // An alias hides a skill of the same name: the user defined it for this project.
     let aliases =
-        deepseek_code_core::skills::aliases::load(&paths.data_dir, workspace).unwrap_or_default();
+        deepseek_code_core::skills::aliases::load(&context.paths.data_dir, workspace).unwrap_or_default();
     commands.extend(aliases.entries.into_iter().map(|alias| {
         (format!("/{}", alias.name), format!("[alias] {}", alias.description))
     }));

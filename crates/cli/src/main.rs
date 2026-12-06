@@ -1657,7 +1657,15 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
             return Ok(());
         }
-        let mut skills = skill_commands::load_for_workspace(&paths, &session.workspace).await?;
+        let startup_t0 = std::time::Instant::now();
+        let profile_startup = std::env::var("DCL_PROFILE_STARTUP").as_deref() == Ok("1");
+        let mut skills =
+            skill_commands::load_for_workspace_with_context(&session.hook_service_context(), &session.workspace)
+                .await?;
+        let mut skills_fresh = true;
+        if profile_startup {
+            eprintln!("[startup] skills_loaded={}ms", startup_t0.elapsed().as_millis());
+        }
         input.as_mut().unwrap().set_commands(skill_commands::catalog(&skills));
         input.as_ref().unwrap().set_history(repl::prompt_history(&session)?);
         let mut composer = terminal::prompt::Composer::default();
@@ -1892,7 +1900,18 @@ async fn run(cli: &mut Cli) -> Result<()> {
             let mut shown_suggestion = ghost.as_ref().map(|ghost| ghost.saved.clone());
             reader.set_suggestion(ghost);
             let (loaded_skills, context_note, bar) = tokio::join!(
-                skill_commands::load_for_workspace(&paths, &session.workspace),
+                async {
+                    if skills_fresh {
+                        Ok(None)
+                    } else {
+                        skill_commands::load_for_workspace_with_context(
+                            &session.hook_service_context(),
+                            &session.workspace,
+                        )
+                        .await
+                        .map(Some)
+                    }
+                },
                 async {
                     if read_only_missing {
                         None
@@ -1902,7 +1921,13 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 },
                 session_commands::status_bar(&session),
             );
-            skills = loaded_skills?;
+            if let Some(reloaded) = loaded_skills? {
+                skills = reloaded;
+            }
+            if skills_fresh && profile_startup {
+                eprintln!("[startup] first_prompt_ready={}ms", startup_t0.elapsed().as_millis());
+            }
+            skills_fresh = false;
             if let Err(error) = input.as_mut().unwrap().set_keybindings(&paths.layout().config_file("keybindings.json")) {
                 command_eprintln!("Keybindings: {error:#}");
             }
