@@ -211,7 +211,7 @@ impl Default for Display {
             focus: false,
             output_style: "default".into(),
             statusline: None,
-            tui: "fullscreen".into(),
+            tui: "default".into(),
             diff_panel: false,
             diff_staged: false,
         }

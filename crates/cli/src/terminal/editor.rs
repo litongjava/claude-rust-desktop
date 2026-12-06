@@ -2826,7 +2826,7 @@ impl PromptEditor {
                             (new_rows as usize).saturating_sub(lines.len()),
                         );
                         screen.reflow();
-                    } else {
+                    } else if crate::terminal::screen_mode::is_fullscreen() {
                         let bottom = new_rows
                             .saturating_sub(lines.len() as u16)
                             .min(new_rows.saturating_sub(1));
@@ -2840,6 +2840,11 @@ impl PromptEditor {
                         )?;
                         out.flush()?;
                         screen = Screen::pinned();
+                    } else {
+                        // In inline mode, let the terminal reflow lines above the
+                        // composer instead of repainting from row 1 (which duplicates
+                        // lines against Windows ConPTY scrollback).
+                        screen.reflow();
                     }
                     // The terminal reflowed the prompt; the next draw places it
                     // on the last rows again.

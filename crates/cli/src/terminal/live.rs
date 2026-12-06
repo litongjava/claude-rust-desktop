@@ -2150,7 +2150,7 @@ impl Frame {
         out.push_str(&format!("\x1b[{};1H\x1b[?25h", top + 1));
         self.lines.clear();
         self.top = None;
-        Some((format!("\x1b[?25l{out}"), top as u16))
+        Some((format!("\x1b[?2026h\x1b[?25l{out}\x1b[?2026l"), top as u16))
     }
     /// Queues a plain line above the frame; the next draw writes both.
     fn log(&mut self, text: &str) -> io::Result<()> {
