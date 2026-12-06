@@ -2,13 +2,14 @@
 
 ## 目标
 
-`dcd-server --enable-mcp-server` 在 `/api/mcp/{mode}` 提供 MCP（Streamable HTTP），让 Gemini 网页 Developer Mode 等远程 MCP 客户端经 HTTPS（例如 cf-tunnel）调用本机的内置工具，由远程模型规划并编辑本地代码。远程模型消耗的是客户端一侧的额度，dcd 不调用 DeepSeek 模型（auto 权限分类器除外）。
+`dcd-server --enable-mcp-server` 在 `/api/mcp/{mode}/gemini` 提供 MCP（Streamable HTTP），让 Gemini 网页 Developer Mode 等远程 MCP 客户端经 HTTPS（例如 cf-tunnel）调用本机的内置工具，由远程模型规划并编辑本地代码。远程模型消耗的是客户端一侧的额度，dcd 不调用 DeepSeek 模型（auto 权限分类器除外）。
 
 ## 设计
 
 ### 端点与模式
 
-- `POST /api/mcp/{mode}`：JSON-RPC（`initialize`、`tools/list`、`tools/call`、`ping`），响应用 `application/json`；需要推送 `notifications/tools/list_changed` 时用 SSE（`GET /api/mcp/{mode}`）。会话用 `Mcp-Session-Id` 标识。
+- `POST /api/mcp/{mode}/gemini`：JSON-RPC（`initialize`、`tools/list`、`tools/call`、`ping`），响应用 `application/json`；需要推送 `notifications/tools/list_changed` 时用 SSE（`GET /api/mcp/{mode}/gemini`）。会话用 `Mcp-Session-Id` 标识。
+- 末段 `gemini` 表示端点按 Gemini Developer Mode 的行为设计（见下文“Gemini 实测”）；只有 `/api/mcp/{mode}/gemini` 是 MCP 端点，`/api/mcp/{mode}` 不放行。
 - `{mode}` 是现有的 dcl 模式 id（`dcl mode list`）。工具集合取自模式的工具选择（`Customization::loading`）。`servers`、`oauth` 是保留名。
 - 端点只接受本服务签发的 OAuth access token，不接受 server-token；令牌绑定 mode，用错端点返回 403。
 - 留在 `/api/` 下：`server_mode.rs` 的 `is_public` 在 server 模式下放行所有非 `/api/` 路径。
@@ -65,7 +66,7 @@
 
 - `crates/core/src/mcp/server/`：JSON-RPC 与 Streamable HTTP 协议、工具目录与注解、`get_project_context`、workspace 工具、OAuth 授权存储（与 axum 无关的部分）。
 - `crates/core/src/native_engine/`：外部驱动的工具执行入口（参照 `toolscript_bridge.rs`）。
-- `src-tauri/src/bridge/routes/mcp_endpoint.rs`：`/api/mcp/{mode}`、OAuth 与 well-known 路由。
+- `src-tauri/src/bridge/routes/mcp_endpoint.rs`：`/api/mcp/{mode}/gemini`、OAuth 与 well-known 路由。
 - `src-tauri/src/bridge/server_mode.rs`：`is_public` 放行与 `ServeOptions` 字段。
 - `src-tauri/src/bin/dcd-server.rs`：`--enable-mcp-server`、`--print-mcp-client`、`--mcp-permission-mode`、`--mcp-public-url`。
 
@@ -73,7 +74,7 @@
 
 | # | 需求 | 验证 |
 |---|---|---|
-| R1 | 未开开关时 `/api/mcp/{mode}` 不存在 | Bridge 集成测试 |
+| R1 | 未开开关时 `/api/mcp/{mode}/gemini` 不存在 | Bridge 集成测试 |
 | R2 | `--print-mcp-client` 首次生成、再次读取同一对；公开地址按转发头或 `--mcp-public-url` 生成 | 单元测试 |
 | R3 | OAuth：PKCE 必需、code 单次、refresh 轮换、哈希存储、令牌绑定 mode | core 单元测试 + Bridge 集成测试（完整授权码流程） |
 | R4 | 401 带 resource_metadata；well-known 可公开访问；其他路径仍需凭据 | `server_mode` 单元测试 + 集成测试 |
@@ -116,3 +117,19 @@
 - R10 workspace 三个工具：`workspaces_are_created_inside_roots_and_switched`（默认路径、多路径、根目录外与 `..` 拒绝、缺 name、切换与 current 标记）。
 
 未实现或未验证：R7（审批、yolo）、R8（ToolLoad、list_changed）、R11（会话历史）、R12（Gemini 实机）。
+
+## Gemini 实测（2026-12-05）
+
+Gemini 网页 Developer Mode 经 trycloudflare 隧道实测，litonglinux 账号。观察到的客户端行为与对应处理：
+
+- 每次工具调用都新开一个 MCP 会话（initialize → initialized → tools/call），与网络快慢无关。状态因此按 OAuth 授权（grant id，刷新时不变）保存，而不是按会话：当前工作区与已加载的工具写在 `<data dir>/mcp/server/clients/<grant id>.json`，同一授权的会话共用一个执行器（`HostCache`，30 分钟空闲回收），Read 之后的 Edit 在另一个会话里也能通过“先读后改”检查。
+- 服务重启后 Gemini 继续用缓存的会话 ID，收到 404 后不带令牌重新 initialize 并放弃。改为：带有效令牌、格式为 UUID 的未知会话 ID 直接以该 ID 恢复会话。
+- 工具 schema 只接受函数声明的子集；含 `oneOf`、类型数组、`exclusiveMinimum`、`additionalProperties` 等关键字时整个应用报错。`tools/list` 只输出白名单关键字（`portable_schema`）。Gemini 在连接时缓存 schema，改了 schema 要在 Tool schemas 页点 Sync schema。
+- 非只读工具会弹出“Let Gemini use X?”确认（Allow once / Always allow）。
+- 工具结果返回模型回合看到的文本（`model_tool_output`），不返回工具原始 JSON。
+- “Deeper analysis（Neon）”模型下，所有工具调用成功后最终回复仍说没有工具权限（2 次中 2 次）；Auto（3 次）与 Task 模式（Hydrogen，2 次）完成“切换工作区 → Read → Edit → Bash git diff”全流程并展示 diff。问题在 Gemini 一侧，文档建议用 Auto 或 Task。
+- SendMessage 不对外提供（需要会话内的收件方）。
+
+证据：`mcp::server` 23 个测试（含 `a_client_continues_in_its_workspace_with_its_loaded_tools`、`sessions_of_one_client_share_its_executor`、`tool_results_are_the_text_the_model_gets`、`every_listed_schema_stays_inside_the_portable_subset`）；`mcp_endpoint_bridge` 2 个（含丢失会话恢复、无令牌 401、裸 `/api/mcp/code` 不是端点）；实机记录与脚本在 `~/code/deepseek-code-dev/mcp-gemini/`（`server.log`、`scripts/`）。
+
+R12 已验证：授权、列工具、读写文件、Bash、Gemini 一侧的确认。仍未实现或未验证：R7 的 dcd 审批通道与 yolo 关沙箱、R8 的 list_changed（ToolLoad 已按授权保存）、R11 会话历史。
