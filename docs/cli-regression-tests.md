@@ -50,6 +50,8 @@ Windows 上，`tools::linux_env::tests::unpack_copies_hard_links_keeps_symlinks_
 
 2026-11-07 之前，`lifecycle_events`、`peripheral`、`standalone` 的管道输入用例和 `teams` 在本机失败：它们断言整段消息内容，而用户主目录下的 `~/.claude/CLAUDE.md` 被当作项目说明注入首个用户消息。现在说明文件的祖先查找在用户主目录处停止，用户级说明只来自数据目录，因此这些用例不再依赖开发机的个人配置。若再次出现类似失败，先检查断言中是否多出了某段说明文件内容，再确认该文件是否位于项目目录与用户主目录之间。
 
+宿主环境里设置了 `GIT_EDITOR` 等 `GIT_*` 变量时，`services::session_messages` 的 peer identity 用例和 `services::permission_authority::tests::authority_survives_peer_persistence_compaction_and_resume_without_injection` 会报 `Git directory override in effect`：身份校验拒绝任何 Git 目录覆盖变量。用 `env -u GIT_EDITOR cargo test ...` 运行。
+
 出现其他失败时，先在未修改的代码上跑同一个测试，再判断是否由本次改动引入。不要将有已知失败的整套测试报告为通过。
 
 ## 重试测试使用受控时钟
@@ -1169,6 +1171,7 @@ SDK 用例通过真实 CLI、本地 OpenAI mock、ToolLoad 与私有 worker 验�
 
 ## 按改动范围选择场景
 
+- `tools/sandbox.rs`、`tools/pty_bash.rs` 的沙箱分支、`services/permission_updates.rs` 的沙箱主机与模式写入、`native_engine/tool_approval.rs` 的 read-only 拦截：见“沙箱模式与设置位置”，并跑 `cargo test --locked -p deepseek-code-cli --test sandbox` 与 `cargo test --locked -p deepseek-code-core --test mcp_tools -- sandbox full_access`
 - `terminal/editor.rs`、`terminal/live.rs` 的按键处理：A、A3、A4、B、E1、E2、E3
 - `terminal/live.rs`、`terminal/scrollback.rs`、`terminal/change_view.rs`、`terminal/tool_view.rs` 的显示：B、C、E1
 - `repl.rs`：C4、D1、D2、D6、D7、D8–D10（恢复提示、完成耗时与运行中状态），以及 L（手动 `/compact` 的完成输出、提交前取消与 `post-commit-manual` 的提交后取消）
@@ -1315,6 +1318,18 @@ cargo test --locked -p deepseek-code-cli --test terminal_pty taskget_background:
 - 管道退出码：`false | head -1` 在 bash 和 Git Bash 下必须报失败；`printf 'a\nb\n' | head -1` 报成功且输出为 `a`。`pipeline_sigpipe` 只在 bash 系 shell 的 141 上出现，PowerShell 和 CMD 不认这个数字。
 - 进程树：普通调用结束后其子进程不得残留（超时、取消、正常退出三种情况各验一次）。`detach: true` 返回 `pid` 与日志文件；`isolated` 为 `false` 时提示必须说明进程可能随调用结束，不能声称一定存活。与 `run_in_background` 或 `timeout` 同用时明确报错。
 - `cargo test --locked -p deepseek-code-core --lib wsl -- --include-ignored --test-threads=1` 使用明确选择的 `dcl-linux-test` 发行版，不依赖系统默认发行版。
+
+## 沙箱模式与设置位置
+
+沙箱默认开启（`workspace-write`），本机有可用的 bubblewrap 时，测试里的 Bash 和 Python 都会被包裹；没有可用后端的环境（多数 CI、Windows、容器）走“默认开启但不包裹”的分支。两种环境下都要跑同一组测试。测试夹具需要“命令是执行器的直接子进程”等前提时，在数据目录 `config/settings.json` 写 `{"sandbox":{"mode":"danger-full-access"}}`，不要依赖环境里恰好没有 bwrap。
+
+- `cargo test --locked -p deepseek-code-core --lib tools::sandbox`：模式解析（`--sandbox` > `mode` > `enabled` > 默认，未知值按 read-only）、read-only 只写临时目录且默认断网、workspace-write 的包管理器缓存、`.agents/` 设置合并且 `.claude` 的 `sandbox` 段不生效、经符号链接的可写目录按真实路径挂载；有 bwrap 时另跑 read-only 下 Bash 写工作区失败、写临时目录成功。
+- `cargo test --locked -p deepseek-code-core --lib permission_updates`：“不再询问此主机”写入 `.agents/settings.local.json` 并被沙箱读回；`/config` 保存 `sandbox.mode` 时去掉旧的 `enabled`、保留其他设置。
+- `cargo test --locked -p deepseek-code-core --lib sandbox_mode_tests`：read-only 下 `Write`、`Edit` 被拒且文件不变，`Read` 照常；切到 workspace-write 后下一次调用即可写。
+- `cargo test --locked -p deepseek-code-core --lib tools::pty_bash`：默认开启时 PTY 不进沙箱，显式开启时拒绝。
+- `cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::steering::status_shows_the_sandbox_mode_and_the_launch_override`：真实 `dcl` 的 `/status` 显示设置中的模式，`--sandbox read-only` 覆盖为 `read-only (--sandbox)`。
+- `cargo test --locked -p deepseek-code-cli --test terminal_pty pty_worker::model_pty_sandbox_and_explicit_deny_reject_before_start`：`.agents/settings.json` 显式开启沙箱时模型的 PTY 调用被拒。
+- 手工：在没有 bwrap 或不能创建用户命名空间的 Linux（例如 `unshare` 受限的容器）中交互启动，`System Reminder` 出现 `Sandbox not active` 一行；设置 `sandbox.mode` 后不再出现，后端缺失时 Bash 明确报错。`/config` 的 `Sandbox` 一项能在三种模式间切换，项目 `.agents` 指定模式时给出说明。
 
 ## 尚未验证
 

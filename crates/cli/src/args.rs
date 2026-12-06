@@ -148,6 +148,9 @@ pub struct Cli {
     /// outside the sandbox. Only for disposable machines.
     #[arg(long, visible_alias = "yolo", global = true)]
     pub full_access: bool,
+    /// Sandbox mode for this launch, overriding sandbox.mode in settings.
+    #[arg(long, global = true, value_name = "MODE", value_parser = ["read-only", "workspace-write", "danger-full-access"])]
+    pub sandbox: Option<String>,
     /// Record exact model HTTP requests and responses in the data directory.
     #[arg(long, global = true)]
     pub record_requests: bool,

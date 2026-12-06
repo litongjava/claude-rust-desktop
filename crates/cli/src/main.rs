@@ -1481,6 +1481,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
     deepseek_code_core::permissions::set_full_access(
         cli.full_access && matches!(cli.permission_mode, args::PermissionModeArg::Bypass),
     );
+    if let Some(mode) = cli.sandbox.as_deref() {
+        deepseek_code_core::tools::sandbox::set_mode_override(
+            deepseek_code_core::tools::sandbox::Mode::parse(mode),
+        );
+    }
     // One prepared decision covers export, activation and later incarnations.
     // It resolves against the launch directory captured before `-C`, and every
     // known host child inherits that absolute native root.
@@ -1565,10 +1570,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
             terminal::style::configure(&display.theme, &display.color);
             if std::env::var_os(remote_host::HANDOFF_ENV).is_none() {
                 let banner = terminal::banner(&session.binding_state().model, &session.workspace);
-                let search_reminder = terminal::web_search_startup_reminder(
+                let search_reminder = terminal::startup_reminder(
                     &deepseek_code_core::config::ConfigManager::new(paths.data_dir.clone())
                         .get_config()
                         .deepseek_search,
+                    deepseek_code_core::tools::sandbox::startup_warning(
+                        &paths.data_dir,
+                        &session.workspace,
+                    ),
                 );
                 let welcome = match search_reminder {
                     Some(reminder) => format!("{banner}\n{reminder}"),

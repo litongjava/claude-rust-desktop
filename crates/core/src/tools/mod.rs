@@ -2716,7 +2716,7 @@ pub(crate) async fn tool_bash_async(
         if let (Some(policy), Some(mark)) = (filtered, mark) {
             let hosts = sandbox::blocked_since(policy, mark);
             if let (false, Some(object)) = (hosts.is_empty(), result.as_object_mut()) {
-                object.insert("sandbox_network".into(), serde_json::json!(format!("The sandbox blocked network access to {}: not in sandbox.network.allowedDomains (or listed in deniedDomains) in settings.json. Ask the user to allow the domain; do not retry with other hosts.", hosts.join(", "))));
+                object.insert("sandbox_network".into(), serde_json::json!(format!("The sandbox blocked network access to {}: not in sandbox.network.allowedDomains (or listed in deniedDomains) in .agents/settings.json. Ask the user to allow the domain; do not retry with other hosts.", hosts.join(", "))));
             }
         }
         let force_report_cwd = input["__report_cwd"].as_bool().unwrap_or(false);

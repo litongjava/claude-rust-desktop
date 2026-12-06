@@ -289,6 +289,14 @@ pub async fn text(session: &Session, argument: &str) -> Result<String> {
                 format!("{} \u{b7} Shift+Tab to cycle", session.permission_mode()),
             ),
             (
+                "Sandbox",
+                deepseek_code_core::tools::sandbox::describe(
+                    &session.paths.data_dir,
+                    &session.workspace,
+                    session.permissions.get_mode(),
+                ),
+            ),
+            (
                 "Routing",
                 if session.auto_route {
                     "automatic"

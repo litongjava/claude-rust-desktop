@@ -18,7 +18,9 @@ pub(super) fn validate(input: &Value) -> Result<Option<(u16, u16)>> {
         input["run_in_background"] == true && input["detach"] != true,
         "Bash interaction:\"pty\" requires run_in_background:true and cannot detach"
     );
-    ensure!(!input["__sandbox"].is_object(),
+    // A sandbox that is on only by default does not cover PTY sessions; an
+    // explicitly configured one refuses them.
+    ensure!(!input["__sandbox"].is_object() || input["__sandbox"]["explicit"] == false,
         "Bash interaction:\"pty\" does not support the configured sandbox yet; no process was started");
     ensure!(input.get("timeout").is_none_or(Value::is_null),
         "Bash interaction:\"pty\" does not support a process timeout yet; use TaskGet timeout for bounded reads and TaskStop for termination");
@@ -135,6 +137,9 @@ mod tests {
                 assert!(validate(&input).is_err(), "{input}");
             }
         }
+        let mut implicit = base.clone();
+        implicit["__sandbox"] = json!({"mode":"workspace-write","explicit":false});
+        assert_eq!(validate(&implicit).unwrap(), Some((24, 80)));
         let mut limits = base;
         limits["rows"] = json!(500);
         limits["cols"] = json!(1000);

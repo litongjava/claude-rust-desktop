@@ -224,6 +224,20 @@ pub fn web_search_startup_reminder(
         .flatten()
 }
 
+/// The startup `System Reminder` block: the web search reminder when it is
+/// not configured, and a warning when the sandbox cannot run here.
+pub fn startup_reminder(
+    search: &deepseek_code_core::config::DeepSeekSearchConfig,
+    sandbox_warning: Option<String>,
+) -> Option<String> {
+    let mut items = Vec::new();
+    if !search.is_configured() {
+        items.push(WEB_SEARCH_STARTUP_REMINDER.to_owned());
+    }
+    items.extend(sandbox_warning);
+    startup_system_reminder(&items.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
 /// The input prompt marker: the reference CLI's `❯`, or `>` for screen
 /// readers and dumb terminals.
 pub fn prompt_glyph() -> &'static str {
@@ -576,6 +590,9 @@ mod startup_reminder_tests {
         let mut complete = default.clone();
         complete.api_key = "sk-search".into();
         assert!(web_search_startup_reminder(&complete).is_none());
+        assert!(super::startup_reminder(&complete, None).is_none());
+        let warned = super::startup_reminder(&complete, Some("Sandbox not active".into())).unwrap();
+        assert!(warned.contains("- Sandbox not active") && !warned.contains(WEB_SEARCH_STARTUP_REMINDER));
 
         let mut missing_url = complete.clone();
         missing_url.base_url = "  ".into();

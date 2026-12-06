@@ -121,6 +121,13 @@ async fn fixture_with_model(mock: MockModel) -> Fixture {
     crate::config::OrchestrationConfig::init_global().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let paths = RuntimePaths::new(temp.path().join("data")).unwrap();
+    // These tests check the monitor is the executor's direct child, which a
+    // sandbox wrapper process would not be.
+    crate::data_layout::write_config_file(
+        crate::data_layout::DataLayout::from_root(&paths.data_dir).config_file("settings.json"),
+        json!({"sandbox": {"mode": "danger-full-access"}}).to_string(),
+    )
+    .unwrap();
     let sessions = SessionStore::new(paths.open_database().unwrap());
     let parent = sessions.create(temp.path(), "fixture", "fixture").unwrap();
     let app = Router::new()

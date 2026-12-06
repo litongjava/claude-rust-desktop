@@ -4,7 +4,7 @@ use crate::session::Session;
 use crate::terminal::input::editor::Screen;
 use crate::terminal::input::TerminalInput;
 use crate::terminal::picker::{details_from_top_with, Key, Picked, TablePicker, TableRow};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use deepseek_code_core::{config::{assistant_name, ui_language}, runtime::RuntimePaths};
 
 /// Restore the conversation screen on every exit, including errors.
@@ -147,6 +147,7 @@ fn setting_description(key: &str) -> &'static str {
         }
         "idle-compaction" => "compact a long conversation before its prompt cache expires",
         "shell" => "tool and terminal shell (git-bash, brush, pwsh, wsl)",
+        "sandbox" => "what commands may change: read-only, workspace-write, danger-full-access",
         _ => "",
     }
 }
@@ -158,6 +159,22 @@ fn outcome_notice(label: &str, result: &Result<()>) -> Option<String> {
         .as_ref()
         .err()
         .map(|error| format!("{label}: {error:#}"))
+}
+
+/// Saves the sandbox mode in the user settings. It applies from the next
+/// tool call, unless `--sandbox` or the project's `.agents` settings choose
+/// another mode, which the error then names.
+fn set_sandbox_mode(paths: &RuntimePaths, session: &Session, value: &str) -> Result<()> {
+    use deepseek_code_core::tools::sandbox;
+    let mode = sandbox::Mode::parse(value).context("unknown sandbox mode")?;
+    deepseek_code_core::services::permission_updates::set_user_sandbox_mode(&paths.data_dir, mode)?;
+    let (effective, source) = sandbox::resolve_mode(&sandbox::settings(&paths.data_dir, &session.workspace));
+    anyhow::ensure!(
+        effective == mode,
+        "saved {mode} in your settings, but {} keeps {effective}",
+        if source == sandbox::ModeSource::Launch { "--sandbox" } else { "this project's .agents settings" }
+    );
+    Ok(())
 }
 
 /// The Config tab: each setting with its value; Enter changes it.
@@ -187,6 +204,15 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("language", "Language", language),
         (assistant_name::KEY, "Assistant name", assistant_name::load(&paths.data_dir)?),
         ("permissions", "Permission mode", session.permission_mode().to_owned()),
+        (
+            "sandbox",
+            "Sandbox",
+            deepseek_code_core::tools::sandbox::resolve_mode(
+                &deepseek_code_core::tools::sandbox::settings(&paths.data_dir, &session.workspace),
+            )
+            .0
+            .to_string(),
+        ),
         ("effort", "Effort", effort),
         ("autocompact", "Auto-compact", autocompact),
         (
@@ -274,6 +300,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     let choices: &[&str] = match *key {
         "language" => &ui_language::CHOICES,
         "permissions" => &["ask", "accept-edits", "plan", "auto", "dont-ask"],
+        "sandbox" => &["read-only", "workspace-write", "danger-full-access"],
         "effort" => &crate::session_commands::EFFORTS,
         "autocompact" => &["default", "off", "70%", "80%", "90%"],
         "compact-reminder" => &["default", "30%", "40%", "50%", "60%", "70%", "80%", "90%"],
@@ -343,6 +370,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
                     crate::terminal::presentation::set(paths, key, choices[choice])
                 }
                 "permissions" => session.set_permission_mode(choices[choice]).await,
+                "sandbox" => set_sandbox_mode(paths, session, choices[choice]),
                 "editor" => crate::terminal::vim::set_enabled(&paths.data_dir, choices[choice] == "vim").map(|()| input.set_vim(choices[choice] == "vim")),
                 key if key.starts_with("memory.") => crate::config::set_memory_switch(paths, &key["memory.".len()..], choices[choice] == "on"),
                 "idle-compaction" => {

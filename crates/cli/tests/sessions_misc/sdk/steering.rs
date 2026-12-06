@@ -690,3 +690,30 @@ async fn project_skills_shadow_unavailable_commands_in_sdk_and_print() {
     assert_eq!(streamed_requests(&server).len(), 4);
     assert!(client.finish().await.0.success());
 }
+
+#[tokio::test]
+async fn status_shows_the_sandbox_mode_and_the_launch_override() {
+    let server = Server::start(false, Mode::Text).await;
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("data/config/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(
+        &settings,
+        serde_json::json!({"sandbox": {"mode": "danger-full-access"}}).to_string(),
+    )
+    .unwrap();
+    let mut client = Client::start(root.path(), &server, &[]);
+    client.send(user("/status")).await;
+    let result = client.result().await;
+    let text = result["result"].as_str().unwrap_or_default();
+    assert!(text.contains("danger-full-access"), "{result}");
+    client.finish().await;
+    // --sandbox overrides the settings for this launch only.
+    let mut client = Client::start(root.path(), &server, &["--sandbox", "read-only"]);
+    client.send(user("/status")).await;
+    let result = client.result().await;
+    let text = result["result"].as_str().unwrap_or_default();
+    assert!(text.contains("read-only (--sandbox)"), "{result}");
+    client.finish().await;
+    assert!(streamed_requests(&server).is_empty());
+}

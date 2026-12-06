@@ -23,6 +23,11 @@ impl ToolLoopExecutor {
             Ok(target) => target,
             Err(error) => return PermissionResult::Denied(error.to_string()),
         };
+        if memory_target.is_none() {
+            if let Some(reason) = self.sandbox_file_change_denial(tool_name, tool_input) {
+                return PermissionResult::Denied(reason);
+            }
+        }
         // ApplyPatch names many files in one patch. A tool-level decision does
         // not distinguish them, so aggregate the explicit rules for every
         // canonical target (both move endpoints included) before the normal

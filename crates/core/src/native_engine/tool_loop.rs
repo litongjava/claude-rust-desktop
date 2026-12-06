@@ -114,6 +114,9 @@ mod code_prompt_tests;
 #[cfg(test)]
 #[path = "tests/tool_hooks_tests.rs"]
 mod tool_hooks_tests;
+#[cfg(test)]
+#[path = "tests/sandbox_mode_tests.rs"]
+mod sandbox_mode_tests;
 
 #[cfg(test)]
 #[path = "tests/builtin_failure_tests.rs"]

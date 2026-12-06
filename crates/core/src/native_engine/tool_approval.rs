@@ -111,6 +111,46 @@ impl ToolLoopExecutor {
         self.super_agent_plan_gate(tool, input)
     }
 
+    /// In the `read-only` sandbox mode dcl's own file tools may not change
+    /// files either, or the mode would mean nothing. The session's plan
+    /// document is dcl's own state and stays writable.
+    pub(super) fn sandbox_file_change_denial(&self, tool: &str, input: &Value) -> Option<String> {
+        if !matches!(
+            tool,
+            "Write"
+                | "Edit"
+                | "MultiEdit"
+                | "NotebookEdit"
+                | "ApplyPatch"
+                | "SearchReplace"
+                | "GlobReplace"
+                | "Delete"
+        ) || self.is_plan_document_tool(tool, input)
+        {
+            return None;
+        }
+        let root = self
+            .search_config_path
+            .as_deref()
+            .and_then(crate::data_layout::data_root_of)?;
+        let mode = self
+            .permission_manager
+            .as_ref()
+            .map(|manager| manager.get_mode())
+            .unwrap_or_default();
+        crate::tools::sandbox::forbids_file_changes(
+            root,
+            std::path::Path::new(&self.workspace_cwd),
+            mode,
+        )
+        .then(|| {
+            format!(
+                "The sandbox is read-only (sandbox.mode = read-only): {tool} cannot change files. \
+                 Ask the user to switch the sandbox to workspace-write (/config or --sandbox)."
+            )
+        })
+    }
+
     pub(super) fn permission_hard_denial_for(
         &self,
         tool: &str,
@@ -134,6 +174,11 @@ impl ToolLoopExecutor {
             Ok(target) => target,
             Err(error) => return Some(error.to_string()),
         };
+        if memory_target.is_none() {
+            if let Some(reason) = self.sandbox_file_change_denial(tool, input) {
+                return Some(reason);
+            }
+        }
         let manager = self.permission_manager.as_ref()?;
         if self.member_router.is_some() && manager.router_mode(self.conv_id.as_deref()?).is_none() {
             return Some("Router permission policy has not been admitted".into());

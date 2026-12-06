@@ -1,7 +1,13 @@
 //! Bash sandboxing, as in the reference CLI: bubblewrap on Linux and
 //! sandbox-exec on macOS keep commands from writing outside the project
-//! (plus temp and configured paths) and can cut network access. Enabled by
-//! `"sandbox": {"enabled": true}` in settings.json.
+//! (plus temp and configured paths) and can cut network access.
+//!
+//! `sandbox.mode` picks one of three modes, as in Codex: `read-only`,
+//! `workspace-write` (the default) and `danger-full-access`. The legacy
+//! `sandbox.enabled` maps to `workspace-write` (true) and
+//! `danger-full-access` (false); `--sandbox <mode>` overrides both for one
+//! launch. When the mode was only defaulted and the platform has no usable
+//! backend, commands run unwrapped and the session start warns once.
 //!
 //! `sandbox.network.allowedDomains` / `deniedDomains` limit network access to
 //! named domains, as in the reference CLI: the command runs without a network
@@ -87,6 +93,192 @@ pub fn settings(data_dir: &Path, workspace: &Path) -> Value {
     merged
 }
 
+/// What sandboxed commands may do; independent of the permission mode,
+/// which decides when to ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::ReadOnly, Mode::WorkspaceWrite, Mode::DangerFullAccess];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "read-only" => Some(Self::ReadOnly),
+            "workspace-write" => Some(Self::WorkspaceWrite),
+            "danger-full-access" => Some(Self::DangerFullAccess),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::DangerFullAccess => "danger-full-access",
+        }
+    }
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Where the effective mode came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeSource {
+    /// Neither `sandbox.mode` nor `sandbox.enabled` is set.
+    Default,
+    Settings,
+    /// `--sandbox` for this launch.
+    Launch,
+}
+
+/// The variable carrying `--sandbox` to the processes this launch starts
+/// (workers, background sessions), so they use the same mode.
+pub const MODE_ENV: &str = "DEEPSEEK_CODE_SANDBOX_MODE";
+
+static MODE_OVERRIDE: std::sync::RwLock<Option<Mode>> = std::sync::RwLock::new(None);
+
+/// Applies `--sandbox <mode>` to this process and the processes it starts.
+pub fn set_mode_override(mode: Option<Mode>) {
+    *MODE_OVERRIDE.write().unwrap_or_else(|e| e.into_inner()) = mode;
+    match mode {
+        Some(mode) => std::env::set_var(MODE_ENV, mode.as_str()),
+        None => std::env::remove_var(MODE_ENV),
+    }
+}
+
+fn mode_override() -> Option<Mode> {
+    let set = *MODE_OVERRIDE.read().unwrap_or_else(|e| e.into_inner());
+    set.or_else(|| std::env::var(MODE_ENV).ok().as_deref().and_then(Mode::parse))
+}
+
+/// The effective mode for these merged settings and where it came from.
+/// An unknown `sandbox.mode` value is treated as `read-only`, the strictest.
+pub fn resolve_mode(settings: &Value) -> (Mode, ModeSource) {
+    resolve_mode_with(settings, mode_override())
+}
+
+fn resolve_mode_with(settings: &Value, launch: Option<Mode>) -> (Mode, ModeSource) {
+    if let Some(mode) = launch {
+        return (mode, ModeSource::Launch);
+    }
+    if let Some(mode) = settings["mode"].as_str() {
+        return (Mode::parse(mode).unwrap_or(Mode::ReadOnly), ModeSource::Settings);
+    }
+    match settings["enabled"].as_bool() {
+        Some(true) => (Mode::WorkspaceWrite, ModeSource::Settings),
+        Some(false) => (Mode::DangerFullAccess, ModeSource::Settings),
+        None => (Mode::WorkspaceWrite, ModeSource::Default),
+    }
+}
+
+/// The mode commands actually run with: Full Access in bypass mode turns the
+/// sandbox off, as does a defaulted mode without a usable backend.
+pub fn effective_mode(
+    settings: &Value,
+    mode: crate::permissions::PermissionMode,
+) -> Mode {
+    if mode == crate::permissions::PermissionMode::BypassPermissions
+        && crate::permissions::full_access()
+    {
+        return Mode::DangerFullAccess;
+    }
+    match resolve_mode(settings) {
+        (_, ModeSource::Default) if !backend_usable() => Mode::DangerFullAccess,
+        (sandbox, _) => sandbox,
+    }
+}
+
+/// A one-line warning for the session start when the sandbox is on only by
+/// default and cannot run here; `None` when there is nothing to say.
+pub fn startup_warning(data_dir: &Path, workspace: &Path) -> Option<String> {
+    let settings = settings(data_dir, workspace);
+    let (mode, source) = resolve_mode(&settings);
+    if source != ModeSource::Default || mode == Mode::DangerFullAccess || backend_usable() {
+        return None;
+    }
+    let fix = if cfg!(target_os = "linux") {
+        "install bubblewrap (bwrap) and allow unprivileged user namespaces"
+    } else if cfg!(target_os = "macos") {
+        "sandbox-exec is unavailable"
+    } else {
+        "this platform has no sandbox yet"
+    };
+    Some(format!(
+        "Sandbox not active: {fix}. Commands run without isolation; set sandbox.mode to danger-full-access to silence this."
+    ))
+}
+
+/// The sandbox line for `/status` and `/config`: the mode commands run with
+/// and, when it is not simply the configured one, why.
+pub fn describe(
+    data_dir: &Path,
+    workspace: &Path,
+    mode: crate::permissions::PermissionMode,
+) -> String {
+    if mode == crate::permissions::PermissionMode::BypassPermissions
+        && crate::permissions::full_access()
+    {
+        return "danger-full-access (Full Access)".into();
+    }
+    match resolve_mode(&settings(data_dir, workspace)) {
+        (sandbox, ModeSource::Launch) => format!("{sandbox} (--sandbox)"),
+        (Mode::DangerFullAccess, _) => Mode::DangerFullAccess.to_string(),
+        (sandbox, ModeSource::Default) if !backend_usable() => {
+            format!("{sandbox} (default, not active: no sandbox backend)")
+        }
+        (sandbox, ModeSource::Default) => format!("{sandbox} (default)"),
+        (sandbox, ModeSource::Settings) => sandbox.to_string(),
+    }
+}
+
+/// Whether this machine can run sandboxed commands, probed once per process.
+pub fn backend_usable() -> bool {
+    static USABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *USABLE.get_or_init(|| available_backend(&json!({"network": false})).is_some())
+}
+
+/// Whether the sandbox forbids dcl's own file tools (Write, Edit and the
+/// like) from changing files: true in `read-only` mode.
+pub fn forbids_file_changes(
+    data_dir: &Path,
+    workspace: &Path,
+    mode: crate::permissions::PermissionMode,
+) -> bool {
+    effective_mode(&settings(data_dir, workspace), mode) == Mode::ReadOnly
+}
+
+/// Package-manager caches that `workspace-write` keeps writable, so builds
+/// and installs inside the project still work. Only download caches: no
+/// directory that holds programs on the PATH (such as `~/.cargo/bin`).
+fn package_caches() -> Vec<PathBuf> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let cargo = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cargo"));
+    vec![
+        home.join(".cache"),
+        home.join(".npm"),
+        cargo.join("registry"),
+        cargo.join("git"),
+        cargo.join(".package-cache"),
+        cargo.join(".package-cache-mutate"),
+        cargo.join(".global-cache"),
+        home.join("go").join("pkg").join("mod"),
+        home.join(".m2").join("repository"),
+        home.join(".gradle").join("caches"),
+    ]
+}
+
 /// Apply Full Access only to the current executor's bypass mode.
 pub fn effective_policy(
     settings: &Value,
@@ -110,26 +302,38 @@ pub fn policy(
     data_dir: &Path,
     extra_writable: &[PathBuf],
 ) -> Option<Value> {
-    if settings["enabled"] != true {
+    let (mode, source) = resolve_mode(settings);
+    if mode == Mode::DangerFullAccess || (source == ModeSource::Default && !backend_usable()) {
         return None;
     }
-    let mut writable: Vec<String> = vec![
-        workspace.to_string_lossy().into_owned(),
-        std::env::temp_dir().to_string_lossy().into_owned(),
-    ];
+    let read_only = mode == Mode::ReadOnly;
+    // Read-only still allows the system temp directory: the Python tool
+    // writes its script there, and many tools need scratch space.
+    let mut writable: Vec<String> = Vec::new();
+    if !read_only {
+        writable.push(workspace.to_string_lossy().into_owned());
+    }
+    writable.push(std::env::temp_dir().to_string_lossy().into_owned());
     writable.extend(
         extra_writable
             .iter()
             .map(|path| path.to_string_lossy().into_owned()),
     );
-    writable.extend(
-        settings["filesystem"]["allowWrite"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned),
-    );
+    if !read_only {
+        writable.extend(
+            package_caches()
+                .into_iter()
+                .map(|path| path.to_string_lossy().into_owned()),
+        );
+        writable.extend(
+            settings["filesystem"]["allowWrite"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
     let network = &settings["network"];
     let strings = |value: &Value| {
         value
@@ -146,9 +350,15 @@ pub fn policy(
         if network.get("allowedDomains").is_some() { allowed.extend(strings(&settings["webFetchDomains"])); }
         json!({"allowed": allowed, "denied": strings(&network["deniedDomains"]), "restricted": network.get("allowedDomains").is_some(), "dir": data_dir.join("sp")})
     });
+    // Read-only has no network unless sandbox.network is configured.
+    let network_on = network != "deny" && !(read_only && network.is_null());
     Some(json!({
+        "mode": mode.as_str(),
+        // Only an explicit choice makes an unusable backend an error, and
+        // keeps PTY and WSL commands from running unwrapped.
+        "explicit": source != ModeSource::Default,
         "writable": writable,
-        "network": network != "deny",
+        "network": network_on,
         "network_rules": rules,
         "allow_unsandboxed": settings["allowUnsandboxedCommands"] != false,
     }))
@@ -274,7 +484,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(host.clone());
-        let body = format!("Connection to {host} blocked by the sandbox network allowlist (sandbox.network.allowedDomains / deniedDomains in settings.json).\n");
+        let body = format!("Connection to {host} blocked by the sandbox network allowlist (sandbox.network.allowedDomains / deniedDomains in .agents/settings.json).\n");
         client.write_all(format!("HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await?;
         return Ok(());
     }
@@ -626,17 +836,22 @@ pub(crate) fn available_backend(_policy: &Value) -> Option<&'static str> {
 
 /// The program and leading arguments that run `shell` inside the sandbox.
 pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
-    let writable: Vec<&str> = policy["writable"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|path| Path::new(path).exists())
-        .collect();
+    // Mount real paths: a writable directory reached through a symbolic link
+    // (a linked TMPDIR, or /tmp on macOS) cannot be bound or matched as is.
+    let mut writable: Vec<String> = Vec::new();
+    for path in policy["writable"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if let Ok(real) = std::fs::canonicalize(path) {
+            let real = real.to_string_lossy().into_owned();
+            if !writable.contains(&real) {
+                writable.push(real);
+            }
+        }
+    }
+    let writable: Vec<&str> = writable.iter().map(String::as_str).collect();
     let network = policy["network"] != false;
     let filtered = network && policy["network_rules"].is_object();
     if cfg!(target_os = "linux") {
-        let bwrap = bubblewrap().context("The sandbox is enabled but bubblewrap (bwrap) is not installed; install it or set sandbox.enabled to false")?;
+        let bwrap = bubblewrap().context("The sandbox is enabled but bubblewrap (bwrap) is not installed; install it or set sandbox.mode to danger-full-access")?;
         let mut args: Vec<String> = [
             "--ro-bind",
             "/",
@@ -696,7 +911,7 @@ pub fn wrap(policy: &Value, shell: &str) -> Result<(String, Vec<String>)> {
             vec!["-p".into(), profile, shell.into()],
         ));
     }
-    bail!("The sandbox is enabled but is not supported on this platform; set sandbox.enabled to false")
+    bail!("The sandbox is enabled but is not supported on this platform; set sandbox.mode to danger-full-access")
 }
 
 #[cfg(test)]
@@ -919,6 +1134,65 @@ mod tests {
         .is_none());
     }
 
+    #[test]
+    fn mode_comes_from_launch_then_mode_then_the_legacy_switch() {
+        use ModeSource::*;
+        let resolve = resolve_mode_with;
+        assert_eq!(resolve(&json!({}), None), (Mode::WorkspaceWrite, Default));
+        assert_eq!(resolve(&json!({"enabled":true}), None), (Mode::WorkspaceWrite, Settings));
+        assert_eq!(resolve(&json!({"enabled":false}), None), (Mode::DangerFullAccess, Settings));
+        assert_eq!(
+            resolve(&json!({"enabled":false,"mode":"read-only"}), None),
+            (Mode::ReadOnly, Settings)
+        );
+        // An unknown value is the strictest mode, never no sandbox.
+        assert_eq!(resolve(&json!({"mode":"typo"}), None), (Mode::ReadOnly, Settings));
+        assert_eq!(
+            resolve(&json!({"mode":"read-only"}), Some(Mode::DangerFullAccess)),
+            (Mode::DangerFullAccess, Launch)
+        );
+        for mode in Mode::ALL {
+            assert_eq!(Mode::parse(mode.as_str()), Some(mode));
+        }
+    }
+
+    #[test]
+    fn read_only_policy_writes_only_temp_and_keeps_network_off_by_default() {
+        let data = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let extra = data.path().join("state");
+        let read_only = policy(
+            &json!({"mode":"read-only","filesystem":{"allowWrite":["/var/cache/x"]}}),
+            workspace.path(),
+            data.path(),
+            &[extra.clone()],
+        )
+        .unwrap();
+        assert_eq!(read_only["mode"], "read-only");
+        assert_eq!(read_only["explicit"], true);
+        assert_eq!(read_only["network"], false);
+        let writable: Vec<_> = read_only["writable"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(
+            writable,
+            [std::env::temp_dir().to_string_lossy().as_ref(), extra.to_string_lossy().as_ref()]
+        );
+        // A configured network setting applies in read-only too.
+        let online = policy(&json!({"mode":"read-only","network":"allow"}), workspace.path(), data.path(), &[]).unwrap();
+        assert_eq!(online["network"], true);
+        assert!(policy(&json!({"mode":"danger-full-access"}), workspace.path(), data.path(), &[]).is_none());
+        let write = policy(&json!({"mode":"workspace-write"}), workspace.path(), data.path(), &[]).unwrap();
+        assert_eq!(write["writable"][0], workspace.path().to_string_lossy().as_ref());
+        assert_eq!(write["network"], true);
+        // Defaulted: present only where a backend runs, and marked implicit.
+        match policy(&json!({}), workspace.path(), data.path(), &[]) {
+            Some(default) => {
+                assert!(backend_usable());
+                assert_eq!(default["explicit"], false);
+            }
+            None => assert!(!backend_usable()),
+        }
+    }
+
     #[tokio::test]
     async fn sandboxed_commands_write_only_to_allowed_paths_and_can_lose_network() {
         if super::super::lsp_servers::find_on_path("bwrap").is_none() {
@@ -951,5 +1225,28 @@ mod tests {
         let escaped = super::super::tool_bash_async(json!({"command":format!("echo yes > {}/y.txt", outside.path().display()),"__sandbox":policy.clone(),"dangerouslyDisableSandbox":true}), cwd).await.unwrap();
         assert_eq!(escaped["exit_code"], 0);
         assert!(outside.path().join("y.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn read_only_commands_cannot_write_the_workspace_but_use_temp() {
+        if super::super::lsp_servers::find_on_path("bwrap").is_none() {
+            return;
+        }
+        crate::config::OrchestrationConfig::init_global().unwrap();
+        // The workspace must sit outside the temp directory, which stays writable.
+        let workspace = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        let cwd = workspace.path().to_str().unwrap();
+        let policy = policy(&json!({"mode":"read-only"}), workspace.path(), workspace.path(), &[]).unwrap();
+        let run = |command: String| {
+            super::super::tool_bash_async(json!({"command":command,"__sandbox":policy.clone()}), cwd)
+        };
+        let blocked = run("echo no > inside.txt".into()).await;
+        assert!(blocked.is_err() || blocked.unwrap()["exit_code"] != 0);
+        assert!(!workspace.path().join("inside.txt").exists());
+        let scratch = std::env::temp_dir().join(format!("dcl-ro-{}", uuid::Uuid::new_v4()));
+        let temp = run(format!("echo ok > {0} && cat {0} && rm {0}", scratch.display())).await.unwrap();
+        assert_eq!(temp["stdout"].as_str().unwrap().trim(), "ok");
+        let reads = run("ls -a".into()).await.unwrap();
+        assert_eq!(reads["exit_code"], 0);
     }
 }

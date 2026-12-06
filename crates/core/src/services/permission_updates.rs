@@ -645,6 +645,28 @@ pub fn add_sandbox_host_rule(workspace: &Path, rule: &str) -> Result<PathBuf> {
     add_allow_rule_to(&crate::tools::sandbox::local_settings_file(workspace), rule)
 }
 
+/// Saves `sandbox.mode` in the user settings (`config/settings.json`),
+/// keeping every other setting. Returns the file written.
+pub fn set_user_sandbox_mode(
+    data_dir: &Path,
+    mode: crate::tools::sandbox::Mode,
+) -> Result<PathBuf> {
+    let path = crate::data_layout::DataLayout::from_root(data_dir).config_file("settings.json");
+    let _lock = lock_settings(&path)?;
+    let mut edit = read_settings(&path)?;
+    let root = edit.value.as_object_mut().expect("object");
+    let sandbox = root.entry("sandbox").or_insert_with(|| json!({}));
+    if !sandbox.is_object() {
+        *sandbox = json!({});
+    }
+    let sandbox = sandbox.as_object_mut().expect("sandbox object");
+    // The mode replaces the legacy switch, so the file says one thing.
+    sandbox.remove("enabled");
+    sandbox.insert("mode".into(), json!(mode.as_str()));
+    write_settings(&edit)?;
+    Ok(path)
+}
+
 fn add_allow_rule_to(path: &Path, rule: &str) -> Result<PathBuf> {
     crate::permissions::patterns::validate(rule)?;
     let path = path.to_path_buf();
@@ -1095,6 +1117,21 @@ mod tests {
         assert_eq!(saved["permissions"]["allow"], json!(["Read", "WebFetch(domain:example.com)"]));
         let loaded = load_settings(&temp.path().join("data"), workspace, true).unwrap();
         assert_eq!(loaded.rules.get("WebFetch(domain:example.com)"), Some(&PermissionAction::Allow));
+    }
+
+    #[test]
+    fn user_sandbox_mode_replaces_the_legacy_switch_and_keeps_other_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config/settings.json");
+        crate::data_layout::write_config_file(
+            &path,
+            json!({"hooks":{"x":1},"sandbox":{"enabled":false,"network":"deny"}}).to_string(),
+        )
+        .unwrap();
+        set_user_sandbox_mode(temp.path(), crate::tools::sandbox::Mode::ReadOnly).unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["hooks"]["x"], 1);
+        assert_eq!(saved["sandbox"], json!({"mode":"read-only","network":"deny"}));
     }
 
     #[test]
