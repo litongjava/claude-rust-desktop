@@ -37,8 +37,11 @@ mod boundary;
 mod engine;
 #[cfg(not(target_os = "android"))]
 mod host;
+pub mod repl;
 #[cfg(all(test, not(target_os = "android")))]
 mod tests;
+
+pub use repl::{ReplOutcome, ReplSession};
 
 /// Cooperative cancellation for one script run.
 ///
