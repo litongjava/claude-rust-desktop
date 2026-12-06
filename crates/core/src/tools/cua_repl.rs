@@ -377,6 +377,91 @@ pub async fn execute_cua_js_reset(_input: Value) -> Result<Value> {
     global_runtime()?.reset().await
 }
 
+/// Format a `cua_js` or `cua_js_reset` JSON result into clean plain text,
+/// stripping metadata/null fields (`fresh_vm`, `tool_calls`, `mime_type`, etc.).
+/// Returns `None` if `value` is not a recognized CUA result object.
+pub fn format_cua_result_text(value: &Value, include_screenshot_path: bool) -> Option<String> {
+    let obj = value.as_object()?;
+    let is_error = obj.get("is_error").and_then(Value::as_bool) == Some(true)
+        || obj.get("success").and_then(Value::as_bool) == Some(false);
+    if is_error {
+        if let Some(err) = obj.get("error").and_then(Value::as_str) {
+            let trimmed = err.trim();
+            if !trimmed.is_empty() {
+                return Some(if trimmed.starts_with("Error:") {
+                    trimmed.to_owned()
+                } else {
+                    format!("Error: {trimmed}")
+                });
+            }
+        }
+        return None;
+    }
+
+    // `cua_js_reset` returns `{ "success": true, "message": "..." }`.
+    if let Some(message) = obj.get("message").and_then(Value::as_str) {
+        if !obj.contains_key("output") && !obj.contains_key("value") {
+            return Some(message.trim_end().to_owned());
+        }
+    }
+
+    // Require at least one `cua_js` payload field so arbitrary JSON objects are untouched.
+    if !obj.contains_key("output")
+        && !obj.contains_key("value")
+        && !obj.contains_key("screenshot_path")
+    {
+        return None;
+    }
+
+    let mut sections: Vec<String> = Vec::new();
+    if let Some(lines) = obj.get("output").and_then(Value::as_array) {
+        let joined = lines
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(s) => Some(s.as_str().to_owned()),
+                Value::Null => None,
+                other => Some(other.to_string()),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let trimmed = joined.trim_end();
+        if !trimmed.is_empty() {
+            sections.push(trimmed.to_owned());
+        }
+    }
+
+    if let Some(ret) = obj.get("value").filter(|v| !v.is_null()) {
+        let rendered = match ret {
+            Value::String(s) => s.trim_end().to_owned(),
+            Value::Number(_) | Value::Bool(_) => ret.to_string(),
+            other => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
+        };
+        if !rendered.is_empty() {
+            if sections.is_empty() {
+                sections.push(rendered);
+            } else if rendered.contains('\n') {
+                sections.push(format!("Return:\n{rendered}"));
+            } else {
+                sections.push(format!("=> {rendered}"));
+            }
+        }
+    }
+
+    if let Some(path) = obj
+        .get("screenshot_path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    {
+        if include_screenshot_path {
+            sections.push(format!("[screenshot: {path}]"));
+        } else {
+            sections.push("[screenshot attached]".to_owned());
+        }
+    }
+
+    Some(sections.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

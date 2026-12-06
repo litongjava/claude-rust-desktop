@@ -401,6 +401,9 @@ fn render_with_spans(
     if name == "ToolLoad" {
         return tool_load_content(output).unwrap_or_else(|| output.into());
     }
+    if matches!(name, "cua_js" | "cua_js_reset") {
+        return cua_js_model_content(output).unwrap_or_else(|| output.into());
+    }
     if !matches!(
         name,
         "Bash" | "Python" | "SSH" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
@@ -694,6 +697,30 @@ fn tool_load_content(output: &str) -> Option<String> {
     };
     let content = value.get("content")?.as_str()?;
     Some(format!("{content}{}", &json[stream.byte_offset()..]))
+}
+
+/// `cua_js` / `cua_js_reset` model-visible text: plain text without wrapper JSON
+/// or null/metadata fields (`fresh_vm`, `mime_type`, `screenshot_path`, `tool_calls`).
+fn cua_js_model_content(output: &str) -> Option<String> {
+    let (prefix, json) = output
+        .strip_prefix("Error: ")
+        .map_or(("", output), |rest| ("Error: ", rest));
+    let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+    let Some(Ok(value)) = stream.next() else {
+        return None;
+    };
+    let suffix = &json[stream.byte_offset()..];
+    let formatted = crate::tools::cua_repl::format_cua_result_text(&value, false)?;
+    let body = if formatted.is_empty() {
+        "(ok)".to_owned()
+    } else {
+        formatted
+    };
+    if !prefix.is_empty() && !body.starts_with("Error:") {
+        Some(format!("{prefix}{body}{suffix}"))
+    } else {
+        Some(format!("{body}{suffix}"))
+    }
 }
 
 pub(super) fn is_shell_result(name: &str) -> bool {
@@ -2251,6 +2278,77 @@ mod tests {
             );
             assert_eq!(outputs[1], "     1\tsource line");
         }
+    }
+
+    #[test]
+    fn cua_js_model_output_is_plain_text_without_metadata_fields() {
+        let raw = serde_json::json!({
+            "fresh_vm": true,
+            "mime_type": null,
+            "output": [
+                "{\"apiKeys\":[\"listApps\",\"createDesktop\"]}",
+                "line two"
+            ],
+            "screenshot_path": null,
+            "success": true,
+            "tool_calls": 0,
+            "value": null
+        })
+        .to_string();
+        let rendered = render("cua_js", &raw, None);
+        assert_eq!(
+            rendered,
+            "{\"apiKeys\":[\"listApps\",\"createDesktop\"]}\nline two"
+        );
+        assert!(!rendered.contains("fresh_vm"));
+        assert!(!rendered.contains("mime_type"));
+        assert!(!rendered.contains("screenshot_path"));
+        assert!(!rendered.contains("tool_calls"));
+
+        let with_value = serde_json::json!({
+            "fresh_vm": false,
+            "mime_type": null,
+            "output": ["step 1"],
+            "screenshot_path": null,
+            "success": true,
+            "tool_calls": 2,
+            "value": 42
+        })
+        .to_string();
+        assert_eq!(render("cua_js", &with_value, None), "step 1\n=> 42");
+
+        let empty_ok = serde_json::json!({
+            "fresh_vm": false,
+            "mime_type": null,
+            "output": [],
+            "screenshot_path": null,
+            "success": true,
+            "tool_calls": 1,
+            "value": null
+        })
+        .to_string();
+        assert_eq!(render("cua_js", &empty_ok, None), "(ok)");
+
+        let err = serde_json::json!({
+            "success": false,
+            "is_error": true,
+            "error": "ReferenceError: x is not defined"
+        })
+        .to_string();
+        assert_eq!(
+            render("cua_js", &format!("Error: {err}"), None),
+            "Error: ReferenceError: x is not defined"
+        );
+
+        let reset = serde_json::json!({
+            "success": true,
+            "message": "CUA QuickJS REPL and Accessibility snapshot cache reset."
+        })
+        .to_string();
+        assert_eq!(
+            render("cua_js_reset", &reset, None),
+            "CUA QuickJS REPL and Accessibility snapshot cache reset."
+        );
     }
 }
 

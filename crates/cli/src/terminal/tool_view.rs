@@ -103,11 +103,14 @@ pub(super) fn is_shell_header(line: &Line) -> bool {
         .first()
         .is_some_and(|span| change_view::strip_call_marker(&span.text) == Some(""))
         && line.0.iter().any(|span| {
-            matches!(span.text.as_str(), "Bash" | "PowerShell" | "Python" | "SSH")
-                || span.text.starts_with("Bash(")
+            matches!(
+                span.text.as_str(),
+                "Bash" | "PowerShell" | "Python" | "SSH" | "cua_js"
+            ) || span.text.starts_with("Bash(")
                 || span.text.starts_with("PowerShell(")
                 || span.text.starts_with("Python(")
                 || span.text.starts_with("SSH(")
+                || span.text.starts_with("cua_js(")
         })
 }
 
@@ -333,6 +336,16 @@ pub fn result_text(output: &str) -> String {
 
 /// Tool-specific presentation; stored history and model results stay structured.
 pub fn named_result_text(name: &str, output: &str) -> String {
+    if matches!(name, "cua_js" | "cua_js_reset") {
+        let json = output.strip_prefix("Error: ").unwrap_or(output);
+        if let Ok(value) = serde_json::from_str::<Value>(json) {
+            if let Some(formatted) =
+                deepseek_code_core::tools::cua_repl::format_cua_result_text(&value, true)
+            {
+                return plain_terminal_text(&formatted);
+            }
+        }
+    }
     if name == "git_add" {
         if let Ok(value) = serde_json::from_str::<Value>(output.strip_prefix("Error: ").unwrap_or(output)) {
             if value["success"] == true && value["is_error"] != true && value["error"].is_null() && !output.starts_with("Error: ") {
@@ -1997,5 +2010,53 @@ mod result_regressions {
             ]
         });
         assert_eq!(label("Read", &four, None), "Read(a.rs, b.rs, +2 more)");
+    }
+
+    #[test]
+    fn cua_js_renders_code_preview_expanded_code_and_plain_output() {
+        let code = "const desktop = await cua.createDesktop();\nconst app = await cua.launchInDesktop('mspaint.exe');\nnodeRepl.write('ready');";
+        let input = serde_json::json!({ "code": code });
+        let output = serde_json::json!({
+            "fresh_vm": false,
+            "mime_type": null,
+            "output": ["async drag(a, b) {\n  return true;\n}", "ready"],
+            "screenshot_path": null,
+            "success": true,
+            "tool_calls": 2,
+            "value": null
+        })
+        .to_string();
+
+        // Collapsed label previews the code and clips long scripts.
+        let collapsed = label("cua_js", &input, None);
+        assert!(
+            collapsed.starts_with("cua_js(const desktop = await cua.createDesktop();"),
+            "unexpected collapsed label: {collapsed}"
+        );
+        assert!(collapsed.ends_with("…)"), "expected ellipsis in: {collapsed}");
+
+        // Compact expanded view shows full multi-line code and clean plain-text output (no raw JSON).
+        let expanded_lines = compact::expanded("cua_js", &input, &output, false, None);
+        let plain = change_view::plain(&expanded_lines);
+        assert!(
+            plain.contains("const app = await cua.launchInDesktop('mspaint.exe');"),
+            "missing full code in expanded view:\n{plain}"
+        );
+        assert!(
+            plain.contains("nodeRepl.write('ready');"),
+            "missing last line of code in expanded view:\n{plain}"
+        );
+        assert!(
+            plain.contains("async drag(a, b) {"),
+            "missing formatted output in expanded view:\n{plain}"
+        );
+        assert!(
+            !plain.contains("\"fresh_vm\""),
+            "raw JSON leaked into TUI output:\n{plain}"
+        );
+        assert!(
+            !plain.contains("\"mime_type\""),
+            "raw JSON leaked into TUI output:\n{plain}"
+        );
     }
 }

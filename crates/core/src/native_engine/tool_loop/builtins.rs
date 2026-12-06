@@ -7,7 +7,7 @@ pub(super) fn take_read_image(
     value: &mut Value,
 ) -> Option<std::result::Result<(String, McpOutput), String>> {
     if matches!(tool_name, "computer_use" | "computer_control" | "cua_js") {
-        return take_computer_use_screenshot(value);
+        return take_computer_use_screenshot(tool_name, value);
     }
     if !matches!(tool_name, "Read" | "ImageGenerate") {
         return None;
@@ -23,6 +23,7 @@ pub(super) fn take_read_image(
 }
 
 fn take_computer_use_screenshot(
+    tool_name: &str,
     value: &Value,
 ) -> Option<std::result::Result<(String, McpOutput), String>> {
     if value["is_error"].as_bool() == Some(true) || value["success"].as_bool() != Some(true) {
@@ -36,7 +37,13 @@ fn take_computer_use_screenshot(
         .or_else(|| value["mime_type"].as_str())?;
     use base64::Engine;
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    let text = serde_json::to_string_pretty(value).unwrap_or_default();
+    let text = if tool_name == "cua_js" {
+        crate::tools::cua_repl::format_cua_result_text(value, false)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "[screenshot attached]".to_owned())
+    } else {
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    };
     let transport = json!({
         "content": [
             {"type": "image", "mimeType": media_type, "data": encoded},

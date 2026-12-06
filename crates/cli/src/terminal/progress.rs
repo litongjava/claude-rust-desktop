@@ -671,6 +671,19 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
         input["query"].as_str().map(|query| format!("\"{}\"", single_line(query)))
     } else if name == "Python" {
         python_preview(input)
+    } else if name == "cua_js" {
+        input["code"]
+            .as_str()
+            .map(single_line)
+            .filter(|code| !code.is_empty())
+            .map(|code| {
+                let prefix = clipped(&code, 77);
+                if prefix.len() < code.len() {
+                    format!("{prefix}…")
+                } else {
+                    prefix
+                }
+            })
     } else if name == "SSH" && input["command"].is_null() {
         // Managing connections: `save test`.
         let words: Vec<_> = ["action", "name"]
