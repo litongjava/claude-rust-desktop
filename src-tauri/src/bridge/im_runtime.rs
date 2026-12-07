@@ -221,7 +221,7 @@ impl AgentPort for NativeAgentPort {
                     models.push(ModelInfo {
                         provider_id: p.id.clone(),
                         model_id: m.id.clone(),
-                        display_name: format!("{} / {}", p.name, m.name),
+                        display_name: format!("{}:{}", p.name, m.name),
                         supports_reasoning: false,
                         effort: None,
                     });
@@ -646,8 +646,50 @@ impl AgentPort for NativeAgentPort {
         Ok(())
     }
 
-    async fn compact(&self, _session_id: &str) -> ImResult<String> {
-        Ok("上下文压缩指令已记录（下轮生效）。".to_string())
+    async fn compact(&self, session_id: &str) -> ImResult<String> {
+        let engine = {
+            let guard = self.engine.lock().await;
+            guard
+                .as_ref()
+                .cloned()
+                .ok_or_else(|| ImError::Protocol("NativeEngine 尚未初始化，请先在设置中配置模型".into()))?
+        };
+        let selection = self.resolve_model_selection(session_id).await;
+        let model = selection.model_id;
+        let provider_id = match selection.provider_id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => id,
+            None => engine
+                .resolve_provider(&model)
+                .await
+                .map(|r| r.provider.id)
+                .ok_or_else(|| ImError::Protocol(format!("Cannot resolve provider for model `{model}`")))?,
+        };
+        let db_lease = self.db.clone();
+        let sid_lease = session_id.to_string();
+        let _lease = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let shard = db_lease.open_session(&sid_lease)?;
+            shard.acquire_execution()
+        })
+        .await
+        .map_err(|e| ImError::Other(e.into()))?
+        .map_err(ImError::Other)?;
+
+        let result = deepseek_code_core::services::compaction::compact(
+            &engine,
+            self.db.as_ref(),
+            session_id,
+            &provider_id,
+            &model,
+            "",
+        )
+        .await
+        .map_err(ImError::Other)?;
+
+        let mut summary = format!("{} messages summarized", result.summarized_messages);
+        if let (Some(before), Some(after)) = (result.context_tokens_before, result.context_tokens_after) {
+            summary.push_str(&format!(" (~{before} -> ~{after} tokens)"));
+        }
+        Ok(summary)
     }
 
     async fn respond_permission(

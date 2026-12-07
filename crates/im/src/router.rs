@@ -403,11 +403,12 @@ impl SessionRouter {
             .filter(|e| !e.trim().is_empty());
 
         if arg.is_empty() {
-            let current = catalog
+            let current_provider = catalog
                 .current
                 .as_ref()
-                .map(|m| m.model_id.as_str())
-                .unwrap_or(t("(default)", "(默认)"));
+                .and_then(|m| m.provider_id.as_deref());
+            let current_model_id = catalog.current.as_ref().map(|m| m.model_id.as_str());
+            let current = current_model_id.unwrap_or(t("(default)", "(默认)"));
             let current_effort_label = current_effort.unwrap_or("default");
             let mut out = crate::tf!(
                 "Current model: {current} ({current_effort_label})\nAvailable models (reply `/model NUMBER` to switch):\n",
@@ -415,13 +416,22 @@ impl SessionRouter {
             );
             let mut index = Vec::new();
             for (i, m) in catalog.models.iter().take(20).enumerate() {
-                let effort = m
-                    .effort
-                    .as_deref()
-                    .filter(|e| !e.trim().is_empty())
-                    .or(current_effort)
-                    .unwrap_or("default");
-                out.push_str(&format!("\n{}. {} ({})", i + 1, m.display_name, effort));
+                let is_current = current_model_id == Some(m.model_id.as_str())
+                    && current_provider
+                        .map(|pid| pid == m.provider_id.as_str())
+                        .unwrap_or(true);
+                let effort = if is_current {
+                    current_effort
+                        .or_else(|| m.effort.as_deref().filter(|e| !e.trim().is_empty()))
+                        .unwrap_or("default")
+                } else {
+                    m.effort
+                        .as_deref()
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or("default")
+                };
+                let mark = if is_current { " *" } else { "" };
+                out.push_str(&format!("\n{}. {} ({}){}", i + 1, m.display_name, effort, mark));
                 index.push((m.provider_id.clone(), m.model_id.clone()));
             }
             self.cache
@@ -835,14 +845,14 @@ mod tests {
             ModelInfo {
                 provider_id: "p1".into(),
                 model_id: "deepseek-flash".into(),
-                display_name: "DeepSeek / deepseek-flash".into(),
+                display_name: "DeepSeek:deepseek-flash".into(),
                 supports_reasoning: true,
                 effort: None,
             },
             ModelInfo {
                 provider_id: "p2".into(),
                 model_id: "gpt-6.2-astra".into(),
-                display_name: "java-llm-proxy / gpt-6.2-astra".into(),
+                display_name: "java-llm-proxy:gpt-6.2-astra".into(),
                 supports_reasoning: true,
                 effort: Some("high".into()),
             },
@@ -859,8 +869,8 @@ mod tests {
         let RouteOutcome::Reply(list) = router.route(&user, "/model", false).await.unwrap() else {
             panic!("expected reply");
         };
-        assert!(list.contains("1. DeepSeek / deepseek-flash (default)"), "{list}");
-        assert!(list.contains("2. java-llm-proxy / gpt-6.2-astra (high)"), "{list}");
+        assert!(list.contains("1. DeepSeek:deepseek-flash (default) *"), "{list}");
+        assert!(list.contains("2. java-llm-proxy:gpt-6.2-astra (high)"), "{list}");
         assert!(!list.contains("(deepseek-flash)"), "{list}");
         assert!(!list.contains("(gpt-6.2-astra)"), "{list}");
 
@@ -877,11 +887,16 @@ mod tests {
         };
         assert!(err.contains("ultra"), "{err}");
 
-        // `/effort max` updates session effort
+        // `/effort max` updates active model effort without changing other models' display
         let RouteOutcome::Reply(set_reply) = router.route(&user, "/effort MAX", false).await.unwrap() else {
             panic!("expected reply");
         };
         assert!(set_reply.contains("max"), "{set_reply}");
+        let RouteOutcome::Reply(list_after) = router.route(&user, "/model", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(list_after.contains("1. DeepSeek:deepseek-flash (max) *"), "{list_after}");
+        assert!(list_after.contains("2. java-llm-proxy:gpt-6.2-astra (high)"), "{list_after}");
 
         // Switching model via `/model 2` preserves session effort (`max`)
         let RouteOutcome::Reply(sw) = router.route(&user, "/model 2", false).await.unwrap() else {

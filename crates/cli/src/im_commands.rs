@@ -571,8 +571,9 @@ async fn run_daemon(
         Arc::new(FileCache::new()),
     );
 
-    let default_model = resolve_cli_default_model(&app_config, model_override);
+    let default_model = resolve_cli_default_model(paths, &app_config, model_override);
     let agent: Arc<dyn AgentPort> = Arc::new(CliAgentPort {
+        paths: paths.clone(),
         db,
         engine: Arc::new(engine),
         app_config,
@@ -647,11 +648,15 @@ async fn run_daemon(
 }
 
 fn resolve_cli_default_model(
+    paths: &RuntimePaths,
     cfg: &deepseek_code_core::config::AppConfig,
     override_model: Option<String>,
 ) -> (Option<String>, String) {
     if let Some(m) = override_model.filter(|s| !s.trim().is_empty()) {
         return (cfg.default_provider_id.clone(), m);
+    }
+    if let Some((provider, model)) = crate::config::default_model(paths) {
+        return (Some(provider), model);
     }
     let preferred = cfg
         .default_provider_id
@@ -666,13 +671,74 @@ fn resolve_cli_default_model(
     (None, "deepseek-chat".to_string())
 }
 
+fn effort_to_string(effort: deepseek_code_core::db::session_store::settings::Effort) -> String {
+    serde_json::to_value(effort)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 struct CliAgentPort {
+    paths: RuntimePaths,
     db: Arc<Stores>,
     engine: Arc<NativeEngine>,
     app_config: deepseek_code_core::config::AppConfig,
     default_model: (Option<String>, String),
     pending_tools: Arc<Mutex<HashMap<String, String>>>,
     session_models: Arc<Mutex<HashMap<String, ModelSelection>>>,
+}
+
+impl CliAgentPort {
+    async fn resolve_session_selection(&self, session_id: &str) -> ModelSelection {
+        if let Some(sel) = self.session_models.lock().await.get(session_id).cloned() {
+            return sel;
+        }
+        let db = self.db.clone();
+        let sid = session_id.to_string();
+        let paths = self.paths.clone();
+        let default_model = self.default_model.clone();
+        tokio::task::spawn_blocking(move || {
+            use deepseek_code_core::db::session_store::{settings, SessionAccess};
+            let (mut provider_id, mut model_id) = crate::config::default_model(&paths)
+                .map(|(p, m)| (Some(p), m))
+                .unwrap_or(default_model);
+            if let Ok(Some(meta)) = db.conversation_metadata(&sid) {
+                if let Some(m) = meta.model.filter(|s| !s.trim().is_empty()) {
+                    if let Some((p, id)) = m.split_once("::") {
+                        if !p.is_empty() && !id.is_empty() {
+                            provider_id = Some(p.to_string());
+                            model_id = id.to_string();
+                        }
+                    } else {
+                        model_id = m;
+                    }
+                }
+            }
+            let session_effort = db
+                .select_session(&sid)
+                .ok()
+                .and_then(|s| s.preference(settings::PREFERENCES).ok().flatten())
+                .and_then(|p| p.effort)
+                .map(effort_to_string)
+                .filter(|s| !s.is_empty());
+            let global_effort = crate::config::default_effort(&paths)
+                .ok()
+                .flatten()
+                .map(effort_to_string)
+                .filter(|s| !s.is_empty());
+            ModelSelection {
+                provider_id,
+                model_id,
+                reasoning_effort: session_effort.or(global_effort),
+            }
+        })
+        .await
+        .unwrap_or_else(|_| ModelSelection {
+            provider_id: self.default_model.0.clone(),
+            model_id: self.default_model.1.clone(),
+            reasoning_effort: None,
+        })
+    }
 }
 
 #[async_trait]
@@ -800,21 +866,14 @@ impl AgentPort for CliAgentPort {
                 models.push(ModelInfo {
                     provider_id: p.id.clone(),
                     model_id: m.id.clone(),
-                    display_name: format!("{} / {}", p.name, m.name),
+                    display_name: format!("{}:{}", p.name, m.name),
                     supports_reasoning: false,
                     effort: None,
                 });
             }
         }
         let current = match session_id {
-            Some(sid) => {
-                let selected = self.session_models.lock().await.get(sid).cloned();
-                Some(selected.unwrap_or_else(|| ModelSelection {
-                    provider_id: self.default_model.0.clone(),
-                    model_id: self.default_model.1.clone(),
-                    reasoning_effort: None,
-                }))
-            }
+            Some(sid) => Some(self.resolve_session_selection(sid).await),
             None => None,
         };
         Ok(ModelCatalog { current, models })
@@ -829,6 +888,32 @@ impl AgentPort for CliAgentPort {
             .lock()
             .await
             .insert(session_id.to_string(), selection.clone());
+        let db = self.db.clone();
+        let paths = self.paths.clone();
+        let sid = session_id.to_string();
+        let sel = selection.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            use deepseek_code_core::db::session_store::{settings, SessionAccess};
+            if let Ok(session) = db.select_session(&sid) {
+                let mut prefs = session
+                    .preference(settings::PREFERENCES)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                prefs.effort = sel
+                    .reasoning_effort
+                    .as_deref()
+                    .and_then(|e| serde_json::from_value(serde_json::Value::String(e.to_string())).ok());
+                let _ = session.set_preference(settings::PREFERENCES, Some(&prefs));
+            }
+            let _ = crate::config::save_default_effort(&paths, sel.reasoning_effort.as_deref());
+            if let Some(ref provider) = sel.provider_id {
+                if !provider.is_empty() && !sel.model_id.is_empty() {
+                    let _ = crate::config::save_default_model(&paths, provider, &sel.model_id);
+                }
+            }
+        })
+        .await;
         Ok(selection)
     }
 
@@ -837,10 +922,8 @@ impl AgentPort for CliAgentPort {
         session_id: &str,
         input: PromptInput,
     ) -> ImResult<BoxStream<'static, AgentTurnEvent>> {
-        let (provider_id, model, effort) = match self.session_models.lock().await.get(session_id).cloned() {
-            Some(sel) => (sel.provider_id, sel.model_id, sel.reasoning_effort),
-            None => (self.default_model.0.clone(), self.default_model.1.clone(), None),
-        };
+        let sel = self.resolve_session_selection(session_id).await;
+        let (provider_id, model, effort) = (sel.provider_id, sel.model_id, sel.reasoning_effort);
 
         let mut content = String::new();
         if let Some(ref q) = input.quote_text {
@@ -1240,8 +1323,44 @@ impl AgentPort for CliAgentPort {
         Ok(())
     }
 
-    async fn compact(&self, _session_id: &str) -> ImResult<String> {
-        Ok("Compaction scheduled.".to_string())
+    async fn compact(&self, session_id: &str) -> ImResult<String> {
+        let sel = self.resolve_session_selection(session_id).await;
+        let (provider_id_opt, model) = (sel.provider_id, sel.model_id);
+        let provider_id = match provider_id_opt.filter(|s| !s.trim().is_empty()) {
+            Some(id) => id,
+            None => self
+                .engine
+                .resolve_provider(&model)
+                .await
+                .map(|r| r.provider.id)
+                .ok_or_else(|| ImError::Protocol(format!("Cannot resolve provider for model `{model}`")))?,
+        };
+        let db_lease = self.db.clone();
+        let sid_lease = session_id.to_string();
+        let _lease = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let shard = db_lease.open_session(&sid_lease)?;
+            shard.acquire_execution()
+        })
+        .await
+        .map_err(|e| ImError::Other(e.into()))?
+        .map_err(ImError::Other)?;
+
+        let result = deepseek_code_core::services::compaction::compact(
+            self.engine.as_ref(),
+            self.db.as_ref(),
+            session_id,
+            &provider_id,
+            &model,
+            "",
+        )
+        .await
+        .map_err(ImError::Other)?;
+
+        let mut summary = format!("{} messages summarized", result.summarized_messages);
+        if let (Some(before), Some(after)) = (result.context_tokens_before, result.context_tokens_after) {
+            summary.push_str(&format!(" (~{before} -> ~{after} tokens)"));
+        }
+        Ok(summary)
     }
 
     async fn respond_permission(
