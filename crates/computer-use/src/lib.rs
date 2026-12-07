@@ -1,6 +1,8 @@
 //! Cross-platform Accessibility-first Rust Computer Use engine for DeepSeek Code.
 
 pub mod contract;
+#[cfg(unix)]
+pub mod ipc;
 pub mod mcp;
 pub mod platform;
 pub mod session;
@@ -15,8 +17,14 @@ pub use contract::{
 pub use platform::default_backend;
 pub use session::{CuaSession, ToolDispatchResult};
 
-/// Creates a new Computer Use session backed by the current platform's native implementation.
+/// Creates a new Computer Use session backed by the current platform's native implementation,
+/// transparently delegating over the Unix socket to `DeepSeek Computer Use.app` when running.
 pub fn new_session() -> CuaSession {
+    CuaSession::new_with_helper_delegation(default_backend())
+}
+
+/// Creates a strictly local Computer Use session (never delegates to an external helper).
+pub fn new_local_session() -> CuaSession {
     CuaSession::new(default_backend())
 }
 
@@ -396,6 +404,57 @@ mod tests {
         assert_eq!(content[0]["type"], "text");
         assert_eq!(content[1]["type"], "image");
         assert_eq!(content[1]["mimeType"], "image/png");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_socket_ipc_delegates_dispatch_diagnostics_and_screenshots() {
+        let dir = std::env::temp_dir().join(format!(
+            "dcl-cua-ipc-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("helper.sock");
+        let _ = std::fs::remove_file(&sock);
+
+        let server_session = Arc::new(CuaSession::new(Arc::new(MockBackend::new("hello"))));
+        let sock_clone = sock.clone();
+        let server_handle = tokio::spawn(async move {
+            let _ = ipc::serve_unix_socket(&sock_clone, server_session).await;
+        });
+
+        for _ in 0..40 {
+            if ipc::ping_helper(&sock).await.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let ping = ipc::ping_helper(&sock).await.expect("helper pingable");
+        assert_eq!(ping["alive"], true);
+
+        let diag = ipc::try_dispatch_via_helper(&sock, "diagnostics", &json!({}))
+            .await
+            .expect("helper reachable")
+            .expect("diagnostics ok");
+        assert_eq!(diag.value["via_helper"], true);
+        assert_eq!(diag.value["ready"], true);
+
+        let state = ipc::try_dispatch_via_helper(
+            &sock,
+            "get_app_state",
+            &json!({ "app": "Notepad", "include_ax": true, "include_screenshot": true }),
+        )
+        .await
+        .expect("helper reachable")
+        .expect("get_app_state ok");
+        assert_eq!(state.value["app"], "Notepad");
+        assert!(state.screenshot.is_some(), "screenshot bytes preserved over IPC");
+
+        assert!(ipc::try_reset_via_helper(&sock).await);
+
+        server_handle.abort();
+        let _ = std::fs::remove_file(&sock);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

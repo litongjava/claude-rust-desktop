@@ -1454,6 +1454,11 @@ pub enum CuaCommands {
         #[arg(long)]
         no_wait: bool,
     },
+    /// Manage the standalone Aqua-session Helper App (`DeepSeek Computer Use.app`) Unix socket daemon.
+    Helper {
+        #[command(subcommand)]
+        action: CuaHelperCommands,
+    },
     /// Invoke a single Computer Use tool and print its JSON result.
     Call {
         /// Tool name (e.g. list_apps, list_windows, get_app_state, click, set_value).
@@ -1462,4 +1467,20 @@ pub enum CuaCommands {
         #[arg(long)]
         args: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum CuaHelperCommands {
+    /// Install & sign `~/Applications/DeepSeek Computer Use.app` and start its Aqua LaunchAgent (macOS).
+    Install,
+    /// Run the Unix domain socket Computer Use helper daemon in the foreground.
+    Serve {
+        /// Optional Unix socket path override (defaults to `$DEEPSEEK_CODE_DATA_DIR/state/cua-helper.sock`).
+        #[arg(long)]
+        socket: Option<String>,
+    },
+    /// Check whether the Computer Use Helper App daemon is running and reachable.
+    Status,
+    /// Stop and unload the Computer Use Helper App LaunchAgent (macOS).
+    Stop,
 }

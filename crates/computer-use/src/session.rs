@@ -35,6 +35,7 @@ pub struct ToolDispatchResult {
 pub struct CuaSession {
     backend: Arc<dyn PlatformBackend>,
     cache: Mutex<HashMap<String, CachedSnapshot>>,
+    delegate_to_helper: bool,
 }
 
 impl CuaSession {
@@ -42,6 +43,15 @@ impl CuaSession {
         Self {
             backend,
             cache: Mutex::new(HashMap::new()),
+            delegate_to_helper: false,
+        }
+    }
+
+    pub fn new_with_helper_delegation(backend: Arc<dyn PlatformBackend>) -> Self {
+        Self {
+            backend,
+            cache: Mutex::new(HashMap::new()),
+            delegate_to_helper: true,
         }
     }
 
@@ -50,6 +60,14 @@ impl CuaSession {
     }
 
     pub async fn reset(&self) {
+        #[cfg(unix)]
+        if self.delegate_to_helper {
+            let _ = crate::ipc::try_reset_via_helper(&crate::ipc::default_socket_path()).await;
+        }
+        self.reset_local().await;
+    }
+
+    pub async fn reset_local(&self) {
         self.cache.lock().await.clear();
         let _ = self.backend.close_desktop(true).await;
     }
@@ -417,6 +435,24 @@ impl CuaSession {
     /// Unified JSON tool dispatcher shared by QuickJS (`cua_js`), CLI (`dcl cua call`),
     /// and stdio MCP (`dcl cua mcp`).
     pub async fn dispatch_tool(
+        &self,
+        name: &str,
+        args: &Value,
+    ) -> CuaResult<ToolDispatchResult> {
+        #[cfg(unix)]
+        if self.delegate_to_helper {
+            if let Some(res) =
+                crate::ipc::try_dispatch_via_helper(&crate::ipc::default_socket_path(), name, args)
+                    .await
+            {
+                return res;
+            }
+        }
+        self.dispatch_tool_local(name, args).await
+    }
+
+    /// Executes a tool directly against this process's local `PlatformBackend`.
+    pub async fn dispatch_tool_local(
         &self,
         name: &str,
         args: &Value,
