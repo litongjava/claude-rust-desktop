@@ -2,7 +2,7 @@
 
 `deepseek-code` 采用**双模 IM 架构**，同时支持**纯 Rust 内置标准渠道**（零中间层进程）与**外部 `dsh-im` 全渠道扩展**：
 
-- **内置标准框架（`crates/im` / `deepseek-code-im`）**：提供渠道无关的 `ImChannel` 标准 Trait、`ChannelCapabilities` 能力矩阵、`AgentPort` 引擎抽象、`ImHub` 共享运行时（命令路由、审批与问答状态机、去重、长回复转 `.md` 附件、引用缓存、主动推送队列）。
+- **内置标准框架（`crates/im` / `deepseek-code-im`）**：提供渠道无关的 `ImChannel` 标准 Trait、`ChannelCapabilities` 能力矩阵、`AgentPort` 引擎抽象、`ImHub` 共享运行时（命令路由、审批与问答状态机、去重、同会话串行排队、长回复按段落拆分发送、引用缓存、主动推送队列）。
 - **外部扩展（`dsh-im`）**：通过实现 `HarnessClient` 的 `apiProxy` 接缝（`DeepSeekCodeApiProxy`）对接 `dcd-server` / Desktop Bridge 的 HTTP + SSE API，无需改动 Rust 协议即可接入全量 14 个渠道。
 
 ---
@@ -14,9 +14,9 @@
 | `channel.rs` | `ImChannel` trait、`ChannelCapabilities`（`StreamMode` / `ButtonMode` / 媒体与配额能力）、`InboundEvent`、`OutboundMessage`、`LoginSession` |
 | `agent_port.rs` | `AgentPort` trait 与 `AgentTurnEvent`，将 IM 逻辑与具体引擎解耦（`dcd`/`dcd-server` 通过 `NativeAgentPort` 进程内直连 `NativeEngine`） |
 | `interactions.rs` | `InteractionManager`：待审批/待提问状态机（绑定会话、一次性生效、10 分钟超时），无原生按钮渠道自动降级为中英双语文本/编号回复 |
-| `router.rs` | `SessionRouter`：统一斜杠命令（`/new` `/list` `/switch` `/model` `/workspace` `/current` `/compact` `/cancel` `/help`）、工作区 `realpath` 校验 |
+| `router.rs` | `SessionRouter`：统一斜杠命令（`/new` `/list` `/switch` `/model` `/effort` `/workspace` `/current` `/compact` `/cancel` `/help`）、工作区 `realpath` 校验 |
 | `state.rs` | `ImStateStore`：`<data_dir>/im/state.json`（`0o600` 原子写入），保存账号、长轮询游标、会话绑定、去重 LRU、引用缓存、待补发通知与配额账本 |
-| `hub.rs` | `ImHub` 单例运行时：管理渠道启停、消息分发、能力自动降级与主动推送 |
+| `hub.rs` | `ImHub` 单例运行时：管理渠道启停、消息分发、同会话串行排队、长回复按段落拆分、能力自动降级与主动推送 |
 | `channels/wechat/` | 首个内置标准实现：**微信（Tencent iLink 协议）** |
 
 ---
@@ -90,4 +90,12 @@ Desktop 设置面板（`IMIntegrationPanel.tsx`）已接入上述接口，在微
   export DEEPSEEK_CODE_WECHAT_ILINK_VERSION=2.4.10
   ```
 - **回复窗口配额**：微信每个 `context_token` 窗口最多允许 10 条出站消息。系统在第 8 条发送提醒，主动推送在窗口关闭后自动进入 `pending_notifications` 队列（保留 24 小时，最多 20 条）。
+- **长回复分段发送**：当回复长度超过渠道单条字数上限（如微信 4,000 字）时，`ImHub` 会按空行段落（`\n\n`）拆分并逐条发送（单段超限时降级按行/字符边界拆分），不再生成手机端难以打开的 `.md` 文件附件。
+- **同会话串行排队**：同一会话连续收到多条消息时，`ImHub` 会按 `session_id` 自动串行排队执行（`/cancel`、审批与提问回复不受阻塞），避免触发 `Session is already executing in another owner`。
+- **模型、推理强度与上下文压缩**：
+  - `/new [title]` 返回完整会话 ID，方便直接用于 `dcl --resume <session_id>`。
+  - `/model [number|name]` 以 `provider:model (effort)` 格式展示模型列表（仅当前生效模型标记 `*` 与当前会话 effort），并与 `dcl` 的 `cli.json` 和 `session.db` 双向同步。
+  - `/effort [default|off|low|medium|high|xhigh|max]` 查看或设置当前会话模型的推理强度，并同步持久化到 `session.db` 与 `cli.json`。
+  - `/compact` 获取会话执行租约并调用核心压缩服务生成摘要与压缩边界。
+  - IM 回合会实时持久化 `thinking` 与 `RequestSnapshot`，使用 `dcl --resume` 观察或回放时可完整查看 Thinking 块。
 - **工具审批与提问**：Agent 触发工具审批或 `AskUserQuestion` 时，会在微信发送编号提示；直接回复 `1` / `允许` 或 `2` / `拒绝`（或选项编号）即可继续执行。

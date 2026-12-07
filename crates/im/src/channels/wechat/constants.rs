@@ -72,7 +72,7 @@ pub const QUOTA_WARN_AT: u32 = 8;
 /// Max media size (100 MB).
 pub const MAX_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
 
-/// Max outbound text length before overflowing to a `.md` attachment.
+/// Max outbound text length per message before splitting by paragraph.
 pub const MAX_TEXT_CHARS: usize = 4_000;
 
 #[cfg(test)]

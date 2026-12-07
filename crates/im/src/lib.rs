@@ -7,8 +7,9 @@
 //! - [`agent_port::AgentPort`] decouples IM routing from the underlying agent
 //!   engine (`NativeEngine` in Desktop/Server or CLI session).
 //! - [`hub::ImHub`] is the channel-agnostic runtime: command routing, session
-//!   binding, interaction approval/question parsing, attachment merging, reply
-//!   settling & overflow-to-file, quote caching, and proactive notifications.
+//!   binding, interaction approval/question parsing, attachment merging,
+//!   per-session turn queuing, paragraph-based reply splitting, quote caching,
+//!   and proactive notifications.
 
 pub mod agent_port;
 pub mod channel;
