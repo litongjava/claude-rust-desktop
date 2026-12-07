@@ -22,10 +22,10 @@ use crate::native_engine::tool_loop::{ocr_stage_label, EngineEvent, OcrProgressE
 
 const MAX_PAGES: usize = 20;
 const PAGES_REQUIRED_OVER: usize = 10;
-/// Bumped from 1: text written by the pre-snapshot reader cannot be
-/// distinguished from a correct entry, so the old namespace is ignored rather
-/// than migrated or deleted.
-const CACHE_VERSION: u32 = 2;
+/// Bumped from 2 to 3: v2 entries may have been written before scanned PDF
+/// default `use_doc_ori` and the `doc_ori` rotation-inversion fix, so older
+/// caches are ignored rather than serving garbled sideways OCR.
+const CACHE_VERSION: u32 = 3;
 /// Deepest Form XObject nesting followed before giving up. Scanners and
 /// Ghostscript wrap a scan in one or two forms; the limit only bounds broken
 /// or hostile files.
@@ -595,7 +595,7 @@ pub struct CachedPage {
     pub formulas: Vec<FormulaResult>,
 }
 
-/// `<cache_dir>/<pdf_sha256>/p0001_dpi150_v2.json` (plus optional `_layout` /
+/// `<cache_dir>/<pdf_sha256>/p0001_dpi150_v3.json` (plus optional `_layout` /
 /// `_seal` / `_table` / `_formula` suffixes when those optional stages are enabled).
 pub fn cache_path(directory: &Path, pdf_sha256: &str, page: u32, dpi: u16) -> PathBuf {
     cache_path_with_options(directory, pdf_sha256, page, dpi, false, false, false, false)
@@ -2012,7 +2012,7 @@ mod tests {
         write_cached_page(directory.path(), "abc", &cached).unwrap();
         let path = cache_path(directory.path(), "abc", 3, 150);
         assert!(path.is_file(), "{}", path.display());
-        assert!(path.to_string_lossy().ends_with("_v2.json"));
+        assert!(path.to_string_lossy().ends_with("_v3.json"));
         let read = read_cached_page(directory.path(), "abc", 3, 150).unwrap();
         assert_eq!(read.text, "第 3 页");
         assert_eq!(read.backend.as_deref(), Some("cpu"));
