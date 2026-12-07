@@ -134,7 +134,10 @@ async fn base64_model_boundary_matrix() {
         std::fs::write(root.join("timeout-fixture"), &timeout_source).unwrap();
         for timeout in [false, true] {
             let input = if timeout {
-                json!({"command":"cat timeout-fixture; sleep 2","timeout":650})
+                // Built-in `brush` runs foreground commands in-process without
+                // background timeout handoff; pin `bash` to exercise the
+                // timeout-to-background handoff boundary.
+                json!({"command":"cat timeout-fixture; sleep 2","timeout":650,"shell":"bash"})
             } else {
                 json!({"command":"cat fixture"})
             };
