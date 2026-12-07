@@ -176,6 +176,24 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
             return format!("{}({})", printable(name), printable(action));
         }
     }
+    if name == "CronDelete" {
+        if let Some(id) = input["id"].as_str().filter(|s| !s.trim().is_empty()) {
+            return format!("CronDelete({})", printable(id.trim()));
+        }
+    }
+    if name == "CronCreate" {
+        let cron = input["cron"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let prompt = input["prompt"]
+            .as_str()
+            .map(super::progress::single_line)
+            .filter(|s| !s.is_empty());
+        match (cron, prompt) {
+            (Some(c), Some(p)) => return format!("CronCreate({} · {})", printable(c), printable(&p)),
+            (Some(c), None) => return format!("CronCreate({})", printable(c)),
+            (None, Some(p)) => return format!("CronCreate({})", printable(&p)),
+            (None, None) => {}
+        }
+    }
     if let Some(label) = mcp_call(name, input) { return label; }
     if matches!(name, "Grep" | "Glob") {
         let pattern = if name == "Glob" {
@@ -359,6 +377,16 @@ pub fn named_result_text(name: &str, output: &str) -> String {
         if let Ok(value) = serde_json::from_str::<Value>(json) {
             if let Some(formatted) =
                 deepseek_code_core::tools::cua_repl::format_computer_control_result_text(&value, true)
+            {
+                return plain_terminal_text(&formatted);
+            }
+        }
+    }
+    if deepseek_code_core::tools::cron_jobs::is_cron_tool(name) {
+        let json = output.strip_prefix("Error: ").unwrap_or(output);
+        if let Ok(value) = serde_json::from_str::<Value>(json) {
+            if let Some(formatted) =
+                deepseek_code_core::tools::cron_jobs::format_cron_result_text(name, &value)
             {
                 return plain_terminal_text(&formatted);
             }
@@ -2045,13 +2073,16 @@ mod result_regressions {
         })
         .to_string();
 
-        // Collapsed label previews the code and clips long scripts.
+        // Collapsed label flattens the full code onto one line so the terminal clips by viewport width.
         let collapsed = label("cua_js", &input, None);
         assert!(
             collapsed.starts_with("cua_js(const desktop = await cua.createDesktop();"),
             "unexpected collapsed label: {collapsed}"
         );
-        assert!(collapsed.ends_with("…)"), "expected ellipsis in: {collapsed}");
+        assert!(
+            collapsed.ends_with("nodeRepl.write('ready');)"),
+            "expected full single-line code in label: {collapsed}"
+        );
 
         // Compact expanded view shows full multi-line code and clean plain-text output (no raw JSON).
         let expanded_lines = compact::expanded("cua_js", &input, &output, false, None);
@@ -2099,5 +2130,41 @@ mod result_regressions {
         assert!(text.contains("screenshot: /Users/ping/.deepseek-code/cache/screenshots/test.png"), "{text}");
         assert!(!text.contains("\"mime_type\""), "{text}");
         assert!(!text.contains("\"duration_ms\""), "{text}");
+    }
+
+    #[test]
+    fn cron_tools_render_clean_labels_and_plain_text_output() {
+        assert_eq!(
+            label("CronDelete", &serde_json::json!({ "id": "ed651623" }), None),
+            "CronDelete(ed651623)"
+        );
+        assert_eq!(
+            named_result_text("CronDelete", r#"{"deleted":"ed651623"}"#),
+            "Deleted cron job ed651623"
+        );
+        let list_json = serde_json::json!({
+            "count": 1,
+            "jobs": [{
+                "id": "ed651623",
+                "cron": "0 * * * *",
+                "durable": true,
+                "recurring": true,
+                "next_run": "2026-12-06 18:00 -10:00",
+                "prompt": "Line one\nLine two"
+            }]
+        })
+        .to_string();
+        let listed = named_result_text("CronList", &list_json);
+        assert!(listed.contains("1 scheduled job:"), "{listed}");
+        assert!(
+            listed.contains("- ed651623 · 0 * * * * · recurring · durable · next: 2026-12-06 18:00 -10:00"),
+            "{listed}"
+        );
+        assert!(listed.contains("  Line one\n  Line two"), "{listed}");
+        assert!(!listed.contains("\"jobs\""), "{listed}");
+        assert_eq!(
+            named_result_text("CronList", r#"{"count":0,"jobs":[]}"#),
+            "No scheduled cron jobs"
+        );
     }
 }

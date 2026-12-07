@@ -55,6 +55,72 @@ pub fn is_cron_tool(name: &str) -> bool {
     matches!(name, "CronCreate" | "CronDelete" | "CronList")
 }
 
+/// Format `CronList`, `CronDelete`, or `CronCreate` JSON results into clean plain text
+/// for both TUI presentation and model-visible tool outputs.
+pub fn format_cron_result_text(name: &str, value: &Value) -> Option<String> {
+    let obj = value.as_object()?;
+    match name {
+        "CronDelete" => {
+            let id = obj.get("deleted").and_then(Value::as_str)?;
+            Some(format!("Deleted cron job {id}"))
+        }
+        "CronCreate" => obj
+            .get("content")
+            .and_then(Value::as_str)
+            .map(|s| s.trim_end().to_owned()),
+        "CronList" => {
+            let jobs = obj.get("jobs").and_then(Value::as_array)?;
+            if jobs.is_empty() {
+                return Some("No scheduled cron jobs".to_owned());
+            }
+            let header = format!(
+                "{} scheduled {}:",
+                jobs.len(),
+                if jobs.len() == 1 { "job" } else { "jobs" }
+            );
+            let mut blocks = vec![header];
+            for job in jobs {
+                let id = job.get("id").and_then(Value::as_str).unwrap_or("?");
+                let cron = job.get("cron").and_then(Value::as_str).unwrap_or("");
+                let recurring = job.get("recurring").and_then(Value::as_bool).unwrap_or(false);
+                let durable = job.get("durable").and_then(Value::as_bool).unwrap_or(false);
+                let next_run = job.get("next_run").and_then(Value::as_str).unwrap_or("");
+
+                let mut meta = vec![id.to_owned()];
+                if !cron.is_empty() {
+                    meta.push(cron.to_owned());
+                }
+                meta.push(if recurring { "recurring" } else { "one-shot" }.to_owned());
+                if durable {
+                    meta.push("durable".to_owned());
+                }
+                if !next_run.is_empty() {
+                    meta.push(format!("next: {next_run}"));
+                }
+
+                let mut entry = format!("- {}", meta.join(" · "));
+                if let Some(prompt) = job
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    for line in prompt.lines() {
+                        entry.push('\n');
+                        if !line.is_empty() {
+                            entry.push_str("  ");
+                            entry.push_str(line);
+                        }
+                    }
+                }
+                blocks.push(entry);
+            }
+            Some(blocks.join("\n\n"))
+        }
+        _ => None,
+    }
+}
+
 /// Where a session's jobs are kept.
 pub struct Scope<'a> {
     pub root: &'a Path,

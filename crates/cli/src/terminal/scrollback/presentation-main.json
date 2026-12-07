@@ -1,6 +1,6 @@
 {
   "Bash": {
-    "full": "● #80 Bash(set -eu dcl --version)\n  ────────────────────────────────────────\n  ⎿  {\n       \"status\": \"running\",\n       \"task_id\": \"26000000-0000-4000-8000-000000000001\"\n     }\n     (click to collapse)",
+    "full": "● #80 Bash(set -eu\ndcl --version)\n  ────────────────────────────────────────\n  ⎿  {\n       \"status\": \"running\",\n       \"task_id\": \"26000000-0000-4000-8000-000000000001\"\n     }\n     (click to collapse)",
     "short": "● #80 Bash(set -eu dcl --version)\n  ⎿  Running in background (click to show output · /tasks to view)"
   },
   "Edit": {

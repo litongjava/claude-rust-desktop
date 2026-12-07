@@ -675,14 +675,6 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
             .as_str()
             .map(single_line)
             .filter(|code| !code.is_empty())
-            .map(|code| {
-                let prefix = clipped(&code, 77);
-                if prefix.len() < code.len() {
-                    format!("{prefix}…")
-                } else {
-                    prefix
-                }
-            })
     } else if name == "SSH" && input["command"].is_null() {
         // Managing connections: `save test`.
         let words: Vec<_> = ["action", "name"]
@@ -720,10 +712,7 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
     };
     let name = display_name(&name);
     match preview {
-        Some(preview) if matches!(name, "Bash" | "PowerShell" | "Python" | "SSH") => {
-            format!("{name}: {preview}")
-        }
-        Some(preview) if !preview.is_empty() => format!("{name}: {}", clipped(&preview, 100)),
+        Some(preview) if !preview.is_empty() => format!("{name}: {preview}"),
         _ => name.to_owned(),
     }
 }

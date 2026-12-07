@@ -125,31 +125,13 @@ pub(super) fn expanded(
     failed: bool,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    let mut lines = if matches!(name, "Python" | "cua_js") {
-        super::compact::expanded_shell_header(name, input, failed).unwrap_or_else(|| {
-            vec![change_view::tool_call(
-                &result_label(name, input, output, workspace),
-                if failed { "error" } else { "" },
-                failed,
-            )]
-        })
-    } else {
-        let header = match input["command"].as_str() {
-            Some(command) if matches!(name, "Bash" | "PowerShell" | "SSH") => {
-                format!(
-                    "{name}({}{})",
-                    command_prefix(name, input),
-                    crate::terminal::progress::single_line(command)
-                )
-            }
-            _ => result_label(name, input, output, workspace),
-        };
+    let mut lines = super::compact::expanded_shell_header(name, input, failed).unwrap_or_else(|| {
         vec![change_view::tool_call(
-            &header,
+            &result_label(name, input, output, workspace),
             if failed { "error" } else { "" },
             failed,
         )]
-    };
+    });
     if let Some(cwd) = reported_cwd(name, output) {
         lines.push(change_view::muted(&format!("  cwd: {cwd}")));
     }

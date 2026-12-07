@@ -72,11 +72,7 @@ struct Block {
 
 impl Block {
     fn full_header(&self) -> &[Line] {
-        if super::presentation::current().compact {
-            super::tool_view::full_header(&self.full)
-        } else {
-            &self.full[..self.full.len().min(1)]
-        }
+        super::tool_view::full_header(&self.full)
     }
 
     fn rows_at_width(&self, width: usize) -> Vec<String> {
@@ -1217,21 +1213,29 @@ fn collapsed_at_width(lines: &[Line], width: usize) -> Vec<String> {
             let plain = change_view::plain(std::slice::from_ref(line));
             vec![
                 if unicode_width::UnicodeWidthStr::width(plain.trim_end()) > width {
-                    if super::tool_view::is_shell_header(line) && width >= 4 {
-                        const EXPAND_SUFFIX: &str = "...)(click to expand)";
-                        if !plain.contains("(click to expand)") && width >= EXPAND_SUFFIX.len() + 4 {
+                    let is_tool_header = super::tool_view::is_shell_header(line)
+                        || line
+                            .0
+                            .first()
+                            .is_some_and(|span| change_view::strip_call_marker(&span.text) == Some(""));
+                    if is_tool_header && width >= 4 {
+                        let trimmed = plain.trim_end();
+                        let close = if trimmed.ends_with(')') { "...)" } else { "..." };
+                        let expand = "(click to expand)";
+                        let full_suffix_len = close.len() + expand.len();
+                        if !trimmed.contains(expand) && width >= full_suffix_len + 4 {
                             let prefix =
-                                change_view::render(line, width - EXPAND_SUFFIX.len(), color);
+                                change_view::render(line, width - full_suffix_len, color);
                             let suffix = if color {
-                                "...)\x1b[90m(click to expand)\x1b[0m"
+                                format!("{close}\x1b[90m{expand}\x1b[0m")
                             } else {
-                                EXPAND_SUFFIX
+                                format!("{close}{expand}")
                             };
                             return vec![format!("{prefix}{suffix}")];
                         }
                         return vec![format!(
-                            "{}...)",
-                            change_view::render(line, width - 4, color)
+                            "{}{close}",
+                            change_view::render(line, width - close.len(), color)
                         )];
                     }
                     format!(
@@ -2092,5 +2096,35 @@ mod mcp_wrapping_tests {
         assert!(py_expanded.contains("print('final-marker')"), "{py_expanded}");
         assert!(py_expanded.contains("--- ps ---"), "{py_expanded}");
         assert!(py_expanded.contains("line2"), "{py_expanded}");
+
+        // Regression: clicking a multi-line cua_js header in default mode must expand
+        // all code lines instead of shrinking to line 1.
+        let cua_input = serde_json::json!({
+            "code": "const diag = await cua.diagnostics();\nconst apps = await cua.listApps();\nnodeRepl.write(JSON.stringify({diag, apps}, null, 2));"
+        });
+        let cua_short = super::super::tool_view::numbered(
+            super::super::tool_view::finished("cua_js", &cua_input, "Error: script failed: not a function", true, None, None),
+            Some(2),
+        );
+        let cua_full = super::super::tool_view::numbered(
+            super::super::tool_view::expanded("cua_js", &cua_input, "Error: script failed: not a function", true, None),
+            Some(2),
+        );
+        let cua_row = collapsed_at_width(&cua_short[..1], width);
+        assert_eq!(cua_row.len(), 1);
+        let cua_plain = super::super::tool_view::plain_terminal_text(&cua_row[0]);
+        assert!(cua_plain.ends_with("...)(click to expand)"), "{cua_plain}");
+        assert!(unicode_width::UnicodeWidthStr::width(cua_plain.as_str()) <= width);
+
+        let mut history = Scrollback::default();
+        let (id, rows) = history.tool_block("cua_js", true, cua_short, cua_full);
+        for row in rows {
+            history.push(row, Some(id));
+        }
+        assert!(history.toggle_history(0));
+        let opened = history.all().join("\n");
+        assert!(opened.contains("const diag = await cua.diagnostics();"), "{opened}");
+        assert!(opened.contains("const apps = await cua.listApps();"), "{opened}");
+        assert!(opened.contains("nodeRepl.write(JSON.stringify({diag, apps}, null, 2));"), "{opened}");
     }
 }

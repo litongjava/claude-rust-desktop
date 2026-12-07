@@ -211,11 +211,7 @@ fn presentation_matrix_keeps_current_shell_output_and_independent_colors() {
             assert!(history.toggle_history(0));
             let all = &history.blocks[id].full;
             let text = change_view::plain(all);
-            assert!(text.starts_with(if compact {
-                "● Bash(set -eu\ndcl --version)"
-            } else {
-                "● Bash(set -eu dcl --version)"
-            }));
+            assert!(text.starts_with("● Bash(set -eu\ndcl --version)"));
             assert!(text.contains(&format!("Background task {task} · completed")));
             assert!(text.contains("  dcl 3.1.0\n  last output"));
             for theme in 0..6 {

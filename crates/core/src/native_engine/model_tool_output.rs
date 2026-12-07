@@ -407,6 +407,9 @@ fn render_with_spans(
     if matches!(name, "computer_control" | "computer_use") {
         return computer_control_model_content(output).unwrap_or_else(|| output.into());
     }
+    if crate::tools::cron_jobs::is_cron_tool(name) {
+        return cron_model_content(name, output).unwrap_or_else(|| output.into());
+    }
     if !matches!(
         name,
         "Bash" | "PowerShell" | "Python" | "SSH" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
@@ -747,6 +750,24 @@ fn computer_control_model_content(output: &str) -> Option<String> {
         Some(format!("{prefix}{body}{suffix}"))
     } else {
         Some(format!("{body}{suffix}"))
+    }
+}
+
+/// `CronList` / `CronDelete` / `CronCreate` model-visible plain text.
+fn cron_model_content(name: &str, output: &str) -> Option<String> {
+    let (prefix, json) = output
+        .strip_prefix("Error: ")
+        .map_or(("", output), |rest| ("Error: ", rest));
+    let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+    let Some(Ok(value)) = stream.next() else {
+        return None;
+    };
+    let suffix = &json[stream.byte_offset()..];
+    let formatted = crate::tools::cron_jobs::format_cron_result_text(name, &value)?;
+    if !prefix.is_empty() && !formatted.starts_with("Error") {
+        Some(format!("{prefix}{formatted}{suffix}"))
+    } else {
+        Some(format!("{formatted}{suffix}"))
     }
 }
 
