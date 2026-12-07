@@ -122,6 +122,7 @@ pub fn bundled_default_state(name: &str) -> SkillState {
         "skill-creator"
         | "dc-docs"
         | "llm-proxy-data-troubleshooting"
+        | "paddle-ocr-docs"
         | "project-docs" => SkillState::User,
         "codegraph" if codegraph_installed() => SkillState::Always,
         _ => SkillState::Off,

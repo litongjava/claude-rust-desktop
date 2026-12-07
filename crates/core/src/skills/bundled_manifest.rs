@@ -299,6 +299,7 @@ pub(crate) const FILES: &[(&str, &str, &[u8])] = &[
     ("mcp-builder", "scripts/evaluation.py", include_bytes!("bundled/skills/mcp-builder/scripts/evaluation.py")),
     ("mcp-builder", "scripts/example_evaluation.xml", include_bytes!("bundled/skills/mcp-builder/scripts/example_evaluation.xml")),
     ("mcp-builder", "scripts/requirements.txt", include_bytes!("bundled/skills/mcp-builder/scripts/requirements.txt")),
+    ("paddle-ocr-docs", "SKILL.md", include_bytes!("bundled/skills/paddle-ocr-docs/SKILL.md")),
     ("pdf", "FORMS.md", include_bytes!("bundled/skills/pdf/FORMS.md")),
     ("pdf", "LICENSE.txt", include_bytes!("bundled/skills/pdf/LICENSE.txt")),
     ("pdf", "NOTICE.md", include_bytes!("bundled/skills/pdf/NOTICE.md")),
