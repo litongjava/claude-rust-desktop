@@ -209,6 +209,7 @@ pub(super) async fn start_authorized_chat(
                 temperature: req.temperature,
                 top_p: req.top_p,
                 reasoning_mode: req.reasoning_mode.clone(),
+                session_origin: req.session_origin.clone(),
             };
 
             tracing::info!(module = "Chat", "[6/7] Calling engine.send_message...");

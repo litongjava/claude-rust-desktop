@@ -2372,6 +2372,14 @@ impl Session {
             temperature: None,
             top_p: None,
             reasoning_mode: None,
+            session_origin: Some(deepseek_code_core::prompt::SessionOrigin {
+                surface: "cli".to_string(),
+                sender_id: std::env::var("USER")
+                    .or_else(|_| std::env::var("USERNAME"))
+                    .ok()
+                    .filter(|s| !s.trim().is_empty()),
+                ..Default::default()
+            }),
         })
     }
 

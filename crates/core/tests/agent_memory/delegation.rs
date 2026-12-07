@@ -144,6 +144,7 @@ async fn run_case(cancel: bool, team: bool) {
             temperature: None,
             top_p: None,
             reasoning_mode: None,
+            session_origin: None,
         })
         .await
         .unwrap();
@@ -359,6 +360,7 @@ async fn web_fetch_agent_gets_only_web_fetch_and_answers_in_the_same_turn() {
             temperature: None,
             top_p: None,
             reasoning_mode: None,
+            session_origin: None,
         })
         .await
         .unwrap();

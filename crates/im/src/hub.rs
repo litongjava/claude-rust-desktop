@@ -9,7 +9,7 @@
 //!   numbered text prompts, and reply overflow (> `max_reply_chars`) split by paragraph.
 
 use crate::i18n::t;
-use crate::agent_port::{AgentPort, AgentTurnEvent, PermissionDecision, PromptInput};
+use crate::agent_port::{AgentPort, AgentTurnEvent, PermissionDecision, PromptInput, PromptOrigin};
 use crate::channel::{
     ActionButton, Attachment, AttachmentKind, ButtonMode, CardActionEvent, ChannelStatus,
     ChatTarget, ImChannel, InboundEvent, InboundMessage, LoginSession, OutboundMessage, StreamMode,
@@ -383,6 +383,14 @@ impl ImHub {
                     _ => None,
                 };
 
+                let prompt_origin = PromptOrigin {
+                    channel_id: msg.target.channel_id.clone(),
+                    account_id: msg.target.account_id.clone(),
+                    is_group: msg.is_group,
+                    sender_id: msg.sender_id.clone(),
+                    sender_name: msg.sender_name.clone(),
+                };
+
                 self.execute_turn(
                     ch,
                     msg.target,
@@ -393,6 +401,7 @@ impl ImHub {
                         mode,
                         workspace_path,
                         quote_text,
+                        origin: Some(prompt_origin),
                     },
                     max_reply_chars,
                 )

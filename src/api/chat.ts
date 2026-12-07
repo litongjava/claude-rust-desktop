@@ -3,6 +3,24 @@ import { pendingMarkerLength } from '../utils/streamMarkers';
 import { getErrorMessage } from '../utils/errorHelpers';
 import { API_BASE, getToken, detectBridgePort, isTauriApp, isBridgeReachable, resetBridgeReachableCache, getUserModeForConversation, resolveEnvCreds } from './client';
 
+function resolveFrontendSessionOrigin(): { surface: string; sender_name?: string } {
+  let senderName: string | undefined;
+  try {
+    const raw = localStorage.getItem('user_profile') || localStorage.getItem('user');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const candidate = parsed?.name || parsed?.username || parsed?.display_name;
+      if (typeof candidate === 'string' && candidate.trim()) {
+        senderName = candidate.trim();
+      }
+    }
+  } catch {}
+  return {
+    surface: isTauriApp() ? 'desktop' : 'web',
+    ...(senderName ? { sender_name: senderName } : {}),
+  };
+}
+
 // 检查模型是否需要使用前端代理（当 Provider 使用 OpenAI 格式时）
 async function checkUseProxyForModel(model: string): Promise<boolean> {
   try {
@@ -342,6 +360,7 @@ export async function sendMessageNative(
         user_mode: getUserModeForConversation(conversationId),
         permission_mode: permissionMode,
         reasoning_mode: reasoningMode || undefined,
+        session_origin: resolveFrontendSessionOrigin(),
       }),
     });
 
@@ -607,6 +626,7 @@ export async function sendMessage(
           user_mode: getUserModeForConversation(conversationId),
           permission_mode: permissionMode,
           reasoning_mode: reasoningMode || undefined,
+          session_origin: resolveFrontendSessionOrigin(),
           user_profile: (() => {
             try {
               const p = JSON.parse(localStorage.getItem('user_profile') || localStorage.getItem('user') || '{}');

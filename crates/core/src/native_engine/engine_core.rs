@@ -104,6 +104,10 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     pub top_p: Option<f32>,
     pub reasoning_mode: Option<ReasoningMode>,
+    /// Optional structured provenance describing where this session was initiated
+    /// and by whom. Frozen into session settings on the first request.
+    #[serde(default)]
+    pub session_origin: Option<crate::prompt::SessionOrigin>,
 }
 
 /// Host-supplied inputs that cannot be inferred from message history. Keep
@@ -118,6 +122,8 @@ pub(crate) struct SessionRequestOptions {
     reasoning_mode: Option<ReasoningMode>,
     effort: Option<String>,
     max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_origin: Option<crate::prompt::SessionOrigin>,
 }
 
 enum TurnPurpose {
@@ -699,6 +705,7 @@ impl QueryEngine {
             max_turns: None,
             temperature: None,
             top_p: None,
+            session_origin: host.session_origin,
         };
         Ok((request, has_main_turn))
     }
@@ -1911,6 +1918,24 @@ impl QueryEngine {
             )?;
             (memory, index, turns)
         };
+        let frozen_session_origin = {
+            use crate::db::session_store::settings::SESSION_ORIGIN;
+            let saved = selected.read(|r| r.setting(SESSION_ORIGIN))?;
+            if let Some(origin) = saved {
+                Some(origin)
+            } else if let Some(origin) = request
+                .session_origin
+                .clone()
+                .filter(|o| !o.surface.trim().is_empty())
+            {
+                if !replay {
+                    selected.write(|w| w.set_setting(SESSION_ORIGIN, &origin))?;
+                }
+                Some(origin)
+            } else {
+                None
+            }
+        };
         let context_reminders = crate::prompt::SessionReminders {
             user_instructions,
             environment: Some(environment),
@@ -1929,6 +1954,9 @@ impl QueryEngine {
             git: git_snapshot
                 .as_deref()
                 .map(crate::services::git_snapshot::reminder),
+            session_origin: frozen_session_origin
+                .as_ref()
+                .and_then(crate::prompt::session_origin_reminder),
             skills: crate::services::turn_context::invoked_skills_reminder(
                 &turn_context,
                 &request.messages,
@@ -2278,6 +2306,7 @@ impl QueryEngine {
             reasoning_mode: request.reasoning_mode.clone(),
             effort: request.effort.clone(),
             max_tokens: request.max_tokens,
+            session_origin: request.session_origin.clone(),
         };
         let option_store = selected.clone();
         let PreparedTurn {

@@ -69,6 +69,17 @@ pub enum PromptMode {
     Steer,
 }
 
+/// Provenance of an inbound IM message passed to [`AgentPort::prompt`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PromptOrigin {
+    pub channel_id: String,
+    pub account_id: String,
+    pub is_group: bool,
+    pub sender_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+}
+
 /// Input submitted to [`AgentPort::prompt`].
 #[derive(Debug, Clone)]
 pub struct PromptInput {
@@ -77,6 +88,7 @@ pub struct PromptInput {
     pub mode: PromptMode,
     pub workspace_path: Option<PathBuf>,
     pub quote_text: Option<String>,
+    pub origin: Option<PromptOrigin>,
 }
 
 /// Decision sent back for a tool approval request.
