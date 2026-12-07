@@ -135,7 +135,7 @@ pub struct OcrConfig {
     /// Optional `pdfium` shared library passed to the worker. `None` keeps the
     /// worker's own discovery order.
     pub pdfium_dll: Option<PathBuf>,
-    /// Per-page OCR cache, `<data>/ocr-cache/<pdf sha256>/pNNNN_dpiNNN_v1.json`.
+    /// Per-page OCR cache, `<root>/cache/ocr/<pdf sha256>/pNNNN_dpiNNN_v3.json`.
     pub pdf_cache_dir: Option<PathBuf>,
 }
 
@@ -223,8 +223,8 @@ impl OcrConfig {
             .or_else(|| {
                 crate::runtime::resolve_default_data_dir().ok().map(|dir| {
                     crate::data_layout::DataLayout::from_root(dir)
-                        .data_root()
-                        .join("ocr-cache")
+                        .cache_root()
+                        .join("ocr")
                 })
             });
         // Provider libraries sit beside the ORT DLL, otherwise beside the
