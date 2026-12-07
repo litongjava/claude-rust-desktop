@@ -39,11 +39,7 @@ pub fn definition() -> super::ToolDefinition {
                 "file_path": {"description": "Path to a single file; relative paths resolve against the working directory.", "type": "string"},
                 "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
                 "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
-                "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally and marked (OCR).", "type": "string"},
-                "use_layout": {"description": "For scanned PDF pages, run optional layout analysis (PP-DocLayoutV4) to reorder OCR lines by reading order and automatically trigger seal/table/formula recognition on detected regions (default true; pass false to disable). Silently skipped if not installed.", "type": "boolean", "default": true},
-                "use_seal": {"description": "Override seal detection and curved-text unwrapping (PP-OCRv4 seal det). Omit to run automatically whenever layout analysis detects a seal; pass false to disable or true to force.", "type": "boolean"},
-                "use_table": {"description": "Override table structure recognition (SLANet_plus -> [Table] HTML). Omit to run automatically whenever layout analysis detects a table; pass false to disable or true to force.", "type": "boolean"},
-                "use_formula": {"description": "Override mathematical formula recognition (PP-FormulaNet_plus-S -> [Formula] LaTeX). Omit to run automatically whenever layout analysis detects a formula; pass false to disable or true to force.", "type": "boolean"},
+                "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally with layout analysis (auto seal/table/formula when installed) and marked (OCR from <image_path>).", "type": "string"},
                 "allow_large": {"description": "Allow text output over the 256 KiB limit; use only when the whole file is really needed.", "type": "boolean"},
                 "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"},
                 "files": {
@@ -344,10 +340,6 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
     if extension == "pdf" {
         // Validate the optional argument before the expensive read.
         let pages = optional_pages(&input)?.map(str::to_owned);
-        let use_layout = input["use_layout"].as_bool().unwrap_or(true);
-        let use_seal = input["use_seal"].as_bool();
-        let use_table = input["use_table"].as_bool();
-        let use_formula = input["use_formula"].as_bool();
         let (bytes, stamp) = match session {
             Some(session) => {
                 let (bytes, stamp) = session.capture_tracked_file(&path)?;
@@ -359,10 +351,10 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
             display_path: path,
             bytes,
             pages,
-            use_layout,
-            use_seal,
-            use_table,
-            use_formula,
+            use_layout: true,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             stamp,
         }));
     }
