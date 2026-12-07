@@ -2151,7 +2151,10 @@ pub(crate) async fn tool_bash_async(
     // it with `shell_path` and report the same fallback.
     let display_shell = requested_shell.as_deref().unwrap_or(actual_shell);
     let annotate = |mut result: serde_json::Value| {
-        result["shell_path"] = serde_json::json!(shell);
+        // Built-in `brush` runs in-process and has no external executable path.
+        if shell_type != "brush" {
+            result["shell_path"] = serde_json::json!(shell);
+        }
         if result.get("shell").is_some() {
             if let Some(requested) = &requested_shell {
                 result["shell"] = serde_json::json!(requested);

@@ -29,7 +29,7 @@ pub struct ShellSettings {
 impl Default for ShellSettings {
     fn default() -> Self {
         Self {
-            tool_default: "bash".into(),
+            tool_default: "brush".into(),
             terminal_default: "auto".into(),
             bash_path: None,
             wsl: WslSettings::default(),
@@ -370,6 +370,16 @@ mod tests {
     }
 
     #[test]
+    fn default_tool_shell_is_builtin_brush() {
+        let resolved = ShellSettings::default()
+            .resolve_with_env(None, false, None)
+            .unwrap();
+        assert_eq!(resolved.name, "brush");
+        assert_eq!(resolved.program, "brush");
+        assert_eq!(resolved.source, "builtin");
+    }
+
+    #[test]
     fn tool_program_follows_the_configured_bash_path() {
         // The executor lets DEEPSEEK_CODE_BASH_PATH override settings; nothing to
         // assert here when the test environment sets it.
@@ -380,6 +390,7 @@ mod tests {
         let bash = root.path().join("bash.exe");
         std::fs::write(&bash, "").unwrap();
         let settings = ShellSettings {
+            tool_default: "bash".into(),
             bash_path: Some(bash.to_string_lossy().into()),
             ..Default::default()
         };
@@ -400,6 +411,7 @@ mod tests {
         std::fs::write(&configured, "").unwrap();
         std::fs::write(&environment, "").unwrap();
         let settings = ShellSettings {
+            tool_default: "bash".into(),
             bash_path: Some(configured.to_string_lossy().into()),
             ..Default::default()
         };
