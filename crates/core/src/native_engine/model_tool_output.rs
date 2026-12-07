@@ -413,9 +413,27 @@ fn render_with_spans(
     if name == "WebSearch" {
         return web_search_model_content(output).unwrap_or_else(|| output.into());
     }
+    if matches!(name, "Glob" | "Grep") {
+        return search_model_content(output).unwrap_or_else(|| output.into());
+    }
+    if name == "WebFetch" {
+        return web_fetch_model_content(output).unwrap_or_else(|| output.into());
+    }
+    if name == "OcrImage" {
+        return ocr_image_model_content(output).unwrap_or_else(|| output.into());
+    }
+    if matches!(name, "Write" | "Edit" | "MultiEdit") {
+        return file_edit_model_content(output).unwrap_or_else(|| output.into());
+    }
+    if name == "ApplyPatch" {
+        return apply_patch_model_content(output).unwrap_or_else(|| output.into());
+    }
+    if matches!(name, "MySQL" | "Postgres" | "SQLite") {
+        return database_model_content(output).unwrap_or_else(|| output.into());
+    }
     if !matches!(
         name,
-        "Bash" | "PowerShell" | "Python" | "SSH" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
+        "Bash" | "PowerShell" | "Python" | "SSH" | "Read" | "ListDir"
     ) {
         return output.into();
     }
@@ -428,25 +446,6 @@ fn render_with_spans(
         return output.into();
     };
     let suffix = &json[stream.byte_offset()..];
-    if name == "ApplyPatch" {
-        // Per-file diffs stay in the UI/records; the model keeps the counts and
-        // path lists, including every unrestored path.
-        fields.remove("file_change");
-        if let Some(Value::Array(changes)) = fields.get_mut("changes") {
-            for change in changes {
-                if let Some(object) = change.as_object_mut() {
-                    object.remove("file_change");
-                }
-            }
-        }
-        return format!("{prefix}{}{suffix}", Value::Object(fields));
-    }
-    if matches!(name, "Write" | "Edit" | "MultiEdit") {
-        if fields.remove("file_change").is_none() {
-            return output.into();
-        }
-        return format!("{prefix}{}{suffix}", Value::Object(fields));
-    }
     if name == "ListDir" {
         let Some(entries) = fields.get("entries").and_then(Value::as_array) else {
             return output.into();
@@ -841,6 +840,412 @@ fn cron_model_content(name: &str, output: &str) -> Option<String> {
     } else {
         Some(format!("{formatted}{suffix}"))
     }
+}
+
+fn split_json_object_output(output: &str) -> Option<(&str, serde_json::Map<String, Value>, &str)> {
+    let (prefix, json) = output
+        .strip_prefix("Error: ")
+        .map_or(("", output), |rest| ("Error: ", rest));
+    let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+    let Some(Ok(Value::Object(fields))) = stream.next() else {
+        return None;
+    };
+    let suffix = &json[stream.byte_offset()..];
+    Some((prefix, fields, suffix))
+}
+
+fn finish_model_text(prefix: &str, body: String, suffix: &str) -> String {
+    if !prefix.is_empty() && !body.starts_with("Error") {
+        format!("{prefix}{body}{suffix}")
+    } else {
+        format!("{body}{suffix}")
+    }
+}
+
+/// `Glob` / `Grep` model-visible plain text: emit `content` directly without
+/// duplicating the file list or JSON-escaping matched lines.
+fn search_model_content(output: &str) -> Option<String> {
+    let (prefix, fields, suffix) = split_json_object_output(output)?;
+    let content = fields.get("content")?.as_str()?;
+    Some(finish_model_text(prefix, content.to_owned(), suffix))
+}
+
+/// `WebFetch` model-visible plain text: keep URL/title/redirect/pagination/notes
+/// and raw page/summary text without JSON string escaping.
+fn web_fetch_model_content(output: &str) -> Option<String> {
+    let (prefix, fields, suffix) = split_json_object_output(output)?;
+    let mut headers = Vec::new();
+    if let Some(url) = fields
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("URL: {url}"));
+    }
+    if let Some(redirect) = fields
+        .get("redirect_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Redirect: {redirect}"));
+        if let Some(note) = fields
+            .get("note")
+            .or_else(|| fields.get("message"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            headers.push(note.to_owned());
+        }
+        return Some(finish_model_text(prefix, headers.join("\n"), suffix));
+    }
+    let body_text = fields
+        .get("result")
+        .and_then(Value::as_str)
+        .or_else(|| fields.get("content").and_then(Value::as_str))?;
+    if let Some(title) = fields
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Title: {title}"));
+    }
+    if let Some(via) = fields
+        .get("via")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Via: {via}"));
+    }
+    if let Some(warning) = fields
+        .get("warning")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Warning: {warning}"));
+    }
+    if let Some(next_offset) = fields.get("next_offset").and_then(Value::as_u64) {
+        headers.push(format!("Next offset: {next_offset}"));
+    }
+    if let Some(note) = fields
+        .get("note")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Note: {note}"));
+    }
+    let body = if headers.is_empty() {
+        body_text.to_owned()
+    } else if body_text.is_empty() {
+        headers.join("\n")
+    } else {
+        format!("{}\n\n{body_text}", headers.join("\n"))
+    };
+    Some(finish_model_text(prefix, body, suffix))
+}
+
+/// `OcrImage` model-visible plain text: emit source, note, and recognized text
+/// without duplicating `lines` or verbose pipeline metadata.
+fn ocr_image_model_content(output: &str) -> Option<String> {
+    let (prefix, fields, suffix) = split_json_object_output(output)?;
+    let text = fields.get("text")?.as_str()?;
+    let mut headers = Vec::new();
+    if let Some(source) = fields
+        .get("source")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Source: {source}"));
+    }
+    if let Some(rotation) = fields
+        .get("applied_rotation")
+        .and_then(Value::as_i64)
+        .filter(|deg| *deg != 0)
+    {
+        headers.push(format!("Applied rotation: {rotation}°"));
+    }
+    if fields.get("truncated") == Some(&Value::Bool(true)) {
+        headers.push("Truncated: true".to_owned());
+    }
+    if let Some(note) = fields
+        .get("note")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Note: {note}"));
+    }
+    let body = if text.is_empty() {
+        if headers.is_empty() {
+            "(no text detected)".to_owned()
+        } else {
+            headers.join("\n")
+        }
+    } else if headers.is_empty() {
+        text.to_owned()
+    } else {
+        format!("{}\n\n{text}", headers.join("\n"))
+    };
+    Some(finish_model_text(prefix, body, suffix))
+}
+
+/// `Write` / `Edit` / `MultiEdit` model-visible plain text: concise status line
+/// plus optional `lsp_diagnostics`, omitting bulky `file_change` diff payloads.
+fn file_edit_model_content(output: &str) -> Option<String> {
+    let (prefix, fields, suffix) = split_json_object_output(output)?;
+    let mut lines = Vec::new();
+    if let Some(content) = fields
+        .get("content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Some(bytes) = fields.get("bytes_written").and_then(Value::as_u64) {
+            lines.push(format!("{content} ({bytes} bytes)"));
+        } else {
+            lines.push(content.to_owned());
+        }
+    } else if let Some(error) = fields.get("error") {
+        let msg = error
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| error.to_string());
+        lines.push(format!("Error: {msg}"));
+    } else {
+        return None;
+    }
+    if let Some(diag) = fields.get("lsp_diagnostics").filter(|v| !v.is_null()) {
+        let rendered = diag
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| diag.to_string());
+        if !rendered.trim().is_empty() {
+            lines.push(format!("LSP diagnostics: {rendered}"));
+        }
+    }
+    Some(finish_model_text(prefix, lines.join("\n"), suffix))
+}
+
+/// `ApplyPatch` model-visible plain text: keep counts, error details, and all
+/// applied/unchanged/rolled-back/unrestored paths while omitting per-file diffs.
+fn apply_patch_model_content(output: &str) -> Option<String> {
+    let (prefix, fields, suffix) = split_json_object_output(output)?;
+    let content = fields.get("content").and_then(Value::as_str)?;
+    let mut lines = vec![content.to_owned()];
+    if let Some(error) = fields.get("error").filter(|v| !v.is_null()) {
+        if let Some(obj) = error.as_object() {
+            let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
+            let msg = obj.get("message").and_then(Value::as_str).unwrap_or("");
+            if !msg.is_empty() {
+                if kind.is_empty() {
+                    lines.push(format!("Error: {msg}"));
+                } else {
+                    lines.push(format!("Error ({kind}): {msg}"));
+                }
+            }
+        } else if let Some(msg) = error.as_str().filter(|s| !s.is_empty()) {
+            lines.push(format!("Error: {msg}"));
+        }
+    }
+    if let Some(applied) = fields.get("applied").and_then(Value::as_array) {
+        if !applied.is_empty() {
+            lines.push("Applied:".to_owned());
+            for item in applied {
+                let action = item.get("action").and_then(Value::as_str).unwrap_or("changed");
+                let path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("raw_path").and_then(Value::as_str))
+                    .unwrap_or("");
+                if let Some(dest) = item
+                    .get("destination")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    lines.push(format!("- {action}: {path} -> {dest}"));
+                } else if !path.is_empty() {
+                    lines.push(format!("- {action}: {path}"));
+                }
+            }
+        }
+    }
+    for (key, label) in [
+        ("unchanged", "Unchanged"),
+        ("rolled_back", "Rolled back"),
+        ("created_dirs", "Created dirs"),
+        ("removed_dirs", "Removed dirs"),
+    ] {
+        if let Some(items) = fields.get(key).and_then(Value::as_array) {
+            let paths: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            if !paths.is_empty() {
+                lines.push(format!("{label}: {}", paths.join(", ")));
+            }
+        }
+    }
+    if let Some(unrestored) = fields.get("unrestored").and_then(Value::as_array) {
+        if !unrestored.is_empty() {
+            lines.push("Unrestored:".to_owned());
+            for item in unrestored {
+                let path = item
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("raw_path").and_then(Value::as_str))
+                    .unwrap_or("");
+                let msg = item.get("message").and_then(Value::as_str).unwrap_or("");
+                let backup = item
+                    .get("backup")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let mut line = format!("- {path}");
+                if !msg.is_empty() {
+                    line.push_str(&format!(": {msg}"));
+                }
+                if let Some(backup) = backup {
+                    line.push_str(&format!(" (backup: {backup})"));
+                }
+                lines.push(line);
+            }
+        }
+    }
+    if let Some(rollback_error) = fields
+        .get("rollback_error")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        lines.push(format!("Rollback error: {rollback_error}"));
+    }
+    if let Some(warnings) = fields.get("warnings").and_then(Value::as_array) {
+        let msgs: Vec<&str> = warnings.iter().filter_map(Value::as_str).collect();
+        if !msgs.is_empty() {
+            lines.push("Warnings:".to_owned());
+            for msg in msgs {
+                lines.push(format!("- {msg}"));
+            }
+        }
+    }
+    if fields.get("changes_truncated") == Some(&Value::Bool(true)) {
+        lines.push("(Diff details truncated)".to_owned());
+    }
+    Some(finish_model_text(prefix, lines.join("\n"), suffix))
+}
+
+/// `MySQL` / `Postgres` / `SQLite` model-visible plain text: emit raw TSV/query
+/// stdout without JSON escaping, and format save/list/delete responses cleanly.
+fn database_model_content(output: &str) -> Option<String> {
+    let (prefix, fields, suffix) = split_json_object_output(output)?;
+    let engine = fields.get("engine").and_then(Value::as_str)?;
+    if fields.get("status").and_then(Value::as_str) == Some("saved") {
+        let name = fields.get("name").and_then(Value::as_str).unwrap_or("");
+        let detail = if let Some(path) = fields.get("path").and_then(Value::as_str) {
+            path.to_owned()
+        } else {
+            let host = fields.get("host").and_then(Value::as_str).unwrap_or("");
+            let port = fields.get("port").and_then(Value::as_u64);
+            let db = fields.get("database").and_then(Value::as_str).unwrap_or("");
+            let host_port = match port {
+                Some(p) if !host.is_empty() => format!("{host}:{p}"),
+                _ => host.to_owned(),
+            };
+            if db.is_empty() {
+                host_port
+            } else {
+                format!("{host_port}/{db}")
+            }
+        };
+        let body = if detail.is_empty() {
+            format!("Saved {engine} connection \"{name}\".")
+        } else {
+            format!("Saved {engine} connection \"{name}\" ({detail}).")
+        };
+        return Some(finish_model_text(prefix, body, suffix));
+    }
+    if let Some(connections) = fields.get("connections").and_then(Value::as_array) {
+        let body = if connections.is_empty() {
+            format!("No saved {engine} connections.")
+        } else {
+            let mut lines = vec![format!("Saved {engine} connections ({}):", connections.len())];
+            for item in connections {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                if let Some(path) = item.get("path").and_then(Value::as_str) {
+                    lines.push(format!("- {name} ({path})"));
+                } else {
+                    let host = item.get("host").and_then(Value::as_str).unwrap_or("");
+                    let port = item.get("port").and_then(Value::as_u64);
+                    let user = item.get("username").and_then(Value::as_str).unwrap_or("");
+                    let db = item.get("database").and_then(Value::as_str).unwrap_or("");
+                    let mut desc = String::new();
+                    if !user.is_empty() {
+                        desc.push_str(user);
+                        desc.push('@');
+                    }
+                    desc.push_str(host);
+                    if let Some(p) = port {
+                        desc.push_str(&format!(":{p}"));
+                    }
+                    if !db.is_empty() {
+                        desc.push('/');
+                        desc.push_str(db);
+                    }
+                    if desc.is_empty() {
+                        lines.push(format!("- {name}"));
+                    } else {
+                        lines.push(format!("- {name} ({desc})"));
+                    }
+                }
+            }
+            lines.join("\n")
+        };
+        return Some(finish_model_text(prefix, body, suffix));
+    }
+    if let Some(deleted) = fields.get("deleted").and_then(Value::as_bool) {
+        let name = fields.get("name").and_then(Value::as_str).unwrap_or("");
+        let body = if deleted {
+            format!("Deleted {engine} connection \"{name}\".")
+        } else {
+            format!("{engine} connection \"{name}\" not found.")
+        };
+        return Some(finish_model_text(prefix, body, suffix));
+    }
+    // Query result
+    let mut headers = Vec::new();
+    if let Some(affected) = fields.get("rows_affected").and_then(Value::as_u64) {
+        headers.push(format!("Rows affected: {affected}"));
+    }
+    if fields.get("truncated") == Some(&Value::Bool(true)) {
+        headers.push("Output truncated.".to_owned());
+    }
+    let stdout = fields
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let stderr = fields
+        .get("stderr")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let mut sections = Vec::new();
+    if !headers.is_empty() {
+        sections.push(headers.join("\n"));
+    }
+    if !stderr.is_empty() {
+        sections.push(format!("Stderr:\n{stderr}"));
+    }
+    if !stdout.is_empty() {
+        sections.push(stdout.to_owned());
+    }
+    let body = if sections.is_empty() {
+        "(Completed with no output)".to_owned()
+    } else {
+        sections.join("\n")
+    };
+    Some(finish_model_text(prefix, body, suffix))
 }
 
 pub(super) fn is_shell_result(name: &str) -> bool {
@@ -1454,13 +1859,12 @@ mod tests {
         })
         .to_string();
         let rendered = render("ApplyPatch", &raw, None);
-        let value: Value = serde_json::from_str(&rendered).unwrap();
-        // Unresolved paths and counts survive; bulk diff rows do not.
-        assert_eq!(value["unrestored"][0]["path"], "/w/b.txt");
-        assert_eq!(value["changes"][0]["path"], "/w/a.txt");
-        assert!(value["changes"][0].get("file_change").is_none());
-        assert!(value.get("file_change").is_none());
-        assert!(!rendered.contains("secret diff row"));
+        // Unresolved paths and counts survive as plain text; bulk diff rows do not.
+        assert!(rendered.contains("Applied 1 change(s); 1 could not be restored"), "{rendered}");
+        assert!(rendered.contains("- updated: /w/a.txt"), "{rendered}");
+        assert!(rendered.contains("- /w/b.txt: external edit (backup: /w/.b.backup)"), "{rendered}");
+        assert!(!rendered.contains("file_change"), "{rendered}");
+        assert!(!rendered.contains("secret diff row"), "{rendered}");
         // Hook context after the JSON is preserved verbatim.
         let with_context = format!("{raw}\nPreToolUse context: keep me");
         let rendered = render("ApplyPatch", &with_context, None);
@@ -2529,6 +2933,191 @@ mod tests {
         assert_eq!(
             render("WebSearch", &with_hook, None),
             "No results found for \"nothing here\".\n<system-reminder>hook note</system-reminder>"
+        );
+    }
+
+    #[test]
+    fn glob_and_grep_render_as_plain_text_without_duplication() {
+        let glob_raw = serde_json::json!({
+            "content": "src/a.rs\nsrc/b.rs",
+            "files": ["src/a.rs", "src/b.rs"],
+            "count": 2,
+            "truncated": false
+        })
+        .to_string();
+        assert_eq!(render("Glob", &glob_raw, None), "src/a.rs\nsrc/b.rs");
+
+        let grep_raw = serde_json::json!({
+            "mode": "content",
+            "content": "src/a.rs:10:let msg = \"hello\\nworld\";",
+            "numFiles": 1,
+            "count": 1,
+            "truncated": false
+        })
+        .to_string();
+        assert_eq!(
+            render("Grep", &grep_raw, None),
+            "src/a.rs:10:let msg = \"hello\\nworld\";"
+        );
+        let with_hook = format!("{grep_raw}\nPostToolUse context: keep");
+        assert!(render("Grep", &with_hook, None).ends_with("PostToolUse context: keep"));
+    }
+
+    #[test]
+    fn web_fetch_renders_direct_summary_and_redirect_as_plain_text() {
+        let direct = serde_json::json!({
+            "url": "https://example.org/docs",
+            "title": "Docs",
+            "content": "# Heading\nHello \"world\"",
+            "next_offset": 5000,
+            "note": "More text available."
+        })
+        .to_string();
+        let rendered = render("WebFetch", &direct, None);
+        assert_eq!(
+            rendered,
+            "URL: https://example.org/docs\nTitle: Docs\nNext offset: 5000\nNote: More text available.\n\n# Heading\nHello \"world\""
+        );
+
+        let summarized = serde_json::json!({
+            "url": "https://example.org/docs",
+            "title": "Docs",
+            "result": "Key takeaway.",
+            "via": "reader",
+            "summarized": true
+        })
+        .to_string();
+        assert_eq!(
+            render("WebFetch", &summarized, None),
+            "URL: https://example.org/docs\nTitle: Docs\nVia: reader\n\nKey takeaway."
+        );
+
+        let redirect = serde_json::json!({
+            "url": "https://example.org/old",
+            "redirect_url": "https://example.org/new",
+            "note": "Follow redirect"
+        })
+        .to_string();
+        assert_eq!(
+            render("WebFetch", &redirect, None),
+            "URL: https://example.org/old\nRedirect: https://example.org/new\nFollow redirect"
+        );
+    }
+
+    #[test]
+    fn ocr_image_renders_as_plain_text_without_duplicate_lines() {
+        let raw = serde_json::json!({
+            "success": true,
+            "source": "/tmp/screen.png",
+            "scale": 2.0,
+            "width": 800,
+            "height": 600,
+            "text": "Line 1\nLine 2",
+            "lines": [{"text": "Line 1"}, {"text": "Line 2"}],
+            "truncated": false,
+            "pipeline_stages": ["detect", "recognize"],
+            "note": "Verify exact paths."
+        })
+        .to_string();
+        let rendered = render("OcrImage", &raw, None);
+        assert_eq!(
+            rendered,
+            "Source: /tmp/screen.png\nNote: Verify exact paths.\n\nLine 1\nLine 2"
+        );
+        assert!(!rendered.contains("pipeline_stages"));
+    }
+
+    #[test]
+    fn write_edit_and_multiedit_render_as_concise_plain_text() {
+        let write_raw = serde_json::json!({
+            "success": true,
+            "content": "Successfully wrote to /tmp/a.rs",
+            "bytes_written": 42,
+            "file_change": {"added": 3, "removed": 0}
+        })
+        .to_string();
+        assert_eq!(
+            render("Write", &write_raw, None),
+            "Successfully wrote to /tmp/a.rs (42 bytes)"
+        );
+
+        let edit_raw = serde_json::json!({
+            "success": true,
+            "content": "Successfully replaced 1 occurrence(s) in /tmp/a.rs",
+            "replacements": 1,
+            "file_change": {"added": 1, "removed": 1},
+            "lsp_diagnostics": "error[E0425]: cannot find value `x`"
+        })
+        .to_string();
+        assert_eq!(
+            render("Edit", &edit_raw, None),
+            "Successfully replaced 1 occurrence(s) in /tmp/a.rs\nLSP diagnostics: error[E0425]: cannot find value `x`"
+        );
+
+        let edit_err = serde_json::json!({
+            "success": false,
+            "error": "old_string not found",
+            "replacements": 0
+        })
+        .to_string();
+        assert_eq!(
+            render("MultiEdit", &format!("Error: {edit_err}"), None),
+            "Error: old_string not found"
+        );
+    }
+
+    #[test]
+    fn database_tools_render_as_plain_text() {
+        let query = serde_json::json!({
+            "engine": "mysql",
+            "connection": "prod",
+            "stdout": "id\tname\n1\talice\n2\tbob",
+            "truncated": false
+        })
+        .to_string();
+        assert_eq!(render("MySQL", &query, None), "id\tname\n1\talice\n2\tbob");
+
+        let sqlite_write = serde_json::json!({
+            "engine": "sqlite",
+            "path": "/tmp/app.db",
+            "rows_affected": 3
+        })
+        .to_string();
+        assert_eq!(render("SQLite", &sqlite_write, None), "Rows affected: 3");
+
+        let saved = serde_json::json!({
+            "status": "saved",
+            "engine": "postgres",
+            "name": "analytics",
+            "host": "127.0.0.1",
+            "port": 5432,
+            "database": "metrics"
+        })
+        .to_string();
+        assert_eq!(
+            render("Postgres", &saved, None),
+            "Saved postgres connection \"analytics\" (127.0.0.1:5432/metrics)."
+        );
+
+        let list = serde_json::json!({
+            "engine": "sqlite",
+            "connections": [{"name": "local", "path": "/tmp/app.db"}]
+        })
+        .to_string();
+        assert_eq!(
+            render("SQLite", &list, None),
+            "Saved sqlite connections (1):\n- local (/tmp/app.db)"
+        );
+
+        let deleted = serde_json::json!({
+            "engine": "mysql",
+            "name": "old",
+            "deleted": true
+        })
+        .to_string();
+        assert_eq!(
+            render("MySQL", &deleted, None),
+            "Deleted mysql connection \"old\"."
         );
     }
 }
