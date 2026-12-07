@@ -788,6 +788,20 @@ fn tool_load_computer_use_alias_loads_cua_js_and_reset() {
 }
 
 #[test]
+fn tool_load_ocr_image_queues_user_system_reminder() {
+    let (_root, mut executor) = setup();
+    let (_, output, failed) =
+        futures::executor::block_on(executor.execute_tool_load(&json!({"names":["OcrImage"]})));
+    assert!(!failed, "OcrImage should load cleanly: {output}");
+    assert_eq!(executor.pending_tool_load_reminders.len(), 1);
+    let reminder = &executor.pending_tool_load_reminders[0];
+    assert!(reminder.starts_with("<system-reminder>"), "{reminder}");
+    assert!(reminder.ends_with("</system-reminder>"), "{reminder}");
+    assert!(reminder.contains("dc-ocr-worker"), "{reminder}");
+    assert!(reminder.contains("paddle-ocr-docs"), "{reminder}");
+}
+
+#[test]
 fn a_restricted_agent_still_receives_its_granted_tools() {
     let root = tempfile::tempdir().unwrap();
     let mut executor =

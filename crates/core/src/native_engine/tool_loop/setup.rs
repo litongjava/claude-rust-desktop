@@ -79,6 +79,7 @@ impl ToolLoopExecutor {
             permission_mailbox: Default::default(),
             permission_interrupted: Arc::new(std::sync::Mutex::new(None)),
             approval_notes: Arc::new(std::sync::Mutex::new(Vec::new())),
+            pending_tool_load_reminders: Vec::new(),
             approved_call: None,
             runtime_agents: Default::default(),
             provider_manager: None,

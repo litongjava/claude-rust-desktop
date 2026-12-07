@@ -675,6 +675,10 @@ impl ToolLoopExecutor {
                 "<system-reminder>Before writing `cua_js` code, call `Skill({\"skill\": \"computer-use\"})` to load the `computer-use` skill for exact API return shapes, AX-first workflows, and confirmation boundaries.</system-reminder>".to_owned(),
             );
         }
+        if names.contains(&"OcrImage") {
+            self.pending_tool_load_reminders
+                .push(crate::tools::ocr::build_ocr_tool_load_reminder());
+        }
         let result = json!({
             "success": true,
             "loaded_tools": names,

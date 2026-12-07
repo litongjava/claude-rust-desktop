@@ -149,6 +149,16 @@ impl ToolLoopExecutor {
                     provider_content: None,
                 });
             }
+            for reminder in std::mem::take(&mut self.pending_tool_load_reminders) {
+                conversation_messages.push(OpenAIMessage {
+                    role: "user".into(),
+                    content: OpenAIContent::Text(reminder),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    reasoning_content: None,
+                    provider_content: None,
+                });
+            }
             if let Some(reminder) = self.sync_mcp_tools_if_changed().await? {
                 conversation_messages.push(OpenAIMessage {
                     role: "user".into(),

@@ -262,6 +262,145 @@ detection input within its pixel budget."
     Ok(payload)
 }
 
+/// Builds an OS-aware `<system-reminder>` describing the local `dc-ocr-worker`
+/// binary, installed ONNX models, and the `paddle-ocr-docs` skill.
+/// Injected as a `user`-role message after the model loads `OcrImage`.
+pub(crate) fn build_ocr_tool_load_reminder() -> String {
+    let config = crate::ocr::service().map(|service| service.config());
+    build_ocr_tool_load_reminder_from(std::env::consts::OS, std::env::consts::ARCH, config)
+}
+
+fn ocr_os_artifact_names(os: &str) -> (&'static str, &'static str, &'static str) {
+    match os {
+        "windows" => ("dc-ocr-worker.exe", "onnxruntime.dll", "pdfium.dll"),
+        "macos" => ("dc-ocr-worker", "libonnxruntime.dylib", "libpdfium.dylib"),
+        _ => ("dc-ocr-worker", "libonnxruntime.so", "libpdfium.so"),
+    }
+}
+
+fn describe_known_ocr_model(file_name: &str) -> Option<&'static str> {
+    match file_name {
+        "PP-OCRv6_det_small.onnx" => Some("text detection (required)"),
+        "PP-OCRv6_rec_small.onnx" => Some("text recognition (required)"),
+        "PP-LCNet_x1_0_doc_ori.onnx" => Some("whole-page orientation 0/90/180/270"),
+        "PP-LCNet_x0_25_textline_ori.onnx" => Some("textline orientation 0/180"),
+        "UVDoc.onnx" => Some("document dewarping"),
+        "PP-DocLayoutV4.onnx" => Some("document layout analysis (use_layout)"),
+        "PP-OCRv4_server_seal_det.onnx" => Some("seal curved-text detection, server (use_seal)"),
+        "PP-OCRv4_mobile_seal_det.onnx" => Some("seal curved-text detection, mobile (use_seal)"),
+        "SLANet_plus.onnx" => Some("table structure recognition (use_table)"),
+        "table_structure_dict_ch.txt" => Some("SLANet_plus token dictionary"),
+        "PP-FormulaNet_plus-S.onnx" => Some("formula LaTeX recognition (use_formula)"),
+        "unimernet_tokenizer.json" => Some("PP-FormulaNet tokenizer"),
+        _ => None,
+    }
+}
+
+fn list_installed_model_files(model_dir: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(model_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<std::path::PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "onnx" | "txt" | "json"))
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn build_ocr_tool_load_reminder_from(
+    os: &str,
+    arch: &str,
+    config: Option<&crate::ocr::OcrConfig>,
+) -> String {
+    let (worker_name, ort_name, pdfium_name) = ocr_os_artifact_names(os);
+    let mut lines = vec![
+        "<system-reminder>".to_string(),
+        format!("Local OCR environment ({os}/{arch}):"),
+        format!(
+            "- How OcrImage works: OcrImage invokes the local `{worker_name}` command under the hood over length-prefixed stdin/stdout JSON frames (no image bytes leave the machine). Python or shell scripts can also call `{worker_name}` directly or load the local `.onnx` models directly with `onnxruntime`."
+        ),
+    ];
+
+    match config {
+        Some(cfg) => {
+            let worker_exists = cfg.worker.is_file();
+            lines.push(format!(
+                "- {worker_name}: {} ({})",
+                if worker_exists {
+                    "installed"
+                } else {
+                    "missing"
+                },
+                cfg.worker.display()
+            ));
+            if let Some(ort) = &cfg.ort_dll {
+                lines.push(format!(
+                    "- {ort_name}: {} ({})",
+                    if ort.is_file() {
+                        "installed"
+                    } else {
+                        "missing"
+                    },
+                    ort.display()
+                ));
+            }
+            if let Some(pdfium) = &cfg.pdfium_dll {
+                lines.push(format!(
+                    "- {pdfium_name}: {} ({})",
+                    if pdfium.is_file() {
+                        "installed"
+                    } else {
+                        "missing"
+                    },
+                    pdfium.display()
+                ));
+            }
+            lines.push(format!("- Model directory: {}", cfg.model_dir.display()));
+            let model_files = list_installed_model_files(&cfg.model_dir);
+            if model_files.is_empty() {
+                lines.push("- Installed models: (none found)".to_string());
+            } else {
+                lines.push("- Installed models:".to_string());
+                for path in model_files {
+                    let file_name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default();
+                    if let Some(role) = describe_known_ocr_model(file_name) {
+                        lines.push(format!("  - {} — {}", path.display(), role));
+                    } else {
+                        lines.push(format!("  - {}", path.display()));
+                    }
+                }
+            }
+        }
+        None => {
+            lines.push(format!(
+                "- {worker_name}: not installed (expected next to the executable or via `DC_OCR_WORKER`; runtime libraries on {os}: `{ort_name}`, `{pdfium_name}`)."
+            ));
+            lines.push(
+                "- Installed models: none discovered (expected under `ocr/models` next to the executable or via `DC_OCR_MODEL_DIR`)."
+                    .to_string(),
+            );
+        }
+    }
+
+    lines.push(
+        "- Details & Python templates: Load the `paddle-ocr-docs` skill via `Skill({\"skill\": \"paddle-ocr-docs\"})` for `dc-ocr-worker` CLI/protocol usage, Python calling templates (worker IPC and direct `onnxruntime`), model roles, and installation instructions."
+            .to_string(),
+    );
+    lines.push("</system-reminder>".to_string());
+    lines.join("\n")
+}
+
 /// Sends `ocr_tool` progress through the task-local channel, if the tool loop
 /// installed one. Outside a turn (tests, direct calls) it is inert.
 struct ToolProgress {
@@ -531,5 +670,64 @@ mod tests {
         assert!(!events[0].done);
         assert_eq!(events[1].stage, "done");
         assert!(events[1].done);
+    }
+
+    #[test]
+    fn ocr_tool_load_reminder_lists_installed_windows_worker_and_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let worker = dir.path().join("dc-ocr-worker.exe");
+        let ort = dir.path().join("onnxruntime.dll");
+        let models = dir.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(&worker, b"").unwrap();
+        std::fs::write(&ort, b"").unwrap();
+        let det = models.join("PP-OCRv6_det_small.onnx");
+        let layout = models.join("PP-DocLayoutV4.onnx");
+        let dict = models.join("table_structure_dict_ch.txt");
+        std::fs::write(&det, b"").unwrap();
+        std::fs::write(&layout, b"").unwrap();
+        std::fs::write(&dict, b"").unwrap();
+        std::fs::write(models.join("README.md"), b"").unwrap();
+
+        let cfg = crate::ocr::OcrConfig {
+            worker: worker.clone(),
+            model_dir: models.clone(),
+            ort_dll: Some(ort.clone()),
+            ..crate::ocr::OcrConfig::default()
+        };
+
+        let reminder = build_ocr_tool_load_reminder_from("windows", "x86_64", Some(&cfg));
+        assert!(reminder.starts_with("<system-reminder>\n"));
+        assert!(reminder.ends_with("\n</system-reminder>"));
+        assert!(reminder.contains("Local OCR environment (windows/x86_64):"));
+        assert!(reminder.contains(&format!("dc-ocr-worker.exe: installed ({})", worker.display())));
+        assert!(reminder.contains(&format!("onnxruntime.dll: installed ({})", ort.display())));
+        assert!(reminder.contains(&format!("{} — text detection (required)", det.display())));
+        assert!(reminder.contains(&format!(
+            "{} — document layout analysis (use_layout)",
+            layout.display()
+        )));
+        assert!(reminder.contains(&format!(
+            "{} — SLANet_plus token dictionary",
+            dict.display()
+        )));
+        assert!(!reminder.contains("README.md"));
+        assert!(reminder.contains("OcrImage invokes the local `dc-ocr-worker.exe` command"));
+        assert!(reminder.contains("Skill({\"skill\": \"paddle-ocr-docs\"})"));
+    }
+
+    #[test]
+    fn ocr_tool_load_reminder_distinguishes_linux_and_macos_when_missing() {
+        let linux = build_ocr_tool_load_reminder_from("linux", "x86_64", None);
+        assert!(linux.contains("Local OCR environment (linux/x86_64):"));
+        assert!(linux.contains("dc-ocr-worker: not installed"));
+        assert!(linux.contains("`libonnxruntime.so`, `libpdfium.so`"));
+        assert!(linux.contains("OcrImage invokes the local `dc-ocr-worker` command"));
+        assert!(linux.contains("Skill({\"skill\": \"paddle-ocr-docs\"})"));
+
+        let macos = build_ocr_tool_load_reminder_from("macos", "aarch64", None);
+        assert!(macos.contains("Local OCR environment (macos/aarch64):"));
+        assert!(macos.contains("dc-ocr-worker: not installed"));
+        assert!(macos.contains("`libonnxruntime.dylib`, `libpdfium.dylib`"));
     }
 }
