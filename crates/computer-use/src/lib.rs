@@ -312,7 +312,7 @@ mod tests {
             .unwrap();
         assert_eq!(clicked.value["delivered"], true);
 
-        // Screenshot-only invalidates prior element indexes.
+        // Screenshot-only on the same window preserves prior element indexes.
         let shot_only = session
             .dispatch_tool(
                 "get_app_state",
@@ -322,6 +322,21 @@ mod tests {
             .unwrap();
         assert!(shot_only.screenshot.is_some());
 
+        let still_ok = session
+            .dispatch_tool("click", &json!({ "app": "Notepad", "element_index": 0 }))
+            .await
+            .unwrap();
+        assert_eq!(still_ok.value["delivered"], true);
+
+        // Without any prior AX snapshot, screenshot-only still cannot resolve indexes.
+        session.reset().await;
+        session
+            .dispatch_tool(
+                "get_app_state",
+                &json!({ "app": "Notepad", "include_ax": false, "include_screenshot": true }),
+            )
+            .await
+            .unwrap();
         let stale = session
             .dispatch_tool("click", &json!({ "app": "Notepad", "element_index": 0 }))
             .await

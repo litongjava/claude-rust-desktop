@@ -670,6 +670,11 @@ impl ToolLoopExecutor {
                 already_available.join(", ")
             ));
         }
+        if names.contains(&crate::tools::cua_repl::CUA_JS_NAME) {
+            content.push(
+                "<system-reminder>Before writing `cua_js` code, call `Skill({\"skill\": \"computer-use\"})` to load the `computer-use` skill for exact API return shapes, AX-first workflows, and confirmation boundaries.</system-reminder>".to_owned(),
+            );
+        }
         let result = json!({
             "success": true,
             "loaded_tools": names,

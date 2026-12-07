@@ -177,20 +177,27 @@ impl CuaSession {
                 },
             );
         } else {
-            // Screenshot-only observation invalidates prior element indexes.
-            snapshot
-                .notes
-                .push("include_ax=false invalidated prior element indexes for this app".into());
-            cache.insert(
-                key,
-                CachedSnapshot {
-                    window_id: snapshot.window_id.clone(),
-                    window_bounds: snapshot.window_bounds,
-                    has_ax: false,
-                    elements: HashMap::new(),
-                    last_rendered_tree: None,
-                },
-            );
+            // Preserve prior AX element indexes if this screenshot is for the
+            // same window so `getScreenshot()` does not force another AX walk.
+            let preserve_existing = cache
+                .get(&key)
+                .is_some_and(|prev| prev.has_ax && prev.window_id == snapshot.window_id);
+            if preserve_existing {
+                if let Some(prev) = cache.get_mut(&key) {
+                    prev.window_bounds = snapshot.window_bounds;
+                }
+            } else {
+                cache.insert(
+                    key,
+                    CachedSnapshot {
+                        window_id: snapshot.window_id.clone(),
+                        window_bounds: snapshot.window_bounds,
+                        has_ax: false,
+                        elements: HashMap::new(),
+                        last_rendered_tree: None,
+                    },
+                );
+            }
         }
         Ok(snapshot)
     }
