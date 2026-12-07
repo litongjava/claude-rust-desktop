@@ -378,7 +378,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 14);
 
         let call = mcp::handle_jsonrpc_message(
             &session,

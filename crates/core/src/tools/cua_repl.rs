@@ -52,6 +52,9 @@ const CUA_PRELUDE_JS: &str = r#"
     return Object.freeze({
       app: appName,
       windowId: defaultWindowId || null,
+      async listWindows() {
+        return await call('list_windows', { app: appName });
+      },
       async getState(opts = {}) {
         return await call('get_app_state', compact({
           app: appName,
@@ -68,6 +71,25 @@ const CUA_PRELUDE_JS: &str = r#"
       },
       async getScreenshot(opts = {}) {
         return await this.getState({ ...opts, includeAX: opts.includeAX === true, includeScreenshot: true });
+      },
+      async findElements(query, opts = {}) {
+        const snap = await this.getAXState(opts);
+        const tree = typeof snap.rendered_tree === 'string' ? snap.rendered_tree : '';
+        const q = String(query || '').trim().toLowerCase();
+        const matches = [];
+        for (const rawLine of tree.split('\n')) {
+          const line = rawLine.trim();
+          const m = line.match(/^\[(\d+)\]\s+(\S+)(.*)$/);
+          if (!m) continue;
+          if (!q || line.toLowerCase().includes(q)) {
+            matches.push({
+              index: Number(m[1]),
+              role: m[2],
+              line,
+            });
+          }
+        }
+        return matches;
       },
       async click(target, opts = {}) {
         const payload = compact({
@@ -156,6 +178,9 @@ const CUA_PRELUDE_JS: &str = r#"
   });
 
   globalThis.cua = Object.freeze({
+    async diagnostics() {
+      return await call('diagnostics', {});
+    },
     async listApps() {
       return await call('list_apps', {});
     },
@@ -163,10 +188,19 @@ const CUA_PRELUDE_JS: &str = r#"
       return await call('list_windows', { app });
     },
     async getApp(app, opts = {}) {
-      await call('__assert_app_allowed', { app });
-      const handle = bindApp(app, opts.windowId || opts.window_id);
-      if (opts.initialState === true) {
-        await handle.getAXState(opts);
+      let appName = app;
+      let mergedOpts = opts && typeof opts === 'object' ? { ...opts } : {};
+      if (app && typeof app === 'object') {
+        appName = app.name || app.app;
+        mergedOpts = { ...app, ...mergedOpts };
+      }
+      if (typeof appName !== 'string' || !appName.trim()) {
+        throw new TypeError('cua.getApp(name, opts?) requires a non-empty app name string');
+      }
+      await call('__assert_app_allowed', { app: appName });
+      const handle = bindApp(appName, mergedOpts.windowId || mergedOpts.window_id);
+      if (mergedOpts.initialState === true) {
+        await handle.getAXState(mergedOpts);
       }
       return handle;
     },
@@ -350,7 +384,8 @@ pub fn definitions() -> Vec<ToolDefinition> {
             summary: Some("Run stateful JavaScript to observe and control desktop apps via native Accessibility Computer Use".into()),
             name: CUA_JS_NAME.to_string(),
             description: "Run stateful JavaScript inside an embedded QuickJS REPL bound to native cross-platform Computer Use (`cua.*`).\n\
-Use `cua.listApps()`, `cua.listWindows(app)`, `var app = await cua.getApp(name)`, `await app.getAXState()` (fast, no screenshot), `await app.getScreenshot()` (attaches image automatically), `await app.click(elementIndex)`, `await app.setValue(elementIndex, text)`, `await app.typeText(text)`, `await app.pressKey(key)`, `await app.scroll(dir)`, `await app.drag(...)`, and `await app.waitForSettledState()`.\n\
+Plain JavaScript (ES2020+, top-level await, JSON/Math/RegExp/data processing) also runs directly inside this isolated sandbox (no filesystem, network, or process access).\n\
+Use `cua.diagnostics()` (check OS permissions & screen lock), `cua.listApps()`, `cua.listWindows(app)`, `var app = await cua.getApp(name, { windowId? })`, `await app.listWindows()`, `await app.getAXState()` (fast, no screenshot), `await app.findElements(query)`, `await app.getScreenshot()` (attaches image automatically; returned snapshot has `window_id`, `window_bounds`, `screenshot_size`, `notes`), `await app.click(elementIndex)`, `await app.setValue(elementIndex, text)`, `await app.typeText(text)`, `await app.pressKey(key)`, `await app.scroll(dir)`, `await app.drag(...)`, and `await app.waitForSettledState()`.\n\
 On Windows, you can isolate GUI work off-screen without disturbing the user's primary desktop via `await cua.createDesktop()`, `await cua.launchInDesktop('mspaint.exe')`, and `await cua.closeDesktop()`.\n\
 Top-level `var` bindings and Accessibility `element_index` snapshots persist across calls until `cua_js_reset`. Use `nodeRepl.write(value)` for concise output. Screenshots captured during execution are automatically attached as image content.".to_string(),
             input_schema: json!({
@@ -620,6 +655,67 @@ mod tests {
                 .contains("safety denial"),
             "expected safety denial error: {res}"
         );
+    }
+
+    #[tokio::test]
+    async fn cua_get_app_supports_object_arg_list_windows_and_rejects_invalid_app() {
+        let session = Arc::new(CuaSession::new(Arc::new(StubBackend)));
+        let rt = CuaReplRuntime::new(session).unwrap();
+
+        let ok = rt
+            .eval(
+                "var app = await cua.getApp({ name: 'DemoApp', windowId: 'win-1' });\nvar wins = await app.listWindows();\nreturn { app: app.app, windowId: app.windowId, winCount: wins.windows.length };",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok["success"], true, "{ok}");
+        assert_eq!(
+            ok["value"],
+            json!({ "app": "DemoApp", "windowId": "win-1", "winCount": 1 })
+        );
+
+        let bad = rt.eval("await cua.getApp({});", None).await.unwrap();
+        assert_eq!(bad["success"], false, "{bad}");
+        assert!(
+            bad["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("requires a non-empty app name string"),
+            "expected TypeError for invalid getApp arg: {bad}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cua_js_supports_plain_js_diagnostics_and_find_elements() {
+        let session = Arc::new(CuaSession::new(Arc::new(StubBackend)));
+        let rt = CuaReplRuntime::new(session).unwrap();
+
+        let plain = rt
+            .eval(
+                "var xs = [1, 2, 3, 4]; return xs.map(x => x * x).reduce((a, b) => a + b, 0);",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(plain["success"], true, "{plain}");
+        assert_eq!(plain["value"], 30);
+        assert_eq!(plain["tool_calls"], 0);
+
+        let diag = rt.eval("return await cua.diagnostics();", None).await.unwrap();
+        assert_eq!(diag["success"], true, "{diag}");
+        assert_eq!(diag["value"]["ready"], true);
+
+        let found = rt
+            .eval(
+                "var app = await cua.getApp('DemoApp'); return await app.findElements('ok');",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(found["success"], true, "{found}");
+        assert_eq!(found["value"][0]["index"], 0);
+        assert_eq!(found["value"][0]["role"], "button");
     }
 
     #[test]

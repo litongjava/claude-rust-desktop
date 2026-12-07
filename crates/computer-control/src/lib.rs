@@ -959,7 +959,44 @@ fn get_real_screen_info() -> Result<ScreenInfo> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn take_screenshot_powershell() -> Result<String> {
+    use base64::Engine as _;
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "deepseek-code-screenshot-{}.png",
+        uuid::Uuid::new_v4()
+    ));
+    let output = std::process::Command::new("/usr/sbin/screencapture")
+        .args(["-x", "-t", "png"])
+        .arg(&tmp_path)
+        .output()
+        .map_err(|e| anyhow!("Failed to spawn screencapture on macOS: {}", e))?;
+
+    let read_result = std::fs::read(&tmp_path);
+    let _ = std::fs::remove_file(&tmp_path);
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(anyhow!(
+            "macOS screencapture failed (status {}): {}",
+            output.status,
+            stderr.trim()
+        ));
+    }
+
+    let bytes = read_result
+        .map_err(|e| anyhow!("Failed to read macOS screencapture output: {}", e))?;
+    if bytes.is_empty() {
+        return Err(anyhow!(
+            "macOS screencapture produced empty output (check Screen Recording permission)"
+        ));
+    }
+
+    Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn take_screenshot_powershell() -> Result<String> {
     Err(anyhow!(
         "Local screenshots are not supported on {}; select a screenshot-capable backend",
@@ -1048,7 +1085,7 @@ mod platform_tests {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     #[tokio::test]
     async fn unsupported_local_screenshot_reports_failure() {
         assert!(take_screenshot_powershell()
@@ -1061,5 +1098,30 @@ mod platform_tests {
             .unwrap();
         assert!(!result.success);
         assert!(result.error.unwrap().contains("not supported"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_local_screenshot_uses_screencapture_instead_of_unsupported_stub() {
+        use base64::Engine as _;
+
+        match take_screenshot_powershell() {
+            Ok(encoded) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(encoded.trim())
+                    .expect("valid base64 screenshot");
+                assert!(
+                    bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                    "macOS screencapture should emit PNG bytes"
+                );
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                assert!(
+                    !msg.contains("not supported"),
+                    "macOS screenshot should not return unsupported stub error: {msg}"
+                );
+            }
+        }
     }
 }

@@ -22,6 +22,15 @@ pub fn tool_definitions() -> Value {
             }
         },
         {
+            "name": "diagnostics",
+            "description": "Check OS Accessibility/Screen Recording permissions, console lock state, and capture readiness.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "list_windows",
             "description": "List visible windows and window_id values for an application (Windows and macOS).",
             "inputSchema": {

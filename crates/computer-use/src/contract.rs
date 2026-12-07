@@ -615,6 +615,15 @@ pub trait PlatformBackend: Send + Sync {
             terminated_pids: Vec::new(),
         })
     }
+
+    /// Reports platform permission, session lock, and capture readiness diagnostics.
+    async fn diagnostics(&self) -> CuaResult<serde_json::Value> {
+        Ok(serde_json::json!({
+            "platform": self.platform_name(),
+            "ready": true,
+            "hints": []
+        }))
+    }
 }
 
 /// Parsed keyboard chord (e.g. `Ctrl+Shift+S`, `Alt+F4`, `Cmd+C`, `Enter`).

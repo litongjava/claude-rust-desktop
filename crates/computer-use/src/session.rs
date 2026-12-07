@@ -596,6 +596,13 @@ impl CuaSession {
                     screenshot: None,
                 })
             }
+            "diagnostics" | "check_permissions" => {
+                let report = self.backend.diagnostics().await?;
+                Ok(ToolDispatchResult {
+                    value: report,
+                    screenshot: None,
+                })
+            }
             other => Err(CuaError::InvalidArgument(format!(
                 "unknown computer-use tool '{other}'"
             ))),
