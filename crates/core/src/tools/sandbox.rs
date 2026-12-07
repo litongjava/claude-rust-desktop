@@ -1458,6 +1458,8 @@ mod tests {
 
     /// Whether the tests that run real sandboxed commands apply here: bwrap
     /// on PATH on Linux (an unusable one fails them), sandbox-exec on macOS.
+    /// Those tests pass `shell: "bash"`: the default built-in brush runs
+    /// sandboxed as a role of the dcl binary, which this test binary lacks.
     fn real_backend() -> bool {
         if cfg!(target_os = "linux") {
             super::super::lsp_servers::find_on_path("bwrap").is_some()
@@ -1628,7 +1630,7 @@ mod tests {
         .unwrap();
         let run = |command: String| {
             super::super::tool_bash_async(
-                json!({"command":command,"__sandbox":policy.clone()}),
+                json!({"command":command,"shell":"bash","__sandbox":policy.clone()}),
                 cwd,
             )
         };
@@ -1639,7 +1641,7 @@ mod tests {
         let blocked = run(format!("echo no > {}/x.txt", outside.path().display())).await;
         assert!(blocked.is_err() || blocked.unwrap()["exit_code"] != 0);
         assert!(!outside.path().join("x.txt").exists());
-        let escaped = super::super::tool_bash_async(json!({"command":format!("echo yes > {}/y.txt", outside.path().display()),"__sandbox":policy.clone(),"dangerouslyDisableSandbox":true}), cwd).await.unwrap();
+        let escaped = super::super::tool_bash_async(json!({"command":format!("echo yes > {}/y.txt", outside.path().display()),"shell":"bash","__sandbox":policy.clone(),"dangerouslyDisableSandbox":true}), cwd).await.unwrap();
         assert_eq!(escaped["exit_code"], 0);
         assert!(outside.path().join("y.txt").exists());
     }
@@ -1739,7 +1741,7 @@ mod tests {
         let config = std::fs::read_to_string(root.join(".git/config")).unwrap();
         let run = |settings: Value, cwd: PathBuf, command: &str| {
             let policy = policy(&settings, &cwd, &cwd, &[]).unwrap();
-            let input = json!({"command":command,"__sandbox":policy});
+            let input = json!({"command":command,"shell":"bash","__sandbox":policy});
             async move {
                 super::super::tool_bash_async(input, cwd.to_str().unwrap())
                     .await
@@ -1828,7 +1830,7 @@ mod tests {
         .unwrap();
         let run = |command: &str, timeout: u64| {
             super::super::tool_bash_async(
-                json!({"command":command,"timeout":timeout,"__sandbox":policy.clone()}),
+                json!({"command":command,"timeout":timeout,"shell":"bash","__sandbox":policy.clone()}),
                 cwd,
             )
         };
@@ -1886,7 +1888,7 @@ mod tests {
         .unwrap();
         let run = |command: String| {
             super::super::tool_bash_async(
-                json!({"command":command,"__sandbox":policy.clone()}),
+                json!({"command":command,"shell":"bash","__sandbox":policy.clone()}),
                 cwd,
             )
         };
