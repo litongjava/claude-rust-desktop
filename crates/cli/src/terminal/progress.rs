@@ -632,8 +632,9 @@ pub(crate) fn display_name(name: &str) -> &str {
 }
 
 /// `description | code or filepath`: a Python call should say what it is for
-/// and what it runs. The code detail is the first non-empty line, clipped so a
-/// collapsed transcript row stays readable; a saved draft names its file path.
+/// and what it runs. Flatten the full code into a single line (like Bash/SSH)
+/// so the terminal renderer clips it to the viewport width with `(click to expand)`
+/// and reveals the full multi-line script when expanded.
 fn python_preview(input: &Value) -> Option<String> {
     let description = input["description"]
         .as_str()
@@ -646,11 +647,9 @@ fn python_preview(input: &Value) -> Option<String> {
         .or_else(|| {
             input["code"]
                 .as_str()
-                .and_then(|code| code.lines().map(str::trim).find(|line| !line.is_empty()))
                 .map(single_line)
-                .filter(|line| !line.is_empty())
-        })
-        .map(|detail| clipped(&detail, 80));
+                .filter(|code| !code.is_empty())
+        });
     match (description, detail) {
         (Some(description), Some(detail)) => Some(format!("{description} | {detail}")),
         (Some(description), None) => Some(description),
@@ -721,7 +720,9 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
     };
     let name = display_name(&name);
     match preview {
-        Some(preview) if matches!(name, "Bash" | "PowerShell" | "SSH") => format!("{name}: {preview}"),
+        Some(preview) if matches!(name, "Bash" | "PowerShell" | "Python" | "SSH") => {
+            format!("{name}: {preview}")
+        }
         Some(preview) if !preview.is_empty() => format!("{name}: {}", clipped(&preview, 100)),
         _ => name.to_owned(),
     }
@@ -1136,7 +1137,7 @@ mod tests {
                 "Python",
                 &serde_json::json!({"code": "print(1)\nprint(2)", "description": "Inspect data"})
             ),
-            "Python: Inspect data | print(1)"
+            "Python: Inspect data | print(1) print(2)"
         );
         assert_eq!(
             tool_preview(
@@ -1164,7 +1165,7 @@ mod tests {
                     "code": "import importlib.util, time\n\nvals = []"
                 })
             ),
-            "Python: Sample cpu_usage 8 times to verify no false zeros | import importlib.util, time"
+            "Python: Sample cpu_usage 8 times to verify no false zeros | import importlib.util, time vals = []"
         );
         assert_eq!(
             tool_preview("Python", &serde_json::json!({"code": "\n\n"})),

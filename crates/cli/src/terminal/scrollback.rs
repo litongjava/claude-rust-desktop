@@ -1218,6 +1218,17 @@ fn collapsed_at_width(lines: &[Line], width: usize) -> Vec<String> {
             vec![
                 if unicode_width::UnicodeWidthStr::width(plain.trim_end()) > width {
                     if super::tool_view::is_shell_header(line) && width >= 4 {
+                        const EXPAND_SUFFIX: &str = "...)(click to expand)";
+                        if !plain.contains("(click to expand)") && width >= EXPAND_SUFFIX.len() + 4 {
+                            let prefix =
+                                change_view::render(line, width - EXPAND_SUFFIX.len(), color);
+                            let suffix = if color {
+                                "...)\x1b[90m(click to expand)\x1b[0m"
+                            } else {
+                                EXPAND_SUFFIX
+                            };
+                            return vec![format!("{prefix}{suffix}")];
+                        }
                         return vec![format!(
                             "{}...)",
                             change_view::render(line, width - 4, color)
@@ -2020,5 +2031,66 @@ mod mcp_wrapping_tests {
         let full = super::super::tool_view::expanded(name, &input, "ok", false, None);
         let expanded = rendered(&full[..1]).concat();
         assert!(expanded.contains(&format!("{name}({input})")));
+    }
+
+    #[test]
+    fn long_ssh_and_python_headers_fit_single_line_with_expand_hint_and_expand_full_code() {
+        let _presentation = crate::terminal::presentation::scoped(false, false);
+        let width = 80;
+
+        let ssh_input = serde_json::json!({
+            "name": "kwrt",
+            "command": "echo '--- block devices ---'; cat /proc/partitions; echo '--- mounts ---'; df -h; echo '--- usb ---'; lsusb"
+        });
+        let ssh_short = super::super::tool_view::numbered(
+            super::super::tool_view::finished("SSH", &ssh_input, "line1\nline2", false, None, None),
+            Some(18),
+        );
+        let ssh_row = collapsed_at_width(&ssh_short[..1], width);
+        assert_eq!(ssh_row.len(), 1);
+        let ssh_plain = super::super::tool_view::plain_terminal_text(&ssh_row[0]);
+        assert!(
+            ssh_plain.ends_with("...)(click to expand)"),
+            "expected SSH header expand hint: {ssh_plain}"
+        );
+        assert!(
+            unicode_width::UnicodeWidthStr::width(ssh_plain.as_str()) <= width,
+            "SSH header exceeded single line width {width}: {}",
+            unicode_width::UnicodeWidthStr::width(ssh_plain.as_str())
+        );
+
+        let py_input = serde_json::json!({
+            "description": "Inspect router OS, packages and installed binaries",
+            "code": "import paramiko\nclient = paramiko.SSHClient()\nprint('final-marker')"
+        });
+        let py_short = super::super::tool_view::numbered(
+            super::super::tool_view::finished("Python", &py_input, "--- ps ---\nline2", false, None, None),
+            Some(7),
+        );
+        let py_row = collapsed_at_width(&py_short[..1], width);
+        assert_eq!(py_row.len(), 1);
+        let py_plain = super::super::tool_view::plain_terminal_text(&py_row[0]);
+        assert!(
+            py_plain.starts_with("● #7 Python(") && py_plain.ends_with("...)(click to expand)"),
+            "expected Python header expand hint: {py_plain}"
+        );
+        assert!(
+            unicode_width::UnicodeWidthStr::width(py_plain.as_str()) <= width,
+            "Python header exceeded single line width {width}: {}",
+            unicode_width::UnicodeWidthStr::width(py_plain.as_str())
+        );
+
+        let py_full = super::super::tool_view::expanded(
+            "Python",
+            &py_input,
+            "--- ps ---\nline2",
+            false,
+            None,
+        );
+        let py_expanded = change_view::plain(&py_full);
+        assert!(py_expanded.contains("import paramiko"), "{py_expanded}");
+        assert!(py_expanded.contains("print('final-marker')"), "{py_expanded}");
+        assert!(py_expanded.contains("--- ps ---"), "{py_expanded}");
+        assert!(py_expanded.contains("line2"), "{py_expanded}");
     }
 }

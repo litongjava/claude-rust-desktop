@@ -515,6 +515,59 @@ pub fn format_cua_result_text(value: &Value, include_screenshot_path: bool) -> O
     Some(sections.join("\n"))
 }
 
+/// Format a `computer_control` / `computer_use` JSON result into clean plain text,
+/// stripping wrapper JSON and null/metadata fields (`error: null`, `mime_type`, `success`).
+pub fn format_computer_control_result_text(
+    value: &Value,
+    include_screenshot_path: bool,
+) -> Option<String> {
+    let obj = value.as_object()?;
+    let action = obj.get("action").and_then(Value::as_str);
+    let is_error = obj.get("is_error").and_then(Value::as_bool) == Some(true)
+        || obj.get("success").and_then(Value::as_bool) == Some(false);
+    if is_error {
+        let err = obj
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let prefix = match action {
+            Some(act) if !act.is_empty() => format!("Error ({act}): "),
+            _ => "Error: ".to_owned(),
+        };
+        return Some(if err.starts_with("Error:") {
+            err.to_owned()
+        } else {
+            format!("{prefix}{err}")
+        });
+    }
+
+    let act = action?;
+    let mut lines: Vec<String> = Vec::new();
+    let duration = obj
+        .get("duration_ms")
+        .and_then(Value::as_u64)
+        .filter(|&ms| ms > 0);
+    let headline = match duration {
+        Some(ms) => format!("{act} completed ({ms}ms)"),
+        None => format!("{act} completed"),
+    };
+    lines.push(headline);
+
+    if let Some(path) = obj
+        .get("screenshot_path")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        if include_screenshot_path {
+            lines.push(format!("screenshot: {path}"));
+        } else {
+            lines.push("[screenshot attached]".to_owned());
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,6 +769,39 @@ mod tests {
         assert_eq!(found["success"], true, "{found}");
         assert_eq!(found["value"][0]["index"], 0);
         assert_eq!(found["value"][0]["role"], "button");
+    }
+
+    #[test]
+    fn format_computer_control_result_text_strips_json_envelope() {
+        let ok = json!({
+            "action": "Screenshot",
+            "duration_ms": 175,
+            "error": null,
+            "mime_type": "image/png",
+            "screenshot_path": "/tmp/shot.png",
+            "success": true
+        });
+        assert_eq!(
+            format_computer_control_result_text(&ok, true).as_deref(),
+            Some("Screenshot completed (175ms)\nscreenshot: /tmp/shot.png")
+        );
+        assert_eq!(
+            format_computer_control_result_text(&ok, false).as_deref(),
+            Some("Screenshot completed (175ms)\n[screenshot attached]")
+        );
+
+        let err = json!({
+            "action": "MouseMove",
+            "duration_ms": 12,
+            "error": "permission denied",
+            "mime_type": null,
+            "screenshot_path": null,
+            "success": false
+        });
+        assert_eq!(
+            format_computer_control_result_text(&err, false).as_deref(),
+            Some("Error (MouseMove): permission denied")
+        );
     }
 
     #[test]

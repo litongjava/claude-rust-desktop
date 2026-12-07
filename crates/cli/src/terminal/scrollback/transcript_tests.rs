@@ -139,7 +139,7 @@ fn collapsed_python_foregrounds_in_all_six_themes() {
     let (short, full) = numbered_tool("Python", &input, &output, 72);
     assert_eq!(
         change_view::plain(&short),
-        "● #72 Python(验证全屏任务详情使用终端默认颜色 | import importlib.util) (click to expand)"
+        "● #72 Python(验证全屏任务详情使用终端默认颜色 | import importlib.util print(2)) (click to expand)"
     );
     assert_palette(&short[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT, MUTED]);
     assert_palette(&full[0], &[SUCCESS, MUTED, TOOL_NAME_EINK, DEFAULT]);

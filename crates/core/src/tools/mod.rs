@@ -393,7 +393,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
 
     defs.extend(cua_repl::definitions());
     defs.push(ToolDefinition {
-        summary: Some("Global desktop control: move the mouse, click, type text, press keys and take full-screen screenshots".into()),
+        summary: Some("Legacy global-coordinate mouse/keyboard input and full-screen screenshots (prefer cua_js / ToolLoad computer_use for Accessibility computer use)".into()),
         name: "computer_control".to_string(),
         description: "Control the computer via global coordinates and full-screen screenshots (move mouse, click, type text, press keys, take screenshots). Prefer `cua_js` for non-preemptive Accessibility-based app automation; use `computer_control` when global screen-level input is explicitly needed. Screenshots are saved locally and automatically attached as image content.".to_string(),
         input_schema: serde_json::json!({

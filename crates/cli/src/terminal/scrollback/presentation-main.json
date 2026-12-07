@@ -1,6 +1,6 @@
 {
   "Bash": {
-    "full": "● #80 Bash(set -eu dcl --version)\n  ⎿  {\n       \"status\": \"running\",\n       \"task_id\": \"26000000-0000-4000-8000-000000000001\"\n     }\n     (click to collapse)",
+    "full": "● #80 Bash(set -eu dcl --version)\n  ────────────────────────────────────────\n  ⎿  {\n       \"status\": \"running\",\n       \"task_id\": \"26000000-0000-4000-8000-000000000001\"\n     }\n     (click to collapse)",
     "short": "● #80 Bash(set -eu dcl --version)\n  ⎿  Running in background (click to show output · /tasks to view)"
   },
   "Edit": {
@@ -14,22 +14,22 @@
     "short": "● #50 Updated src/lib.rs (+1 -0) (click to expand)\n      1 +new line"
   },
   "Python": {
-    "full": "● #72 Python(验证 | print(1))\n  ⎿  one\n     two\n     three\n     four\n     five\n     six\n     (click to collapse)",
-    "short": "● #72 Python(验证 | print(1))\n  ⎿  one\n     two\n     three\n     four\n     +2 lines (click to expand)"
+    "full": "● #72 Python(验证 | print(1)\nprint(2))\n  ────────────────────────────────────────\n  ⎿  one\n     two\n     three\n     four\n     five\n     six\n     (click to collapse)",
+    "short": "● #72 Python(验证 | print(1) print(2))\n  ⎿  one\n     two\n     three\n     four\n     +2 lines (click to expand)"
   },
   "Read": {
-    "full": "● #102 Read(src/memory.rs)\n  ⎿  one\n     two\n     three\n     four\n     five\n     six\n     (click to collapse)",
+    "full": "● #102 Read(src/memory.rs)\n  ────────────────────────────────────────\n  ⎿  one\n     two\n     three\n     four\n     five\n     six\n     (click to collapse)",
     "short": "● #102 Read(src/memory.rs)\n  ⎿  one\n     two\n     three\n     four\n     +2 lines (click to expand)"
   },
   "SendMessage": {
-    "full": "● #88 SendMessage(send)\n  ⎿  To: Agent: 分层系统提示词\n     Delivery: queued\n     first line\n     last line\n     (click to collapse)",
+    "full": "● #88 SendMessage(send)\n  ────────────────────────────────────────\n  ⎿  To: Agent: 分层系统提示词\n     Delivery: queued\n     first line\n     last line\n     (click to collapse)",
     "short": "● #88 SendMessage(send)\n  ⎿  To: Agent: 分层系统提示词\n     Delivery: queued\n     first line\n     last line"
   },
   "TodoWrite": {
     "dark": "\u001b[38;2;78;186;101m● \u001b[0m\u001b[38;2;153;153;153m#35 \u001b[0m\u001b[38;2;96;165;250mUpdate Todos\u001b[0m\n\u001b[38;2;153;153;153m  ⎿  \u001b[0m\u001b[38;2;248;248;242m☐ \u001b[0m\u001b[38;2;248;248;242mitem one\u001b[0m\n\u001b[38;2;153;153;153m     \u001b[0m\u001b[38;2;248;248;242;1m☐ \u001b[0m\u001b[38;2;248;248;242;1mitem two\u001b[0m",
     "dark-ansi": "\u001b[32m● \u001b[0m\u001b[90m#35 \u001b[0m\u001b[34mUpdate Todos\u001b[0m\n\u001b[90m  ⎿  \u001b[0m\u001b[39m☐ \u001b[0m\u001b[39mitem one\u001b[0m\n\u001b[90m     \u001b[0m\u001b[1m☐ \u001b[0m\u001b[1mitem two\u001b[0m",
     "dark-daltonized": "\u001b[38;2;78;186;101m● \u001b[0m\u001b[38;2;153;153;153m#35 \u001b[0m\u001b[38;2;96;165;250mUpdate Todos\u001b[0m\n\u001b[38;2;153;153;153m  ⎿  \u001b[0m\u001b[38;2;248;248;242m☐ \u001b[0m\u001b[38;2;248;248;242mitem one\u001b[0m\n\u001b[38;2;153;153;153m     \u001b[0m\u001b[38;2;248;248;242;1m☐ \u001b[0m\u001b[38;2;248;248;242;1mitem two\u001b[0m",
-    "full": "● #35 TodoWrite\n  ⎿  Saved todos\n     (click to collapse)",
+    "full": "● #35 TodoWrite\n  ────────────────────────────────────────\n  ⎿  Saved todos\n     (click to collapse)",
     "light": "\u001b[38;2;32;128;64m● \u001b[0m\u001b[38;2;102;102;102m#35 \u001b[0m\u001b[38;2;24;90;188mUpdate Todos\u001b[0m\n\u001b[38;2;102;102;102m  ⎿  \u001b[0m\u001b[38;2;32;32;32m☐ \u001b[0m\u001b[38;2;32;32;32mitem one\u001b[0m\n\u001b[38;2;102;102;102m     \u001b[0m\u001b[38;2;32;32;32;1m☐ \u001b[0m\u001b[38;2;32;32;32;1mitem two\u001b[0m",
     "light-ansi": "\u001b[32m● \u001b[0m\u001b[90m#35 \u001b[0m\u001b[34mUpdate Todos\u001b[0m\n\u001b[90m  ⎿  \u001b[0m\u001b[39m☐ \u001b[0m\u001b[39mitem one\u001b[0m\n\u001b[90m     \u001b[0m\u001b[1m☐ \u001b[0m\u001b[1mitem two\u001b[0m",
     "light-daltonized": "\u001b[38;2;32;128;64m● \u001b[0m\u001b[38;2;102;102;102m#35 \u001b[0m\u001b[38;2;24;90;188mUpdate Todos\u001b[0m\n\u001b[38;2;102;102;102m  ⎿  \u001b[0m\u001b[38;2;32;32;32m☐ \u001b[0m\u001b[38;2;32;32;32mitem one\u001b[0m\n\u001b[38;2;102;102;102m     \u001b[0m\u001b[38;2;32;32;32;1m☐ \u001b[0m\u001b[38;2;32;32;32;1mitem two\u001b[0m",

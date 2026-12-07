@@ -125,7 +125,7 @@ pub(super) fn expanded(
     failed: bool,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    let mut lines = if name == "cua_js" {
+    let mut lines = if matches!(name, "Python" | "cua_js") {
         super::compact::expanded_shell_header(name, input, failed).unwrap_or_else(|| {
             vec![change_view::tool_call(
                 &result_label(name, input, output, workspace),
@@ -153,6 +153,7 @@ pub(super) fn expanded(
     if let Some(cwd) = reported_cwd(name, output) {
         lines.push(change_view::muted(&format!("  cwd: {cwd}")));
     }
+    lines.push(change_view::muted(OUTPUT_DIVIDER));
     let diff = change_view::details(name, output, failed);
     let text = diff.unwrap_or_else(|| named_result_text(name, output));
     let rows: Vec<&str> = text.lines().collect();

@@ -610,8 +610,17 @@ impl ToolLoopExecutor {
         let mut already_available = Vec::new();
         let mut unknown = Vec::new();
         let mut unavailable = Vec::new();
+        let mut expanded_names: Vec<&str> = Vec::with_capacity(names.len());
+        for name in names {
+            if matches!(name, "computer_use" | "computer-use") {
+                expanded_names.push(crate::tools::cua_repl::CUA_JS_NAME);
+                expanded_names.push(crate::tools::cua_repl::CUA_JS_RESET_NAME);
+            } else {
+                expanded_names.push(name);
+            }
+        }
         let mut seen = std::collections::HashSet::new();
-        for name in names.into_iter().filter(|name| seen.insert(*name)) {
+        for name in expanded_names.into_iter().filter(|name| seen.insert(*name)) {
             match catalog.iter().find(|tool| tool.name == name) {
                 None => unknown.push(name),
                 Some(tool) if self.tool_is_loadable(tool, &customization, &exposed) => {

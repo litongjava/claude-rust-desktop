@@ -42,7 +42,9 @@ fn take_computer_use_screenshot(
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "[screenshot attached]".to_owned())
     } else {
-        serde_json::to_string_pretty(value).unwrap_or_default()
+        crate::tools::cua_repl::format_computer_control_result_text(value, false)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "[screenshot attached]".to_owned())
     };
     let transport = json!({
         "content": [

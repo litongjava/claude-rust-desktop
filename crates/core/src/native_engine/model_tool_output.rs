@@ -404,9 +404,12 @@ fn render_with_spans(
     if matches!(name, "cua_js" | "cua_js_reset") {
         return cua_js_model_content(output).unwrap_or_else(|| output.into());
     }
+    if matches!(name, "computer_control" | "computer_use") {
+        return computer_control_model_content(output).unwrap_or_else(|| output.into());
+    }
     if !matches!(
         name,
-        "Bash" | "Python" | "SSH" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
+        "Bash" | "PowerShell" | "Python" | "SSH" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
     ) {
         return output.into();
     }
@@ -717,6 +720,30 @@ fn cua_js_model_content(output: &str) -> Option<String> {
         formatted
     };
     if !prefix.is_empty() && !body.starts_with("Error:") {
+        Some(format!("{prefix}{body}{suffix}"))
+    } else {
+        Some(format!("{body}{suffix}"))
+    }
+}
+
+/// `computer_control` / `computer_use` model-visible text: plain text without wrapper JSON.
+fn computer_control_model_content(output: &str) -> Option<String> {
+    let (prefix, json) = output
+        .strip_prefix("Error: ")
+        .map_or(("", output), |rest| ("Error: ", rest));
+    let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+    let Some(Ok(value)) = stream.next() else {
+        return None;
+    };
+    let suffix = &json[stream.byte_offset()..];
+    let formatted =
+        crate::tools::cua_repl::format_computer_control_result_text(&value, false)?;
+    let body = if formatted.is_empty() {
+        "(ok)".to_owned()
+    } else {
+        formatted
+    };
+    if !prefix.is_empty() && !body.starts_with("Error") {
         Some(format!("{prefix}{body}{suffix}"))
     } else {
         Some(format!("{body}{suffix}"))
@@ -1697,21 +1724,31 @@ mod tests {
     }
 
     #[test]
-    fn model_tool_output_long_powershell_and_taskget_keep_their_json_contract() {
+    fn model_tool_output_long_taskget_keeps_json_contract_and_powershell_uses_plain_text() {
         let temp = tempfile::tempdir().unwrap();
         let engine = executor(temp.path());
-        for name in ["PowerShell", "TaskGet"] {
-            let raw = json!({
-                "stdout":format!("{}\nlast line", ".".repeat(12_300)),
-                "stderr":"warning: retrying\nerror: stopped",
-                "exit_code":3,
-                "duration_ms":129,
-                "next_cursor":"fixture"
-            });
-            let rendered = engine.retained_tool_output(name, &raw.to_string());
-            assert_eq!(engine.retained_tool_output(name, &rendered), rendered);
-            assert_eq!(rendered, raw.to_string());
-        }
+        let raw = json!({
+            "stdout":format!("{}\nlast line", ".".repeat(12_300)),
+            "stderr":"warning: retrying\nerror: stopped",
+            "exit_code":3,
+            "duration_ms":129,
+            "next_cursor":"fixture"
+        });
+        let rendered = engine.retained_tool_output("TaskGet", &raw.to_string());
+        assert_eq!(engine.retained_tool_output("TaskGet", &rendered), rendered);
+        assert_eq!(rendered, raw.to_string());
+
+        let ps_raw = json!({
+            "stdout":"ok\n",
+            "stderr":"",
+            "exit_code":0,
+            "success":true,
+            "shell":"powershell"
+        });
+        assert_eq!(
+            engine.retained_tool_output("PowerShell", &ps_raw.to_string()),
+            "ok\n"
+        );
 
         let short_page = json!({"stdout":"tiny","output_mode":"page","output_truncated":true,"next_cursor":"fixture"}).to_string();
         assert_eq!(

@@ -168,6 +168,14 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
             return format!("Skill({})", printable(skill));
         }
     }
+    if matches!(name, "computer_control" | "computer_use") {
+        if let Some(action) = input["action_type"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+        {
+            return format!("{}({})", printable(name), printable(action));
+        }
+    }
     if let Some(label) = mcp_call(name, input) { return label; }
     if matches!(name, "Grep" | "Glob") {
         let pattern = if name == "Glob" {
@@ -341,6 +349,16 @@ pub fn named_result_text(name: &str, output: &str) -> String {
         if let Ok(value) = serde_json::from_str::<Value>(json) {
             if let Some(formatted) =
                 deepseek_code_core::tools::cua_repl::format_cua_result_text(&value, true)
+            {
+                return plain_terminal_text(&formatted);
+            }
+        }
+    }
+    if matches!(name, "computer_control" | "computer_use") {
+        let json = output.strip_prefix("Error: ").unwrap_or(output);
+        if let Ok(value) = serde_json::from_str::<Value>(json) {
+            if let Some(formatted) =
+                deepseek_code_core::tools::cua_repl::format_computer_control_result_text(&value, true)
             {
                 return plain_terminal_text(&formatted);
             }
@@ -1538,7 +1556,7 @@ mod tests {
         assert_eq!(result_text(output), "beforeafter\n中文\nend!");
         assert_eq!(
             &text(&expanded("Bash", &Value::Null, output, false, None))[1..],
-            ["  ⎿  beforeafter", "     中文", "     end!"]
+            [OUTPUT_DIVIDER, "  ⎿  beforeafter", "     中文", "     end!"]
         );
         assert_eq!(
             result_text("ordinary [32m text\n\t中文"),
@@ -1564,10 +1582,9 @@ mod tests {
                 text(&finished("Bash", &input, &output, true, None, None))[1],
                 "  ⎿  Rejected: keep it"
             );
-            assert!(
-                text(&expanded_block("Bash", &input, &output, true, None, None))[1]
-                    .contains("Tool approval failed:")
-            );
+            let expanded_lines = text(&expanded_block("Bash", &input, &output, true, None, None));
+            assert_eq!(expanded_lines[1], OUTPUT_DIVIDER);
+            assert!(expanded_lines[2].contains("Tool approval failed:"));
         }
         let _compact = crate::terminal::presentation::scoped(false, true);
         let lines = text(&expanded_block(
@@ -1601,7 +1618,8 @@ mod tests {
         assert_eq!(result_text("Error: permission denied"), "Error: permission denied");
         let lines = text(&expanded("Bash", &json!({"command":"cat missing"}), &output, true, None));
         assert_eq!(lines[0], "\u{25cf} Bash(cat missing) \u{b7} error");
-        assert_eq!(lines[2], "     Exit code 2");
+        assert_eq!(lines[1], OUTPUT_DIVIDER);
+        assert_eq!(lines[3], "     Exit code 2");
     }
 
     #[test]
@@ -1681,7 +1699,7 @@ mod tests {
                 &json!({"description":"Inspect cwd", "code":"import os\nprint(1)"}),
                 None
             ),
-            "Python(Inspect cwd | import os)"
+            "Python(Inspect cwd | import os print(1))"
         );
         assert_eq!(
             label(
@@ -1963,7 +1981,7 @@ mod result_regressions {
         assert_eq!(named_result_text("Glob", glob_empty), "No files found");
         assert_eq!(
             change_view::plain(&expanded("Glob", &Value::Null, glob_empty, false, None)[1..]),
-            "  ⎿  No files found"
+            format!("{OUTPUT_DIVIDER}\n  ⎿  No files found")
         );
         assert_eq!(result_text(r#"{"files":[]}"#), "(Working tree clean)");
         assert_eq!(
@@ -2058,5 +2076,28 @@ mod result_regressions {
             !plain.contains("\"mime_type\""),
             "raw JSON leaked into TUI output:\n{plain}"
         );
+    }
+
+    #[test]
+    fn computer_control_renders_action_label_and_plain_text_output() {
+        let input = serde_json::json!({ "action_type": "Screenshot" });
+        assert_eq!(
+            label("computer_control", &input, None),
+            "computer_control(Screenshot)"
+        );
+        let output = serde_json::json!({
+            "action": "Screenshot",
+            "duration_ms": 175,
+            "error": null,
+            "mime_type": "image/png",
+            "screenshot_path": "/Users/ping/.deepseek-code/cache/screenshots/test.png",
+            "success": true
+        })
+        .to_string();
+        let text = named_result_text("computer_control", &output);
+        assert!(text.contains("Screenshot completed (175ms)"), "{text}");
+        assert!(text.contains("screenshot: /Users/ping/.deepseek-code/cache/screenshots/test.png"), "{text}");
+        assert!(!text.contains("\"mime_type\""), "{text}");
+        assert!(!text.contains("\"duration_ms\""), "{text}");
     }
 }

@@ -770,6 +770,24 @@ fn a_damaged_settings_file_fails_instead_of_reopening_every_tool() {
 }
 
 #[test]
+fn tool_load_computer_use_alias_loads_cua_js_and_reset() {
+    let (_root, mut executor) = setup();
+    let (_, output, failed) =
+        futures::executor::block_on(executor.execute_tool_load(&json!({"names":["computer_use"]})));
+    assert!(!failed, "computer_use alias should load cua_js + cua_js_reset: {output}");
+    let parsed: Value = serde_json::from_str(&output).unwrap();
+    let loaded: Vec<&str> = parsed["loaded_tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(loaded, vec!["cua_js", "cua_js_reset"]);
+    assert!(executor.loading_violation("cua_js").is_none());
+    assert!(executor.loading_violation("cua_js_reset").is_none());
+}
+
+#[test]
 fn a_restricted_agent_still_receives_its_granted_tools() {
     let root = tempfile::tempdir().unwrap();
     let mut executor =
