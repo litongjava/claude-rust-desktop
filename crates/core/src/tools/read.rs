@@ -40,7 +40,7 @@ pub fn definition() -> super::ToolDefinition {
                 "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
                 "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
                 "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally and marked (OCR).", "type": "string"},
-                "use_layout": {"description": "For scanned PDF pages, run optional layout analysis (PP-DocLayoutV4) to reorder OCR lines by reading order and locate seal regions. Silently skipped if not installed.", "type": "boolean"},
+                "use_layout": {"description": "For scanned PDF pages, run optional layout analysis (PP-DocLayoutV4) to reorder OCR lines by reading order and locate seal/table/formula regions (default true; pass false to disable). Silently skipped if not installed.", "type": "boolean", "default": true},
                 "use_seal": {"description": "For scanned PDF pages, run optional seal detection and curved-text unwrapping (PP-OCRv4 seal det) to recognize circular/curved stamps and append a [Seal] section. Silently skipped if not installed.", "type": "boolean"},
                 "use_table": {"description": "For scanned PDF pages, run optional table structure recognition (SLANet_plus) and append [Table] HTML blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
                 "use_formula": {"description": "For scanned PDF pages, run optional mathematical formula recognition (PP-FormulaNet_plus-S) and append [Formula] LaTeX blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
@@ -344,7 +344,7 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
     if extension == "pdf" {
         // Validate the optional argument before the expensive read.
         let pages = optional_pages(&input)?.map(str::to_owned);
-        let use_layout = input["use_layout"].as_bool() == Some(true);
+        let use_layout = input["use_layout"].as_bool().unwrap_or(true);
         let use_seal = input["use_seal"].as_bool() == Some(true);
         let use_table = input["use_table"].as_bool() == Some(true);
         let use_formula = input["use_formula"].as_bool() == Some(true);
@@ -1099,7 +1099,7 @@ mod tests {
         let bytes = build_pdf(&[("", true)]);
         let sha = crate::ocr::sha256_hex(&bytes);
         let cache_dir = directory.path().join("ocr-cache");
-        crate::ocr::pdf::write_cached_page(
+        crate::ocr::pdf::write_cached_page_with_options(
             &cache_dir,
             &sha,
             &crate::ocr::pdf::CachedPage {
@@ -1117,6 +1117,10 @@ mod tests {
                 tables: Vec::new(),
                 formulas: Vec::new(),
             },
+            true,
+            false,
+            false,
+            false,
         )
         .unwrap();
         std::fs::write(directory.path().join("scan.pdf"), &bytes).unwrap();
