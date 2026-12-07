@@ -1450,8 +1450,10 @@ pub(crate) async fn run(
     session: &mut Session,
     _input: &mut TerminalInput,
 ) -> Result<bool> {
-    let _screen = PanelScreen::enter()?;
+    // Load all panel data before entering the alternate screen so slow skill/MCP
+    // discovery and DB scans never leave the user staring at a blank black screen.
     let mut model = load(paths, session, scope).await?;
+    let _screen = PanelScreen::enter()?;
     let tabs = scope.tabs();
     let mut tab = start_tab(scope, start);
     let mut selected = 0;

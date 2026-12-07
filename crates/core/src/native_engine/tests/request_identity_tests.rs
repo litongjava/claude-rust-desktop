@@ -309,6 +309,33 @@ fn request_kind_maps_purposes_without_forwarding_opaque_text() {
     assert_eq!(request_kind(&"x".repeat(33)), "other");
 }
 
+#[tokio::test]
+async fn cache_scope_shares_prompt_cache_key_across_child_sessions_without_merging_ids() {
+    let key_a = TurnIdentity::new(Some("child-1".into()), Some("parent-a".into()))
+        .with_cache_scope(Some("subagent:web-fetch".into()))
+        .scope(async {
+            let headers = RequestIdentity::new(None, false, "subagent").headers();
+            assert_eq!(headers["x-dcl-session-id"], "child-1");
+            assert_eq!(headers["x-parent-session-id"], "parent-a");
+            prompt_cache_key(Some("child-1")).unwrap()
+        })
+        .await;
+    let key_b = TurnIdentity::new(Some("child-2".into()), Some("parent-b".into()))
+        .with_cache_scope(Some("subagent:web-fetch".into()))
+        .scope(async {
+            let headers = RequestIdentity::new(None, false, "subagent").headers();
+            assert_eq!(headers["x-dcl-session-id"], "child-2");
+            assert_eq!(headers["x-parent-session-id"], "parent-b");
+            prompt_cache_key(Some("child-2")).unwrap()
+        })
+        .await;
+    let parent_key = TurnIdentity::new(Some("parent-a".into()), None)
+        .scope(async { prompt_cache_key(Some("parent-a")).unwrap() })
+        .await;
+    assert_eq!(key_a, key_b);
+    assert_ne!(key_a, parent_key);
+}
+
 /// Every reqwest `.post(` in core and CLI must either take its headers from
 /// `RequestIdentity` or be a documented non-model integration. This is a
 /// textual guard: it keeps a new provider request from silently bypassing the

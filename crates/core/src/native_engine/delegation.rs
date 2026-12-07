@@ -1351,25 +1351,34 @@ impl ToolLoopExecutor {
         })?;
         sessions.append_prompt(&id, prompt, "delegation")?;
         let (events, receiver) = tokio::sync::mpsc::channel(500);
-        // The parent's base prompt stays the unchanged prefix; the general
-        // subagent discipline follows it, and only then this child's role and
-        // dispatch metadata.
-        let mut system = self
-            .system_prompt
-            .as_deref()
-            .unwrap_or_default()
-            .trim_end()
-            .to_owned();
-        if !system.is_empty() {
-            system.push_str("\n\n");
-        }
-        system.push_str(crate::prompt::subagent_guidance());
-        system.push_str(&format!(
-            "\nChild task role:\n{}\nChild session ID: {}\nParent session ID: {}",
-            definition.system_prompt,
-            id,
-            self.conv_id.as_deref().unwrap_or("")
-        ));
+        let web_fetch = definition.id.eq_ignore_ascii_case(agents::WEB_FETCH);
+        // `web-fetch` only has WebFetch and does not need the parent's ~25k
+        // coding prompt or per-session UUIDs; keeping its prompt compact and
+        // static lets repeated web-fetch calls reuse one cached prefix.
+        let mut system = if web_fetch {
+            definition.system_prompt.trim().to_owned()
+        } else {
+            // The parent's base prompt stays the unchanged prefix; the general
+            // subagent discipline follows it, and only then this child's role and
+            // dispatch metadata.
+            let mut system = self
+                .system_prompt
+                .as_deref()
+                .unwrap_or_default()
+                .trim_end()
+                .to_owned();
+            if !system.is_empty() {
+                system.push_str("\n\n");
+            }
+            system.push_str(crate::prompt::subagent_guidance());
+            system.push_str(&format!(
+                "\nChild task role:\n{}\nChild session ID: {}\nParent session ID: {}",
+                definition.system_prompt,
+                id,
+                self.conv_id.as_deref().unwrap_or("")
+            ));
+            system
+        };
         if let Some(agent) = &runtime {
             if let Some(context) = &agent.skill_context {
                 system.push_str("\n\n");
@@ -1495,6 +1504,9 @@ impl ToolLoopExecutor {
         );
         if memory_review {
             child.max_tool_iterations = Some(1);
+            child.reload_session_history()?;
+        } else if web_fetch {
+            child.prompt_cache_scope = Some(format!("subagent:{}", agents::WEB_FETCH));
             child.reload_session_history()?;
         } else {
             child.mcp_registry = self.mcp_registry.clone();

@@ -2432,3 +2432,19 @@ cargo test --offline --no-fail-fast -p deepseek-code-core --lib -- native_engine
 cargo test --offline -p deepseek-code-core --lib -- web_search_renders_as_concise_plain_text
 cargo check --offline -p deepseek-code-cli --all-targets
 ```
+
+### I57. `/tools` 面板黑屏修复、网页抓取提示词收紧与 `web-fetch` 精简缓存
+
+改动范围：`crates/cli/src/plugins_panel.rs`、`crates/core/src/prompt/code.md`、`crates/core/src/native_engine/{delegation,request_identity,tool_loop}.rs`、`crates/core/src/native_engine/tool_loop/{setup,turn}.rs`、`crates/core/src/native_engine/tests/request_identity_tests.rs`。
+
+1. **`/tools` / `/skills` / `/plugins` 避免先黑屏再渲染**：`plugins_panel::run` 先完成 `load(paths, session, scope).await?`（技能/插件/MCP 与 SQLite 用量加载），数据就绪后再调用 `PanelScreen::enter()?` 切入备用屏幕并立即绘制首帧。
+2. **网页抓取提示词收紧**：`code.md` 明确读取 `WebSearch` 链接或任意网页须通过 `Agent(subagent_type: "web-fetch")`，不要改用 `Bash + curl` 抓网页或猜测第三方公开 API。
+3. **`web-fetch` 精简提示词与固定缓存 key**：`web-fetch` 子代理仅使用其专用静态角色提示词与单个 `WebFetch` 工具（不拼接父级编程提示词、随机 session UUID 和项目级提醒块），并通过 `prompt_cache_scope = "subagent:web-fetch"` 共享同一 `prompt_cache_key`（同时保持各自独立的 `x-dcl-session-id` 与 `x-parent-session-id`）。
+
+验证命令：
+
+```bash
+cargo test --offline -p deepseek-code-cli --bin dcl -- plugins_panel::
+cargo test --offline --no-fail-fast -p deepseek-code-core --lib -- prompt:: native_engine::request_identity::tests:: native_engine::delegation::
+cargo check --offline -p deepseek-code-cli --all-targets
+```

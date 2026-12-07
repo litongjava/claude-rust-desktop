@@ -11,6 +11,7 @@ pub(crate) struct TurnIdentity {
     session: Option<String>,
     parent: Option<String>,
     turn: String,
+    cache_scope: Option<String>,
 }
 
 impl TurnIdentity {
@@ -24,7 +25,13 @@ impl TurnIdentity {
             parent: parent.filter(|id| Some(id) != session.as_ref()),
             session,
             turn: uuid::Uuid::new_v4().to_string(),
+            cache_scope: None,
         }
+    }
+
+    pub(crate) fn with_cache_scope(mut self, scope: Option<String>) -> Self {
+        self.cache_scope = scope.filter(|value| !value.trim().is_empty());
+        self
     }
 
     pub(crate) async fn scope<F: std::future::Future>(self, future: F) -> F::Output {
@@ -59,15 +66,24 @@ pub(super) fn is_opencode(provider: &ResolvedProvider) -> bool {
 }
 
 /// Opaque routing key for provider prompt caches, stable across the requests
-/// of one conversation. The raw session ID never leaves this module.
+/// of one conversation (or across stateless role-scoped subagents such as
+/// `web-fetch`). The raw session ID never leaves this module.
 pub(super) fn prompt_cache_key(explicit: Option<&str>) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let session = explicit.map(str::to_owned).or_else(|| {
-        TURN.try_with(|identity| identity.session.clone()).ok().flatten()
-    })?;
+    let scope = TURN
+        .try_with(|identity| identity.cache_scope.clone())
+        .ok()
+        .flatten();
+    let seed = scope
+        .or_else(|| explicit.map(str::to_owned))
+        .or_else(|| {
+            TURN.try_with(|identity| identity.session.clone())
+                .ok()
+                .flatten()
+        })?;
     let mut hash = Sha256::new();
     hash.update(b"dcl-prompt-cache-v1:");
-    hash.update(session.as_bytes());
+    hash.update(seed.as_bytes());
     let digest = hash.finalize();
     Some(
         digest

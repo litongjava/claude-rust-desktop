@@ -263,6 +263,9 @@ pub struct ToolLoopExecutor {
     mcp_generation: u64,
     streaming_tool_args: HashMap<String, StreamingToolCall>,
     conv_id: Option<String>,
+    /// Optional stable cache routing scope (e.g. `subagent:web-fetch`) used
+    /// instead of the per-session UUID when deriving `prompt_cache_key`.
+    prompt_cache_scope: Option<String>,
     /// The assistant message that owns this turn's tool rows, when the host
     /// persists them. A ToolScript job uses it to write nested history
     /// records independently of the parent's ended turn.

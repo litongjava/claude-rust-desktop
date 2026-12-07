@@ -417,7 +417,8 @@ impl ToolLoopExecutor {
         self.anthropic_client.request_options = options;
         let main_turn = self.delegation_depth == 0 && parent_session.is_none();
         let identity =
-            super::super::request_identity::TurnIdentity::new(self.conv_id.clone(), parent_session);
+            super::super::request_identity::TurnIdentity::new(self.conv_id.clone(), parent_session)
+                .with_cache_scope(self.prompt_cache_scope.clone());
         let result = identity
             .scope(crate::performance::retry_events::scope(
                 self.event_tx.clone(),

@@ -72,6 +72,7 @@ impl ToolLoopExecutor {
             mcp_generation: 0,
             streaming_tool_args: HashMap::new(),
             conv_id: None,
+            prompt_cache_scope: None,
             parent_message_id: None,
             executor_history: None,
             answer_waiters: Arc::new(Mutex::new(HashMap::new())),
