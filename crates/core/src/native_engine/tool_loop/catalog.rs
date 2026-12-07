@@ -909,6 +909,20 @@ impl ToolLoopExecutor {
                 && !(t.name == "CrpSubmit"
                     && self.super_agent_member == Some(crate::super_agent::MemberRole::Tester))
         });
+        if crate::ocr::policy::image_mode(&self.provider.model)
+            == crate::ocr::policy::ImageMode::Preserve
+        {
+            if let Some(read_tool) = tools.iter_mut().find(|t| t.name == "Read") {
+                if !read_tool
+                    .description
+                    .contains(crate::tools::read::VISION_PDF_VERIFY_HINT)
+                {
+                    read_tool
+                        .description
+                        .push_str(crate::tools::read::VISION_PDF_VERIFY_HINT);
+                }
+            }
+        }
         if self.super_agent.is_some() {
             let names: std::collections::HashSet<String> =
                 tools.iter().map(|tool| tool.name.clone()).collect();
