@@ -32,7 +32,7 @@ pub fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
         summary: Some("Read one or more workspace files and return text with 1-based line numbers".into()),
         name: "Read".into(),
-        description: "Read one or more files and return text with 1-based line numbers. For one file, pass file_path (with optional offset, limit, pages, allow_large, raw). To read multiple text files in one call, pass files as an array of {file_path, offset?, limit?, allow_large?, raw?} entries (up to 20 files, do not combine with top-level file_path), e.g. {\"files\":[{\"file_path\":\"src/a.ts\"},{\"file_path\":\"src/b.ts\",\"offset\":1,\"limit\":120}]}. Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch related files in one Read call or in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when read individually via file_path and the model accepts it; PDFs return page text for the pages range, with scanned pages recognized locally by OCR (marked (OCR); a batch limit defers extra scanned pages, so continue with the next pages range); .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
+        description: "Read one or more files and return text with 1-based line numbers. For one file, pass file_path (with optional offset, limit, pages, allow_large, raw). To read multiple text files in one call, pass files as an array of {file_path, offset?, limit?, allow_large?, raw?} entries (up to 20 files, do not combine with top-level file_path), e.g. {\"files\":[{\"file_path\":\"src/a.ts\"},{\"file_path\":\"src/b.ts\",\"offset\":1,\"limit\":120}]}. Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch related files in one Read call or in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when read individually via file_path and the model accepts it; PDFs return page text for the pages range, with scanned pages recognized locally by OCR (marked (OCR from <image_path>); layout analysis is enabled by default and automatically recognizes detected seals, tables, and formulas when those optional models are installed; a batch limit defers extra scanned pages, so continue with the next pages range); .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -40,10 +40,10 @@ pub fn definition() -> super::ToolDefinition {
                 "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
                 "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
                 "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally and marked (OCR).", "type": "string"},
-                "use_layout": {"description": "For scanned PDF pages, run optional layout analysis (PP-DocLayoutV4) to reorder OCR lines by reading order and locate seal/table/formula regions (default true; pass false to disable). Silently skipped if not installed.", "type": "boolean", "default": true},
-                "use_seal": {"description": "For scanned PDF pages, run optional seal detection and curved-text unwrapping (PP-OCRv4 seal det) to recognize circular/curved stamps and append a [Seal] section. Silently skipped if not installed.", "type": "boolean"},
-                "use_table": {"description": "For scanned PDF pages, run optional table structure recognition (SLANet_plus) and append [Table] HTML blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
-                "use_formula": {"description": "For scanned PDF pages, run optional mathematical formula recognition (PP-FormulaNet_plus-S) and append [Formula] LaTeX blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
+                "use_layout": {"description": "For scanned PDF pages, run optional layout analysis (PP-DocLayoutV4) to reorder OCR lines by reading order and automatically trigger seal/table/formula recognition on detected regions (default true; pass false to disable). Silently skipped if not installed.", "type": "boolean", "default": true},
+                "use_seal": {"description": "Override seal detection and curved-text unwrapping (PP-OCRv4 seal det). Omit to run automatically whenever layout analysis detects a seal; pass false to disable or true to force.", "type": "boolean"},
+                "use_table": {"description": "Override table structure recognition (SLANet_plus -> [Table] HTML). Omit to run automatically whenever layout analysis detects a table; pass false to disable or true to force.", "type": "boolean"},
+                "use_formula": {"description": "Override mathematical formula recognition (PP-FormulaNet_plus-S -> [Formula] LaTeX). Omit to run automatically whenever layout analysis detects a formula; pass false to disable or true to force.", "type": "boolean"},
                 "allow_large": {"description": "Allow text output over the 256 KiB limit; use only when the whole file is really needed.", "type": "boolean"},
                 "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"},
                 "files": {
@@ -308,9 +308,9 @@ struct PreparedPdf {
     bytes: Vec<u8>,
     pages: Option<String>,
     use_layout: bool,
-    use_seal: bool,
-    use_table: bool,
-    use_formula: bool,
+    use_seal: Option<bool>,
+    use_table: Option<bool>,
+    use_formula: Option<bool>,
     stamp: Option<FileReadStamp>,
 }
 
@@ -345,9 +345,9 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
         // Validate the optional argument before the expensive read.
         let pages = optional_pages(&input)?.map(str::to_owned);
         let use_layout = input["use_layout"].as_bool().unwrap_or(true);
-        let use_seal = input["use_seal"].as_bool() == Some(true);
-        let use_table = input["use_table"].as_bool() == Some(true);
-        let use_formula = input["use_formula"].as_bool() == Some(true);
+        let use_seal = input["use_seal"].as_bool();
+        let use_table = input["use_table"].as_bool();
+        let use_formula = input["use_formula"].as_bool();
         let (bytes, stamp) = match session {
             Some(session) => {
                 let (bytes, stamp) = session.capture_tracked_file(&path)?;
@@ -1054,6 +1054,7 @@ mod tests {
                     seal_lines: Vec::new(),
                     tables: Vec::new(),
                     formulas: Vec::new(),
+                    saved_image_path: None,
                 })
             })
         }
@@ -1116,11 +1117,12 @@ mod tests {
                 seal_lines: Vec::new(),
                 tables: Vec::new(),
                 formulas: Vec::new(),
+                image_path: None,
             },
             true,
-            false,
-            false,
-            false,
+            None,
+            None,
+            None,
         )
         .unwrap();
         std::fs::write(directory.path().join("scan.pdf"), &bytes).unwrap();

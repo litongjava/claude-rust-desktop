@@ -22,10 +22,9 @@ use crate::native_engine::tool_loop::{ocr_stage_label, EngineEvent, OcrProgressE
 
 const MAX_PAGES: usize = 20;
 const PAGES_REQUIRED_OVER: usize = 10;
-/// Bumped from 2 to 3: v2 entries may have been written before scanned PDF
-/// default `use_doc_ori` and the `doc_ori` rotation-inversion fix, so older
-/// caches are ignored rather than serving garbled sideways OCR.
-const CACHE_VERSION: u32 = 3;
+/// Bumped from 3 to 4: v4 saves upright rendered page PNGs (`image_path`) and
+/// auto-runs seal/table/formula recognition on regions detected by `use_layout`.
+const CACHE_VERSION: u32 = 4;
 /// Deepest Form XObject nesting followed before giving up. Scanners and
 /// Ghostscript wrap a scan in one or two forms; the limit only bounds broken
 /// or hostile files.
@@ -593,12 +592,14 @@ pub struct CachedPage {
     pub tables: Vec<TableResult>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formulas: Vec<FormulaResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_path: Option<String>,
 }
 
-/// `<cache_dir>/<pdf_sha256>/p0001_dpi150_v3.json` (plus optional `_layout` /
+/// `<cache_dir>/<pdf_sha256>/p0001_dpi150_v4.json` (plus optional `_layout` /
 /// `_seal` / `_table` / `_formula` suffixes when those optional stages are enabled).
 pub fn cache_path(directory: &Path, pdf_sha256: &str, page: u32, dpi: u16) -> PathBuf {
-    cache_path_with_options(directory, pdf_sha256, page, dpi, false, false, false, false)
+    cache_path_with_options(directory, pdf_sha256, page, dpi, false, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -608,22 +609,28 @@ pub fn cache_path_with_options(
     page: u32,
     dpi: u16,
     use_layout: bool,
-    use_seal: bool,
-    use_table: bool,
-    use_formula: bool,
+    use_seal: Option<bool>,
+    use_table: Option<bool>,
+    use_formula: Option<bool>,
 ) -> PathBuf {
     let mut suffix = String::new();
     if use_layout {
         suffix.push_str("_layout");
     }
-    if use_seal {
-        suffix.push_str("_seal");
+    match use_seal {
+        Some(true) => suffix.push_str("_seal"),
+        Some(false) => suffix.push_str("_noseal"),
+        None => {}
     }
-    if use_table {
-        suffix.push_str("_table");
+    match use_table {
+        Some(true) => suffix.push_str("_table"),
+        Some(false) => suffix.push_str("_notable"),
+        None => {}
     }
-    if use_formula {
-        suffix.push_str("_formula");
+    match use_formula {
+        Some(true) => suffix.push_str("_formula"),
+        Some(false) => suffix.push_str("_noformula"),
+        None => {}
     }
     directory
         .join(pdf_sha256)
@@ -638,7 +645,7 @@ pub fn read_cached_page(
     page: u32,
     dpi: u16,
 ) -> Option<CachedPage> {
-    read_cached_page_with_options(directory, pdf_sha256, page, dpi, false, false, false, false)
+    read_cached_page_with_options(directory, pdf_sha256, page, dpi, false, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -648,9 +655,9 @@ pub fn read_cached_page_with_options(
     page: u32,
     dpi: u16,
     use_layout: bool,
-    use_seal: bool,
-    use_table: bool,
-    use_formula: bool,
+    use_seal: Option<bool>,
+    use_table: Option<bool>,
+    use_formula: Option<bool>,
 ) -> Option<CachedPage> {
     let bytes = std::fs::read(cache_path_with_options(
         directory,
@@ -675,7 +682,7 @@ pub fn write_cached_page(
     pdf_sha256: &str,
     cached: &CachedPage,
 ) -> std::io::Result<()> {
-    write_cached_page_with_options(directory, pdf_sha256, cached, false, false, false, false)
+    write_cached_page_with_options(directory, pdf_sha256, cached, false, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -684,9 +691,9 @@ pub fn write_cached_page_with_options(
     pdf_sha256: &str,
     cached: &CachedPage,
     use_layout: bool,
-    use_seal: bool,
-    use_table: bool,
-    use_formula: bool,
+    use_seal: Option<bool>,
+    use_table: Option<bool>,
+    use_formula: Option<bool>,
 ) -> std::io::Result<()> {
     write_cached_page_with_target(
         directory,
@@ -712,9 +719,9 @@ fn write_cached_page_with(
         pdf_sha256,
         cached,
         false,
-        false,
-        false,
-        false,
+        None,
+        None,
+        None,
         rename,
     )
 }
@@ -729,9 +736,9 @@ fn write_cached_page_with_target(
     pdf_sha256: &str,
     cached: &CachedPage,
     use_layout: bool,
-    use_seal: bool,
-    use_table: bool,
-    use_formula: bool,
+    use_seal: Option<bool>,
+    use_table: Option<bool>,
+    use_formula: Option<bool>,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let target = cache_path_with_options(
@@ -789,9 +796,9 @@ pub struct PdfSettings {
     pub batch_pages: usize,
     pub cache_dir: Option<PathBuf>,
     pub use_layout: bool,
-    pub use_seal: bool,
-    pub use_table: bool,
-    pub use_formula: bool,
+    pub use_seal: Option<bool>,
+    pub use_table: Option<bool>,
+    pub use_formula: Option<bool>,
 }
 
 impl PdfSettings {
@@ -804,9 +811,9 @@ impl PdfSettings {
                     batch_pages: config.pdf_batch_pages.max(1),
                     cache_dir: config.pdf_cache_dir.clone(),
                     use_layout: false,
-                    use_seal: false,
-                    use_table: false,
-                    use_formula: false,
+                    use_seal: None,
+                    use_table: None,
+                    use_formula: None,
                 }
             }
             None => Self {
@@ -814,9 +821,9 @@ impl PdfSettings {
                 batch_pages: 5,
                 cache_dir: None,
                 use_layout: false,
-                use_seal: false,
-                use_table: false,
-                use_formula: false,
+                use_seal: None,
+                use_table: None,
+                use_formula: None,
             },
         }
     }
@@ -851,9 +858,9 @@ pub struct PdfReadRequest<'a> {
     pub bytes: Vec<u8>,
     pub pages: Option<&'a str>,
     pub use_layout: bool,
-    pub use_seal: bool,
-    pub use_table: bool,
-    pub use_formula: bool,
+    pub use_seal: Option<bool>,
+    pub use_table: Option<bool>,
+    pub use_formula: Option<bool>,
     pub service: Option<&'a OcrService>,
     pub sender: mpsc::Sender<EngineEvent>,
     /// SHA-256 captured by a tracked Read; computed in analysis when absent.
@@ -1099,6 +1106,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                 ocr_block_full(
                     page,
                     &cached.text,
+                    cached.image_path.as_deref(),
                     &cached.seal_lines,
                     &cached.tables,
                     &cached.formulas,
@@ -1148,11 +1156,15 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
             let page_options = super::OcrOptions {
                 use_doc_ori: Some(true),
                 use_layout: settings.use_layout.then_some(true),
-                use_seal: settings.use_seal.then_some(true),
-                use_table: settings.use_table.then_some(true),
-                use_formula: settings.use_formula.then_some(true),
+                use_seal: settings.use_seal,
+                use_table: settings.use_table,
+                use_formula: settings.use_formula,
                 ..super::OcrOptions::default()
             };
+            let page_image_path = settings.cache_dir.as_ref().map(|dir| {
+                dir.join(&pdf_sha)
+                    .join(format!("p{page:04}_dpi{}.png", settings.dpi))
+            });
             #[cfg(test)]
             {
                 if let Some(exchange) = exchange.as_mut() {
@@ -1167,6 +1179,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                             &pdf_sha,
                             page,
                             settings.dpi,
+                            page_image_path.as_deref(),
                             page_options,
                             &mut on_worker,
                         )
@@ -1182,6 +1195,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                         &pdf_sha,
                         page,
                         settings.dpi,
+                        page_image_path.as_deref(),
                         page_options,
                         &mut on_worker,
                     )
@@ -1196,6 +1210,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                     ocr_block_full(
                         page,
                         &text.text,
+                        text.saved_image_path.as_deref(),
                         &text.seal_lines,
                         &text.tables,
                         &text.formulas,
@@ -1218,6 +1233,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                         seal_lines: text.seal_lines,
                         tables: text.tables,
                         formulas: text.formulas,
+                        image_path: text.saved_image_path,
                     },
                 );
                 progress.page_done();
@@ -1244,6 +1260,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                         seal_lines: Vec::new(),
                         tables: Vec::new(),
                         formulas: Vec::new(),
+                        image_path: None,
                     },
                 );
                 progress.page_done();
@@ -1314,24 +1331,29 @@ fn write_page_cache(settings: &PdfSettings, sha: &str, cached: CachedPage) {
 }
 
 fn ocr_block(page: u32, text: &str) -> String {
-    ocr_block_full(page, text, &[], &[], &[])
+    ocr_block_full(page, text, None, &[], &[], &[])
 }
 
 fn ocr_block_full(
     page: u32,
     text: &str,
+    image_path: Option<&str>,
     seal_lines: &[SealLine],
     tables: &[TableResult],
     formulas: &[FormulaResult],
 ) -> String {
     let text = text.trim_end();
+    let header = match image_path.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(path) => format!("--- Page {page} (OCR from {path}) ---"),
+        None => format!("--- Page {page} (OCR) ---"),
+    };
     let has_extra = !seal_lines.is_empty() || !tables.is_empty() || !formulas.is_empty();
     let mut out = if text.is_empty() && !has_extra {
-        format!("--- Page {page} (OCR) ---\n[Page {page}: no text detected on this scanned page]")
+        format!("{header}\n[Page {page}: no text detected on this scanned page]")
     } else if text.is_empty() {
-        format!("--- Page {page} (OCR) ---")
+        header
     } else {
-        format!("--- Page {page} (OCR) ---\n{text}")
+        format!("{header}\n{text}")
     };
     if !tables.is_empty() {
         for table in tables {
@@ -1592,6 +1614,7 @@ mod tests {
             seal_lines: Vec::new(),
             tables: Vec::new(),
             formulas: Vec::new(),
+            image_path: None,
         }
     }
 
@@ -1612,6 +1635,7 @@ mod tests {
             seal_lines: Vec::new(),
             tables: Vec::new(),
             formulas: Vec::new(),
+            saved_image_path: None,
         }
     }
 
@@ -1658,9 +1682,9 @@ mod tests {
             bytes,
             pages,
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service,
             sender,
             digest: None,
@@ -2012,7 +2036,7 @@ mod tests {
         write_cached_page(directory.path(), "abc", &cached).unwrap();
         let path = cache_path(directory.path(), "abc", 3, 150);
         assert!(path.is_file(), "{}", path.display());
-        assert!(path.to_string_lossy().ends_with("_v3.json"));
+        assert!(path.to_string_lossy().ends_with("_v4.json"));
         let read = read_cached_page(directory.path(), "abc", 3, 150).unwrap();
         assert_eq!(read.text, "第 3 页");
         assert_eq!(read.backend.as_deref(), Some("cpu"));
@@ -2247,9 +2271,9 @@ mod tests {
             bytes: a.clone(),
             pages: Some("1-3"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2289,9 +2313,9 @@ mod tests {
             bytes: a,
             pages: Some("1-3"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(crashing.as_ref()),
             sender,
             digest: Some(sha_a),
@@ -2332,9 +2356,9 @@ mod tests {
             bytes,
             pages: Some("1-3"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2366,9 +2390,9 @@ mod tests {
             bytes,
             pages: Some("1-3"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2406,9 +2430,9 @@ mod tests {
                 bytes,
                 pages: Some("1-2"),
                 use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
                 sender,
                 digest: None,
@@ -2459,9 +2483,9 @@ mod tests {
                 bytes,
                 pages: Some("1"),
                 use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
                 sender,
                 digest: None,
@@ -2499,9 +2523,9 @@ mod tests {
             bytes,
             pages: Some("1"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2541,9 +2565,9 @@ mod tests {
                 bytes,
                 pages: Some("1"),
                 use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
                 sender,
                 digest: None,
@@ -2591,9 +2615,9 @@ mod tests {
                 bytes,
                 pages: Some("1"),
                 use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
                 sender,
                 digest: None,
@@ -2624,9 +2648,9 @@ mod tests {
             bytes,
             pages: Some("1"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
             sender,
             digest: Some(sha),
@@ -2676,9 +2700,9 @@ mod tests {
             bytes,
             pages: Some("1-4"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
             sender,
             digest: Some(sha),
@@ -2720,9 +2744,9 @@ mod tests {
             bytes,
             pages: Some("1-3"),
             use_layout: false,
-            use_seal: false,
-            use_table: false,
-            use_formula: false,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             service: Some(service.as_ref()),
             sender,
             digest: Some(sha.clone()),

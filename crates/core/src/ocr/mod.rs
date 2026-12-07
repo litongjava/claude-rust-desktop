@@ -52,6 +52,8 @@ pub struct OcrText {
     pub tables: Vec<TableResult>,
     /// Optional recognized mathematical formulas (`PP-FormulaNet_plus-S.onnx`).
     pub formulas: Vec<FormulaResult>,
+    /// Path where the upright rendered page image was saved, when requested.
+    pub saved_image_path: Option<String>,
 }
 
 /// Per-request recognition options. The defaults are the full-image behavior
@@ -425,10 +427,19 @@ impl Worker {
         pdf_sha256: &str,
         page: u32,
         dpi: u16,
+        save_image_path: Option<&str>,
         options: OcrOptions,
         on_progress: Option<&mut (dyn FnMut(WorkerProgress) + Send)>,
     ) -> Result<OcrText, (OcrError, WorkerDisposition)> {
-        let header = pdf_request_header(request_id, pdf_path, pdf_sha256, page, dpi, options);
+        let header = pdf_request_header(
+            request_id,
+            pdf_path,
+            pdf_sha256,
+            page,
+            dpi,
+            save_image_path,
+            options,
+        );
         self.exchange_header(request_id, header, &[], true, on_progress)
             .await
     }
@@ -557,6 +568,7 @@ impl Worker {
                 seal_lines: response.seal_lines,
                 tables: response.tables,
                 formulas: response.formulas,
+                saved_image_path: response.saved_image_path,
             });
         }
     }
@@ -575,6 +587,7 @@ enum RequestBody<'a> {
         digest: &'a str,
         page: u32,
         dpi: u16,
+        save_image_path: Option<&'a str>,
     },
 }
 
@@ -611,12 +624,16 @@ fn pdf_request_header(
     pdf_sha256: &str,
     page: u32,
     dpi: u16,
+    save_image_path: Option<&str>,
     options: OcrOptions,
 ) -> serde_json::Value {
     let mut header = request_header(request_id, "ocr_pdf_page", pdf_sha256, options);
     header["pdf_path"] = serde_json::Value::String(pdf_path.to_owned());
     header["page"] = serde_json::json!(page);
     header["dpi"] = serde_json::json!(dpi);
+    if let Some(save_path) = save_image_path {
+        header["save_image_path"] = serde_json::Value::String(save_path.to_owned());
+    }
     header
 }
 
@@ -776,13 +793,19 @@ impl OcrService {
     /// accepts these paths even outside the workspace, because the transcript
     /// tells the model about them.
     pub fn is_source_cache_path(&self, path: &Path) -> bool {
-        let Some(directory) = &self.config.source_cache else {
+        let Ok(canonical) = path.canonicalize() else {
             return false;
         };
-        let (Ok(path), Ok(directory)) = (path.canonicalize(), directory.canonicalize()) else {
-            return false;
-        };
-        path.starts_with(directory)
+        for candidate in [&self.config.source_cache, &self.config.pdf_cache_dir] {
+            if let Some(directory) = candidate {
+                if let Ok(dir) = directory.canonicalize() {
+                    if canonical.starts_with(dir) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     async fn run(
@@ -805,12 +828,14 @@ impl OcrService {
     /// `dpi` and then goes through the same detection/recognition pipeline.
     /// A PDF page may take longer than a screenshot, so the timeout has a
     /// floor of 15 seconds (20 on the low tier).
+    #[allow(clippy::too_many_arguments)]
     pub async fn ocr_pdf_page_with_progress(
         &self,
         pdf_path: &Path,
         pdf_sha256: &str,
         page: u32,
         dpi: u16,
+        save_image_path: Option<&Path>,
         options: OcrOptions,
         on_progress: &mut (dyn FnMut(WorkerProgress) + Send),
     ) -> Result<OcrText, OcrError> {
@@ -829,12 +854,14 @@ impl OcrService {
                 format!("PDF path is not valid UTF-8: {}", pdf_path.display()),
             )
         })?;
+        let save_str = save_image_path.and_then(Path::to_str);
         self.run_request(
             RequestBody::Pdf {
                 path,
                 digest: pdf_sha256,
                 page,
                 dpi,
+                save_image_path: save_str,
             },
             self.pdf_timeout(),
             options,
@@ -888,12 +915,14 @@ impl OcrService {
                 digest,
                 page,
                 dpi,
+                save_image_path,
             } => Box::pin(worker.exchange_pdf(
                 request_id,
                 path,
                 digest,
                 page,
                 dpi,
+                save_image_path,
                 options,
                 on_progress,
             )),
@@ -1534,6 +1563,7 @@ mod tests {
             "digest",
             3,
             150,
+            None,
             OcrOptions::default(),
         );
         let frame = request_frame(&header, &[]).unwrap();
@@ -1682,6 +1712,7 @@ mod tests {
                     "0000",
                     page,
                     150,
+                    None,
                     OcrOptions::default(),
                     &mut |_| {},
                 )
