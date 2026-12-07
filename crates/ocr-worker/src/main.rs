@@ -9,11 +9,15 @@ mod cls;
 mod det;
 mod doc_ori;
 mod ep;
+mod formula;
 mod geometry;
 mod image_input;
+mod layout;
 mod model;
 mod pdf;
 mod rec;
+mod seal;
+mod table;
 mod unwarp;
 
 use anyhow::{Context, Result};
@@ -397,6 +401,10 @@ fn handle(
         use_doc_ori: request.use_doc_ori == Some(true),
         use_cls: request.use_cls == Some(true),
         use_unwarp: request.use_unwarp == Some(true),
+        use_layout: request.use_layout == Some(true),
+        use_seal: request.use_seal == Some(true),
+        use_table: request.use_table == Some(true),
+        use_formula: request.use_formula == Some(true),
     };
     let (source_width, source_height, effective_region, applied_scale, extra_stages, result) =
         match request.op.as_str() {
@@ -451,8 +459,38 @@ fn handle(
             det_score: Some(line.det_score),
         })
         .collect();
+    let mut layout_regions = result.layout_regions;
+    let mut seal_lines = result.seal_lines;
+    let mut tables = result.tables;
+    let mut formulas = result.formulas;
     if let Some(region) = effective_region {
         offset_quads(&mut lines, region);
+        let dx = region.x as f32;
+        let dy = region.y as f32;
+        for lr in &mut layout_regions {
+            for pt in &mut lr.polygon {
+                pt[0] += dx;
+                pt[1] += dy;
+            }
+        }
+        for sl in &mut seal_lines {
+            for pt in &mut sl.polygon {
+                pt[0] += dx;
+                pt[1] += dy;
+            }
+        }
+        for tb in &mut tables {
+            for pt in &mut tb.polygon {
+                pt[0] += dx;
+                pt[1] += dy;
+            }
+        }
+        for fm in &mut formulas {
+            for pt in &mut fm.polygon {
+                pt[0] += dx;
+                pt[1] += dy;
+            }
+        }
     }
     let (lines, text, truncated) = finalize_lines(lines);
     let mut pipeline_stages = extra_stages;
@@ -475,6 +513,10 @@ fn handle(
         backend: Some(pipeline.backend().to_owned()),
         applied_rotation: result.applied_rotation,
         pipeline_stages,
+        layout_regions,
+        seal_lines,
+        tables,
+        formulas,
     })
 }
 
@@ -587,6 +629,10 @@ fn recognize(
                 use_doc_ori: options.use_doc_ori,
                 use_cls: options.use_cls,
                 use_unwarp: options.use_unwarp,
+                use_layout: options.use_layout,
+                use_seal: options.use_seal,
+                use_table: options.use_table,
+                use_formula: options.use_formula,
             },
             progress,
         )
@@ -731,6 +777,10 @@ mod tests {
             use_doc_ori: None,
             use_cls: None,
             use_unwarp: None,
+            use_layout: None,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             rotate: None,
             pdf_path: path.map(|path| path.to_string_lossy().into_owned()),
             page,
@@ -917,6 +967,10 @@ mod tests {
             use_doc_ori: None,
             use_cls: None,
             use_unwarp: None,
+            use_layout: None,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             rotate: None,
             pdf_path: Some("missing.pdf".into()),
             page: Some(1),

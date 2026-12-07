@@ -11,7 +11,8 @@ pub mod policy;
 
 use anyhow::Result;
 use deepseek_code_ocr_protocol::{
-    ErrorCode, Line, Region, Response, WorkerProgress, MAX_IMAGE_BYTES, PROTOCOL_VERSION,
+    ErrorCode, FormulaResult, LayoutRegion, Line, Region, Response, SealLine, TableResult,
+    WorkerProgress, MAX_IMAGE_BYTES, PROTOCOL_VERSION,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -43,6 +44,14 @@ pub struct OcrText {
     pub applied_rotation: Option<u16>,
     /// Stages the worker executed, in order.
     pub pipeline_stages: Vec<String>,
+    /// Optional document layout regions from `PP-DocLayoutV4.onnx`.
+    pub layout_regions: Vec<LayoutRegion>,
+    /// Optional seal text lines recognized after curved-text unwrapping.
+    pub seal_lines: Vec<SealLine>,
+    /// Optional recognized tables (`SLANet_plus.onnx`).
+    pub tables: Vec<TableResult>,
+    /// Optional recognized mathematical formulas (`PP-FormulaNet_plus-S.onnx`).
+    pub formulas: Vec<FormulaResult>,
 }
 
 /// Per-request recognition options. The defaults are the full-image behavior
@@ -58,6 +67,15 @@ pub struct OcrOptions {
     pub use_cls: Option<bool>,
     /// Reserved for the optional unwarp model.
     pub use_unwarp: Option<bool>,
+    /// Optional document layout analysis (`PP-DocLayoutV4.onnx`).
+    pub use_layout: Option<bool>,
+    /// Optional seal text detection and curved-text unwrapping
+    /// (`PP-OCRv4_server_seal_det.onnx` / `PP-OCRv4_mobile_seal_det.onnx`).
+    pub use_seal: Option<bool>,
+    /// Optional table structure recognition (`SLANet_plus.onnx`).
+    pub use_table: Option<bool>,
+    /// Optional mathematical formula recognition (`PP-FormulaNet_plus-S.onnx`).
+    pub use_formula: Option<bool>,
     /// Explicit clockwise rotation in degrees (0, 90, 180 or 270).
     pub rotate: Option<u16>,
 }
@@ -535,6 +553,10 @@ impl Worker {
                 backend: response.backend,
                 applied_rotation: response.applied_rotation,
                 pipeline_stages: response.pipeline_stages,
+                layout_regions: response.layout_regions,
+                seal_lines: response.seal_lines,
+                tables: response.tables,
+                formulas: response.formulas,
             });
         }
     }
@@ -575,6 +597,10 @@ fn request_header(
         "use_doc_ori": options.use_doc_ori,
         "use_cls": options.use_cls,
         "use_unwarp": options.use_unwarp,
+        "use_layout": options.use_layout,
+        "use_seal": options.use_seal,
+        "use_table": options.use_table,
+        "use_formula": options.use_formula,
         "rotate": options.rotate,
     })
 }
@@ -977,6 +1003,10 @@ fn cache_key(digest: &str, options: &OcrOptions) -> String {
     };
     let cls = options.use_cls.filter(|enabled| *enabled);
     let unwarp = options.use_unwarp.filter(|enabled| *enabled);
+    let layout = options.use_layout.filter(|enabled| *enabled);
+    let seal = options.use_seal.filter(|enabled| *enabled);
+    let table = options.use_table.filter(|enabled| *enabled);
+    let formula = options.use_formula.filter(|enabled| *enabled);
     if options.region.is_none()
         && scale.is_none()
         && options.min_confidence.is_none()
@@ -984,12 +1014,26 @@ fn cache_key(digest: &str, options: &OcrOptions) -> String {
         && doc_ori.is_none()
         && cls.is_none()
         && unwarp.is_none()
+        && layout.is_none()
+        && seal.is_none()
+        && table.is_none()
+        && formula.is_none()
     {
         return digest.to_owned();
     }
     format!(
-        "{digest}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-        options.region, scale, options.min_confidence, rotate, doc_ori, cls, unwarp
+        "{digest}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        options.region,
+        scale,
+        options.min_confidence,
+        rotate,
+        doc_ori,
+        cls,
+        unwarp,
+        layout,
+        seal,
+        table,
+        formula
     )
 }
 

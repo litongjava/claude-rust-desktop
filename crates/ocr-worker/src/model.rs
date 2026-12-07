@@ -4,16 +4,22 @@ use crate::cls::TextlineOrientation;
 use crate::det::{self, DetBox};
 use crate::doc_ori::DocOrientation;
 use crate::ep;
+use crate::formula::FormulaRecognizer;
 use crate::geometry::{
     apply_vertical_padding, crop_quad, det_input, det_input_size, map_boxes_to_original,
     resize_bicubic, resize_bilinear, resize_within_bounds, rotate_image_cw, unrotate_quad, Quad,
     Transform,
 };
 use crate::image_input::BgrImage;
+use crate::layout::{region_order_for_point, DocLayout};
 use crate::rec::Recognizer;
+use crate::seal::SealDetector;
+use crate::table::{assemble_table_html, RawTable, TableRecognizer};
 use crate::unwarp::DocUnwarp;
 use anyhow::{bail, Context, Result};
-use deepseek_code_ocr_protocol::MAX_DET_PIXELS;
+use deepseek_code_ocr_protocol::{
+    FormulaResult, LayoutRegion, SealLine, TableResult, MAX_DET_PIXELS,
+};
 use ort::session::Session;
 use ort::value::Tensor;
 use sha2::{Digest, Sha256};
@@ -49,9 +55,18 @@ pub struct OcrOutput {
     pub scale: f64,
     /// Clockwise rotation applied before detection.
     pub applied_rotation: Option<u16>,
-    /// Stages executed, in order: `rotate`/`doc_ori`, optional `unwarp`, `det`,
-    /// optional `cls`, `rec`.
+    /// Stages executed, in order: `rotate`/`doc_ori`, optional `unwarp`,
+    /// optional `layout`, optional `seal`, optional `table`, optional `formula`,
+    /// `det`, optional `cls`, `rec`.
     pub pipeline_stages: Vec<String>,
+    /// Optional layout regions from `PP-DocLayoutV4.onnx` in reading order.
+    pub layout_regions: Vec<LayoutRegion>,
+    /// Optional seal text lines recognized after curved-text unwrapping.
+    pub seal_lines: Vec<SealLine>,
+    /// Optional recognized tables (`SLANet_plus.onnx`).
+    pub tables: Vec<TableResult>,
+    /// Optional recognized mathematical formulas (`PP-FormulaNet_plus-S.onnx`).
+    pub formulas: Vec<FormulaResult>,
 }
 
 /// Per-request pipeline switches. Absolute values are validated by the caller.
@@ -64,6 +79,10 @@ pub struct RecognizeOptions {
     pub use_doc_ori: bool,
     pub use_cls: bool,
     pub use_unwarp: bool,
+    pub use_layout: bool,
+    pub use_seal: bool,
+    pub use_table: bool,
+    pub use_formula: bool,
 }
 
 #[derive(Debug)]
@@ -89,6 +108,14 @@ pub struct Pipeline {
     doc_ori: Option<DocOrientation>,
     /// Optional whole-page document unwarping model (`UVDoc.onnx`).
     unwarp: Option<DocUnwarp>,
+    /// Optional whole-page document layout analysis model (`PP-DocLayoutV4.onnx`).
+    layout: Option<DocLayout>,
+    /// Optional seal text detection model (`PP-OCRv4_server_seal_det.onnx` / mobile).
+    seal: Option<SealDetector>,
+    /// Optional table structure recognition model (`SLANet_plus.onnx`).
+    table: Option<TableRecognizer>,
+    /// Optional formula recognition model (`PP-FormulaNet_plus-S.onnx`).
+    formula: Option<FormulaRecognizer>,
     /// Optional text-line orientation model.
     cls: Option<TextlineOrientation>,
 }
@@ -111,6 +138,10 @@ impl Pipeline {
         let rec = Recognizer::from_session(rec_session, rec_batch_size)?;
         let doc_ori = DocOrientation::load(model_dir, intra_threads);
         let unwarp = DocUnwarp::load(model_dir, intra_threads);
+        let layout = DocLayout::load(model_dir, intra_threads);
+        let seal = SealDetector::load(model_dir, intra_threads);
+        let table = TableRecognizer::load(model_dir, intra_threads);
+        let formula = FormulaRecognizer::load(model_dir, intra_threads);
         let cls = TextlineOrientation::load(model_dir, intra_threads);
         Ok(Self {
             det,
@@ -119,6 +150,10 @@ impl Pipeline {
             max_det_pixels: max_det_pixels.clamp(1_048_576, MAX_DET_PIXELS),
             doc_ori,
             unwarp,
+            layout,
+            seal,
+            table,
+            formula,
             cls,
         })
     }
@@ -188,6 +223,242 @@ impl Pipeline {
         // Ratios and quads below are relative to the working page; the final
         // map undoes the rotation back to the caller's pixels.
         let (rotated_width, rotated_height) = (image.width, image.height);
+        let mut layout_regions: Vec<LayoutRegion> = Vec::new();
+        if options.use_layout {
+            if let Some(analyzer) = self.layout.as_mut() {
+                stages.push("layout".to_owned());
+                progress("layout", 0, 0);
+                match analyzer.analyze(&image) {
+                    Ok(regions) => layout_regions = regions,
+                    Err(error) => {
+                        eprintln!("dc-ocr-worker: doc layout skipped: {error:#}");
+                    }
+                }
+            }
+        }
+        let mut seal_lines: Vec<SealLine> = Vec::new();
+        if options.use_seal {
+            if let Some(detector) = self.seal.as_mut() {
+                stages.push("seal".to_owned());
+                progress("seal", 0, 0);
+                let mut seal_strips = Vec::new();
+                let seal_regions: Vec<&LayoutRegion> = layout_regions
+                    .iter()
+                    .filter(|r| r.label == "seal")
+                    .collect();
+                if seal_regions.is_empty() && layout_regions.is_empty() {
+                    match detector.detect_and_unwrap(&image, 0.0, 0.0) {
+                        Ok(strips) => seal_strips.extend(strips),
+                        Err(error) => {
+                            eprintln!("dc-ocr-worker: seal detection skipped: {error:#}");
+                        }
+                    }
+                } else if !seal_regions.is_empty() {
+                    for region in seal_regions {
+                        let min_x = region
+                            .polygon
+                            .iter()
+                            .map(|p| p[0])
+                            .fold(f32::INFINITY, f32::min);
+                        let min_y = region
+                            .polygon
+                            .iter()
+                            .map(|p| p[1])
+                            .fold(f32::INFINITY, f32::min);
+                        let max_x = region
+                            .polygon
+                            .iter()
+                            .map(|p| p[0])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let max_y = region
+                            .polygon
+                            .iter()
+                            .map(|p| p[1])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        let pad = 24.0f32;
+                        let x0 = (min_x - pad).max(0.0).floor() as usize;
+                        let y0 = (min_y - pad).max(0.0).floor() as usize;
+                        let x1 = ((max_x + pad).ceil() as usize).min(image.width);
+                        let y1 = ((max_y + pad).ceil() as usize).min(image.height);
+                        if x1 > x0 + 8 && y1 > y0 + 8 {
+                            let crop = image.crop(x0, y0, x1 - x0, y1 - y0);
+                            match detector.detect_and_unwrap(&crop, x0 as f32, y0 as f32) {
+                                Ok(strips) => seal_strips.extend(strips),
+                                Err(error) => {
+                                    eprintln!(
+                                        "dc-ocr-worker: seal crop detection skipped: {error:#}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if !seal_strips.is_empty() {
+                    let strip_images: Vec<BgrImage> =
+                        seal_strips.iter().map(|s| s.image.clone()).collect();
+                    let min_conf = options.min_confidence.unwrap_or(DEFAULT_MIN_CONFIDENCE);
+                    match self
+                        .rec
+                        .recognize(&strip_images, min_conf, &mut |_, _| {})
+                    {
+                        Ok((recognized_seals, _)) => {
+                            for (strip, (text, confidence)) in
+                                seal_strips.into_iter().zip(recognized_seals)
+                            {
+                                if text.is_empty() {
+                                    continue;
+                                }
+                                let polygon = match applied_rotation {
+                                    Some(degrees) => strip
+                                        .polygon
+                                        .into_iter()
+                                        .map(|[px, py]| {
+                                            unrotate_point_f32(
+                                                px,
+                                                py,
+                                                original_width,
+                                                original_height,
+                                                degrees,
+                                            )
+                                        })
+                                        .collect(),
+                                    None => strip.polygon,
+                                };
+                                seal_lines.push(SealLine {
+                                    text,
+                                    confidence,
+                                    det_score: Some(strip.det_score),
+                                    polygon,
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            eprintln!("dc-ocr-worker: seal recognition skipped: {error:#}");
+                        }
+                    }
+                }
+            }
+        }
+        let mut raw_tables: Vec<RawTable> = Vec::new();
+        if options.use_table {
+            if let Some(recognizer) = self.table.as_mut() {
+                stages.push("table".to_owned());
+                progress("table", 0, 0);
+                let table_regions: Vec<&LayoutRegion> = layout_regions
+                    .iter()
+                    .filter(|r| r.label == "table")
+                    .collect();
+                if table_regions.is_empty() && layout_regions.is_empty() {
+                    let full_poly = [
+                        [0.0, 0.0],
+                        [image.width as f32, 0.0],
+                        [image.width as f32, image.height as f32],
+                        [0.0, image.height as f32],
+                    ];
+                    match recognizer.recognize(&image, 0.0, 0.0, full_poly) {
+                        Ok(t) => raw_tables.push(t),
+                        Err(error) => {
+                            eprintln!("dc-ocr-worker: table recognition skipped: {error:#}");
+                        }
+                    }
+                } else if !table_regions.is_empty() {
+                    for region in table_regions {
+                        let (x0, y0, x1, y1) = padded_region_bounds(
+                            &region.polygon,
+                            8.0,
+                            image.width,
+                            image.height,
+                        );
+                        if x1 > x0 + 8 && y1 > y0 + 8 {
+                            let crop = image.crop(x0, y0, x1 - x0, y1 - y0);
+                            match recognizer.recognize(
+                                &crop,
+                                x0 as f32,
+                                y0 as f32,
+                                region.polygon,
+                            ) {
+                                Ok(t) => raw_tables.push(t),
+                                Err(error) => {
+                                    eprintln!(
+                                        "dc-ocr-worker: table crop recognition skipped: {error:#}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut formulas: Vec<FormulaResult> = Vec::new();
+        if options.use_formula {
+            if let Some(recognizer) = self.formula.as_mut() {
+                stages.push("formula".to_owned());
+                progress("formula", 0, 0);
+                let formula_regions: Vec<&LayoutRegion> = layout_regions
+                    .iter()
+                    .filter(|r| r.label == "display_formula" || r.label == "inline_formula")
+                    .collect();
+                if formula_regions.is_empty() && layout_regions.is_empty() {
+                    match recognizer.recognize(&image) {
+                        Ok(latex) if !latex.is_empty() => {
+                            let poly = unrotate_poly4(
+                                [
+                                    [0.0, 0.0],
+                                    [image.width as f32, 0.0],
+                                    [image.width as f32, image.height as f32],
+                                    [0.0, image.height as f32],
+                                ],
+                                original_width,
+                                original_height,
+                                applied_rotation,
+                            );
+                            formulas.push(FormulaResult {
+                                latex,
+                                kind: "formula".to_owned(),
+                                polygon: poly,
+                            });
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            eprintln!("dc-ocr-worker: formula recognition skipped: {error:#}");
+                        }
+                    }
+                } else if !formula_regions.is_empty() {
+                    for region in formula_regions {
+                        let (x0, y0, x1, y1) = padded_region_bounds(
+                            &region.polygon,
+                            6.0,
+                            image.width,
+                            image.height,
+                        );
+                        if x1 > x0 + 4 && y1 > y0 + 4 {
+                            let crop = image.crop(x0, y0, x1 - x0, y1 - y0);
+                            match recognizer.recognize(&crop) {
+                                Ok(latex) if !latex.is_empty() => {
+                                    let poly = unrotate_poly4(
+                                        region.polygon,
+                                        original_width,
+                                        original_height,
+                                        applied_rotation,
+                                    );
+                                    formulas.push(FormulaResult {
+                                        latex,
+                                        kind: region.label.clone(),
+                                        polygon: poly,
+                                    });
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    eprintln!(
+                                        "dc-ocr-worker: formula crop recognition skipped: {error:#}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         progress("detecting", 0, 0);
         stages.push("det".to_owned());
         let (working, transform) = resize_within_bounds(image, OUTER_MIN_SIDE, OUTER_MAX_SIDE);
@@ -273,7 +544,8 @@ impl Pipeline {
             working.width,
             working.height,
         );
-        if boxes.is_empty() {
+        if boxes.is_empty() && seal_lines.is_empty() && raw_tables.is_empty() && formulas.is_empty()
+        {
             return Err(PipelineError::NoText);
         }
 
@@ -305,30 +577,80 @@ impl Pipeline {
         )?;
 
         let quads: Vec<Quad> = boxes.iter().map(|item| item.quad).collect();
-        let mapped =
+        let rotated_mapped =
             map_boxes_to_original(&mut quads.clone(), transform, rotated_width, rotated_height);
         // Undo the page rotation so `Line.quad` stays in the caller's pixels;
         // the caller then applies the crop offset (region) on top.
         let mapped: Vec<Quad> = match applied_rotation {
-            Some(degrees) => mapped
+            Some(degrees) => rotated_mapped
                 .iter()
                 .map(|quad| unrotate_quad(*quad, original_width, original_height, degrees))
                 .collect(),
-            None => mapped,
+            None => rotated_mapped.clone(),
         };
-        let mut lines = Vec::new();
-        for ((item, text), quad) in boxes.iter().zip(recognized).zip(mapped) {
+        let mut ordered_lines: Vec<(usize, usize, OcrLine)> = Vec::new();
+        let mut working_ocr_lines: Vec<(String, Quad)> = Vec::new();
+        for (idx, (((item, text), rot_quad), quad)) in boxes
+            .iter()
+            .zip(recognized)
+            .zip(rotated_mapped.iter())
+            .zip(mapped)
+            .enumerate()
+        {
             if text.0.is_empty() {
                 continue;
             }
-            lines.push(OcrLine {
-                text: text.0,
-                confidence: text.1,
-                quad,
-                det_score: item.score,
-            });
+            working_ocr_lines.push((text.0.clone(), *rot_quad));
+            let cx = (rot_quad[0].x + rot_quad[1].x + rot_quad[2].x + rot_quad[3].x) as f32 / 4.0;
+            let cy = (rot_quad[0].y + rot_quad[1].y + rot_quad[2].y + rot_quad[3].y) as f32 / 4.0;
+            let region_rank = if layout_regions.is_empty() {
+                0
+            } else {
+                region_order_for_point(&layout_regions, cx, cy).unwrap_or(usize::MAX)
+            };
+            ordered_lines.push((
+                region_rank,
+                idx,
+                OcrLine {
+                    text: text.0,
+                    confidence: text.1,
+                    quad,
+                    det_score: item.score,
+                },
+            ));
         }
-        if lines.is_empty() {
+        if !layout_regions.is_empty() {
+            ordered_lines.sort_by_key(|(rank, idx, _)| (*rank, *idx));
+        }
+        let lines: Vec<OcrLine> = ordered_lines.into_iter().map(|(_, _, line)| line).collect();
+        let tables: Vec<TableResult> = raw_tables
+            .into_iter()
+            .map(|raw| {
+                let html = assemble_table_html(&raw, &working_ocr_lines);
+                let polygon = unrotate_poly4(
+                    raw.polygon,
+                    original_width,
+                    original_height,
+                    applied_rotation,
+                );
+                TableResult {
+                    html,
+                    score: raw.score,
+                    polygon,
+                }
+            })
+            .collect();
+        if let Some(degrees) = applied_rotation {
+            for region in &mut layout_regions {
+                region.polygon = unrotate_poly4(
+                    region.polygon,
+                    original_width,
+                    original_height,
+                    Some(degrees),
+                );
+            }
+        }
+        if lines.is_empty() && seal_lines.is_empty() && tables.is_empty() && formulas.is_empty() {
             return Err(PipelineError::NoText);
         }
         Ok(OcrOutput {
@@ -337,7 +659,68 @@ impl Pipeline {
             scale,
             applied_rotation,
             pipeline_stages: stages,
+            layout_regions,
+            seal_lines,
+            tables,
+            formulas,
         })
+    }
+}
+
+fn padded_region_bounds(
+    polygon: &[[f32; 2]; 4],
+    pad: f32,
+    width: usize,
+    height: usize,
+) -> (usize, usize, usize, usize) {
+    let min_x = polygon.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+    let min_y = polygon.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+    let max_x = polygon
+        .iter()
+        .map(|p| p[0])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = polygon
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::NEG_INFINITY, f32::max);
+    let x0 = (min_x - pad).max(0.0).floor() as usize;
+    let y0 = (min_y - pad).max(0.0).floor() as usize;
+    let x1 = ((max_x + pad).ceil() as usize).min(width);
+    let y1 = ((max_y + pad).ceil() as usize).min(height);
+    (x0, y0, x1, y1)
+}
+
+fn unrotate_poly4(
+    polygon: [[f32; 2]; 4],
+    original_width: usize,
+    original_height: usize,
+    applied_rotation: Option<u16>,
+) -> [[f32; 2]; 4] {
+    match applied_rotation {
+        Some(degrees) => [
+            unrotate_point_f32(polygon[0][0], polygon[0][1], original_width, original_height, degrees),
+            unrotate_point_f32(polygon[1][0], polygon[1][1], original_width, original_height, degrees),
+            unrotate_point_f32(polygon[2][0], polygon[2][1], original_width, original_height, degrees),
+            unrotate_point_f32(polygon[3][0], polygon[3][1], original_width, original_height, degrees),
+        ],
+        None => polygon,
+    }
+}
+
+fn unrotate_point_f32(
+    x: f32,
+    y: f32,
+    original_width: usize,
+    original_height: usize,
+    degrees: u16,
+) -> [f32; 2] {
+    let max_x = original_width.saturating_sub(1) as f32;
+    let max_y = original_height.saturating_sub(1) as f32;
+    match degrees % 360 {
+        90 => [y, max_y - x],
+        180 => [max_x - x, max_y - y],
+        270 => [max_x - y, x],
+        _ => [x, y],
     }
 }
 

@@ -84,6 +84,26 @@ PDFs; use Read with pages for text PDFs."
                     "type": "boolean",
                     "default": false,
                     "description": "Detect and correct whole-page orientation with the optional doc-orientation model. Ignored when `rotate` is set. Requires the optional model; without it the image is processed as-is."
+                },
+                "use_layout": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Run optional document layout analysis (PP-DocLayoutV4) to return region categories, 4-point polygons, and reading order, and reorder OCR lines by layout reading order. Silently skipped if the model is not installed."
+                },
+                "use_seal": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Run optional seal text detection and curved-text unwrapping (PP-OCRv4 seal det) to recognize circular/curved stamps, returned in `seal_lines`. Combine with `use_layout: true` to focus on detected seal regions. Silently skipped if the model is not installed."
+                },
+                "use_table": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Run optional table structure recognition (SLANet_plus) to return HTML tables (`<table>...</table>`) in `tables`. Combine with `use_layout: true` for multi-region pages. Silently skipped if the model is not installed."
+                },
+                "use_formula": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Run optional mathematical formula recognition (PP-FormulaNet_plus-S) to return LaTeX strings in `formulas`. Combine with `use_layout: true` for multi-region pages. Silently skipped if the model is not installed."
                 }
             },
             "required": ["path"],
@@ -152,12 +172,32 @@ DC_OCR_WORKER and DC_OCR_MODEL_DIR."
         None | Some(Value::Null) => false,
         Some(value) => value.as_bool().context("auto_rotate must be a boolean")?,
     };
+    let use_layout = match input.get("use_layout") {
+        None | Some(Value::Null) => false,
+        Some(value) => value.as_bool().context("use_layout must be a boolean")?,
+    };
+    let use_seal = match input.get("use_seal") {
+        None | Some(Value::Null) => false,
+        Some(value) => value.as_bool().context("use_seal must be a boolean")?,
+    };
+    let use_table = match input.get("use_table") {
+        None | Some(Value::Null) => false,
+        Some(value) => value.as_bool().context("use_table must be a boolean")?,
+    };
+    let use_formula = match input.get("use_formula") {
+        None | Some(Value::Null) => false,
+        Some(value) => value.as_bool().context("use_formula must be a boolean")?,
+    };
     let options = OcrOptions {
         region,
         scale: Some(scale),
         min_confidence,
         rotate,
         use_doc_ori: auto_rotate.then_some(true),
+        use_layout: use_layout.then_some(true),
+        use_seal: use_seal.then_some(true),
+        use_table: use_table.then_some(true),
+        use_formula: use_formula.then_some(true),
         ..OcrOptions::default()
     };
     let mut progress = ToolProgress::from_task_local();
@@ -206,6 +246,18 @@ detection input within its pixel budget."
     }
     if let Some(rotation) = result.applied_rotation {
         payload["applied_rotation"] = json!(rotation);
+    }
+    if !result.layout_regions.is_empty() {
+        payload["layout_regions"] = json!(result.layout_regions);
+    }
+    if !result.seal_lines.is_empty() {
+        payload["seal_lines"] = json!(result.seal_lines);
+    }
+    if !result.tables.is_empty() {
+        payload["tables"] = json!(result.tables);
+    }
+    if !result.formulas.is_empty() {
+        payload["formulas"] = json!(result.formulas);
     }
     Ok(payload)
 }

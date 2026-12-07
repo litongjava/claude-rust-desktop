@@ -40,6 +40,10 @@ pub fn definition() -> super::ToolDefinition {
                 "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
                 "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
                 "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally and marked (OCR).", "type": "string"},
+                "use_layout": {"description": "For scanned PDF pages, run optional layout analysis (PP-DocLayoutV4) to reorder OCR lines by reading order and locate seal regions. Silently skipped if not installed.", "type": "boolean"},
+                "use_seal": {"description": "For scanned PDF pages, run optional seal detection and curved-text unwrapping (PP-OCRv4 seal det) to recognize circular/curved stamps and append a [Seal] section. Silently skipped if not installed.", "type": "boolean"},
+                "use_table": {"description": "For scanned PDF pages, run optional table structure recognition (SLANet_plus) and append [Table] HTML blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
+                "use_formula": {"description": "For scanned PDF pages, run optional mathematical formula recognition (PP-FormulaNet_plus-S) and append [Formula] LaTeX blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
                 "allow_large": {"description": "Allow text output over the 256 KiB limit; use only when the whole file is really needed.", "type": "boolean"},
                 "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"},
                 "files": {
@@ -303,6 +307,10 @@ struct PreparedPdf {
     display_path: PathBuf,
     bytes: Vec<u8>,
     pages: Option<String>,
+    use_layout: bool,
+    use_seal: bool,
+    use_table: bool,
+    use_formula: bool,
     stamp: Option<FileReadStamp>,
 }
 
@@ -336,6 +344,10 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
     if extension == "pdf" {
         // Validate the optional argument before the expensive read.
         let pages = optional_pages(&input)?.map(str::to_owned);
+        let use_layout = input["use_layout"].as_bool() == Some(true);
+        let use_seal = input["use_seal"].as_bool() == Some(true);
+        let use_table = input["use_table"].as_bool() == Some(true);
+        let use_formula = input["use_formula"].as_bool() == Some(true);
         let (bytes, stamp) = match session {
             Some(session) => {
                 let (bytes, stamp) = session.capture_tracked_file(&path)?;
@@ -347,6 +359,10 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
             display_path: path,
             bytes,
             pages,
+            use_layout,
+            use_seal,
+            use_table,
+            use_formula,
             stamp,
         }));
     }
@@ -427,6 +443,10 @@ pub(crate) async fn execute_bound_async_with_exchange(
                 display_path: prepared.display_path,
                 bytes: prepared.bytes,
                 pages: prepared.pages.as_deref(),
+                use_layout: prepared.use_layout,
+                use_seal: prepared.use_seal,
+                use_table: prepared.use_table,
+                use_formula: prepared.use_formula,
                 service,
                 sender: events,
                 digest: prepared.stamp.as_ref().map(FileReadStamp::sha256_hex),
@@ -454,6 +474,10 @@ async fn finish_pdf(
         display_path: prepared.display_path,
         bytes: prepared.bytes,
         pages: prepared.pages.as_deref(),
+        use_layout: prepared.use_layout,
+        use_seal: prepared.use_seal,
+        use_table: prepared.use_table,
+        use_formula: prepared.use_formula,
         service,
         sender: events,
         digest: prepared.stamp.as_ref().map(FileReadStamp::sha256_hex),
@@ -1026,6 +1050,10 @@ mod tests {
                     backend: Some("test".into()),
                     applied_rotation: None,
                     pipeline_stages: Vec::new(),
+                    layout_regions: Vec::new(),
+                    seal_lines: Vec::new(),
+                    tables: Vec::new(),
+                    formulas: Vec::new(),
                 })
             })
         }
@@ -1084,6 +1112,10 @@ mod tests {
                 pipeline_stages: vec!["rendering".into(), "det".into(), "rec".into()],
                 truncated: false,
                 dropped_low_confidence: 0,
+                layout_regions: Vec::new(),
+                seal_lines: Vec::new(),
+                tables: Vec::new(),
+                formulas: Vec::new(),
             },
         )
         .unwrap();

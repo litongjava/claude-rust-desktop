@@ -57,10 +57,25 @@ pub struct Request {
     /// Requires the optional text-line classifier model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_cls: Option<bool>,
-    /// Reserved for the optional UVDoc unwarp stage. Skipped while no unwarp
-    /// model is installed.
+    /// Optional UVDoc unwarp stage. Skipped while no unwarp model is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_unwarp: Option<bool>,
+    /// Optional whole-page layout analysis (`PP-DocLayoutV4.onnx`), returning
+    /// region categories, reading order, and 4-point polygons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_layout: Option<bool>,
+    /// Optional seal text detection and curved-text unwrapping
+    /// (`PP-OCRv4_server_seal_det.onnx`), recognizing curved official stamps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_seal: Option<bool>,
+    /// Optional table structure recognition (`SLANet_plus.onnx`), returning
+    /// `<table>...</table>` HTML for detected table regions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_table: Option<bool>,
+    /// Optional mathematical formula recognition (`PP-FormulaNet_plus-S.onnx`),
+    /// returning LaTeX strings for detected formula regions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_formula: Option<bool>,
     /// Explicit clockwise rotation (0, 90, 180 or 270 degrees) applied before
     /// detection. Takes priority over `use_doc_ori`. Any other value is
     /// rejected with `unsupported_input`.
@@ -138,6 +153,59 @@ pub struct Response {
     /// then `det`, then optional `cls`, then `rec`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pipeline_stages: Vec<String>,
+    /// Optional document layout regions from `PP-DocLayoutV4.onnx`, sorted in
+    /// reading order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout_regions: Vec<LayoutRegion>,
+    /// Optional seal text lines recognized after curved-text unwrapping
+    /// (`PP-OCRv4_server_seal_det.onnx`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seal_lines: Vec<SealLine>,
+    /// Optional recognized tables (`SLANet_plus.onnx`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<TableResult>,
+    /// Optional recognized mathematical formulas (`PP-FormulaNet_plus-S.onnx`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formulas: Vec<FormulaResult>,
+}
+
+/// One recognized table region with its HTML representation and 4-point
+/// polygon in source image pixel coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TableResult {
+    pub html: String,
+    pub score: f32,
+    pub polygon: [[f32; 2]; 4],
+}
+
+/// One recognized mathematical formula region with its LaTeX string and
+/// 4-point polygon in source image pixel coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FormulaResult {
+    pub latex: String,
+    pub kind: String,
+    pub polygon: [[f32; 2]; 4],
+}
+
+/// One recognized text line from a seal/stamp region with its multi-point
+/// contour polygon in source image pixel coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SealLine {
+    pub text: String,
+    pub confidence: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub det_score: Option<f32>,
+    pub polygon: Vec<[f32; 2]>,
+}
+
+/// One detected document layout region with its category, reading order, and
+/// 4-point polygon in source image pixel coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LayoutRegion {
+    pub label: String,
+    pub score: f32,
+    pub order: usize,
+    pub polygon: [[f32; 2]; 4],
 }
 
 /// A streamed progress frame written before the final response line.
@@ -211,6 +279,10 @@ impl Response {
             backend: None,
             applied_rotation: None,
             pipeline_stages: Vec::new(),
+            layout_regions: Vec::new(),
+            seal_lines: Vec::new(),
+            tables: Vec::new(),
+            formulas: Vec::new(),
         }
     }
 }
@@ -299,6 +371,10 @@ mod tests {
             use_doc_ori: None,
             use_cls: None,
             use_unwarp: None,
+            use_layout: None,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             rotate: None,
             pdf_path: Some(r"C:\文档\河南省自然资源厅\报告.pdf".into()),
             page: Some(27),
@@ -339,6 +415,10 @@ mod tests {
             use_doc_ori: Some(true),
             use_cls: Some(true),
             use_unwarp: None,
+            use_layout: None,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             rotate: Some(90),
             pdf_path: None,
             page: None,

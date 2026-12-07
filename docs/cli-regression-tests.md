@@ -2464,3 +2464,21 @@ cargo test --offline -p deepseek-code-ocr-worker
 cargo test --offline -p deepseek-code-core --lib -- ocr::pdf::
 node --check scripts/prepare-ocr-package.mjs
 ```
+
+### I59. `PP-DocLayoutV4` 版面、`PP-OCRv4` 印章、`SLANet_plus` 表格与 `PP-FormulaNet_plus-S` 公式识别
+
+改动范围：`crates/ocr-protocol/src/lib.rs`、`crates/ocr-worker/src/{layout,seal,table,formula,model,main}.rs`、`crates/core/src/ocr/{mod,pdf}.rs`、`crates/core/src/tools/{ocr,read}.rs`、`scripts/prepare-ocr-package.mjs`、`docs/ocr-ppocrv6-small-rust.md`。
+
+1. **版面分析（`PP-DocLayoutV4.onnx`）**：请求传 `use_layout: true` 且模型存在时，输出 25 类区域（含 `seal`、`table`、`display_formula`、`inline_formula`）、4 点多边形轮廓与 D²RO 阅读顺序，并按版面顺序重排 OCR 文字行；模型缺失时静默跳过。
+2. **印章模式（`PP-OCRv4_server_seal_det.onnx` / `PP-OCRv4_mobile_seal_det.onnx`）**：请求传 `use_seal: true` 且模型存在时，对 `layout` 检出的 `seal` 区域（或整页）运行 DBNet 印章检测，对弧形文字执行 Kasa 圆弧拟合与极坐标几何展平、对直线印章文字直接最小外接矩形裁切，交由 `PP-OCRv6_rec_small.onnx` 识别并随 `seal_lines`（含多点轮廓）返回；桌面端默认优先 `server`，Android / Termux / proot 自动优先 `mobile`（支持 `DC_OCR_SEAL_MODEL=mobile|server|auto` 覆盖），仅安装其一时自动回退加载。
+3. **表格结构识别（`SLANet_plus.onnx`）**：请求传 `use_table: true` 且模型存在时，预测表格 HTML 结构与单元格框，并将 OCR 文字行匹配填入对应单元格，返回 `tables`（完整 `<table>...</table>` HTML）。
+4. **数学公式识别（`PP-FormulaNet_plus-S.onnx` + `unimernet_tokenizer.json`）**：请求传 `use_formula: true` 且模型与词表均存在时，对公式区域做白底居中归一化推理并按 BPE 词表解码为 LaTeX，返回 `formulas`。
+5. **工具参数与缓存隔离**：`OcrImage` 与 `Read`（扫描 PDF）均暴露可选 `use_layout` / `use_seal` / `use_table` / `use_formula` 布尔参数；`OcrImage` 返回对应结构化字段，`Read` 附加 `[Table]` / `[Formula]` / `[Seal]` 段并按开关后缀隔离磁盘页缓存。
+
+验证命令：
+
+```bash
+cargo test --offline -p deepseek-code-ocr-protocol -p deepseek-code-ocr-worker
+cargo test --offline -p deepseek-code-core --lib -- ocr::
+node --check scripts/prepare-ocr-package.mjs
+```

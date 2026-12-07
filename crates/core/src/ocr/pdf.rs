@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
-use deepseek_code_ocr_protocol::{ErrorCode, Line, WorkerProgress};
+use deepseek_code_ocr_protocol::{
+    ErrorCode, FormulaResult, LayoutRegion, Line, SealLine, TableResult, WorkerProgress,
+};
 use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 use tokio::sync::mpsc;
@@ -583,13 +585,49 @@ pub struct CachedPage {
     pub truncated: bool,
     #[serde(default)]
     pub dropped_low_confidence: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout_regions: Vec<LayoutRegion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seal_lines: Vec<SealLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<TableResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formulas: Vec<FormulaResult>,
 }
 
-/// `<cache_dir>/<pdf_sha256>/p0001_dpi150_v2.json`.
+/// `<cache_dir>/<pdf_sha256>/p0001_dpi150_v2.json` (plus optional `_layout` /
+/// `_seal` / `_table` / `_formula` suffixes when those optional stages are enabled).
 pub fn cache_path(directory: &Path, pdf_sha256: &str, page: u32, dpi: u16) -> PathBuf {
+    cache_path_with_options(directory, pdf_sha256, page, dpi, false, false, false, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cache_path_with_options(
+    directory: &Path,
+    pdf_sha256: &str,
+    page: u32,
+    dpi: u16,
+    use_layout: bool,
+    use_seal: bool,
+    use_table: bool,
+    use_formula: bool,
+) -> PathBuf {
+    let mut suffix = String::new();
+    if use_layout {
+        suffix.push_str("_layout");
+    }
+    if use_seal {
+        suffix.push_str("_seal");
+    }
+    if use_table {
+        suffix.push_str("_table");
+    }
+    if use_formula {
+        suffix.push_str("_formula");
+    }
     directory
         .join(pdf_sha256)
-        .join(format!("p{page:04}_dpi{dpi}_v{CACHE_VERSION}.json"))
+        .join(format!("p{page:04}_dpi{dpi}{suffix}_v{CACHE_VERSION}.json"))
 }
 
 /// Reads one cached page. Invalid JSON, a version mismatch, or a page/DPI
@@ -600,7 +638,31 @@ pub fn read_cached_page(
     page: u32,
     dpi: u16,
 ) -> Option<CachedPage> {
-    let bytes = std::fs::read(cache_path(directory, pdf_sha256, page, dpi)).ok()?;
+    read_cached_page_with_options(directory, pdf_sha256, page, dpi, false, false, false, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn read_cached_page_with_options(
+    directory: &Path,
+    pdf_sha256: &str,
+    page: u32,
+    dpi: u16,
+    use_layout: bool,
+    use_seal: bool,
+    use_table: bool,
+    use_formula: bool,
+) -> Option<CachedPage> {
+    let bytes = std::fs::read(cache_path_with_options(
+        directory,
+        pdf_sha256,
+        page,
+        dpi,
+        use_layout,
+        use_seal,
+        use_table,
+        use_formula,
+    ))
+    .ok()?;
     let cached: CachedPage = serde_json::from_slice(&bytes).ok()?;
     (cached.page == page && cached.dpi == dpi).then_some(cached)
 }
@@ -613,22 +675,75 @@ pub fn write_cached_page(
     pdf_sha256: &str,
     cached: &CachedPage,
 ) -> std::io::Result<()> {
-    write_cached_page_with(directory, pdf_sha256, cached, |from, to| {
-        std::fs::rename(from, to)
-    })
+    write_cached_page_with_options(directory, pdf_sha256, cached, false, false, false, false)
 }
 
-/// The rename is injectable so a test can force the lost-race branch. A lost
-/// rename is a success only when the winning target validates; otherwise the
-/// original rename error is returned and only this writer's temporary file is
-/// removed.
+#[allow(clippy::too_many_arguments)]
+pub fn write_cached_page_with_options(
+    directory: &Path,
+    pdf_sha256: &str,
+    cached: &CachedPage,
+    use_layout: bool,
+    use_seal: bool,
+    use_table: bool,
+    use_formula: bool,
+) -> std::io::Result<()> {
+    write_cached_page_with_target(
+        directory,
+        pdf_sha256,
+        cached,
+        use_layout,
+        use_seal,
+        use_table,
+        use_formula,
+        |from, to| std::fs::rename(from, to),
+    )
+}
+
+#[cfg(test)]
 fn write_cached_page_with(
     directory: &Path,
     pdf_sha256: &str,
     cached: &CachedPage,
     rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let target = cache_path(directory, pdf_sha256, cached.page, cached.dpi);
+    write_cached_page_with_target(
+        directory,
+        pdf_sha256,
+        cached,
+        false,
+        false,
+        false,
+        false,
+        rename,
+    )
+}
+
+/// The rename is injectable so a test can force the lost-race branch. A lost
+/// rename is a success only when the winning target validates; otherwise the
+/// original rename error is returned and only this writer's temporary file is
+/// removed.
+#[allow(clippy::too_many_arguments)]
+fn write_cached_page_with_target(
+    directory: &Path,
+    pdf_sha256: &str,
+    cached: &CachedPage,
+    use_layout: bool,
+    use_seal: bool,
+    use_table: bool,
+    use_formula: bool,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let target = cache_path_with_options(
+        directory,
+        pdf_sha256,
+        cached.page,
+        cached.dpi,
+        use_layout,
+        use_seal,
+        use_table,
+        use_formula,
+    );
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -649,7 +764,18 @@ fn write_cached_page_with(
     })?;
     if let Err(rename_error) = rename(&temporary, &target) {
         let _ = std::fs::remove_file(&temporary);
-        if read_cached_page(directory, pdf_sha256, cached.page, cached.dpi).is_none() {
+        if read_cached_page_with_options(
+            directory,
+            pdf_sha256,
+            cached.page,
+            cached.dpi,
+            use_layout,
+            use_seal,
+            use_table,
+            use_formula,
+        )
+        .is_none()
+        {
             return Err(rename_error);
         }
     }
@@ -662,6 +788,10 @@ pub struct PdfSettings {
     pub dpi: u16,
     pub batch_pages: usize,
     pub cache_dir: Option<PathBuf>,
+    pub use_layout: bool,
+    pub use_seal: bool,
+    pub use_table: bool,
+    pub use_formula: bool,
 }
 
 impl PdfSettings {
@@ -673,12 +803,20 @@ impl PdfSettings {
                     dpi: config.pdf_dpi.clamp(72, 300) as u16,
                     batch_pages: config.pdf_batch_pages.max(1),
                     cache_dir: config.pdf_cache_dir.clone(),
+                    use_layout: false,
+                    use_seal: false,
+                    use_table: false,
+                    use_formula: false,
                 }
             }
             None => Self {
                 dpi: 150,
                 batch_pages: 5,
                 cache_dir: None,
+                use_layout: false,
+                use_seal: false,
+                use_table: false,
+                use_formula: false,
             },
         }
     }
@@ -712,6 +850,10 @@ pub struct PdfReadRequest<'a> {
     /// The exact bytes the Read authorized. Moved into blocking analysis.
     pub bytes: Vec<u8>,
     pub pages: Option<&'a str>,
+    pub use_layout: bool,
+    pub use_seal: bool,
+    pub use_table: bool,
+    pub use_formula: bool,
     pub service: Option<&'a OcrService>,
     pub sender: mpsc::Sender<EngineEvent>,
     /// SHA-256 captured by a tracked Read; computed in analysis when absent.
@@ -803,7 +945,16 @@ fn prepare_pdf(
     let mut cached = BTreeMap::new();
     if let Some(directory) = &settings.cache_dir {
         for page in &scanned {
-            if let Some(entry) = read_cached_page(directory, &sha256, *page, settings.dpi) {
+            if let Some(entry) = read_cached_page_with_options(
+                directory,
+                &sha256,
+                *page,
+                settings.dpi,
+                settings.use_layout,
+                settings.use_seal,
+                settings.use_table,
+                settings.use_formula,
+            ) {
                 cached.insert(*page, entry);
             }
         }
@@ -852,7 +1003,11 @@ fn prepare_pdf(
 /// `partial`.
 pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> {
     let path_display = request.display_path.display().to_string();
-    let settings = PdfSettings::from_service(request.service);
+    let mut settings = PdfSettings::from_service(request.service);
+    settings.use_layout = request.use_layout;
+    settings.use_seal = request.use_seal;
+    settings.use_table = request.use_table;
+    settings.use_formula = request.use_formula;
     let pages = request.pages.map(str::to_owned);
     let digest = request.digest.clone();
     let service = request.service;
@@ -939,7 +1094,16 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                 "using a cached OCR result",
                 cached.backend.clone(),
             );
-            blocks.insert(page, ocr_block(page, &cached.text));
+            blocks.insert(
+                page,
+                ocr_block_full(
+                    page,
+                    &cached.text,
+                    &cached.seal_lines,
+                    &cached.tables,
+                    &cached.formulas,
+                ),
+            );
             ocr_pages += 1;
             progress.page_done();
             continue;
@@ -983,6 +1147,10 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
             // When the optional model is absent, the worker skips this stage.
             let page_options = super::OcrOptions {
                 use_doc_ori: Some(true),
+                use_layout: settings.use_layout.then_some(true),
+                use_seal: settings.use_seal.then_some(true),
+                use_table: settings.use_table.then_some(true),
+                use_formula: settings.use_formula.then_some(true),
                 ..super::OcrOptions::default()
             };
             #[cfg(test)]
@@ -1023,7 +1191,16 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
         match result {
             Ok(text) => {
                 ocr_pages += 1;
-                blocks.insert(page, ocr_block(page, &text.text));
+                blocks.insert(
+                    page,
+                    ocr_block_full(
+                        page,
+                        &text.text,
+                        &text.seal_lines,
+                        &text.tables,
+                        &text.formulas,
+                    ),
+                );
                 write_page_cache(
                     &settings,
                     &pdf_sha,
@@ -1037,6 +1214,10 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                         pipeline_stages: text.pipeline_stages,
                         truncated: text.truncated,
                         dropped_low_confidence: text.dropped_low_confidence,
+                        layout_regions: text.layout_regions,
+                        seal_lines: text.seal_lines,
+                        tables: text.tables,
+                        formulas: text.formulas,
                     },
                 );
                 progress.page_done();
@@ -1059,6 +1240,10 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                         pipeline_stages: Vec::new(),
                         truncated: false,
                         dropped_low_confidence: 0,
+                        layout_regions: Vec::new(),
+                        seal_lines: Vec::new(),
+                        tables: Vec::new(),
+                        formulas: Vec::new(),
                     },
                 );
                 progress.page_done();
@@ -1111,7 +1296,15 @@ fn write_page_cache(settings: &PdfSettings, sha: &str, cached: CachedPage) {
     };
     // A cache failure never fails the read; the page is simply recognized
     // again next time.
-    if let Err(error) = write_cached_page(directory, sha, &cached) {
+    if let Err(error) = write_cached_page_with_options(
+        directory,
+        sha,
+        &cached,
+        settings.use_layout,
+        settings.use_seal,
+        settings.use_table,
+        settings.use_formula,
+    ) {
         tracing::warn!(
             module = "Ocr",
             "cannot cache PDF page {}: {error}",
@@ -1121,12 +1314,55 @@ fn write_page_cache(settings: &PdfSettings, sha: &str, cached: CachedPage) {
 }
 
 fn ocr_block(page: u32, text: &str) -> String {
+    ocr_block_full(page, text, &[], &[], &[])
+}
+
+fn ocr_block_full(
+    page: u32,
+    text: &str,
+    seal_lines: &[SealLine],
+    tables: &[TableResult],
+    formulas: &[FormulaResult],
+) -> String {
     let text = text.trim_end();
-    if text.is_empty() {
+    let has_extra = !seal_lines.is_empty() || !tables.is_empty() || !formulas.is_empty();
+    let mut out = if text.is_empty() && !has_extra {
         format!("--- Page {page} (OCR) ---\n[Page {page}: no text detected on this scanned page]")
+    } else if text.is_empty() {
+        format!("--- Page {page} (OCR) ---")
     } else {
         format!("--- Page {page} (OCR) ---\n{text}")
+    };
+    if !tables.is_empty() {
+        for table in tables {
+            let trimmed = table.html.trim();
+            if !trimmed.is_empty() {
+                out.push_str("\n[Table]\n");
+                out.push_str(trimmed);
+            }
+        }
     }
+    if !formulas.is_empty() {
+        out.push_str("\n[Formula]");
+        for formula in formulas {
+            let trimmed = formula.latex.trim();
+            if !trimmed.is_empty() {
+                out.push('\n');
+                out.push_str(trimmed);
+            }
+        }
+    }
+    if !seal_lines.is_empty() {
+        out.push_str("\n[Seal]");
+        for line in seal_lines {
+            let trimmed = line.text.trim();
+            if !trimmed.is_empty() {
+                out.push('\n');
+                out.push_str(trimmed);
+            }
+        }
+    }
+    out
 }
 
 fn failed_block(page: u32, message: &str) -> String {
@@ -1352,6 +1588,10 @@ mod tests {
             pipeline_stages: Vec::new(),
             truncated: false,
             dropped_low_confidence: 0,
+            layout_regions: Vec::new(),
+            seal_lines: Vec::new(),
+            tables: Vec::new(),
+            formulas: Vec::new(),
         }
     }
 
@@ -1368,6 +1608,10 @@ mod tests {
             backend: Some("test".into()),
             applied_rotation: None,
             pipeline_stages: Vec::new(),
+            layout_regions: Vec::new(),
+            seal_lines: Vec::new(),
+            tables: Vec::new(),
+            formulas: Vec::new(),
         }
     }
 
@@ -1413,6 +1657,10 @@ mod tests {
             display_path,
             bytes,
             pages,
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service,
             sender,
             digest: None,
@@ -1998,6 +2246,10 @@ mod tests {
             display_path: original.clone(),
             bytes: a.clone(),
             pages: Some("1-3"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2036,6 +2288,10 @@ mod tests {
             display_path: original,
             bytes: a,
             pages: Some("1-3"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(crashing.as_ref()),
             sender,
             digest: Some(sha_a),
@@ -2075,6 +2331,10 @@ mod tests {
             display_path: original,
             bytes,
             pages: Some("1-3"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2105,6 +2365,10 @@ mod tests {
             display_path: original,
             bytes,
             pages: Some("1-3"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2141,7 +2405,11 @@ mod tests {
                 display_path: original,
                 bytes,
                 pages: Some("1-2"),
-                service: Some(service.as_ref()),
+                use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
+            service: Some(service.as_ref()),
                 sender,
                 digest: None,
                 exchange: Some(&mut exchange),
@@ -2190,7 +2458,11 @@ mod tests {
                 display_path: PathBuf::from("scan.pdf"),
                 bytes,
                 pages: Some("1"),
-                service: Some(service.as_ref()),
+                use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
+            service: Some(service.as_ref()),
                 sender,
                 digest: None,
                 exchange: Some(&mut exchange),
@@ -2226,6 +2498,10 @@ mod tests {
             display_path: PathBuf::from("scan.pdf"),
             bytes,
             pages: Some("1"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(service.as_ref()),
             sender,
             digest: None,
@@ -2264,7 +2540,11 @@ mod tests {
                 display_path: PathBuf::from("scan.pdf"),
                 bytes,
                 pages: Some("1"),
-                service: Some(service.as_ref()),
+                use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
+            service: Some(service.as_ref()),
                 sender,
                 digest: None,
                 exchange: Some(&mut exchange),
@@ -2310,7 +2590,11 @@ mod tests {
                 display_path: PathBuf::from("scan.pdf"),
                 bytes,
                 pages: Some("1"),
-                service: Some(service.as_ref()),
+                use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
+            service: Some(service.as_ref()),
                 sender,
                 digest: None,
                 exchange: Some(&mut exchange),
@@ -2339,6 +2623,10 @@ mod tests {
             display_path: PathBuf::from("scan.pdf"),
             bytes,
             pages: Some("1"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(service.as_ref()),
             sender,
             digest: Some(sha),
@@ -2387,6 +2675,10 @@ mod tests {
             display_path: PathBuf::from("scan.pdf"),
             bytes,
             pages: Some("1-4"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(service.as_ref()),
             sender,
             digest: Some(sha),
@@ -2427,6 +2719,10 @@ mod tests {
             display_path: PathBuf::from("scan.pdf"),
             bytes,
             pages: Some("1-3"),
+            use_layout: false,
+            use_seal: false,
+            use_table: false,
+            use_formula: false,
             service: Some(service.as_ref()),
             sender,
             digest: Some(sha.clone()),
