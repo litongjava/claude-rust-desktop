@@ -228,7 +228,9 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
     let before = tool_content(&f.requests.lock().unwrap()[0]);
     assert!(before.as_str().unwrap().contains("still pending"));
     let estimated = fill_window(&f)?;
-    for (margin, fits) in [(12_000, false), (23_000, true)] {
+    // The fitting margin also covers the tool definitions sent with the
+    // request, which grow with the default shell's description.
+    for (margin, fits) in [(12_000, false), (24_000, true)] {
         f.provider.models[0].context_window = Some((estimated + margin) as u32);
         let request: ChatRequest = serde_json::from_value(json!({
             "conversation_id":f.id, "messages":f.store.model_history(&f.id,&f.provider.api_format)?,
