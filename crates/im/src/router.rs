@@ -13,7 +13,9 @@
 //! - `/compact`           Compact context of the bound session
 
 use crate::i18n::t;
-use crate::agent_port::{AgentPort, ModelSelection, PromptMode, SessionSummary};
+use crate::agent_port::{
+    AgentPort, ImRestartRequest, ModelSelection, PromptMode, RestartSupport, SessionSummary,
+};
 use crate::channel::ChatTarget;
 use crate::state::{ImStateStore, SessionBinding};
 use crate::{ImError, ImResult};
@@ -122,6 +124,11 @@ impl SessionRouter {
                 "/compact" => {
                     return Ok(RouteOutcome::Reply(
                         self.cmd_compact(&conv_key).await?,
+                    ));
+                }
+                "/restart" => {
+                    return Ok(RouteOutcome::Reply(
+                        self.cmd_restart(target, &conv_key, arg).await?,
                     ));
                 }
                 _ => {
@@ -803,6 +810,50 @@ impl SessionRouter {
         let summary = self.agent.compact(&binding.session_id).await?;
         Ok(crate::tf!("🗜️ Context compacted: {summary}", "🗜️ 上下文压缩完成：{summary}"))
     }
+
+    async fn cmd_restart(
+        &self,
+        target: &ChatTarget,
+        conv_key: &str,
+        arg: &str,
+    ) -> ImResult<String> {
+        let trimmed = arg.trim();
+        let auto_continue = match trimmed {
+            "" => false,
+            "--continue" | "continue" => true,
+            _ => {
+                return Ok(t(
+                    "Usage: /restart [--continue]",
+                    "用法：/restart [--continue]",
+                )
+                .to_string());
+            }
+        };
+        let binding = self.state.get_binding(conv_key).await;
+        let req = ImRestartRequest {
+            target: target.clone(),
+            session_id: binding.as_ref().map(|b| b.session_id.clone()),
+            workspace_path: binding.and_then(|b| b.workspace_path),
+            auto_continue,
+            reason: None,
+        };
+        match self.agent.request_restart(req).await? {
+            RestartSupport::Scheduled => Ok(if auto_continue {
+                t(
+                    "🔄 Restarting `dcl im run`… will automatically continue this session once back online.",
+                    "🔄 正在重启 `dcl im run`，重启完成后将自动继续当前会话…",
+                )
+                .to_string()
+            } else {
+                t(
+                    "🔄 Restarting `dcl im run`…",
+                    "🔄 正在重启 `dcl im run`…",
+                )
+                .to_string()
+            }),
+            RestartSupport::Unsupported(msg) => Ok(msg),
+        }
+    }
 }
 
 /// Validate a workspace path: must be absolute, exist, be a directory, and not root.
@@ -850,6 +901,7 @@ fn help_text_in(chinese: bool) -> String {
             "/workspace <path>  Switch workspace",
             "/current           Show current session",
             "/compact           Compact context",
+            "/restart [--continue] Restart `dcl im run` (optional auto-continue)",
             "/cancel            Stop the current reply",
             "/help              Show this help",
         ]
@@ -866,6 +918,7 @@ fn help_text_in(chinese: bool) -> String {
         "/workspace <路径> 切换工作区",
         "/current         查看当前会话",
         "/compact         压缩上下文",
+        "/restart [--continue] 重启 `dcl im run`（可自动继续当前会话）",
         "/cancel          停止当前生成",
         "/help            显示帮助",
     ]
@@ -1172,5 +1225,36 @@ mod tests {
         };
         assert_eq!(session_id, "cli-session-9999");
         assert_eq!(workspace_path, Some(PathBuf::from("/tmp/repo-a")));
+    }
+
+    #[tokio::test]
+    async fn restart_command_reports_unsupported_on_non_im_run_hosts_and_validates_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ImStateStore::open(dir.path().join("state.json")).unwrap());
+        let agent = Arc::new(MockAgent::default());
+        let router = SessionRouter::new(agent, state);
+        let user = ChatTarget {
+            channel_id: "wechat".into(),
+            account_id: "bot-a".into(),
+            chat_id: "user-a".into(),
+            thread_id: None,
+        };
+
+        // Invalid argument shows usage.
+        let RouteOutcome::Reply(usage) = router.route(&user, "/restart --bogus", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(usage.contains("/restart [--continue]"), "{usage}");
+
+        // Default AgentPort implementation (Desktop/server/non-`dcl im run`) returns Unsupported.
+        let RouteOutcome::Reply(unsupported) = router.route(&user, "/restart", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(unsupported.contains("dcl im run"), "{unsupported}");
+
+        let RouteOutcome::Reply(unsupported_cont) = router.route(&user, "/restart --continue", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(unsupported_cont.contains("dcl im run"), "{unsupported_cont}");
     }
 }

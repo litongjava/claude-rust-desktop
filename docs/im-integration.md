@@ -47,6 +47,8 @@ dcl im run --workspace /path/to/project --model deepseek-chat
 # 停止当前正在运行的 `dcl im run` 并重新启动（支持 `--detach` 后台拉起，未传参时沿用旧进程的工作区与模型）
 dcl im restart
 dcl im restart --detach
+# 在微信/IM 对话内也可直接发送 `/restart` 或 `/restart --continue`（或由模型调用 `Restart` 工具），
+# 仅在 `dcl im run` 宿主下生效；非 `dcl im run`（如 Desktop / `dcd-server`）会返回不支持提示而不中断宿主。
 
 # 查看内置渠道状态
 dcl im status

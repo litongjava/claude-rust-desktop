@@ -9,7 +9,10 @@
 //!   numbered text prompts, and reply overflow (> `max_reply_chars`) split by paragraph.
 
 use crate::i18n::t;
-use crate::agent_port::{AgentPort, AgentTurnEvent, PermissionDecision, PromptInput, PromptOrigin};
+use crate::agent_port::{
+    AgentPort, AgentTurnEvent, ImRestartRequest, PermissionDecision, PromptInput, PromptMode,
+    PromptOrigin, RestartSupport,
+};
 use crate::channel::{
     ActionButton, Attachment, AttachmentKind, ButtonMode, CardActionEvent, ChannelStatus,
     ChatTarget, ImChannel, InboundEvent, InboundMessage, LoginSession, OutboundMessage, StreamMode,
@@ -459,6 +462,7 @@ impl ImHub {
             });
         }
 
+        let workspace_for_restart = input.workspace_path.clone();
         let mut stream = match self.agent.prompt(&session_id, input).await {
             Ok(s) => s,
             Err(err) => {
@@ -472,6 +476,7 @@ impl ImHub {
 
         let mut accumulated = String::new();
         let mut completed = false;
+        let mut restart_requested: Option<(bool, Option<String>)> = None;
         let mut live_receipt = None;
         let mut last_edit = Instant::now() - STREAM_EDIT_MIN_INTERVAL;
         // Mid-turn intermediate progress budget (bounded on quota-limited channels like WeChat).
@@ -597,6 +602,12 @@ impl ImHub {
                     }
                     break;
                 }
+                AgentTurnEvent::RestartRequested {
+                    auto_continue,
+                    reason,
+                } => {
+                    restart_requested = Some((auto_continue, reason));
+                }
                 AgentTurnEvent::TurnFailed { error } => {
                     accumulated = crate::tf!("❌ Error: {error}", "❌ 执行出错：{error}");
                     break;
@@ -613,51 +624,143 @@ impl ImHub {
         let _ = self.interactions.clear(&conv_key).await;
 
         let final_text = accumulated.trim().to_string();
-        if final_text.is_empty() {
-            return Ok(());
-        }
-
-        let effective_limit = caps.max_text_chars.min(max_reply_chars);
-        if completed && caps.stream_mode == StreamMode::None {
-            if let Some(messages) = ch.format_final_reply(&final_text, effective_limit) {
-                for msg in messages {
-                    self.send_and_cache(&ch, &target, msg).await?;
+        if !final_text.is_empty() {
+            let effective_limit = caps.max_text_chars.min(max_reply_chars);
+            let mut handled_custom = false;
+            if completed && caps.stream_mode == StreamMode::None {
+                if let Some(messages) = ch.format_final_reply(&final_text, effective_limit) {
+                    for msg in messages {
+                        self.send_and_cache(&ch, &target, msg).await?;
+                    }
+                    handled_custom = true;
                 }
-                return Ok(());
             }
-        }
-        if final_text.chars().count() > effective_limit {
-            let chunks = split_by_paragraphs(&final_text, effective_limit);
-            if let Some(receipt) = live_receipt {
-                let mut iter = chunks.into_iter();
-                if let Some(first) = iter.next() {
-                    let _ = ch.edit(&target, &receipt, OutboundMessage::text(first.clone())).await;
+            if !handled_custom {
+                if final_text.chars().count() > effective_limit {
+                    let chunks = split_by_paragraphs(&final_text, effective_limit);
+                    if let Some(receipt) = live_receipt {
+                        let mut iter = chunks.into_iter();
+                        if let Some(first) = iter.next() {
+                            let _ = ch.edit(&target, &receipt, OutboundMessage::text(first.clone())).await;
+                            let _ = self
+                                .state
+                                .record_sent(&conv_key, receipt.message_id, first)
+                                .await;
+                            for chunk in iter {
+                                self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
+                                    .await?;
+                            }
+                        }
+                    } else {
+                        for chunk in chunks {
+                            self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
+                                .await?;
+                        }
+                    }
+                } else if let Some(receipt) = live_receipt {
+                    let _ = ch.edit(&target, &receipt, OutboundMessage::text(final_text.clone())).await;
                     let _ = self
                         .state
-                        .record_sent(&conv_key, receipt.message_id, first)
+                        .record_sent(&conv_key, receipt.message_id, final_text)
                         .await;
-                    for chunk in iter {
-                        self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
-                            .await?;
-                    }
-                }
-            } else {
-                for chunk in chunks {
-                    self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
+                } else {
+                    self.send_and_cache(&ch, &target, OutboundMessage::text(final_text))
                         .await?;
                 }
             }
-        } else if let Some(receipt) = live_receipt {
-            let _ = ch.edit(&target, &receipt, OutboundMessage::text(final_text.clone())).await;
-            let _ = self
-                .state
-                .record_sent(&conv_key, receipt.message_id, final_text)
-                .await;
-        } else {
-            self.send_and_cache(&ch, &target, OutboundMessage::text(final_text))
-                .await?;
         }
 
+        if let Some((auto_continue, reason)) = restart_requested {
+            let req = ImRestartRequest {
+                target: target.clone(),
+                session_id: Some(session_id.clone()),
+                workspace_path: workspace_for_restart,
+                auto_continue,
+                reason,
+            };
+            match self.agent.request_restart(req).await? {
+                RestartSupport::Scheduled => {
+                    let notice = if auto_continue {
+                        t(
+                            "🔄 Restarting `dcl im run`… will automatically continue this session once back online.",
+                            "🔄 正在重启 `dcl im run`，重启完成后将自动继续当前会话…",
+                        )
+                    } else {
+                        t("🔄 Restarting `dcl im run`…", "🔄 正在重启 `dcl im run`…")
+                    };
+                    let _ = self
+                        .send_and_cache(&ch, &target, OutboundMessage::text(notice))
+                        .await;
+                }
+                RestartSupport::Unsupported(msg) => {
+                    let _ = self
+                        .send_and_cache(&ch, &target, OutboundMessage::text(msg))
+                        .await;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Execute the post-restart notification or automatic `/continue` turn after a
+    /// `dcl im run` process relaunches from a saved [`ImRestartRequest`].
+    pub async fn handle_post_restart(&self, req: ImRestartRequest) -> ImResult<()> {
+        let ch = self.get_channel(&req.target.channel_id).await?;
+        let max_reply_chars = self.state.read(|s| s.settings.max_reply_chars).await;
+        if req.auto_continue {
+            if let Some(session_id) = req.session_id {
+                let notice = t(
+                    "✅ `dcl im run` restarted; continuing this session…",
+                    "✅ `dcl im run` 已重启完成，正在自动继续当前会话…",
+                );
+                let _ = self
+                    .send_and_cache(&ch, &req.target, OutboundMessage::text(notice))
+                    .await;
+                let prompt_text = match req.reason.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(reason) => format!(
+                        "Restart complete ({reason}). Please continue the previous task."
+                    ),
+                    None => "Restart complete. Please continue the previous task.".to_string(),
+                };
+                return self
+                    .execute_turn(
+                        ch,
+                        req.target,
+                        session_id,
+                        PromptInput {
+                            text: prompt_text,
+                            attachments: Vec::new(),
+                            mode: PromptMode::Queue,
+                            workspace_path: req.workspace_path,
+                            quote_text: None,
+                            origin: None,
+                        },
+                        max_reply_chars,
+                    )
+                    .await;
+            }
+        }
+        let notice = t(
+            "✅ `dcl im run` restarted and ready; waiting for your input.",
+            "✅ `dcl im run` 已重启完成，等待你的输入。",
+        );
+        if self
+            .send_and_cache(&ch, &req.target, OutboundMessage::text(notice))
+            .await
+            .is_err()
+        {
+            let _ = self
+                .state
+                .enqueue_pending_notification(PendingNotification {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    target: req.target,
+                    text: notice.to_string(),
+                    file_path: None,
+                    created_at: Utc::now(),
+                })
+                .await;
+        }
         Ok(())
     }
 

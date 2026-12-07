@@ -5,7 +5,7 @@
 //! - In CLI (`dcl`), a CLI adapter can implement this over `Session`.
 //! - In tests, a lightweight `MockAgentPort` drives the entire `ImHub` end-to-end.
 
-use crate::channel::Attachment;
+use crate::channel::{Attachment, ChatTarget};
 use crate::ImResult;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -119,6 +119,29 @@ pub struct QuestionOption {
     pub description: String,
 }
 
+/// Request to restart the hosting IM daemon (supported only under `dcl im run`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImRestartRequest {
+    pub target: ChatTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<PathBuf>,
+    #[serde(default)]
+    pub auto_continue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Whether the current host supports restarting itself from an IM command/tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartSupport {
+    /// Host accepted the restart request and will shut down and relaunch.
+    Scheduled,
+    /// Host is not a standalone `dcl im run` daemon (e.g. Desktop / server).
+    Unsupported(String),
+}
+
 /// Events emitted by an active agent turn to [`crate::hub::ImHub`].
 #[derive(Debug, Clone)]
 pub enum AgentTurnEvent {
@@ -151,6 +174,11 @@ pub enum AgentTurnEvent {
         question: String,
         options: Vec<QuestionOption>,
         multi_select: bool,
+    },
+    /// The model invoked the `Restart` tool during this turn.
+    RestartRequested {
+        auto_continue: bool,
+        reason: Option<String>,
     },
     TurnCompleted {
         full_text: String,
@@ -207,4 +235,15 @@ pub trait AgentPort: Send + Sync {
         request_id: &str,
         answer: QuestionAnswer,
     ) -> ImResult<()>;
+
+    /// Request a host restart (only supported when running under `dcl im run`).
+    async fn request_restart(&self, _req: ImRestartRequest) -> ImResult<RestartSupport> {
+        Ok(RestartSupport::Unsupported(
+            crate::i18n::t(
+                "Restart is only supported when IM is started via `dcl im run`.",
+                "仅通过 `dcl im run` 启动的 IM 服务支持 `/restart`。",
+            )
+            .to_string(),
+        ))
+    }
 }

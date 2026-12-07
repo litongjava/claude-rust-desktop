@@ -18,8 +18,9 @@ use deepseek_code_core::permissions::{AuditLogger, PermissionManager, Permission
 use deepseek_code_core::runtime::{self, RuntimePaths};
 use deepseek_code_core::cache::FileCache;
 use deepseek_code_im::agent_port::{
-    AgentPort, AgentTurnEvent, ModelCatalog, ModelInfo, ModelSelection, PermissionDecision,
-    PromptInput, QuestionAnswer, QuestionOption, SessionSummary, WorkspaceInfo,
+    AgentPort, AgentTurnEvent, ImRestartRequest, ModelCatalog, ModelInfo, ModelSelection,
+    PermissionDecision, PromptInput, QuestionAnswer, QuestionOption, RestartSupport,
+    SessionSummary, WorkspaceInfo,
 };
 use deepseek_code_im::channel::{AuthState, ImChannel};
 use deepseek_code_im::channels::dingtalk::{DingTalkAccount, DingTalkChannel};
@@ -541,6 +542,26 @@ fn daemon_record_path(im_dir: &Path) -> PathBuf {
     im_dir.join("daemon.json")
 }
 
+fn restart_continue_path(im_dir: &Path) -> PathBuf {
+    im_dir.join("restart_continue.json")
+}
+
+fn write_restart_continue(im_dir: &Path, req: &ImRestartRequest) -> Result<()> {
+    std::fs::create_dir_all(im_dir)?;
+    let path = restart_continue_path(im_dir);
+    let tmp = im_dir.join(format!("restart_continue.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(req)?)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn take_restart_continue(im_dir: &Path) -> Option<ImRestartRequest> {
+    let path = restart_continue_path(im_dir);
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_str(&raw).ok()
+}
+
 fn read_daemon_record(im_dir: &Path) -> Option<DaemonRecord> {
     let raw = std::fs::read_to_string(daemon_record_path(im_dir)).ok()?;
     serde_json::from_str(&raw).ok()
@@ -878,14 +899,15 @@ async fn run_daemon(
         pid: std::process::id(),
         started_at: Utc::now(),
         workspace: default_ws.clone(),
-        model: model_override,
+        model: model_override.clone(),
         data_dir: paths.data_dir.clone(),
     };
     let _ = write_daemon_record(im_dir, &daemon_record);
-    let _pid_guard = DaemonPidGuard {
+    let pid_guard = DaemonPidGuard {
         path: daemon_record_path(im_dir),
         pid: daemon_record.pid,
     };
+    let (restart_tx, restart_rx) = tokio::sync::oneshot::channel::<ImRestartRequest>();
     let agent: Arc<dyn AgentPort> = Arc::new(CliAgentPort {
         paths: paths.clone(),
         db,
@@ -894,9 +916,10 @@ async fn run_daemon(
         default_model: default_model.clone(),
         pending_tools: Arc::new(Mutex::new(HashMap::new())),
         session_models: Arc::new(Mutex::new(HashMap::new())),
+        restart_tx: Arc::new(Mutex::new(Some(restart_tx))),
     });
 
-    let hub = ImHub::new(agent, state.clone(), media_dir.clone());
+    let hub = Arc::new(ImHub::new(agent, state.clone(), media_dir.clone()));
     hub.register_channel(Arc::new(WeChatChannel::new(state.clone(), media_dir.clone())?)).await;
     hub.register_channel(Arc::new(FeishuChannel::feishu(state.clone())?.with_long_connection())).await;
     hub.register_channel(Arc::new(FeishuChannel::lark(state.clone())?.with_long_connection())).await;
@@ -946,7 +969,46 @@ async fn run_daemon(
         println!("Hot-reloading WeChat, Telegram, Slack & QQ accounts... (press Ctrl+C to stop)");
     }
 
-    wait_for_shutdown_signal().await?;
+    if let Some(pending_restart) = take_restart_continue(im_dir) {
+        let hub_c = hub.clone();
+        tokio::spawn(async move {
+            // Give channel pollers/sockets a brief moment to settle after startup.
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            if let Err(err) = hub_c.handle_post_restart(pending_restart).await {
+                eprintln!("[IM] Post-restart continuation failed: {err}");
+            }
+        });
+    }
+
+    let pending_self_restart = tokio::select! {
+        res = wait_for_shutdown_signal() => {
+            res?;
+            None
+        }
+        res = restart_rx => res.ok(),
+    };
+
+    if let Some(req) = pending_self_restart {
+        // Allow the "Restarting..." outbound message to flush before stopping channels.
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        if let Err(err) = write_restart_continue(im_dir, &req) {
+            eprintln!("[IM] Failed to persist restart continuation state: {err}");
+        }
+        println!(
+            "\n{}",
+            t(
+                "Restarting `dcl im run`...",
+                "正在重启 `dcl im run`…"
+            )
+        );
+        for ch_id in BUILTIN_CHANNELS {
+            hub.stop_channel(ch_id).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(pid_guard);
+        return relaunch_im_run(paths, default_ws.as_deref(), model_override.as_deref());
+    }
+
     println!(
         "\n{}",
         t(
@@ -958,7 +1020,36 @@ async fn run_daemon(
         hub.stop_channel(ch_id).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    drop(pid_guard);
     Ok(())
+}
+
+fn relaunch_im_run(
+    paths: &RuntimePaths,
+    workspace: Option<&Path>,
+    model_override: Option<&str>,
+) -> Result<()> {
+    let exe = std::env::current_exe().context("Failed to locate current dcl executable")?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--data-dir").arg(&paths.data_dir);
+    cmd.args(["im", "run"]);
+    if let Some(ws) = workspace {
+        cmd.arg("--workspace").arg(ws);
+    }
+    if let Some(model) = model_override {
+        cmd.arg("--model").arg(model);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = cmd.exec();
+        bail!("Failed to exec new `dcl im run`: {err}");
+    }
+    #[cfg(not(unix))]
+    {
+        cmd.spawn().context("Failed to spawn new `dcl im run`")?;
+        Ok(())
+    }
 }
 
 fn resolve_cli_default_model(
@@ -1000,6 +1091,7 @@ struct CliAgentPort {
     default_model: (Option<String>, String),
     pending_tools: Arc<Mutex<HashMap<String, String>>>,
     session_models: Arc<Mutex<HashMap<String, ModelSelection>>>,
+    restart_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<ImRestartRequest>>>>,
 }
 
 impl CliAgentPort {
@@ -1559,6 +1651,26 @@ impl AgentPort for CliAgentPort {
                         })
                         .await;
                         finished_turn = true;
+                        let restart_req = {
+                            let db_r = db_persist.clone();
+                            let sid_r = sid_log.clone();
+                            tokio::task::spawn_blocking(move || {
+                                deepseek_code_core::services::restart_requests::take(&db_r, &sid_r)
+                                    .ok()
+                                    .flatten()
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        };
+                        if let Some(req) = restart_req {
+                            use deepseek_code_core::services::restart_requests::Request;
+                            let (auto_continue, reason) = match req {
+                                Request::Wait(reason) => (false, (!reason.is_empty()).then_some(reason)),
+                                Request::Continue { reason } => (true, (!reason.is_empty()).then_some(reason)),
+                            };
+                            yield AgentTurnEvent::RestartRequested { auto_continue, reason };
+                        }
                         yield AgentTurnEvent::TurnCompleted { full_text, stop_reason };
                         break;
                     }
@@ -1736,6 +1848,13 @@ impl AgentPort for CliAgentPort {
             .await
             .map_err(ImError::Other)?;
         Ok(())
+    }
+
+    async fn request_restart(&self, req: ImRestartRequest) -> ImResult<RestartSupport> {
+        if let Some(tx) = self.restart_tx.lock().await.take() {
+            let _ = tx.send(req);
+        }
+        Ok(RestartSupport::Scheduled)
     }
 }
 
