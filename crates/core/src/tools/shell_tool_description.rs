@@ -159,7 +159,7 @@ fn append_execution_note(note: &mut String, shell: &ResolvedShell, host_os: &str
         );
     }
     note.push_str(match (host_os, name) {
-        (_, "brush") => " PTY interaction is unavailable with this shell.",
+        ("linux" | "windows", "brush") => " A background PTY runs in Bash instead, merges stdout and stderr and requires a run without a sandbox policy or process timeout.",
         ("windows", "cmd" | "wsl") => " PTY interaction is unavailable with this shell.",
         ("linux" | "windows", _) => " A background PTY merges stdout and stderr and requires a run without a sandbox policy or process timeout.",
         _ => " PTY interaction is unavailable on this host.",

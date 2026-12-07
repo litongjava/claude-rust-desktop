@@ -901,6 +901,40 @@ async fn model_pty_runs_unwrapped_under_the_default_sandbox() {
     h.shutdown().await;
 }
 
+/// A plain Bash call runs in the built-in brush shell, which the default
+/// sandbox starts as a role of the dcl binary inside bwrap: it works in the
+/// workspace, carries the seccomp filter, and cannot write elsewhere.
+#[tokio::test]
+async fn model_bash_runs_brush_inside_the_default_sandbox() {
+    if !std::path::Path::new("/usr/bin/bwrap").exists() {
+        return;
+    }
+    // Outside the temp directory, which the sandbox leaves writable.
+    let outside = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+    let mut h = Harness::new().await;
+    let command = format!(
+        "echo ok > inside.txt && cat inside.txt /proc/self/status; echo no > {}/x.txt",
+        outside.path().display()
+    );
+    h.turn(
+        "bypass",
+        vec![("plain", "Bash", json!({ "command": command }))],
+    )
+    .await;
+    // The failed outside write makes the call an error carrying the output.
+    let result = h.result("plain");
+    let output = result["error"].as_str().unwrap_or_default();
+    assert!(output.contains("Exit code: 1"), "{result}");
+    assert!(output.contains("stdout:\nok\nName:\tdcl\n"), "{result}");
+    assert!(output.contains("\nSeccomp:\t2\n"), "{result}");
+    assert_eq!(
+        std::fs::read_to_string(h.workspace.join("inside.txt")).unwrap(),
+        "ok\n"
+    );
+    assert!(!outside.path().join("x.txt").exists(), "{result}");
+    h.shutdown().await;
+}
+
 #[tokio::test]
 async fn model_pty_sandbox_and_explicit_deny_reject_before_start() {
     for (label, policy, expected) in [

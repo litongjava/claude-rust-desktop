@@ -2095,7 +2095,13 @@ pub(crate) async fn tool_bash_async(
     let timeout = std::time::Duration::from_millis(timeout_ms);
     let settings = background_shell::shell_settings()?;
     let pinned = bash_process::OBSERVATION.try_with(|_| ()).is_ok();
-    let shell = input["shell"].as_str();
+    // Built-in brush serves plain commands. A PTY needs a real shell as its
+    // session leader and a pinned test command a real process tree to
+    // observe, so when brush is only the default those use Bash.
+    let shell = match input["shell"].as_str() {
+        None if settings.tool_default == "brush" && (pinned || pty_size.is_some()) => Some("bash"),
+        shell => shell,
+    };
     let resolved = if pinned && matches!(shell.unwrap_or(&settings.tool_default), "bash" | "sh") {
         // A plain sh is sufficient for a single command on minimal hosts.
         settings.resolve(Some("bash"), false).or_else(|_| {
