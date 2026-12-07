@@ -1452,9 +1452,19 @@ mod network_tests {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
+
+    /// Whether the tests that run real sandboxed commands apply here: bwrap
+    /// on PATH on Linux (an unusable one fails them), sandbox-exec on macOS.
+    fn real_backend() -> bool {
+        if cfg!(target_os = "linux") {
+            super::super::lsp_servers::find_on_path("bwrap").is_some()
+        } else {
+            cfg!(target_os = "macos") && backend_usable()
+        }
+    }
 
     #[test]
     fn settings_merge_and_policy_lists_writable_paths() {
@@ -1602,7 +1612,7 @@ mod tests {
 
     #[tokio::test]
     async fn sandboxed_commands_write_only_to_allowed_paths_and_can_lose_network() {
-        if super::super::lsp_servers::find_on_path("bwrap").is_none() {
+        if !real_backend() {
             return;
         }
         crate::config::OrchestrationConfig::init_global().unwrap();
@@ -1709,7 +1719,7 @@ mod tests {
 
     #[tokio::test]
     async fn protected_folders_stay_read_only_inside_the_workspace() {
-        if super::super::lsp_servers::find_on_path("bwrap").is_none() {
+        if !real_backend() {
             return;
         }
         crate::config::OrchestrationConfig::init_global().unwrap();
@@ -1800,6 +1810,7 @@ mod tests {
         assert_eq!(commit["exit_code"], 0, "{commit}");
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn sandboxed_commands_get_seccomp_and_die_on_timeout() {
         if super::super::lsp_servers::find_on_path("bwrap").is_none() {
@@ -1859,7 +1870,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_only_commands_cannot_write_the_workspace_but_use_temp() {
-        if super::super::lsp_servers::find_on_path("bwrap").is_none() {
+        if !real_backend() {
             return;
         }
         crate::config::OrchestrationConfig::init_global().unwrap();
