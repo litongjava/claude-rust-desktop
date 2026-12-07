@@ -73,6 +73,9 @@ pub struct RequestFailure {
     /// The body read failed with a reqwest timeout. Typed from the transport
     /// chain, never inferred from provider text or a generic timeout.
     stream_body_timeout: bool,
+    /// The body read failed with a recoverable transport disconnect (e.g. TCP
+    /// reset or unexpected EOF), typed from the reqwest/hyper/IO chain.
+    stream_body_disconnect: bool,
     /// A decoder saw the provider's terminal marker before the body stopped.
     /// Independent of `stream_body_timeout` and of any no-replay disposition.
     terminal_marker: Option<bool>,
@@ -103,6 +106,7 @@ impl RequestFailure {
             attempts: Some(attempts),
             content_started: None,
             stream_body_timeout: false,
+            stream_body_disconnect: false,
             terminal_marker: None,
             cause: sanitized_chain(error),
             server_request_id: api.and_then(|api| api.server_request_id.clone()),
@@ -127,6 +131,7 @@ impl RequestFailure {
             existing.content_started =
                 Some(existing.content_started.unwrap_or(false) || content_started);
             existing.stream_body_timeout |= stream_body_timeout_in_chain(error);
+            existing.stream_body_disconnect |= stream_body_disconnect_in_chain(error);
             return existing;
         }
         let api = find_in_chain::<super::ApiError>(error);
@@ -138,6 +143,7 @@ impl RequestFailure {
             attempts,
             content_started: Some(content_started),
             stream_body_timeout: stream_body_timeout_in_chain(error),
+            stream_body_disconnect: stream_body_disconnect_in_chain(error),
             terminal_marker: Some(false),
             cause: sanitized_chain(error),
             server_request_id: api.and_then(|api| api.server_request_id.clone()),
@@ -161,6 +167,7 @@ impl RequestFailure {
             attempts,
             content_started: Some(content_started),
             stream_body_timeout: true,
+            stream_body_disconnect: false,
             terminal_marker: Some(false),
             cause: format!(
                 "provider stream stalled for {}s without new bytes",
@@ -181,6 +188,7 @@ impl RequestFailure {
             attempts: Some(attempts),
             content_started: Some(false),
             stream_body_timeout: false,
+            stream_body_disconnect: false,
             terminal_marker: None,
             cause: format!(
                 "stream closed before any content or completion marker after {attempts} attempts"
@@ -206,6 +214,7 @@ impl RequestFailure {
             attempts,
             content_started: Some(content_started),
             stream_body_timeout: false,
+            stream_body_disconnect: false,
             terminal_marker: Some(false),
             cause: "provider stream closed without a completion marker".to_owned(),
             server_request_id: None,
@@ -230,6 +239,7 @@ impl RequestFailure {
             attempts,
             content_started: Some(content_started),
             stream_body_timeout: false,
+            stream_body_disconnect: false,
             terminal_marker: Some(false),
             cause: super::safe_remote_value(value),
             server_request_id: super::remote_event_request_id(value),
@@ -270,6 +280,7 @@ impl RequestFailure {
             attempts: Some(attempts),
             content_started: None,
             stream_body_timeout: false,
+            stream_body_disconnect: false,
             terminal_marker: None,
             cause: format!("model request attempt budget exhausted after {attempts} attempts"),
             server_request_id: None,
@@ -309,6 +320,12 @@ impl RequestFailure {
     /// "timeout": only the transport chain sets this fact.
     pub fn is_stream_body_timeout(&self) -> bool {
         self.stage == RequestStage::Stream && self.stream_body_timeout
+    }
+
+    /// The response body read failed with a recoverable transport disconnect
+    /// (e.g. connection reset or unexpected EOF when a proxy/connection drops).
+    pub fn is_stream_body_disconnect(&self) -> bool {
+        self.stage == RequestStage::Stream && self.stream_body_disconnect
     }
 
     /// Whether the decoder observed the provider's terminal marker before the
@@ -521,6 +538,18 @@ fn stream_body_timeout_in_chain(error: &anyhow::Error) -> bool {
         cause
             .downcast_ref::<reqwest::Error>()
             .is_some_and(|http| http.is_timeout() && http.is_body())
+    })
+}
+
+/// A read of the response body failed with a recoverable transport disconnect
+/// (e.g. TCP reset, broken pipe, unexpected EOF, or incomplete hyper body).
+fn stream_body_disconnect_in_chain(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|http| {
+            (http.is_body() || http.is_decode())
+                && !http.is_timeout()
+                && super::source_is_recoverable(http)
+        })
     })
 }
 
@@ -961,6 +990,7 @@ mod tests {
             attempts: Some(3),
             content_started: Some(true),
             stream_body_timeout: false,
+            stream_body_disconnect: false,
             terminal_marker: None,
             cause: "body [stage=send; class=permanent] trailing".into(),
             server_request_id: None,

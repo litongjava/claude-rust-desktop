@@ -186,60 +186,207 @@ pub(crate) fn prepare_openai(
     }
 }
 
-fn omitted() -> Value {
-    json!({"type": "text", "text": OMITTED_TOOL_IMAGE})
+fn omitted(label: Option<&str>, tool_id: Option<&str>) -> Value {
+    json!({"type": "text", "text": omitted_text(label, tool_id)})
+}
+
+fn omitted_text(label: Option<&str>, tool_id: Option<&str>) -> String {
+    match (tool_id, label) {
+        (Some(id), Some(path)) => {
+            format!("{OPENAI_TOOL_IMAGES}{id} ({path}): {OMITTED_TOOL_IMAGE}")
+        }
+        (Some(id), None) => format!("{OPENAI_TOOL_IMAGES}{id}: {OMITTED_TOOL_IMAGE}"),
+        (None, Some(path)) => format!("{path}: {OMITTED_TOOL_IMAGE}"),
+        (None, None) => OMITTED_TOOL_IMAGE.to_owned(),
+    }
+}
+
+fn parse_tool_image_header(text: &str) -> Option<(&str, Option<&str>)> {
+    let body = text.strip_prefix(OPENAI_TOOL_IMAGES)?.strip_suffix(':')?;
+    if let Some((id, rest)) = body.split_once(" (") {
+        let label = rest.strip_suffix(')').map(str::trim).filter(|s| !s.is_empty());
+        let id = id.trim();
+        return (!id.is_empty()).then_some((id, label));
+    }
+    (!body.is_empty()).then_some((body, None))
+}
+
+pub(super) fn extract_image_file_label(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("Image file ")?;
+    let line = rest.lines().next().unwrap_or(rest).trim();
+    let path = line
+        .rsplit_once(" (")
+        .map(|(head, _)| head)
+        .unwrap_or(line)
+        .trim();
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
+fn openai_tool_image_labels(messages: &[OpenAIMessage]) -> HashMap<String, String> {
+    let mut labels = HashMap::new();
+    for message in messages {
+        if message.role == "tool" {
+            if let (Some(id), OpenAIContent::Text(text)) = (&message.tool_call_id, &message.content)
+            {
+                if let Some(label) = extract_image_file_label(text) {
+                    labels.insert(id.clone(), label);
+                }
+            }
+        }
+        if message.role == "assistant" {
+            if let Some(calls) = &message.tool_calls {
+                for call in calls {
+                    if labels.contains_key(&call.id) {
+                        continue;
+                    }
+                    if let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) {
+                        if let Some(path) = args
+                            .get("file_path")
+                            .or_else(|| args.get("path"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            labels.insert(call.id.clone(), path.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    labels
 }
 
 /// Replaces all but the newest `keep` images inside Anthropic tool results.
 /// Images the user attached are not tool results and are always kept.
 pub(crate) fn trim_anthropic_tool_images(messages: &mut [AnthropicMessage], keep: usize) -> usize {
-    let mut images: Vec<&mut Value> = Vec::new();
-    for message in messages.iter_mut() {
-        let AnthropicContent::Blocks(blocks) = &mut message.content else {
+    let mut positions: Vec<(usize, usize, usize, Option<String>)> = Vec::new();
+    for (msg_idx, message) in messages.iter().enumerate() {
+        let AnthropicContent::Blocks(blocks) = &message.content else {
             continue;
         };
-        for block in blocks.iter_mut() {
+        for (block_idx, block) in blocks.iter().enumerate() {
             if let ContentBlock::ToolResult {
                 content: Value::Array(parts),
                 ..
             } = block
             {
-                images.extend(parts.iter_mut().filter(|part| part["type"] == "image"));
+                let label = parts
+                    .iter()
+                    .find_map(|part| part["text"].as_str().and_then(extract_image_file_label));
+                for (part_idx, part) in parts.iter().enumerate() {
+                    if part["type"] == "image" {
+                        positions.push((msg_idx, block_idx, part_idx, label.clone()));
+                    }
+                }
             }
         }
     }
-    let excess = images.len().saturating_sub(keep);
-    for image in images.into_iter().take(excess) {
-        *image = omitted();
+    let excess = positions.len().saturating_sub(keep);
+    for (msg_idx, block_idx, part_idx, label) in positions.into_iter().take(excess) {
+        if let AnthropicContent::Blocks(blocks) = &mut messages[msg_idx].content {
+            if let ContentBlock::ToolResult {
+                content: Value::Array(parts),
+                ..
+            } = &mut blocks[block_idx]
+            {
+                parts[part_idx] = omitted(label.as_deref(), None);
+            }
+        }
     }
     excess
 }
 
 /// The same for the OpenAI protocols, where a tool's images follow its result
-/// in a user message of their own.
+/// in a user message of their own. When every image under a tool-result header
+/// is omitted, the standalone header block is collapsed into the omitted text
+/// so each omitted image occupies one block instead of two.
 pub(crate) fn trim_openai_tool_images(messages: &mut [OpenAIMessage], keep: usize) -> usize {
-    let mut images: Vec<&mut OpenAIContentPart> = Vec::new();
-    for message in messages.iter_mut() {
-        let OpenAIContent::Multi(parts) = &mut message.content else {
+    let labels = openai_tool_image_labels(messages);
+    let mut positions: Vec<(usize, usize, Option<String>, Option<String>)> = Vec::new();
+    for (msg_idx, message) in messages.iter().enumerate() {
+        let OpenAIContent::Multi(parts) = &message.content else {
             continue;
         };
         let from_tool = matches!(
             parts.first(),
             Some(OpenAIContentPart::Text { text }) if text.starts_with(OPENAI_TOOL_IMAGES)
         );
-        if message.role == "user" && from_tool {
-            images.extend(
-                parts
-                    .iter_mut()
-                    .filter(|part| matches!(part, OpenAIContentPart::Image { .. })),
-            );
+        if message.role != "user" || !from_tool {
+            continue;
+        }
+        let mut current_id: Option<String> = None;
+        let mut current_label: Option<String> = None;
+        for (part_idx, part) in parts.iter().enumerate() {
+            match part {
+                OpenAIContentPart::Text { text } => {
+                    if let Some((id, label)) = parse_tool_image_header(text) {
+                        current_id = Some(id.to_owned());
+                        current_label = label.map(str::to_owned);
+                    }
+                }
+                OpenAIContentPart::Image { .. } => {
+                    positions.push((msg_idx, part_idx, current_id.clone(), current_label.clone()));
+                }
+            }
         }
     }
-    let excess = images.len().saturating_sub(keep);
-    for image in images.into_iter().take(excess) {
-        *image = OpenAIContentPart::Text {
-            text: OMITTED_TOOL_IMAGE.into(),
+    let excess = positions.len().saturating_sub(keep);
+    if excess == 0 {
+        return 0;
+    }
+    let mut touched_messages = Vec::new();
+    for (msg_idx, part_idx, tool_id, header_label) in positions.into_iter().take(excess) {
+        let label = header_label
+            .as_deref()
+            .or_else(|| tool_id.as_deref().and_then(|id| labels.get(id)).map(String::as_str));
+        if let OpenAIContent::Multi(parts) = &mut messages[msg_idx].content {
+            parts[part_idx] = OpenAIContentPart::Text {
+                text: omitted_text(label, tool_id.as_deref()),
+            };
+            if touched_messages.last() != Some(&msg_idx) {
+                touched_messages.push(msg_idx);
+            }
+        }
+    }
+    // Drop any `Image content from tool result <id>:` header that no longer
+    // precedes any live image block.
+    for msg_idx in touched_messages {
+        let OpenAIContent::Multi(parts) = &mut messages[msg_idx].content else {
+            continue;
         };
+        let mut keep_flags = vec![true; parts.len()];
+        let mut idx = 0;
+        while idx < parts.len() {
+            let is_header = matches!(
+                &parts[idx],
+                OpenAIContentPart::Text { text } if parse_tool_image_header(text).is_some()
+            );
+            if !is_header {
+                idx += 1;
+                continue;
+            }
+            let mut end = idx + 1;
+            let mut has_live_image = false;
+            while end < parts.len() {
+                match &parts[end] {
+                    OpenAIContentPart::Text { text } if parse_tool_image_header(text).is_some() => {
+                        break;
+                    }
+                    OpenAIContentPart::Image { .. } => {
+                        has_live_image = true;
+                    }
+                    OpenAIContentPart::Text { .. } => {}
+                }
+                end += 1;
+            }
+            if !has_live_image {
+                keep_flags[idx] = false;
+            }
+            idx = end;
+        }
+        let mut keep_iter = keep_flags.into_iter();
+        parts.retain(|_| keep_iter.next().unwrap_or(true));
     }
     excess
 }
@@ -439,14 +586,92 @@ mod tests {
         let OpenAIContentPart::Image { image_url } = &parts[0] else {
             panic!()
         };
-        assert_eq!(
-            size(
-                image_url
-                    .url
-                    .strip_prefix("data:image/png;base64,")
-                    .unwrap()
-            ),
-            (1429, 804)
-        );
+            assert_eq!(
+                size(
+                    image_url
+                        .url
+                        .strip_prefix("data:image/png;base64,")
+                        .unwrap()
+                ),
+                (1429, 804)
+            );
+    }
+
+    #[test]
+    fn omitted_openai_tool_images_collapse_headers_and_include_file_path() {
+        let img = |url: &str| OpenAIContentPart::Image {
+            image_url: ImageUrl { url: url.into() },
+        };
+        let mut messages = vec![
+            OpenAIMessage {
+                role: "tool".into(),
+                content: OpenAIContent::Text(
+                    "Image file D:/docs/a.png (image/png, 1234 bytes)".into(),
+                ),
+                tool_calls: None,
+                tool_call_id: Some("call-a".into()),
+                reasoning_content: None,
+                provider_content: None,
+            },
+            OpenAIMessage {
+                role: "tool".into(),
+                content: OpenAIContent::Text(
+                    "Image file D:/docs/b.png (image/png, 5678 bytes)".into(),
+                ),
+                tool_calls: None,
+                tool_call_id: Some("call-b".into()),
+                reasoning_content: None,
+                provider_content: None,
+            },
+            OpenAIMessage {
+                role: "user".into(),
+                content: OpenAIContent::Multi(vec![
+                    OpenAIContentPart::Text {
+                        text: "Image content from tool result call-a:".into(),
+                    },
+                    img("img-a"),
+                    OpenAIContentPart::Text {
+                        text: "Image content from tool result call-b (D:/docs/b.png):".into(),
+                    },
+                    img("img-b"),
+                ]),
+                tool_calls: None,
+                tool_call_id: None,
+                reasoning_content: None,
+                provider_content: None,
+            },
+            OpenAIMessage {
+                role: "user".into(),
+                content: OpenAIContent::Multi(vec![
+                    OpenAIContentPart::Text {
+                        text: "Image content from tool result call-c (D:/docs/c.png):".into(),
+                    },
+                    img("img-c"),
+                ]),
+                tool_calls: None,
+                tool_call_id: None,
+                reasoning_content: None,
+                provider_content: None,
+            },
+        ];
+
+        assert_eq!(trim_openai_tool_images(&mut messages, 1), 2);
+        let OpenAIContent::Multi(parts) = &messages[2].content else {
+            panic!("expected Multi parts");
+        };
+        // Two omitted images collapse from 4 blocks to 2 blocks, each with file path + standard notice.
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(matches!(
+            &parts[0],
+            OpenAIContentPart::Text { text }
+                if text == &format!("Image content from tool result call-a (D:/docs/a.png): {OMITTED_TOOL_IMAGE}")
+        ));
+        assert!(matches!(
+            &parts[1],
+            OpenAIContentPart::Text { text }
+                if text == &format!("Image content from tool result call-b (D:/docs/b.png): {OMITTED_TOOL_IMAGE}")
+        ));
+        // Idempotent on subsequent requests.
+        assert_eq!(trim_openai_tool_images(&mut messages, 1), 0);
     }
 }

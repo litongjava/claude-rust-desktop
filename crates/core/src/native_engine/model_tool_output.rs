@@ -410,6 +410,9 @@ fn render_with_spans(
     if crate::tools::cron_jobs::is_cron_tool(name) {
         return cron_model_content(name, output).unwrap_or_else(|| output.into());
     }
+    if name == "WebSearch" {
+        return web_search_model_content(output).unwrap_or_else(|| output.into());
+    }
     if !matches!(
         name,
         "Bash" | "PowerShell" | "Python" | "SSH" | "Read" | "ListDir" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"
@@ -745,6 +748,75 @@ fn computer_control_model_content(output: &str) -> Option<String> {
         "(ok)".to_owned()
     } else {
         formatted
+    };
+    if !prefix.is_empty() && !body.starts_with("Error") {
+        Some(format!("{prefix}{body}{suffix}"))
+    } else {
+        Some(format!("{body}{suffix}"))
+    }
+}
+
+/// `WebSearch` model-visible plain text: keep query and result titles/URLs/snippets,
+/// dropping provider, model, response ID and usage metadata.
+fn web_search_model_content(output: &str) -> Option<String> {
+    let (prefix, json) = output
+        .strip_prefix("Error: ")
+        .map_or(("", output), |rest| ("Error: ", rest));
+    let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+    let Some(Ok(Value::Object(fields))) = stream.next() else {
+        return None;
+    };
+    let suffix = &json[stream.byte_offset()..];
+    let results = fields.get("results").and_then(Value::as_array)?;
+    let query = fields
+        .get("query")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let body = if results.is_empty() {
+        match query {
+            Some(q) => format!("No results found for \"{q}\"."),
+            None => "No results found.".to_owned(),
+        }
+    } else {
+        let mut lines = Vec::new();
+        if let Some(q) = query {
+            lines.push(format!("Query: {q}"));
+        }
+        for (idx, item) in results.iter().enumerate() {
+            let title = item
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let url = item
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let snippet = item
+                .get("snippet")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let n = idx + 1;
+            let mut entry = match (title.is_empty(), url.is_empty()) {
+                (false, false) if title != url => format!("{n}. {title}\n   {url}"),
+                (false, _) => format!("{n}. {title}"),
+                (true, false) => format!("{n}. {url}"),
+                (true, true) => continue,
+            };
+            if !snippet.is_empty() {
+                entry.push_str("\n   ");
+                entry.push_str(snippet);
+            }
+            lines.push(entry);
+        }
+        if lines.is_empty() {
+            "No results found.".to_owned()
+        } else {
+            lines.join("\n")
+        }
     };
     if !prefix.is_empty() && !body.starts_with("Error") {
         Some(format!("{prefix}{body}{suffix}"))
@@ -2406,6 +2478,57 @@ mod tests {
         assert_eq!(
             render("cua_js_reset", &reset, None),
             "CUA QuickJS REPL and Accessibility snapshot cache reset."
+        );
+    }
+
+    #[test]
+    fn web_search_renders_as_concise_plain_text() {
+        let raw = serde_json::json!({
+            "api_format": "openai",
+            "model": "gpt-6.2-astra",
+            "provider": "openai_native",
+            "provider_id": "proxy",
+            "provider_name": "proxy",
+            "query": "rust async traits",
+            "requested_model": "gpt-6.2-astra",
+            "response_id": "resp_123",
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 200},
+            "results": [
+                {
+                    "title": "Async Rust Book",
+                    "url": "https://example.org/async",
+                    "snippet": "Guide to async Rust."
+                },
+                {
+                    "title": "https://example.org/only-url",
+                    "url": "https://example.org/only-url",
+                    "snippet": ""
+                }
+            ]
+        })
+        .to_string();
+        let rendered = render("WebSearch", &raw, None);
+        assert_eq!(
+            rendered,
+            "Query: rust async traits\n1. Async Rust Book\n   https://example.org/async\n   Guide to async Rust.\n2. https://example.org/only-url"
+        );
+        assert!(!rendered.contains("usage"));
+        assert!(!rendered.contains("response_id"));
+
+        let empty = serde_json::json!({
+            "query": "nothing here",
+            "results": []
+        })
+        .to_string();
+        assert_eq!(
+            render("WebSearch", &empty, None),
+            "No results found for \"nothing here\"."
+        );
+
+        let with_hook = format!("{empty}\n<system-reminder>hook note</system-reminder>");
+        assert_eq!(
+            render("WebSearch", &with_hook, None),
+            "No results found for \"nothing here\".\n<system-reminder>hook note</system-reminder>"
         );
     }
 }

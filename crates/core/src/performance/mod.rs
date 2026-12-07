@@ -130,9 +130,11 @@ fn is_permanent_quota_error(code: Option<&str>) -> bool {
     )
 }
 
-/// Only connection and transfer failures before any response content are
-/// retried. Authentication, billing, request parameters, redirects, builder
-/// errors and unparseable JSON responses stay permanent.
+/// Connection and transfer interruptions are transient, including mid-body
+/// disconnects whose underlying cause is a recoverable hyper/IO failure (e.g.
+/// connection reset or unexpected EOF). Authentication, billing, request
+/// parameters, redirects, builder errors and unparseable JSON responses stay
+/// permanent.
 fn is_transient_transport(error: &reqwest::Error) -> bool {
     // Inspect TLS before the broad is_connect fast path: certificate and
     // protocol failures also arrive as connection errors. Only this specific
@@ -151,7 +153,7 @@ fn is_transient_transport(error: &reqwest::Error) -> bool {
     if error.is_builder() || error.is_redirect() || error.status().is_some() {
         return false;
     }
-    if !error.is_request() {
+    if !(error.is_request() || error.is_body() || error.is_decode()) {
         return false;
     }
     source_is_recoverable(error)

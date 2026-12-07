@@ -85,6 +85,21 @@ impl McpOutput {
     }
 
     pub fn openai_images(&self, id: &str) -> Vec<Value> {
+        let label = self
+            .content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|block| {
+                (block["type"] == "text")
+                    .then(|| block["text"].as_str())
+                    .flatten()
+                    .and_then(super::image_context::extract_image_file_label)
+            });
+        let header = match label {
+            Some(path) => format!("Image content from tool result {id} ({path}):"),
+            None => format!("Image content from tool result {id}:"),
+        };
         let mut parts = Vec::new();
         for block in self.content.as_array().into_iter().flatten() {
             if block["type"] != "image" {
@@ -103,9 +118,7 @@ impl McpOutput {
                 continue;
             };
             if parts.is_empty() {
-                parts.push(
-                    json!({"type":"text","text":format!("Image content from tool result {id}:" )}),
-                );
+                parts.push(json!({"type":"text","text":header}));
             }
             parts.push(json!({"type":"image_url","image_url":{"url":url}}));
         }
@@ -364,10 +377,14 @@ fn repair_images(content: &mut Value) -> bool {
 }
 
 fn has_restored_tool_image(blocks: &[Value], id: &str) -> bool {
-    let marker = format!("Image content from tool result {id}:");
-    blocks
-        .iter()
-        .any(|part| part["type"] == "text" && part["text"].as_str() == Some(marker.as_str()))
+    let exact = format!("Image content from tool result {id}:");
+    let with_path_prefix = format!("Image content from tool result {id} (");
+    blocks.iter().any(|part| {
+        part["type"] == "text"
+            && part["text"].as_str().is_some_and(|text| {
+                text == exact || (text.starts_with(&with_path_prefix) && text.ends_with("):"))
+            })
+    })
 }
 
 /// Restore typed content from durable sidecars while leaving ordinary/native

@@ -464,11 +464,15 @@ impl ToolLoopExecutor {
                                 request_trace.first_content_observed(),
                             );
                             let diagnostic = failure.diagnostic();
-                            // A replay needs a real mid-body stall: transient, typed
-                            // body timeout, no terminal signal, an unspent application
-                            // budget and a live consumer. Safe either when staged
-                            // post-content recovery is enabled OR when no answer text
-                            // has been emitted yet (only thinking / uncommitted tool calls).
+                            // A replay needs a real mid-body interruption: transient,
+                            // no terminal signal, an unspent application budget and a
+                            // live consumer.
+                            // - A body timeout is safe when staged post-content recovery
+                            //   is enabled OR when no answer text has been emitted yet
+                            //   (only thinking / uncommitted tool calls).
+                            // - A recoverable body disconnect (e.g. proxy switch / TCP
+                            //   reset) is also safe while no answer text has been
+                            //   emitted yet.
                             let effective_recovery_limit = recovery_limit
                                 .unwrap_or_else(|| crate::performance::AttemptBudget::configured().max());
                             let safe_uncommitted_stall = assistant_content.is_none()
@@ -477,10 +481,12 @@ impl ToolLoopExecutor {
                             let recoverable = !recovery_used
                                 && !self.event_tx.is_closed()
                                 && failure.class() == crate::performance::ErrorClass::Transient
-                                && failure.is_stream_body_timeout()
-                                && ((post_content_recovery
-                                    && request_trace.openai_recovery_content_observed())
-                                    || safe_uncommitted_stall)
+                                && ((failure.is_stream_body_timeout()
+                                    && ((post_content_recovery
+                                        && request_trace.openai_recovery_content_observed())
+                                        || safe_uncommitted_stall))
+                                    || (failure.is_stream_body_disconnect()
+                                        && safe_uncommitted_stall))
                                 && failure.terminal_marker_observed() != Some(true)
                                 && !request_trace.post_content_recovery_blocked()
                                 && http_attempts.attempts().unwrap_or(1) < effective_recovery_limit;

@@ -322,3 +322,218 @@ async fn post_content_recovery_receiver_close_cancels_backoff_open_and_read() {
         "{branch}: a partial tool call was dispatched"
     );
 }
+
+fn responses_provider(base: &str) -> ResolvedProvider {
+    ResolvedProvider {
+        provider: serde_json::from_value(json!({
+            "id": "fixture", "name": "Fixture", "base_url": base,
+            "api_key": "fixture-key", "api_format": "openai",
+            "builtin_id": "openai",
+            "models": [], "enabled": true
+        }))
+        .unwrap(),
+        model: serde_json::from_value(json!({
+            "id": "fixture-model", "name": "Fixture", "enabled": true,
+            "max_tokens": 256, "context_window": 128000,
+            "supports_vision": false, "supports_web_search": false,
+            "api": "openai-responses"
+        }))
+        .unwrap(),
+    }
+}
+
+async fn read_full_request(socket: &mut TcpStream) -> io::Result<()> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break pos + 4;
+        }
+        let n = socket.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof before headers"));
+        }
+        buffer.extend_from_slice(&chunk[..n]);
+    };
+    let head = String::from_utf8_lossy(&buffer[..header_end]);
+    let content_len: usize = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    let mut received = buffer.len() - header_end;
+    while received < content_len {
+        let n = socket.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        received += n;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn uncommitted_tool_call_disconnect_recovers_automatically() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counts = posts.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let counts = counts.clone();
+            tokio::spawn(async move {
+                if read_full_request(&mut socket).await.is_err() {
+                    return;
+                }
+                let post = counts.fetch_add(1, Ordering::SeqCst) + 1;
+                if post == 1 {
+                    let events = [
+                        "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\",\"output\":[]}}\n\n",
+                        "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"Glob\",\"arguments\":\"\",\"status\":\"in_progress\"}}\n\n",
+                        "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"patterns\\\":[\\\"**\"}\n\n",
+                    ];
+                    let _ = write_body(&mut socket, &events, false).await;
+                    // Drop the socket without terminating chunked encoding to
+                    // simulate a proxy switch / mid-body TCP disconnect.
+                    drop(socket);
+                } else {
+                    let events = [
+                        "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"status\":\"in_progress\",\"output\":[]}}\n\n",
+                        "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[]}}\n\n",
+                        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_2\",\"output_index\":0,\"content_index\":0,\"delta\":\"recovered after disconnect\"}\n\n",
+                        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"msg_2\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered after disconnect\"}]}],\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n",
+                    ];
+                    let _ = write_body(&mut socket, &events, true).await;
+                    let _ = socket.shutdown().await;
+                }
+            });
+        }
+    });
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let cwd = std::env::current_dir().unwrap();
+    let mut executor = ToolLoopExecutor::new(
+        responses_provider(&base),
+        vec![json!({"role": "user", "content": "find files"})],
+        None,
+        256,
+        tx,
+        cwd.to_string_lossy().into_owned(),
+        ReasoningMode::Standard,
+    );
+    let collector = tokio::spawn(async move {
+        let mut retry_events = Vec::new();
+        let mut abandoned = 0usize;
+        while let Some(event) = rx.recv().await {
+            match event {
+                EngineEvent::RequestAttempt(attempt) => {
+                    if attempt["outcome"] == "post_content_retry" {
+                        retry_events.push(attempt);
+                    }
+                }
+                EngineEvent::RequestSnapshot(snapshot) => {
+                    if snapshot["abandonedForRecovery"] == true {
+                        abandoned += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (retry_events, abandoned)
+    });
+
+    let (text, _stop) = tokio::time::timeout(Duration::from_secs(15), executor.execute())
+        .await
+        .expect("recovery should finish promptly")
+        .expect("uncommitted tool-call disconnect should recover");
+    drop(executor);
+    let (retry_events, abandoned) = collector.await.unwrap();
+
+    assert_eq!(posts.load(Ordering::SeqCst), 2);
+    assert_eq!(text, "recovered after disconnect");
+    assert_eq!(abandoned, 1);
+    assert_eq!(retry_events.len(), 1);
+    assert_eq!(retry_events[0]["failure"]["class"], "transient");
+    assert_eq!(retry_events[0]["failure"]["contentStarted"], true);
+}
+
+#[tokio::test]
+async fn committed_text_disconnect_is_transient_and_does_not_replay() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counts = posts.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let counts = counts.clone();
+            tokio::spawn(async move {
+                if read_full_request(&mut socket).await.is_err() {
+                    return;
+                }
+                counts.fetch_add(1, Ordering::SeqCst);
+                let _ = write_body(&mut socket, &[FIRST_TEXT], false).await;
+                drop(socket);
+            });
+        }
+    });
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let cwd = std::env::current_dir().unwrap();
+    let mut executor = ToolLoopExecutor::new(
+        provider(&base),
+        vec![json!({"role": "user", "content": "answer please"})],
+        None,
+        256,
+        tx,
+        cwd.to_string_lossy().into_owned(),
+        ReasoningMode::Standard,
+    );
+    let collector = tokio::spawn(async move {
+        let mut retry_events = Vec::new();
+        let mut error_snapshots = Vec::new();
+        while let Some(event) = rx.recv().await {
+            match event {
+                EngineEvent::RequestAttempt(attempt) => {
+                    if attempt["outcome"] == "post_content_retry" {
+                        retry_events.push(attempt);
+                    }
+                }
+                EngineEvent::RequestSnapshot(snapshot) => {
+                    if snapshot["status"] == "error" {
+                        error_snapshots.push(snapshot);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (retry_events, error_snapshots)
+    });
+
+    let (text, stop) = tokio::time::timeout(Duration::from_secs(15), executor.execute())
+        .await
+        .expect("disconnect should fail promptly")
+        .expect("already emitted assistant text returns partial output with stream_error");
+    drop(executor);
+    let (retry_events, error_snapshots) = collector.await.unwrap();
+
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    assert_eq!(text, "stalled text");
+    assert_eq!(stop.as_deref(), Some("stream_error"));
+    assert!(retry_events.is_empty());
+    let failure = &error_snapshots
+        .last()
+        .expect("error snapshot emitted")["failure"];
+    assert_eq!(failure["class"], "transient");
+    assert_eq!(failure["stage"], "stream");
+    assert_eq!(failure["contentStarted"], true);
+}

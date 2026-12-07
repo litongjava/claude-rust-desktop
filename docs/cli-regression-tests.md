@@ -2415,3 +2415,20 @@ npx tsc --noEmit
    - 真实打包验收（需具备 `chromium/8179` `pdfium-win-x64.tgz` 与匹配的 `pdfium.dll`）：运行 `node scripts/prepare-ocr-package.mjs --from <dir>`，分别核对日志中的 `archive_sha256` 与 `member_sha256`。
 5. **真实 PDFium 与 Desktop 手工验收（缺本地已校验归档时标记 `Unverified`）**：
    - 在已放入已校验 `pdfium.dll` + `pdfium-win-x64.tgz` 的环境中，读取含中文路径、`/Rotate 270` 扫描页、文字层页与 A3 宽幅页的真实 PDF，确认扫描页 `(OCR)` 方向正确、文字层零 OCR 耗时、中途 Ctrl+C 取消后句柄立即释放且再次读取从 `v2` 缓存秒回；Desktop 窗口中确认 OCR 进度条在完成或取消后可靠消失。
+
+### I56. 流中断恢复、工具图片路径提示与 `WebSearch` 纯文本投影
+
+改动范围：`crates/core/src/performance/{mod,request_failure}.rs`、`crates/core/src/native_engine/tool_loop/openai.rs`、`crates/core/src/native_engine/{image_context,mcp_output,model_tool_output}.rs`、`crates/core/tests/engine_failure/post_content_recovery.rs`。
+
+1. **流读取阶段断连分类与未提交阶段恢复**：响应体读取阶段遇到可恢复传输中断（如 TCP Reset `os error 10054`、`UnexpectedEof`、`BrokenPipe`、`hyper` 未完成消息）分类为 `ErrorClass::Transient` 并置位 `is_stream_body_disconnect()`；当模型尚未输出任何正文（仅在思考或拼接未提交工具参数）时触发一次 `post_content_retry` 安全重放；已输出正文时保持不静默重放并返回 `stream_error`。
+2. **工具图片提示头与省略块**：OpenAI 侧工具图片头携带文件路径 `Image content from tool result <id> (<path>):`；旧图片被省略时将头与 `[An earlier tool image was left out of this request to save context. Read the file or run the tool again to see it.]` 合并为单条 `input_text` 块，避免两张图片展开为四个块。
+3. **`WebSearch` 模型侧纯文本投影**：保留数据库与 UI 的结构化 JSON，发给模型的输出转为简洁纯文本（`Query` + 编号 `title`/`url`/`snippet`），去除 `provider*`/`model`/`response_id`/`usage` 等冗余字段并保留 `Error: ` 前缀与 hook 后缀。
+
+验证命令：
+
+```bash
+cargo test --offline --no-fail-fast -p deepseek-code-core --test engine_failure
+cargo test --offline --no-fail-fast -p deepseek-code-core --lib -- native_engine::image_context::tests:: native_engine::mcp_output::tests::
+cargo test --offline -p deepseek-code-core --lib -- web_search_renders_as_concise_plain_text
+cargo check --offline -p deepseek-code-cli --all-targets
+```
