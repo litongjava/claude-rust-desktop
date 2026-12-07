@@ -882,16 +882,21 @@ fn no_filesystem_network_process_or_timer_globals_are_available() {
     let (engine, _handler) = build_engine(handler, default_limits());
     let source = r#"
         const names = [
-            "require", "process", "fetch", "setTimeout", "setInterval",
+            "process", "fetch", "setInterval",
             "XMLHttpRequest", "WebSocket", "Deno", "Bun",
             "__toolscript_host_call", "__toolscript_log",
             "__toolscript_config", "__toolscript_args",
+            "__toolscript_crypto_uuid", "__toolscript_crypto_random_bytes",
+            "__toolscript_crypto_hash", "__toolscript_base64_encode",
+            "__toolscript_base64_decode", "__toolscript_sleep", "__toolscript_fs_op",
         ];
         const report = {};
         for (const name of names) report[name] = typeof globalThis[name];
         report.toolsCall = typeof tools.call;
         report.log = typeof log;
         report.consoleLog = typeof console.log;
+        report.requireFn = typeof require;
+        report.setTimeoutFn = typeof setTimeout;
         return report;
     "#;
 
@@ -900,10 +905,8 @@ fn no_filesystem_network_process_or_timer_globals_are_available() {
 
     let report = outcome.value.as_object().unwrap();
     for name in [
-        "require",
         "process",
         "fetch",
-        "setTimeout",
         "setInterval",
         "XMLHttpRequest",
         "WebSocket",
@@ -913,12 +916,21 @@ fn no_filesystem_network_process_or_timer_globals_are_available() {
         "__toolscript_log",
         "__toolscript_config",
         "__toolscript_args",
+        "__toolscript_crypto_uuid",
+        "__toolscript_crypto_random_bytes",
+        "__toolscript_crypto_hash",
+        "__toolscript_base64_encode",
+        "__toolscript_base64_decode",
+        "__toolscript_sleep",
+        "__toolscript_fs_op",
     ] {
         assert_eq!(report[name], json!("undefined"), "{name} must be absent");
     }
     assert_eq!(report["toolsCall"], json!("function"));
     assert_eq!(report["log"], json!("function"));
     assert_eq!(report["consoleLog"], json!("function"));
+    assert_eq!(report["requireFn"], json!("function"));
+    assert_eq!(report["setTimeoutFn"], json!("function"));
 }
 
 #[test]
@@ -1249,7 +1261,6 @@ fn function_constructor_and_dynamic_import_expose_no_host_or_io() {
     for name in [
         "functionHostCall",
         "functionRawCall",
-        "functionRequire",
         "functionProcess",
     ] {
         assert_eq!(
@@ -1258,9 +1269,99 @@ fn function_constructor_and_dynamic_import_expose_no_host_or_io() {
             "{name} must be absent"
         );
     }
+    assert_eq!(outcome.value["functionRequire"], json!("function"));
     let import_state = outcome.value["importReadFile"].as_str().unwrap();
     assert!(
         import_state == "blocked" || import_state == "undefined",
         "dynamic import exposed something: {import_state}"
     );
+}
+
+#[test]
+fn node_compat_pure_apis_and_sandboxed_fs() {
+    let ws = std::env::temp_dir().join(format!("toolscript-fs-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(ws.join("sub")).unwrap();
+    std::fs::write(ws.join("sub/hello.txt"), "hello toolscript").unwrap();
+
+    let engine = ToolScriptEngine::new(Arc::new(RecordingHandler::new(Mode::Echo)))
+        .with_workspace_root(&ws);
+    let source = r#"
+        const path = require('node:path');
+        const crypto = require('node:crypto');
+        const fs = require('node:fs');
+
+        const enc = new TextEncoder().encode('hello');
+        const dec = new TextDecoder().decode(enc);
+        const bufHex = Buffer.from('abc', 'utf8').toString('hex');
+        const b64 = btoa('hello');
+        const unb64 = atob(b64);
+        const u = new URL('https://example.com:8443/a/b?k=1&k=2#top');
+        const joined = path.join('sub', './hello.txt');
+        const hash = crypto.createHash('sha256').update('hello').digest('hex');
+        const uuid = crypto.randomUUID();
+        const randHex = crypto.randomBytes(8).toString('hex');
+
+        const content = fs.readFileSync(joined, 'utf8');
+        const entries = fs.readdirSync('.');
+        const st = fs.statSync(joined);
+
+        let escapeBlocked = false;
+        try { fs.readFileSync('../etc/passwd', 'utf8'); } catch (_) { escapeBlocked = true; }
+        let writeBlocked = false;
+        try { fs.writeFileSync('sub/x.txt', 'nope'); } catch (e) { writeBlocked = e.code === 'fs_read_only'; }
+        let npmBlocked = false;
+        try { require('axios'); } catch (e) { npmBlocked = e.code === 'module_not_found'; }
+
+        let timerFired = false;
+        await new Promise((resolve) => setTimeout(() => { timerFired = true; resolve(); }, 10));
+
+        console.log('compat ok', { len: content.length });
+        return {
+            dec,
+            bufHex,
+            unb64,
+            host: u.host,
+            kAll: u.searchParams.getAll('k'),
+            joined,
+            hash,
+            uuidLen: uuid.length,
+            randHexLen: randHex.length,
+            content,
+            entries,
+            isFile: st.isFile(),
+            escapeBlocked,
+            writeBlocked,
+            npmBlocked,
+            timerFired,
+            rawFsHidden: typeof globalThis.__toolscript_fs_op,
+            rawCryptoHidden: typeof globalThis.__toolscript_crypto_hash,
+        };
+    "#;
+
+    let outcome = block_on(engine.run(source, &json!(null), &Cancellation::new()))
+        .expect("node_compat script should succeed");
+    let _ = std::fs::remove_dir_all(&ws);
+
+    assert_eq!(outcome.value["dec"], json!("hello"));
+    assert_eq!(outcome.value["bufHex"], json!("616263"));
+    assert_eq!(outcome.value["unb64"], json!("hello"));
+    assert_eq!(outcome.value["host"], json!("example.com:8443"));
+    assert_eq!(outcome.value["kAll"], json!(["1", "2"]));
+    assert_eq!(outcome.value["joined"], json!("sub/hello.txt"));
+    assert_eq!(
+        outcome.value["hash"],
+        json!("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
+    );
+    assert_eq!(outcome.value["uuidLen"], json!(36));
+    assert_eq!(outcome.value["randHexLen"], json!(16));
+    assert_eq!(outcome.value["content"], json!("hello toolscript"));
+    assert_eq!(outcome.value["entries"], json!(["sub"]));
+    assert_eq!(outcome.value["isFile"], json!(true));
+    assert_eq!(outcome.value["escapeBlocked"], json!(true));
+    assert_eq!(outcome.value["writeBlocked"], json!(true));
+    assert_eq!(outcome.value["npmBlocked"], json!(true));
+    assert_eq!(outcome.value["timerFired"], json!(true));
+    assert_eq!(outcome.value["rawFsHidden"], json!("undefined"));
+    assert_eq!(outcome.value["rawCryptoHidden"], json!("undefined"));
+    assert!(outcome.logs.contains("compat ok"));
 }

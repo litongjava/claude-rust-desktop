@@ -11,10 +11,12 @@
 
 use super::boundary::{js_to_json, BoundaryError};
 use super::host::HostState;
+use super::node_compat;
 use super::{
     truncate_utf8, Cancellation, ToolScriptEngine, ToolScriptError, ToolScriptLimits,
     ToolScriptOutcome,
 };
+use std::path::PathBuf;
 use rquickjs::context::EvalOptions;
 use rquickjs::convert::Coerced;
 use rquickjs::prelude::{Async, Func};
@@ -99,6 +101,7 @@ pub(super) async fn run_script(
             source.to_owned(),
             args_json,
             limits.clone(),
+            engine.workspace_root.clone(),
         );
         tokio::select! {
             biased;
@@ -141,6 +144,7 @@ async fn execute(
     source: String,
     args_json: String,
     limits: ToolScriptLimits,
+    workspace_root: Option<PathBuf>,
 ) -> Result<Value, ToolScriptError> {
     context
         .async_with(async move |ctx| {
@@ -148,7 +152,7 @@ async fn execute(
             // engine have this prototype; anything else is rejected by the
             // Rust boundary walker.
             let trusted_prototype = trusted_object_prototype(&ctx)?;
-            install_raw_globals(&ctx, state.clone(), args_json, &limits)?;
+            install_raw_globals(&ctx, state.clone(), args_json, &limits, workspace_root)?;
 
             if let Err(error) =
                 ctx.eval_with_options::<(), _>(PRELUDE_JS, eval_options("toolscript-prelude.js"))
@@ -206,6 +210,7 @@ fn install_raw_globals<'js>(
     state: Arc<HostState>,
     args_json: String,
     limits: &ToolScriptLimits,
+    workspace_root: Option<PathBuf>,
 ) -> Result<(), ToolScriptError> {
     let globals = ctx.globals();
 
@@ -284,6 +289,75 @@ fn install_raw_globals<'js>(
     });
     globals
         .set("__toolscript_config", config.to_string())
+        .map_err(engine_error)?;
+
+    // Lightweight Node-compatible native primitives (deleted from globalThis by runtime.js).
+    globals
+        .set(
+            "__toolscript_crypto_uuid",
+            Func::from(move || node_compat::crypto_random_uuid()),
+        )
+        .map_err(engine_error)?;
+    globals
+        .set(
+            "__toolscript_crypto_random_bytes",
+            Func::from(move |len: usize| match node_compat::crypto_random_bytes_b64(len) {
+                Ok(b64) => json!({ "ok": true, "value": b64 }).to_string(),
+                Err(err) => json!({ "ok": false, "error": err }).to_string(),
+            }),
+        )
+        .map_err(engine_error)?;
+    globals
+        .set(
+            "__toolscript_crypto_hash",
+            Func::from(move |algo: String, data_b64: String| {
+                match node_compat::crypto_hash_hex(&algo, &data_b64) {
+                    Ok(hex) => json!({ "ok": true, "value": hex }).to_string(),
+                    Err(err) => json!({ "ok": false, "error": err }).to_string(),
+                }
+            }),
+        )
+        .map_err(engine_error)?;
+    globals
+        .set(
+            "__toolscript_base64_encode",
+            Func::from(move |bytes: Vec<u8>| node_compat::base64_encode_bytes(&bytes)),
+        )
+        .map_err(engine_error)?;
+    globals
+        .set(
+            "__toolscript_base64_decode",
+            Func::from(move |text: String| match node_compat::base64_decode_bytes(&text) {
+                Ok(bytes) => json!({ "ok": true, "value": bytes }).to_string(),
+                Err(err) => json!({ "ok": false, "error": err }).to_string(),
+            }),
+        )
+        .map_err(engine_error)?;
+    let sleep_cancel = state.cancellation.clone();
+    let max_sleep_ms = limits.execution_timeout.as_millis().min(u64::MAX as u128) as u64;
+    globals
+        .set(
+            "__toolscript_sleep",
+            Func::from(Async(move |ms: u64| {
+                let cancel = sleep_cancel.clone();
+                async move {
+                    let clamped = ms.min(max_sleep_ms);
+                    tokio::select! {
+                        _ = cancel.cancelled() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(clamped)) => {}
+                    }
+                    Ok::<(), rquickjs::Error>(())
+                }
+            })),
+        )
+        .map_err(engine_error)?;
+    globals
+        .set(
+            "__toolscript_fs_op",
+            Func::from(move |op: String, path: String| {
+                node_compat::fs_read_op(workspace_root.as_deref(), &op, &path).to_string()
+            }),
+        )
         .map_err(engine_error)?;
     Ok(())
 }

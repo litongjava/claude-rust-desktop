@@ -211,8 +211,33 @@ impl ToolLoopExecutor {
     /// waits a bounded time for the result without ever cancelling the script;
     /// if the wait elapses it returns the running task id instead.
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    pub(super) async fn execute_toolscript_tool(&mut self, input: &Value, _id: &str) -> (Value, String, bool) {
-        (input.clone(), "ToolScript is not available on mobile.".into(), true)
+    pub(super) async fn execute_toolscript_tool(&mut self, input: &Value, id: &str) -> (Value, String, bool) {
+        let failed = |message: String| (input.clone(), message, true);
+        let source = input["source"].as_str().unwrap_or_default();
+        if source.trim().is_empty() {
+            return failed("ToolScript source is required.".into());
+        }
+        if source.len() > 64 * 1024 {
+            return failed("ToolScript source exceeds the 64 KiB limit.".into());
+        }
+        let args = input.get("args").cloned().unwrap_or(Value::Null);
+        let cancellation = crate::toolscript::Cancellation::new();
+        match self.run_toolscript(source, &args, id, &cancellation).await {
+            Ok(outcome) => (
+                input.clone(),
+                json!({
+                    "status": "completed",
+                    "value": outcome.value,
+                    "logs": outcome.logs,
+                    "calls_started": outcome.calls_started,
+                    "calls_succeeded": outcome.calls_succeeded,
+                    "calls_failed": outcome.calls_failed,
+                })
+                .to_string(),
+                false,
+            ),
+            Err(error) => failed(format!("ToolScript failed: {error:#}")),
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

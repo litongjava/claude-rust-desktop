@@ -306,7 +306,8 @@ impl ToolLoopExecutor {
         let handler: Arc<dyn ToolCallHandler> = Arc::new(BridgeHandler { tx });
         let engine = Arc::new(
             ToolScriptEngine::with_limits(handler, limits)
-                .map_err(|error| anyhow!("cannot create the ToolScript engine: {error}"))?,
+                .map_err(|error| anyhow!("cannot create the ToolScript engine: {error}"))?
+                .with_workspace_root(&self.workspace_cwd),
         );
         let handle = spawn_vm(
             engine,

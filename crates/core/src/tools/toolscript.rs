@@ -11,19 +11,21 @@ pub fn is_toolscript(name: &str) -> bool {
 
 pub(super) fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
-        summary: Some("Run a bounded JavaScript program that calls real tools".into()),
+        summary: Some("Run a bounded JavaScript / lightweight Node-style program (with optional tool calls)".into()),
         name: NAME.into(),
-        description: "Run a bounded JavaScript program that calls real tools with \
-`await tools.call(name, args)`. Use it when one turn should sequence many tool calls, \
-branch on their results, or fan out independent reads with `Promise.all` instead of \
-issuing them one request at a time.\n\n- Each `tools.call` runs the same tool the model \
-could call directly, with the same permissions, hooks and history records.\n- Calls may \
-be sequential, conditional, or grouped with `Promise.all`; mutations still run one at a \
-time.\n- `args` is exposed to the script as `args`.\n- Set `run_in_background: true` to \
-return a durable task id immediately; load TaskGet with ToolLoad (names: [\"TaskGet\"]) for its paged output, \
-and use TaskStop to cancel it.\n\nA call that runs longer than the bounded response wait returns its task id \
-instead of cancelling. The script cannot call ToolScript, Agent, Workflow or a managed \
-background Bash."
+        description: "Run a bounded in-process JavaScript program (ES2020+, top-level `await`, `return`, `args`) \
+that can perform pure JS / data-processing tasks or orchestrate real tools with `await tools.call(name, args)`.\n\n\
+- Works on all platforms (desktop, Android, iOS) without an external Node.js binary.\n\
+- Built-in globals & `require(...)` modules: `console` (captured into `logs`), `Buffer`, `TextEncoder`/`TextDecoder`, \
+`atob`/`btoa`, `URL`/`URLSearchParams`, `setTimeout`/`clearTimeout`, `path` (`node:path`), `crypto` (`node:crypto`: \
+`randomUUID`, `randomBytes`, `createHash` for sha256/sha512/md5), and read-only workspace-sandboxed `fs` / `fs/promises` \
+(`existsSync`, `readFileSync`, `readdirSync`, `statSync`).\n\
+- Does NOT support `npm` or external `node_modules`. For file writes/edits, use `await tools.call(\"Write\" | \"Edit\", ...)`; \
+for shell commands, use `Bash`.\n\
+- Each `tools.call` runs with the same permissions, hooks, and history records as a direct tool call, and supports \
+sequential, conditional, or `Promise.all` fan-out (mutations still run one at a time).\n\
+- On desktop, set `run_in_background: true` to return a durable task id immediately (use TaskGet / TaskStop). \
+The script cannot call ToolScript, Agent, Workflow, or a managed background Bash."
             .into(),
         input_schema: serde_json::json!({
             "type": "object",

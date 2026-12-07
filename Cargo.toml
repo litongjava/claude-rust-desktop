@@ -2,11 +2,13 @@
 resolver = "2"
 members = ["crates/foundation", "crates/design-converter", "crates/toolscript", "crates/computer-use", "crates/computer-control", "crates/ocr-protocol", "crates/ocr-worker", "crates/im", "crates/core", "crates/cli", "src-tauri"]
 default-members = ["crates/core", "crates/cli"]
-exclude = ["legacy/claude-code-cli", "vendor/crossterm"]
+exclude = ["legacy/claude-code-cli", "vendor/crossterm", "vendor/rquickjs-sys"]
 
 [patch.crates-io]
 # The Unix event reader must return on a disconnected terminal.
 crossterm = { path = "vendor/crossterm" }
+# Adds pre-generated Android/iOS target bindings so embedded QuickJS builds on mobile.
+rquickjs-sys = { path = "vendor/rquickjs-sys" }
 
 [workspace.package]
 version = "3.1.0"

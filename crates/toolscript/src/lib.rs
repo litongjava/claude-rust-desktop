@@ -31,14 +31,12 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::watch;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod boundary;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod engine;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod host;
+mod node_compat;
 pub mod repl;
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(test)]
 mod tests;
 
 pub use repl::{ReplOutcome, ReplSession};
@@ -362,6 +360,7 @@ pub enum ToolScriptError {
 pub struct ToolScriptEngine {
     handler: Arc<dyn ToolCallHandler>,
     limits: ToolScriptLimits,
+    workspace_root: Option<std::path::PathBuf>,
 }
 
 impl ToolScriptEngine {
@@ -370,6 +369,7 @@ impl ToolScriptEngine {
         Self {
             handler,
             limits: ToolScriptLimits::default(),
+            workspace_root: None,
         }
     }
 
@@ -379,7 +379,17 @@ impl ToolScriptEngine {
         limits: ToolScriptLimits,
     ) -> Result<Self, ToolScriptError> {
         limits.validate()?;
-        Ok(Self { handler, limits })
+        Ok(Self {
+            handler,
+            limits,
+            workspace_root: None,
+        })
+    }
+
+    /// Scopes the built-in read-only `fs` compatibility module to `workspace_root`.
+    pub fn with_workspace_root(mut self, workspace_root: impl Into<std::path::PathBuf>) -> Self {
+        self.workspace_root = Some(workspace_root.into());
+        self
     }
 
     pub fn limits(&self) -> &ToolScriptLimits {
@@ -398,15 +408,7 @@ impl ToolScriptEngine {
         args: &Value,
         cancellation: &Cancellation,
     ) -> Result<ToolScriptOutcome, ToolScriptError> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            let _ = (source, args, cancellation);
-            Err(ToolScriptError::UnsupportedPlatform)
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            engine::run_script(self, source, args, cancellation).await
-        }
+        engine::run_script(self, source, args, cancellation).await
     }
 }
 

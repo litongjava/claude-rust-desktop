@@ -29,10 +29,9 @@ mod script_workflow;
 mod skill_tool;
 #[path = "tool_approval.rs"]
 mod tool_approval;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "toolscript_bridge.rs"]
 mod toolscript_bridge;
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(test)]
 #[path = "tests/toolscript_bridge_tests.rs"]
 mod toolscript_bridge_tests;
 
