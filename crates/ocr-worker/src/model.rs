@@ -11,6 +11,7 @@ use crate::geometry::{
 };
 use crate::image_input::BgrImage;
 use crate::rec::Recognizer;
+use crate::unwarp::DocUnwarp;
 use anyhow::{bail, Context, Result};
 use deepseek_code_ocr_protocol::MAX_DET_PIXELS;
 use ort::session::Session;
@@ -48,8 +49,8 @@ pub struct OcrOutput {
     pub scale: f64,
     /// Clockwise rotation applied before detection.
     pub applied_rotation: Option<u16>,
-    /// Stages executed, in order: `rotate`/`doc_ori`, `det`, optional `cls`,
-    /// `rec`.
+    /// Stages executed, in order: `rotate`/`doc_ori`, optional `unwarp`, `det`,
+    /// optional `cls`, `rec`.
     pub pipeline_stages: Vec<String>,
 }
 
@@ -62,6 +63,7 @@ pub struct RecognizeOptions {
     pub rotate: Option<u16>,
     pub use_doc_ori: bool,
     pub use_cls: bool,
+    pub use_unwarp: bool,
 }
 
 #[derive(Debug)]
@@ -85,6 +87,8 @@ pub struct Pipeline {
     max_det_pixels: u64,
     /// Optional whole-page orientation model.
     doc_ori: Option<DocOrientation>,
+    /// Optional whole-page document unwarping model (`UVDoc.onnx`).
+    unwarp: Option<DocUnwarp>,
     /// Optional text-line orientation model.
     cls: Option<TextlineOrientation>,
 }
@@ -106,6 +110,7 @@ impl Pipeline {
             ep::build_sessions(&det_bytes, &rec_bytes, intra_threads, backend, runtime_dir)?;
         let rec = Recognizer::from_session(rec_session, rec_batch_size)?;
         let doc_ori = DocOrientation::load(model_dir, intra_threads);
+        let unwarp = DocUnwarp::load(model_dir, intra_threads);
         let cls = TextlineOrientation::load(model_dir, intra_threads);
         Ok(Self {
             det,
@@ -113,6 +118,7 @@ impl Pipeline {
             backend,
             max_det_pixels: max_det_pixels.clamp(1_048_576, MAX_DET_PIXELS),
             doc_ori,
+            unwarp,
             cls,
         })
     }
@@ -165,7 +171,21 @@ impl Pipeline {
             image = rotate_image_cw(&image, degrees);
             applied_rotation = Some(degrees);
         }
-        // Ratios and quads below are relative to the rotated image; the final
+        if options.use_unwarp {
+            if let Some(unwarper) = self.unwarp.as_mut() {
+                stages.push("unwarp".to_owned());
+                progress("unwarping", 0, 0);
+                match unwarper.unwarp(&image) {
+                    Ok(flat) => image = flat,
+                    Err(error) => {
+                        // The optional model must never break the default path;
+                        // keep the rotated image as supplied.
+                        eprintln!("dc-ocr-worker: doc unwarp skipped: {error:#}");
+                    }
+                }
+            }
+        }
+        // Ratios and quads below are relative to the working page; the final
         // map undoes the rotation back to the caller's pixels.
         let (rotated_width, rotated_height) = (image.width, image.height);
         progress("detecting", 0, 0);

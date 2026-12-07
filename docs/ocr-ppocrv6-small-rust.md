@@ -29,6 +29,20 @@
 | det：在整页找文字行 | `PP-OCRv6_det_small.onnx` | 9,929,594 | `090f04abcd9d9a7498bc4ebf677e4cb9bdce1fe4197ddb7e529f1ef44e1ff94f` |
 | rec：读出已裁切的一行 | `PP-OCRv6_rec_small.onnx` | 21,234,383 | `6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884` |
 
+### 完整模型与运行库清单及各自作用
+
+`dc-ocr-worker` 会在可执行文件同级目录的 `ocr/models/` 和 `ocr/runtime/` 中按需加载以下组件（缺失可选组件时自动跳过，不阻断基础识字）：
+
+| 目录 / 文件 | 必需性 | 作用说明 | 触发条件 |
+|---|---|---|---|
+| `ocr/models/PP-OCRv6_det_small.onnx` | **必需** | **文本检测（Detection）**：在整张图片或渲染后的 PDF 页面中定位每一行文字的四边形包围框（`quad`）。 | 每次 OCR 必跑。 |
+| `ocr/models/PP-OCRv6_rec_small.onnx` | **必需** | **文本识别（Recognition）**：将检测裁切出的单行文字图像识别为 UTF-8 字符串（内嵌 18,708 项字典 + CTC 解码）。 | 每次 OCR 必跑。 |
+| `ocr/models/PP-LCNet_x1_0_doc_ori.onnx` | 可选 | **整页文档方向分类（Document Orientation）**：判断整页图像是否为 `0° / 90° / 180° / 270°` 旋转（置信度 `>= 0.90` 时自动转正后再检测）。专门解决扫描 PDF 或手机拍照横躺/倒置（且 PDF `/Rotate` 为 `0`）导致识别乱码的问题。 | 请求传 `use_doc_ori: true` 且未显式指定 `rotate` 时触发（扫描 PDF 页默认开启）。 |
+| `ocr/models/PP-LCNet_x0_25_textline_ori.onnx`（或旧版 `ch_ppocr_mobile_v2.0_cls.onnx`） | 可选 | **单行文字方向分类（Text-line Orientation）**：判断裁切后的单行文字是正向（`0°`）还是倒置（`180°`），置信度 `>= 0.90` 时将该行翻转 180° 再识别。适用于局部倒置或混合方向排版。 | 请求传 `use_cls: true` 时触发。 |
+| `ocr/models/UVDoc.onnx` | 可选 | **文档弯曲展平（Document Unwarping）**：当拍摄书页中间鼓起、纸张褶皱或透视弯曲时，先用 UVDoc 将曲面展平为平面图像，再送入 `det` / `rec` 识别展开后的文字（长边超过 2000 px 时按比例缩放到 2000 px 内再展平）。 | 请求传 `use_unwarp: true` 且 `UVDoc.onnx` 存在时触发（在 `doc_ori`/`rotate` 之后、`det` 之前执行；缺省时静默跳过）。 |
+| `ocr/runtime/onnxruntime.dll`（及 `onnxruntime_providers_shared.dll`） | **必需** | **ONNX Runtime 推理引擎**（Windows x64 固定 1.22.0）：供 `dc-ocr-worker` 动态加载并执行上述 ONNX 模型。 | 启动 `dc-ocr-worker` 时加载。 |
+| `ocr/runtime/pdfium.dll` + `pdfium-win-x64.tgz` | 可选（扫描 PDF 必需） | **PDF 离线渲染引擎与归档校验包**（Windows x64 钉扎 `chromium/8179` 非 V8 版）：将无文字层的扫描 PDF 页渲染为位图再送入 OCR 流水线；同目录的 `.tgz` 用于启动前离线校验 `pdfium.dll` 的完整性。 | `Read` 读取无文字层的扫描 PDF 页时触发。 |
+
 合计 **31,163,977 字节（31.2 MB / 29.7 MiB）**，不含运行库、程序和可选 PDF 渲染器。两个图均为 ONNX IR 10、标准 opset 11。对固定工件在本机实际读取并用 CPU 运行，得到：
 
 | 图 | 输入 `x`（float32） | 第一个输出 `fetch_name_0`（float32） | 已跑通的形状 |

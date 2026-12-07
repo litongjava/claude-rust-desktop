@@ -2448,3 +2448,19 @@ cargo test --offline -p deepseek-code-cli --bin dcl -- plugins_panel::
 cargo test --offline --no-fail-fast -p deepseek-code-core --lib -- prompt:: native_engine::request_identity::tests:: native_engine::delegation::
 cargo check --offline -p deepseek-code-cli --all-targets
 ```
+
+### I58. 扫描 PDF 默认方向纠偏、`doc_ori` 角度修正与 `UVDoc` 展平推理
+
+改动范围：`crates/core/src/ocr/pdf.rs`、`crates/ocr-worker/src/{doc_ori,unwarp,model,main}.rs`、`scripts/prepare-ocr-package.mjs`、`docs/ocr-ppocrv6-small-rust.md`。
+
+1. **扫描 PDF 默认启用整页方向纠偏**：`ocr::pdf` 调用 `ocr_pdf_page_with_progress` 默认传入 `use_doc_ori: Some(true)`（`PP-LCNet_x1_0_doc_ori.onnx` 存在时自动转正，缺失时静默跳过）。
+2. **修正 `doc_ori` 旋转方向取反**：`PP-LCNet_x1_0_doc_ori` 输出的是页面当前顺时针角度，纠偏角度改为 `(360 - observed) % 360`（class 1→270°、class 3→90°）。
+3. **接入 `UVDoc.onnx` 弯曲文档展平**：新增 `crates/ocr-worker/src/unwarp.rs`，请求传 `use_unwarp: true` 且 `UVDoc.onnx` 存在时在 `doc_ori`/`rotate` 之后、`det` 之前执行展平并上报 `unwarp` 阶段；`prepare-ocr-package.mjs` 纳入可选模型，`docs/ocr-ppocrv6-small-rust.md` 补全全部模型与运行库说明。
+
+验证命令：
+
+```bash
+cargo test --offline -p deepseek-code-ocr-worker
+cargo test --offline -p deepseek-code-core --lib -- ocr::pdf::
+node --check scripts/prepare-ocr-package.mjs
+```

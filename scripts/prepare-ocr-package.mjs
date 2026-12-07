@@ -46,6 +46,7 @@ const optional = new Map([
   ['PP-LCNet_x1_0_doc_ori.onnx', 'models'],
   ['PP-LCNet_x0_25_textline_ori.onnx', 'models'],
   ['ch_ppocr_mobile_v2.0_cls.onnx', 'models'],
+  ['UVDoc.onnx', 'models'],
   ['DirectML.dll', 'runtime'],
   ['onnxruntime_providers_cuda.dll', 'runtime'],
   ['onnxruntime_providers_directml.dll', 'runtime'],

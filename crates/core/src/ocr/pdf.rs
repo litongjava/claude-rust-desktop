@@ -977,6 +977,14 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                     frame.backend.clone(),
                 );
             };
+            // Enable whole-page orientation correction for scanned PDF pages so
+            // sideways/upside-down scans (with PDF `/Rotate 0`) are rotated
+            // before detection when `PP-LCNet_x1_0_doc_ori.onnx` is installed.
+            // When the optional model is absent, the worker skips this stage.
+            let page_options = super::OcrOptions {
+                use_doc_ori: Some(true),
+                ..super::OcrOptions::default()
+            };
             #[cfg(test)]
             {
                 if let Some(exchange) = exchange.as_mut() {
@@ -991,7 +999,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                             &pdf_sha,
                             page,
                             settings.dpi,
-                            super::OcrOptions::default(),
+                            page_options,
                             &mut on_worker,
                         )
                         .await
@@ -1006,7 +1014,7 @@ pub async fn read_pdf(request: PdfReadRequest<'_>) -> Result<serde_json::Value> 
                         &pdf_sha,
                         page,
                         settings.dpi,
-                        super::OcrOptions::default(),
+                        page_options,
                         &mut on_worker,
                     )
                     .await

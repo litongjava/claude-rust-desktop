@@ -14,6 +14,7 @@ mod image_input;
 mod model;
 mod pdf;
 mod rec;
+mod unwarp;
 
 use anyhow::{Context, Result};
 use deepseek_code_ocr_protocol::{
@@ -389,14 +390,13 @@ fn handle(
     }
     let min_confidence = checked_min_confidence(request.min_confidence)?;
     let rotate = checked_rotation(request.rotate)?;
-    // `use_unwarp` is accepted for forward compatibility; no unwarp model is
-    // installed, so the stage is a documented no-op.
     let recognize_options = model::RecognizeOptions {
         min_confidence,
         scale: 1.0,
         rotate,
         use_doc_ori: request.use_doc_ori == Some(true),
         use_cls: request.use_cls == Some(true),
+        use_unwarp: request.use_unwarp == Some(true),
     };
     let (source_width, source_height, effective_region, applied_scale, extra_stages, result) =
         match request.op.as_str() {
@@ -586,6 +586,7 @@ fn recognize(
                 rotate: options.rotate,
                 use_doc_ori: options.use_doc_ori,
                 use_cls: options.use_cls,
+                use_unwarp: options.use_unwarp,
             },
             progress,
         )
