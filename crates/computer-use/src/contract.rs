@@ -467,6 +467,32 @@ pub fn render_ax_tree(elements: &[ElementNode], text_limit: TextLimit, truncated
     lines.join("\n")
 }
 
+/// Computes a compact line-oriented diff between two rendered AX trees.
+/// Returns `"(no accessibility tree changes)"` when identical.
+pub fn diff_ax_tree(prev: &str, curr: &str) -> String {
+    if prev == curr {
+        return "(no accessibility tree changes)".to_string();
+    }
+    let prev_lines: std::collections::HashSet<&str> = prev.lines().collect();
+    let curr_lines: std::collections::HashSet<&str> = curr.lines().collect();
+    let mut out = Vec::new();
+    for line in prev.lines() {
+        if !curr_lines.contains(line) {
+            out.push(format!("- {line}"));
+        }
+    }
+    for line in curr.lines() {
+        if !prev_lines.contains(line) {
+            out.push(format!("+ {line}"));
+        }
+    }
+    if out.is_empty() {
+        "(no accessibility tree changes)".to_string()
+    } else {
+        out.join("\n")
+    }
+}
+
 /// Validates PNG header dimensions and enforces minimum capture thresholds.
 pub fn validate_png_dimensions(png_bytes: &[u8]) -> CuaResult<(u32, u32)> {
     let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
@@ -622,6 +648,16 @@ pub trait PlatformBackend: Send + Sync {
             "platform": self.platform_name(),
             "ready": true,
             "hints": []
+        }))
+    }
+
+    /// Triggers an OS-native permission prompt or opens the corresponding System Settings pane.
+    async fn request_permission(&self, kind: &str) -> CuaResult<serde_json::Value> {
+        Ok(serde_json::json!({
+            "platform": self.platform_name(),
+            "kind": kind,
+            "opened": false,
+            "diagnostics": self.diagnostics().await?
         }))
     }
 }

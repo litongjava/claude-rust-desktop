@@ -61,6 +61,7 @@ const CUA_PRELUDE_JS: &str = r#"
           window_id: resolveWid(opts),
           include_ax: opts.includeAX !== undefined ? opts.includeAX : (opts.include_ax !== undefined ? opts.include_ax : true),
           include_screenshot: opts.includeScreenshot !== undefined ? opts.includeScreenshot : (opts.include_screenshot !== undefined ? opts.include_screenshot : true),
+          disable_diffing: opts.disableDiffing !== undefined ? opts.disableDiffing : opts.disable_diffing,
           max_tree_nodes: opts.maxTreeNodes || opts.max_tree_nodes,
           max_tree_depth: opts.maxTreeDepth || opts.max_tree_depth,
           text_limit: opts.textLimit || opts.text_limit,
@@ -71,6 +72,9 @@ const CUA_PRELUDE_JS: &str = r#"
       },
       async getScreenshot(opts = {}) {
         return await this.getState({ ...opts, includeAX: opts.includeAX === true, includeScreenshot: true });
+      },
+      async getAXStateAndScreenshot(opts = {}) {
+        return await this.getState({ ...opts, includeAX: true, includeScreenshot: true });
       },
       async findElements(query, opts = {}) {
         const snap = await this.getAXState(opts);
@@ -181,6 +185,9 @@ const CUA_PRELUDE_JS: &str = r#"
     async diagnostics() {
       return await call('diagnostics', {});
     },
+    async requestPermission(kind = 'accessibility') {
+      return await call('request_permission', { kind });
+    },
     async listApps() {
       return await call('list_apps', {});
     },
@@ -287,7 +294,19 @@ impl ToolCallHandler for CuaToolHandler {
                 }
                 Ok(res.value)
             }
-            Err(err) => Err(ToolCallError::new("cua_error", err.to_string())),
+            Err(err) => {
+                let msg = err.to_string();
+                if matches!(err, deepseek_code_computer_use::CuaError::PermissionDenied(_))
+                    && !msg.contains("dcl cua setup")
+                {
+                    Err(ToolCallError::new(
+                        "permission_required",
+                        format!("{msg}. Run `dcl cua setup` in a local terminal to authorize Computer Use."),
+                    ))
+                } else {
+                    Err(ToolCallError::new("cua_error", msg))
+                }
+            }
         }
     }
 }

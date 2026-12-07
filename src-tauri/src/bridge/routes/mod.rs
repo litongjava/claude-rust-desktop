@@ -42,6 +42,7 @@ pub mod sync;
 pub mod workspace_files;
 pub mod caveman;
 pub mod customization;
+pub mod computer_use;
 pub mod peripheral;
 pub mod github;
 pub mod mcp_endpoint;
@@ -54,6 +55,7 @@ pub fn build_all_routes() -> Router<AppState> {
     Router::new()
         .merge(system::routes())
         .merge(customization::routes())
+        .merge(computer_use::routes())
         .merge(chat::routes())
         .merge(input_queue::routes())
         .merge(conversations::routes())

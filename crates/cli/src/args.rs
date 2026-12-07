@@ -1448,6 +1448,12 @@ pub enum FileMemoryCommands {
 pub enum CuaCommands {
     /// Run the native Rust Computer Use stdio MCP server (for Codex node_repl and external MCP hosts).
     Mcp,
+    /// Check OS Computer Use permissions and guide the user through granting Accessibility and Screen Recording.
+    Setup {
+        /// Check status and open Settings without waiting for permissions to be granted.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// Invoke a single Computer Use tool and print its JSON result.
     Call {
         /// Tool name (e.g. list_apps, list_windows, get_app_state, click, set_value).

@@ -2,11 +2,11 @@
 //! and unified JSON tool dispatcher.
 
 use crate::contract::{
-    is_denied_password_manager, render_ax_tree, validate_png_dimensions, ActionOutcome, AppSnapshot,
-    AppSummary, ClickRequest, CuaError, CuaResult, DragRequest, ElementIdentity, MouseButton,
-    ObserveRequest, PlatformBackend, PressKeyRequest, Rect, ScreenshotPayload, ScrollDirection,
-    ScrollRequest, SecondaryActionRequest, SetValueRequest, TextLimit, TypeTextRequest,
-    WindowSummary, DEFAULT_MAX_TREE_DEPTH, DEFAULT_MAX_TREE_NODES,
+    diff_ax_tree, is_denied_password_manager, render_ax_tree, validate_png_dimensions,
+    ActionOutcome, AppSnapshot, AppSummary, ClickRequest, CuaError, CuaResult, DragRequest,
+    ElementIdentity, MouseButton, ObserveRequest, PlatformBackend, PressKeyRequest, Rect,
+    ScreenshotPayload, ScrollDirection, ScrollRequest, SecondaryActionRequest, SetValueRequest,
+    TextLimit, TypeTextRequest, WindowSummary, DEFAULT_MAX_TREE_DEPTH, DEFAULT_MAX_TREE_NODES,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -23,6 +23,7 @@ struct CachedSnapshot {
     window_bounds: Rect,
     has_ax: bool,
     elements: HashMap<usize, ElementIdentity>,
+    last_rendered_tree: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +94,14 @@ impl CuaSession {
     }
 
     pub async fn get_app_state(&self, req: ObserveRequest) -> CuaResult<AppSnapshot> {
+        self.get_app_state_with_options(req, true).await
+    }
+
+    pub async fn get_app_state_with_options(
+        &self,
+        req: ObserveRequest,
+        disable_diffing: bool,
+    ) -> CuaResult<AppSnapshot> {
         req.validate()?;
         Self::check_safety(&req.app)?;
 
@@ -121,6 +130,19 @@ impl CuaSession {
         let key = Self::cache_key(&req.app);
         let mut cache = self.cache.lock().await;
         if req.include_ax {
+            let full_tree = snapshot.rendered_tree.clone();
+            if !disable_diffing {
+                if let Some(prev) = cache
+                    .get(&key)
+                    .filter(|c| c.has_ax && c.window_id == snapshot.window_id)
+                    .and_then(|c| c.last_rendered_tree.as_deref())
+                {
+                    snapshot.rendered_tree = diff_ax_tree(prev, &full_tree);
+                    snapshot.notes.push(
+                        "AX tree diffed against previous snapshot (pass disable_diffing: true for full tree)".into(),
+                    );
+                }
+            }
             let elements = snapshot
                 .elements
                 .iter()
@@ -133,6 +155,7 @@ impl CuaSession {
                     window_bounds: snapshot.window_bounds,
                     has_ax: true,
                     elements,
+                    last_rendered_tree: Some(full_tree),
                 },
             );
         } else {
@@ -147,6 +170,7 @@ impl CuaSession {
                     window_bounds: snapshot.window_bounds,
                     has_ax: false,
                     elements: HashMap::new(),
+                    last_rendered_tree: None,
                 },
             );
         }
@@ -437,7 +461,12 @@ impl CuaSession {
                         .unwrap_or(DEFAULT_MAX_TREE_DEPTH),
                     text_limit: TextLimit::from_json(args.get("text_limit"))?,
                 };
-                let mut snap = self.get_app_state(req).await?;
+                let disable_diffing = args
+                    .get("disable_diffing")
+                    .or_else(|| args.get("disableDiffing"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let mut snap = self.get_app_state_with_options(req, disable_diffing).await?;
                 let screenshot = snap.screenshot.take();
                 Ok(ToolDispatchResult {
                     value: snapshot_to_json(&snap, screenshot.as_ref()),
@@ -598,6 +627,17 @@ impl CuaSession {
             }
             "diagnostics" | "check_permissions" => {
                 let report = self.backend.diagnostics().await?;
+                Ok(ToolDispatchResult {
+                    value: report,
+                    screenshot: None,
+                })
+            }
+            "request_permission" => {
+                let kind = args
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("accessibility");
+                let report = self.backend.request_permission(kind).await?;
                 Ok(ToolDispatchResult {
                     value: report,
                     screenshot: None,

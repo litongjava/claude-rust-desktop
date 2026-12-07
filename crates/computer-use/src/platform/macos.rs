@@ -67,6 +67,51 @@ extern "C" {
 extern "C" {
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+#[link(name = "IOKit", kind = "framework")]
+extern "C" {
+    fn IOPMAssertionCreateWithName(
+        assertion_type: CFStringRef,
+        assertion_level: u32,
+        assertion_name: CFStringRef,
+        assertion_id: *mut u32,
+    ) -> i32;
+    fn IOPMAssertionRelease(assertion_id: u32) -> i32;
+}
+
+struct DisplayAwakeGuard {
+    assertion_id: Option<u32>,
+}
+
+impl DisplayAwakeGuard {
+    fn hold() -> Self {
+        let ty = CFString::new("PreventUserIdleDisplaySleep");
+        let name = CFString::new("DeepSeek Code Computer Use");
+        let mut id: u32 = 0;
+        let rc = unsafe {
+            IOPMAssertionCreateWithName(
+                ty.as_concrete_TypeRef(),
+                255, // kIOPMAssertionLevelOn
+                name.as_concrete_TypeRef(),
+                &mut id,
+            )
+        };
+        Self {
+            assertion_id: (rc == 0 && id != 0).then_some(id),
+        }
+    }
+}
+
+impl Drop for DisplayAwakeGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.assertion_id.take() {
+            unsafe {
+                IOPMAssertionRelease(id);
+            }
+        }
+    }
 }
 
 extern "C" {
@@ -148,7 +193,7 @@ fn require_ax_permission() -> CuaResult<()> {
         Ok(())
     } else {
         Err(CuaError::PermissionDenied(
-            "macOS Accessibility permission not granted; enable Accessibility for this host in System Settings -> Privacy & Security".into(),
+            "macOS Accessibility permission not granted. Run 'dcl cua setup' in a local macOS terminal (or enable Accessibility in System Settings -> Privacy & Security -> Accessibility)".into(),
         ))
     }
 }
@@ -229,6 +274,45 @@ fn enumerate_mac_windows() -> Vec<MacWindow> {
     out
 }
 
+fn try_launch_mac_app_background(app: &str) -> bool {
+    let trimmed = app.trim();
+    if trimmed.is_empty() || trimmed.parse::<u32>().is_ok() {
+        return false;
+    }
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    cmd.arg("-g");
+    if trimmed.contains('/') {
+        cmd.arg(trimmed);
+    } else if trimmed.contains('.') && !trimmed.ends_with(".app") {
+        cmd.arg("-b").arg(trimmed);
+    } else {
+        cmd.arg("-a").arg(trimmed);
+    }
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+fn find_mac_window_in_list(windows: &[MacWindow], app: &str) -> Option<MacWindow> {
+    let q = app.trim().to_ascii_lowercase();
+    if let Ok(pid) = q.parse::<u32>() {
+        if let Some(w) = windows.iter().find(|w| w.pid == pid) {
+            return Some(w.clone());
+        }
+    }
+    if let Some(w) = windows
+        .iter()
+        .find(|w| w.app_name.to_ascii_lowercase() == q)
+    {
+        return Some(w.clone());
+    }
+    windows
+        .iter()
+        .find(|w| {
+            w.app_name.to_ascii_lowercase().contains(&q)
+                || w.title.to_ascii_lowercase().contains(&q)
+        })
+        .cloned()
+}
+
 fn resolve_mac_window(app: &str, window_id: Option<&str>) -> CuaResult<MacWindow> {
     let windows = enumerate_mac_windows();
     if let Some(wid) = window_id {
@@ -241,25 +325,20 @@ fn resolve_mac_window(app: &str, window_id: Option<&str>) -> CuaResult<MacWindow
             .find(|w| w.window_id == id)
             .ok_or_else(|| CuaError::NotFound(format!("window_id {id} not found")));
     }
-    let q = app.trim().to_ascii_lowercase();
-    if let Ok(pid) = q.parse::<u32>() {
-        if let Some(w) = windows.iter().find(|w| w.pid == pid) {
-            return Ok(w.clone());
+    if let Some(w) = find_mac_window_in_list(&windows, app) {
+        return Ok(w);
+    }
+    let locked = is_macos_screen_locked();
+    if !locked && try_launch_mac_app_background(app) {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let refreshed = enumerate_mac_windows();
+            if let Some(w) = find_mac_window_in_list(&refreshed, app) {
+                return Ok(w);
+            }
         }
     }
-    if let Some(w) = windows
-        .iter()
-        .find(|w| w.app_name.to_ascii_lowercase() == q)
-    {
-        return Ok(w.clone());
-    }
-    if let Some(w) = windows
-        .iter()
-        .find(|w| w.app_name.to_ascii_lowercase().contains(&q) || w.title.to_ascii_lowercase().contains(&q))
-    {
-        return Ok(w.clone());
-    }
-    let lock_hint = if is_macos_screen_locked() {
+    let lock_hint = if locked {
         " (macOS console session is currently locked)"
     } else {
         ""
@@ -867,6 +946,7 @@ impl PlatformBackend for MacOsBackend {
     async fn get_app_state(&self, req: &ObserveRequest) -> CuaResult<AppSnapshot> {
         let req = req.clone();
         tokio::task::spawn_blocking(move || {
+            let _awake = DisplayAwakeGuard::hold();
             let win = resolve_mac_window(&req.app, req.window_id.as_deref())?;
             let mut notes = Vec::new();
             let (elements, tree_truncated, rendered_tree) = if req.include_ax {
@@ -1389,6 +1469,35 @@ impl PlatformBackend for MacOsBackend {
         })
         .await
         .map_err(|e| CuaError::Platform(e.to_string()))?
+    }
+
+    async fn request_permission(&self, kind: &str) -> CuaResult<serde_json::Value> {
+        let kind_owned = kind.trim().to_ascii_lowercase();
+        let opened = tokio::task::spawn_blocking(move || match kind_owned.as_str() {
+            "accessibility" | "ax" => std::process::Command::new("/usr/bin/open")
+                .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                .status()
+                .is_ok_and(|s| s.success()),
+            "screen_recording" | "screenshots" | "screen" => {
+                let granted = unsafe { CGRequestScreenCaptureAccess() };
+                if !granted {
+                    let _ = std::process::Command::new("/usr/bin/open")
+                        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+                        .status();
+                }
+                true
+            }
+            _ => false,
+        })
+        .await
+        .map_err(|e| CuaError::Platform(e.to_string()))?;
+
+        Ok(serde_json::json!({
+            "platform": "macos",
+            "kind": kind,
+            "opened": opened,
+            "diagnostics": self.diagnostics().await?,
+        }))
     }
 }
 
