@@ -41,6 +41,8 @@ pub struct ModelInfo {
     pub display_name: String,
     #[serde(default)]
     pub supports_reasoning: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// Catalog of models and the currently selected model for a session.

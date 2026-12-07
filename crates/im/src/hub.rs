@@ -6,7 +6,7 @@
 //!   pending notification flush, pending approval/question settlement, slash-command
 //!   routing, and agent turn execution.
 //! - Capability-driven degradation: streaming edit vs final reply, native buttons vs
-//!   numbered text prompts, and reply overflow (> `max_reply_chars`) to `.md` file.
+//!   numbered text prompts, and reply overflow (> `max_reply_chars`) split by paragraph.
 
 use crate::i18n::t;
 use crate::agent_port::{AgentPort, AgentTurnEvent, PermissionDecision, PromptInput};
@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 const TYPING_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
@@ -42,7 +42,11 @@ pub struct ImHub {
     /// Sessions where the user granted option 3 ("allow all permissions in this session").
     /// Strictly keyed by `session_id` so multi-user isolation is preserved.
     session_allow_all: RwLock<HashSet<String>>,
+    /// Per-session execution mutex so concurrent IM messages on the same session
+    /// queue cleanly instead of colliding on the session's OS execution lease.
+    session_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
     inbound_tx: mpsc::Sender<InboundEvent>,
+    #[allow(dead_code)]
     media_dir: PathBuf,
 }
 
@@ -65,6 +69,7 @@ impl ImHub {
             channels: RwLock::new(HashMap::new()),
             running: RwLock::new(HashMap::new()),
             session_allow_all: RwLock::new(HashSet::new()),
+            session_locks: RwLock::new(HashMap::new()),
             inbound_tx,
             media_dir,
         });
@@ -396,6 +401,17 @@ impl ImHub {
         }
     }
 
+    async fn session_lock(&self, session_id: &str) -> Arc<Mutex<()>> {
+        if let Some(lock) = self.session_locks.read().await.get(session_id) {
+            return lock.clone();
+        }
+        let mut locks = self.session_locks.write().await;
+        locks
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
     async fn execute_turn(
         &self,
         ch: Arc<dyn ImChannel>,
@@ -404,6 +420,9 @@ impl ImHub {
         input: PromptInput,
         max_reply_chars: usize,
     ) -> ImResult<()> {
+        let lock = self.session_lock(&session_id).await;
+        let _session_guard = lock.lock_owned().await;
+
         let caps = ch.capabilities();
         let conv_key = target.conversation_key();
 
@@ -579,6 +598,9 @@ impl ImHub {
         }
 
         typing_cancel.cancel();
+        // Drop the turn stream explicitly so any ExecutionLease held by the stream
+        // is released before `_session_guard` wakes the next queued turn.
+        drop(stream);
         let _ = self.interactions.clear(&conv_key).await;
 
         let final_text = accumulated.trim().to_string();
@@ -596,31 +618,25 @@ impl ImHub {
             }
         }
         if final_text.chars().count() > effective_limit {
-            if caps.supports_media_send {
-                // Overflow long reply to a `.md` attachment (same strategy as dsh-wechat)
-                if let Ok(md_path) = self.write_overflow_markdown(&final_text) {
-                    let preview = crate::tf!(
-                        "{}…\n\n(The full reply has {} characters and is attached as a file.)",
-                        "{}…\n\n（完整回复共 {} 字，已作为附件发送）",
-                        truncate_chars(&final_text, 600),
-                        final_text.chars().count()
-                    );
-                    let att = Attachment {
-                        kind: AttachmentKind::File,
-                        path: md_path,
-                        filename: format!("reply-{}.md", Utc::now().format("%H%M%S")),
-                        mime_type: Some("text/markdown".into()),
-                        transcript: None,
-                    };
-                    self.send_and_cache(&ch, &target, OutboundMessage::attachment(att, Some(preview)))
-                        .await?;
-                    return Ok(());
+            let chunks = split_by_paragraphs(&final_text, effective_limit);
+            if let Some(receipt) = live_receipt {
+                let mut iter = chunks.into_iter();
+                if let Some(first) = iter.next() {
+                    let _ = ch.edit(&target, &receipt, OutboundMessage::text(first.clone())).await;
+                    let _ = self
+                        .state
+                        .record_sent(&conv_key, receipt.message_id, first)
+                        .await;
+                    for chunk in iter {
+                        self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
+                            .await?;
+                    }
                 }
-            }
-            // Fallback: chunk by character boundary
-            for chunk in chunk_text(&final_text, effective_limit) {
-                self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
-                    .await?;
+            } else {
+                for chunk in chunks {
+                    self.send_and_cache(&ch, &target, OutboundMessage::text(chunk))
+                        .await?;
+                }
             }
         } else if let Some(receipt) = live_receipt {
             let _ = ch.edit(&target, &receipt, OutboundMessage::text(final_text.clone())).await;
@@ -681,18 +697,86 @@ impl ImHub {
             }
         }
     }
-
-    fn write_overflow_markdown(&self, content: &str) -> ImResult<PathBuf> {
-        let dir = self.media_dir.join("overflow");
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join(format!("reply-{}.md", uuid::Uuid::new_v4()));
-        std::fs::write(&path, content)?;
-        Ok(path)
-    }
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
+}
+
+/// Split `s` into chunks each at most `max_chars` Unicode scalar values long,
+/// preferring paragraph boundaries (`\n\n`), then single line boundaries (`\n`),
+/// and finally falling back to hard character boundaries for oversized lines.
+fn split_by_paragraphs(s: &str, max_chars: usize) -> Vec<String> {
+    if max_chars == 0 || s.chars().count() <= max_chars {
+        return vec![s.to_string()];
+    }
+
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0usize;
+
+    let flush = |chunks: &mut Vec<String>, current: &mut String, current_len: &mut usize| {
+        if !current.is_empty() {
+            chunks.push(std::mem::take(current));
+            *current_len = 0;
+        }
+    };
+
+    for raw_para in s.split("\n\n") {
+        let para = raw_para.trim_matches('\n');
+        if para.is_empty() {
+            continue;
+        }
+        let para_len = para.chars().count();
+
+        if para_len <= max_chars {
+            if current_len == 0 {
+                current.push_str(para);
+                current_len = para_len;
+            } else if current_len + 2 + para_len <= max_chars {
+                current.push_str("\n\n");
+                current.push_str(para);
+                current_len += 2 + para_len;
+            } else {
+                flush(&mut chunks, &mut current, &mut current_len);
+                current.push_str(para);
+                current_len = para_len;
+            }
+            continue;
+        }
+
+        // Single paragraph exceeds `max_chars`: flush current and split by line.
+        flush(&mut chunks, &mut current, &mut current_len);
+        for line in para.split('\n') {
+            let line_len = line.chars().count();
+            if line_len <= max_chars {
+                if current_len == 0 {
+                    current.push_str(line);
+                    current_len = line_len;
+                } else if current_len + 1 + line_len <= max_chars {
+                    current.push('\n');
+                    current.push_str(line);
+                    current_len += 1 + line_len;
+                } else {
+                    flush(&mut chunks, &mut current, &mut current_len);
+                    current.push_str(line);
+                    current_len = line_len;
+                }
+            } else {
+                flush(&mut chunks, &mut current, &mut current_len);
+                for piece in chunk_text(line, max_chars) {
+                    chunks.push(piece);
+                }
+            }
+        }
+        flush(&mut chunks, &mut current, &mut current_len);
+    }
+
+    flush(&mut chunks, &mut current, &mut current_len);
+    if chunks.is_empty() {
+        chunks.push(s.to_string());
+    }
+    chunks
 }
 
 fn chunk_text(s: &str, max_chars: usize) -> Vec<String> {
@@ -725,5 +809,178 @@ fn approval_ack(decision: PermissionDecision) -> &'static str {
         ),
         PermissionDecision::Deny => t("❌ Tool call denied.", "❌ 已拒绝该工具调用。"),
         PermissionDecision::Cancel => t("🛑 Cancelled.", "🛑 已取消。"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_by_paragraphs_packs_paragraphs_within_limit() {
+        let text = "第一段内容\n\n第二段内容\n\n第三段内容";
+        let chunks = split_by_paragraphs(text, 12);
+        assert_eq!(chunks, vec!["第一段内容\n\n第二段内容", "第三段内容"]);
+    }
+
+    #[test]
+    fn split_by_paragraphs_splits_oversized_paragraph_by_lines() {
+        let text = "line1\nline2\nline3\n\nshort";
+        let chunks = split_by_paragraphs(text, 11);
+        assert_eq!(chunks, vec!["line1\nline2", "line3", "short"]);
+    }
+
+    #[test]
+    fn split_by_paragraphs_splits_oversized_line_by_chars() {
+        let text = "一二三四五六七八九十";
+        let chunks = split_by_paragraphs(text, 4);
+        assert_eq!(chunks, vec!["一二三四", "五六七八", "九十"]);
+    }
+
+    #[test]
+    fn split_by_paragraphs_returns_original_when_within_limit() {
+        let text = "hello\n\nworld";
+        assert_eq!(split_by_paragraphs(text, 100), vec![text]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_messages_on_same_session_queue_without_overlap() {
+        use crate::agent_port::{
+            ModelCatalog, ModelSelection, QuestionAnswer, SessionSummary, WorkspaceInfo,
+        };
+        use crate::channel::{
+            AuthState, ChannelCapabilities, DeliveryReceipt,
+        };
+        use async_trait::async_trait;
+        use futures::stream::BoxStream;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SerialCheckAgent {
+            in_flight: Arc<AtomicUsize>,
+            max_concurrent: AtomicUsize,
+            prompts_seen: Mutex<Vec<String>>,
+        }
+
+        #[async_trait]
+        impl AgentPort for SerialCheckAgent {
+            async fn list_workspaces(&self) -> ImResult<Vec<WorkspaceInfo>> { Ok(vec![]) }
+            async fn list_sessions(&self, _: Option<&Path>) -> ImResult<Vec<SessionSummary>> { Ok(vec![]) }
+            async fn create_session(&self, title: Option<&str>, ws: Option<&Path>) -> ImResult<SessionSummary> {
+                Ok(SessionSummary {
+                    session_id: "sess-serial".into(),
+                    title: title.unwrap_or("IM Session").into(),
+                    workspace_path: ws.map(|p| p.to_path_buf()),
+                    updated_at: Utc::now(),
+                    archived: false,
+                })
+            }
+            async fn session_exists(&self, id: &str) -> ImResult<bool> { Ok(id == "sess-serial") }
+            async fn list_models(&self, _: Option<&str>) -> ImResult<ModelCatalog> { Ok(ModelCatalog::default()) }
+            async fn select_model(&self, _: &str, sel: ModelSelection) -> ImResult<ModelSelection> { Ok(sel) }
+            async fn prompt(&self, _: &str, input: PromptInput) -> ImResult<BoxStream<'static, AgentTurnEvent>> {
+                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.max_concurrent.fetch_max(now, Ordering::SeqCst);
+                if now > 1 {
+                    self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                    return Err(ImError::Other(anyhow::anyhow!(
+                        "Session is already executing in another owner"
+                    )));
+                }
+                self.prompts_seen.lock().await.push(input.text.clone());
+                let text = input.text;
+                let in_flight = self.in_flight.clone();
+                let stream = futures::stream::once(async move {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    let reply = format!("ok:{text}");
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    AgentTurnEvent::TurnCompleted { full_text: reply, stop_reason: None }
+                });
+                Ok(Box::pin(stream))
+            }
+            async fn cancel(&self, _: &str) -> ImResult<()> { Ok(()) }
+            async fn compact(&self, _: &str) -> ImResult<String> { Ok("ok".into()) }
+            async fn respond_permission(&self, _: &str, _: &str, _: PermissionDecision) -> ImResult<()> { Ok(()) }
+            async fn respond_question(&self, _: &str, _: &str, _: QuestionAnswer) -> ImResult<()> { Ok(()) }
+        }
+
+        struct FakeChannel {
+            sent: Mutex<Vec<OutboundMessage>>,
+        }
+
+        #[async_trait]
+        impl ImChannel for FakeChannel {
+            fn id(&self) -> &'static str { "wechat" }
+            fn display_name(&self) -> &'static str { "WeChat" }
+            fn capabilities(&self) -> ChannelCapabilities {
+                ChannelCapabilities {
+                    supports_media_send: true,
+                    max_text_chars: 100,
+                    ..Default::default()
+                }
+            }
+            async fn status(&self) -> ChannelStatus {
+                ChannelStatus {
+                    channel_id: "wechat".into(),
+                    display_name: "WeChat".into(),
+                    connected: true,
+                    state: AuthState::Connected { account_id: "acc".into(), display_name: None },
+                    capabilities: self.capabilities(),
+                    active_account_id: Some("acc".into()),
+                }
+            }
+            async fn start(&self, _: mpsc::Sender<InboundEvent>, _: CancellationToken) -> ImResult<()> { Ok(()) }
+            async fn start_login(&self) -> ImResult<LoginSession> { Err(ImError::Protocol("unused".into())) }
+            async fn disconnect(&self) -> ImResult<()> { Ok(()) }
+            async fn send(&self, _: &ChatTarget, msg: OutboundMessage) -> ImResult<DeliveryReceipt> {
+                let mut sent = self.sent.lock().await;
+                let id = format!("m-{}", sent.len() + 1);
+                sent.push(msg);
+                Ok(DeliveryReceipt { message_id: id, sent_at: Utc::now() })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ImStateStore::open(dir.path().join("state.json")).unwrap());
+        let agent = Arc::new(SerialCheckAgent {
+            in_flight: Arc::new(AtomicUsize::new(0)),
+            max_concurrent: AtomicUsize::new(0),
+            prompts_seen: Mutex::new(Vec::new()),
+        });
+        let hub = ImHub::new(agent.clone(), state, dir.path().join("media"));
+        let ch = Arc::new(FakeChannel { sent: Mutex::new(Vec::new()) });
+        hub.register_channel(ch.clone()).await;
+
+        let target = ChatTarget {
+            channel_id: "wechat".into(),
+            account_id: "acc".into(),
+            chat_id: "user1".into(),
+            thread_id: None,
+        };
+        let make_msg = |id: &str, text: &str| InboundEvent::Message(InboundMessage {
+            message_id: id.into(),
+            target: target.clone(),
+            sender_id: "user1".into(),
+            sender_name: None,
+            is_group: false,
+            mentioned_bot: false,
+            text: text.into(),
+            attachments: vec![],
+            quote_message_id: None,
+            quote_text: None,
+            timestamp: Utc::now(),
+        });
+
+        hub.inject_event(make_msg("id-1", "first")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        hub.inject_event(make_msg("id-2", "second")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(220)).await;
+
+        assert_eq!(agent.max_concurrent.load(Ordering::SeqCst), 1);
+        assert_eq!(*agent.prompts_seen.lock().await, vec!["first", "second"]);
+        let texts: Vec<String> = ch.sent.lock().await.iter().map(|m| m.text.clone()).collect();
+        assert!(texts.iter().any(|t| t.contains("ok:first")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.contains("ok:second")), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("another owner")), "{texts:?}");
     }
 }

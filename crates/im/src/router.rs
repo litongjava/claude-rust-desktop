@@ -6,6 +6,7 @@
 //! - `/list`              List sessions in the current workspace (frozen numbered list)
 //! - `/switch <n|id>`     Switch the bound session by list number or ID prefix
 //! - `/model [n|name]`    List or switch the model for the bound session
+//! - `/effort [level]`    Show or set the reasoning effort for the bound session
 //! - `/workspace [path]`  Show or switch the workspace for this chat (`realpath` validated)
 //! - `/current`           Show current bound session & workspace
 //! - `/cancel` / `/stop`  Cancel the active turn
@@ -96,6 +97,11 @@ impl SessionRouter {
                 "/model" => {
                     return Ok(RouteOutcome::Reply(
                         self.cmd_model(&conv_key, &owner_scope, arg).await?,
+                    ));
+                }
+                "/effort" => {
+                    return Ok(RouteOutcome::Reply(
+                        self.cmd_effort(&conv_key, &owner_scope, arg).await?,
                     ));
                 }
                 "/workspace" | "/ws" => {
@@ -240,7 +246,7 @@ impl SessionRouter {
             "✅ Created and switched to session: {} ({})",
             "✅ 已新建并切换到会话：{}（{}）",
             created.title,
-            short_id(&created.session_id)
+            &created.session_id
         ))
     }
 
@@ -390,19 +396,32 @@ impl SessionRouter {
         let (binding, _) = self.ensure_binding(conv_key, owner_scope).await?;
         let catalog = self.agent.list_models(Some(&binding.session_id)).await?;
 
+        let current_effort = catalog
+            .current
+            .as_ref()
+            .and_then(|m| m.reasoning_effort.as_deref())
+            .filter(|e| !e.trim().is_empty());
+
         if arg.is_empty() {
             let current = catalog
                 .current
                 .as_ref()
                 .map(|m| m.model_id.as_str())
                 .unwrap_or(t("(default)", "(默认)"));
+            let current_effort_label = current_effort.unwrap_or("default");
             let mut out = crate::tf!(
-                "Current model: {current}\nAvailable models (reply `/model NUMBER` to switch):\n",
-                "当前模型：{current}\n可用模型（回复 `/model 编号` 切换）：\n"
+                "Current model: {current} ({current_effort_label})\nAvailable models (reply `/model NUMBER` to switch):\n",
+                "当前模型：{current}（{current_effort_label}）\n可用模型（回复 `/model 编号` 切换）：\n"
             );
             let mut index = Vec::new();
             for (i, m) in catalog.models.iter().take(20).enumerate() {
-                out.push_str(&format!("\n{}. {} ({})", i + 1, m.display_name, m.model_id));
+                let effort = m
+                    .effort
+                    .as_deref()
+                    .filter(|e| !e.trim().is_empty())
+                    .or(current_effort)
+                    .unwrap_or("default");
+                out.push_str(&format!("\n{}. {} ({})", i + 1, m.display_name, effort));
                 index.push((m.provider_id.clone(), m.model_id.clone()));
             }
             self.cache
@@ -413,6 +432,7 @@ impl SessionRouter {
             return Ok(out);
         }
 
+        let preserved_effort = current_effort.map(str::to_string);
         let selection = if let Ok(idx) = arg.parse::<usize>() {
             let cached = self
                 .cache
@@ -427,7 +447,7 @@ impl SessionRouter {
                 ModelSelection {
                     provider_id: Some(provider_id.clone()),
                     model_id: model_id.clone(),
-                    reasoning_effort: None,
+                    reasoning_effort: preserved_effort,
                 }
             } else {
                 return Ok(crate::tf!("Model number `{idx}` is invalid; send /model to see the list.", "模型编号 `{idx}` 无效，请先发送 /model 查看列表。"));
@@ -436,7 +456,7 @@ impl SessionRouter {
             ModelSelection {
                 provider_id: None,
                 model_id: arg.to_string(),
-                reasoning_effort: None,
+                reasoning_effort: preserved_effort,
             }
         };
 
@@ -445,6 +465,66 @@ impl SessionRouter {
             .select_model(&binding.session_id, selection)
             .await?;
         Ok(crate::tf!("✅ Switched model to: {}", "✅ 已切换模型为：{}", applied.model_id))
+    }
+
+    async fn cmd_effort(&self, conv_key: &str, owner_scope: &str, arg: &str) -> ImResult<String> {
+        const EFFORTS: [&str; 7] = ["default", "off", "low", "medium", "high", "xhigh", "max"];
+        let (binding, _) = self.ensure_binding(conv_key, owner_scope).await?;
+        let catalog = self.agent.list_models(Some(&binding.session_id)).await?;
+
+        if arg.is_empty() {
+            let current = catalog
+                .current
+                .as_ref()
+                .and_then(|m| m.reasoning_effort.as_deref())
+                .filter(|e| !e.trim().is_empty())
+                .unwrap_or("default");
+            return Ok(crate::tf!(
+                "Current effort: {current}\nAvailable efforts: {}\nUsage: /effort <level>",
+                "当前推理强度：{current}\n可选强度：{}\n用法：/effort <强度>",
+                EFFORTS.join(", ")
+            ));
+        }
+
+        let level = arg.trim().to_ascii_lowercase();
+        if !EFFORTS.contains(&level.as_str()) {
+            return Ok(crate::tf!(
+                "Invalid effort `{arg}`.\nAvailable efforts: {}\nUsage: /effort <level>",
+                "无效的推理强度 `{arg}`。\n可选强度：{}\n用法：/effort <强度>",
+                EFFORTS.join(", ")
+            ));
+        }
+
+        let current = catalog.current.unwrap_or_else(|| ModelSelection {
+            provider_id: catalog.models.first().map(|m| m.provider_id.clone()),
+            model_id: catalog
+                .models
+                .first()
+                .map(|m| m.model_id.clone())
+                .unwrap_or_else(|| "default".to_string()),
+            reasoning_effort: None,
+        });
+        let new_effort = (level != "default").then(|| level.clone());
+        let selection = ModelSelection {
+            provider_id: current.provider_id,
+            model_id: current.model_id,
+            reasoning_effort: new_effort,
+        };
+        let applied = self
+            .agent
+            .select_model(&binding.session_id, selection)
+            .await?;
+        let applied_label = applied
+            .reasoning_effort
+            .as_deref()
+            .filter(|e| !e.trim().is_empty())
+            .unwrap_or("default");
+        Ok(crate::tf!(
+            "✅ Set effort for {} to: {}",
+            "✅ 已将 {} 的推理强度设置为：{}",
+            applied.model_id,
+            applied_label
+        ))
     }
 
     async fn cmd_workspace(
@@ -568,6 +648,7 @@ fn help_text_in(chinese: bool) -> String {
             "/list              List sessions",
             "/switch <number>   Switch session",
             "/model [number]    Show or switch model",
+            "/effort [level]    Show or set reasoning effort",
             "/workspace <path>  Switch workspace",
             "/current           Show current session",
             "/compact           Compact context",
@@ -582,6 +663,7 @@ fn help_text_in(chinese: bool) -> String {
         "/list            查看会话列表",
         "/switch <编号>   切换会话",
         "/model [编号]    查看或切换模型",
+        "/effort [强度]   查看或设置推理强度",
         "/workspace <路径> 切换工作区",
         "/current         查看当前会话",
         "/compact         压缩上下文",
@@ -604,7 +686,7 @@ mod tests {
         assert!(!en.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{en}");
     }
     use crate::agent_port::{
-        AgentTurnEvent, ModelCatalog, PermissionDecision, PromptInput, QuestionAnswer,
+        AgentTurnEvent, ModelCatalog, ModelInfo, PermissionDecision, PromptInput, QuestionAnswer,
         WorkspaceInfo,
     };
     use async_trait::async_trait;
@@ -613,6 +695,8 @@ mod tests {
     #[derive(Default)]
     struct MockAgent {
         sessions: Mutex<Vec<SessionSummary>>,
+        models: Mutex<Vec<ModelInfo>>,
+        selected: Mutex<HashMap<String, ModelSelection>>,
     }
 
     #[async_trait]
@@ -642,10 +726,22 @@ mod tests {
         async fn session_exists(&self, id: &str) -> ImResult<bool> {
             Ok(self.sessions.lock().await.iter().any(|s| s.session_id == id))
         }
-        async fn list_models(&self, _: Option<&str>) -> ImResult<ModelCatalog> {
-            Ok(ModelCatalog::default())
+        async fn list_models(&self, session_id: Option<&str>) -> ImResult<ModelCatalog> {
+            let models = self.models.lock().await.clone();
+            let current = match session_id {
+                Some(sid) => self.selected.lock().await.get(sid).cloned().or_else(|| {
+                    models.first().map(|m| ModelSelection {
+                        provider_id: Some(m.provider_id.clone()),
+                        model_id: m.model_id.clone(),
+                        reasoning_effort: m.effort.clone(),
+                    })
+                }),
+                None => None,
+            };
+            Ok(ModelCatalog { current, models })
         }
-        async fn select_model(&self, _: &str, sel: ModelSelection) -> ImResult<ModelSelection> {
+        async fn select_model(&self, sid: &str, sel: ModelSelection) -> ImResult<ModelSelection> {
+            self.selected.lock().await.insert(sid.to_string(), sel.clone());
             Ok(sel)
         }
         async fn prompt(&self, _: &str, _: PromptInput) -> ImResult<BoxStream<'static, AgentTurnEvent>> {
@@ -708,5 +804,100 @@ mod tests {
             state.get_binding(&bob.conversation_key()).await.unwrap().session_id,
             "sess-0002"
         );
+    }
+
+    #[tokio::test]
+    async fn new_command_displays_full_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ImStateStore::open(dir.path().join("state.json")).unwrap());
+        let agent = Arc::new(MockAgent::default());
+        let router = SessionRouter::new(agent, state);
+
+        let user = ChatTarget {
+            channel_id: "wechat".into(),
+            account_id: "bot".into(),
+            chat_id: "u1".into(),
+            thread_id: None,
+        };
+
+        let RouteOutcome::Reply(reply) = router.route(&user, "/new IM Session", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(reply.contains("sess-0001"), "expected full session id in reply: {reply}");
+    }
+
+    #[tokio::test]
+    async fn model_lists_effort_and_effort_command_updates_and_persists_across_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ImStateStore::open(dir.path().join("state.json")).unwrap());
+        let agent = Arc::new(MockAgent::default());
+        agent.models.lock().await.extend([
+            ModelInfo {
+                provider_id: "p1".into(),
+                model_id: "deepseek-flash".into(),
+                display_name: "DeepSeek / deepseek-flash".into(),
+                supports_reasoning: true,
+                effort: None,
+            },
+            ModelInfo {
+                provider_id: "p2".into(),
+                model_id: "gpt-6.2-astra".into(),
+                display_name: "java-llm-proxy / gpt-6.2-astra".into(),
+                supports_reasoning: true,
+                effort: Some("high".into()),
+            },
+        ]);
+        let router = SessionRouter::new(agent.clone(), state);
+        let user = ChatTarget {
+            channel_id: "wechat".into(),
+            account_id: "bot".into(),
+            chat_id: "u1".into(),
+            thread_id: None,
+        };
+
+        // `/model` shows effort inside parentheses instead of model_id
+        let RouteOutcome::Reply(list) = router.route(&user, "/model", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(list.contains("1. DeepSeek / deepseek-flash (default)"), "{list}");
+        assert!(list.contains("2. java-llm-proxy / gpt-6.2-astra (high)"), "{list}");
+        assert!(!list.contains("(deepseek-flash)"), "{list}");
+        assert!(!list.contains("(gpt-6.2-astra)"), "{list}");
+
+        // `/effort` with no args displays current effort and options
+        let RouteOutcome::Reply(info) = router.route(&user, "/effort", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(info.contains("default"), "{info}");
+        assert!(info.contains("max"), "{info}");
+
+        // `/effort invalid` rejects unknown level
+        let RouteOutcome::Reply(err) = router.route(&user, "/effort ultra", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(err.contains("ultra"), "{err}");
+
+        // `/effort max` updates session effort
+        let RouteOutcome::Reply(set_reply) = router.route(&user, "/effort MAX", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(set_reply.contains("max"), "{set_reply}");
+
+        // Switching model via `/model 2` preserves session effort (`max`)
+        let RouteOutcome::Reply(sw) = router.route(&user, "/model 2", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(sw.contains("gpt-6.2-astra"), "{sw}");
+        let sel = agent.selected.lock().await.get("sess-0001").cloned().unwrap();
+        assert_eq!(sel.model_id, "gpt-6.2-astra");
+        assert_eq!(sel.reasoning_effort.as_deref(), Some("max"));
+
+        // `/effort default` resets reasoning_effort to None
+        let RouteOutcome::Reply(reset) = router.route(&user, "/effort default", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(reset.contains("default"), "{reset}");
+        let sel = agent.selected.lock().await.get("sess-0001").cloned().unwrap();
+        assert_eq!(sel.reasoning_effort, None);
     }
 }
