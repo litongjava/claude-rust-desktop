@@ -66,7 +66,7 @@ dcl im disconnect wechat --account <account_id>
 
 ### 3.1.1 多微信用户严格隔离
 - **多账号并发轮询**：支持多个微信用户分别执行 `dcl im login wechat` 扫码绑定，`WeChatChannel` 为每个已登录账号独立运行长轮询、独立维护 `get_updates_buf` 游标与 `-14` 冷却，出站发送和输入态严格按 `target.account_id` 路由。
-- **默认严格会话隔离（`strict_account_isolation = true`）**：每个 `(channel_id, account_id)` 创建的会话会记录归属；`/list` 与 `/switch` 仅允许查看和切换本账号拥有的会话，两个微信用户之间无法看到或切入彼此的会话。
+- **默认严格会话隔离（`strict_account_isolation = true`）**：每个 `(channel_id, account_id)` 创建的会话会记录归属；`/list` 与 `/switch` 仅允许查看和切换本账号拥有的会话，两个微信用户之间无法看到或切入彼此的会话。另支持隐藏指令 `/resume [编号|ID]`（不展示在 `/help` 中），可恢复本账号及本地 CLI/Desktop 会话，但仍禁止跨 IM 账号恢复他人会话。
 - **账号级工作区策略**：可在 `state.json` 的 `settings.account_policies["wechat:<account_id>"]` 中为每个账号单独指定 `default_workspace` 与 `allowed_workspace_roots`。
 
 ### 3.1.2 会话来源提醒（`# Session origin`）
