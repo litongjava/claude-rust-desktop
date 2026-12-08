@@ -1,6 +1,7 @@
 import { readChatResponseError, formatChatStreamError } from '../utils/chatErrors';
 import { pendingMarkerLength } from '../utils/streamMarkers';
 import { getErrorMessage } from '../utils/errorHelpers';
+import { hasNativeDesktop } from '../services/bridgeConnection';
 import { API_BASE, getToken, detectBridgePort, isTauriApp, isBridgeReachable, resetBridgeReachableCache, getUserModeForConversation, resolveEnvCreds } from './client';
 
 function resolveFrontendSessionOrigin(): { surface: string; sender_name?: string } {
@@ -16,7 +17,7 @@ function resolveFrontendSessionOrigin(): { surface: string; sender_name?: string
     }
   } catch {}
   return {
-    surface: isTauriApp() ? 'desktop' : 'web',
+    surface: hasNativeDesktop() ? 'desktop' : 'web',
     ...(senderName ? { sender_name: senderName } : {}),
   };
 }

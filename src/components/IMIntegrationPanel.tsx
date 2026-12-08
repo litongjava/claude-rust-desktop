@@ -19,7 +19,6 @@ import {
   getImChannelLoginStatus,
   cancelImChannelLogin,
   disconnectImChannel,
-  listImChannels,
   type ImAuthState,
 } from '../api/im';
 
@@ -528,10 +527,9 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                 window.clearInterval(wechatPollRef.current);
                 wechatPollRef.current = null;
               }
+              // The connected state itself is rendered from wechatLoginState.
               if (cur.state === 'connected') {
-                setSuccessMsg('微信 iLink 已登录并启动监听');
-                const list = await listImChannels().catch(() => null);
-                void list;
+                setError(null);
               } else if (cur.state === 'error') {
                 setError(`wechat: ${cur.message}`);
               }
