@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Mutex};
 use uuid::Uuid;
 
-use crate::state::{AppState, SelectedModel};
+use crate::PlatformState;
 
 const PLATFORM_ORIGIN: &str = "https://platform.deepseek.com";
 const DEEPSEEK_API_BASE: &str = "https://api.deepseek.com";
@@ -496,7 +496,7 @@ pub struct OAuthCallbackQuery {
 
 /// `GET /oauth/callback?code=...&state=...` — browser redirect target after DeepSeek Platform login.
 pub async fn handle_oauth_callback(
-    State(state): State<AppState>,
+    State(state): State<PlatformState>,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Response {
     let Some(code) = query.code.filter(|s| !s.is_empty()) else {
@@ -866,7 +866,8 @@ pub fn build_deepseek_account_provider(authority: &str) -> Provider {
 
 /// Registers or removes the `deepseek-account` provider in `ProviderManager`
 /// according to whether an OAuth token is currently stored.
-pub async fn sync_account_provider(state: &AppState) {
+/// Returns `true` if signed in and registered.
+pub async fn sync_account_provider(state: &PlatformState) -> bool {
     let signed_in = state.account.current_token().await.is_some();
     let mut pm = state.provider_manager.lock().await;
     if signed_in {
@@ -874,33 +875,17 @@ pub async fn sync_account_provider(state: &AppState) {
             DEEPSEEK_ACCOUNT_PROVIDER_ID,
             build_deepseek_account_provider(&state.default_authority),
         );
-        drop(pm);
-        let mut def = state.default_model.lock().await;
-        if def.is_none() {
-            *def = Some(SelectedModel {
-                provider: DEEPSEEK_ACCOUNT_PROVIDER_ID.into(),
-                model: "deepseek-v4-flash".into(),
-                reasoning_effort: None,
-            });
-        }
         tracing::info!("[deepseek-account] registered deepseek-account provider in ProviderManager");
     } else {
         pm.delete_provider(DEEPSEEK_ACCOUNT_PROVIDER_ID);
-        drop(pm);
-        let mut def = state.default_model.lock().await;
-        if def
-            .as_ref()
-            .is_some_and(|d| d.provider == DEEPSEEK_ACCOUNT_PROVIDER_ID)
-        {
-            *def = None;
-        }
     }
+    signed_in
 }
 
 /// Loopback OpenAI-compatible proxy that injects `x-dsh-auth-token` and forwards
 /// streaming/non-streaming chat completions to `https://api.deepseek.com/chat/completions`.
 pub async fn proxy_chat_completions(
-    State(state): State<AppState>,
+    State(state): State<PlatformState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {

@@ -18,7 +18,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 
-use crate::state::AppState;
+use crate::PlatformState;
 
 const DEEPSEEK_API_ORIGIN: &str = "https://api.deepseek.com";
 const TTS_LIMIT: usize = 64 * 1024;
@@ -38,7 +38,7 @@ impl SpeechCredential {
     }
 }
 
-async fn resolve_credential(state: &AppState) -> Option<SpeechCredential> {
+async fn resolve_credential(state: &PlatformState) -> Option<SpeechCredential> {
     if let Some(token) = state.account.current_token().await {
         if !token.trim().is_empty() {
             return Some(SpeechCredential::Account(token));
@@ -101,7 +101,7 @@ fn map_upstream_error(status: u16, is_account: bool, body_snippet: &str) -> Resp
 }
 
 /// `GET /dsh-go/v1/speech`
-pub async fn handle_speech_status(State(state): State<AppState>) -> Response {
+pub async fn handle_speech_status(State(state): State<PlatformState>) -> Response {
     let cred = resolve_credential(&state).await;
     (
         StatusCode::OK,
@@ -116,7 +116,7 @@ pub async fn handle_speech_status(State(state): State<AppState>) -> Response {
 
 /// `POST /dsh-go/v1/speech/tts`
 pub async fn handle_speech_tts(
-    State(state): State<AppState>,
+    State(state): State<PlatformState>,
     body: Bytes,
 ) -> Response {
     if body.len() > TTS_LIMIT {
@@ -224,7 +224,7 @@ pub async fn handle_speech_tts(
 
 /// `POST /dsh-go/v1/speech/asr`
 pub async fn handle_speech_asr(
-    State(state): State<AppState>,
+    State(state): State<PlatformState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
