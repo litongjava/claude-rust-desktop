@@ -189,6 +189,8 @@ pub(super) struct HistoryView {
     /// first left the bottom: the difference is "N new messages".
     messages: usize,
     seen: Option<usize>,
+    /// Row width from the last refresh, to center the bottom hint.
+    width: usize,
 }
 
 /// A scrolled-up position (top row, messages seen) a finished turn leaves
@@ -376,16 +378,19 @@ impl HistoryView {
         self.seen = parked.1;
         Ok(())
     }
-    /// The gray line at the bottom while the view is above the newest row.
+    /// The gray line at the bottom while the view is above the newest row,
+    /// centered in the row.
     fn bottom_hint(&self, color: bool) -> String {
         let new = self
             .seen
             .map_or(0, |seen| self.messages.saturating_sub(seen));
         let text = match new {
-            0 => "  Jump to bottom (Ctrl+End) ↓".to_owned(),
-            1 => "  1 new message (Ctrl+End) ↓".to_owned(),
-            n => format!("  {n} new messages (Ctrl+End) ↓"),
+            0 => "Jump to bottom (Ctrl+End) ↓".to_owned(),
+            1 => "1 new message (Ctrl+End) ↓".to_owned(),
+            n => format!("{n} new messages (Ctrl+End) ↓"),
         };
+        let pad = self.width.saturating_sub(text.width()) / 2;
+        let text = format!("{}{text}", " ".repeat(pad));
         if color {
             format!("\x1b[0m\x1b[{}m{text}\x1b[0m", super::style::muted_ansi())
         } else {
@@ -395,6 +400,7 @@ impl HistoryView {
 
     pub(super) fn refresh(&mut self, lines: &[Line], logged: &[String], width: usize, page: usize) {
         self.page = page;
+        self.width = width;
         if lines.is_empty() && self.cached_width == width && self.cached_logged == logged {
             self.all.truncate(self.base_len);
             self.pin_tail_while_following();
@@ -948,7 +954,8 @@ mod tests {
         assert_eq!(rows[0], "❯ LATEST QUESTION 中文");
         assert_eq!(rows[1], "row 0");
         assert_eq!(rows[4], "row 3");
-        assert_eq!(rows[5], "  Jump to bottom (Ctrl+End) ↓");
+        // Centered in the 40-column rows.
+        assert_eq!(rows[5], format!("{}Jump to bottom (Ctrl+End) ↓", " ".repeat(6)));
         assert_eq!(rows[7], "draft");
         let snapshot: Vec<String> = history
             .screen_rows(10, &composer)
@@ -1002,6 +1009,8 @@ mod tests {
         view.open_at(10).unwrap();
         let first = hint_frame(&mut view);
         assert!(first.contains("Jump to bottom (Ctrl+End) ↓"));
+        // Centered in the 80-column rows: (80 - 27) / 2 spaces before it.
+        assert!(first.contains(&format!("{}Jump to bottom", " ".repeat(26))));
         // The hint takes the page's last row; the rows above are unchanged.
         assert!(first.contains("row 18") && !first.contains("row 19"));
         view.set_messages(6);
