@@ -835,7 +835,11 @@ pub fn spawn_remote_host(cfg: RemoteHostConfig) -> tokio::task::JoinHandle<()> {
                             break;
                         }
                         if authenticated {
-                            let ping = encode_control_frame("ping", json!({ "ts": now_ms() }), None);
+                            let ping = encode_control_frame(
+                                "ping",
+                                json!({ "nonce": Uuid::new_v4().to_string() }),
+                                None,
+                            );
                             if ws_out_tx.send(ping).is_err() {
                                 close_reason = "outbound channel closed during ping".to_string();
                                 break;
