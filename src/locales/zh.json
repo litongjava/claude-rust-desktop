@@ -971,5 +971,27 @@
     "more": "还有 {count} 个文件夹未显示",
     "hidden": "显示隐藏文件夹",
     "loading": "正在加载…"
+  },
+  "home": {
+    "suggestions": "试试这些",
+    "greeting": "有什么可以帮你？",
+    "greetingNamed": "{name}，有什么可以帮你？",
+    "codeGreeting": "今天要开发什么？",
+    "disclaimer": "DeepSeek Code 也可能出错，请核实重要信息。"
+  },
+  "shell": {
+    "expandSidebar": "展开侧边栏",
+    "collapseSidebar": "收起侧边栏",
+    "back": "后退",
+    "forward": "前进",
+    "usage": "使用统计",
+    "agentWorktree": "Agent 工作树",
+    "announcement": "系统公告",
+    "announcementHint": "标记为已读后，这条公告不会再弹出。",
+    "announcementMore": "还有 {count} 条未读",
+    "markRead": "已读",
+    "markReadFailed": "标记已读失败，请稍后重试。",
+    "loading": "加载中…",
+    "zoomReset": "重置"
   }
 }

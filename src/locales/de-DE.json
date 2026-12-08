@@ -952,5 +952,27 @@
     "more": "{count} weitere Ordner nicht angezeigt",
     "hidden": "Versteckte Ordner anzeigen",
     "loading": "Wird geladen…"
+  },
+  "home": {
+    "suggestions": "Vorschläge",
+    "greeting": "Wobei kann ich helfen?",
+    "greetingNamed": "Wobei kann ich helfen, {name}?",
+    "codeGreeting": "Was bauen wir heute?",
+    "disclaimer": "DeepSeek Code kann Fehler machen. Prüfe wichtige Informationen."
+  },
+  "shell": {
+    "expandSidebar": "Seitenleiste einblenden",
+    "collapseSidebar": "Seitenleiste ausblenden",
+    "back": "Zurück",
+    "forward": "Vorwärts",
+    "usage": "Nutzung",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Ankündigung",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Als gelesen markieren",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Wird geladen…",
+    "zoomReset": "Zurücksetzen"
   }
 }

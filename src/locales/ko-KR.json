@@ -952,5 +952,27 @@
     "more": "표시되지 않은 폴더 {count}개",
     "hidden": "숨김 폴더 표시",
     "loading": "불러오는 중…"
+  },
+  "home": {
+    "suggestions": "추천",
+    "greeting": "무엇을 도와드릴까요?",
+    "greetingNamed": "{name}님, 무엇을 도와드릴까요?",
+    "codeGreeting": "오늘은 무엇을 만들까요?",
+    "disclaimer": "DeepSeek Code도 실수할 수 있습니다. 중요한 정보는 확인하세요."
+  },
+  "shell": {
+    "expandSidebar": "사이드바 펼치기",
+    "collapseSidebar": "사이드바 접기",
+    "back": "뒤로",
+    "forward": "앞으로",
+    "usage": "사용량",
+    "agentWorktree": "에이전트 워크트리",
+    "announcement": "공지",
+    "announcementHint": "읽음으로 표시하면 이 공지는 다시 표시되지 않습니다.",
+    "announcementMore": "읽지 않은 공지 {count}개 더",
+    "markRead": "읽음으로 표시",
+    "markReadFailed": "읽음 처리에 실패했습니다. 나중에 다시 시도하세요.",
+    "loading": "불러오는 중…",
+    "zoomReset": "초기화"
   }
 }

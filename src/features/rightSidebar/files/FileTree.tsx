@@ -159,7 +159,7 @@ export default function FileTree({ root, dirs, expanded, selectedPath, focusRequ
             <span className="flex w-4 flex-shrink-0 justify-center text-deepseek-textSecondary" aria-hidden="true">
               {node.is_dir && (loading ? <Loader2 size={13} className="animate-spin" /> : <Chevron size={13} />)}
             </span>
-            <Icon size={15} strokeWidth={1.6} aria-hidden="true" className={`flex-shrink-0 ${node.is_dir ? 'text-[#C6613F]' : 'text-deepseek-textSecondary'}`} />
+            <Icon size={15} strokeWidth={1.6} aria-hidden="true" className={`flex-shrink-0 ${node.is_dir ? 'text-accent-text' : 'text-deepseek-textSecondary'}`} />
             <span className="min-w-0 truncate">{node.name}</span>
           </div>
         );

@@ -952,5 +952,27 @@
     "more": "{count} carpetas más no se muestran",
     "hidden": "Mostrar carpetas ocultas",
     "loading": "Cargando…"
+  },
+  "home": {
+    "suggestions": "Sugerencias",
+    "greeting": "¿En qué puedo ayudarte?",
+    "greetingNamed": "¿En qué puedo ayudarte, {name}?",
+    "codeGreeting": "¿Qué vamos a construir hoy?",
+    "disclaimer": "DeepSeek Code puede cometer errores. Verifica la información importante."
+  },
+  "shell": {
+    "expandSidebar": "Mostrar barra lateral",
+    "collapseSidebar": "Ocultar barra lateral",
+    "back": "Atrás",
+    "forward": "Adelante",
+    "usage": "Uso",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Aviso",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Marcar como leído",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Cargando…",
+    "zoomReset": "Restablecer"
   }
 }

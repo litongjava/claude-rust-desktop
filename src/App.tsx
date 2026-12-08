@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { loginEnabled } from './utils/login';
 import { HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { BellRing, Menu, ArrowLeft, ArrowRight, GitBranch, BarChart3, HelpCircle } from 'lucide-react';
+import { BellRing, ArrowLeft, ArrowRight, GitBranch, BarChart3, HelpCircle, ZoomIn } from 'lucide-react';
+import Modal from './components/ui/Modal';
 import Sidebar from './components/Sidebar';
 import AppTitleBar, { WindowFrame } from './components/AppTitleBar';
 import MainContent from './components/MainContent';
@@ -247,11 +248,11 @@ const Layout = () => {
       await markAnnouncementRead(activeAnnouncement.id);
       setUnreadAnnouncements(prev => prev.filter(item => item.id !== activeAnnouncement.id));
     } catch (err: any) {
-      alert(err?.message || '公告已读失败，请稍后重试');
+      alert(err?.message || t('shell.markReadFailed'));
     } finally {
       setIsMarkingAnnouncementRead(false);
     }
-  }, [activeAnnouncement, isMarkingAnnouncementRead]);
+  }, [activeAnnouncement, isMarkingAnnouncementRead, t]);
 
   const refreshSidebar = () => { setRefreshTrigger(prev => prev + 1); };
 
@@ -327,12 +328,6 @@ const Layout = () => {
   const handleChatModeChange = useCallback((isChat: boolean) => { setIsChatMode(isChat); }, []);
   const handleTitleChange = useCallback((title: string) => { setCurrentChatTitle(title); }, []);
 
-  const [tunerConfig, setTunerConfig] = useState({
-    sidebarWidth: 288, recentsMt: 24, profilePy: 10, profilePx: 12, mainContentWidth: 0, mainContentMt: -100,
-    inputRadius: 24, welcomeSize: 46, welcomeMb: 34, recentsFontSize: 14, recentsItemPy: 7, recentsPl: 6,
-    userAvatarSize: 36, userNameSize: 15, headerPy: 0, toggleSize: 28, toggleAbsRight: 10, toggleAbsTop: 11, toggleAbsLeft: 8,
-  });
-
   const [zoomLevel, setZoomLevel] = useState(() => {
     const saved = localStorage.getItem('app_zoom');
     return saved ? parseFloat(saved) : 1;
@@ -377,6 +372,8 @@ const Layout = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
+  const titleButtonClass = 'flex items-center justify-center rounded-md p-1.5 text-deepseek-textSecondary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text disabled:pointer-events-none disabled:text-deepseek-navDisabled';
+
   if (needsGitBash) {
     return <WindowFrame><GitBashRequiredModal onResolved={() => setNeedsGitBash(false)} /></WindowFrame>;
   }
@@ -384,7 +381,7 @@ const Layout = () => {
   if (!authChecked) {
     return (
       <WindowFrame><div className="flex items-center justify-center w-full h-screen bg-deepseek-bg">
-        <div className="text-deepseek-textSecondary text-[14px]">Loading...</div>
+        <div className="text-deepseek-textSecondary text-[13px]">{t('shell.loading')}</div>
       </div></WindowFrame>
     );
   }
@@ -396,30 +393,31 @@ const Layout = () => {
     <>
       <div className="relative flex w-full h-dvh overflow-hidden bg-deepseek-bg font-sans antialiased" style={{ zoom: zoomLevel }}>
         {showZoomIndicator && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[300] px-4 py-2 bg-deepseek-tooltipBg text-deepseek-tooltipText rounded-lg shadow-lg text-[13px] font-medium flex items-center gap-2 transition-opacity duration-300">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+          <div role="status" className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[300] flex items-center gap-2 rounded-lg bg-deepseek-tooltipBg px-3 py-2 text-[13px] font-medium tabular-nums text-deepseek-tooltipText shadow-elev-lg animate-fade-in">
+            <ZoomIn size={14} />
             {Math.round(zoomLevel * 100)}%
-            <button onClick={() => { setZoomLevel(1); localStorage.setItem('app_zoom', '1'); }} className="ml-1 px-1.5 py-0.5 text-[11px] rounded bg-white/20 dark:bg-black/10 hover:bg-white/30 dark:hover:bg-black/20 transition-colors">Reset</button>
+            <button type="button" onClick={() => { setZoomLevel(1); localStorage.setItem('app_zoom', '1'); }} className="ml-1 rounded-xs px-1.5 py-0.5 text-[11px] bg-white/15 hover:bg-white/25 dark:bg-black/10 dark:hover:bg-black/20 transition-colors">{t('shell.zoomReset')}</button>
           </div>
         )}
-        <AppTitleBar height={titleBarHeight} trailing={rightSidebarAllowed && (
-          <div className="h-full flex items-center pr-2" style={{ pointerEvents: 'auto', WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
-            <RightSidebarToggle expanded={rightSidebar.visible} onToggle={rightSidebar.toggle} shortcutLabel={isMac ? '⌘⌥B' : 'Ctrl+Alt+B'} />
-          </div>
-        )}>
-          <div className="h-full flex items-center pr-2 gap-0.5" style={{ pointerEvents: 'auto', WebkitAppRegion: 'no-drag', paddingLeft: isMac ? '78px' : '4px' } as React.CSSProperties}>
-            {!narrowScreen && <Tooltip content="Menu"><button onClick={() => { }} className="p-2 hover:bg-black/5 dark:hover:bg-white/5 rounded-md text-deepseek-textSecondary hover:text-deepseek-text transition-colors"><Menu size={18} className="opacity-80" /></button></Tooltip>}
-            <Tooltip content={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}><button aria-label={isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!isSidebarCollapsed} onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)} className="p-2 md:p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-md text-deepseek-textSecondary hover:text-deepseek-text transition-colors"><IconSidebarToggle size={26} className="dark:invert transition-[filter] duration-200" /></button></Tooltip>
+        <AppTitleBar height={titleBarHeight} trailing={
+          <div className="h-full flex items-center gap-0.5 pr-2" style={{ pointerEvents: 'auto', WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
             {!narrowScreen && (<>
-            {canGoBack ? (
-              <Tooltip content="Back"><button onClick={handleNavBack} className="p-1.5 rounded-md transition-colors hover:bg-black/5 dark:hover:bg-white/5 text-deepseek-navActive"><ArrowLeft size={16} strokeWidth={1.5} /></button></Tooltip>
-            ) : (<span className="p-1.5 text-deepseek-navDisabled"><ArrowLeft size={16} strokeWidth={1.5} /></span>)}
-            {canGoForward ? (
-              <Tooltip content="Forward"><button onClick={handleNavForward} className="p-1.5 rounded-md transition-colors hover:bg-black/5 dark:hover:bg-white/5 text-deepseek-navActive"><ArrowRight size={16} strokeWidth={1.5} /></button></Tooltip>
-            ) : (<span className="p-1.5 text-deepseek-navDisabled"><ArrowRight size={16} strokeWidth={1.5} /></span>)}
-            {showCodingView && <Tooltip content="Agent Worktree (Ctrl+Shift+A)"><button onClick={() => { setShowAgentPanel(true); setShowAnalyticsPanel(false); }} className="p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-md text-deepseek-textSecondary hover:text-deepseek-text transition-colors"><GitBranch size={16} strokeWidth={1.5} /></button></Tooltip>}
-            <Tooltip content="使用统计"><button onClick={() => { setShowAnalyticsPanel(true); setShowAgentPanel(false); }} className="p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-md text-deepseek-textSecondary hover:text-deepseek-text transition-colors"><BarChart3 size={16} strokeWidth={1.5} /></button></Tooltip>
-            <Tooltip content={t('common.help')}><button type="button" aria-label={t('common.help')} aria-haspopup="dialog" aria-expanded={showHelpModal} onClick={() => setShowHelpModal(true)} className="p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-md text-deepseek-textSecondary hover:text-deepseek-text transition-colors"><HelpCircle size={16} strokeWidth={1.5} /></button></Tooltip>
+              {showCodingView && <Tooltip content={`${t('shell.agentWorktree')} (Ctrl+Shift+A)`}><button type="button" aria-label={t('shell.agentWorktree')} onClick={() => { setShowAgentPanel(true); setShowAnalyticsPanel(false); }} className={titleButtonClass}><GitBranch size={16} strokeWidth={1.75} /></button></Tooltip>}
+              <Tooltip content={t('shell.usage')}><button type="button" aria-label={t('shell.usage')} onClick={() => { setShowAnalyticsPanel(true); setShowAgentPanel(false); }} className={titleButtonClass}><BarChart3 size={16} strokeWidth={1.75} /></button></Tooltip>
+              <Tooltip content={t('common.help')}><button type="button" aria-label={t('common.help')} aria-haspopup="dialog" aria-expanded={showHelpModal} onClick={() => setShowHelpModal(true)} className={titleButtonClass}><HelpCircle size={16} strokeWidth={1.75} /></button></Tooltip>
+            </>)}
+            {rightSidebarAllowed && <>
+              {!narrowScreen && <span aria-hidden="true" className="mx-1 h-4 w-px bg-deepseek-border" />}
+              <RightSidebarToggle expanded={rightSidebar.visible} onToggle={rightSidebar.toggle} shortcutLabel={isMac ? '⌘⌥B' : 'Ctrl+Alt+B'} />
+            </>}
+          </div>
+        }>
+          <div className="h-full flex items-center gap-0.5 pr-2" style={{ pointerEvents: 'auto', WebkitAppRegion: 'no-drag', paddingLeft: isMac ? '78px' : '8px' } as React.CSSProperties}>
+            <Tooltip content={isSidebarCollapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')}><button type="button" aria-label={isSidebarCollapsed ? t('shell.expandSidebar') : t('shell.collapseSidebar')} aria-expanded={!isSidebarCollapsed} onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)} className={`${titleButtonClass} md:p-1.5 p-2`}><IconSidebarToggle size={22} className="dark:invert transition-[filter] duration-200 opacity-80" /></button></Tooltip>
+            {!narrowScreen && (<>
+              <Tooltip content={t('shell.back')}><button type="button" aria-label={t('shell.back')} disabled={!canGoBack} onClick={handleNavBack} className={titleButtonClass}><ArrowLeft size={16} strokeWidth={1.75} /></button></Tooltip>
+              <Tooltip content={t('shell.forward')}><button type="button" aria-label={t('shell.forward')} disabled={!canGoForward} onClick={handleNavForward} className={titleButtonClass}><ArrowRight size={16} strokeWidth={1.75} /></button></Tooltip>
+              <span aria-hidden="true" className="mx-1.5 h-4 w-px bg-deepseek-border" />
             </>)}
           </div>
           <div id="desktop-tool-menus" className="flex h-full shrink-0 items-center" />
@@ -427,7 +425,7 @@ const Layout = () => {
         {narrowScreen && !isSidebarCollapsed && (
           <div className="fixed inset-0 z-40 bg-black/30" aria-hidden="true" onClick={() => setIsSidebarCollapsed(true)} />
         )}
-        <Sidebar overlay={narrowScreen} isCollapsed={isSidebarCollapsed} toggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)} refreshTrigger={refreshTrigger} onNewChatClick={handleNewChat} onOpenSettings={() => { navigate('/settings'); setShowUpgrade(false); }} onCloseOverlays={() => setShowUpgrade(false)} tunerConfig={tunerConfig} setTunerConfig={setTunerConfig} titleBarHeight={titleBarHeight} showHelpModal={showHelpModal} onHelpModalChange={setShowHelpModal} />
+        <Sidebar overlay={narrowScreen} isCollapsed={isSidebarCollapsed} toggleSidebar={() => setIsSidebarCollapsed(!isSidebarCollapsed)} refreshTrigger={refreshTrigger} onNewChatClick={handleNewChat} onOpenSettings={() => { navigate('/settings'); setShowUpgrade(false); }} onCloseOverlays={() => setShowUpgrade(false)} titleBarHeight={titleBarHeight} showHelpModal={showHelpModal} onHelpModalChange={setShowHelpModal} />
         <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden relative" style={{ paddingTop: `${titleBarHeight}px` }}>
           {isChatMode && !showUpgrade && (location.pathname === '/' || location.pathname.startsWith('/chat/')) && (
             <ChatHeader title={currentChatTitle} showArtifacts={showArtifacts} documentPanelDoc={documentPanelDoc} onOpenArtifacts={handleOpenArtifacts} hasArtifacts={artifacts.length > 0} onTitleRename={handleTitleChange} />
@@ -459,7 +457,7 @@ const Layout = () => {
               ) : location.pathname === '/code' ? (
                 <CodeWorkspace />
               ) : (
-                <MainContent onNewChat={refreshSidebar} resetKey={newChatKey} tunerConfig={tunerConfig} onOpenDocument={handleOpenDocument} onArtifactsUpdate={handleArtifactsUpdate} onOpenArtifacts={handleOpenArtifacts} onTitleChange={handleTitleChange} onChatModeChange={handleChatModeChange} />
+                <MainContent onNewChat={refreshSidebar} resetKey={newChatKey} onOpenDocument={handleOpenDocument} onArtifactsUpdate={handleArtifactsUpdate} onOpenArtifacts={handleOpenArtifacts} onTitleChange={handleTitleChange} onChatModeChange={handleChatModeChange} />
               )}
             </div>
             <RightPanelSlot
@@ -479,25 +477,27 @@ const Layout = () => {
         </div>
       </div>
       {activeAnnouncement && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/45 px-4">
-          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-[#1F1F1F] shadow-2xl border border-black/5 dark:border-white/10">
-            <div className="flex items-center gap-3 px-6 py-5 border-b border-gray-100 dark:border-white/10">
-              <div className="w-10 h-10 rounded-full bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-300 flex items-center justify-center shrink-0"><BellRing size={20} /></div>
-              <div className="min-w-0">
-                <h3 className="text-[18px] font-semibold text-gray-900 dark:text-white break-words">{activeAnnouncement.title}</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">系统公告 · {activeAnnouncement.created_at?.slice(0, 16).replace('T', ' ') || ''}</p>
-              </div>
-            </div>
-            <div className="px-6 py-5">
-              <div className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words text-[15px] leading-7 text-gray-700 dark:text-gray-200">{activeAnnouncement.content}</div>
-              <div className="mt-4 text-xs text-gray-500 dark:text-gray-400">点击右下角“已读”后，后续将不再重复弹出这条公告。</div>
-            </div>
-            <div className="flex items-center justify-between px-6 py-4 border-t border-gray-100 dark:border-white/10">
-              <div className="text-xs text-gray-400 dark:text-gray-500">{unreadAnnouncements.length > 1 ? `还有 ${unreadAnnouncements.length - 1} 条未读公告` : '暂无其他未读公告'}</div>
-              <button onClick={handleAnnouncementRead} disabled={isMarkingAnnouncementRead} className="px-5 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed">{isMarkingAnnouncementRead ? '处理中...' : '已读'}</button>
+        <Modal
+          isOpen
+          onClose={() => {}}
+          closeOnOverlayClick={false}
+          showCloseButton={false}
+          size="lg"
+          layerClassName="z-[120]"
+          footer={<>
+            <span className="mr-auto text-[12px] text-deepseek-textTertiary">{unreadAnnouncements.length > 1 ? t('shell.announcementMore', { count: unreadAnnouncements.length - 1 }) : t('shell.announcementHint')}</span>
+            <button type="button" onClick={handleAnnouncementRead} disabled={isMarkingAnnouncementRead} className="h-9 rounded-md bg-accent px-4 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50">{isMarkingAnnouncementRead ? t('shell.loading') : t('shell.markRead')}</button>
+          </>}
+        >
+          <div className="flex items-start gap-3 pb-4">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-subtle text-accent-text"><BellRing size={18} /></div>
+            <div className="min-w-0">
+              <h3 className="break-words text-[16px] font-semibold text-deepseek-text">{activeAnnouncement.title}</h3>
+              <p className="mt-0.5 text-[12px] text-deepseek-textTertiary">{t('shell.announcement')} · {activeAnnouncement.created_at?.slice(0, 16).replace('T', ' ') || ''}</p>
             </div>
           </div>
-        </div>
+          <div className="max-h-[50vh] overflow-y-auto whitespace-pre-wrap break-words text-[14px] leading-7 text-deepseek-text">{activeAnnouncement.content}</div>
+        </Modal>
       )}
       {showCodingView && showAgentPanel && <AgentPanel onClose={() => setShowAgentPanel(false)} />}
       {showAnalyticsPanel && <AnalyticsPanel onClose={() => setShowAnalyticsPanel(false)} />}

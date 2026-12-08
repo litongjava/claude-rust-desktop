@@ -971,5 +971,27 @@
     "more": "{count} more folders not shown",
     "hidden": "Show hidden folders",
     "loading": "Loading..."
+  },
+  "home": {
+    "suggestions": "Suggestions",
+    "greeting": "What can I help with?",
+    "greetingNamed": "What can I help with, {name}?",
+    "codeGreeting": "What are we building today?",
+    "disclaimer": "DeepSeek Code can make mistakes. Check important information."
+  },
+  "shell": {
+    "expandSidebar": "Expand sidebar",
+    "collapseSidebar": "Collapse sidebar",
+    "back": "Back",
+    "forward": "Forward",
+    "usage": "Usage",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Announcement",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Mark as read",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Loading…",
+    "zoomReset": "Reset"
   }
 }

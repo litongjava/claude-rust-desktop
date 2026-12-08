@@ -318,7 +318,7 @@ const McpSettingsPage = () => {
               type="text"
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-accent/30"
               placeholder="my-mcp-server"
             />
           </div>
@@ -329,7 +329,7 @@ const McpSettingsPage = () => {
               id="mcp-transport"
               value={formData.transport_type}
               onChange={(e) => setFormData({ ...formData, transport_type: e.target.value })}
-              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-accent/30"
             >
               <option value="stdio">stdio</option>
               <option value="http">HTTP (Streamable HTTP)</option>
@@ -346,7 +346,7 @@ const McpSettingsPage = () => {
               type="text"
               value={formData.url}
               onChange={(e) => setFormData({ ...formData, url: e.target.value })}
-              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-accent/30"
               placeholder={formData.transport_type === 'ws' ? 'wss://mcp.example.com/ws' : 'https://mcp.example.com/mcp'}
             />
           </div>
@@ -357,7 +357,7 @@ const McpSettingsPage = () => {
               id="mcp-headers"
               value={formData.headers}
               onChange={(e) => setFormData({ ...formData, headers: e.target.value })}
-              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] font-mono focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] font-mono focus:outline-none focus:ring-2 focus:ring-accent/30"
               rows={3}
               placeholder='{"Authorization": "Bearer your-token"}'
             />
@@ -369,7 +369,7 @@ const McpSettingsPage = () => {
               type="text"
               value={formData.command}
               onChange={(e) => setFormData({ ...formData, command: e.target.value })}
-              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-accent/30"
               placeholder="npx"
             />
           </div>
@@ -385,7 +385,7 @@ const McpSettingsPage = () => {
               type="text"
               value={formData.args}
               onChange={(e) => setFormData({ ...formData, args: e.target.value })}
-              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] focus:outline-none focus:ring-2 focus:ring-accent/30"
               placeholder="-y @modelcontextprotocol/server-filesystem /path"
             />
           </div>
@@ -395,7 +395,7 @@ const McpSettingsPage = () => {
             <textarea
               value={formData.env}
               onChange={(e) => setFormData({ ...formData, env: e.target.value })}
-              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] font-mono focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+              className="w-full px-3 py-2 border border-[#e0e0e0] rounded-lg text-[14px] font-mono focus:outline-none focus:ring-2 focus:ring-accent/30"
               rows={3}
               placeholder='{"API_KEY": "your-key"}'
             />
@@ -508,7 +508,7 @@ const McpSettingsPage = () => {
                       aria-label={`MCP state ${server.name}`}
                       value={shownState(server)}
                       onChange={(e) => handleStateChange(server.id, e.target.value)}
-                      className="px-2 py-1 border border-[#e0e0e0] rounded-lg text-[12px] bg-white focus:outline-none focus:ring-2 focus:ring-[#D97757]/30"
+                      className="px-2 py-1 border border-[#e0e0e0] rounded-lg text-[12px] bg-white focus:outline-none focus:ring-2 focus:ring-accent/30"
                     >
                       {STATE_OPTIONS.map((option) => (
                         <option key={option.value} value={option.value}>{option.label}</option>

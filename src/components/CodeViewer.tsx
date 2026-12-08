@@ -47,8 +47,8 @@ const CodeViewer: React.FC<CodeViewerProps> = ({
           <button className="p-0.5">
             {collapsed ? <ChevronRight size={14} className={isDark ? 'text-[#999]' : 'text-[#666]'} /> : <ChevronDown size={14} className={isDark ? 'text-[#999]' : 'text-[#666]'} />}
           </button>
-          <FileCode size={14} className={isDark ? 'text-[#e0a370]' : 'text-[#b35c2a]'} />
-          <span className={`truncate ${isDark ? 'text-[#e0a370]' : 'text-[#b35c2a]'}`}>{displayName}</span>
+          <FileCode size={14} className="text-accent-text" />
+          <span className={`truncate $"text-accent-text"`}>{displayName}</span>
           {language && (
             <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${isDark ? 'bg-[#404040] text-[#999]' : 'bg-[#e8e8e4] text-[#666]'}`}>
               {language}

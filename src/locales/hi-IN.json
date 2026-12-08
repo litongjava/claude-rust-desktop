@@ -952,5 +952,27 @@
     "more": "{count} और फ़ोल्डर नहीं दिखाए गए",
     "hidden": "छिपे फ़ोल्डर दिखाएँ",
     "loading": "लोड हो रहा है…"
+  },
+  "home": {
+    "suggestions": "सुझाव",
+    "greeting": "मैं किसमें मदद करूँ?",
+    "greetingNamed": "{name}, मैं किसमें मदद करूँ?",
+    "codeGreeting": "आज हम क्या बनाएँ?",
+    "disclaimer": "DeepSeek Code से गलती हो सकती है। ज़रूरी जानकारी जाँच लें।"
+  },
+  "shell": {
+    "expandSidebar": "साइडबार खोलें",
+    "collapseSidebar": "साइडबार छोटा करें",
+    "back": "पीछे",
+    "forward": "आगे",
+    "usage": "उपयोग",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "घोषणा",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "पढ़ा हुआ चिह्नित करें",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "लोड हो रहा है…",
+    "zoomReset": "रीसेट"
   }
 }

@@ -164,7 +164,7 @@ function renderEditDiff(
         isDark ? 'bg-[#2d2d2d] border-b border-[#383836]' : 'bg-[#f5f5f0] border-b border-[#E5E5E5]'
       }`}>
         <div className="flex items-center gap-2">
-          <span className={isDark ? 'text-[#e0a370]' : 'text-[#b35c2a]'}>{fileName}</span>
+          <span className="text-accent-text">{fileName}</span>
           {ext && <span className={isDark ? 'text-[#666]' : 'text-[#999]'}>{ext}</span>}
         </div>
         <button
@@ -253,7 +253,7 @@ function renderWriteView(
       }`}>
         <div className="flex items-center gap-2">
           <span className={isDark ? 'text-[#7ee787]' : 'text-[#1a7f37]'}>+ New file</span>
-          <span className={isDark ? 'text-[#e0a370]' : 'text-[#b35c2a]'}>{fileName}</span>
+          <span className="text-accent-text">{fileName}</span>
         </div>
         <button
           onClick={() => handleCopy(content)}
@@ -394,7 +394,7 @@ function renderReadView(input: any, result: string | any, isDark: boolean) {
       <div className={`px-3 py-1.5 ${
         isDark ? 'bg-[#2d2d2d] border-b border-[#383836]' : 'bg-[#f5f5f0] border-b border-[#E5E5E5]'
       }`}>
-        <span className={isDark ? 'text-[#e0a370]' : 'text-[#b35c2a]'}>{fileName}</span>
+        <span className="text-accent-text">{fileName}</span>
       </div>
       <div className="overflow-x-auto max-h-[400px] overflow-y-auto">
         <table className="w-full border-collapse">

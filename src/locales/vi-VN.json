@@ -952,5 +952,27 @@
     "more": "Còn {count} thư mục chưa hiển thị",
     "hidden": "Hiện thư mục ẩn",
     "loading": "Đang tải…"
+  },
+  "home": {
+    "suggestions": "Gợi ý",
+    "greeting": "Tôi có thể giúp gì?",
+    "greetingNamed": "{name}, tôi có thể giúp gì?",
+    "codeGreeting": "Hôm nay chúng ta xây dựng gì?",
+    "disclaimer": "DeepSeek Code có thể mắc lỗi. Hãy kiểm tra thông tin quan trọng."
+  },
+  "shell": {
+    "expandSidebar": "Mở rộng thanh bên",
+    "collapseSidebar": "Thu gọn thanh bên",
+    "back": "Quay lại",
+    "forward": "Tiến tới",
+    "usage": "Mức sử dụng",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Thông báo",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Đánh dấu đã đọc",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Đang tải…",
+    "zoomReset": "Đặt lại"
   }
 }

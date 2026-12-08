@@ -275,8 +275,7 @@ const ArtifactsPage: React.FC<ArtifactsPageProps> = ({ onTryPrompt }) => {
       <div className="max-w-[800px] mx-auto px-4 py-8 md:px-8 md:py-12">
         <div className="flex items-center justify-between mb-8">
           <h1
-            className="font-[Spectral] text-[32px] text-deepseek-text"
-            style={{ fontWeight: 500, WebkitTextStroke: '0.5px currentColor' }}
+            className="page-title"
           >
             {t('artifacts.title')}
           </h1>

@@ -952,5 +952,27 @@
     "more": "ยังมีอีก {count} โฟลเดอร์ที่ไม่ได้แสดง",
     "hidden": "แสดงโฟลเดอร์ที่ซ่อน",
     "loading": "กำลังโหลด…"
+  },
+  "home": {
+    "suggestions": "คำแนะนำ",
+    "greeting": "ให้ช่วยอะไรดี?",
+    "greetingNamed": "{name} ให้ช่วยอะไรดี?",
+    "codeGreeting": "วันนี้จะสร้างอะไรดี?",
+    "disclaimer": "DeepSeek Code อาจผิดพลาดได้ โปรดตรวจสอบข้อมูลสำคัญ"
+  },
+  "shell": {
+    "expandSidebar": "ขยายแถบด้านข้าง",
+    "collapseSidebar": "ยุบแถบด้านข้าง",
+    "back": "ย้อนกลับ",
+    "forward": "ไปข้างหน้า",
+    "usage": "การใช้งาน",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "ประกาศ",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "ทำเครื่องหมายว่าอ่านแล้ว",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "กำลังโหลด…",
+    "zoomReset": "รีเซ็ต"
   }
 }

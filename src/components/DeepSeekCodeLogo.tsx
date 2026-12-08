@@ -24,7 +24,7 @@ const DeepSeekCodeLogo: React.FC<DeepSeekCodeLogoProps> = ({
   onClick,
   autoAnimate = false,
   breathe = false,
-  color = '#D97757',
+  color = "var(--bg-deepseek-accent)",
   maxScale,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);

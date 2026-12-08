@@ -172,7 +172,7 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
     return (
       <div className="bg-deepseek-hover rounded-lg p-4">
         <div className="flex items-center gap-2 mb-2">
-          <TrendingUp size={14} className="text-[#C6613F]" />
+          <TrendingUp size={14} className="text-accent-text" />
           <span className="text-xs text-deepseek-textSecondary">今日 Token 用量</span>
         </div>
         {usageStats ? (

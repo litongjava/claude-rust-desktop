@@ -1,109 +1,161 @@
 /* === Local Font Imports (must come first - CSS spec requirement) === */
-@import './styles/anthropic-fonts.css';
 @import '@fontsource-variable/figtree';
 @import '@fontsource-variable/source-serif-4';
 @import '@fontsource-variable/source-serif-4/wght-italic.css';
 @import '@fontsource/opendyslexic/400.css';
 @import '@fontsource/opendyslexic/700.css';
-@import '@fontsource/spectral/400.css';
-@import '@fontsource/spectral/500.css';
-@import '@fontsource/spectral/600.css';
-@import '@fontsource/spectral/700.css';
-@import '@fontsource/spectral/800.css';
-@import '@fontsource/spectral/400-italic.css';
 
 /* === Tailwind CSS Directives === */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* === CSS Variables (Theme) === */
+/* === Design Tokens ===
+ * One neutral gray scale plus the DeepSeek blue accent. Components read the
+ * semantic names below (Tailwind maps them in tailwind.config.js); never hard-code
+ * hex colors in components.
+ */
 :root {
-  --chat-serif-family: 'Anthropic Serif', 'Source Serif 4 Variable', 'Source Serif 4', Georgia, 'Times New Roman', 'Songti SC', SimSun, 'Noto Serif SC', serif;
-  --chat-sans-family: 'Anthropic Sans', 'Figtree Variable', 'Figtree', system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  --assistant-default-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --assistant-code-family: 'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas, 'Liberation Mono', Menlo, Courier, 'PingFang SC', 'Microsoft YaHei';
+  --font-ui: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', 'Noto Sans CJK SC', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, 'Liberation Mono', Menlo, monospace;
+  --chat-serif-family: 'Source Serif 4 Variable', 'Source Serif 4', Georgia, 'Songti SC', SimSun, 'Noto Serif SC', serif;
+  --chat-sans-family: 'Figtree Variable', 'Figtree', var(--font-ui);
+  --assistant-default-family: var(--font-ui);
+  --assistant-code-family: var(--font-mono);
   --conversation-font-size: 14px;
-  --bg-deepseek-main: #FCFCFB;
-  --bg-deepseek-sidebar: #F5F5F3;
-  --border-deepseek: #D8D8D2;
-  --border-subtle: rgba(0, 0, 0, 0.06);
-  --text-deepseek-main: #141413;
-  --text-deepseek-model-body: #141413;
-  --text-deepseek-secondary: #60605B;
-  --bg-deepseek-accent: #CC7C5E;
-  --bg-deepseek-hover: #EFEEEB;
-  --bg-deepseek-btn-hover: #EAE9E6;
+
+  /* Surfaces */
+  --bg-deepseek-main: #FFFFFF;
+  --bg-deepseek-sidebar: #F7F8FA;
   --bg-deepseek-input: #FFFFFF;
-  --bg-deepseek-avatar: #333333;
+  --bg-deepseek-hover: #F0F2F5;
+  --bg-deepseek-btn-hover: #E8EBF0;
+  --bg-subtle: #F7F8FA;
+  --bg-overlay: rgba(15, 18, 25, 0.45);
+
+  /* Borders */
+  --border-deepseek: #E3E6EB;
+  --border-strong: #CDD2DA;
+  --border-subtle: rgba(15, 18, 25, 0.06);
+
+  /* Text */
+  --text-deepseek-main: #14171F;
+  --text-deepseek-model-body: #14171F;
+  --text-deepseek-secondary: #5E6675;
+  --text-tertiary: #8A919E;
+  --text-nav-active: #3F4553;
+  --text-nav-disabled: #B8BDC6;
+
+  /* Brand */
+  --bg-deepseek-accent: #4D6BFE;
+  --accent-hover: #3B58EB;
+  --accent-active: #2F49CC;
+  --accent-subtle: #EEF1FF;
+  --accent-subtle-hover: #E0E6FF;
+  --accent-text: #3550E0;
+  --on-accent: #FFFFFF;
+  --focus-ring: rgba(77, 107, 254, 0.35);
+
+  /* Status */
+  --success: #12A150;
+  --success-subtle: #E8F7EE;
+  --warning: #C77700;
+  --warning-subtle: #FFF6E5;
+  --danger: #D92D20;
+  --danger-hover: #B42318;
+  --danger-subtle: #FEECEB;
+  --info: var(--bg-deepseek-accent);
+  --info-subtle: var(--accent-subtle);
+
+  /* Components */
+  --bg-deepseek-avatar: #4D6BFE;
   --text-deepseek-avatar: #FFFFFF;
-  --bg-mode-tabs: #EFEEEB;
-  --bg-mode-tab-active: #FCFCFB;
-  --bg-tooltip: #2a2a2a;
+  --bg-mode-tabs: #EDEFF3;
+  --bg-mode-tab-active: #FFFFFF;
+  --bg-tooltip: #1F232B;
   --text-tooltip: #FFFFFF;
-  --text-nav-active: #454540;
-  --text-nav-disabled: #B7B5B0;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  /* Message card specific */
-  --msg-user-bg: #F0EEE7;
-  --msg-user-radius: 16px;
+  --msg-user-bg: #F0F2F5;
+  --msg-user-radius: 14px;
   --msg-gap: 20px;
-  /* Elevation / Shadow system */
-  --shadow-sm: 0 1px 2px rgba(0,0,0,0.04);
-  --shadow-md: 0 2px 8px rgba(0,0,0,0.06);
-  --shadow-lg: 0 4px 16px rgba(0,0,0,0.08);
-  --shadow-xl: 0 8px 32px rgba(0,0,0,0.12);
-  /* Transition system */
+
+  /* Shape */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  /* Elevation */
+  --shadow-xs: 0 1px 2px rgba(15, 18, 25, 0.05);
+  --shadow-sm: 0 1px 3px rgba(15, 18, 25, 0.08), 0 1px 2px rgba(15, 18, 25, 0.04);
+  --shadow-md: 0 4px 12px rgba(15, 18, 25, 0.08), 0 1px 3px rgba(15, 18, 25, 0.05);
+  --shadow-lg: 0 12px 28px rgba(15, 18, 25, 0.12), 0 2px 6px rgba(15, 18, 25, 0.06);
+  --shadow-xl: 0 24px 48px rgba(15, 18, 25, 0.18);
+
+  /* Motion */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --duration-fast: 150ms;
-  --duration-normal: 250ms;
-  --duration-slow: 400ms;
+  --duration-fast: 120ms;
+  --duration-normal: 200ms;
+  --duration-slow: 320ms;
 }
 
 .dark {
-  --bg-deepseek-main: #1F1F1E;
-  --bg-deepseek-sidebar: #1E1E1C;
-  --border-deepseek: #3A3A36;
-  --border-subtle: rgba(255, 255, 255, 0.04);
-  --text-deepseek-main: #FFFFFF;
-  --text-deepseek-model-body: #F5F4EF;
-  --text-deepseek-secondary: #B5B4AD;
-  --bg-deepseek-accent: #CC7C5E;
-  --bg-deepseek-hover: #121212;
-  --bg-deepseek-btn-hover: #121212;
-  --bg-deepseek-input: #2C2C2A;
-  --bg-deepseek-avatar: #D4D4D4;
-  --text-deepseek-avatar: #222222;
-  --bg-mode-tabs: #121212;
-  --bg-mode-tab-active: #1F1F1E;
-  --bg-tooltip: #e8e8e8;
-  --text-tooltip: #1a1a1a;
-  --text-nav-active: #73726C;
-  --text-nav-disabled: #B7B5B0;
   color-scheme: dark;
-  /* Message card specific */
-  --msg-user-bg: #2C2C2A;
-  --msg-user-radius: 16px;
-  --msg-gap: 20px;
-  /* Elevation / Shadow system */
-  --shadow-sm: 0 1px 2px rgba(0,0,0,0.04);
-  --shadow-md: 0 2px 8px rgba(0,0,0,0.06);
-  --shadow-lg: 0 4px 16px rgba(0,0,0,0.08);
-  --shadow-xl: 0 8px 32px rgba(0,0,0,0.12);
-  /* Transition system */
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --duration-fast: 150ms;
-  --duration-normal: 250ms;
-  --duration-slow: 400ms;
+  --bg-deepseek-main: #15171C;
+  --bg-deepseek-sidebar: #101216;
+  --bg-deepseek-input: #1C1F25;
+  --bg-deepseek-hover: #22262D;
+  --bg-deepseek-btn-hover: #2A2F37;
+  --bg-subtle: #1A1D22;
+  --bg-overlay: rgba(0, 0, 0, 0.6);
+
+  --border-deepseek: #2A2E36;
+  --border-strong: #3A3F49;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+
+  --text-deepseek-main: #E8EAEE;
+  --text-deepseek-model-body: #E2E5EA;
+  --text-deepseek-secondary: #9BA3B1;
+  --text-tertiary: #6F7786;
+  --text-nav-active: #C4C9D2;
+  --text-nav-disabled: #4E5562;
+
+  --bg-deepseek-accent: #5B78FF;
+  --accent-hover: #7590FF;
+  --accent-active: #8CA3FF;
+  --accent-subtle: rgba(91, 120, 255, 0.14);
+  --accent-subtle-hover: rgba(91, 120, 255, 0.22);
+  --accent-text: #9AAEFF;
+  --on-accent: #FFFFFF;
+  --focus-ring: rgba(117, 144, 255, 0.45);
+
+  --success: #3DD68C;
+  --success-subtle: rgba(61, 214, 140, 0.12);
+  --warning: #F5B54A;
+  --warning-subtle: rgba(245, 181, 74, 0.12);
+  --danger: #FF6B61;
+  --danger-hover: #FF8A82;
+  --danger-subtle: rgba(255, 107, 97, 0.12);
+
+  --bg-deepseek-avatar: #5B78FF;
+  --text-deepseek-avatar: #FFFFFF;
+  --bg-mode-tabs: #1C1F25;
+  --bg-mode-tab-active: #2A2F37;
+  --bg-tooltip: #E8EAEE;
+  --text-tooltip: #15171C;
+  --msg-user-bg: #22262D;
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 12px 28px rgba(0, 0, 0, 0.5);
+  --shadow-xl: 0 24px 48px rgba(0, 0, 0, 0.6);
 }
 
 /* === Enhanced Base Styles === */
 body {
-  font-family: var(--chat-sans-family);
+  font-family: var(--font-ui);
   background-color: var(--bg-deepseek-main);
   color: var(--text-deepseek-main);
   -webkit-font-smoothing: antialiased;
@@ -124,11 +176,11 @@ button:active, a:active {
   transition-duration: 0ms;
 }
 
-.font-serif-claude {
+.font-chat-serif {
   font-family: var(--chat-serif-family);
 }
 
-.font-sans-claude { font-family: var(--chat-sans-family); }
+.font-chat-sans { font-family: var(--chat-sans-family); }
 .font-dyslexic { font-family: 'OpenDyslexic', sans-serif; }
 
 /* === Sidebar Scrollbar === */
@@ -161,13 +213,11 @@ html.dark .sidebar-scroll::-webkit-scrollbar-thumb {
 }
 
 html.dark .sidebar-scroll:hover::-webkit-scrollbar-thumb {
-  background-color: #4A4A4A !important;
-  opacity: 0.8;
+  background-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 html.dark .sidebar-scroll:hover::-webkit-scrollbar-thumb:hover {
-  background-color: #5A5A5A !important;
-  opacity: 1;
+  background-color: rgba(255, 255, 255, 0.24) !important;
 }
 
 /* === Markdown Styles === */
@@ -248,34 +298,9 @@ html.dark .sidebar-scroll:hover::-webkit-scrollbar-thumb:hover {
 
 /* Standard inline code */
 .inline-code {
-  background-color: rgba(0, 0, 0, 0.05) !important;
-  border-color: rgb(208, 207, 204) !important;
-  color: rgb(132, 33, 35) !important;
-}
-
-html.dark .inline-code {
-  background-color: rgb(46, 46, 43) !important;
-  border-color: rgb(56, 55, 52) !important;
-  color: rgb(234, 134, 130) !important;
-}
-
-/* Sidebar dark mode overrides */
-html.dark .bg-deepseek-sidebar {
-  color: rgb(190, 189, 180) !important;
-}
-
-html.dark .bg-deepseek-sidebar button {
-  color: rgb(190, 189, 180);
-}
-
-html.dark .bg-deepseek-sidebar .text-deepseek-text {
-  color: rgb(190, 189, 180) !important;
-}
-
-html.dark .bg-deepseek-sidebar button:hover,
-html.dark .bg-deepseek-sidebar button:hover .text-deepseek-text,
-html.dark .bg-deepseek-sidebar .group:hover .text-deepseek-text {
-  color: #FFFFFF !important;
+  background-color: var(--bg-deepseek-hover) !important;
+  border-color: var(--border-deepseek) !important;
+  color: var(--accent-text) !important;
 }
 
 /* KaTeX display math */
@@ -316,8 +341,8 @@ html.dark .bg-deepseek-sidebar .group:hover .text-deepseek-text {
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .msg-assistant-card:hover {
-  border-color: rgba(204, 124, 94, 0.3);
-  box-shadow: 0 1px 8px rgba(204, 124, 94, 0.06);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-xs);
 }
 
 /* Subtle message separator */
@@ -338,7 +363,7 @@ html.dark .bg-deepseek-sidebar .group:hover .text-deepseek-text {
   transition: border-color 0.2s ease;
 }
 .code-block-wrapper:hover {
-  border-color: rgba(204, 124, 94, 0.25) !important;
+  border-color: var(--border-strong) !important;
 }
 
 /* === Live Preview Glowing Border Animation === */
@@ -359,10 +384,10 @@ html.dark .bg-deepseek-sidebar .group:hover .text-deepseek-text {
   border-radius: 14px;
   background: linear-gradient(
     60deg,
-    rgba(204, 124, 94, 0.6),
-    rgba(96, 165, 250, 0.6),
-    rgba(168, 85, 247, 0.6),
-    rgba(204, 124, 94, 0.6)
+    rgba(77, 107, 254, 0.6),
+    rgba(56, 189, 248, 0.6),
+    rgba(139, 92, 246, 0.6),
+    rgba(77, 107, 254, 0.6)
   );
   background-size: 300% 300%;
   animation: preview-border-flow 3s ease-in-out infinite;
@@ -403,12 +428,11 @@ html.dark .bg-deepseek-sidebar .group:hover .text-deepseek-text {
 }
 
 html.dark ::-webkit-scrollbar-thumb {
-  background: #555555 !important;
-  border: 1px solid #333333 !important;
+  background: rgba(255, 255, 255, 0.14);
 }
 
 html.dark ::-webkit-scrollbar-thumb:hover {
-  background: #777777 !important;
+  background: rgba(255, 255, 255, 0.24);
 }
 
 /* Standard Scrollbar (Firefox) */
@@ -418,7 +442,7 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 }
 
 html.dark * {
-  scrollbar-color: #424242 transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
 }
 
 /* === Animations === */
@@ -514,8 +538,8 @@ html.dark .scan-light-wrapper::after {
 
 /* Pulsing glow for active streaming */
 @keyframes pulse-glow {
-  0%, 100% { box-shadow: 0 0 0 rgba(204, 124, 94, 0); }
-  50% { box-shadow: 0 0 12px rgba(204, 124, 94, 0.15); }
+  0%, 100% { box-shadow: 0 0 0 rgba(77, 107, 254, 0); }
+  50% { box-shadow: 0 0 12px rgba(77, 107, 254, 0.18); }
 }
 .streaming-active {
   animation: pulse-glow 2s ease-in-out infinite;
@@ -590,13 +614,13 @@ html.dark .scan-light-wrapper::after {
 }
 
 html.dark .chat-scroll::-webkit-scrollbar-thumb {
-  background-color: #555555 !important;
+  background-color: rgba(255, 255, 255, 0.14) !important;
   border: 2px solid transparent !important;
   background-clip: content-box !important;
 }
 
 html.dark .chat-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: #777777 !important;
+  background-color: rgba(255, 255, 255, 0.24) !important;
 }
 
 /* === Chat Font Settings === */
@@ -633,15 +657,18 @@ html.dark .chat-scroll::-webkit-scrollbar-thumb:hover {
 }
 
 .general-permission-selector > button {
-  padding: 12px 16px;
-  border: 0;
-  font-size: 15px;
-  background: var(--bg-deepseek-hover);
-  border-radius: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-deepseek);
+  font-size: 13px;
+  background: var(--bg-deepseek-input);
+  border-radius: var(--radius-md);
 }
 
-/* Anthropic fonts are bundled locally, with fallbacks for unsupported glyphs. */
-html[data-chat-font="default"] .chat-font-scope,
+/* Chat font preference. `default` uses the UI font; serif and sans are bundled locally. */
+html[data-chat-font="default"] .chat-font-scope {
+  --chat-font-family: var(--font-ui);
+  font-family: var(--chat-font-family);
+}
 html[data-chat-font="serif"] .chat-font-scope {
   --chat-font-family: var(--chat-serif-family);
   font-family: var(--chat-font-family);
@@ -823,59 +850,49 @@ html[data-chat-font] .chat-font-scope input {
 
 /* Glass morphism panel */
 .glass-panel {
-  background: rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.2);
 }
 html.dark .glass-panel {
-  background: rgba(30, 30, 28, 0.7);
+  background: rgba(21, 23, 28, 0.75);
   border-color: rgba(255, 255, 255, 0.06);
 }
 
 
 /* Chat surfaces share tonal layers without overriding user font families. */
 :root {
-  --chat-canvas: #ffffff;
-  --chat-surface: #ffffff;
-  --chat-raised: #f5f6f7;
-  --chat-hover: #eef0f2;
-  --chat-focus: #545450;
-  --chat-focus-halo: #cecec7;
+  --chat-canvas: var(--bg-deepseek-main);
+  --chat-surface: var(--bg-deepseek-input);
+  --chat-raised: var(--bg-subtle);
+  --chat-hover: var(--bg-deepseek-hover);
+  --chat-focus: var(--bg-deepseek-accent);
+  --chat-focus-halo: var(--focus-ring);
   --chat-weight-body: 400;
   --chat-weight-medium: 500;
   --chat-weight-semibold: 600;
   --chat-weight-bold: 700;
 }
 .dark {
-  --chat-canvas: #161718;
-  --chat-surface: #1f2022;
-  --chat-raised: #252628;
-  --chat-hover: #2b2d30;
-  --chat-focus: #b5b5ae;
-  --chat-focus-halo: #494943;
   --chat-weight-body: 360;
   --chat-weight-medium: 460;
   --chat-weight-semibold: 560;
   --chat-weight-bold: 660;
 }
 .chat-surface {
-  --bg-deepseek-main: var(--chat-canvas);
-  --bg-deepseek-input: var(--chat-surface);
-  --bg-deepseek-hover: var(--chat-hover);
-  --bg-deepseek-btn-hover: var(--chat-hover);
-  --msg-user-bg: var(--chat-raised);
   background-color: var(--chat-canvas);
 }
 .chat-composer.chat-composer {
   background-color: var(--chat-surface);
   border-color: var(--border-deepseek);
-  box-shadow: none;
+  box-shadow: var(--shadow-sm);
   transition: background-color 150ms ease-out, box-shadow 150ms ease-out;
 }
 .chat-composer.chat-composer:focus-within {
   outline: none;
-  box-shadow: 0 0 0 1px var(--chat-focus);
+  border-color: var(--bg-deepseek-accent);
+  box-shadow: 0 0 0 3px var(--focus-ring), var(--shadow-sm);
 }
 .chat-composer textarea:focus { outline: none; box-shadow: none; }
 
@@ -937,3 +954,83 @@ html.dark .glass-panel {
   background-color: var(--chat-raised);
   box-shadow: 0 0 0 1px var(--chat-focus), 0 0 0 4px var(--chat-focus-halo);
 }
+
+/* === Shared component layer ===
+ * Small set of building blocks reused by page headers, toolbars, form fields
+ * and empty states, so every page has the same rhythm.
+ */
+@layer components {
+  .page-title {
+    font-family: var(--font-ui);
+    font-size: 22px;
+    line-height: 30px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text-deepseek-main);
+  }
+  .page-subtitle {
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--text-deepseek-secondary);
+  }
+  .section-label {
+    font-size: 11px;
+    line-height: 16px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-tertiary);
+  }
+  .surface-card {
+    background: var(--bg-deepseek-input);
+    border: 1px solid var(--border-deepseek);
+    border-radius: var(--radius-lg);
+  }
+  .kbd {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-deepseek);
+    background: var(--bg-deepseek-main);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    line-height: 1;
+    color: var(--text-tertiary);
+  }
+  .field-control {
+    height: 36px;
+    width: 100%;
+    padding: 0 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-deepseek);
+    background-color: var(--bg-deepseek-input);
+    color: var(--text-deepseek-main);
+    font-size: 13px;
+    transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+  }
+  .field-control:hover { border-color: var(--border-strong); }
+  .field-control:focus {
+    outline: none;
+    border-color: var(--bg-deepseek-accent);
+    box-shadow: 0 0 0 3px var(--focus-ring);
+  }
+}
+
+/* Native selects match the field style everywhere. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238A919E' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 30px !important;
+}
+
+/* Keyboard focus is always visible and uses the brand ring. */
+:focus-visible {
+  outline: 2px solid var(--bg-deepseek-accent);
+  outline-offset: 2px;
+}
+::selection { background: var(--accent-subtle-hover); }

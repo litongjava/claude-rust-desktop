@@ -194,17 +194,6 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
 
   const initials = (fullName || profile?.nickname || 'U').charAt(0).toUpperCase();
 
-  // Inject Google Fonts
-  useEffect(() => {
-    const link = document.createElement('link');
-    link.href = 'https://fonts.googleapis.com/css2?family=Crimson+Text:ital,wght@0,400;0,600;0,700;1,400&family=DM+Serif+Display&family=EB+Garamond:wght@400;500;600;700;800&family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500;9..144,600;9..144,700&family=Libre+Baskerville:ital,wght@0,400;0,700;1,400&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Merriweather:ital,wght@0,300;0,400;0,700;0,900;1,300&family=Noto+Serif:ital,wght@0,400;0,700;1,400&family=Playfair+Display:ital,wght@0,400;0,500;0,600;0,700;0,800;0,900;1,400&family=Spectral:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,300&display=swap';
-    link.rel = 'stylesheet';
-    document.head.appendChild(link);
-    return () => {
-      document.head.removeChild(link);
-    };
-  }, []);
-
   useEffect(() => {
     if (tab === 'tasks') {
       loadTasks();
@@ -325,7 +314,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
         {/* Navigation: a scrollable tab row on phones, a sidebar on wider screens. */}
         <div className="settings-navigation flex w-full flex-shrink-0 flex-row gap-1 overflow-x-auto px-4 pb-3 md:w-[200px] md:flex-col md:overflow-x-visible md:overflow-y-auto md:pb-8 md:pl-8 md:pr-0">
           <div aria-hidden="true"
-            className="hidden font-[Spectral] text-[28px] text-deepseek-text px-3 mb-6 md:block"
+            className="hidden page-title px-3 mb-6 md:block"
             style={{
               fontWeight: 500,
               WebkitTextStroke: '0.5px currentColor'
@@ -681,8 +670,8 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {([
                   { value: 'default', label: 'Default', sample: 'Aa', font: 'font-assistant-default' },
-                  { value: 'serif', label: 'Anthropic Serif', sample: 'Aa', font: 'font-serif-claude' },
-                  { value: 'sans', label: 'Anthropic Sans', sample: 'Aa', font: 'font-sans-claude' },
+                  { value: 'serif', label: 'Serif', sample: 'Aa', font: 'font-chat-serif' },
+                  { value: 'sans', label: 'Sans', sample: 'Aa', font: 'font-chat-sans' },
                   { value: 'system', label: 'System', sample: 'Aa', font: 'font-system' },
                   { value: 'dyslexic', label: 'OpenDyslexic', sample: 'Aa', font: 'font-dyslexic' },
                 ] as const).map(opt => (
@@ -693,8 +682,8 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                     className={`
                       w-full flex flex-col items-center gap-2 py-3 px-2 rounded-lg border transition-all
                       ${chatFont === opt.value
-                        ? 'border-[#3b82f6]/80 scale-[1.02] bg-deepseek-input text-deepseek-text shadow-sm'
-                        : 'border-deepseek-border bg-deepseek-input hover:border-[#CCC] text-deepseek-textSecondary hover:text-deepseek-text'
+                        ? 'border-accent ring-2 ring-accent/20 bg-deepseek-input text-deepseek-text'
+                        : 'border-deepseek-border bg-deepseek-input hover:border-deepseek-borderStrong text-deepseek-textSecondary hover:text-deepseek-text'
                       }
                     `}
                   >
@@ -1032,7 +1021,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                     className="h-full rounded-full transition-all duration-500 ease-out"
                     style={{
                       width: `${Math.min(usagePercent, 100)}%`,
-                      backgroundColor: usagePercent > 90 ? '#D93025' : usagePercent > 70 ? '#F9AB00' : '#D97757',
+                      backgroundColor: usagePercent > 90 ? '#D93025' : usagePercent > 70 ? '#F9AB00' : "var(--bg-deepseek-accent)",
                     }}
                   />
                 </div>

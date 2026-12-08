@@ -952,5 +952,27 @@
     "more": "{count} klasör daha gösterilmiyor",
     "hidden": "Gizli klasörleri göster",
     "loading": "Yükleniyor…"
+  },
+  "home": {
+    "suggestions": "Öneriler",
+    "greeting": "Nasıl yardımcı olabilirim?",
+    "greetingNamed": "Nasıl yardımcı olabilirim, {name}?",
+    "codeGreeting": "Bugün ne geliştiriyoruz?",
+    "disclaimer": "DeepSeek Code hata yapabilir. Önemli bilgileri kontrol edin."
+  },
+  "shell": {
+    "expandSidebar": "Kenar çubuğunu genişlet",
+    "collapseSidebar": "Kenar çubuğunu daralt",
+    "back": "Geri",
+    "forward": "İleri",
+    "usage": "Kullanım",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Duyuru",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Okundu olarak işaretle",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Yükleniyor…",
+    "zoomReset": "Sıfırla"
   }
 }

@@ -952,5 +952,27 @@
     "more": "Altre {count} cartelle non mostrate",
     "hidden": "Mostra cartelle nascoste",
     "loading": "Caricamento…"
+  },
+  "home": {
+    "suggestions": "Suggerimenti",
+    "greeting": "Come posso aiutarti?",
+    "greetingNamed": "Come posso aiutarti, {name}?",
+    "codeGreeting": "Cosa costruiamo oggi?",
+    "disclaimer": "DeepSeek Code può commettere errori. Verifica le informazioni importanti."
+  },
+  "shell": {
+    "expandSidebar": "Mostra barra laterale",
+    "collapseSidebar": "Nascondi barra laterale",
+    "back": "Indietro",
+    "forward": "Avanti",
+    "usage": "Utilizzo",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Annuncio",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Segna come letto",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Caricamento…",
+    "zoomReset": "Reimposta"
   }
 }

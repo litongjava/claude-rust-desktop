@@ -62,7 +62,7 @@ export default function CompactDialog({
           <button
             id="compact-confirm-btn"
             onClick={handleCompact}
-            className="px-3.5 py-1.5 text-[13px] text-white bg-[#C6613F] hover:bg-[#D97757] rounded-lg transition-colors font-medium"
+            className="px-3.5 py-1.5 text-[13px] text-white bg-accent hover:bg-accent-hover rounded-lg transition-colors font-medium"
           >
             Compact
           </button>

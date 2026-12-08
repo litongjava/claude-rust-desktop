@@ -952,5 +952,27 @@
     "more": "ほかに {count} 個のフォルダーがあります",
     "hidden": "隠しフォルダーを表示",
     "loading": "読み込み中…"
+  },
+  "home": {
+    "suggestions": "おすすめ",
+    "greeting": "何をお手伝いしましょうか？",
+    "greetingNamed": "{name}さん、何をお手伝いしましょうか？",
+    "codeGreeting": "今日は何を作りますか？",
+    "disclaimer": "DeepSeek Code は間違えることがあります。重要な情報は確認してください。"
+  },
+  "shell": {
+    "expandSidebar": "サイドバーを展開",
+    "collapseSidebar": "サイドバーを折りたたむ",
+    "back": "戻る",
+    "forward": "進む",
+    "usage": "使用状況",
+    "agentWorktree": "エージェントのワークツリー",
+    "announcement": "お知らせ",
+    "announcementHint": "既読にすると、このお知らせは再表示されません。",
+    "announcementMore": "未読があと {count} 件",
+    "markRead": "既読にする",
+    "markReadFailed": "既読にできませんでした。後でもう一度お試しください。",
+    "loading": "読み込み中…",
+    "zoomReset": "リセット"
   }
 }

@@ -952,5 +952,27 @@
     "more": "還有 {count} 個資料夾未顯示",
     "hidden": "顯示隱藏資料夾",
     "loading": "正在載入…"
+  },
+  "home": {
+    "suggestions": "試試這些",
+    "greeting": "有什麼可以幫你？",
+    "greetingNamed": "{name}，有什麼可以幫你？",
+    "codeGreeting": "今天要開發什麼？",
+    "disclaimer": "DeepSeek Code 也可能出錯，請核實重要資訊。"
+  },
+  "shell": {
+    "expandSidebar": "展開側邊欄",
+    "collapseSidebar": "收合側邊欄",
+    "back": "上一頁",
+    "forward": "下一頁",
+    "usage": "使用統計",
+    "agentWorktree": "Agent 工作樹",
+    "announcement": "系統公告",
+    "announcementHint": "標記為已讀後，這則公告不會再彈出。",
+    "announcementMore": "還有 {count} 則未讀",
+    "markRead": "已讀",
+    "markReadFailed": "標記已讀失敗，請稍後再試。",
+    "loading": "載入中…",
+    "zoomReset": "重設"
   }
 }

@@ -155,7 +155,7 @@ export default function AgentPanel({ onClose }: { onClose: () => void }) {
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`flex-1 px-4 py-2.5 text-[14px] font-medium transition-colors ${tab === t ? 'text-deepseek-text border-b-2 border-[#C6613F]' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}
+              className={`flex-1 px-4 py-2.5 text-[14px] font-medium transition-colors ${tab === t ? 'text-deepseek-text border-b-2 border-accent' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}
             >
               {t === 'worktrees' ? 'Worktrees' : t === 'agents' ? 'Agents' : 'IDE'}
             </button>
@@ -175,7 +175,7 @@ export default function AgentPanel({ onClose }: { onClose: () => void }) {
                   <button onClick={() => syncWorktrees()} className="p-1.5 hover:bg-deepseek-hover rounded-lg text-deepseek-textSecondary hover:text-deepseek-text transition-colors" title="Sync from git">
                     <GitBranch size={16} />
                   </button>
-                  <button onClick={() => setShowCreate(true)} className="flex items-center gap-1.5 px-3 py-1.5 bg-[#C6613F] text-white text-[13px] font-medium rounded-lg hover:bg-[#D97757] transition-colors">
+                  <button onClick={() => setShowCreate(true)} className="flex items-center gap-1.5 px-3 py-1.5 bg-accent text-white text-[13px] font-medium rounded-lg hover:bg-accent-hover transition-colors">
                     <Plus size={14} /> New
                   </button>
                 </div>
@@ -187,23 +187,23 @@ export default function AgentPanel({ onClose }: { onClose: () => void }) {
                     value={newAgentName}
                     onChange={e => setNewAgentName(e.target.value)}
                     placeholder="Agent name"
-                    className="w-full px-3 py-2 bg-white dark:bg-[#2B2A29] border border-deepseek-border rounded-lg text-[14px] text-deepseek-text placeholder:text-deepseek-textSecondary focus:outline-none focus:border-[#C6613F]"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#2B2A29] border border-deepseek-border rounded-lg text-[14px] text-deepseek-text placeholder:text-deepseek-textSecondary focus:outline-none focus:border-accent"
                   />
                   <input
                     value={newAgentTask}
                     onChange={e => setNewAgentTask(e.target.value)}
                     placeholder="Task description"
-                    className="w-full px-3 py-2 bg-white dark:bg-[#2B2A29] border border-deepseek-border rounded-lg text-[14px] text-deepseek-text placeholder:text-deepseek-textSecondary focus:outline-none focus:border-[#C6613F]"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#2B2A29] border border-deepseek-border rounded-lg text-[14px] text-deepseek-text placeholder:text-deepseek-textSecondary focus:outline-none focus:border-accent"
                   />
                   <input
                     value={newAgentBranch}
                     onChange={e => setNewAgentBranch(e.target.value)}
                     placeholder="Branch prefix (optional, default: agent)"
-                    className="w-full px-3 py-2 bg-white dark:bg-[#2B2A29] border border-deepseek-border rounded-lg text-[14px] text-deepseek-text placeholder:text-deepseek-textSecondary focus:outline-none focus:border-[#C6613F]"
+                    className="w-full px-3 py-2 bg-white dark:bg-[#2B2A29] border border-deepseek-border rounded-lg text-[14px] text-deepseek-text placeholder:text-deepseek-textSecondary focus:outline-none focus:border-accent"
                   />
                   <div className="flex justify-end gap-2">
                     <button onClick={() => setShowCreate(false)} className="px-3 py-1.5 text-[13px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors">Cancel</button>
-                    <button onClick={handleCreateWorktree} disabled={!newAgentName.trim()} className="px-3 py-1.5 text-[13px] font-medium bg-[#C6613F] text-white rounded-lg hover:bg-[#D97757] transition-colors disabled:opacity-40">Create</button>
+                    <button onClick={handleCreateWorktree} disabled={!newAgentName.trim()} className="px-3 py-1.5 text-[13px] font-medium bg-accent text-white rounded-lg hover:bg-accent-hover transition-colors disabled:opacity-40">Create</button>
                   </div>
                 </div>
               )}

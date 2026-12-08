@@ -39,7 +39,7 @@ describe('SearchStartupReminder', () => {
     );
 
     expect(await screen.findByText('System Reminder')).toBeTruthy();
-    expect(screen.getByText(`- ${WEB_SEARCH_REMINDER_LINE}`)).toBeTruthy();
+    expect(screen.getByText(WEB_SEARCH_REMINDER_LINE)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Configure' }));
     expect(await screen.findByText('Settings Page')).toBeTruthy();

@@ -5,7 +5,7 @@ import PlanApprovalController from '../features/chat/PlanApprovalController';
 import { useCommittedCallback } from '../features/chat/useCommittedCallback';
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { planModeFromTool, approvedPermissionModeFromTool } from '../features/streaming/planMode';
-import { ChevronDown, FileText, ArrowUp, RotateCcw, Pencil, Copy, Check, AlertTriangle, Paperclip, ListCollapse, Globe, Clock, Info, Github, Plus, Loader2, Smartphone, Terminal, Monitor } from 'lucide-react';
+import { ChevronDown, FileText, ArrowUp, RotateCcw, Pencil, Copy, Check, AlertTriangle, Paperclip, ListCollapse, Globe, Clock, Info, Github, Plus, Loader2, Smartphone, Terminal, Monitor, Square } from 'lucide-react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { IconPlus, IconVoice, IconWebSearch } from './Icons';
 import DeepSeekCodeLogo from './DeepSeekCodeLogo';
@@ -101,7 +101,6 @@ import { hasNativeDesktop } from '../services/bridgeConnection';
 interface MainContentProps {
   onNewChat: () => void; // Callback to tell sidebar to refresh
   resetKey?: number;
-  tunerConfig?: any;
   onOpenDocument?: (doc: DocumentInfo) => void;
   onArtifactsUpdate?: (docs: DocumentInfo[]) => void;
   onOpenArtifacts?: () => void;
@@ -110,7 +109,7 @@ interface MainContentProps {
 }
 
 
-const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtifactsUpdate, onOpenArtifacts, onTitleChange, onChatModeChange }: MainContentProps) => {
+const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, onOpenArtifacts, onTitleChange, onChatModeChange }: MainContentProps) => {
   const { t } = useI18n();
   const showCodingView = useGeneralSettingsStore(s => s.showCodingView);
   const showAiDisclaimer = useGeneralSettingsStore(s => s.showAiDisclaimer);
@@ -358,25 +357,16 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
     onTitleChange?.(conversationTitle);
   }, [conversationTitle, onTitleChange]);
 
-  // Welcome greeting — randomized per new chat, time-aware
-  const welcomeGreeting = useMemo(() => {
-    const hour = new Date().getHours();
-    const name = user?.display_name || user?.nickname || 'there';
-    const timeGreetings = hour < 6
-      ? [`Night owl mode, ${name}`, `Burning the midnight oil, ${name}?`, `Still up, ${name}?`]
-      : hour < 12
-        ? [`Good morning, ${name}`, `Morning, ${name}`, `Rise and shine, ${name}`]
-        : hour < 18
-          ? [`Good afternoon, ${name}`, `Hey there, ${name}`, `What's on your mind, ${name}?`]
-          : [`Good evening, ${name}`, `Evening, ${name}`, `Winding down, ${name}?`];
-    const general = [`What can I help with?`, `How can I help you today?`, `Let's get to work, ${name}`, `Ready when you are, ${name}`];
-    const pool = [...timeGreetings, ...general];
-    return pool[Math.floor(Math.random() * pool.length)];
-  }, [resetKey, user?.nickname]);
+  // Landing greeting: a fixed, localized line; it includes the user's name when one is set.
+  const welcomeName = (user?.display_name || user?.nickname || '').trim();
+  const welcomeGreeting = isCodeMode
+    ? t('home.codeGreeting')
+    : welcomeName ? t('home.greetingNamed', { name: welcomeName }) : t('home.greeting');
 
   // 输入栏参数
   const inputBarMinHeight = 32;
-  const inputBarRadius = 22;
+  // One radius for the landing and in-chat composers.
+  const inputBarRadius = 14;
   const inputBarBaseHeight = inputBarMinHeight + 16; // border-box: content + padding (pt-4=16px + pb-0=0px)
   const textareaHeightVal = useRef(inputBarBaseHeight);
 
@@ -1903,7 +1893,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
           </div>
         ) : (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[300] px-4 py-2 bg-deepseek-input border border-deepseek-border rounded-lg shadow-lg text-[13px] text-deepseek-text flex items-center gap-2">
-          <Check size={14} className="text-[#C6613F]" />
+          <Check size={14} className="text-accent-text" />
           {projectAddToast}
         </div>
         )
@@ -1948,7 +1938,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
   // MODE 1: Landing Page (No ID)
   if (!activeId && messages.length === 0) {
     return (
-      <div ref={slashCommandBoundaryRef} className={`desktop-chat-layout flex-1 min-h-0 min-w-0 bg-deepseek-bg h-full flex flex-col relative overflow-hidden text-deepseek-text chat-font-scope chat-surface ${showEntranceAnimation ? 'animate-slide-in' : ''}`} style={{ '--chat-custom-width': tunerConfig?.mainContentWidth ? `${tunerConfig.mainContentWidth}px` : undefined } as React.CSSProperties}>
+      <div ref={slashCommandBoundaryRef} className={`desktop-chat-layout flex-1 min-h-0 min-w-0 bg-deepseek-bg h-full flex flex-col relative overflow-hidden text-deepseek-text chat-font-scope chat-surface ${showEntranceAnimation ? 'animate-slide-in' : ''}`}>
 
         {/* Centered Content */}
         <div
@@ -1958,22 +1948,11 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
           }}
         >
 
-          <div
-            className="flex items-center justify-center gap-4 w-full min-w-0 shrink-0 mt-auto"
-            style={{ marginBottom: 0 }}
-          >
-            <div className="w-[80px] h-[80px] shrink-0 flex items-center justify-center -mx-[16px]" style={{ marginTop: '-16px', marginBottom: '-16px' }}>
-              <DeepSeekCodeLogo color="#D97757" maxScale={0.17} />
+          <div className="flex w-full min-w-0 shrink-0 flex-col items-center gap-4 mt-auto mb-6">
+            <div className="h-11 w-11 shrink-0">
+              <DeepSeekCodeLogo color="var(--bg-deepseek-accent)" />
             </div>
-            <h1
-              className="min-w-0 text-deepseek-text dark:!text-[#d6cec3] tracking-tight leading-tight pt-1 transition-all duration-100 ease-out"
-              style={{
-                fontFamily: 'Optima, Candara, "Segoe UI", Segoe, "Humanist 521", sans-serif',
-                fontSize: 'clamp(28px, 3.2vw, 46px)',
-                fontWeight: 500,
-                letterSpacing: '-0.05em',
-              }}
-            >
+            <h1 className="min-w-0 text-center text-[26px] font-semibold leading-tight tracking-[-0.015em] text-deepseek-text">
               {welcomeGreeting}
             </h1>
           </div>
@@ -2008,7 +1987,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
             />
             <div
               className="chat-composer border flex flex-col max-h-[60vh] font-sans"
-              style={{ borderRadius: `${tunerConfig?.inputRadius || 16}px` }}
+              style={{ borderRadius: `${inputBarRadius}px` }}
               ref={composerRef}
               data-dragging={isDragging}
               onDragOver={handleDragOver}
@@ -2026,7 +2005,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                   <textarea
                     ref={inputRef}
                     className={`w-full pl-5 pr-4 pt-5 pb-1 placeholder:text-deepseek-textSecondary text-[16px] outline-none resize-none overflow-hidden bg-transparent font-sans font-normal ${inputText.match(/^\/[a-zA-Z0-9_-]+/) ? 'text-transparent caret-deepseek-text' : 'text-deepseek-text'}`}
-                    style={{ minHeight: '48px', borderRadius: `${tunerConfig?.inputRadius || 16}px ${tunerConfig?.inputRadius || 16}px 0 0` }}
+                    style={{ minHeight: '48px', borderRadius: `${inputBarRadius}px ${inputBarRadius}px 0 0` }}
                     placeholder={selectedSkill ? `Describe what you want ${selectedSkill.name} to do...` : t('chat.inputPlaceholder')}
                     value={inputText}
                     onChange={(e) => {
@@ -2108,26 +2087,15 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                     onClick={() => handleSend()}
                     disabled={codeProjectRequired || gitSetupPending || modeChanging || (!inputText.trim() && !pendingFiles.some(f => f.status === 'done')) || pendingFiles.some(f => f.status === 'uploading')}
                     title={t('chat.send')}
-                    className="p-2 bg-[#C6613F] text-white rounded-lg hover:bg-[#D97757] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="flex h-9 w-9 items-center justify-center bg-accent text-accent-on rounded-lg shadow-xs hover:bg-accent-hover active:bg-accent-active transition-colors disabled:bg-deepseek-btnHover disabled:text-deepseek-textTertiary disabled:shadow-none disabled:cursor-not-allowed"
                   >
-                    <ArrowUp size={22} strokeWidth={2.5} />
+                    <ArrowUp size={18} strokeWidth={2.25} />
                   </button>
                 </div>
               </div>
             </div>
-            {false && (
-              <div className="mx-4 flex items-center justify-between px-4 py-1.5 bg-deepseek-bgSecondary border-x border-b border-deepseek-border rounded-b-xl text-deepseek-textSecondary text-xs">
-                <span>您当前没有可用套餐，无法发送消息</span>
-                <button
-                  onClick={() => window.dispatchEvent(new CustomEvent('open-upgrade'))}
-                  className="px-2 py-0.5 bg-deepseek-btnHover hover:bg-deepseek-hover text-deepseek-text text-xs font-medium rounded transition-colors border border-deepseek-border hover:border-blue-500 hover:text-blue-600"
-                >
-                  购买套餐
-                </button>
-              </div>
-            )}
             {modeError && <p role="alert" className="text-xs text-red-500">{modeError}</p>}
-            {!isCodeMode && showAiDisclaimer && <p className="pt-2 pb-2 text-center text-[12px] text-deepseek-textSecondary font-sans">DeepSeek Code is AI and can make mistakes. Please double-check responses.</p>}
+            {!isCodeMode && showAiDisclaimer && <p className="pt-2 pb-2 text-center text-[12px] text-deepseek-textTertiary font-sans">{t('home.disclaimer')}</p>}
           </div>
           <div className="w-full shrink-0 mb-auto pb-4">
             <PromptSuggestionsPanel key={isCodeMode ? 'code' : 'home'} mode={isCodeMode ? 'code' : 'home'} onSelectPrompt={(prompt) => {
@@ -2152,7 +2120,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
   // MODE 2: Chat Interface (Has ID or Messages)
   return (
     <div className="relative flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
-    <div className="desktop-chat-layout flex-1 min-h-0 min-w-0 bg-deepseek-bg h-full flex flex-col overflow-clip text-deepseek-text chat-root chat-font-scope chat-surface" style={{ '--chat-custom-width': tunerConfig?.mainContentWidth ? `${tunerConfig.mainContentWidth}px` : undefined } as React.CSSProperties}>
+    <div className="desktop-chat-layout flex-1 min-h-0 min-w-0 bg-deepseek-bg h-full flex flex-col overflow-clip text-deepseek-text chat-root chat-font-scope chat-surface">
       {showCodingView && conversationView === 'trajectory' && <div className="min-h-0 flex-1"><TrajectoryView messages={messages} loading={loading} focusId={inspectId} /></div>}
 
       {/* Content area - positioning container for scroll + bottom bars */}
@@ -2324,22 +2292,9 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                         onClick={handleStop}
                         aria-label={t('chat.stopGenerating')}
                         title={t('chat.stopGenerating')}
-                        className="p-2 text-deepseek-text hover:bg-deepseek-hover rounded-lg transition-colors"
+                        className="flex h-9 w-9 items-center justify-center rounded-lg bg-deepseek-text text-deepseek-bg shadow-xs transition-opacity hover:opacity-85"
                       >
-                        <svg
-                          xmlns="http://www.w3.org/2000/svg"
-                          width="24"
-                          height="24"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        >
-                          <circle cx="12" cy="12" r="10" />
-                          <rect x="9" y="9" width="6" height="6" fill="currentColor" stroke="none" />
-                        </svg>
+                        <Square size={12} fill="currentColor" strokeWidth={0} />
                       </button>
                     ) : (
                       <>
@@ -2348,9 +2303,9 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                         onClick={() => handleSend()}
                         disabled={codeProjectRequired || gitSetupPending || modeChanging || (!inputText.trim() && !pendingFiles.some(f => f.status === 'done')) || pendingFiles.some(f => f.status === 'uploading')}
                         title={t('chat.send')}
-                        className="p-2 bg-[#C6613F] text-white rounded-lg hover:bg-[#D97757] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        className="flex h-9 w-9 items-center justify-center bg-accent text-accent-on rounded-lg shadow-xs hover:bg-accent-hover active:bg-accent-active transition-colors disabled:bg-deepseek-btnHover disabled:text-deepseek-textTertiary disabled:shadow-none disabled:cursor-not-allowed"
                       >
-                        <ArrowUp size={22} strokeWidth={2.5} />
+                        <ArrowUp size={18} strokeWidth={2.25} />
                       </button>
                       </>
                     )}
@@ -2359,18 +2314,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
               </div>
               {modeError && <p role="alert" className="text-xs text-red-500">{modeError}</p>}
               {showUsage && messages.some(message => message.role === 'user') && <SessionUsageBar key={`usage:${activeId || 'new'}`} messages={messages} contextLimit={selectorModels.find(model => model.id === currentModelString)?.contextWindow} />}
-              {!isCodeMode && showAiDisclaimer && <p className="pt-2 pb-2 text-center text-[12px] text-deepseek-textSecondary font-sans">DeepSeek Code is AI and can make mistakes. Please double-check responses.</p>}
-              {false && (
-                <div className="mx-4 flex items-center justify-between px-4 py-1.5 bg-deepseek-bgSecondary border-x border-b border-deepseek-border rounded-b-xl text-deepseek-textSecondary text-xs pointer-events-auto">
-                  <span>您当前没有可用套餐，无法发送消息</span>
-                  <button
-                    onClick={() => window.dispatchEvent(new CustomEvent('open-upgrade'))}
-                    className="px-2 py-0.5 bg-deepseek-btnHover hover:bg-deepseek-hover text-deepseek-text text-xs font-medium rounded transition-colors border border-deepseek-border hover:border-blue-500 hover:text-blue-600"
-                  >
-                    购买套餐
-                  </button>
-                </div>
-              )}
+              {!isCodeMode && showAiDisclaimer && <p className="pt-2 pb-2 text-center text-[12px] text-deepseek-textTertiary font-sans">{t('home.disclaimer')}</p>}
             </div>
           </div>
         </div>
@@ -2421,7 +2365,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                           <button
                             key={oi}
                             onClick={() => setAskUserDialog(prev => prev ? { ...prev, answers: { ...prev.answers, [q.question]: opt.label } } : null)}
-                            className={`text-left px-3 py-2 rounded-lg border text-[13px] transition-colors ${selected ? 'border-[#C6613F] bg-[#C6613F]/10 text-deepseek-text' : 'border-deepseek-border hover:bg-deepseek-hover text-deepseek-textSecondary'}`}
+                            className={`text-left px-3 py-2 rounded-lg border text-[13px] transition-colors ${selected ? 'border-accent bg-accent-subtle text-deepseek-text' : 'border-deepseek-border hover:bg-deepseek-hover text-deepseek-textSecondary'}`}
                           >
                             <div className="font-medium text-deepseek-text">{opt.label}</div>
                             {opt.description && <div className="text-[12px] text-deepseek-textSecondary mt-0.5">{opt.description}</div>}
@@ -2461,7 +2405,7 @@ const MainContent = ({ onNewChat, resetKey, tunerConfig, onOpenDocument, onArtif
                     console.error('Failed to send answer:', err);
                   }
                 }}
-                className="px-4 py-1.5 text-[13px] text-white bg-[#C6613F] hover:bg-[#D97757] rounded-lg transition-colors font-medium"
+                className="px-4 py-1.5 text-[13px] text-white bg-accent hover:bg-accent-hover rounded-lg transition-colors font-medium"
               >
                 Submit
               </button>

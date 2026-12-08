@@ -123,13 +123,13 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
       const isHover = hoveredId === n.id;
       const isSelected = selectedId === n.id;
       const radius = isHover ? 14 : (isSelected ? 12 : 8);
-      const color = isHover || isSelected ? '#CC7C5E' : (n.source === 'chat_auto' ? '#89b4fa' : '#a6e3a1');
+      const color = isHover || isSelected ? "#4D6BFE" : (n.source === 'chat_auto' ? '#89b4fa' : '#a6e3a1');
 
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
-      if (isSelected) { ctx.strokeStyle = '#CC7C5E'; ctx.lineWidth = 2; ctx.stroke(); }
+      if (isSelected) { ctx.strokeStyle = "#4D6BFE"; ctx.lineWidth = 2; ctx.stroke(); }
 
       if (isHover || isSelected) {
         ctx.fillStyle = '#fff';

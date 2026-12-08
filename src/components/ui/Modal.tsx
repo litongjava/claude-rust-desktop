@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback } from 'react';
+import React, { useEffect, useCallback, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
@@ -6,7 +6,11 @@ export interface ModalProps {
   isOpen: boolean;
   onClose: () => void;
   title?: string;
+  /** Short supporting line under the title. */
+  description?: React.ReactNode;
   children: React.ReactNode;
+  /** Actions shown right-aligned in the footer bar. */
+  footer?: React.ReactNode;
   className?: string;
   size?: 'sm' | 'md' | 'lg' | 'xl';
   closeOnOverlayClick?: boolean;
@@ -16,7 +20,7 @@ export interface ModalProps {
 }
 
 const sizeStyles: Record<string, string> = {
-  sm: 'w-[400px]',
+  sm: 'w-[420px]',
   md: 'w-[560px]',
   lg: 'w-[720px]',
   xl: 'w-[900px]',
@@ -26,13 +30,17 @@ const Modal: React.FC<ModalProps> = ({
   isOpen,
   onClose,
   title,
+  description,
   children,
+  footer,
   className = '',
   size = 'md',
   closeOnOverlayClick = true,
   showCloseButton = true,
   layerClassName = 'z-[100]',
 }) => {
+  const titleId = useId();
+  const panelRef = useRef<HTMLDivElement>(null);
   const handleEscape = useCallback((e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       onClose();
@@ -42,12 +50,16 @@ const Modal: React.FC<ModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
+    const previous = document.activeElement as HTMLElement | null;
     document.addEventListener('keydown', handleEscape);
     document.body.style.overflow = 'hidden';
+    // Move focus into the dialog so keyboard users start inside it.
+    panelRef.current?.focus();
 
     return () => {
       document.removeEventListener('keydown', handleEscape);
       document.body.style.overflow = '';
+      previous?.focus?.();
     };
   }, [isOpen, handleEscape]);
 
@@ -55,7 +67,7 @@ const Modal: React.FC<ModalProps> = ({
 
   return createPortal(
     <div
-      className={`fixed inset-0 ${layerClassName} flex items-center justify-center bg-black/40 animate-fade-in`}
+      className={`fixed inset-0 ${layerClassName} flex items-center justify-center bg-[var(--bg-overlay)] p-4 animate-fade-in`}
       data-modal-layer=""
       onClick={closeOnOverlayClick ? onClose : undefined}
       // React events bubble through the portal to the opener's handlers; Escape
@@ -63,30 +75,42 @@ const Modal: React.FC<ModalProps> = ({
       onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
     >
       <div
-        className={`bg-deepseek-input rounded-2xl shadow-xl ${sizeStyles[size]} max-h-[85vh] flex flex-col animate-fade-in ${className}`}
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
+        tabIndex={-1}
+        className={`flex max-h-[85vh] max-w-full flex-col overflow-hidden rounded-xl border border-deepseek-border bg-deepseek-input shadow-elev-xl outline-none ${sizeStyles[size]} ${className}`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         {(title || showCloseButton) && (
-          <div className="flex items-center justify-between px-6 py-4 border-b border-deepseek-border">
-            {title && (
-              <h2 className="text-[18px] font-semibold text-deepseek-text">{title}</h2>
-            )}
+          <div className="flex items-start justify-between gap-4 px-5 pt-4 pb-3">
+            <div className="min-w-0">
+              {title && <h2 id={titleId} className="text-[15px] font-semibold leading-6 text-deepseek-text">{title}</h2>}
+              {description && <p className="mt-0.5 text-[13px] text-deepseek-textSecondary">{description}</p>}
+            </div>
             {showCloseButton && (
               <button
+                type="button"
+                aria-label="Close"
                 onClick={onClose}
-                className="p-1.5 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded-lg transition-colors"
+                className="-mr-1.5 rounded-md p-1.5 text-deepseek-textTertiary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text"
               >
-                <X size={18} />
+                <X size={16} />
               </button>
             )}
           </div>
         )}
 
-        {/* Content */}
-        <div className="flex-1 overflow-y-auto px-6 py-4">
+        <div className={`flex-1 overflow-y-auto px-5 pb-5 ${title || showCloseButton ? "" : "pt-5"}`}>
           {children}
         </div>
+
+        {footer && (
+          <div className="flex items-center justify-end gap-2 border-t border-deepseek-border bg-deepseek-subtle px-5 py-3">
+            {footer}
+          </div>
+        )}
       </div>
     </div>,
     document.body

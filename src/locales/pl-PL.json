@@ -952,5 +952,27 @@
     "more": "Nie pokazano jeszcze {count} folderów",
     "hidden": "Pokaż ukryte foldery",
     "loading": "Wczytywanie…"
+  },
+  "home": {
+    "suggestions": "Propozycje",
+    "greeting": "W czym mogę pomóc?",
+    "greetingNamed": "W czym mogę pomóc, {name}?",
+    "codeGreeting": "Co dziś budujemy?",
+    "disclaimer": "DeepSeek Code może się mylić. Sprawdzaj ważne informacje."
+  },
+  "shell": {
+    "expandSidebar": "Rozwiń pasek boczny",
+    "collapseSidebar": "Zwiń pasek boczny",
+    "back": "Wstecz",
+    "forward": "Dalej",
+    "usage": "Użycie",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Ogłoszenie",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Oznacz jako przeczytane",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Ładowanie…",
+    "zoomReset": "Resetuj"
   }
 }

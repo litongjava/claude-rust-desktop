@@ -259,13 +259,13 @@ const ProjectsPage = () => {
                     value={editName}
                     onChange={e => setEditName(e.target.value)}
                     onKeyDown={e => { if (e.key === 'Enter') handleRenameSave(); if (e.key === 'Escape') setEditingName(false); }}
-                    className="font-[Spectral] text-[32px] text-deepseek-text bg-transparent border-b-2 border-deepseek-accent outline-none w-full"
+                    className="page-title bg-transparent border-b-2 border-deepseek-accent outline-none w-full"
                     style={{ fontWeight: 500 }}
                   />
                 </div>
               ) : (
                 <h1
-                  className="font-[Spectral] text-[32px] text-deepseek-text leading-tight mb-2"
+                  className="page-title leading-tight mb-2"
                   style={{ fontWeight: 500 }}
                 >
                   {currentProject.name}
@@ -379,7 +379,7 @@ const ProjectsPage = () => {
                     onClick={handleChatSubmit}
                     aria-label="Send message"
                     disabled={!message.trim() || !isModelSelectable(currentModelString)}
-                    className="p-2 bg-[#C6613F] text-white rounded-lg hover:bg-[#D97757] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="p-2 bg-accent text-white rounded-lg hover:bg-accent-hover transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <ArrowUp size={22} strokeWidth={2.5} />
                   </button>
@@ -576,7 +576,7 @@ const ProjectsPage = () => {
     <div className="flex-1 h-full bg-deepseek-bg overflow-y-auto">
       <div className="max-w-[800px] mx-auto px-8 py-12">
         <div className="flex items-center justify-between mb-8">
-          <h1 className="font-[Spectral] text-[32px] text-deepseek-text" style={{ fontWeight: 500 }}>{t('projects.title')}</h1>
+          <h1 className="page-title">{t('projects.title')}</h1>
           <button
             onClick={() => setIsCreating(true)}
             className="flex items-center gap-2 px-3.5 py-1.5 bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-lg transition-opacity font-medium"

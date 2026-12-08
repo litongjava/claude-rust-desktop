@@ -190,8 +190,8 @@ const DiffViewer: React.FC<DiffViewerProps> = ({
           <button className="p-0.5">
             {collapsed ? <ChevronRight size={14} className={isDark ? 'text-[#999]' : 'text-[#666]'} /> : <ChevronDown size={14} className={isDark ? 'text-[#999]' : 'text-[#666]'} />}
           </button>
-          <FileCode size={14} className={isDark ? 'text-[#e0a370]' : 'text-[#b35c2a]'} />
-          <span className={`truncate ${isDark ? 'text-[#e0a370]' : 'text-[#b35c2a]'}`}>{fileName}</span>
+          <FileCode size={14} className="text-accent-text" />
+          <span className={`truncate $"text-accent-text"`}>{fileName}</span>
           {ext && <span className={isDark ? 'text-[#666]' : 'text-[#999]'}>{ext}</span>}
           <span className={`text-[11px] font-mono flex items-center gap-1 ml-1 ${isDark ? 'text-[#555]' : 'text-[#aaa]'}`}>
             <span className="text-green-500 dark:text-green-400">+{stats.added}</span>

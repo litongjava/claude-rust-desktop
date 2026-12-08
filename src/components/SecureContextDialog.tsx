@@ -8,15 +8,12 @@ export default function SecureContextDialog() {
   const feature = useSecureContextNotice((state) => state.feature);
   const close = useSecureContextNotice((state) => state.close);
   return (
-    <Modal isOpen={feature !== null} onClose={close} title={t('secureContext.title')} size="sm" className="max-w-[92vw]">
-      <div role="alert" className="text-sm text-deepseek-text">
+    <Modal isOpen={feature !== null} onClose={close} title={t('secureContext.title')} size="sm" className="max-w-[92vw]" showCloseButton={false}
+      footer={<button type="button" onClick={close} className="h-9 rounded-md bg-accent px-3.5 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover">{t('common.close')}</button>}
+    >
+      <div role="alert" className="text-[13px] text-deepseek-text">
         <p>{feature ? t(`secureContext.${feature}`) : ''}</p>
         <p className="mt-2 text-deepseek-textSecondary">{t('secureContext.hint')}</p>
-        <div className="mt-5 flex justify-end">
-          <button type="button" onClick={close} className="rounded-lg bg-deepseek-accent px-4 py-2 text-white">
-            {t('common.close')}
-          </button>
-        </div>
       </div>
     </Modal>
   );

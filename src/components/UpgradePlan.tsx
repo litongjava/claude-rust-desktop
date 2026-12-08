@@ -374,7 +374,7 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
     <div className="flex-1 flex flex-col h-full overflow-y-auto bg-deepseek-bg">
       <div className="max-w-[1000px] w-full mx-auto px-6 py-10">
         <div className="mb-8 text-center">
-          <h1 className="text-[28px] font-serif-claude text-deepseek-text mb-2">选择适合您的套餐</h1>
+          <h1 className="page-title text-[26px] mb-2">选择适合您的套餐</h1>
           <p className="text-[15px] text-deepseek-textSecondary">升级后即可享受更多对话额度</p>
         </div>
 

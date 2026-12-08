@@ -952,5 +952,27 @@
     "more": "{count} مجلدات أخرى غير معروضة",
     "hidden": "إظهار المجلدات المخفية",
     "loading": "جارٍ التحميل…"
+  },
+  "home": {
+    "suggestions": "اقتراحات",
+    "greeting": "كيف يمكنني المساعدة؟",
+    "greetingNamed": "كيف يمكنني المساعدة يا {name}؟",
+    "codeGreeting": "ماذا سنبني اليوم؟",
+    "disclaimer": "قد يخطئ DeepSeek Code. تحقق من المعلومات المهمة."
+  },
+  "shell": {
+    "expandSidebar": "توسيع الشريط الجانبي",
+    "collapseSidebar": "طي الشريط الجانبي",
+    "back": "رجوع",
+    "forward": "تقدم",
+    "usage": "الاستخدام",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "إعلان",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "تعليم كمقروء",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "جارٍ التحميل…",
+    "zoomReset": "إعادة تعيين"
   }
 }

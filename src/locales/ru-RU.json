@@ -952,5 +952,27 @@
     "more": "Ещё {count} папок не показано",
     "hidden": "Показывать скрытые папки",
     "loading": "Загрузка…"
+  },
+  "home": {
+    "suggestions": "Подсказки",
+    "greeting": "Чем могу помочь?",
+    "greetingNamed": "{name}, чем могу помочь?",
+    "codeGreeting": "Что будем создавать сегодня?",
+    "disclaimer": "DeepSeek Code может ошибаться. Проверяйте важную информацию."
+  },
+  "shell": {
+    "expandSidebar": "Показать боковую панель",
+    "collapseSidebar": "Скрыть боковую панель",
+    "back": "Назад",
+    "forward": "Вперёд",
+    "usage": "Использование",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Объявление",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Отметить как прочитанное",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Загрузка…",
+    "zoomReset": "Сбросить"
   }
 }

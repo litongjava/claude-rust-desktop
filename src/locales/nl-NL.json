@@ -952,5 +952,27 @@
     "more": "Nog {count} mappen niet weergegeven",
     "hidden": "Verborgen mappen tonen",
     "loading": "Laden…"
+  },
+  "home": {
+    "suggestions": "Suggesties",
+    "greeting": "Waarmee kan ik helpen?",
+    "greetingNamed": "Waarmee kan ik helpen, {name}?",
+    "codeGreeting": "Wat gaan we vandaag bouwen?",
+    "disclaimer": "DeepSeek Code kan fouten maken. Controleer belangrijke informatie."
+  },
+  "shell": {
+    "expandSidebar": "Zijbalk uitvouwen",
+    "collapseSidebar": "Zijbalk samenvouwen",
+    "back": "Terug",
+    "forward": "Vooruit",
+    "usage": "Gebruik",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Mededeling",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Markeren als gelezen",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Laden…",
+    "zoomReset": "Herstellen"
   }
 }

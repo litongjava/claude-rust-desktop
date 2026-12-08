@@ -952,5 +952,27 @@
     "more": "{count} folder lainnya tidak ditampilkan",
     "hidden": "Tampilkan folder tersembunyi",
     "loading": "Memuat…"
+  },
+  "home": {
+    "suggestions": "Saran",
+    "greeting": "Ada yang bisa saya bantu?",
+    "greetingNamed": "Ada yang bisa saya bantu, {name}?",
+    "codeGreeting": "Apa yang kita bangun hari ini?",
+    "disclaimer": "DeepSeek Code bisa keliru. Periksa informasi penting."
+  },
+  "shell": {
+    "expandSidebar": "Perluas bilah sisi",
+    "collapseSidebar": "Ciutkan bilah sisi",
+    "back": "Kembali",
+    "forward": "Maju",
+    "usage": "Penggunaan",
+    "agentWorktree": "Agent worktrees",
+    "announcement": "Pengumuman",
+    "announcementHint": "Once marked as read, this announcement will not appear again.",
+    "announcementMore": "{count} more unread",
+    "markRead": "Tandai sudah dibaca",
+    "markReadFailed": "Could not mark the announcement as read. Try again later.",
+    "loading": "Memuat…",
+    "zoomReset": "Atur ulang"
   }
 }

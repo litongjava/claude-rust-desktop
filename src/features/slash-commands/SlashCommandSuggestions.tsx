@@ -74,7 +74,7 @@ export default function SlashCommandSuggestions({ anchorRef, boundaryRef, comman
           onMouseDown={event => event.preventDefault()}
           onClick={() => onSelect(command.name)}
         >
-          <span className="shrink-0 text-[14px] font-mono font-semibold text-[#C6613F]">{command.name}</span>
+          <span className="shrink-0 text-[14px] font-mono font-semibold text-accent-text">{command.name}</span>
           <span className="min-w-0 text-[13px] text-deepseek-textSecondary">{command.description}</span>
         </button>
       ))}

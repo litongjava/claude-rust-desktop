@@ -73,7 +73,7 @@ export default function ToolPermissionPrompt({ request, workspace, onRespond, on
         {onCancel && <button disabled={pending} onClick={() => void respond('cancel')} className="mr-auto rounded-lg border border-deepseek-border px-4 py-1.5 text-sm text-deepseek-text disabled:opacity-50">Cancel turn</button>}
         <button disabled={pending} onClick={() => void respond('deny')} className="rounded-lg border border-deepseek-border px-4 py-1.5 text-sm text-deepseek-text disabled:opacity-50">Deny</button>
         {shell && request.allow_session === true && <button disabled={pending} onClick={() => void respond('allow_session')} className="rounded-lg border border-deepseek-border px-4 py-1.5 text-sm text-deepseek-text disabled:opacity-50">Allow for Session</button>}
-        {http ? httpChoices.map(([choice, label]) => <button key={choice} disabled={pending} onClick={() => void respond(choice)} className="rounded-lg border border-deepseek-border px-4 py-1.5 text-sm text-deepseek-text disabled:opacity-50">{label}</button>) : <button disabled={pending} onClick={() => void respond('allow')} className="rounded-lg bg-[#C6613F] px-4 py-1.5 text-sm text-white disabled:opacity-50">Allow</button>}
+        {http ? httpChoices.map(([choice, label]) => <button key={choice} disabled={pending} onClick={() => void respond(choice)} className="rounded-lg border border-deepseek-border px-4 py-1.5 text-sm text-deepseek-text disabled:opacity-50">{label}</button>) : <button disabled={pending} onClick={() => void respond('allow')} className="rounded-lg bg-accent px-4 py-1.5 text-sm text-white disabled:opacity-50">Allow</button>}
       </div>
     </div>
   </div>;

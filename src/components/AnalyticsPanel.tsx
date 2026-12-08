@@ -57,7 +57,7 @@ function formatNumber(n: number): string {
   return n.toString();
 }
 
-function MiniBarChart({ data, dataKey, color = '#C6613F' }: { data: DailyStats[]; dataKey: keyof DailyStats; color?: string }) {
+function MiniBarChart({ data, dataKey, color = "var(--bg-deepseek-accent)" }: { data: DailyStats[]; dataKey: keyof DailyStats; color?: string }) {
   if (data.length === 0) return <div className="h-24 flex items-center justify-center text-xs text-deepseek-textSecondary">暂无数据</div>;
   const values = data.map(d => d[dataKey] as number);
   const max = Math.max(...values, 1);
@@ -145,7 +145,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-deepseek-border">
           <div className="flex items-center gap-3">
-            <BarChart3 size={22} className="text-[#C6613F]" />
+            <BarChart3 size={22} className="text-accent-text" />
             <h2 className="text-lg font-semibold text-deepseek-text">使用统计</h2>
           </div>
           <div className="flex items-center gap-2">
@@ -155,7 +155,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
                 onClick={() => setPeriod(opt.days)}
                 className={`px-3 py-1 text-xs rounded-full transition-colors ${
                   period === opt.days
-                    ? 'bg-[#C6613F] text-white'
+                    ? 'bg-accent text-white'
                     : 'bg-deepseek-hover text-deepseek-textSecondary hover:bg-deepseek-btn-hover'
                 }`}
               >
@@ -178,7 +178,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
               onClick={() => setTab(t)}
               className={`flex-1 py-2.5 text-sm font-medium transition-colors ${
                 tab === t
-                  ? 'text-deepseek-text border-b-2 border-[#C6613F]'
+                  ? 'text-deepseek-text border-b-2 border-accent'
                   : 'text-deepseek-textSecondary hover:text-deepseek-text'
               }`}
             >
@@ -252,7 +252,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
                           </span>
                           <div className="flex-1 h-5 bg-deepseek-btn-hover rounded-full overflow-hidden">
                             <div
-                              className="h-full bg-[#C6613F] rounded-full transition-all"
+                              className="h-full bg-accent rounded-full transition-all"
                               style={{ width: `${pct}%` }}
                             />
                           </div>
@@ -272,7 +272,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
               </div>
               <div>
                 <h3 className="text-sm font-medium text-deepseek-text mb-2">Token 消耗趋势</h3>
-                <MiniBarChart data={dailyStats} dataKey="tokens_output" color="#C6613F" />
+                <MiniBarChart data={dailyStats} dataKey="tokens_output" color="var(--bg-deepseek-accent)" />
               </div>
               <div>
                 <h3 className="text-sm font-medium text-deepseek-text mb-2">工具调用趋势</h3>

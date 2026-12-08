@@ -150,8 +150,8 @@ const Auth = () => {
     setView(v); setError(''); setMessage(''); setCode(''); setConfirmPassword('');
   };
 
-  const inputClass = "w-full px-3 py-2 border border-[#E5E5E5] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#CC7C5E] focus:border-transparent transition-all";
-  const btnClass = "w-full py-2.5 bg-[#CC7C5E] hover:bg-[#B96B4E] text-white font-medium rounded-lg transition-colors disabled:opacity-70 disabled:cursor-not-allowed";
+  const inputClass = "w-full px-3 py-2 border border-[#E5E5E5] rounded-lg focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent transition-all";
+  const btnClass = "w-full py-2.5 bg-accent hover:bg-[#B96B4E] text-white font-medium rounded-lg transition-colors disabled:opacity-70 disabled:cursor-not-allowed";
 
   const renderPasswordField = () => (
     <>
@@ -227,14 +227,14 @@ const Auth = () => {
       )}
       <div className="w-full max-w-md p-8 bg-white rounded-2xl shadow-sm border border-[#E5E5E5]">
         <div className="text-center mb-8">
-          <h1 className="text-3xl font-serif-claude text-[#222] mb-2">DeepSeek Code</h1>
+          <h1 className="page-title text-[26px] mb-2">DeepSeek Code</h1>
           <p className="text-[#747474]">欢迎回来</p>
         </div>
 
         {showClawparrotHint && view === 'login' && (
           <div className="mb-4 p-3 bg-[#F5F0E9] border border-[#E5D9C8] text-[#6B4E3D] text-[13px] rounded-lg leading-relaxed">
             首次使用请先在{' '}
-            <button onClick={openClawparrot} className="text-[#CC7C5E] underline hover:text-[#B96B4E] font-medium">
+            <button onClick={openClawparrot} className="text-accent-text underline hover:text-[#B96B4E] font-medium">
               DeepSeek Code
             </button>
             {' '}用邮箱注册账号，然后回到这里登录。右上角可跳过登录、改用自部署模式。

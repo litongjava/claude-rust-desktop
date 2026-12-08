@@ -170,7 +170,7 @@ describe("project sidebar", () => {
     expect(within(recents).getByText("Project task")).toBeInTheDocument();
     expect(within(recents).getByText("Pinned task")).toBeInTheDocument();
     expect(within(recents).getByText("Loose task")).toBeInTheDocument();
-    expect(container.querySelector('[data-sidebar-lists]')).toHaveClass('grid-rows-[minmax(0,1fr)_minmax(0,1fr)]');
+    expect(container.querySelector('[data-sidebar-lists]')).toHaveClass('grid-rows-[auto_minmax(0,1fr)]');
     const projectScroll = container.querySelector('[data-project-list]')!;
     const recentScroll = container.querySelector('[data-recent-list]')!;
     expect(projectScroll).toHaveClass('overflow-y-auto');
